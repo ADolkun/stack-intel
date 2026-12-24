@@ -298,9 +298,6 @@ def test_a_syntax_error_key_that_is_a_list_is_a_miss_as_for_the_typed_decoder() 
     assert doc_universe.typescript_rows(data, "a.ts") is None
 
 
-# ── The Python index keeps what it read ──────────────────────────────────
-
-
 class Reads:
     """Counts the bytes read through the source-read seam, by file name, and the files parsed."""
 
@@ -410,9 +407,6 @@ def test_without_a_store_the_universe_is_the_typed_index(python_repo: Path, monk
     assert reads.take()[1] == ["__init__.py", "a.py", "b.py"]
     assert universe(index) == found
     assert reads.take() == ([], [])
-
-
-# ── TypeScript rows are kept by stamp, never for a racy file ─────────────
 
 
 def helper_toolchain() -> Toolchain:

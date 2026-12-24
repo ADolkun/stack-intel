@@ -61,9 +61,6 @@ BASE = {
 }
 
 
-# ── resolve_name / resolve_expr ──────────────────────────────────────────
-
-
 def test_names_resolve_through_imports_aliases_and_barrels(tmp_path: Path) -> None:
     ev = evaluator(
         tmp_path,
@@ -300,9 +297,6 @@ def test_a_type_alias_is_its_own_value_locally_and_across_imports(tmp_path: Path
     assert isinstance(ev.string(expr(ev, "pkg.main", "Inner")), Unknown)
 
 
-# ── string ───────────────────────────────────────────────────────────────
-
-
 def test_strings_from_constants_fstrings_and_concatenation(tmp_path: Path) -> None:
     ev = evaluator(
         tmp_path,
@@ -326,9 +320,6 @@ def test_strings_from_constants_fstrings_and_concatenation(tmp_path: Path) -> No
     assert reason(ev.string(expr(ev, "pkg.m", "COUNT"))) == "not a string"
     assert reason(ev.string(expr(ev, "pkg.m", "get_path()"))) == "not a string"
     assert reason(ev.string(expr(ev, "pkg.m", "UNDEFINED"))) == "unbound"
-
-
-# ── sequence / mapping ───────────────────────────────────────────────────
 
 
 def test_sequences_from_literals_names_concatenation_and_starred(tmp_path: Path) -> None:
@@ -395,9 +386,6 @@ def test_other_expressions_resolve_to_their_own_value(tmp_path: Path, source: st
     ev = evaluator(tmp_path, {**BASE})
     loc = expr(ev, "pkg.deps", source)
     assert ev.resolve_expr(loc) == [Value(loc)]
-
-
-# ── Values that may have changed ─────────────────────────────────────────
 
 
 def test_a_value_changed_in_place_has_no_value(tmp_path: Path) -> None:

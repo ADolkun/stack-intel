@@ -63,9 +63,6 @@ def compile_(rs: list[LiveRoute], *, redirect_slashes: bool = False) -> rmatch.C
     return rmatch.compile_backend(rs, redirect_slashes=redirect_slashes)
 
 
-# ── Literal URLs: dispatch order ─────────────────────────────────────────
-
-
 def test_literal_url_takes_the_first_route_in_dispatch_order() -> None:
     # Starlette tries routes in order: a param route registered first shadows the literal sibling.
     shadowing = compile_(routes(("GET", "/squads/{squad_id}"), ("GET", "/squads/options")))
@@ -86,9 +83,6 @@ def test_literal_url_needs_the_same_method() -> None:
     compiled = compile_(routes(("POST", "/squads"), ("GET", "/squads")))
     assert found(compiled, lit("/squads", "GET")) == [("GET", "/squads", "exact", "literal")]
     assert found(compiled, lit("/squads", "DELETE")) == []
-
-
-# ── Convertors ───────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -135,9 +129,6 @@ def test_a_path_convertor_before_more_segments_needs_them_at_the_end_of_the_url(
     assert found(compiled, url(text("/files/meta"))) == []
 
 
-# ── Trailing slashes ─────────────────────────────────────────────────────
-
-
 def test_trailing_slash_is_significant_without_redirect_slashes() -> None:
     compiled = compile_(routes(("GET", "/appointments")), redirect_slashes=False)
     assert found(compiled, lit("/appointments/")) == []
@@ -152,9 +143,6 @@ def test_redirect_slashes_turns_a_slash_variant_into_a_possible_redirect() -> No
     assert found(compiled, lit("/appointments/")) == [("GET", "/appointments", "possible", "redirect")]
     reverse = compile_(routes(("GET", "/appointments/")), redirect_slashes=True)
     assert found(reverse, lit("/appointments")) == [("GET", "/appointments/", "possible", "redirect")]
-
-
-# ── Holes ────────────────────────────────────────────────────────────────
 
 
 def test_query_holes_and_literal_query_text_are_stripped() -> None:
@@ -337,9 +325,6 @@ def test_a_glued_trailing_hole_still_meets_the_convertors() -> None:
     ]
 
 
-# ── Methods and kinds ────────────────────────────────────────────────────
-
-
 def test_unknown_method_matches_every_method_as_possible() -> None:
     compiled = compile_(routes(("GET", "/squads/{squad_id}"), ("PATCH", "/squads/{squad_id}"), ("POST", "/squads")))
     assert found(compiled, url(text("/squads/"), hole("id"), method="UNKNOWN")) == [
@@ -375,9 +360,6 @@ def test_a_prop_flow_variant_caps_the_match_with_reason_prop_flow() -> None:
     assert found(compiled, url(text("/admin/"), hole("x"), confidence="possible")) == [
         ("GET", "/admin/options", "possible", "hole_on_literal")
     ]
-
-
-# ── Presentation ─────────────────────────────────────────────────────────
 
 
 def test_display_path_names_holes_so_path_key_reads_them_as_params() -> None:

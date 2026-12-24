@@ -247,9 +247,6 @@ class _PlainEntry:
     words: PlainWords
 
 
-# ── Python ───────────────────────────────────────────────────────────────
-
-
 def _one_line(text: str, limit: int) -> str:
     text = re.sub(r"\s+", " ", text).strip()
     return text if len(text) <= limit else f"{text[: limit - 2].rstrip()} …"
@@ -461,9 +458,6 @@ def _changed_while_read(rel: str) -> Problem:
     )
 
 
-# ── Ranking ──────────────────────────────────────────────────────────────
-
-
 def file_hint_matches(rel_path: str, file_hint: str) -> bool:
     """True when ``file_hint`` is a substring of the repo-relative POSIX path, or
     a glob matching part of it. Case-sensitive on every platform, so a hint means
@@ -534,9 +528,6 @@ def configured_side(config: Config, side: str) -> tuple[str, Problem | None]:
     return "backend", note
 
 
-# ── Index ────────────────────────────────────────────────────────────────
-
-
 class SymbolIndex:
     """Symbol lookup over every Python file in the repository and the frontend root (TS/JS).
 
@@ -585,8 +576,6 @@ class SymbolIndex:
             self._plain.clear()
             self._modules.clear()
             self._generation += 1
-
-    # Python ----------------------------------------------------------------
 
     def _python_entry(self, source: SourceFile, *, words: bool = False) -> _PyEntry:
         key = cache_key(source.path)
@@ -1084,8 +1073,6 @@ class SymbolIndex:
                 )
             return out
 
-    # TypeScript ------------------------------------------------------------
-
     def _typescript_files(self, problems: list[Problem]) -> list[tuple[SourceFile, tuple[TsDecl, ...]]]:
         if self.layout.frontend_root is None:
             return []
@@ -1223,8 +1210,6 @@ class SymbolIndex:
         problems.extend(frontend_problems)
         return frontend_problem
 
-    # Query -----------------------------------------------------------------
-
     def resolve(
         self,
         name: str,
@@ -1263,9 +1248,6 @@ class SymbolIndex:
             problems=problems,
             frontend_problem=frontend_problem,
         )
-
-
-# ── CLI ──────────────────────────────────────────────────────────────────
 
 
 def _envelope(problems: list[Problem], **payload: object) -> dict:

@@ -94,9 +94,6 @@ def repo(tmp_path: Path) -> Path:
     return fixture_repo(tmp_path / "repo")
 
 
-# ── Exit codes and lines, over injected analyzers ────────────────────────
-
-
 def test_a_clean_checkout_exits_0_with_nothing_on_stdout(repo: Path) -> None:
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, "")
@@ -345,8 +342,6 @@ def test_an_internal_error_exits_2_and_names_the_crash(repo: Path, monkeypatch: 
     assert "in crash" in err.getvalue()
 
 
-# ── Agent files and pages join the same report ───────────────────────────
-
 AGENTS_TABLE = """\
 [agents]
 strict = true
@@ -450,8 +445,6 @@ def test_a_page_provider_limitation_is_a_note_and_the_run_still_passes(repo: Pat
     assert (code, out) == (0, "")
     assert "[frontend_pages_unavailable]" in err
 
-
-# ── End to end: a real git checkout, the code changes ────────────────────
 
 E2E_MAIN = """\
 from fastapi import FastAPI
@@ -828,8 +821,6 @@ def test_the_command_is_listed_by_the_cli() -> None:
     assert (args.command, args.json) == ("doc-check", True)
 
 
-# ── Partial configs ──────────────────────────────────────────────────────
-
 NO_SUCH_ROUTE = "\nThe other service answers `GET /api/x`.\n"
 
 
@@ -1146,9 +1137,6 @@ def test_a_missing_table_other_than_docs_is_not_taken_for_one(repo: Path, monkey
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (2, "")
     assert "internal error: NotConfigured: .stack-intel/config.toml has no [backend] table" in err
-
-
-# ── Default rules ────────────────────────────────────────────────────────
 
 
 def _add_changelog(repo: Path) -> None:

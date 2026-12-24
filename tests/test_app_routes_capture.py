@@ -397,9 +397,6 @@ def write(repo: Path, rel: str, text: str) -> None:
     (repo / rel).write_text(text, encoding="utf-8")
 
 
-# ── What is captured ─────────────────────────────────────────────────────
-
-
 def test_capture_writes_the_route_table_of_an_app_a_factory_builds_through_a_library(repo: Path) -> None:
     code, out, err = run_capture(repo)
     assert code == 0, err
@@ -1830,9 +1827,6 @@ def test_a_python_of_another_version_than_the_configured_one_is_refused(repo: Pa
     assert not (repo / CAPTURE_FILE).exists()
 
 
-# ── Route references against a fresh table ───────────────────────────────
-
-
 def test_route_mentions_resolve_against_the_captured_table(repo: Path) -> None:
     capture_and_commit(repo)
     verdicts = route_verdicts(repo)
@@ -1878,9 +1872,6 @@ def test_the_docs_tool_gives_a_missing_table_its_fix(repo: Path, monkeypatch: py
     payload = json.loads(mcp_server.doc_refs(route="GET /api/items", output_format="json"))
     [limitation] = [lim for lim in payload["analysis_limitations"] if lim["kind"] == "routes_capture_stale"]
     assert limitation["fix"] == f"run stack-intel capture and commit {CAPTURE_FILE}"
-
-
-# ── Staleness: no route finding from a stale table ──────────────────────
 
 
 def assert_stale(repo: Path, because: str = "") -> None:
@@ -2075,8 +2066,6 @@ def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(r
         )
     }
 
-
-# ── The lock ─────────────────────────────────────────────────────────────
 
 LOCK = "backend/uv.lock"
 # What every capture of the fixture app counts besides the interpreter's own packages.
@@ -2864,9 +2853,6 @@ def test_doc_check_exits_0_with_a_stale_table(repo: Path) -> None:
     assert code == 0, out + err
 
 
-# ── Route tools ──────────────────────────────────────────────────────────
-
-
 def doc_impact_notes(repo: Path) -> dict[str, str]:
     code, out, err = run_cli("doc-impact", "--repo-root", str(repo), "--json")
     assert code == 0, err
@@ -3003,9 +2989,6 @@ def test_the_dependency_tools_say_dependencies_are_not_analysed(repo: Path, monk
     payload = json.loads(mcp_server.di_deps(path="/api/items", output_format="json"))
     assert payload["error"] == "not_analysed"
     assert "route tools use the captured table" in payload["message"]
-
-
-# ── The file format ──────────────────────────────────────────────────────
 
 
 def capture_with(route: dict[str, Any]) -> dict[str, Any]:

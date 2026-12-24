@@ -110,9 +110,6 @@ def base_tree(api_body: str = "", **files: str | bytes) -> dict[str, str | bytes
     return tree
 
 
-# ── Running the helper ───────────────────────────────────────────────────
-
-
 class Scan:
     """One helper run over a fixture tree, with lookups by file and line."""
 
@@ -169,8 +166,6 @@ def scan_tree(
 
     return run
 
-
-# ── HTTP method ───────────────────────────────────────────────────────────
 
 METHODS_API = """
 const PATCH_INIT = { method: "PATCH" };
@@ -281,8 +276,6 @@ def test_comments_naming_a_client_do_not_move_the_call(methods: Scan) -> None:
     )
     assert not [c for c in methods.calls if "commented-out" in json.dumps(c)]
 
-
-# ── Client calls, scopes and the evaluator ────────────────────────────────
 
 CALLS_API = """
 import { AUDIT_BASE, Paths } from "./paths";
@@ -530,8 +523,6 @@ def test_client_names_in_strings_templates_and_regexes_are_not_calls(calls: Scan
     assert "FAKE_PATH" not in raws
     assert not [p for p in calls.problems if "fake" in p.message.lower()]
 
-
-# ── downloadExport, builders, prop flows, WebSockets ──────────────────────
 
 BUILDERS_API = """
 const USAGE_PATH = "/analytics/articles";
@@ -830,8 +821,6 @@ def test_test_files_use_the_shared_rule_and_jsx_is_scanned(frontend: Scan) -> No
     assert not [p for p in frontend.problems if "__tests__" in (p.file or "")]
     assert frontend.paths("app/legacy/Legacy.jsx", 3) == ["/legacy/export"]
 
-
-# ── Client resolution, init keys, prop flows and WebSocket text ──────────────
 
 # The clients exported, so other modules import, re-export and destructure them.
 EXPORTED_CLIENTS = "export { apiJson, apiJsonOr204 };\n"
@@ -1243,8 +1232,6 @@ def test_route_map_end_to_end_on_the_resolution_cases(resolution: Scan) -> None:
     assert ("frontend/components/Btn.tsx", "GET", "/b/export", "prop_flow") in pairs
 
 
-# ── One file must never take the whole frontend down ──────────────────────
-
 DEEP_FILES = {
     "app/plus.tsx": "export const big = " + " + ".join(['"a"'] * 20_000) + ";\n",
     "app/arrays.tsx": "export const deep = " + "[" * 3_000 + "1" + "]" * 3_000 + ";\n",
@@ -1278,8 +1265,6 @@ def test_bytes_that_are_not_utf8_are_a_decode_failed_diagnostic(scan_tree) -> No
     assert "byte 43 is not valid UTF-8" in problem.message
     assert scan.paths("app/latin1.ts", 3) == ["/x"]
 
-
-# ── Routes JSON v2 (build_routes) ────────────────────────────────────────
 
 _ENDPOINT = Located("case", ast.Pass())
 # The include model of the FastAPI version the backend locks.
@@ -1568,8 +1553,6 @@ def test_build_routes_lists_unmounted_routes_separately() -> None:
     assert [r["path"] for r in result["unmounted_routes"]] == ["/dead"]
     assert [r["path"] for r in result["backend_routes"]] == ["/a"]
 
-
-# ── Instance and global clients ──────────────────────────────────────────
 
 INSTANCE_CONFIG = """
 [[frontend.clients]]
@@ -3386,9 +3369,6 @@ def test_a_configured_tsconfig_that_is_missing_is_a_read_failure_naming_it(scan_
     assert (problem.kind, problem.file) == ("read_failed", "frontend/tsconfig.app.json")
 
 
-# ── Missing pieces and helper failures: partial results ───────────────────
-
-
 def test_missing_client_module_keeps_the_other_clients_and_the_backend(scan_tree) -> None:
     tree = {
         "tsconfig.json": TSCONFIG,
@@ -5085,9 +5065,6 @@ def test_writes_that_need_each_others_members_are_each_read_once(scan_tree, call
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == ["GET"]
 
 
-# ── CLI ───────────────────────────────────────────────────────────────────
-
-
 def _dump_routes(*args: str | Path) -> int:
     return cli.main(["dump", "routes", *map(str, args)])
 
@@ -5404,8 +5381,6 @@ def test_cli_without_both_sides_says_which_table_is_missing(capsys, tmp_path: Pa
     assert _dump_routes("--repo-root", tmp_path) == 1
     assert capsys.readouterr().err == f"stack-intel: dump routes needs {needs}\n"
 
-
-# ── Wrapper proposals (init) ─────────────────────────────────────────────
 
 FETCH_SPEC = ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1, same_origin_only=True)
 AXIOS_API = ClientSpec(kind="instance", module="frontend/lib/http.ts", export="api", base_path="/api")
@@ -6012,8 +5987,6 @@ def test_prefixed_calls_inside_an_instance_written_as_an_object_stay_calls(scan_
     ]
 
 
-# ── Injected clients (init) ──────────────────────────────────────────────
-
 DEPS_TS = """\
 export type Deps = { fetch?: typeof fetch };
 export function resolveDeps(deps?: Deps) {
@@ -6230,8 +6203,6 @@ def test_a_fetch_given_as_a_default_property_value_reaches_the_evaluator(propose
         ("apiFetch", 3, "calls `f`, which may be fetch, in a way init cannot prove")
     ]
 
-
-# ── Method wrappers (init) ───────────────────────────────────────────────
 
 CLIENT_TS = """\
 export class ItemsClient {
@@ -6691,8 +6662,6 @@ def test_a_spread_into_the_constructor_options_is_named_as_what_may_pass_the_fet
     later = assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": explicit})
     assert "whose spread" not in later.why, "the property after the spread is what passes the fetch"
 
-
-# ── Method clients ───────────────────────────────────────────────────────
 
 ITEMS_SPEC = ClientSpec(
     kind="method", module="frontend/lib/items.ts", export="ItemsClient", member="request", url_arg=0, init_arg=1
@@ -7257,8 +7226,6 @@ def test_a_literal_this_key_is_not_a_dynamic_member(scan_tree) -> None:
     scan = scan_tree(items_tree(items), ITEMS_FRONTEND)
     assert unparsed(scan, "dynamic_member") == []
 
-
-# ── JavaScript without a tsconfig ────────────────────────────────────────
 
 JS_FRONTEND = replace(FRONTEND, tsconfig=None, clients=(FETCH_SPEC,))
 
@@ -9532,8 +9499,6 @@ def test_a_private_typescript_member_called_from_javascript_is_not_resolved(scan
     assert not_resolved(scan) == [("frontend/app/use.js", 1)]
 
 
-# ── Method clients: fields ───────────────────────────────────────────────
-
 FIELDS_TS = """\
 class Base {}
 declare function register(x: unknown): void;
@@ -9792,8 +9757,6 @@ def test_writes_to_other_fields_and_calls_after_the_write_keep_the_row(scan_tree
     assert_field_kept(scan_tree, (FIELDS_WRITE, FIELDS_WRITE + " this.load(); this.alias = this.root;"))
     assert_field_kept(scan_tree, (FIELDS_CTOR, FIELDS_CTOR + " if (!options.projectId) throw new Error('x');"))
 
-
-# ── Private forwarders ───────────────────────────────────────────────────
 
 FORWARD_TS = """\
 export class ItemsClient {
@@ -10149,8 +10112,6 @@ def test_a_global_client_inside_a_private_method_is_read_at_its_calls(scan_tree)
     assert changed.calls == []
     assert not_static(changed) == [6]
 
-
-# ── an init object written after it is made ──────────────────────────────
 
 # Writes on `opts` that may set or remove its `method`.
 METHOD_WRITES = {

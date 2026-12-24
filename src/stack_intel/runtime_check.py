@@ -73,9 +73,6 @@ class Classified:
     reason: str | None  # why it is explained; None when it is not
 
 
-# ── Classifying differences ──────────────────────────────────────────────
-
-
 def opaque_ids(di: Mapping[str, Any]) -> frozenset[str]:
     """The dependency ids the analysis cannot see into: the library capture has no entry for them."""
     return frozenset(
@@ -254,9 +251,6 @@ def unexplained(classified: Iterable[Classified]) -> list[Classified]:
     return [c for c in classified if c.reason is None]
 
 
-# ── Report ───────────────────────────────────────────────────────────────
-
-
 def _clip(text: str) -> str:
     return text if len(text) <= CLIP else text[: CLIP - 1] + "…"
 
@@ -296,9 +290,6 @@ def version_note(runtime: Mapping[str, Any], di: Mapping[str, Any]) -> str | Non
             f"(include model {di['app'].get('include_model')}); install the locked version for an exact comparison"
         )
     return None
-
-
-# ── Running the oracle ───────────────────────────────────────────────────
 
 
 def oracle_arguments(

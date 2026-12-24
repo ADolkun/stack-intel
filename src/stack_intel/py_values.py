@@ -140,8 +140,6 @@ class ValueEvaluator:
             self._values -= 1
             self._containers.pop()
 
-    # ── Guard ────────────────────────────────────────────────────────────
-
     @contextmanager
     def _enter(self, key: tuple) -> Generator[None]:
         if key in self._active:
@@ -158,8 +156,6 @@ class ValueEvaluator:
 
     def _text(self, module: str, node: ast.AST) -> str:
         return self.sources.text(module, node)
-
-    # ── Names ────────────────────────────────────────────────────────────
 
     def resolve_name(self, module: str, name: str, at: int | None, node: ast.AST | None = None) -> list[Target]:
         """Every target a module-level ``name`` may hold at a use.
@@ -296,8 +292,6 @@ class ValueEvaluator:
         if self.sources.has_module(source) or self.sources.in_package(source):
             return [Unknown("missing name", f"{source}.{name}")]
         return [External(f"{source}.{name}")]
-
-    # ── Expressions ──────────────────────────────────────────────────────
 
     def resolve_expr(self, loc: Located) -> list[Target]:
         """Targets of an expression: names and attribute chains are resolved and
@@ -486,8 +480,6 @@ class ValueEvaluator:
                 elif self._values and not (isinstance(base, External) and base.dotted == "builtins.object"):
                     return f"instance attribute of {cls.qualname}, whose base {self._text(cls.module, base_expr)} is outside the package"
         return None
-
-    # ── Values ───────────────────────────────────────────────────────────
 
     def local_value(self, node: ast.AST, local: LocalLookup | None) -> LocalFound | Unknown | None:
         """What a name, or the root name of an attribute chain, local to the
@@ -773,8 +765,6 @@ def _method_sets(cls: Def, method: ast.FunctionDef | ast.AsyncFunctionDef, attr:
             return f"instance attributes set by setattr() in {cls.qualname}.{method.name}()"
     return None
 
-
-# ── Decorators ───────────────────────────────────────────────────────────
 
 _WRAPS = frozenset({"functools.wraps", "functools.update_wrapper"})
 

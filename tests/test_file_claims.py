@@ -82,9 +82,6 @@ def statuses(tmp_path: Path, doc: str, files: Mapping[str, str] | None = None, *
     return [status for _, status, _ in claims(tmp_path, doc, files, **kw)]
 
 
-# ── What is read as a claim ──────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("markdown", "expected"),
     [
@@ -147,9 +144,6 @@ def test_a_claim_carries_the_line_of_its_path_and_its_sentence_and_headings() ->
     assert (claim.line, claim.headings, claim.context) == (6, ("Guide", "Layout"), "prose")
     assert claim.sentence == "First sentence. The class `Settings` lives in `app/config.py`."[len("First sentence. ") :]
     assert claim.text == "`Settings` lives in `app/config.py`"
-
-
-# ── Failing claims ───────────────────────────────────────────────────────
 
 
 def test_a_name_pointed_at_the_wrong_file_fails_with_where_it_is(tmp_path: Path) -> None:
@@ -237,9 +231,6 @@ def test_only_the_last_identifier_is_looked_up(tmp_path: Path) -> None:
     assert statuses(tmp_path, doc, files) == ["ok"] * 4
 
 
-# ── Wordings that cannot fail ────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     "claim",
     [
@@ -261,9 +252,6 @@ def test_see_for_is_no_claim_whether_or_not_the_file_has_the_name(tmp_path: Path
     assert (
         claims(tmp_path, "See `app/config.py` for `Settings`; see `app/api/accounts.py` for `Settings`.\n", files) == []
     )
-
-
-# ── Prose that is not a plain statement of where a name is now ───────────
 
 
 @pytest.mark.parametrize(
@@ -440,9 +428,6 @@ def test_a_claim_in_an_agent_file_outside_a_skill_fails(tmp_path: Path) -> None:
     assert ref.status == "wrong_file"
 
 
-# ── Files that may hold the name without spelling it ─────────────────────
-
-
 @pytest.mark.parametrize(
     ("rel", "source"),
     [
@@ -526,9 +511,6 @@ def test_an_absent_typescript_name_fails_like_a_python_one(tmp_path: Path) -> No
     files = {"web/api.ts": "export const x = 1;\n"}
     (found,) = claims(tmp_path, "`resolveWorkspace` lives in `web/api.ts`.\n", files)
     assert found[1:] == ("wrong_file", "web/api.ts does not contain resolveWorkspace")
-
-
-# ── A path that is not exactly one tracked source file ───────────────────
 
 
 def test_a_file_name_that_appears_twice_is_not_checked(tmp_path: Path) -> None:
@@ -798,9 +780,6 @@ def test_a_node_id_beside_another_node_id_is_still_checked(tmp_path: Path) -> No
     assert statuses(tmp_path, doc) == ["wrong_file", "wrong_file"]
 
 
-# ── Settling, ignoring and counting ──────────────────────────────────────
-
-
 def test_an_ignore_entry_of_kind_file_claim_settles_a_wrong_file(tmp_path: Path) -> None:
     entry = {
         "file": "docs/a.md",
@@ -870,9 +849,6 @@ def test_a_doc_whose_rule_checks_no_symbols_gets_no_claims(tmp_path: Path) -> No
         (tmp_path / rel).write_text(content, encoding="utf-8")
     result = build_report(repo_files_on_disk(tmp_path), [], [], [], SYMBOLS, True, config)
     assert [r for r in result.docs["docs/a.md"].references if r.kind == "file_claim"] == []
-
-
-# ── Paths: the other files-related changes of this unit ──────────────────
 
 
 @pytest.mark.parametrize("extension", [".mjs", ".cjs", ".json"])

@@ -35,8 +35,6 @@ from stack_intel.config import ConfigFile
 from stack_intel.doc_refs import reference_message
 from stack_intel.oracles import compare_facts
 
-# ── Relations over plain data ────────────────────────────────────────────
-
 
 def test_lost_content_lists_content_lost_diagnostics_only() -> None:
     rows = [
@@ -819,9 +817,6 @@ def test_a_python_definition_that_is_not_a_code_word_of_its_file_is_reported() -
     assert row.startswith("a.py: [undecodable_code_file]")
 
 
-# ── Outcomes, rendering and exit codes ───────────────────────────────────
-
-
 def outcome(name: str, status: Any, detail: str = "d", rows: tuple[str, ...] = ()) -> verify.Outcome:
     return verify.Outcome(name, status, detail, rows)
 
@@ -889,8 +884,6 @@ def test_every_check_has_a_unique_name() -> None:
     assert len(names) == len(set(names))
     assert {c.name for c in verify.CHECKS if "docs" in c.needs} == {n for n in names if n.startswith("docs-")}
 
-
-# ── A real checkout, end to end ──────────────────────────────────────────
 
 CONFIG = """\
 [backend]
@@ -1116,8 +1109,6 @@ def test_the_command_is_listed_by_the_cli() -> None:
     args = cli.build_parser().parse_args(["verify", "handler-locations"])
     assert (args.command, args.only) == ("verify", ["handler-locations"])
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 NEEDS = {
     "backend-content": "[backend]",

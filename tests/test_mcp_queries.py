@@ -86,9 +86,6 @@ def _routes():
     )
 
 
-# ── Paths and limits ─────────────────────────────────────────────────────
-
-
 def test_path_matches_modes() -> None:
     assert queries.path_matches("/articles/{id}", "/articles/{article_id}")
     assert queries.path_matches("/users", "/users?x=1")
@@ -127,9 +124,6 @@ def test_unknown_name_hint_suggests_close_names() -> None:
     assert queries.unknown_name_hint("handler", "list_users", ["list_users"]) is None
     assert queries.no_match_hints("/x", "exact", [None]) == ["Try match='suffix' for loose path matching."]
     assert queries.no_match_hints(None, "exact", ["hint"]) == ["hint"]
-
-
-# ── DI ───────────────────────────────────────────────────────────────────
 
 
 def test_di_deps_lists_targets_sorted_with_ids_for_colliding_names() -> None:
@@ -237,9 +231,6 @@ def test_di_reverse_unknown_dependency_suggests_names_and_aliases() -> None:
     assert alias.suggestions == ["_require_list_access"]
 
 
-# ── Routes ───────────────────────────────────────────────────────────────
-
-
 def test_route_match_summary_without_a_query() -> None:
     result = queries.route_match(_routes(), path=None, handler=None, frontend_func=None, match="exact", limit=50)
     assert isinstance(result, queries.RouteSummary)
@@ -314,9 +305,6 @@ def test_frontend_unavailable_diagnostic_lookup() -> None:
     assert found["kind"] == "frontend_unavailable"
 
 
-# ── JSX and symbols ──────────────────────────────────────────────────────
-
-
 def test_jsx_usages_counts_files_across_all_usages_not_the_page() -> None:
     usages = [FakeUsage("a.tsx", 1), FakeUsage("a.tsx", 2), FakeUsage("b.tsx", 3)]
     result = queries.jsx_usages(
@@ -366,9 +354,6 @@ def test_symbol_resolution_carries_completeness_and_frontend_problem() -> None:
     assert result.complete is False
     assert result.frontend_problem == "node not found"
     assert result.analysis["diagnostics"][0]["kind"] == "read_failed"
-
-
-# ── Frontend not analyzed and dependency queries ─────────────────────────
 
 
 def _no_frontend():
@@ -445,9 +430,6 @@ def test_di_reverse_route_count_spans_every_group() -> None:
     limited = queries.di_reverse(_di(), "_get_heartbeat_manager", limit=1)
     assert isinstance(limited, queries.DependencyUsage)
     assert limited.route_count == 2
-
-
-# ── Orphan gaps ──────────────────────────────────────────────────────────
 
 
 def test_orphan_gap_kinds_are_registered_and_the_stage_is_the_routes_scan() -> None:
@@ -665,9 +647,6 @@ def test_an_orphan_list_is_confirmed_unless_an_entry_can_leave_it() -> None:
     missed = _gaps("routes_missed")
     assert (missed.confirmed("backend_only", 2), missed.bound("backend_only", 2)) == (True, "at_least")
     assert [r["kind"] for r in _gaps("calls_missed", "routes_missed").rows("backend_only", "down")] == ["calls_missed"]
-
-
-# ── Docs lookup ──────────────────────────────────────────────────────────
 
 
 @pytest.fixture

@@ -384,9 +384,6 @@ def test_when_the_locked_set_cannot_be_installed_every_line_runs_the_newest_rele
         marker.unlink()
 
 
-# ── The offline spelling against stand-in releases on a local index ─────
-
-
 def _standin_wheel(directory: Path, name: str, version: str, files: dict[str, str], metadata: str = "") -> Path:
     """A pure-Python wheel of ``name`` at ``version`` holding ``files``."""
     dist = f"{name.replace('-', '_')}-{version}"

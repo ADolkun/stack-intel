@@ -346,9 +346,6 @@ def untracked_path(repo: RepoFiles, file: str | None) -> bool:
         return False
 
 
-# ── Drafts ───────────────────────────────────────────────────────────────
-
-
 @dataclass
 class Draft:
     """A reference while it is being resolved; ``freeze`` makes the
@@ -412,9 +409,6 @@ class Draft:
             route=self.route,
             fix=self.fix,
         )
-
-
-# ── Context ──────────────────────────────────────────────────────────────
 
 
 def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozenset[str]:
@@ -804,8 +798,6 @@ def _repo_path(path: str) -> str | None:
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
 
 
-# ── Links ────────────────────────────────────────────────────────────────
-
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
 
 
@@ -980,9 +972,6 @@ class LinkResolver:
         except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no doc
             return None
         return hit.path if hit is not None and hit.page and is_markdown(hit.path) else None
-
-
-# ── Paths ────────────────────────────────────────────────────────────────
 
 
 # An instruction file quotes sample comments (`// Lock order: ...`) as examples of its advice.
@@ -1814,8 +1803,6 @@ def _join_or(items: Sequence[str]) -> str:
     return ", ".join(items[:-1]) + " or " + items[-1]
 
 
-# ── File claims ──────────────────────────────────────────────────────────
-
 _SHOWN_DEFINITIONS = 3
 
 
@@ -1947,9 +1934,6 @@ class FileClaimResolver:
         if not files:
             return None, f"no file {path} (the path check reports it)"
         return next(iter(files)), ""
-
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 
 class _RouteStage(NamedTuple):
@@ -2553,9 +2537,6 @@ class RouteResolver:
         if found is not None:
             return found
         return self._missing(draft, method, f"no live route ends with {tail}")
-
-
-# ── Symbols ──────────────────────────────────────────────────────────────
 
 
 # What every class has without defining it, the same on 3.13 to 3.15: the members of `type` and `object`
@@ -3915,8 +3896,6 @@ class CommandResolver:
             self._folded = {path.lower(): path for path in sorted({*repo.files, *repo.dirs})}
         return self._folded
 
-    # mise ------------------------------------------------------------------
-
     def _owner_tasks(self, owner: str, envs: frozenset[str]) -> _Tasks:
         """The tasks one directory's own config files, file tasks and includes
         define, with ``envs`` the environments the command selects.
@@ -4165,8 +4144,6 @@ class CommandResolver:
 
     def _has_mise(self, owner: str) -> bool:
         return bool(self.ctx.mise_configs.get(owner) or self.ctx.mise_task_files.get(owner))
-
-    # cargo and go -----------------------------------------------------------
 
     def _settle(
         self,

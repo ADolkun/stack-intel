@@ -12,8 +12,6 @@ from stack_intel.make_targets import ordered_targets, read_make_targets
 from stack_intel.mise_tasks import mise_file_from_bytes, ordered_tasks
 from stack_intel.package_manifest import ordered_scripts, package_manager_field
 
-# ── Makefile ─────────────────────────────────────────────────────────────
-
 
 def test_make_targets_keep_the_order_of_their_first_rule() -> None:
     text = "test:\n\tpytest\nlint: ## Run ruff\n\truff check\nbuild: lint test\n"
@@ -58,9 +56,6 @@ def test_a_target_built_from_a_variable_is_listed_by_its_expansion() -> None:
     assert [t.name for t in ordered_targets("NAME = serve\n$(NAME):\n")] == ["serve"]
 
 
-# ── mise ─────────────────────────────────────────────────────────────────
-
-
 def test_mise_tasks_keep_file_order_with_description_and_hide() -> None:
     data = tomllib.loads(
         '[tasks.zeta]\ndescription = "Last   letter"\n\n[tasks.alpha]\nrun = "x"\n\n[tasks.secret]\nhide = true\n'
@@ -86,9 +81,6 @@ def test_a_parsed_mise_config_carries_its_ordered_tasks_and_still_compares_by_it
     assert not isinstance(read, Unreadable)
     assert [t.name for t in read.ordered] == ["b", "a"]
     assert read.tasks == frozenset({"a", "b"})
-
-
-# ── package.json ─────────────────────────────────────────────────────────
 
 
 def test_package_scripts_keep_the_order_the_manifest_writes_them() -> None:

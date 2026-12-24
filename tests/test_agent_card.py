@@ -109,9 +109,6 @@ def lines_only_in(first: str, second: str) -> list[str]:
     return [line for line in first.splitlines() if line not in second.splitlines()]
 
 
-# ── The registry ─────────────────────────────────────────────────────────
-
-
 def test_every_capability_has_providers_and_keys_are_unique() -> None:
     keys = [capability.key for capability in CAPABILITIES]
     assert len(keys) == len(set(keys))
@@ -137,8 +134,6 @@ def test_navigation_rows_cover_python_and_typescript() -> None:
         "nav.rename_impact": "lsp",
     }
 
-
-# ── The routing block ────────────────────────────────────────────────────
 
 ROUTING_FULL = """\
 <!-- stack-intel:begin agents -->
@@ -276,9 +271,6 @@ def test_a_region_without_the_blank_lines_is_still_current() -> None:
     assert doc_regions.same_lines(squeezed, generated.regions[0][1])
 
 
-# ── The cards ────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("form", ["session", "subagent"])
 def test_a_card_stays_within_its_budget(shape: str, form: Form) -> None:
@@ -343,9 +335,6 @@ def test_the_cards_name_the_same_tools_as_the_block() -> None:
         assert f"`{command}`" in agent_card.render_routing(FULL)
 
 
-# ── The MCP instructions ─────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("shape", SHAPES)
 def test_the_instructions_name_every_configured_tool_in_their_first_512_characters(shape: str) -> None:
     cfg = config(shape)
@@ -378,9 +367,6 @@ def test_the_instructions_are_honest_about_what_stays_with_lsp() -> None:
     assert "confirmed" not in agent_card.render_instructions(config("docs-only"))
 
 
-# ── Stability ────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("shape", SHAPES)
 def test_the_texts_are_byte_for_byte_the_same_on_every_run(shape: str) -> None:
     first, second = config(shape), config(shape)
@@ -407,9 +393,6 @@ def test_generated_holds_the_agents_region_and_both_card_files() -> None:
     assert generated.file(agent_card.CARD_SUBAGENT) == agent_card.render_card(FULL, "subagent")
     assert generated.body("routes") is None
     assert generated.file("elsewhere.md") is None
-
-
-# ── The navigation contract ──────────────────────────────────────────────
 
 
 def test_moving_one_navigation_question_to_stack_intel_changes_only_the_navigation_lines() -> None:
@@ -480,9 +463,6 @@ def test_when_both_languages_move_the_navigation_is_one_line_with_both_tools() -
     assert "symbol_refs" in agent_card.tool_names(FULL, both)
 
 
-# ── The launcher ─────────────────────────────────────────────────────────
-
-
 def test_the_launcher_is_the_command_prefix_every_text_shows() -> None:
     cfg = config("backend-and-frontend", '\n[agents]\nlauncher = "uv run stack-intel"\n')
     assert cfg.agents is not None
@@ -527,9 +507,6 @@ def test_a_launcher_that_cannot_sit_in_a_code_span_is_a_config_error(launcher: s
         config("docs-only", f'\n[agents]\nlauncher = "{launcher}"\n')
 
 
-# ── What the texts promise ───────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("state", FLIP_STATES)
 def test_no_text_routes_a_rename_edit_or_promises_a_partial_first_answer(state: str) -> None:
     provides = FLIP_STATES[state]
@@ -554,8 +531,6 @@ def test_doc_refs_is_named_only_where_a_docs_table_exists() -> None:
     assert "doc_refs" in agent_card.tool_names(config("docs-only"))
     assert "doc_refs" in agent_card.tool_names(None)
 
-
-# ── Commands instead of MCP tools ────────────────────────────────────────
 
 # sha256 of each text as 0.3.0rc3 rendered it, plus the Protocol row of a repository with Python and the registry
 # row of one with every table, with the shorter health and JSX briefs of the instructions, except the subagent
@@ -716,9 +691,6 @@ def test_every_command_a_cli_text_names_exists_and_its_shown_arguments_parse() -
             continue
         args = cli.build_parser().parse_args([*argv, "--repo-root", "."])
         assert args.command == argv[0], command
-
-
-# ── The inputs the record holds ──────────────────────────────────────────
 
 
 def _recorded_texts(cfg) -> tuple[str, ...]:

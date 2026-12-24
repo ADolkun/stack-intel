@@ -45,9 +45,6 @@ def pages_of(*routes: JsxElement) -> list[tuple[tuple[str, ...], str, int]]:
     return [(p.segments, p.display, p.line) for p in route_pages(MODULE, routes)]
 
 
-# ── Joining and segments ─────────────────────────────────────────────────
-
-
 def test_a_nested_relative_path_joins_onto_its_parent() -> None:
     assert pages_of(route(1, "/items"), route(2, ":id", ancestor=1), route(3, ":id/edit", ancestor=1)) == [
         (("items",), "/items", 1),
@@ -102,9 +99,6 @@ def test_a_route_whose_path_is_not_a_literal_or_may_be_spread_in_is_reported_as_
         f"{MODULE}:2 a <Route> whose path is not a string literal",
         f"{MODULE}:3 a <Route> whose path is set by spread props",
     ]
-
-
-# ── The provider over a facts cache ──────────────────────────────────────
 
 
 class FakeHelper:
@@ -232,8 +226,6 @@ def test_without_a_public_dir_only_the_routes_are_pages(repo: Path) -> None:
     assert [p.display for p in found.pages] == ["/", "/items"]
 
 
-# ── Against the real helper ──────────────────────────────────────────────
-
 APP = """\
 export const App = () => (
   <Routes>
@@ -293,9 +285,6 @@ def test_the_real_helper_reports_a_route_whose_path_is_not_a_literal(
         f"{MODULE}:4 a <Route> whose path is not a string literal",
         f"{MODULE}:5 a <Route> whose path is set by spread props",
     )
-
-
-# ── The provider for each kind ───────────────────────────────────────────
 
 
 def config_for(pages: str):

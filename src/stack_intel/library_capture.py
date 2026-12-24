@@ -181,9 +181,6 @@ def empty(app: str) -> LibraryCapture:
     return {"format": FORMAT, "app": app, "distributions": {}, "includes": [], "dependencies": [], "callables": {}}
 
 
-# ── Include keys ─────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class IncludeSite:
     """One ``include_router`` call: its line span, its router argument's text and
@@ -222,9 +219,6 @@ def include_sites(tree: ast.Module) -> list[IncludeSite]:
 def include_site_of(tree: ast.Module, call: ast.Call) -> IncludeSite | None:
     """The site of ``call``, one of the ``include_router`` calls of ``tree``."""
     return next((site for node, site in _include_calls(tree) if node is call), None)
-
-
-# ── Reading ──────────────────────────────────────────────────────────────
 
 
 def _fail(where: str, reason: str) -> CaptureFormatError:
@@ -587,9 +581,6 @@ def read(path: Path, root: Path | None = None) -> LibraryCapture:
     ``OSError`` or ``UnicodeDecodeError`` when it cannot be read.
     """
     return loads(read_regular_text(path, root))
-
-
-# ── Writing and comparing ────────────────────────────────────────────────
 
 
 def dumps(capture: LibraryCapture) -> str:

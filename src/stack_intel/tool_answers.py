@@ -142,9 +142,6 @@ def _conditions(data: Mapping[str, Any]) -> limitation_sites.Conditions:
     return found[1]
 
 
-# ── Responses, failures and argument validation ──────────────────────────
-
-
 class ErrorText(str):
     """A rendered error body. Direct callers get the text; the MCP client gets
     it with ``isError=True`` (see `server._tool`).

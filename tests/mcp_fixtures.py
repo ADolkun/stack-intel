@@ -53,9 +53,6 @@ TS_MISSING = f"{TS_DIR}/package.json"
 TS_FIX = FRONTEND_TS_FIX
 
 
-# ── DI JSON v2 ───────────────────────────────────────────────────────────
-
-
 def dep(
     dep_id: str,
     *,
@@ -185,9 +182,6 @@ def di_result(
             },
         },
     )
-
-
-# ── Routes JSON v2 ───────────────────────────────────────────────────────
 
 
 def backend_side(
@@ -376,9 +370,6 @@ def unresolved_app(module: str = "service_backend.main") -> dict:
     )
 
 
-# ── Toolchain ────────────────────────────────────────────────────────────
-
-
 def missing_typescript() -> ToolchainProblem:
     return ToolchainProblem("typescript_not_found", f"{TS_MISSING} not found", TS_MISSING, TS_FIX)
 
@@ -411,9 +402,6 @@ def toolchain(repo_root: Path, *, available: bool = True) -> Toolchain:
         warnings=(),
         repo_root=repo_root,
     )
-
-
-# ── Fake analyzers ───────────────────────────────────────────────────────
 
 
 @dataclass
@@ -623,8 +611,6 @@ class FakeAnalyzers:
         )
 
 
-# ── Repos and runtimes ───────────────────────────────────────────────────
-
 # The layout every runtime fixture repo is configured with; the docs tables
 # follow it (`config_toml`).
 LAYOUT = """\
@@ -775,8 +761,6 @@ def doc_config_of(root: Path) -> DocRefsConfig:
     """The docs settings of the config written in ``root``."""
     return DocRefsConfig.from_config(load_config(root), root)
 
-
-# ── Docs lookup (doc_refs) ───────────────────────────────────────
 
 DOC_LOOKUP_ROUTE_FILE = "backend/service_backend/api/routes/r.py"
 DOC_LOOKUP_OTHER_FILE = "backend/service_backend/other.py"

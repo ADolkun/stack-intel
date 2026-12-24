@@ -427,9 +427,6 @@ def test_text_report_shows_aliases_and_ids_for_colliding_names() -> None:
     assert "Unmounted routes (1), not live" in text
 
 
-# ── CLI ──────────────────────────────────────────────────────────────────
-
-
 def _repo(tmp_path: Path) -> Path:
     return make_repo(tmp_path)
 

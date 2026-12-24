@@ -20,9 +20,6 @@ def lines(root: Path) -> list[str]:
     return [f"{f.file}:{f.line}: {f.message}" for f in report.findings]
 
 
-# ── JSONC ────────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("text", "value"),
     [
@@ -59,8 +56,6 @@ def test_strip_jsonc(text: str, value: object) -> None:
     else:
         assert json.loads(stripped) == value
 
-
-# ── .mcp.json ────────────────────────────────────────────────────────────
 
 VALID_MCP = """\
 {
@@ -201,9 +196,6 @@ def test_a_server_named_like_a_key_is_found_after_the_servers_key(tmp_path: Path
     text = '{\n  "docs": "see mcpServers",\n  "mcpServers": {\n    "docs": {"url": "u"}\n  }\n}\n'
     write(tmp_path / ".mcp.json", text)
     assert [line.split(": ", 1)[0] for line in lines(tmp_path)] == [".mcp.json:4"]
-
-
-# ── .github/mcp.json ─────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -531,8 +523,6 @@ def test_comments_and_trailing_commas_in_an_mcp_file_are_read_and_its_servers_st
     assert lines(tmp_path) == [f"{rel}:5: MCP server 'b' of type 'local' needs a non-blank string 'command'"]
 
 
-# ── .vscode/mcp.json ─────────────────────────────────────────────────────
-
 VALID_VSCODE = """\
 {
   // Servers for this workspace.
@@ -664,8 +654,6 @@ def test_an_input_reference_in_deeply_nested_server_env_is_checked(tmp_path: Pat
         [".vscode/mcp.json:1: MCP server 'a' uses ${input:token} but 'inputs' has no entry with id 'token'"],
     )
 
-
-# ── .github/hooks ────────────────────────────────────────────────────────
 
 HOOKS = ".github/hooks/guard.json"
 

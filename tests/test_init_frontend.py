@@ -109,9 +109,6 @@ def left_out_clients(repo: Path) -> tuple[str, tuple[str, ...]]:
     return row.finding.reason, row.lines
 
 
-# ── [frontend] ───────────────────────────────────────────────────────────
-
-
 def test_a_plain_tsconfig_is_the_tsconfig(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", {**frontend_files(), "web/package-lock.json": "{}\n"})
     assert frontend(repo) == FrontendConfig("web", "web/tsconfig.json", "web/package-lock.json", (), PagesConfig())
@@ -509,9 +506,6 @@ def test_public_without_a_framework_that_serves_it_is_left_out(isolated: Path) -
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
     assert "web/public/ is not read as pages, because no dependency serves it at the site root." in note_texts(row)
-
-
-# ── [[frontend.clients]] ─────────────────────────────────────────────────
 
 
 def test_fetch_whose_calls_match_routes_is_kept(with_toolchain: Path) -> None:
@@ -3844,8 +3838,6 @@ def test_a_frontend_picked_at_the_question_gets_the_client_proven_against_it_in_
     assert written.frontend.root == "web"
     assert written.frontend.clients == (FETCH_CLIENT,)
 
-
-# ── An existing config ───────────────────────────────────────────────────
 
 HAND_BACKEND = '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n'
 HAND_FRONTEND = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'

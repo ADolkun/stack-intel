@@ -136,9 +136,6 @@ _RESIDUAL_ORDER: tuple[tuple[nav.ResidualStatus, nav.Reason], ...] = (
 )
 
 
-# ── Scan ─────────────────────────────────────────────────────────────────
-
-
 @dataclass
 class _File:
     """One file that spells the name, as this module reads it: lines end at ``\\r\\n``, ``\\n`` or
@@ -311,9 +308,6 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
             found.files[rel] = entry
     found.unread = tuple(unread)
     return found
-
-
-# ── The helper ───────────────────────────────────────────────────────────
 
 
 def config_files(root: Path, frontend_root: str, tsconfig: str | None, visible: Collection[str]) -> list[str]:
@@ -496,9 +490,6 @@ def _fallback(
     for site in extra:
         sites.setdefault((site.file, site.line, site.column), site)
     return tuple(sites[key] for key in sorted(sites)), left_out
-
-
-# ── One call ─────────────────────────────────────────────────────────────
 
 
 @dataclass

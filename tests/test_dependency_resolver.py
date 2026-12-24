@@ -64,9 +64,6 @@ def _module_name(rel: str) -> str:
     return ".".join(parts)
 
 
-# ── NameResolver double ──────────────────────────────────────────────────
-
-
 class FakeSources:
     """Parsed modules keyed by dotted name; ``rel`` is ``backend/<path>``."""
 
@@ -191,9 +188,6 @@ class FakeResolver:
         return Unknown("not modelled", "sequence")
 
 
-# ── Fixtures ─────────────────────────────────────────────────────────────
-
-
 @dataclass
 class Analysis:
     resolver: DependencyResolver
@@ -255,9 +249,6 @@ def ids(uses: list[DepUse]) -> list[str]:
 
 def summary(uses: list[DepUse]) -> list[tuple]:
     return [(u.param, u.target.id, u.target.kind, u.display, u.alias, u.marker, u.via) for u in uses]
-
-
-# ── Markers ──────────────────────────────────────────────────────────────
 
 
 def test_security_and_depends_markers_in_every_position(analyze) -> None:
@@ -335,7 +326,7 @@ def test_dependency_keyword_and_bare_depends_use_the_annotation(analyze) -> None
     assert [p[0] for p in a.problems()] == ["unresolved_dependency"]
 
 
-# ── Annotated: last marker wins (oracle case c17) ────────────────────────
+# Annotated: last marker wins (oracle case c17)
 
 
 def test_only_the_last_fastapi_marker_in_annotated_counts(analyze) -> None:
@@ -502,9 +493,6 @@ def test_a_name_bound_to_a_marker_counts_as_the_marker(analyze) -> None:
         }
     )
     assert ids(a.params("pkg.a", "handler")) == ["pkg.deps:get_user"]
-
-
-# ── Callable kinds and identity ──────────────────────────────────────────
 
 
 def test_import_aliases_and_module_attributes_reach_the_definition(analyze) -> None:
@@ -1052,9 +1040,6 @@ def test_a_captured_security_binding_takes_the_capture(analyze) -> None:
     assert resolver.problems == ()
 
 
-# ── Route layers, order and closures ─────────────────────────────────────
-
-
 def _route(a: Analysis, module: str, handler: str, layers: tuple[DepLayer, ...]) -> LiveRoute:
     fn = a.function(module, handler)
     return LiveRoute(
@@ -1239,9 +1224,6 @@ def test_an_external_object_has_one_id_however_it_is_imported(analyze) -> None:
         ("unresolved_dependency", "backend/pkg/c.py"),
         ("unresolved_dependency", "backend/pkg/c.py"),
     ]
-
-
-# ── What FastAPI calls: factories, wrappers, partials, dataclasses ───────
 
 
 def test_a_factory_result_is_identified_as_what_it_returns(analyze) -> None:

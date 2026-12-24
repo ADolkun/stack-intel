@@ -89,9 +89,6 @@ def events(tmp_path: Path, source: str) -> list:
     return list(RouterBases(module_of(tmp_path, source)).events)
 
 
-# ── Which bases are routers ─────────────────────────────────────────────
-
-
 def test_route_decorators_register_only_on_routers(tmp_path: Path) -> None:
     """``@not_a_router.get("/x")`` registered a route. Only a base bound to
     ``APIRouter(...)``/``FastAPI(...)`` counts; an import the analysis cannot
@@ -280,9 +277,6 @@ def test_global_router_costs_the_prefix_only_when_assigned(tmp_path: Path) -> No
     assert rows == [("GET", "/b/a", "b"), ("GET", "/m/a", "c"), ("GET", "/r/a", "a")]
     assert limits == [("unresolved_route_router", 23)]
     assert guards(model) == [("/b/a", ["auth"]), ("/m/a", []), ("/r/a", ["auth"])]
-
-
-# ── Blocks that never run, or run later ─────────────────────────────────
 
 
 def test_type_checking_blocks_register_no_routes(tmp_path: Path) -> None:
@@ -552,9 +546,6 @@ def test_parameter_shadowing_a_router_registers_nothing_known(tmp_path: Path) ->
     assert limits == []
 
 
-# ── Methods and labels ──────────────────────────────────────────────────
-
-
 def test_api_route_registers_one_route_per_method(tmp_path: Path) -> None:
     """``api_route`` defaults ``methods`` to GET and upper-cases the rest;
     ``dependencies=`` guards every method; non-literal methods are reported.
@@ -609,9 +600,6 @@ def test_route_limitations_survive_deep_attribute_chains(tmp_path: Path) -> None
     assert limits == [("unresolved_route_router", 3)]
     (message,) = [p.message for p in model.limitations if p.kind == "unresolved_route_router"]
     assert message.startswith("@x.x.x.….x.x.get(...) on a()")
-
-
-# ── Robustness ──────────────────────────────────────────────────────────
 
 
 def test_long_elif_chains_do_not_crash_the_replay(tmp_path: Path) -> None:
@@ -690,9 +678,6 @@ def _bindings_before(block: str) -> Callable[[int], str]:
 )
 def test_router_replay_branches_stay_linear(make: Callable[[int], str], n: int) -> None:
     scaling_check.assert_scales_linearly(make, _replay, n)
-
-
-# ── Events and contexts ─────────────────────────────────────────────────
 
 
 def test_events_carry_their_execution_context(tmp_path: Path) -> None:
@@ -856,9 +841,6 @@ def test_a_replay_failure_is_an_analysis_problem(tmp_path: Path, monkeypatch: py
     assert [(p.kind, p.step, p.file) for p in analysis.facts.problems] == [
         ("analysis_failed", "analyze module", "pkg/r.py")
     ]
-
-
-# ── Prefilter ───────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(

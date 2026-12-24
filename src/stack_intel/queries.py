@@ -36,9 +36,6 @@ MATCH_MODES = ("exact", "suffix", "contains", "auto")
 VIA_ORDER = ("direct", "route decorator", "router", "app")
 
 
-# ── Limits ───────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Page[T]:
     """The rows shown after a limit, plus how many matched in total."""
@@ -58,9 +55,6 @@ def bounded[T](items: list[T], limit: int | None) -> tuple[list[T], int]:
 def page[T](items: list[T], limit: int | None) -> Page[T]:
     visible, omitted = bounded(items, limit)
     return Page(visible, len(items), omitted)
-
-
-# ── Suggestions ──────────────────────────────────────────────────────────
 
 
 def close_names(name: str, known: Iterable[str]) -> list[str]:
@@ -98,8 +92,6 @@ def no_match_hints(path: str | None, match: str, unknown: list[str | None]) -> l
         hints.append("Try match='suffix' for loose path matching.")
     return hints
 
-
-# ── Limitations that belong to an answer ─────────────────────────────────
 
 # What an answer is about. A limitation is shown with an answer when its kind
 # can change an answer of that type (`RELEVANT_KINDS`), when it sits on the
@@ -471,9 +463,6 @@ def _backend_rows(data: Mapping, sides: Iterable[Mapping]) -> list[Mapping]:
     return [known.get(_row_key(side), side) for side in sides]
 
 
-# ── Path matching ────────────────────────────────────────────────────────
-
-
 def _params_blank(text: str) -> str:
     return route_paths.PARAM_RE.sub("{}", text)
 
@@ -509,9 +498,6 @@ def path_matches(query: str, *candidates: str, match: str = "exact") -> bool:
     raise ValueError(f"match {match!r} is not one of {MATCH_MODES}")
 
 
-# ── DI labels ────────────────────────────────────────────────────────────
-
-
 def dep_labels(dependency_functions: Mapping[str, Mapping]) -> dict[str, str]:
     """id -> short name, or the full id where two targets share a name."""
     counts: dict[str, int] = {}
@@ -524,9 +510,6 @@ def dep_labels(dependency_functions: Mapping[str, Mapping]) -> dict[str, str]:
 
 def _labels_for(ids: Iterable[str], labels: Mapping[str, str]) -> list[str]:
     return [labels.get(i, i) for i in ids]
-
-
-# ── DI: di_deps ──────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -620,9 +603,6 @@ def di_deps(
     files = {functions[d]["file"] for r in visible for d in r["all_deps"] if functions.get(d, {}).get("file")}
     found = scoped(data, route_scope(data, {DEPENDENCY}, visible, files), conditions)
     return DiRouteSelection(query=query, routes=Page(rows, len(matches), omitted), hints=[], relevance=found)
-
-
-# ── DI: di_reverse ───────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -805,9 +785,6 @@ def di_reverse(
     )
 
 
-# ── Routes: route_match ──────────────────────────────────────────
-
-
 def frontend_unavailable_diagnostic(data: Mapping) -> Mapping | None:
     for diag in data.get("diagnostics", []):
         if diag.get("kind") == "frontend_unavailable":
@@ -843,8 +820,6 @@ FRONTEND_SUMMARY_KEYS = (
     "coverage_pct",
 )
 
-
-# ── Routes: what an orphan claim rests on ────────────────────────────────
 
 # `route_map.STAGE`: every finding of the frontend routes scan carries it; the
 # backend model's findings carry their own stages.
@@ -1389,9 +1364,6 @@ def _route_no_match_hints(data: Mapping, query: RouteQuery) -> list[str]:
     )
 
 
-# ── Routes: route_unmatched ──────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class UnmatchedRoutes:
     """Orphans per requested side; a side that was not requested is None.
@@ -1428,9 +1400,6 @@ def route_unmatched(
         string_referenced=named,
         relevance=scoped(data, scope, conditions),
     )
-
-
-# ── JSX usage ────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -1482,9 +1451,6 @@ def jsx_usages(
         problems=rows,
         complete=not any(p.get("category") for p in rows),
     )
-
-
-# ── Symbol resolution ────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -1554,9 +1520,6 @@ def symbol_resolution(
         problems=problem_dicts(result.problems),
         frontend_problem=frontend_problem,
     )
-
-
-# ── Protocol implementers ────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -2093,9 +2056,6 @@ def framework(
     )
 
 
-# ── route_match consumers ────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Consumers:
     """Who uses the functions around a `route_match` answer's pairs. ``earlier``: the pairs that fit
@@ -2128,9 +2088,6 @@ def consumers_plan(result: RouteMatchResult, data: Mapping, conditions: Conditio
     files = {m["frontend"]["file"] for m in earlier}
     relevance = scoped(data, route_scope(data, {ROUTE}, rows, files, [b["path"] for b in rows]), conditions)
     return Consumers(tuple(earlier), relevance, CallIndex(data))
-
-
-# ── Registry keys ────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)

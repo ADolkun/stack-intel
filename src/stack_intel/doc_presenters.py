@@ -15,8 +15,6 @@ from stack_intel.presenters import Body, fit_rows, incomplete_banner, omitted_no
 from stack_intel.queries import Page
 from stack_intel.terminal import printable
 
-# ── Docs check ───────────────────────────────────────────────────────────
-
 
 def _finding_line(finding: Any) -> str:
     fix = f". Fix: {finding.fix}" if finding.fix else ""
@@ -71,9 +69,6 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
         },
     }
     return Body("\n".join(_finding_line(f) for f in result.findings), payload, relevance=result.relevance)
-
-
-# ── Docs lookup ──────────────────────────────────────────────────────────
 
 
 # What selects fewer rows in a docs lookup.

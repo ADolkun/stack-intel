@@ -122,9 +122,6 @@ class ModuleSource(Protocol):
     def module(self, name: str) -> PyModule | None: ...
 
 
-# ── Internal shapes ──────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Params:
     """A callable whose parameters FastAPI reads."""
@@ -308,8 +305,6 @@ class DependencyResolver:
         self._problems: list[Problem] = []
         self._problem_keys: set[tuple[str, str | None, int | None, str]] = set()
 
-    # ── Public API ───────────────────────────────────────────────────────
-
     @property
     def problems(self) -> tuple[Problem, ...]:
         return tuple(self._problems)
@@ -420,8 +415,6 @@ class DependencyResolver:
             )
             return None
         return self._use_from_marker(marker, via=via, param=param, type_expr=None)
-
-    # ── Parameters ───────────────────────────────────────────────────────
 
     def _param_uses(self, params: _Params) -> list[DepUse]:
         bound = {b.name: b for b in params.bound_keywords}
@@ -661,8 +654,6 @@ class DependencyResolver:
             bound_to=_text(node),
         )
 
-    # ── The library capture ──────────────────────────────────────────────
-
     def _filled_binding(self, binding: DepTarget) -> DepTarget | None:
         """``binding`` with the sub-dependencies the capture records for it, or None
         when there is no usable entry.
@@ -836,8 +827,6 @@ class DependencyResolver:
             for value in self._returned_values(node)
         )
 
-    # ── Annotations and markers ──────────────────────────────────────────
-
     def _annotation(self, module: str, expr: ast.expr | None, ctx: ast.AST, *, depth: int, top: bool) -> _Annotation:
         if expr is None:
             return _Annotation((), None, None, module)
@@ -913,8 +902,6 @@ class DependencyResolver:
                 if isinstance(loc.node, ast.expr):
                     return self._marker_of_value(loc.module, loc.node, loc.node, depth + 1)
         return None
-
-    # ── Callables ────────────────────────────────────────────────────────
 
     def _classify(
         self, module: str, expr: ast.AST, ctx: ast.AST, *, alias: str | None, depth: int
@@ -1482,8 +1469,6 @@ class DependencyResolver:
                         return found
         return None
 
-    # ── Name resolution with function and class scopes ───────────────────
-
     def _targets(self, module: str, expr: ast.expr, ctx: ast.AST, *, depth: int) -> list[_Resolved]:
         if depth > MAX_DEPTH:
             return [Unknown("depth", _text(expr))]
@@ -1683,8 +1668,6 @@ class DependencyResolver:
             index = _ModuleIndex(mod, parents, top_index)
         self._index[module] = index
         return index
-
-    # ── Problems ─────────────────────────────────────────────────────────
 
     def _file(self, module: str) -> str | None:
         mod = self._sources.module(module)

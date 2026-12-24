@@ -112,8 +112,6 @@ def qualifiers(name: str) -> list[str]:
     return _PARTS_RE.split(name)[:-1]
 
 
-# ── Cues that a sentence is no claim of where a name lives now ───────────
-
 _NEGATIONS = frozenset({"not", "no", "never", "nor", "without", "cannot", "neither", "none", "longer", "instead"})
 _HISTORY = frozenset(
     {
@@ -285,7 +283,6 @@ def history_doc(doc: str, headings: Sequence[str]) -> str | None:
     return None
 
 
-# ── The proof that a file does not hold a name ───────────────────────────
 #
 # A name's absence from a file is proof only when the file is closed: nothing in it can expose
 # a name it never spells as a word. The openers below are the constructs that can, per language.

@@ -27,9 +27,6 @@ def _write(path: Path, text: str = "x\n") -> Path:
     return path
 
 
-# ── ts_bridge: discovery with fakes ──────────────────────────────────────
-
-
 def _env(tmp_path: Path, extra: Mapping[str, str] | None = None) -> dict[str, str]:
     """An environment whose cache is private to the test."""
     return {ts_bridge.CACHE_ENV: str(tmp_path / "cache"), **(extra or {})}
@@ -494,9 +491,6 @@ def test_helper_files_and_digest() -> None:
     assert ts_bridge.helper_digest() == ts_bridge.helper_digest()
 
 
-# ── ts_bridge: run_helper failure steps ──────────────────────────────────
-
-
 def _available_toolchain(tmp_path: Path) -> ts_bridge.Toolchain:
     return ts_bridge.Toolchain(
         runtime="/usr/local/bin/node",
@@ -685,9 +679,6 @@ def test_run_helper_refuses_an_unavailable_toolchain(tmp_path: Path) -> None:
         ts_bridge.run_helper(tc, "facts", {}, timeout_s=1, run=_fake_run())
     assert info.value.problem is problem
     assert str(info.value) == f"nothing on PATH. Fix: {ts_bridge.RUNTIME_FIX}"
-
-
-# ── The real helper ──────────────────────────────────────────────────────
 
 
 def _node_raw(toolchain: ts_bridge.Toolchain, body: bytes) -> subprocess.CompletedProcess:
@@ -1136,9 +1127,6 @@ def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(typescript_to
     response = ts_bridge.run_helper(tc, "facts", {"files": [str(source)]}, timeout_s=ts_bridge.FACTS_TIMEOUT_S)
     assert [f["status"] for f in response["files"]] == ["ok"]
     assert log.read_text().splitlines()[-1].endswith(str(ts_bridge.HELPER)), "the wrapper started the helper"
-
-
-# ── Node.js or Bun ───────────────────────────────────────────────────────
 
 
 def _on_path(**found: str):

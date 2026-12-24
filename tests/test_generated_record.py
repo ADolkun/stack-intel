@@ -92,9 +92,6 @@ def entries(root: Path) -> dict[str, str]:
     return generated_record.read(root, {RECORD})
 
 
-# ── Verdicts ─────────────────────────────────────────────────────────────
-
-
 def test_current_recorded_text_is_ok_without_a_note(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = make_repo(tmp_path)
     sync(root)
@@ -258,9 +255,6 @@ def test_current_text_without_a_record_is_a_note(tmp_path: Path, capsys: pytest.
     assert err == generated_record.unrecorded_note([generated_record.text_name(key) for key in names], FIX) + "\n"
 
 
-# ── What doc-sync writes ─────────────────────────────────────────────────
-
-
 def test_doc_sync_writes_the_texts_and_the_record_and_a_second_run_writes_nothing(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     code, out, err = sync(root)
@@ -364,8 +358,6 @@ def test_a_release_that_changes_a_default_reads_text_of_the_old_default_as_anoth
     assert (code, out) == (0, "")
     assert f"AGENTS.md:3: {NOTE.replace('run stack-intel', 'run uvx stack-intel')}" in notes(err)
 
-
-# ── A launcher at another release ────────────────────────────────────────
 
 RC6 = "uvx -p 3.14 'stack-intel[locked]@0.3.0rc6'"
 

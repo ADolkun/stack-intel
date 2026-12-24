@@ -57,9 +57,6 @@ from stack_intel.repo_files import list_repo_files
 PAGES = NextAppPages("frontend", "frontend/public")
 
 
-# ── Fixture repository ───────────────────────────────────────────────────
-
-
 def _parents(path: str) -> set[str]:
     out = set()
     parent = os.path.dirname(path)
@@ -229,9 +226,6 @@ def one(report: doc_refs.DocReport, kind: str, doc: str = "docs/a.md") -> Refere
     return found[0]
 
 
-# ── Links and anchors ────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("markdown", "status", "detail"),
     [
@@ -334,9 +328,6 @@ def test_link_into_uninitialized_submodule_is_not_checked(tmp_path: Path) -> Non
     assert (link.status, link.checked) == ("not_checked", False)
     assert [p.kind for p in report.limitations] == ["submodule_missing"]
     assert report.complete
-
-
-# ── Paths ────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -607,9 +598,6 @@ def test_a_long_token_of_suffix_characters_is_split_in_linear_time(token: str, p
     assert time.perf_counter() - started < 1.0
     assert parsed is not None
     assert parsed.path == path
-
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -1126,9 +1114,6 @@ def test_segment_matching() -> None:
     assert match_segments(("files", CATCH), ("files", PARAM, "raw")) == "exact"
     assert match_segments(("files", CATCH), ("files",)) is None
     assert match_segments(("files", CATCH_OPT), ("files",)) == "exact"
-
-
-# ── Symbols ──────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -1781,9 +1766,6 @@ def test_camel_case_humps() -> None:
     assert not is_camel_case("Appointment")
     assert not is_camel_case("JSON")
     assert not is_camel_case("UPPER_SNAKE")
-
-
-# ── Commands: package.json scripts ───────────────────────────────────────
 
 
 def _manifest(*scripts: str) -> str:
@@ -2681,8 +2663,6 @@ def test_an_ignore_entry_counts_as_used_for_an_unchecked_command(tmp_path: Path)
     assert [f for f in report.findings() if f.kind == "ignore"] == []
 
 
-# ── Scope rules ──────────────────────────────────────────────────────────
-
 MIXED_DOC = "[x](gone.md)\n\n`backend/gone.py` `GET /gone` `_gone()`\n"
 
 
@@ -2728,9 +2708,6 @@ def test_glob_semantics() -> None:
     assert not glob_match("tools/a/b/README.md", "tools/*/README.md")
     assert glob_match("frontend/app/[id]/page.tsx", "frontend/app/[id]/*.tsx")
     assert not glob_match("frontend/app/i/page.tsx", "frontend/app/[id]/*.tsx")
-
-
-# ── Config ───────────────────────────────────────────────────────────────
 
 
 def disk_config(root: Path, **overrides: Any) -> doc_refs.DocRefsConfig:
@@ -2859,8 +2836,6 @@ def test_an_ignore_entry_names_a_link_as_written_or_decoded(tmp_path: Path, writ
     assert ref_findings(report) == []
 
 
-# ── Route prefixes ───────────────────────────────────────────────────────
-
 PREFIXED_ROUTES: list[dict[str, Any]] = [
     {"kind": "http", "file": "backend/app.py", "handler": h, "line": n, "method": m, "path": path}
     for n, (m, path, h) in enumerate(
@@ -2943,9 +2918,6 @@ def test_a_page_named_as_written_beats_a_route_that_needs_the_prefix(tmp_path: P
         ("/accounts", "frontend", "/accounts"),
         ("GET /accounts", "ok", "GET /api/accounts"),
     ]
-
-
-# ── Frontend pages ───────────────────────────────────────────────────────
 
 
 def test_next_app_pages_are_found_under_the_configured_directory() -> None:
@@ -3034,8 +3006,6 @@ def test_available_pages_keep_a_missing_mention_missing(tmp_path: Path) -> None:
     assert one(report, "route").status == "missing"
 
 
-# ── Path bases ───────────────────────────────────────────────────────────
-
 SERVER_LAYOUT = """\
 [backend]
 root = "server"
@@ -3069,9 +3039,6 @@ def test_paths_resolve_against_the_configured_roots_and_package(tmp_path: Path) 
     ]
 
 
-# ── Optional reachability ────────────────────────────────────────────────
-
-
 def test_a_config_without_reachability_has_no_orphan_check(tmp_path: Path) -> None:
     cfg = doc_config(reachability=None)
     assert cfg.reachability is None
@@ -3082,9 +3049,6 @@ def test_a_config_without_reachability_has_no_orphan_check(tmp_path: Path) -> No
     assert report.inbound["docs/b.md"] == (("docs/README.md", 1),)
     assert [(f.file, f.kind) for f in report.findings()] == [("docs/a.md", "route")]
     assert report.complete
-
-
-# ── Orphans and inbound links ────────────────────────────────────────────
 
 
 def test_orphans_and_reachability(tmp_path: Path) -> None:
@@ -3223,9 +3187,6 @@ def test_directory_link_fragment_is_checked_against_its_landing_page(tmp_path: P
     ]
 
 
-# ── Findings and line numbers ────────────────────────────────────────────
-
-
 def test_findings_are_sorted_with_exact_lines(tmp_path: Path) -> None:
     doc = """
     # Title
@@ -3274,8 +3235,6 @@ def test_a_code_file_that_does_not_parse_is_one_limitation_on_every_report(tmp_p
         assert report.complete
         assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "backend/broken.py")]
 
-
-# ── Code files that cannot be parsed or decoded ──────────────────────────
 
 # Neither parses: a template that only looks like Python, and a file with a syntax error.
 _BROKEN_FILES: dict[str, str] = {
@@ -3555,9 +3514,6 @@ def test_a_code_file_that_cannot_be_read_still_makes_the_report_incomplete(
     report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
     assert not report.complete
     assert [(p.kind, p.file) for p in report.diagnostics] == [("read_failed", "backend/util.py")]
-
-
-# ── Checkouts: qualified names and paths written from elsewhere ──────────
 
 
 def _checkout_report(
@@ -3874,9 +3830,6 @@ def test_braces_mixing_files_and_globs_need_each_file_and_one_glob_match(
     )
 
 
-# ── Caches ───────────────────────────────────────────────────────────────
-
-
 def _counting(monkeypatch: pytest.MonkeyPatch, name: str) -> list[str]:
     calls: list[str] = []
     real = getattr(doc_refs, name)
@@ -3996,8 +3949,6 @@ def test_symbol_rows_accept_index_pairs() -> None:
         ("b", "frontend/b.ts", 1, "typescript"),
     ]
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 FRONTEND_LAYOUT = '[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n\n'
 BACKEND_LAYOUT = '[backend]\nroot = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n\n'
@@ -4408,8 +4359,6 @@ def test_a_changelog_still_fails_a_broken_link(tmp_path: Path) -> None:
     report = build(tmp_path, {"docs/CHANGELOG.md": "# C\n\nSee [x](gone.md).\n"})
     assert [(f.kind, f.text) for f in ref_findings(report)] == [("link", "gone.md")]
 
-
-# ── Root catch-all routes ────────────────────────────────────────────────
 
 CATCH_ALL_ROUTES: list[dict[str, Any]] = [
     {"kind": "http", "file": "backend/app.py", **row}

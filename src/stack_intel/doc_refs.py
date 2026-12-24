@@ -208,9 +208,6 @@ class NotLoaded(Exception):
         super().__init__(f"{doc}:{line} reads the {table}, which were not loaded for this report")
 
 
-# ── Cache ────────────────────────────────────────────────────────────────
-
-
 @dataclass
 class _Entry:
     stamp: FileStamp
@@ -780,9 +777,6 @@ class DocIndex:
             return Loaded(routes, symbols)
 
 
-# ── Report ───────────────────────────────────────────────────────────────
-
-
 _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
 # Config and recipe fences, which a tool's manual fills with the reader's own paths; `mise-toml` is a dialect.
 _EXAMPLE_FENCE_LANGUAGES = frozenset({"toml", "yaml", "yml", "json", "jsonc", "json5", "just", "make", "makefile"})
@@ -1236,8 +1230,6 @@ class _Run:
             self.task_file,
         )
 
-    # Inputs ----------------------------------------------------------------
-
     def remotes(self) -> frozenset[str]:
         if self._remotes is None:
             self._remotes = remote_slugs(self.repo.repo_root)
@@ -1486,8 +1478,6 @@ class _Run:
         """The top-level names of the Python `code_files`, read with the words."""
         self.words()
         return self._modules
-
-    # Build -----------------------------------------------------------------
 
     @staticmethod
     def _captured_mounts(route_limitations: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
@@ -2239,8 +2229,6 @@ class _Run:
                 draft.set("local_only", "ignored by git, so it exists only locally")
             draft.pending = ()
 
-    # Reachability ----------------------------------------------------------
-
     def _inbound(self, scope: Sequence[str]) -> dict[str, tuple[tuple[str, int], ...]]:
         inbound: dict[str, list[tuple[str, int]]] = {}
         for doc in scope:
@@ -2271,8 +2259,6 @@ class _Run:
                     reached.add(target)
                     queue.append(target)
         return reached
-
-    # Ignore entries --------------------------------------------------------
 
     @staticmethod
     def _names(entry: DocIgnore, draft: Draft) -> bool:

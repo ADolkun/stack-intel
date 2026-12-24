@@ -545,9 +545,6 @@ def test_load_config_error_names_the_file_as_given(tmp_path: Path) -> None:
     assert str(caught.value) == f"{bad}: unknown key 'colour' in [backend]"
 
 
-# ── config-check ─────────────────────────────────────────────────────────
-
-
 def create_configured_paths(repo: Path, text: str) -> None:
     """A git work tree holding every path ``text`` names: a file, or a file inside a directory key."""
     git_init(repo)
@@ -692,9 +689,6 @@ def test_outside_a_git_work_tree_needs_a_repo_root(
     monkeypatch.chdir(plain)
     assert cli.main(["config-check"]) == 2
     assert "pass --repo-root" in capsys.readouterr().err
-
-
-# ── command table ────────────────────────────────────────────────────────
 
 
 class _FakeCommand(types.ModuleType):
@@ -885,9 +879,6 @@ def test_a_rule_may_turn_every_check_off() -> None:
     assert docs.rules[0].checks == ()
 
 
-# ── [agents] ─────────────────────────────────────────────────────────────
-
-
 def test_an_empty_agents_table_takes_the_defaults() -> None:
     assert parse(MINIMAL_CONFIG + "\n[agents]\n").agents == config.AgentsConfig((), False, None)
 
@@ -999,8 +990,6 @@ def test_agents_skill_dirs_reject_the_repository_root(root: str) -> None:
         "cfg.toml: 'skill_dirs' in [agents]: '.' is the repository root; list the directory holding the skills"
     )
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 NOTHING = (
     "cfg.toml: the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "

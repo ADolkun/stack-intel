@@ -475,8 +475,6 @@ def test_the_fact_store_round_trips_every_shape() -> None:
     assert fact_store.decoder(py_members.FileShapes)(fact_store.encoder(py_members.FileShapes)(found)) == found
 
 
-# ── The symbol index ─────────────────────────────────────────────────────
-
 MIXED = (
     "import asyncio\n"
     "import typing as t\n"

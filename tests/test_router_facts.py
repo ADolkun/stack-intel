@@ -55,9 +55,6 @@ CORPUS = {**CASES, **DEPENDENCY_CASES}
 LAZY_KEYWORD = sys.version_info >= (3, 15)
 
 
-# ── Signatures ───────────────────────────────────────────────────────────
-
-
 def plain(v: object) -> object:
     if isinstance(v, ast.AST):
         return (
@@ -95,9 +92,6 @@ def signature(model: Any) -> tuple:
 
 def digest_of(sig: tuple) -> str:
     return hashlib.sha256(repr(sig).encode()).hexdigest()
-
-
-# ── Trees and builds ─────────────────────────────────────────────────────
 
 
 @dataclasses.dataclass(frozen=True)
@@ -221,9 +215,6 @@ def _case_app(app: str) -> App:
     return App(app.split(".", 1)[0], app)
 
 
-# ── The FastAPI corpus ───────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(("index", "case_id"), list(enumerate(sorted(CORPUS))))
 def test_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_path: Path, index: int, case_id: str) -> None:
     """Every case warm, and one edit of it in one mode, both rotating with the
@@ -251,8 +242,6 @@ def test_every_edit_of_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_
         taken = both_directions(tmp_path, app, case.files, changed)
         assert all(taken.values()), (label, taken)
 
-
-# ── Backend changes ──────────────────────────────────────────────────────
 
 PREFIXES = 'PREFIX = "/extra"\n'
 EXTRA_ROUTER = """\
@@ -483,8 +472,6 @@ def test_an_import_root_moved_shares_the_modules_and_gives_each_its_new_path(tmp
     assert builder._modules.stats.shared == len(got.sources.modules)
 
 
-# ── Lazy imports ─────────────────────────────────────────────────────────
-
 LAZY_MAIN = (
     "__lazy_modules__ = ['service_backend.api.later']\n"
     "from fastapi import FastAPI\n"
@@ -617,9 +604,6 @@ def test_the_build_lazy_tests_hold_for_lazy_source_read_through_the_store(
     getattr(test_router_graph, name)(tmp_path=tmp_path, **params)
 
 
-# ── What is stored ───────────────────────────────────────────────────────
-
-
 def test_rows_are_keyed_by_reader_module_and_flag_and_hold_no_path(tmp_path: Path) -> None:
     root = write_tree(tmp_path / "tree", BASE)
     BACKEND.builder(root, fact_store.shared(root)).build()
@@ -653,9 +637,6 @@ def test_a_module_with_a_problem_is_never_stored_and_is_analyzed_again(
     assert not store_rows(f"extractor = '{router_facts.ANALYSIS} service_backend.api.items 0'")
     model = BACKEND.fresh(tmp_path / "tree")
     assert any("analysis_failed" in repr(problem) for problem in model[6])
-
-
-# ── Failure modes: each gives the output of a build without the store ────
 
 
 def _warm(root: Path, app: App = BACKEND) -> tuple[tuple, router_facts.Stats]:
@@ -959,8 +940,6 @@ def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path, monkeypatch
         fact_store.close_shared()
 
 
-# ── Other processes ──────────────────────────────────────────────────────
-
 CHILD = """\
 import json, os, signal, sys
 from pathlib import Path
@@ -1054,9 +1033,6 @@ def test_two_writers_at_once(tmp_path: Path) -> None:
     got, stats = _warm(root)
     assert digest_of(got) == expected
     assert stats.summaries_loaded > 0
-
-
-# ── Through the runtime: the docs check, the base build and a reset ─────
 
 
 @pytest.fixture
@@ -1202,9 +1178,6 @@ def test_the_runtime_builds_the_base_on_its_own_builder(checkout: Checkout, anal
 
 def _rels(root: Path) -> Iterator[str]:
     return (p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
-
-
-# ── Route rows from `capture --if-stale` ─────────────────────────────────
 
 
 @pytest.fixture

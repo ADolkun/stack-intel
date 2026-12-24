@@ -166,9 +166,6 @@ def _line_of(data: bytes, position: int) -> int:
     return data.count(b"\n", 0, position) + 1
 
 
-# ── Python ───────────────────────────────────────────────────────────────
-
-
 def _python(data: bytes) -> EnvReads:
     try:
         tree = parse_python(decode_python(data))
@@ -534,8 +531,6 @@ class _PythonReads:
         key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "key"), None)
         self.name(call, key)
 
-
-# ── TypeScript and JavaScript ────────────────────────────────────────────
 
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 _NUMBER = re.compile(r"\d[\w.]*|\.\d[\w]*")

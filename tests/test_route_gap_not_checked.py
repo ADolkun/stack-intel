@@ -278,8 +278,6 @@ def test_the_routes_region_and_a_mention_under_it_agree_on_which_gaps_hide_route
     assert blocked == (checked.status == "not_checked"), (kind, static_files, prefix)
 
 
-# ── StaticFiles: GET and HEAD ────────────────────────────────────────────
-
 LEGACY_ROUTES = [
     {"kind": "http", "file": "backend/app.py", "method": "POST", "path": "/orders", "handler": "make", "line": 1},
     {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/items", "handler": "items", "line": 2},
@@ -366,8 +364,6 @@ def test_a_catch_all_route_and_a_stale_capture_decide_before_a_static_files_moun
     found = verdict(tmp_path / "stale", "GET /zzz", static("", stage=app_routes.STAGE), stale)
     assert (found.status, found.detail) == ("not_checked", "the table is old: recapture")
 
-
-# ── unmounted and ambiguous ──────────────────────────────────────────────
 
 TAILS = [
     {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/a/run", "handler": "a", "line": 1},
@@ -483,8 +479,6 @@ def test_an_ambiguous_tail_stays_failing_under_a_gap_and_a_static_files_mount(tm
     assert verdict(tmp_path / "static", "GET .../run", static(""), routes=TAILS).status == "ambiguous"
 
 
-# ── ambiguous: only a tail that a hidden route could outrank ─────────────
-
 PAGES_ENDING_ALIKE = ["frontend/app/articles/compare/page.tsx", "frontend/app/items/compare/page.tsx"]
 CATCH_ALLS = [
     {"kind": "http", "file": "backend/app.py", "method": "GET", "path": "/files/{p:path}", "handler": "f", "line": 1},
@@ -534,9 +528,6 @@ def test_a_tail_that_literal_routes_share_stays_ambiguous_under_a_gap(tmp_path: 
     assert found.status == "ambiguous"
 
 
-# ── The end of a route and a hidden route outside the gap prefix ─────────
-
-
 def test_a_mention_that_could_be_the_end_of_a_hidden_route_is_covered_by_every_gap(tmp_path: Path) -> None:
     assert verdict(tmp_path / "plain", "GET /zz/items").status == "missing"
     under = verdict(tmp_path / "gap", "GET /zz/items", gap(prefix="/svc"))
@@ -570,9 +561,6 @@ def test_a_static_files_mount_and_the_route_it_stands_for_agree_on_the_end_of_a_
     assert (by_route.status in BROKEN_STATUSES) == (by_mount.status in BROKEN_STATUSES), (by_route, by_mount)
 
 
-# ── A captured app's mounts use the same cover ───────────────────────────
-
-
 def captured_mount(prefix: str) -> dict[str, Any]:
     return gap("asgi_mount", prefix, stage=app_routes.STAGE, file=None, line=None)
 
@@ -600,9 +588,6 @@ def test_a_captured_mount_leaves_a_literal_ambiguity_failing(tmp_path: Path) -> 
     assert verdict(tmp_path / "literal", "GET .../run", captured_mount("/admin"), routes=routes).status == "ambiguous"
     found = verdict(tmp_path / "catch", "GET .../report", captured_mount("/admin"), routes=CATCH_ALLS)
     assert found.status == "not_checked"
-
-
-# ── What a hidden route outside the prefix cannot overturn ───────────────
 
 
 def test_a_word_in_a_parameter_stays_failing_when_the_gap_is_elsewhere(tmp_path: Path) -> None:
@@ -641,8 +626,6 @@ def test_a_gap_below_the_mentions_own_root_cannot_make_it_the_end_of_a_route(tmp
     not_checked(verdict(tmp_path / "unknown", "GET /zz/items", gap(prefix=None)))
     not_checked(verdict(tmp_path / "under", "GET /zz/v1/items", gap(prefix="/zz/v1")))
 
-
-# ── A word in a page's parameter: a hidden route outranks the page ───────
 
 PAGE = {"frontend/app/docs3/[slug]/page.tsx": "export default function Page() { return null; }\n"}
 OTHER = [{**BILLING, "path": "/other"}]

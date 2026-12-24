@@ -376,8 +376,6 @@ def test_a_symlinked_package_gets_the_path_it_is_imported_by(tmp_path: Path) -> 
     assert (code.co_filename, function.co_filename) == (str(link / "mod.py"),) * 2
 
 
-# ── The package itself, in a copy ───────────────────────────────────────
-
 _PROLOGUE = """
 import builtins, importlib.machinery, json, os, sys, hashlib
 from pathlib import Path

@@ -83,9 +83,6 @@ _HTML_HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _BREAKS = frozenset({"softbreak", "hardbreak"})
 
 
-# ── Facts ────────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Heading:
     level: int
@@ -234,9 +231,6 @@ class DocFacts:
     def external_host_at(self, line: int) -> str | None:
         index = bisect.bisect_right(self.sections, line, key=lambda section: section.start_line) - 1
         return self.sections[index].external_host if index >= 0 else None
-
-
-# ── GitHub slugs ─────────────────────────────────────────────────────────
 
 
 def github_slug(text: str) -> str:
@@ -608,9 +602,6 @@ def match_anchor(fragment: str, anchors: Iterable[str]) -> bool:
     return bool(wanted) and wanted in (anchors if isinstance(anchors, (set, frozenset)) else set(anchors))
 
 
-# ── HTML attributes ──────────────────────────────────────────────────────
-
-
 class _HtmlScan(HTMLParser):
     """Collects ``href``/``src`` and ``id``/``name`` attribute values with their
     1-based line within the fed snippet. Comments yield nothing.
@@ -655,9 +646,6 @@ def _scan_html(snippet: str) -> _HtmlScan:
     scan.feed(snippet)
     scan.close()
     return scan
-
-
-# ── Inline line positions ────────────────────────────────────────────────
 
 
 def _code_span_pattern(child: Token) -> re.Pattern[str]:
@@ -709,8 +697,6 @@ def _child_lines(block: Token, children: Sequence[Token]) -> list[int]:
         lines.append(line)
     return lines
 
-
-# ── Prose around a code span ─────────────────────────────────────────────
 
 SENTENCE_LIMIT = 300
 _CONTEXT_WORDS = 3
@@ -899,9 +885,6 @@ def _claims_at(flow: Sequence[tuple[int, _Piece]], position: int) -> list[_Found
     if colon is not None and after is not None and colon.strip() == ":" and (named := claim_name(after)) is not None:
         found.append(_Found(named, path, "colon", f"{path}: {named}", position + 2))
     return found
-
-
-# ── Extraction ───────────────────────────────────────────────────────────
 
 
 class _Collector:

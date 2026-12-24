@@ -235,8 +235,6 @@ def _module_chain(dotted: str) -> list[str]:
     return [".".join(parts[: k + 1]) for k in range(len(parts))]
 
 
-# ── Resolution results ───────────────────────────────────────────────────
-
 # ("node", key) | ("module", name) | ("param", qualname, name) | ("other",)
 # | ("local", qualname) | ("external", dotted) | ("unresolved", reason)
 _Res = tuple
@@ -591,8 +589,6 @@ class _Builder:
         self._event_modules: dict[int, str] = {}
         self.prefilter = prefilter
 
-    # ── Facts ────────────────────────────────────────────────────────────
-
     def analysis(self, module: str) -> ModuleAnalysis | None:
         found = self._analyses.get(module)
         if found is None:
@@ -681,8 +677,6 @@ class _Builder:
                     todo.append(caller)
         return names
 
-    # ── Owners, functions and positions ──────────────────────────────────
-
     def _owner(self, module: str, node: ast.AST) -> str | None:
         """Qualname of the innermost function whose body holds ``node``."""
         spans = self._owners.get(module)
@@ -739,8 +733,6 @@ class _Builder:
             return None
         parent = frame.parent if frame.parent is not None and frame.parent.qualname == owner else None
         return self.lookup(site.module, owner, parent)
-
-    # ── Import order ─────────────────────────────────────────────────────
 
     def import_order(self, app_module: str) -> None:
         """Run the imports of ``app_module`` depth first: every top-level
@@ -1291,8 +1283,6 @@ class _Builder:
             self._unplaced_functions = found
         return self._unplaced_functions
 
-    # ── Resolution ───────────────────────────────────────────────────────
-
     def resolve(self, ref, module: str, frame: _Frame | None) -> list[_Res]:
         if isinstance(ref, Unknown):
             return [("unresolved", f"{ref.text} ({ref.reason})")]
@@ -1734,8 +1724,6 @@ class _Builder:
             return f"{text} may be rebound or hold one of several routers"
         return f"{text} is a {type(expr).__name__} expression"
 
-    # ── Nodes ────────────────────────────────────────────────────────────
-
     def node(self, key: tuple) -> _Node | None:
         found = self.nodes.get(key)
         if found is not None:
@@ -1903,8 +1891,6 @@ class _Builder:
             return verdict[1] is call
         return verdict[0] == "call" and isinstance(verdict[1], Located) and verdict[1].node is call
 
-    # ── Values ───────────────────────────────────────────────────────────
-
     def _keyword(
         self,
         call: ast.Call,
@@ -2005,8 +1991,6 @@ class _Builder:
                 problem = replace(problem, static_files=True)
             out.append(problem)
         return out
-
-    # ── Assembly ─────────────────────────────────────────────────────────
 
     def _event_frames(self, module: str, event: Event) -> list[tuple[_Frame | None, bool]]:
         """(frame, executed) pairs an event runs in: once at import, once per
@@ -2612,9 +2596,6 @@ class _Builder:
         importer, run = found
         mod = self.sources.module(importer)
         return MountSite(mod.rel if mod else importer, run.line)
-
-
-# ── Route enumeration ────────────────────────────────────────────────────
 
 
 class _Emitter:
@@ -3338,9 +3319,6 @@ class _Emitter:
                 )
 
 
-# ── Escape analysis ──────────────────────────────────────────────────────
-
-
 class _Effect(NamedTuple):
     """Why handing a router on may change routes. ``changes``: by changing its
     routes, prefix or dependencies in place, which can move or remove routes the
@@ -3677,9 +3655,6 @@ def _parameter_for(fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, a
                 return kw.arg
             return None
     return None
-
-
-# ── Entry points ─────────────────────────────────────────────────────────
 
 
 # How code registers on a router or app: decorators, and calls that add routes, includes or mounts.

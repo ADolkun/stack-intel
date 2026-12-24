@@ -585,8 +585,6 @@ def render(program: Program, number: int) -> Rendered:
     return Rendered(Case(f"c{number}", {"use.js": use}), files, (client, *instances), given, path is None)
 
 
-# ── Scanning ─────────────────────────────────────────────────────────────
-
 # Runs with the source tree under test first on PYTHONPATH.
 _SCAN = """
 import dataclasses, json, sys
@@ -739,9 +737,6 @@ class Trees:
         if not (first or second):
             out.together.append(f"{len(numbers)} programs from {numbers[0]}: {answer['failed'][-300:]}")
         return True
-
-
-# ── Judging ──────────────────────────────────────────────────────────────
 
 
 @dataclass

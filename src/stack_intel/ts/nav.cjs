@@ -290,7 +290,6 @@ function tables(ts) {
   };
 }
 
-// ── Request ──────────────────────────────────────────────────────────────
 
 function text(request, key, { optional = false } = {}) {
   const value = request[key];
@@ -351,7 +350,6 @@ function readRequest(request) {
   return read;
 }
 
-// ── Trees ────────────────────────────────────────────────────────────────
 
 // The `param` of `@param`: a word of the comment, where a JSX element's `tagName` is a reference.
 function isTagName(ts, node) {
@@ -630,7 +628,6 @@ function enclosing(ts, t, sf, node) {
   return { name: "<module>", line: 1 };
 }
 
-// ── Projects ─────────────────────────────────────────────────────────────
 
 class Projects {
   constructor(api, opened, repoRoot) {
@@ -692,7 +689,6 @@ function placeKey(key, start) {
   return `${key}#${start}`;
 }
 
-// ── The definition ───────────────────────────────────────────────────────
 
 function describe(ts, t, projects, sf, nameNode) {
   const declaration = nameNode.parent;
@@ -1028,7 +1024,6 @@ function publicDefinition(definition) {
   return { file, line, column, kind, container, header };
 }
 
-// ── References ───────────────────────────────────────────────────────────
 
 // What each project that holds the definition says of it. `targets` maps the
 // project to the definition as its checker has it: `keys` (its declarations),
@@ -1110,7 +1105,6 @@ async function references(ts, t, projects, definition, name, clock) {
   return { holders, listed, outside: outside.size, targets, everywhere };
 }
 
-// ── Whose each site is ───────────────────────────────────────────────────
 
 class Classifier {
   constructor(ts, t, projects, request, definition, found, clock) {
@@ -1425,7 +1419,6 @@ class Classifier {
 const MEMBER_FLAGS = (ts) =>
   ts.SymbolFlags.Property | ts.SymbolFlags.Method | ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor;
 
-// ── The answer ───────────────────────────────────────────────────────────
 
 async function answer(ts, request, opened, clock) {
   const t = tables(ts);

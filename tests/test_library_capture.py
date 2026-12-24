@@ -195,8 +195,6 @@ def test_text_that_is_not_a_capture_is_refused(text: str) -> None:
         library_capture.loads(text)
 
 
-# ── Include keys ─────────────────────────────────────────────────────────
-
 SOURCE = """\
 app.include_router(make(1), prefix="/a")
 app.include_router(
@@ -228,9 +226,6 @@ def test_include_keys_do_not_change_when_the_call_is_reformatted() -> None:
 
 def test_an_include_without_a_router_argument_has_no_site() -> None:
     assert sites("app.include_router()\nplain()\nobj.other(make())\n") == []
-
-
-# ── Comparing ────────────────────────────────────────────────────────────
 
 
 def test_differences_name_each_added_removed_and_changed_entry() -> None:

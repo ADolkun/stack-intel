@@ -49,8 +49,6 @@ def _index(
     return symbol_resolve.SymbolIndex(git_init(root), facts, layout, **kwargs)
 
 
-# ── Fixtures ─────────────────────────────────────────────────────────────
-
 # Declaration corpora (corpus/, corpus2/): hard TypeScript declaration shapes, all
 # checked against the oracle.
 CORPUS_TS: dict[str, str | bytes] = {
@@ -700,9 +698,6 @@ def python_repo(tmp_path: Path) -> Repo:
     return Repo(tmp_path, _index(tmp_path, facts, LAYOUT), None)
 
 
-# ── Oracle ───────────────────────────────────────────────────────────────
-
-
 def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: Path) -> None:
     """Every fixture, the declaration corpora included, equals oracles/decl_oracle.cjs
     in name, line, column, kind, end line, scope, container, exported and test flag.
@@ -737,9 +732,6 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
     )
     assert (result["missing"], result["extra"], result["mismatches"]) == ([], [], {})
     assert result["tool"] > 8000
-
-
-# ── TypeScript: corpus and declaration forms ──────────────────────────────
 
 
 def _decls(symbols: Repo, rel: str) -> list[tuple]:
@@ -1002,9 +994,6 @@ def test_typescript_candidates_carry_end_line_scope_and_header_signature(symbols
     assert mode.signature == "export enum Mode"
 
 
-# ── TypeScript: behaviour ──────────────────────────────────────────────
-
-
 def test_resolve_typescript_component_function_const_interface_type(symbols: Repo) -> None:
     assert symbols.found("DataTable", "frontend/app", "kind", "file", side="frontend") == [
         ("component", "frontend/app/components/DataTable.tsx")
@@ -1164,9 +1153,6 @@ def test_skips_node_modules_and_dot_directories(symbols: Repo) -> None:
     assert not any("node_modules" in f or ".next" in f for f in files)
 
 
-# ── Ranking ───────────────────────────────────────────────────────────────
-
-
 def test_ranking_demotes_tests_mocks_and_object_properties(symbols: Repo) -> None:
     ranked = [
         (c.file, c.score, c.scope)
@@ -1258,9 +1244,6 @@ def test_file_hint_scoring(symbols: Repo) -> None:
 )
 def test_file_hint_is_a_case_sensitive_substring_or_glob(path: str, hint: str, matches: bool) -> None:
     assert symbol_resolve.file_hint_matches(path, hint) is matches
-
-
-# ── Sides, kinds and the toolchain ───────────────────────────────────────
 
 
 def test_side_filter_backend_frontend_both(symbols: Repo) -> None:
@@ -1403,9 +1386,6 @@ def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> 
     assert [(p.kind, p.step, p.file) for p in result.problems] == [
         ("analysis_failed", "extract facts", "frontend/bad.tsx")
     ]
-
-
-# ── Python ───────────────────────────────────────────────────────────────
 
 
 def test_resolve_python_function_class_async_method(python_repo: Repo) -> None:
@@ -1756,8 +1736,6 @@ def test_python_index_has_every_module_level_def_and_class(python_repo: Repo) ->
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 assert (rel, node.name, node.lineno) in indexed, (rel, node.name)
 
-
-# ── Protocol matches ─────────────────────────────────────────────────────
 
 PROTOCOL_FIXTURES = {
     "service_backend/__init__.py": "",
@@ -2190,9 +2168,6 @@ def test_a_store_in_a_comprehension_target_is_still_an_instance_attribute() -> N
     assert py_index._instance_attributes(cls, py_index.loop_receivers(source)) == ("last",)
 
 
-# ── CLI ──────────────────────────────────────────────────────────────────
-
-
 def test_symbol_resolve_cli_dumps(typescript_toolchain, tmp_path: Path) -> None:
     _write_tree(tmp_path / "frontend", {"a.tsx": "export const App = () => <div />;\n"})
     _write_tree(tmp_path / "backend", {"m.py": "class M:\n    X = 1\n"})
@@ -2348,9 +2323,6 @@ def test_generated_output_directly_under_frontend_is_skipped(typescript_toolchai
     index = _index(tmp_path, ts_facts.FactsCache(tmp_path, lambda: typescript_toolchain), LAYOUT)
     result = index.resolve("Built", side="both")
     assert sorted(c.file for c in result.candidates) == ["backend/coverage/__init__.py", "frontend/app/build/page.tsx"]
-
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 
 def _partial_repo(root: Path, config: str) -> Path:

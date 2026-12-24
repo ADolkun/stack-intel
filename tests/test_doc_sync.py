@@ -66,9 +66,6 @@ def snapshot(root: Path) -> dict[str, tuple[bytes, int, int]]:
     return found
 
 
-# ── What it writes ───────────────────────────────────────────────────────
-
-
 def test_a_stale_region_and_the_card_files_are_written_and_nothing_else(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"AGENTS.md": f"# Agents\n\nBefore.\n\n{STALE}\nAfter.\n", "docs/a.md": "# A\n"})
     before = snapshot(root)
@@ -254,9 +251,6 @@ def test_a_card_over_its_budget_warns_and_still_writes(tmp_path: Path) -> None:
     assert run(make_repo(tmp_path / "ok"))[2] == ""
 
 
-# ── What it keeps ────────────────────────────────────────────────────────
-
-
 def test_a_crlf_file_with_a_bom_keeps_both_and_everything_outside_the_region(tmp_path: Path) -> None:
     text = f"# Agents\r\n\r\n{BEGIN}\r\nold text\r\n{END}\r\n\r\nAfter.\r\n"
     raw = b"\xef\xbb\xbf" + text.encode()
@@ -301,9 +295,6 @@ def test_a_symlinked_claude_md_updates_agents_md_once_and_stays_a_link(tmp_path:
     assert (root / "CLAUDE.md").readlink() == Path("AGENTS.md")
     assert (root / "AGENTS.md").read_text() == block()
     assert run(root, "CLAUDE.md", check=True)[0] == 0
-
-
-# ── What it refuses ──────────────────────────────────────────────────────
 
 
 def test_a_file_that_is_not_utf8_is_refused_and_left_alone(tmp_path: Path) -> None:
@@ -470,9 +461,6 @@ def test_the_stale_fix_of_a_launcher_at_another_release_moves_it(
 
 def test_a_card_file_with_bare_cr_line_ends_that_otherwise_matches_is_current(tmp_path: Path) -> None:
     assert run(recorded_card(tmp_path, "\r"), agent_card.CARD_SESSION, check=True) == (0, "", "")
-
-
-# ── The command ──────────────────────────────────────────────────────────
 
 
 def test_the_command_is_registered_and_the_docs_check_agrees_after_it_ran(

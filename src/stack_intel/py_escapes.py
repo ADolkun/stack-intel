@@ -124,8 +124,6 @@ def collect_escapes(tree: ast.Module) -> Escapes:
     return Escapes(at_import, frozenset(anytime), tuple(dict.fromkeys(refs)))
 
 
-# ── What a name may be bound to ──────────────────────────────────────────
-
 _OTHER: tuple = ("other",)
 
 
@@ -270,9 +268,6 @@ def is_fastapi_call(call: ast.Call, names: Names) -> bool:
         and isinstance(func.value, ast.Name)
         and _router_name(func.value.id, names)
     )
-
-
-# ── Uses ─────────────────────────────────────────────────────────────────
 
 
 def _module_name_uses(tree: ast.Module) -> Iterator[tuple[ast.Name, bool]]:

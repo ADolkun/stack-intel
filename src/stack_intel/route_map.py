@@ -138,9 +138,6 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
     return f"{where}: {item.get('client')} call not matched: {why} ({reason}): {text}"
 
 
-# ── Frontend scan ────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Wrapper:
     """A top-level function the helper proves passes its URL parameter on to a known client unchanged, as the
@@ -516,9 +513,6 @@ def _scan_from_response(
     )
 
 
-# ── Routes JSON v3 ───────────────────────────────────────────────────────
-
-
 def backend_row(route: LiveRoute) -> BackendRouteRow:
     return {
         "method": route.method,
@@ -770,9 +764,6 @@ def compute_routes(
     return cast("RoutesResult", route_strings.name_orphans(result, repo_root, config, visible).result)
 
 
-# ── Text output ──────────────────────────────────────────────────────────
-
-
 def _fmt_front(side: MatchFrontendSide) -> str:
     fn = side["function"] or "(module)"
     defined = f"def {side['def_line']} · " if side["def_line"] else ""
@@ -861,9 +852,6 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
     loose = [f"{key} {queries.BOUND_WORDS[bound]}" for key, bound in bounds.items() if bound in queries.BOUND_WORDS]
     if loose:
         w(f"  Bounds:          {', '.join(loose)} (the findings above can move them)")
-
-
-# ── Entry point ──────────────────────────────────────────────────────────
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

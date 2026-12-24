@@ -29,8 +29,6 @@ from stack_intel import (
     toolchain_pins,
 )
 
-# ── code_paths ───────────────────────────────────────────────────────────
-
 
 def _write(path: Path, text: str = "x\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -251,8 +249,6 @@ def test_read_python_source_names_read_and_decode_steps(tmp_path: Path) -> None:
     assert problem is not None
     assert (problem.kind, problem.step) == ("decode_failed", "decode file")
 
-
-# ── file_reads ───────────────────────────────────────────────────────────
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="FIFOs, devices and symlinks without privileges are POSIX")
 
@@ -491,9 +487,6 @@ def test_rel_posix_inside_and_outside_repo(tmp_path: Path) -> None:
     assert code_paths.rel_posix(repo / "frontend" / "lib" / "api.ts", repo) == "frontend/lib/api.ts"
     outside = tmp_path / "elsewhere" / "x.ts"
     assert code_paths.rel_posix(outside, repo) == outside.as_posix()
-
-
-# ── problems ─────────────────────────────────────────────────────────────
 
 
 EXPECTED_LIMITATIONS = {
@@ -801,9 +794,6 @@ def test_an_unreadable_python_version_file_falls_back_and_says_why(tmp_path: Pat
     assert problems.read_min_python(tmp_path / "missing", tmp_path) == (problems._FALLBACK_MIN_PYTHON, None)
 
 
-# ── route_paths ──────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("path", "key"),
     [
@@ -827,9 +817,6 @@ def test_split_segments_and_param_re() -> None:
     assert match is not None
     assert match.groups() == ("file_path", "path")
     assert route_paths.PARAM_RE.fullmatch("{1bad}") is None
-
-
-# ── backend_model / result_types ─────────────────────────────────────────
 
 
 def test_backend_model_shapes_are_frozen_and_constructible() -> None:
@@ -926,9 +913,6 @@ def test_error_fields_cover_every_error_code() -> None:
         "not_analysed",
     }
     assert result_types.ERROR_FIELDS["not_configured"] == ("tables", "config", "fix")
-
-
-# ── toolchain_pins ───────────────────────────────────────────────────────
 
 
 def test_backend_pins_reads_both_packages(tmp_path: Path) -> None:

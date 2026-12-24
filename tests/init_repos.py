@@ -106,8 +106,6 @@ def earlier_release(
     return write_template_snapshot(directory, version, entries)
 
 
-# ── FastAPI backends ─────────────────────────────────────────────────────
-
 APP = "from fastapi import FastAPI\n\napp = FastAPI()\n"
 ITEMS = (
     "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n"

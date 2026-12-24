@@ -25,8 +25,6 @@ from stack_intel.code_paths import is_under
 from stack_intel.problems import limitation
 from stack_intel.queries import DOC_ROUTE_KINDS, DOCS, AnswerScope, Page, Relevance, page, problem_dicts, relevance_of
 
-# ── Docs check ───────────────────────────────────────────────────────────
-
 
 @dataclass(frozen=True)
 class AgentFiles:
@@ -199,8 +197,6 @@ def doc_check(
         home_outside=len(everything) - len(references),
     )
 
-
-# ── Docs lookup ──────────────────────────────────────────────────────────
 
 # A symbol query: an identifier or a dotted name (`$` for JavaScript names), or a
 # subagent, skill or command name as the check reads one in an agent file

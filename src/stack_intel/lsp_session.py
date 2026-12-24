@@ -145,8 +145,6 @@ class LspSession:
     def stderr_tail(self) -> str:
         return self._stderr.decode("utf-8", "replace").strip()
 
-    # Requests ---------------------------------------------------------------
-
     def initialize(self, root: Path, capabilities: Mapping[str, Any]) -> Mapping[str, Any]:
         """The ``initialize`` result. Sets ``encoding`` to the negotiated position encoding, which LSP
         defines as ``utf-16`` when the server names none.
@@ -201,8 +199,6 @@ class LspSession:
 
     def notify(self, method: str, params: object) -> None:
         self._outbox += _frame({"method": method, "params": params})
-
-    # The loop ----------------------------------------------------------------
 
     def _pump(self, done: Callable[[], bool]) -> None:
         if self._failed or self._closed:
@@ -313,8 +309,6 @@ class LspSession:
             raise LspDied(f"the server answered a request that was not sent: id {request_id!r}")
         self._waiting.discard(request_id)
         self._replies[request_id] = message
-
-    # The end -----------------------------------------------------------------
 
     def close(self) -> None:
         """Shut the server down, or end it when it failed or does not leave within ``SHUTDOWN_S`` or

@@ -65,9 +65,6 @@ def fakes() -> FakeAnalyzers:
     return FakeAnalyzers()
 
 
-# ── Isolation ────────────────────────────────────────────────────────────
-
-
 def test_runtimes_do_not_share_cache_state(tmp_path: Path) -> None:
     first_fakes, second_fakes = FakeAnalyzers(), FakeAnalyzers()
     first = make_runtime(make_repo(tmp_path / "a"), first_fakes)
@@ -76,9 +73,6 @@ def test_runtimes_do_not_share_cache_state(tmp_path: Path) -> None:
     assert first.last_state == {"di_map": "complete"}
     assert second.last_state == {}
     assert second_fakes.calls == {}
-
-
-# ── Backend model and DI caching ─────────────────────────────────────────
 
 
 def test_get_di_reuses_the_model_until_a_backend_file_changes(repo: Path, fakes: FakeAnalyzers) -> None:
@@ -222,9 +216,6 @@ def test_concurrent_calls_build_once(repo: Path, fakes: FakeAnalyzers) -> None:
     for t in threads:
         t.join()
     assert fakes.calls["build_backend_model"] == 1
-
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 
 def test_di_and_routes_share_one_backend_model(repo: Path, fakes: FakeAnalyzers) -> None:
@@ -465,9 +456,6 @@ def test_missing_toolchain_keeps_backend_routes_and_di(repo: Path, fakes: FakeAn
     assert rt.get_di()["complete"] is True
 
 
-# ── Steps and failures ───────────────────────────────────────────────────
-
-
 def test_failures_name_the_analyzer_step_and_repo_root(repo: Path, fakes: FakeAnalyzers) -> None:
     """The message names the step and says `repo root:`, never `cwd:`."""
     fakes.raise_in["build_backend_model"] = RuntimeError("boom")
@@ -516,9 +504,6 @@ def test_missing_paths_are_named(repo: Path, fakes: FakeAnalyzers, tmp_path: Pat
     with pytest.raises(AnalysisFailed) as missing_pkg:
         make_runtime(bare, FakeAnalyzers()).get_di()
     assert (missing_pkg.value.step, missing_pkg.value.missing) == ("walk backend sources", "backend/service_backend")
-
-
-# ── Toolchain ────────────────────────────────────────────────────────────
 
 
 def test_toolchain_is_cached_while_available_and_reprobed_while_not(repo: Path, fakes: FakeAnalyzers) -> None:
@@ -613,9 +598,6 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
     assert len(probes) == 4
 
 
-# ── JSX and symbols ──────────────────────────────────────────────────────
-
-
 def test_jsx_queries_walk_their_own_root_every_call(repo: Path, fakes: FakeAnalyzers) -> None:
     """No root-level JSX cache. Every query hands its own root to the
     analyzer, which reads the per-file facts cache, so a `.jsx` edit or a root
@@ -667,9 +649,6 @@ def test_symbol_index_is_owned_by_the_runtime(repo: Path, fakes: FakeAnalyzers) 
     assert fakes.symbol_calls[-1] == {"name": "Y", "side": "frontend", "kind_filter": "component", "file_hint": "ui"}
 
 
-# ── Refresh ──────────────────────────────────────────────────────────────
-
-
 def test_refresh_drops_every_cache_and_rebuilds(repo: Path, fakes: FakeAnalyzers) -> None:
     rt = make_runtime(repo, fakes)
     rt.get_di()
@@ -688,9 +667,6 @@ def test_refresh_drops_every_cache_and_rebuilds(repo: Path, fakes: FakeAnalyzers
     assert result.complete is False
     assert result.analysis["diagnostics"] == [read_failed()]
     assert result.analysis["analysis_limitations"] == [limitation()], "limitations from both analyzers are deduped"
-
-
-# ── Status ───────────────────────────────────────────────────────────────
 
 
 def test_status_completeness_needs_both_analyzers_fresh(repo: Path, fakes: FakeAnalyzers) -> None:
@@ -847,9 +823,6 @@ def test_status_toolchain_block(repo: Path, fakes: FakeAnalyzers) -> None:
     assert down["state"] == "unavailable"
     assert down["problem"]["code"] == "typescript_not_found"
     assert down["problem"]["missing"] == "ts-cache/node_modules/typescript/package.json"
-
-
-# ── Code staleness ───────────────────────────────────────────────────────
 
 
 def test_code_watch_ignores_touch_and_remembers_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1054,9 +1027,6 @@ def test_watched_files_are_every_package_module_resolved(tmp_path: Path) -> None
     assert all(p.is_absolute() for p in files)
 
 
-# ── Timing helper ─────────────────────────────────────────────────────────
-
-
 def test_scaling_check_times_with_the_collector_paused() -> None:
     import gc
 
@@ -1251,9 +1221,6 @@ def test_a_scaling_assertion_in_a_test_without_the_scaling_marker_fails_at_once(
         scaling_check.assert_scales_linearly(lambda n: n, lambda _: None, 1)
     with pytest.raises(AssertionError, match=message):
         scaling_check.assert_costs_like(2, 1, lambda _: None, max_ratio=3.0)
-
-
-# ── Real analyzers, end to end ───────────────────────────────────────────
 
 
 _API_TS = """\
@@ -1650,9 +1617,6 @@ def test_backend_rebuilds_reanalyze_only_changed_modules(tmp_path: Path, monkeyp
     )
 
 
-# ── Status right after an edit, frontend causes, helper crashes ──────────
-
-
 def test_status_right_after_an_edit_keeps_the_caches_it_built(repo: Path, fakes: FakeAnalyzers) -> None:
     """Sources modified within the racy window: status keeps the caches it just
     built (not fresh, so the next call checks them again) instead of reporting
@@ -1845,9 +1809,6 @@ def test_a_relative_typescript_dir_resolves_against_the_repo_root(
     assert toolchain.typescript_dir is not None
     assert toolchain.typescript_dir.resolve() == typescript_toolchain.typescript_dir.resolve()
     assert rt.status().toolchain["typescript"]["source"] == "env"
-
-
-# ── Docs report ──────────────────────────────────────────────────────────
 
 
 def doc_repo(root: Path) -> Path:
@@ -2203,9 +2164,6 @@ def test_the_runtime_keeps_no_frontend_state_between_doc_reports(docs: Path) -> 
     assert not hasattr(rt, "_doc_frontend")
 
 
-# ── Config edits, pin files and git-visible walks ────────────────────────
-
-
 def test_a_config_edit_changes_the_next_answer_without_a_restart(repo: Path, fakes: FakeAnalyzers) -> None:
     """The config is part of every fingerprint by content: an edit rebuilds
     with the new settings; rewriting the same bytes rebuilds nothing.
@@ -2376,9 +2334,6 @@ def test_the_page_provider_follows_the_pages_kind(tmp_path: Path, pages: str, ex
     assert found.available
     assert [page.display for page in found.pages] == displays
     assert [p.kind for p in found.problems] == kinds
-
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 
 def partial_runtime(tmp_path: Path, config: str, fakes: FakeAnalyzers) -> Any:

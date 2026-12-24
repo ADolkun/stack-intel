@@ -764,9 +764,6 @@ def ordered_recipes_of(found: JustFile) -> list[Target]:
     return [Target(recipe.name, recipe.description, recipe.private) for recipe in found.recipes]
 
 
-# ── Projects ─────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Callable:
     """A recipe or an alias as the command line finds it: its definition file, and whether it takes parameters

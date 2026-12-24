@@ -53,9 +53,6 @@ def written(path: Path, rows: dict[tuple[str, str], object] | None = None, **kw)
     store.close()
 
 
-# ── Keys ─────────────────────────────────────────────────────────────────
-
-
 def test_a_written_row_is_read_by_the_same_process_and_by_the_next(path: Path) -> None:
     store = open_store(path)
     assert store.get("x", CONTENT) is None
@@ -204,9 +201,6 @@ def rows(path: Path) -> list[tuple[str, str]]:
         return list(db.execute("SELECT extractor, content FROM facts"))
     finally:
         db.close()
-
-
-# ── Values ───────────────────────────────────────────────────────────────
 
 
 @dataclasses.dataclass(frozen=True)
@@ -450,8 +444,6 @@ def test_a_row_of_another_shape_is_a_miss(path: Path, stored: object) -> None:
     assert OUTER.load(store, CONTENT) is None
 
 
-# ── Two processes ────────────────────────────────────────────────────────
-
 WRITER = """
 import sys
 from pathlib import Path
@@ -677,9 +669,6 @@ def test_flushes_asked_for_during_the_pause_do_not_turn_the_store_off(path: Path
     assert open_store(path).get("x", "queued") == {"i": 0}
 
 
-# ── Damage ───────────────────────────────────────────────────────────────
-
-
 def big(path: Path) -> dict[tuple[str, str], object]:
     values: dict[tuple[str, str], object] = {("x", f"row-{i}"): {"i": i, "pad": f"{i:04}" * 100} for i in range(300)}
     written(path, values)
@@ -772,9 +761,6 @@ def test_the_database_is_private_to_the_user(path: Path) -> None:
     written(path)
     assert path.stat().st_mode & 0o777 == 0o600
     assert path.parent.stat().st_mode & 0o077 == 0
-
-
-# ── Collection ───────────────────────────────────────────────────────────
 
 
 def test_rows_unread_for_thirty_days_are_dropped_once_a_day(path: Path) -> None:
@@ -1256,9 +1242,6 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     assert max(holds) < HANG_S, "a trim step hung"
 
 
-# ── Earlier store files ──────────────────────────────────────────────────
-
-
 def old_store(cache: Path) -> Path:
     old = cache / "facts-v1.sqlite"
     db = sqlite3.connect(old, isolation_level=None)
@@ -1367,9 +1350,6 @@ def test_a_process_that_opened_the_old_file_before_it_was_deleted_cannot_write_i
     assert store_files(path.parent) == set()
 
 
-# ── Where it lives ───────────────────────────────────────────────────────
-
-
 def test_the_store_is_one_file_in_the_cache_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.undo()
     cache = tmp_path / "cache"
@@ -1446,8 +1426,6 @@ def test_no_key_can_name_a_file_outside_the_cache_directory(tmp_path: Path) -> N
     assert names <= {fact_store.FILE_NAME, fact_store.FILE_NAME + "-wal", fact_store.FILE_NAME + "-shm"}
     assert not any(os.path.islink(cache / name) for name in names)
 
-
-# ── TypeScript facts: what else their key holds ──────────────────────────
 
 NOW_NS = 1_000_000_000_000_000_000
 
@@ -1701,9 +1679,6 @@ def test_typescript_facts_of_a_file_written_just_now_are_not_kept(frontend: Path
     os.utime(source, ns=(NOW_NS - 1, NOW_NS - 1))
     assert read_facts(frontend, path)[1] == ["a.tsx"]
     assert read_facts(frontend, path)[1] == ["a.tsx"]
-
-
-# ── TypeScript facts read from the store, kept in memory ─────────────────
 
 
 class Process:

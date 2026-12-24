@@ -322,9 +322,6 @@ def test_setup_probes_where_the_config_s_frontend_lives(tmp_path: Path) -> None:
     assert setup._frontend_root(tmp_path) == "web"
 
 
-# ── Which installer ──────────────────────────────────────────────────────
-
-
 def _runtime(
     path: str | Path, kind: ts_bridge.RuntimeKind, source: Literal["env", "path"], binary: str | Path | None = None
 ) -> ts_bridge.Toolchain:
@@ -413,9 +410,6 @@ def test_bun_installs_as_itself_only_under_its_own_name(tmp_path: Path) -> None:
     copy = _executable(tmp_path / "copy" / "node")
     assert _chosen(_runtime(copy, "bun", "path"), {"node": str(copy), "npm": NPM, "bun": BUN}) == ("bun", BUN)
     assert _chosen(_runtime(copy, "bun", "path"), {"node": str(copy), "npm": NPM}) is None
-
-
-# ── Installing with Bun ──────────────────────────────────────────────────
 
 
 def _bun(**kwargs) -> FakeInstaller:

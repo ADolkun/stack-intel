@@ -64,9 +64,6 @@ class Body:
     says_what_it_lacks: bool = False
 
 
-# ── Errors ───────────────────────────────────────────────────────────────
-
-
 def error_body(code: ErrorCode, message: str, **fields: Any) -> Body:
     """The one error shape: text is the message, JSON is
     ``{"schema_version": 3, "error": code, "message": message, **fields}``.
@@ -128,9 +125,6 @@ def frontend_unavailable(message: str, missing: str | None, fix: str, problem: s
 def not_configured(tool: str, exc: NotConfigured) -> Body:
     """The tool needs tables the config lacks: a fact about the config, never retried."""
     return error_body("not_configured", exc.describe(tool), **exc.fields())
-
-
-# ── Envelope ─────────────────────────────────────────────────────────────
 
 
 def json_text(payload: Any) -> str:
@@ -304,9 +298,6 @@ def unconfirmed_code_warning(unconfirmed: Sequence[Mapping[str, str]]) -> str:
     return f"{UNCONFIRMED_CODE_WARNING} Unconfirmed: {files}."
 
 
-# ── Shared fragments ─────────────────────────────────────────────────────
-
-
 _FRONTEND_NOT_ANALYZED = "the frontend was not analyzed, so frontend-derived results are n/a."
 FRONTEND_NOT_ANALYZED_BANNER = f"⚠ INCOMPLETE — {_FRONTEND_NOT_ANALYZED}"
 
@@ -402,9 +393,6 @@ def _target_where(info: Mapping[str, Any]) -> str:
 
 def _with_alias(display: str, alias: str | None) -> str:
     return f"{display} [as {alias}]" if alias else display
-
-
-# ── DI ───────────────────────────────────────────────────────────────────
 
 
 def _mounted(relevance: queries.Relevance, row: Mapping[str, Any]) -> str:
@@ -683,9 +671,6 @@ def _via_text(row: Mapping[str, Any], info: Mapping[str, Any]) -> str:
     """The via label, plus the dependency as the route declared it when that differs from its name."""
     shown = _with_alias(row["via_dep"], row["via_alias"]) if row["via_dep"] else None
     return f"{row['via']}: {shown}" if shown and shown != info["name"] else row["via"]
-
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 
 def route_match(
@@ -1334,9 +1319,6 @@ def route_unmatched(result: queries.UnmatchedRoutes, *, budget: int | None = Non
     return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
 
-# ── JSX and symbols ──────────────────────────────────────────────────────
-
-
 def _jsx_usage_row(u: Any) -> dict[str, Any]:
     return {
         "file": u.file,
@@ -1491,8 +1473,6 @@ def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = 
     lines.extend(tail)
     return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
-
-# ── Navigation ───────────────────────────────────────────────────────────
 
 # While the reply has a budget: the lines listed per file, and the files each not-proven block lists.
 _NAV_LINES = 20
@@ -1900,9 +1880,6 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     return Body("\n".join(lines), payload, says_what_it_lacks=True)
 
 
-# ── Status and refresh ───────────────────────────────────────────────────
-
-
 # What fails while the last helper run in a mode crashed, keyed by helper mode.
 _HELPER_MODE_IMPACT = {
     "facts": "JSX usage and frontend symbols fail until a facts-mode helper run succeeds.",
@@ -2241,8 +2218,6 @@ def _refresh_not_configured(result: Any) -> Body:
     }
     return Body(text, payload)
 
-
-# ── Protocol implementers ────────────────────────────────────────────────
 
 # While the reply has a budget: the Protocol's member lines shown above the lists, and the longest row.
 _PROTOCOL_MEMBER_LINES = 8
@@ -2629,8 +2604,6 @@ def _protocol_not_found(result: queries.ProtocolAnswer) -> Body:
     }
     return Body("\n".join(lines), payload, relevance=result.relevance)
 
-
-# ── Registry keys ────────────────────────────────────────────────────────
 
 # While the reply has a budget, a line of an entry or a row is cut to this many characters.
 _REGISTRY_LINE_CHARS = 300

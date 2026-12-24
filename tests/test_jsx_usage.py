@@ -25,7 +25,6 @@ from stack_intel.oracles import compare_facts
 
 ORACLE = Path(compare_facts.__file__).parent / "jsx_oracle.cjs"
 
-# ── Fixtures: {case/file: source}; every file lands under frontend/ ───────
 
 # Syntax corpus (syn/): 11 files of hard JSX shapes, all checked against the oracle.
 SYN = {
@@ -615,9 +614,6 @@ def _fresh(tmp_path: Path, toolchain: ts_bridge.Toolchain, files: dict[str, str]
     return JsxTree(tmp_path, ts_facts.FactsCache(tmp_path, lambda: toolchain), toolchain)
 
 
-# ── Oracle ───────────────────────────────────────────────────────────────
-
-
 def test_jsx_fixtures_equal_the_typescript_oracle(jsx_tree: JsxTree, tmp_path: Path) -> None:
     """Every element of every fixture (the syntax corpus, the real-repo shapes and
     the ported behaviour cases) equals oracles/jsx_oracle.cjs in file, tag, line,
@@ -738,9 +734,6 @@ def test_syntax_corpus_parents_and_kinds(jsx_tree: JsxTree) -> None:
     assert jsx_tree.find("syn", "") == []
 
 
-# ── Parents and tag kinds ─────────────────────────────────────────────────
-
-
 def test_parent_survives_type_syntax_in_function_headers(jsx_tree: JsxTree) -> None:
     """The parent survives type arguments with `;`/`(`, `React.FC<{…}>`, `<T extends Record<…>>`,
     `<T = () => void>`, parenthesised arrows, `satisfies`, memo(forwardRef()),
@@ -834,9 +827,6 @@ def test_fragments_suffixes_and_ts_files(jsx_tree: JsxTree) -> None:
     kinds = {u.tag_kind for u in jsx_tree.find("selfclose", "Widget")}
     assert kinds == {"open", "self_close"}
     assert get_args(jsx_usage.TagKind) == ("open", "self_close")
-
-
-# ── Behaviour ────────────────────────────────────────────────────────────
 
 
 def test_find_jsx_usage_self_close_and_open_tags(jsx_tree: JsxTree) -> None:
@@ -1047,9 +1037,6 @@ def test_find_jsx_usage_relative_and_absolute_roots_agree(jsx_tree: JsxTree) -> 
         problems=[],
     )
     assert relative == absolute
-
-
-# ── Diagnostics, caching and the toolchain ───────────────────────────────
 
 
 def test_find_jsx_usage_caps_the_snippet_of_a_long_line(typescript_toolchain, tmp_path: Path) -> None:

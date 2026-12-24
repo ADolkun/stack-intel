@@ -96,9 +96,6 @@ def unresolved(built) -> list[tuple[str, str]]:
     return [(p.kind, p.message) for p in built.limitations if p.kind.startswith("unresolved")]
 
 
-# ── The model ─────────────────────────────────────────────────────────────
-
-
 def test_the_app_beside_its_routers_is_analyzed_with_include_prefixes_and_dependencies(tmp_path: Path) -> None:
     built = model(tmp_path, FILES)
     assert routes(built) == [
@@ -213,9 +210,6 @@ def test_a_package_wins_over_a_module_of_the_same_name(tmp_path: Path) -> None:
     assert [file.rel for file in built.sources.files] == ["main.py", "routers/__init__.py"]
 
 
-# ── PySources ─────────────────────────────────────────────────────────────
-
-
 def test_flat_tops_sorts_the_top_level_names() -> None:
     tops = flat_tops(
         [
@@ -279,9 +273,6 @@ def test_in_package_without_a_package_names_what_the_import_root_holds(tmp_path:
     assert sources.unseen_reason("routers") is None
 
 
-# ── The config ────────────────────────────────────────────────────────────
-
-
 def test_package_is_optional_and_source_dir_follows_it(tmp_path: Path) -> None:
     write(tmp_path, {".stack-intel/config.toml": CONFIG})
     backend = load_config(tmp_path).require_backend()
@@ -295,8 +286,6 @@ def test_an_empty_package_is_still_refused(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="package"):
         load_config(tmp_path)
 
-
-# ── The commands ──────────────────────────────────────────────────────────
 
 DOC = "# API\n\n`GET /items/{item_id}` is served by `read_item` in `routers/items.py`.\n"
 
@@ -697,9 +686,6 @@ def test_di_deps_and_route_match_answer_for_a_flat_backend(
     assert [(m["backend"]["file"], m["backend"]["handler"], m["frontend"]["file"]) for m in matched["matches"]] == [
         ("routers/items.py", "read_item", "web/items.ts")
     ]
-
-
-# ── The running app ───────────────────────────────────────────────────────
 
 
 def test_the_oracle_is_started_with_flat_for_a_backend_without_package(tmp_path: Path) -> None:

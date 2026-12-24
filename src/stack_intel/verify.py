@@ -111,7 +111,6 @@ class Skip:
     reason: str
 
 
-# ── Relations over plain data ────────────────────────────────────────────
 #
 # Each function takes rows (the analyzers' JSON, or small readers of the
 # source) and returns the rows that break the relation, so a test can break
@@ -626,9 +625,6 @@ def lookup_disagreements(report: Any) -> list[str]:
     return out
 
 
-# ── The repository under check ───────────────────────────────────────────
-
-
 class Subject:
     """The analyzers' results for one checkout, each computed once."""
 
@@ -684,9 +680,6 @@ class Subject:
         return code_paths.split_source_lines(
             read_regular_text(self.repo_root / rel, self.repo_root, encoding="utf-8-sig")
         )
-
-
-# ── The checks ───────────────────────────────────────────────────────────
 
 
 def check_backend_content(s: Subject) -> Verdict:

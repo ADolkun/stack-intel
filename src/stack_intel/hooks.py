@@ -366,9 +366,6 @@ def _config(root: Path) -> Config | None:
         return None
 
 
-# ── Session state ────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Start:
     """Where a session started in one work tree: ``commit``, a commit in the session's objects whose
@@ -650,9 +647,6 @@ def _delete_old_sessions(hooks_dir: Path, *, keep: Path) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-# ── What the session changed ─────────────────────────────────────────────
-
-
 def _current_start(session: Session, config: Config) -> Start | None:
     """The session's start in this work tree, None after taking one: there was none (the first hook
     there), or the session moved off it (a branch switch, a merge of older commits, a reset).
@@ -837,9 +831,6 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, comman
     left = len(lines) - len(shown)
     text = "\n".join([head, *shown, *([more(left)] if left else [])])
     return text[:max_chars]
-
-
-# ── Hooks ────────────────────────────────────────────────────────────────
 
 
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:

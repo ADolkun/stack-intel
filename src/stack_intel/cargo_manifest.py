@@ -218,9 +218,6 @@ def _config(parsed: Mapping[str, Any]) -> CargoConfig:
     return CargoConfig(MappingProxyType(aliases))
 
 
-# ── A repository's Cargo files together ─────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Package:
     """A package and its targets. ``sure_*``: names cargo certainly gives a

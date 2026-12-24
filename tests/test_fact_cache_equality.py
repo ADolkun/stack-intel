@@ -313,9 +313,6 @@ def test_a_report_that_lacks_the_frontend_is_not_kept(checkout: Checkout) -> Non
         assert runtime.get_doc_report() is not first
 
 
-# ── The route inputs digest ──────────────────────────────────────────────
-
-
 def route_digest(checkout: Checkout) -> str | None:
     with checkout.process() as runtime:
         config = runtime.config("doc_refs")
@@ -569,9 +566,6 @@ def test_no_kept_report_from_a_config_read_again_while_it_was_built(
         assert runtime.get_doc_report().report == expected
 
 
-# ── The scoped report ────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("docs", [[doc] for doc in SCOPED_DOCS] + [SCOPED_DOCS[:2], SCOPED_DOCS], ids=str)
 def test_a_scoped_report_gives_each_doc_what_the_full_report_gives_it(checkout: Checkout, docs: list[str]) -> None:
     with checkout.process(store=False) as runtime:
@@ -736,9 +730,6 @@ def test_status_says_when_the_store_was_reset(checkout: Checkout) -> None:
         assert "was corrupt and was started again" in presenters.status(runtime.status()).text
 
 
-# ── Generated regions and agent cards ────────────────────────────────────
-
-
 def with_generated_text(checkout: Checkout) -> None:
     """A routing region in ``AGENTS.md`` and the session card, both holding what is generated now."""
     with checkout.process(store=False) as runtime:
@@ -889,8 +880,6 @@ def test_another_threads_listing_is_its_own(checkout: Checkout, monkeypatch: pyt
     assert "new.txt" in repo_files.list_repo_files(checkout.root).files
 
 
-# ── Files beside the sources ─────────────────────────────────────────────
-
 BESIDE = {
     "package.json": '{"name": "app", "scripts": {"build": "tsc"}}\n',
     "frontend/tsconfig.json": "{}\n",
@@ -951,9 +940,6 @@ def test_the_real_helpers_facts_are_stored_in_that_fixture(beside: Checkout) -> 
     beside.check()
     stored = "ts_facts.file_facts" in stored_extractors()
     assert stored == (beside.toolchain is not None)
-
-
-# ── Removed names and history ────────────────────────────────────────────
 
 
 LEDGER = """\
@@ -1034,8 +1020,6 @@ def test_a_scoped_report_gives_each_doc_the_full_reports_removal_hints_and_roles
         for doc in docs:
             assert scoped.docs[doc] == full.docs[doc]
 
-
-# ── Files each per-file read treats in its own way ───────────────────────
 
 RACY_TS = "frontend/src/racy.ts"
 
@@ -1214,8 +1198,6 @@ def test_a_server_gives_odd_files_the_uncached_report_too(odd: Checkout, name: s
     assert (after.code, after.out) == (reference.code, reference.out), after.err
     assert again.out == reference.out
 
-
-# ── The MCP tools, warm ──────────────────────────────────────────────────
 
 SERVED_NAMES = [
     "racyWidget",

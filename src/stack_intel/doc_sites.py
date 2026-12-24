@@ -99,9 +99,6 @@ class SiteConfig:
 NOT_A_SITE = SiteConfig(None)
 
 
-# ── Reading a config without running it ──────────────────────────────────
-
-
 def _strip_js_comments(text: str) -> str:
     """``text`` with ``//`` and ``/* */`` comments blanked, string literals kept."""
     out: list[str] = []
@@ -433,9 +430,6 @@ def _parse_site_config(generator: Generator | None, text: str) -> SiteConfig:
         return _docusaurus_config(text)
     # VuePress renders the directory that holds `.vuepress`.
     return SiteConfig(generator)
-
-
-# ── A site ───────────────────────────────────────────────────────────────
 
 
 # Starlight's default PageTitle gives every page's h1 `id="_top"` (`PAGE_TITLE_ID`), its skip link's target.

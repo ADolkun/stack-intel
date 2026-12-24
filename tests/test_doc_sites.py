@@ -480,9 +480,6 @@ def test_a_site_builds_and_resolves_in_linear_time() -> None:
     scaling_check.assert_scales_linearly(make, run, 2000)
 
 
-# ── Review repros ────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     "config",
     [

@@ -90,9 +90,6 @@ def _raise_unexpected(*_args: object, **_kwargs: object) -> NoReturn:
     raise ZeroDivisionError("division by zero")
 
 
-# ── Server wiring ────────────────────────────────────────────────────────
-
-
 def test_configure_watches_the_package_and_the_pin_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_repo(tmp_path / "repo")
     monkeypatch.setattr(tool_answers, "runtime", None)
@@ -413,9 +410,6 @@ def test_schema_refusals_list_the_allowed_values_and_missing_arguments(server: S
     assert server.fakes.calls == {}
 
 
-# ── Validation before analysis ───────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("call", "argument"),
     [
@@ -485,9 +479,6 @@ def test_jsx_root_outside_the_repo_is_invalid_root(server: SimpleNamespace, root
     assert "find_jsx_usage" not in server.fakes.calls
 
 
-# ── Failures become error bodies ──────────────────────────────────────────
-
-
 def test_analysis_failures_return_analysis_failed_with_the_stale_banner(
     server: SimpleNamespace, tmp_path: Path
 ) -> None:
@@ -512,9 +503,6 @@ def test_unexpected_exceptions_are_internal_errors_naming_the_tool(server: Simpl
     assert payload["error"] == "internal_error"
     assert payload["tool"] == "di_deps"
     assert "ZeroDivisionError" in payload["message"]
-
-
-# ── Missing frontend toolchain ────────────────────────────────────────────
 
 
 @pytest.fixture
@@ -623,9 +611,6 @@ def test_di_tools_work_without_the_toolchain(no_toolchain: SimpleNamespace) -> N
     assert payload["complete"] is True
 
 
-# ── Old interpreter ───────────────────────────────────────────────────────
-
-
 def test_backend_tools_refuse_on_an_old_interpreter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every backend tool refuses before analysis; status stays available; frontend
     symbols and JSX still work.
@@ -657,9 +642,6 @@ def test_backend_tools_refuse_on_an_old_interpreter(tmp_path: Path, monkeypatch:
     assert status["counts"] is None
     assert status["counts_error"]["error"] == "runtime_incompatible"
     assert "build_backend_model" not in s.fakes.calls, "status counts must not analyze on an old interpreter"
-
-
-# ── DI tools ─────────────────────────────────────────────────────────────
 
 
 def _dep_routes(n: int = 0) -> DiResult:
@@ -796,9 +778,6 @@ def test_unknown_handler_hint_suggests_name_not_suffix(server: SimpleNamespace) 
     assert "suffix" not in di_text
     assert "match='suffix'" in mcp_server.route_match(path="/nope")
     assert "match='suffix'" in mcp_server.di_deps(path="/nope")
-
-
-# ── Route tools ──────────────────────────────────────────────────────────
 
 
 def test_route_match_default_is_exact_not_suffix(server: SimpleNamespace) -> None:
@@ -1019,9 +998,6 @@ def test_limitations_reach_every_analyzer_tool(server: SimpleNamespace, tool: st
     assert "INCOMPLETE" not in text
 
 
-# ── JSX and symbols ──────────────────────────────────────────────────────
-
-
 def test_jsx_usage_json_carries_complete_and_problems(server: SimpleNamespace) -> None:
     """JSX bodies carry `complete`; a file problem makes them incomplete."""
     server.fakes.usages = [FakeUsage("frontend/a.tsx", 4, column=9, tag_kind="open")]
@@ -1080,9 +1056,6 @@ def test_symbol_resolve_kind_none_means_any_and_rows_carry_complete(server: Simp
     assert payload["candidates"][0]["kind"] == "namespace"
     mcp_server.symbol_resolve("X", kind="namespace")
     assert server.fakes.symbol_calls[-1]["kind_filter"] == "namespace"
-
-
-# ── Status and refresh ───────────────────────────────────────────────────
 
 
 def test_status_reports_caches_git_sha_runtime_and_toolchain(server: SimpleNamespace) -> None:
@@ -1242,9 +1215,6 @@ def test_status_load_counts_keeps_di_when_routes_fail(server: SimpleNamespace) -
     assert payload["counts_errors"]["routes"]["error"] == "analysis_failed"
 
 
-# ── Analyzer code staleness ──────────────────────────────────────────────
-
-
 def test_warns_when_analyzer_code_changed_since_start(server: SimpleNamespace, tmp_path: Path) -> None:
     """After a `git pull` rewrites an analyzer, every response says so, errors
     included. A touch that leaves the content unchanged is not an alarm.
@@ -1288,9 +1258,6 @@ def test_editing_a_server_module_marks_the_server_stale(
     write(edited, edited.read_text(encoding="utf-8") + "\n# edited\n", 2000)
     assert mcp_server.route_unmatched(side=cast("Any", "bogus")).startswith(presenters.STALE_CODE_WARNING)
     assert j(mcp_server.status(output_format="json"))["analyzer_code_stale"] is True
-
-
-# ── Frontend not analyzed: no orphan claims ──────────────────────────────
 
 
 def test_route_match_query_without_a_frontend_makes_no_orphan_claim(no_toolchain: SimpleNamespace) -> None:
@@ -1348,8 +1315,6 @@ def test_a_missing_frontend_root_states_its_fix_once(server: SimpleNamespace) ->
     assert payload["message"].count("Fix:") == 1
     assert mcp_server.route_unmatched().count("Fix:") == 1
 
-
-# ── Helper crashes: one error code everywhere ────────────────────────────
 
 _HELPER_CRASH = ts_bridge.HelperError(
     "facts", "exit", "node exited with code 1: Error: Cannot find module 'lib/tsc.js'"
@@ -1471,9 +1436,6 @@ def test_symbol_resolve_both_states_a_missing_frontend_once(server: SimpleNamesp
     assert text.count("node not found on PATH") == 1
 
 
-# ── Argument edge cases ──────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("value", ["get_db(garbage", "get_db)x(", "(x)", "get_db(x) y"])
 def test_di_reverse_rejects_a_malformed_factory_call(server: SimpleNamespace, value: str) -> None:
     payload = j(mcp_server.di_reverse(value, output_format="json"))
@@ -1518,9 +1480,6 @@ def test_internal_errors_name_the_frame_that_raised(server: SimpleNamespace, mon
     assert any(r.exc_info for r in caplog.records), "the traceback is logged"
 
 
-# ── JSON keys ────────────────────────────────────────────────────────────
-
-
 def test_every_list_reply_carries_omitted(server: SimpleNamespace) -> None:
     doc_lookup_repo(server.repo)
     server.fakes.di = _dep_routes()
@@ -1546,9 +1505,6 @@ def test_every_list_reply_carries_omitted(server: SimpleNamespace) -> None:
     unmatched = j(replies[7])
     unmatched_keys = {k for k in unmatched if k.startswith(("backend_", "frontend_"))}
     assert unmatched_keys <= set(orphans), "orphan lists use the same keys in both route tools"
-
-
-# ── No frontend/ in the checkout ─────────────────────────────────────────
 
 
 @pytest.fixture
@@ -1583,9 +1539,6 @@ def test_frontend_symbols_without_frontend_report_frontend_not_found(no_frontend
     assert (payload["error"], payload["problem"]) == ("frontend_unavailable", "frontend_not_found")
 
 
-# ── Refresh without a frontend ───────────────────────────────────────────
-
-
 def test_refresh_without_a_frontend_reports_no_matched_counts(no_toolchain: SimpleNamespace) -> None:
     no_toolchain.fakes.routes = routes_result(backend_only=[backend_side("GET", "/articles", "list_articles")])
     text = mcp_server.refresh()
@@ -1601,9 +1554,6 @@ def test_refresh_with_a_frontend_reports_matched_counts(server: SimpleNamespace)
     server.fakes.routes = routes_result([pair("/a", "a", "fa")], backend_only=[backend_side("GET", "/b", "b")])
     assert "1/1 frontend calls matched, 1/2 backend routes matched" in mcp_server.refresh()
     assert j(mcp_server.refresh(output_format="json"))["frontend_problem"] is None
-
-
-# ── Stable JSON keys per tool ────────────────────────────────────────────
 
 
 def test_route_match_query_replies_share_one_key_set(server: SimpleNamespace, no_toolchain_server_factory) -> None:
@@ -1641,9 +1591,6 @@ def test_invalid_argument_omits_allowed_for_free_text(server: SimpleNamespace) -
     assert "allowed" not in fixed
 
 
-# ── Status ───────────────────────────────────────────────────────────────
-
-
 def test_status_does_not_print_a_runtime_for_an_analyzer_that_never_ran(server: SimpleNamespace) -> None:
     text = mcp_server.status()
     assert "last_runtime_ms=None" not in text
@@ -1665,9 +1612,6 @@ def test_status_counts_report_an_internal_error_per_analyzer(server: SimpleNames
     assert payload["counts_errors"]["routes"]["error"] == "internal_error"
     assert payload["counts_errors"]["routes"]["message"] == "routes: KeyError: 'summary'"
     assert "    routes: failed: routes: KeyError: 'summary'" in mcp_server.status(load_counts=True)
-
-
-# ── Unknown argument names ───────────────────────────────────────────────
 
 
 def test_an_unknown_argument_name_is_an_invalid_argument(server: SimpleNamespace) -> None:
@@ -1694,8 +1638,6 @@ def test_an_unknown_argument_name_is_an_invalid_argument(server: SimpleNamespace
 def test_declared_arguments_still_pass(server: SimpleNamespace) -> None:
     assert _call_over_the_wire("route_match", {"limit": 1}).is_error is False
 
-
-# ── Orphan claims and coverage gaps ──────────────────────────────────────
 
 _ORPHAN_API_TS = """\
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
@@ -2081,9 +2023,6 @@ def test_a_router_class_that_changes_registration_bounds_no_route_figure(
     assert "⚠" not in mcp_server.route_match(path="/items"), "a found match makes no claim of absence"
 
 
-# ── doc_refs ─────────────────────────────────────────────────────
-
-
 def _doc_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs) -> SimpleNamespace:
     s = _server(tmp_path, monkeypatch, **runtime_kwargs)
     doc_lookup_repo(s.repo)
@@ -2272,9 +2211,6 @@ def test_doc_refs_internal_errors_name_the_tool_and_frame(docs: SimpleNamespace,
     assert "ZeroDivisionError" in payload["message"]
 
 
-# ── Pin file and config edits after start ────────────────────────────────
-
-
 def test_a_pin_bump_after_start_puts_the_restart_banner_on_every_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2300,8 +2236,6 @@ def test_a_config_edit_changes_the_next_reply_without_a_restart(server: SimpleNa
     assert server.fakes.jsx_calls[-1]["frontend_root"] == "web"
     assert "Config:         .stack-intel/config.toml" in mcp_server.status()
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 FIXES = {
     "backend": "add [backend] with root and app",
@@ -2584,9 +2518,6 @@ def test_symbol_resolve_names_the_config_read_on_a_broken_config(
     write_config(s.repo, "[backend\n", 3000)
     payload = j(mcp_server.symbol_resolve("X", output_format="json"))
     assert (payload["error"], payload["analyzer"], payload["step"]) == ("analysis_failed", "config", "read config")
-
-
-# ── The runtime in status ────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(

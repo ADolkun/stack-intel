@@ -39,9 +39,6 @@ RC6_OFFLINE = "uvx --offline -p 3.14 'stack-intel[locked]@0.3.0rc6'"
 RC6_UNLOCKED = "uvx -p 3.14 stack-intel@0.3.0rc6"
 
 
-# ── The lines ────────────────────────────────────────────────────────────
-
-
 def test_the_launcher_forms() -> None:
     assert L.text == "uvx -p 3.14 'stack-intel[locked]@latest'"
     assert L.offline == "uvx --offline -p 3.14 'stack-intel[locked]'"
@@ -397,9 +394,6 @@ def test_a_move_keeps_a_sentences_period() -> None:
 )
 def test_only_upward(recorded: str, running: str, newer: bool) -> None:
     assert launcher.newer(recorded, running) is newer
-
-
-# ── Each line through sh with a fake uvx ─────────────────────────────────
 
 
 @pytest.fixture
@@ -922,9 +916,6 @@ def test_the_cli_prints_the_line_a_git_hook_matches(
     assert capsys.readouterr().err.startswith(launcher._CONFIG_REFUSED + reason)
 
 
-# ── The proof and the release ────────────────────────────────────────────
-
-
 def proof_env(monkeypatch: pytest.MonkeyPatch, fake_uvx: Path, tmp_path: Path, **env: str) -> None:
     for name, value in {
         "PATH": f"{fake_uvx}:/usr/bin:/bin",
@@ -1107,7 +1098,7 @@ def test_a_backend_on_a_newer_python_gets_p(tmp_path: Path, declared: str | None
     assert launcher.python_for(tmp_path, config) == python
 
 
-# ── Repositories that already run stack-intel their own way (D11) ────────
+# Repositories that already run stack-intel their own way (D11)
 
 # init's entry and a user's own pin on one physical line: in a JSON file each value is judged alone.
 ONE_LINE = (
@@ -1238,9 +1229,6 @@ def test_a_file_is_evidence_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert evidence_in(tmp_path, files, monkeypatch) == ["pyproject.toml"]
 
 
-# ── The record ───────────────────────────────────────────────────────────
-
-
 def test_the_record_reads_back(tmp_path: Path) -> None:
     assert launcher.read_record(tmp_path) is None
     write(tmp_path / launcher.RECORD_REL, launcher.record_text("1.0.0rc5"))
@@ -1254,9 +1242,6 @@ def test_a_record_without_a_version_is_refused(tmp_path: Path, text: str) -> Non
     write(tmp_path / launcher.RECORD_REL, text)
     with pytest.raises(launcher.RecordError):
         launcher.read_record(tmp_path)
-
-
-# ── init: the record, the proof and the pieces ───────────────────────────
 
 
 @dataclass

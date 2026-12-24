@@ -359,8 +359,6 @@ def frontend_not_found_problem(repo_root: Path, frontend_root: str) -> Toolchain
     )
 
 
-# ── Discovery ────────────────────────────────────────────────────────────
-
 VersionFiles = tuple[tuple[str, str], ...]
 ProbeKey = tuple[str, FileStamp, str, VersionFiles]
 # (runtime path, its stamp, the directory it is probed in, `version_files` there) -> (probe, the stat
@@ -904,8 +902,6 @@ def _find_runtime(
     return [os.path.abspath(found)], "env", None
 
 
-# ── Helper code identity ─────────────────────────────────────────────────
-
 _digest_lock = threading.Lock()
 _digest_cache: tuple[tuple[tuple[str, FileStamp], ...], str] | None = None
 
@@ -931,9 +927,6 @@ def helper_digest() -> str:
     with _digest_lock:
         _digest_cache = (signature, value)
     return value
-
-
-# ── Running the helper ───────────────────────────────────────────────────
 
 
 def neutral_environment(env: Mapping[str, str] = os.environ) -> dict[str, str]:

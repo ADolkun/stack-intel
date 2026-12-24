@@ -65,9 +65,6 @@ def audit(): ...
 """
 
 
-# ── Each route keeps its own router's mount ───────────────────────────────
-
-
 def test_two_routers_in_one_file_keep_their_own_mounts(tmp_path: Path) -> None:
     """With ``router`` and ``open_router`` in one file, ``/public`` stays under
     ``/open`` without the ``verify_key`` guard: each route follows its own
@@ -173,9 +170,6 @@ def test_no_mount_is_inferred_per_file(tmp_path: Path) -> None:
         "router pkg.a:orphan has 1 route(s), but no include_router or mount the analysis can follow reaches it "
         "from pkg.main:app" in model.limitations[0].message
     )
-
-
-# ── Order and snapshots ──────────────────────────────────────────────────
 
 
 def test_same_module_include_copies_only_earlier_registrations(tmp_path: Path) -> None:
@@ -377,9 +371,6 @@ def test_only_a_decorator_that_registers_no_route_hides_a_class_constructor(tmp_
         assert read == (decorator in ROUTE_DECORATORS_ON_A_CLASS), (decorator, use["deps"], hidden)
 
 
-# ── Factories, aliases, programmatic registration ────────────────────────
-
-
 def test_a_router_factory_makes_one_router_per_call_site(tmp_path: Path) -> None:
     model = build(
         tmp_path,
@@ -542,9 +533,6 @@ def test_mounted_fastapi_app_starts_its_own_layers_and_sees_later_routes(tmp_pat
     assert model.routes[0].chain == ("pkg.main:app", "pkg.main:sub")
 
 
-# ── Values ────────────────────────────────────────────────────────────────
-
-
 def test_paths_and_prefixes_evaluate_constants_and_kwargs(tmp_path: Path) -> None:
     model = build(
         tmp_path,
@@ -604,9 +592,6 @@ def test_values_that_cannot_be_evaluated_are_reported_not_guessed(tmp_path: Path
     [route] = model.routes
     router_layer = route.layers[2]
     assert isinstance(router_layer.dependencies, Unknown)
-
-
-# ── Includes that may not run ────────────────────────────────────────────
 
 
 def test_conditional_and_deferred_includes_are_marked(tmp_path: Path) -> None:
@@ -841,9 +826,6 @@ def test_a_same_module_mutual_include_is_no_cycle(tmp_path: Path) -> None:
     assert model.limitations == ()
 
 
-# ── Escapes ───────────────────────────────────────────────────────────────
-
-
 ESCAPES = {
     "pkg/helpers.py": """
         import external_lib
@@ -947,9 +929,6 @@ def test_mutations_and_starlette_registrations_are_reported(tmp_path: Path) -> N
     ]
 
 
-# ── Diagnostics ──────────────────────────────────────────────────────────
-
-
 def test_a_broken_module_is_a_diagnostic_and_the_rest_is_analyzed(tmp_path: Path) -> None:
     model = build(
         tmp_path,
@@ -1025,9 +1004,6 @@ def test_a_factory_bound_at_module_level_resolves_as_the_fix_says(tmp_path: Path
     assert model.diagnostics == ()
 
 
-# ── Prefilter and cache ──────────────────────────────────────────────────
-
-
 def _signature(model) -> tuple:
     def route(r):
         layers = tuple(
@@ -1098,8 +1074,6 @@ def test_the_model_carries_its_sources_and_resolver(tmp_path: Path) -> None:
     assert model.resolver.string(Located("pkg.main", ast.Name("NAME"), None)) == "/n"
     assert model.sources.module("pkg.main") is not None
 
-
-# ── Include sites: which binding an include sees, and when it runs ──────
 
 _TWO_ROUTERS = "".join(
     f"from fastapi import APIRouter\n{n} = APIRouter(prefix='/{n}')\n@{n}.get('/x')\ndef h_{n}(): ...\n"
@@ -1339,9 +1313,6 @@ def test_an_include_is_marked_by_when_it_may_run(tmp_path: Path, statement: str,
     assert routes == [("/orig/x", mount)]
     expected = {"static": [], "conditional": ["conditional_router_mount"], "deferred": ["deferred_router_mount"]}
     assert kinds == expected[mount]
-
-
-# ── Execution order and functions run at import ─────────────────────────
 
 
 def test_a_registration_that_can_only_run_after_an_include_is_left_out_of_it(tmp_path: Path) -> None:
@@ -2380,8 +2351,6 @@ def test_methods_set_by_a_kwargs_mapping_are_named_with_their_source(tmp_path: P
     assert 'methods="GET" (from **OPTS) could not be evaluated (not a sequence)' in problem.message
 
 
-# ── The include model of the locked FastAPI version ──────────────────────
-
 LATE = {
     "pkg/deps.py": DEPS,
     "pkg/items.py": """
@@ -2881,8 +2850,6 @@ def test_a_router_handed_to_same_named_functions_is_reported_once_and_both_are_r
         ("pkg/b.py", "setup", "r"),
     }
 
-
-# ── A star import rebinds the names it may export ─────────────────────────
 
 _TWO_USERS = {
     "pkg/legacy/__init__.py": "",

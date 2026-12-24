@@ -118,9 +118,6 @@ def _cache(repo: Path, helper: FakeHelper, *, clock: Callable[[], int] = lambda:
     return cache, current
 
 
-# ── FactsCache ───────────────────────────────────────────────────────────
-
-
 def test_facts_cache_one_helper_run_for_all_misses_then_hits(repo: Path) -> None:
     helper = FakeHelper()
     cache, _ = _cache(repo, helper)
@@ -418,9 +415,6 @@ def test_facts_cache_clear(repo: Path) -> None:
     assert len(helper.requests) == 2
 
 
-# ── facts_problems (one wording, named steps) ─────────────────────────────
-
-
 def _facts(**fields) -> ts_facts.FileFacts:
     base: dict[str, Any] = {
         "rel": "frontend/x.tsx",
@@ -497,9 +491,6 @@ def test_facts_problems_typescript_syntax_errors_are_worded_consistently() -> No
         _facts(syntax_errors=4, first_syntax_error={"line": 1, "column": 1, "message": "x"}), stage="s"
     )
     assert many[0].message.startswith("TypeScript reported 4 syntax errors in frontend/x.tsx;")
-
-
-# ── The real helper ──────────────────────────────────────────────────────
 
 
 def test_helper_facts_lines_columns_snippets_and_encodings(facts_helper) -> None:

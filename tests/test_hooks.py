@@ -156,9 +156,6 @@ def _remove_render_page(repo: Path) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n\n\n', ""))
 
 
-# ── post-edit ───────────────────────────────────────────────────────────
-
-
 def test_a_new_broken_path_on_an_edited_doc_line_is_reported(repo: Path) -> None:
     start(repo)
     _put(repo, "docs/api.md", DOC + "- Settings are read in `backend/svc/settings.py`.\n")
@@ -349,9 +346,6 @@ def test_a_repository_without_a_config_gets_nothing(repo: Path) -> None:
     assert stop(repo) is None
 
 
-# ── stop ────────────────────────────────────────────────────────────────
-
-
 def test_a_doc_moved_through_bash_blocks_the_stop(repo: Path) -> None:
     start(repo)
     _git(repo, "mv", "docs/api.md", "docs/reference.md")
@@ -536,9 +530,6 @@ def test_the_analysis_root_is_the_worktree_the_hook_runs_in(
     assert out is not None
     assert out["decision"] == "block"
     assert stop(repo) is None
-
-
-# ── State, failures, lifecycle ──────────────────────────────────────────
 
 
 def test_a_baseline_is_kept_through_resume(repo: Path) -> None:
@@ -1067,9 +1058,6 @@ def test_a_stop_that_gives_up_before_replying_records_nothing(repo: Path, tmp_pa
     assert out["decision"] == "block"
 
 
-# ── route-context ───────────────────────────────────────────────────────
-
-
 def test_route_paths_are_read_from_a_search() -> None:
     assert hooks.route_paths(r"/api/printers/\{id\}") == ["/api/printers/{id}"]
     assert hooks.route_paths("rg -n '/api/printers' web/src") == ["/api/printers"]
@@ -1131,8 +1119,6 @@ def test_route_context_gives_the_match_within_its_cap(repo: Path, monkeypatch: p
     assert text.startswith("stack-intel route_match:\nGET /api/printers\n  Backend:")
     assert len(text) <= hooks.ROUTE_CHARS
 
-
-# ── Only what the session did ───────────────────────────────────────────
 
 BROKEN_LINE = "- Settings are read in `backend/svc/settings.py`.\n"
 

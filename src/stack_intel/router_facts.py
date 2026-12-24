@@ -93,8 +93,6 @@ def extractor(reader: str, name: str, is_package: bool) -> str:
     return f"{reader} {name} {int(is_package)}"
 
 
-# ── Modules by content ───────────────────────────────────────────────────
-
 _Key = tuple[str, bool, str]
 
 
@@ -317,9 +315,6 @@ class ModuleCache:
         except _ENCODE_ERRORS:
             return
         self.store.put(extractor(ANALYSIS, record.name, record.is_package), record.digest, data)
-
-
-# ── Values with nodes ────────────────────────────────────────────────────
 
 
 class Unstorable(Exception):

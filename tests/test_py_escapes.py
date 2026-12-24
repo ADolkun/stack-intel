@@ -166,8 +166,6 @@ def test_which_values_may_be_containers(value: str, mutable: bool) -> None:
     assert mutable_value(ast.parse(value, mode="eval").body) is mutable
 
 
-# ── In the evaluator and the graph ───────────────────────────────────────
-
 ALIAS_FORMS = {
     "two-hop": {
         "pkg/guards.py": "from fastapi import Depends\nfrom pkg.deps import verify\nCOMMON = [Depends(verify)]\n",

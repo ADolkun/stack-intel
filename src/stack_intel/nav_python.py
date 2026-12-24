@@ -148,9 +148,6 @@ def engine_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in ENVIRONMENT_VARIABLES}
 
 
-# ── Scan ─────────────────────────────────────────────────────────────────
-
-
 @dataclass
 class _FileScan:
     """Where one file spells the name. ``lines`` and every position count lines as LSP does (ended
@@ -359,9 +356,6 @@ def scan(
     return found
 
 
-# ── Engine replies ───────────────────────────────────────────────────────
-
-
 class _Place(NamedTuple):
     """Where the engine points. ``file`` is None outside the repository. ``module`` is an empty
     range, which is the engine's way of naming a file as a module: never a place a name is written.
@@ -529,9 +523,6 @@ class _Engine:
                 calls_at = [self.place(_location(incoming, {"uri": uri, "range": span})).position for span in ranges]
                 found.append((str(origin.get("name")), caller.file, caller.position[0], calls_at))
         return found
-
-
-# ── The answer ───────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -1126,8 +1117,6 @@ def _callers(
         "unlisted_callers": len(hidden),
     }
 
-
-# ── Enclosing definitions ────────────────────────────────────────────────
 
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 

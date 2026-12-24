@@ -119,9 +119,6 @@ CLASSES = (
 )
 
 
-# ── Instrumentation ──────────────────────────────────────────────────────
-
-
 class _Registrations:
     """How many route-level dependencies each endpoint got from its decorator,
     recorded when a route is first registered (not when an include copies it).
@@ -188,9 +185,6 @@ class _Registrations:
 
 
 REGISTRATIONS = _Registrations()
-
-
-# ── Identity ─────────────────────────────────────────────────────────────
 
 
 def _outer_qualname(qualname: str) -> str:
@@ -289,9 +283,6 @@ def def_location(func, repo_root: Path | None) -> tuple[str | None, int | None]:
     elif getattr(target, "__name__", "") != "<lambda>":
         line += next((k for k, text in enumerate(lines) if _DEF_RE.match(text)), 0)
     return _rel(path, repo_root), line
-
-
-# ── Walk ─────────────────────────────────────────────────────────────────
 
 
 def _param_kind(endpoint, name: str | None) -> str:
@@ -550,9 +541,6 @@ def load_app(spec: str):
     for part in attribute.removesuffix("()").split("."):
         app = getattr(app, part)
     return app() if factory else app
-
-
-# ── Capture ──────────────────────────────────────────────────────────────
 
 
 class _NotCapturable(Exception):
@@ -837,9 +825,6 @@ def capture_library(request: dict, sites: _IncludeSites, installed: _Installed) 
     return {"includes": includes, "dependencies": dependencies, "versions": installed.versions}
 
 
-# ── Reads ────────────────────────────────────────────────────────────────
-
-
 class _Reads:
     """What the import of the app reads: every regular file opened for reading (``open`` audit events,
     which ``io.open_code`` raises for source files too) or loaded as a module, and every directory
@@ -1096,9 +1081,6 @@ def _both_forms(paths: set[str]) -> list[str]:
     return sorted({form for path in paths for form in (os.path.abspath(path), os.path.realpath(path))})
 
 
-# ── Environment ──────────────────────────────────────────────────────────
-
-
 def load_env_file(path: Path) -> int:
     """Set ``KEY=VALUE`` lines that are not already in the environment; returns how many."""
     count = 0
@@ -1116,9 +1098,6 @@ def load_env_file(path: Path) -> int:
             os.environ[key] = value
             count += 1
     return count
-
-
-# ── Cases ────────────────────────────────────────────────────────────────
 
 
 def load_case_definitions() -> dict:
@@ -1142,9 +1121,6 @@ def run_cases(root: Path, repo_root: Path | None) -> dict:
         except Exception as exc:  # noqa: BLE001 - one broken case must not hide the others
             out[case_id] = {"app": case.app, "error": f"{type(exc).__name__}: {exc}"}
     return {"cases": out}
-
-
-# ── Compare ──────────────────────────────────────────────────────────────
 
 
 def keyed(rows: list[dict]) -> dict[tuple[str, str, int], dict]:
@@ -1280,9 +1256,6 @@ def _print_compare(diffs: dict[str, list[str]], show: int = 20) -> int:
         if len(rows) > show:
             print(f"  ... {len(rows) - show} more")
     return 1 if total else 0
-
-
-# ── CLI ──────────────────────────────────────────────────────────────────
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:

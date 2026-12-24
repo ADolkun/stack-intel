@@ -24,8 +24,6 @@ from stack_intel.backend_model import (
 SCHEMA_VERSION = 3
 FACTS_SCHEMA = 1
 
-# ── Problems ─────────────────────────────────────────────────────────────
-
 
 class DiagnosticBase(TypedDict):
     kind: str
@@ -58,8 +56,6 @@ class LimitationDict(TypedDict):
     static_files: NotRequired[bool]  # asgi_mount: the mounted app is StaticFiles, which adds no route
 
 
-# ── Error bodies (presenters.error_body) ─────────────────────────────────
-
 ErrorCode = Literal[
     "invalid_argument",
     "invalid_root",
@@ -83,9 +79,6 @@ ERROR_FIELDS: dict[ErrorCode, tuple[str, ...]] = {
     "not_analysed": (),
     "internal_error": ("tool",),
 }
-
-
-# ── DI JSON v3 ───────────────────────────────────────────────────────────
 
 
 class DiApp(TypedDict):
@@ -254,8 +247,6 @@ class DiResult(TypedDict):
     summary: DiSummary
 
 
-# ── Routes JSON v3 ───────────────────────────────────────────────────────
-
 FrontendCallKind = Literal["call", "options", "instance", "global", "method", "websocket", "builder"]
 FrontendMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "WS", "UNKNOWN"]
 Confidence = Literal["exact", "possible"]
@@ -394,8 +385,6 @@ class RoutesResult(TypedDict):
     unmounted_routes: list[BackendRouteRow]
     summary: RoutesSummary
 
-
-# ── TypeScript helper protocol 1 ─────────────────────────────────────────
 
 FileStatus = Literal[
     "ok",

@@ -33,9 +33,6 @@ from stack_intel.protocol_match import ProtocolMatch
 TOOLS_DOC = Path(__file__).resolve().parent.parent / "docs" / "tools.md"
 
 
-# ── Envelope ─────────────────────────────────────────────────────────────
-
-
 def test_envelope_stacks_banners_and_stamps_the_payload() -> None:
     body = presenters.Body("BODY", {"x": 1})
     diag = read_failed()
@@ -148,9 +145,6 @@ def test_incomplete_banner_groups_diagnostics_by_step() -> None:
     assert "read or parsed" not in text
 
 
-# ── Error bodies ─────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("code", "fields"),
     [
@@ -190,8 +184,6 @@ def test_runtime_refusal_names_versions_and_what_still_works() -> None:
     assert "Python 3.12 is older than the backend's 3.14" in body.text
     assert "JSX usage, frontend symbols and status keep working" in body.text
 
-
-# ── DI ───────────────────────────────────────────────────────────────────
 
 GET_DB = "service_backend.core.database:get_db"
 PERM = "service_backend.core.auth:require_any_permission"
@@ -253,9 +245,6 @@ def test_di_reverse_unknown_suggests_or_points_to_the_listing() -> None:
     assert "Did you mean get_db?" in close.text
 
 
-# ── Routes ───────────────────────────────────────────────────────────────
-
-
 def test_route_match_text_uses_def_and_call_lines() -> None:
     """Frontend rows read `[file def D · call C]`, collapsing when they coincide."""
     data = routes_result(
@@ -306,9 +295,6 @@ def test_route_summary_text_splits_routes_calls_and_rows() -> None:
     assert "  Matched calls:   2" in text
     assert "  Match rows:      2" in text
     assert "  Coverage:        100.0%" in text
-
-
-# ── JSX and symbols ──────────────────────────────────────────────────────
 
 
 def test_jsx_text_shows_column_tag_kind_and_filters() -> None:
@@ -448,9 +434,6 @@ def test_symbol_text_reports_a_missing_frontend() -> None:
     found = FakeSymbolResult([], complete=False, frontend_problem="node not found on PATH")
     result = queries.symbol_resolution("X", found, side="both", kind=None, file_hint=None, limit=None)
     assert "⚠ Frontend symbols missing: node not found on PATH" in presenters.symbol_resolution(result).text
-
-
-# ── Status ───────────────────────────────────────────────────────────────
 
 
 def _snapshot(**overrides) -> StatusSnapshot:
@@ -600,9 +583,6 @@ def test_status_counts_text_and_errors() -> None:
     assert "  Counts: not loaded: too old" in refused
 
 
-# ── docs/tools.md ────────────────────────────────────────────────────────
-
-
 def test_tools_doc_documents_every_registered_problem_kind() -> None:
     """Every diagnostic and limitation kind an analyzer may emit is explained in docs/tools.md."""
     text = TOOLS_DOC.read_text(encoding="utf-8")
@@ -615,9 +595,6 @@ def test_tools_doc_documents_every_error_code() -> None:
 
     text = TOOLS_DOC.read_text(encoding="utf-8")
     assert [code for code in ERROR_FIELDS if f"`{code}`" not in text] == []
-
-
-# ── Fix text and frontend problems ───────────────────────────────────────
 
 
 def test_frontend_unavailable_does_not_repeat_a_fix_the_message_carries() -> None:
@@ -755,9 +732,6 @@ def test_route_summary_bounds_nothing_a_missing_backend_route_can_move() -> None
     assert (
         "  ⚠ Not confirmed: a call here may have a route (backend/m.py:9 (unsupported_route_registration))."
     ) in unmatched.text
-
-
-# ── Docs lookup ──────────────────────────────────────────────────────────
 
 
 @pytest.fixture
@@ -935,8 +909,6 @@ def test_the_doc_check_body_text_is_its_finding_lines_only(tmp_path: Path) -> No
     assert body.payload["finding_count"] == len(result.findings)
 
 
-# ── Library routes and dependencies ──────────────────────────────────────
-
 USERS_ME = {"dist": "fastapi-users", "version": "15.0.5", "file": "fastapi_users/router/users.py", "line": 46}
 MOUNTED_AT = "backend/app/main.py:170 · fastapi-users 15.0.5 fastapi_users/router/users.py:46"
 
@@ -1092,9 +1064,6 @@ def test_status_text_names_the_library_capture_its_applied_counts_and_why_it_is_
     payload = presenters.status(_snapshot(library_capture=block)).payload
     assert payload["library_capture"] == block
     assert "Library capture" not in presenters.status(_snapshot()).text
-
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 
 def test_not_configured_names_the_tool_the_tables_and_the_fix() -> None:

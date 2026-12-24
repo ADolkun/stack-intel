@@ -56,8 +56,6 @@ BROKEN_STATUSES = frozenset(
 )
 
 
-# ── Config ───────────────────────────────────────────────────────────────
-
 # Rules for docs no user rule covers; ``default_rule_for`` says which doc gets
 # which. ADRs and decision logs get none: they are checked in full.
 CHANGELOG_RULE = DocRule(
@@ -292,9 +290,6 @@ class DocRefsConfig:
         return self.ignore_lines[index] if index < len(self.ignore_lines) else 1
 
 
-# ── Globs ────────────────────────────────────────────────────────────────
-
-
 def glob_match(path: str, pattern: str) -> bool:
     return path_glob(pattern).matches(path)
 
@@ -306,8 +301,6 @@ def matches_any(path: str, patterns: Iterable[str]) -> bool:
 def has_glob(path: str) -> bool:
     return "*" in path or "?" in path
 
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 ROUTE_METHODS: tuple[str, ...] = (
     "GET",
@@ -886,8 +879,6 @@ def methods_compatible(mention: str | None, route: str) -> bool:
     return mention == route
 
 
-# ── Paths ────────────────────────────────────────────────────────────────
-
 PathForm = Literal["span", "command", "fence"]
 
 KNOWN_EXTENSIONS = frozenset(
@@ -1250,8 +1241,6 @@ def is_markdown(rel: str) -> bool:
     return rel.lower().endswith(_MARKDOWN_SUFFIXES)
 
 
-# ── Symbols ──────────────────────────────────────────────────────────────
-
 _SYMBOL_RE = re.compile(r"(<\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(\(\))?(\s*/?\s*>)?")
 # `Type::method`, `crate::config::Settings()`, `name!`, `crate::make!`.
 _RUST_PATH_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)(\(\)|!)?")
@@ -1580,8 +1569,6 @@ def is_example_symbol(mention: SymbolMention) -> bool:
             return True
     return False
 
-
-# ── Shell fences ─────────────────────────────────────────────────────────
 
 _SHELL_FENCE_INFOS = frozenset({"", "sh", "bash", "shell", "zsh", "console", "shell-session"})
 

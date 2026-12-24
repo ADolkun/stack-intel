@@ -149,9 +149,6 @@ def configure(repo_root: Path, config_file: ConfigFile, prefix: Path = Path(sys.
     return tool_answers.runtime
 
 
-# ── Tools ────────────────────────────────────────────────────────────────
-
-
 def _tool(fn: Callable[..., str]) -> None:
     """Register ``fn`` as a text-only MCP tool whose error bodies reach the
     client with ``isError=True``; direct callers of ``fn`` get the text whether
@@ -223,9 +220,6 @@ for tool in (
     refresh,
 ):
     _tool(tool)
-
-
-# ── Command ──────────────────────────────────────────────────────────────
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

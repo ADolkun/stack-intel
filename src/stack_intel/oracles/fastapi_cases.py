@@ -557,8 +557,6 @@ CASES["c27"] = _case(
 )
 
 
-# ── Ported scenarios ────────────────────────────────────────────────────
-
 # g01: route packages, re-export barrels and two routers in one module, as in
 # api/routes/{appointments,admin,articles}.
 CASES["g01"] = _case(

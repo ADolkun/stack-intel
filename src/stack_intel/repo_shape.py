@@ -85,8 +85,6 @@ def empty_config(path: Path, display: str = CONFIG_REL) -> Config:
     return Config(path, None, None, SymbolsConfig(), None, None, display)
 
 
-# ── [docs] ───────────────────────────────────────────────────────────────
-
 _DOCS_DIR = "docs"
 _ADD_BY_HAND = "Add its pages to [docs] scope by hand."
 

@@ -53,9 +53,6 @@ def reason(text: str | Unavailable) -> str:
     return text.reason
 
 
-# ── routes ───────────────────────────────────────────────────────────────
-
-
 def test_routes_are_a_table_sorted_by_path_then_method_then_handler(tmp_path: Path) -> None:
     rows = (
         route("POST", "/b", "m:two"),
@@ -176,9 +173,6 @@ def test_frontend_pages_are_a_table_of_path_and_file(tmp_path: Path) -> None:
 )
 def test_frontend_pages_that_are_not_known_are_unavailable(tmp_path: Path, kw: dict, message: str) -> None:
     assert message in reason(generate(region("routes", "side=frontend"), sources(tmp_path, **kw)))
-
-
-# ── commands ─────────────────────────────────────────────────────────────
 
 
 def test_make_commands_keep_definition_order_with_descriptions_and_leave_out_private_ones(tmp_path: Path) -> None:
@@ -332,8 +326,6 @@ def test_a_file_that_is_missing_untracked_unsupported_or_empty_is_unavailable(tm
     assert "defines no public commands" in reason(generate(region("commands", "file=empty/Makefile"), src))
 
 
-# ── settings ─────────────────────────────────────────────────────────────
-
 SETTINGS = """
 from typing import ClassVar
 from pydantic import Field
@@ -469,8 +461,6 @@ def test_a_module_that_is_missing_or_ambiguous_is_unavailable(tmp_path: Path) ->
     assert "is app/config.py and src/app/config.py" in reason(found)
 
 
-# ── env ──────────────────────────────────────────────────────────────────
-
 PY_READS = """
 import os
 LEVEL = os.environ.get("LOG_LEVEL", "info")
@@ -577,8 +567,6 @@ def test_no_reads_at_all_is_unavailable_not_an_empty_table(tmp_path: Path) -> No
     assert "no environment variable is read through a literal" in reason(env(tmp_path, {"a.py": "x = 1\n"}))
 
 
-# ── escaping ─────────────────────────────────────────────────────────────
-
 NASTY = ["a|b", "a`b", "``", "`lead", "trail`", "a\nb\r\nc", "  spaced   out  ", "x | `y` | z", "a\\|b"]
 
 
@@ -647,9 +635,6 @@ def test_the_leftmost_base_wins_where_bases_share_a_field_and_a_config_key(tmp_p
         ("`A_ONLY_A`", "`1`"),
         ("`A_OWN`", "`3`"),
     ]
-
-
-# ── settings: names ──────────────────────────────────────────────────────
 
 
 def table_cells(found: str | Unavailable) -> list[list[str]]:
@@ -745,9 +730,6 @@ def test_a_pydantic_v1_settings_class_is_unavailable(tmp_path: Path) -> None:
     assert "pydantic v1 settings are not read" in reason(settings(tmp_path, source))
 
 
-# ── Input that is not UTF-8 never reaches the text ───────────────────────
-
-
 @pytest.mark.parametrize(
     ("kind_args", "files"),
     [
@@ -789,9 +771,6 @@ def test_a_name_that_is_a_lone_surrogate_in_the_code_never_becomes_text(tmp_path
     assert "cannot be written as UTF-8" in reason(found)
     found = env(tmp_path / "e", {"a.py": 'import os\nos.getenv("\\ud800")\n'})
     assert "cannot be written as UTF-8" in reason(found)
-
-
-# ── Commands: directories and package managers ───────────────────────────
 
 
 def test_a_directory_with_a_space_is_quoted_in_the_cd(tmp_path: Path) -> None:
@@ -855,9 +834,6 @@ def test_a_description_with_a_character_reference_renders_as_written() -> None:
     assert "Fish &amp;amp; chips" in html
 
 
-# ── Frontend pages that are not all listed ───────────────────────────────
-
-
 def page_problem(kind: str = "read_failed", file: str = "web/App.tsx", line: int | None = None) -> Problem:
     from stack_intel.problems import diagnostic
 
@@ -895,9 +871,6 @@ def test_a_problem_that_names_no_page_still_blocks_a_prefixed_frontend_table(tmp
     assert "parse_failed at web/App.tsx" in reason(found)
 
 
-# ── An analysis that raised ──────────────────────────────────────────────
-
-
 def test_a_route_analysis_that_raised_is_a_failure_not_an_incomplete_input(tmp_path: Path) -> None:
     found = generate(region("routes"), sources(tmp_path, routes_error="bad root"))
     assert isinstance(found, Unavailable)
@@ -907,8 +880,6 @@ def test_a_route_analysis_that_raised_is_a_failure_not_an_incomplete_input(tmp_p
     assert isinstance(other, Unavailable)
     assert not other.failed
 
-
-# ── env: settings classes, other readers, other languages ────────────────
 
 SETTINGS_FILE = """
 from pydantic_settings import BaseSettings, SettingsConfigDict

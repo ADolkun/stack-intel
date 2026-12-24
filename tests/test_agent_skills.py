@@ -29,9 +29,6 @@ def lines(root: Path, agents: AgentsConfig = DEFAULT) -> list[str]:
     return [f"{f.file}:{f.line}: {f.message}" for f in report.findings]
 
 
-# ── .claude/skills ───────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("rel", "text", "expected"),
     [
@@ -137,9 +134,6 @@ def test_a_claude_only_skill_is_not_held_to_the_agent_skills_rules(tmp_path: Pat
     write(tmp_path / ".claude/skills/group/inner/SKILL.md", skill("inner"))
     write(tmp_path / ".claude/skills/notes/README.md", "# Notes\n")
     assert lines(tmp_path) == []
-
-
-# ── Agent Skills roots ───────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -279,9 +273,6 @@ def test_one_name_in_two_roots_is_not_reported(tmp_path: Path) -> None:
     for root in (".claude/skills", ".agents/skills", ".github/skills"):
         write(tmp_path / root / "deploy" / "SKILL.md", skill())
     assert lines(tmp_path, STRICT) == []
-
-
-# ── strict ───────────────────────────────────────────────────────────────
 
 
 def test_strict_holds_claude_skills_to_the_agent_skills_rules(tmp_path: Path) -> None:

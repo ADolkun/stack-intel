@@ -1424,8 +1424,6 @@ class HistoryReader:
         return self._removed.get(name)
 
 
-# ── What a change touched ────────────────────────────────────────────────
-
 ScopeKind = Literal["base", "staged", "unstaged"]
 _MAX_PAIRED_CANDIDATES = 100_000
 _MAX_PAIRED_BYTES = 1 << 20

@@ -402,9 +402,6 @@ def test_the_new_kinds_are_known_to_the_marker_core() -> None:
     assert set(REGIONS) <= set(KINDS)
 
 
-# ── What the report hands the routes generator ───────────────────────────
-
-
 def report_of(root: Path, *, gaps: tuple[dict, ...] = (), diagnostics: tuple[dict, ...] = (), extra: tuple = ()):
     from doc_config import doc_config
     from fake_repo_files import repo_files_on_disk

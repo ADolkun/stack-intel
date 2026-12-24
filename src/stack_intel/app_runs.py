@@ -597,9 +597,6 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
     return True
 
 
-# ── Readers, one per file kind ───────────────────────────────────────────
-
-
 def _at(refs: Iterable[RunRef], lines: tuple[int, ...], image: Image | None = None) -> Iterator[RunRef]:
     """``refs`` read at ``lines``; run in ``image``, a reference has no directory when ``WORKDIR``'s cannot be
     told, or when a ``.dockerignore`` may leave out the files its module resolves to, with the reason.
@@ -1190,9 +1187,6 @@ def _runs_app(func: ast.expr, serves: set[str]) -> bool:
     return (owner == "uvicorn" and func.attr in ("run", "Config")) or (
         func.attr == "serve" and owner in ("asyncio", "trio") and bool(serves)
     )
-
-
-# ── The line scan ────────────────────────────────────────────────────────
 
 
 class _Unit(NamedTuple):

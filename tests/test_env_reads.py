@@ -27,8 +27,6 @@ def unseen(rel: str, source: str) -> list[tuple[int, str]]:
     return list(found.unseen)
 
 
-# ── Python: literal reads ────────────────────────────────────────────────
-
 PY_LITERALS = [
     ('import os\nos.environ["A"]\n', ["A"]),
     ('import os\nos.environ.get("A")\nos.environ.get("B", "x")\n', ["A", "B"]),
@@ -51,8 +49,6 @@ def test_a_literal_python_read_gives_its_name(source: str, expected: list[str]) 
     assert names("a.py", source) == expected
 
 
-# ── Python: writes and the environment handed to a child ─────────────────
-
 PY_IGNORED = [
     'import os\nos.environ["A"] = "1"\n',
     'import os\ndel os.environ["A"]\n',
@@ -72,8 +68,6 @@ PY_IGNORED = [
 def test_a_python_write_or_a_child_environment_reads_nothing(source: str) -> None:
     assert names("a.py", source) == []
 
-
-# ── Python: everything else is unseen ────────────────────────────────────
 
 PY_UNSEEN = [
     ("import os\nos.environ[key]\n", "reads a name that is not a string literal"),
@@ -157,8 +151,6 @@ def test_a_shadowed_os_is_not_the_environment() -> None:
     assert names("a.py", 'import os\nimport os.path as p\np.environ["F"]\nos.getenv("G")\n') == ["G"]
 
 
-# ── TypeScript and JavaScript: literal reads ─────────────────────────────
-
 JS_LITERALS = [
     ("process.env.A; process.env.B;", ["A", "B"]),
     ("process.env[\"A\"]; process.env['B'];", ["A", "B"]),
@@ -215,8 +207,6 @@ JS_IGNORED = [
 def test_a_script_write_or_a_child_environment_or_text_that_is_not_code_reads_nothing(source: str) -> None:
     assert names("a.ts", source) == []
 
-
-# ── TypeScript and JavaScript: everything else is unseen ─────────────────
 
 JS_UNSEEN = [
     ("process.env[key];", "reads a name that is not a string literal"),
@@ -289,9 +279,6 @@ def test_a_division_is_not_a_regular_expression() -> None:
     assert names("a.ts", "const r = a / b; const c = process.env.A; const d = e / f;") == ["A"]
 
 
-# ── Vue, Svelte and Astro ────────────────────────────────────────────────
-
-
 def test_the_script_blocks_of_a_vue_or_svelte_file_are_read() -> None:
     source = '<template><p>process</p></template>\n<script setup lang="ts">\nconst a = process.env.A\n</script>\n'
     assert names("a.vue", source) == ["A"]
@@ -326,9 +313,6 @@ def test_the_word_process_in_markup_is_not_a_source() -> None:
 
 def test_a_dynamic_read_in_an_embedded_script_is_unseen_at_its_line_in_the_file() -> None:
     assert unseen("a.vue", "<template/>\n<script>\nconst a = process.env[k]\n</script>\n")[0][0] == 3
-
-
-# ── Go and Rust ──────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -380,8 +364,6 @@ def test_a_go_import_of_another_package_is_fine() -> None:
         == EnvReads()
     )
 
-
-# ── Python: click and typer options ──────────────────────────────────────
 
 CLICK_NAMES = [
     ('import click\n@click.option("--a", envvar="A_VAR")\ndef f(a): ...\n', ["A_VAR"]),
@@ -435,8 +417,6 @@ def test_a_click_or_typer_envvar_is_a_variable_it_reads(source: str, expected: l
 def test_a_click_option_the_reader_cannot_name_blocks_the_table(source: str, why: str) -> None:
     assert any(why in found for _, found in unseen("a.py", source))
 
-
-# ── Python: ordinary test code ───────────────────────────────────────────
 
 PATCH_DICT = [
     "import os\nfrom unittest import mock\nwith mock.patch.dict(os.environ, {'A': '1'}):\n    pass\n",
@@ -531,9 +511,6 @@ def test_a_copy_in_another_function_does_not_vouch_for_a_copy_with_the_same_name
     assert [at for at, _ in unseen("a.py", source)] == [10]
 
 
-# ── Python: modules that name the environment another way ────────────────
-
-
 @pytest.mark.parametrize(
     "source",
     [
@@ -569,8 +546,6 @@ def test_posix_and_nt_environ_with_a_literal_name_are_reads() -> None:
 def test_other_modules_by_name_are_fine(source: str) -> None:
     assert read("a.py", source) == EnvReads()
 
-
-# ── JavaScript and TypeScript: a copy handed to a child ──────────────────
 
 JS_COPIES = [
     'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", [], { env });\n',
@@ -680,8 +655,6 @@ def test_indexing_a_global_by_another_name_is_fine() -> None:
     )
 
 
-# ── The callee of an environment hand-off ────────────────────────────────
-
 PY_STARTERS = [
     "import subprocess\nsubprocess.run(['x'], env=os.environ)\n",
     "import subprocess\nsubprocess.Popen(['x'], env=os.environ)\n",
@@ -734,9 +707,6 @@ PY_NOT_STARTERS = [
 @pytest.mark.parametrize("source", PY_NOT_STARTERS)
 def test_the_environment_given_to_any_other_callee_blocks_the_table(source: str) -> None:
     assert unseen("a.py", "import os\n" + source)
-
-
-# ── pytest-mock and os.path.expandvars ───────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -796,8 +766,6 @@ def test_dynaconf_blocks_the_table(source: str) -> None:
     found = unseen("a.py", source)
     assert "imports dynaconf" in found[0][1]
 
-
-# ── JavaScript and TypeScript: the callee of a hand-off ──────────────────
 
 JS_STARTERS = [
     'import { spawn } from "node:child_process";\nspawn("x", [], { env: process.env });',

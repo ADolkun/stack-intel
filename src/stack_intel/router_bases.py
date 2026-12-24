@@ -134,9 +134,6 @@ _NOT_ROUTER_VALUES = (
 )
 
 
-# ── Small AST helpers ────────────────────────────────────────────────────
-
-
 def is_route_decorator(node: ast.expr) -> bool:
     """``<base>.get(...)``/``.post(...)``/.../``.api_route(...)``/``.websocket(...)``, whatever the base."""
     return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ROUTE_DECORATORS
@@ -634,8 +631,6 @@ class RouterBases:
         }
         return (*chain, (id(node), bound))
 
-    # ── Lookup and evaluation ────────────────────────────────────────────
-
     def _lookup(self, name: str, scope: _Scope) -> _Verdict:
         now = True  # Whether `s` is executing when the lookup happens.
         crossed: _Scope | None = None  # The last function left on the way.
@@ -742,8 +737,6 @@ class RouterBases:
             return _OTHER
         return _UNRESOLVED
 
-    # ── Binding ──────────────────────────────────────────────────────────
-
     def _bind(self, name: str, verdict: _Verdict, scope: _Scope) -> None:
         if scope.kind != "module" and (name in scope.globals or name in scope.nonlocals):
             target = self._module if name in scope.globals else scope.parent
@@ -825,8 +818,6 @@ class RouterBases:
                 names.append(node.target.id)
             todo.extend(ast.iter_child_nodes(node))
         return names
-
-    # ── Events ───────────────────────────────────────────────────────────
 
     def _context(self, scope: _Scope, expr_ctx: ExprCtx | None = None) -> ExecContext:
         function = scope.function()
@@ -1065,8 +1056,6 @@ class RouterBases:
                 scope,
                 self._context(scope),
             )
-
-    # ── Replay ───────────────────────────────────────────────────────────
 
     def _run_block(self, body: list[ast.stmt], scope: _Scope) -> None:
         for stmt in body:
@@ -1472,9 +1461,6 @@ class RouterBases:
             problems=tuple(self.problems),
             calls=tuple(self.calls),
         )
-
-
-# ── Module entry points ──────────────────────────────────────────────────
 
 
 def _decorator_attr(node: ast.expr) -> str | None:

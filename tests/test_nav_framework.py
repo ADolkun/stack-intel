@@ -216,9 +216,6 @@ def nav_requests(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     return made
 
 
-# ── symbol_refs: a dependency ───────────────────────────────────────────
-
-
 def test_a_dependency_counts_its_routes_and_groups_its_sites_by_what_holds_them(repo: Path) -> None:
     text = refs("current_space")
     assert (
@@ -350,9 +347,6 @@ def test_a_site_whose_file_was_not_read_is_in_no_group(repo: Path) -> None:
     unread = queries.framework(answer, di=di, routes=None, enclosing={}, conditions={})
     assert (unread.dependencies[0].handler_sites, unread.dependencies[0].router_sites) == (0, ())
     assert unread.dependencies[0].guarded.routes == 6
-
-
-# ── symbol_refs: a handler and a frontend function ───────────────────────
 
 
 def test_a_handler_names_its_route_and_its_matched_calls(repo: Path) -> None:
@@ -540,9 +534,6 @@ def test_two_answers_over_one_analysis_show_the_limitations_of_either() -> None:
     assert queries.Relevance().joined(right) is right
 
 
-# ── symbol_refs: one side unavailable ────────────────────────────────────
-
-
 def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -617,9 +608,6 @@ def test_an_answer_that_is_not_proven_gets_no_framework_lines(repo: Path, monkey
     assert text.startswith("not proven: engine_failed: stopped")
     assert "FastAPI" not in text
     assert j(refs("current_space", output_format="json"))["framework"] is None
-
-
-# ── route_match consumers ────────────────────────────────────────────────
 
 
 def test_consumers_follow_a_wrapper_used_in_two_files(repo: Path) -> None:
@@ -842,8 +830,6 @@ def test_only_the_functions_of_the_matches_that_fit_are_followed(repo: Path, mon
     assert "not followed" not in text
 
 
-# ── What stays as it was ─────────────────────────────────────────────────
-
 # sha256 (first 16) of each reply on main before this change, the repository path written `<repo>`.
 MAIN_REPLIES = {
     '[{}, "text"]': "f2960f7c13f88b91",
@@ -901,9 +887,6 @@ def test_the_replies_stay_within_their_budgets(repo: Path) -> None:
         assert len(refs(name)) <= 2_000, name
 
 
-# ── Enclosing definitions ────────────────────────────────────────────────
-
-
 def test_a_definition_holds_its_decorators_parameters_and_body(tmp_path: Path) -> None:
     write(
         tmp_path / "m.py",
@@ -945,9 +928,6 @@ def test_a_file_that_does_not_parse_says_nothing_about_its_sites(tmp_path: Path)
     assert nav_python.enclosing_definitions(tmp_path, [nav.Site("bad.py", 2, 5)]) == {}
 
 
-# ── Budgets ──────────────────────────────────────────────────────────────
-
-
 @pytest.mark.budget
 def test_consumers_answer_within_their_time_budget(repo: Path) -> None:
     mcp_server.route_match(path="/api/items", match="contains", consumers=True)
@@ -958,9 +938,6 @@ def test_consumers_answer_within_their_time_budget(repo: Path) -> None:
         took.append(time.perf_counter() - started)
     assert statistics.median(took) <= 1.0
     assert max(took) <= 1.5
-
-
-# ── The matcher's earlier readings ───────────────────────────────────────
 
 
 def _readings(*specs: tuple[str, str]) -> tuple[list[str], list[str]]:
@@ -1136,9 +1113,6 @@ def test_earlier_readings_are_the_handlers_starlette_dispatches_to(
     reached = {key: earlier.get(key, exact.get(key)) for key in STARLETTE_ANSWERS}
     assert reached == STARLETTE_ANSWERS
     assert sorted(earlier) == ["s1", "s2", "s3"]
-
-
-# ── The batch request ────────────────────────────────────────────────────
 
 
 def test_a_batch_whose_scan_ran_out_of_time_answers_each_definition_as_not_proven(

@@ -241,9 +241,6 @@ class Relevance:
         )
 
 
-# ── Command line ─────────────────────────────────────────────────────────
-
-
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument(
@@ -288,9 +285,6 @@ def unstaged_changes(repo_root: Path, config: Config) -> bool:
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
     return any(relevance.relevant(change) for change in changes or ())
-
-
-# ── Analysis ─────────────────────────────────────────────────────────────
 
 
 def _note(kind: str, message: str, file: str | None = None) -> dict[str, Any]:
@@ -490,8 +484,6 @@ class _Analysis:
             return None
         return {change.path: lines.get(change.path, ()) for change in docs}
 
-    # Candidates ------------------------------------------------------------
-
     def _scope_docs(self) -> list[str]:
         code, listing = git_history.git_bytes(
             self.repo_root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
@@ -556,8 +548,6 @@ class _Analysis:
                 return None
             found.update(item.decode("utf-8", "surrogateescape") for item in out.split(b"\0") if item)
         return found
-
-    # Classification --------------------------------------------------------
 
     def _classify(
         self,
@@ -1258,9 +1248,6 @@ def _fits(mention: Sequence[str], fragment: Sequence[str], start: int, param: st
     return all(
         want == have or (want == param and have != "") for want, have in zip(fragment, mention[start:], strict=False)
     )
-
-
-# ── Output ───────────────────────────────────────────────────────────────
 
 
 def _display(impact: Impact) -> str:

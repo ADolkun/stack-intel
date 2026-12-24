@@ -45,8 +45,6 @@ from stack_intel.terminal import printable, printable_lines
 if TYPE_CHECKING:
     from stack_intel.cli import Context
 
-# ── DI JSON v3 ───────────────────────────────────────────────────────────
-
 
 def _dep_row(use: DepUse) -> DiDepRow:
     return {
@@ -303,9 +301,6 @@ def _library_block(model: BackendModel, dep: DependencyResolver) -> DiLibrary | 
     }
 
 
-# ── Text report ──────────────────────────────────────────────────────────
-
-
 def dep_label(row: DiDepRow) -> str:
     """``display`` plus ``[as alias]`` when the dependency is reached through an alias."""
     return f"{row['display']} [as {row['alias']}]" if row["alias"] else row["display"]
@@ -397,9 +392,6 @@ def _summary_lines(result: DiResult) -> list[str]:
     else:
         lines.append(f"  Status: INCOMPLETE, {len(result['diagnostics'])} diagnostic(s)")
     return lines
-
-
-# ── Entry point ──────────────────────────────────────────────────────────
 
 
 def compute(repo_root: Path, backend: BackendConfig) -> DiResult:

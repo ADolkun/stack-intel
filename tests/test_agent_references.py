@@ -43,9 +43,6 @@ def findings(root: Path) -> list[str]:
     return run(root)[1]
 
 
-# ── Always in scope ──────────────────────────────────────────────────────
-
-
 def test_without_docs_a_stale_path_in_agents_md_is_a_finding(tmp_path: Path) -> None:
     root = repo(
         tmp_path, NO_DOCS, {"src/app.py": "x = 1\n", "AGENTS.md": "# Agents\n\nEdit `src/app.py`, not `src/gone.py`.\n"}
@@ -103,8 +100,6 @@ def test_an_imported_markdown_file_is_checked(tmp_path: Path) -> None:
         )
     ]
 
-
-# ── Rules ────────────────────────────────────────────────────────────────
 
 REMOVED = "# Changelog\n\nRemoved `LegacyWidget`.\n"
 SKILLS = '[agents]\nskill_dirs = ["skills"]\n'
@@ -179,8 +174,6 @@ def test_a_default_rule_still_applies_to_a_doc_that_is_not_an_agent_file(tmp_pat
     assert findings(repo(tmp_path, DOCS, files)) == []
 
 
-# ── A [docs] table with rules only ───────────────────────────────────────
-
 VENDOR_RULE = '\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = ["links"]\nreason = "vendored"\n'
 STALE = "Edit `src/gone.py`.\n"
 TUNED_FILES = {"src/app.py": "x = 1\n", "AGENTS.md": STALE, "vendor/lib/AGENTS.md": STALE, "docs/a.md": STALE}
@@ -235,8 +228,6 @@ def test_a_rule_with_no_checks_turns_off_the_import_check_of_an_agent_file(
     assert "imports a file that does not exist" in "".join(out) or not found
     assert code == (1 if found else 0), err
 
-
-# ── Skill-relative paths ─────────────────────────────────────────────────
 
 GUIDE = ".claude/skills/x/references/guide.md"
 
@@ -297,9 +288,6 @@ def test_the_skill_directory_is_not_a_base_for_a_doc_outside_it(tmp_path: Path) 
     assert [line.split(": ", 1)[0] for line in out] == ["docs/guide.md:1"]
 
 
-# ── A symlinked .claude/rules ────────────────────────────────────────────
-
-
 def linked_rules(root: Path, files: Mapping[str, str]) -> Path:
     repo(root, NO_DOCS, {"src/app.py": "x = 1\n", **files})
     (root / ".claude").mkdir(exist_ok=True)
@@ -331,8 +319,6 @@ def test_a_rules_symlink_that_leaves_the_repository_is_not_followed(tmp_path: Pa
     (root / ".claude/rules").symlink_to(outside, target_is_directory=True)
     assert findings(root) == []
 
-
-# ── A skill may describe another project ─────────────────────────────────
 
 FOREIGN = "a skill may describe another project"
 OTHER_PROJECT = (
@@ -425,8 +411,6 @@ def test_a_rule_file_is_checked_in_full(tmp_path: Path) -> None:
     assert len(findings(root)) == 1
 
 
-# ── Harness vocabulary ───────────────────────────────────────────────────
-
 HARNESS = "Use `WebFetch` and `TodoWrite`; the `PreToolUse` hook; `ThreadPoolExecutor`.\n"
 
 
@@ -493,8 +477,6 @@ def test_a_path_in_a_sample_comment_of_a_doc_is_judged(tmp_path: Path) -> None:
     root = repo(tmp_path, DOCS, {"docs/guide.md": "Allowed: `# Returns 204 per docs/api/responses.md.`\n"})
     assert len(findings(root)) == 1
 
-
-# ── Agent, skill and command names ───────────────────────────────────────
 
 IMPLEMENTER = "---\nname: implementer\ndescription: Builds.\n---\n\n# Implementer\n"
 
@@ -710,9 +692,6 @@ def test_the_words_around_a_span_say_what_it_names(lead: str, trail: str, kinds:
 )
 def test_a_slash_command_span(span: str, name: str | None) -> None:
     assert slash_command(span) == name
-
-
-# ── Report ───────────────────────────────────────────────────────────────
 
 
 def report_repo(root: Path) -> Path:

@@ -458,8 +458,6 @@ def children() -> list[int]:
     return sorted(int(pid) for pid in listed)
 
 
-# ── What is proven, case by case ─────────────────────────────────────────
-
 LIST_PROVEN = [
     ("web/src/legacy.js", 9, 12),  # a JavaScript file the project allows
     ("web/src/lib/uses.ts", 6, 21),  # through `export *` and a namespace import
@@ -865,9 +863,6 @@ def test_a_name_python_and_typescript_both_define_is_ambiguous_until_a_side_is_n
     assert ask("target", file_hint="tool.py").engine.startswith("ty ")
 
 
-# ── Files ────────────────────────────────────────────────────────────────
-
-
 def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_checked(
     fresh: Callable[..., Path],
 ) -> None:
@@ -995,8 +990,6 @@ def test_an_edit_on_disk_changes_the_next_answer(fresh: Callable[..., Path]) -> 
     (root / "src" / "use.ts").write_text("export {};\n", encoding="utf-8")
     assert lines(ask("target").sites) == {("src/more.ts", 1), ("src/more.ts", 2), ("src/more.ts", 3)}
 
-
-# ── Positions ────────────────────────────────────────────────────────────
 
 SEPARATED = "/* a\u2028b */ const s = `\u2028`; target();\n"
 ASTRAL = "const s = '\U0001f600'; /* \U0001d4b3 */ target();\n"
@@ -1150,9 +1143,6 @@ def test_a_site_the_projects_disagree_about_is_not_proven(fresh: Callable[..., P
     assert not complete(answer)
 
 
-# ── The helper's answer is checked ───────────────────────────────────────
-
-
 def assert_not_proven(answer: nav.NavAnswer, cause: str, spelled: int = LIST_WORDS) -> str:
     """The failure answer: nothing proven, every whole word listed. Returns its text."""
     assert (answer.status, answer.cause) == ("not_proven", cause), answer.detail
@@ -1293,9 +1283,6 @@ def test_an_answer_that_is_not_an_answer_proves_nothing(
     assert said in answer.detail
     assert answer.sites == ()
     assert answer.identifier_sites == LIST_WORDS
-
-
-# ── Definitions the checker merges, and projects that disagree ───────────
 
 
 def test_an_import_merged_with_a_declaration_of_the_file_is_both(fresh: Callable[..., Path]) -> None:
@@ -1627,9 +1614,6 @@ def test_a_project_that_does_not_hold_the_definition_is_asked_too(
     assert "not proven: 3 sites the tsconfig projects that hold the file do not agree on:" in text
 
 
-# ── Words and identifiers ────────────────────────────────────────────────
-
-
 def test_a_character_the_compiler_reads_as_space_ends_the_name(fresh: Callable[..., Path]) -> None:
     """A no-break space, an ideographic space and U+FEFF are ECMAScript white space, and no ASCII punctuation."""
     used = IMPORT + "target\u00a0();\nconst c = target\u3000();\nconst d = target\ufeff();\nexport { c, d };\n"
@@ -1719,8 +1703,6 @@ def test_an_identifier_the_word_rule_does_not_read_fails_the_answer(
     assert "names a site at src/zw.ts:2:1 where `target` is not written" in answer.detail
 
 
-# ── Other names ──────────────────────────────────────────────────────────
-
 SCHEMA = {
     "src/schema.ts": "export const User = { parse(x: unknown): { id: string } { return x as { id: string }; } };\n"
     "export type User = { id: string };\n",
@@ -1804,8 +1786,6 @@ def test_a_reference_under_a_name_the_helper_gave_no_site_for_fails_the_answer(
     assert (answer.status, answer.cause) == ("not_proven", "engine_inconsistent")
     assert ("src/unrelated.ts", 2, 1) in residual(answer, "not_proven", "engine")
 
-
-# ── Stand-ins and owners ─────────────────────────────────────────────────
 
 MOCKS = {
     "tsconfig.json": SMALL["tsconfig.json"].replace('["src"]', '["src", "tests"]')
@@ -2052,9 +2032,6 @@ def test_no_toolchain_gives_the_spelled_sites_and_the_command_that_installs_one(
     assert children() == before
 
 
-# ── One deadline, one process ────────────────────────────────────────────
-
-
 def test_one_helper_per_call_and_one_batch_of_symbols_per_file(
     ask: Callable[..., nav.NavAnswer], repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2239,8 +2216,6 @@ def test_helpers_of_every_mode_share_the_slots(
     for _ in range(ts_bridge.MAX_HELPERS + 1):
         within(3, lambda: helper("nav", done))
 
-
-# ── Python and TypeScript in one repository ──────────────────────────────
 
 BOTH = {
     "app/store.py": "class Store:\n    def call(self):\n        return 1\n\n\ndef helper():\n    return Store().call()\n",
@@ -2646,9 +2621,6 @@ def test_a_killed_caller_leaves_neither_helper_nor_compiler(
     assert (alive(helper), alive(compiler)) == (False, False)
 
 
-# ── The answer does not depend on where it was asked ─────────────────────
-
-
 def test_the_answer_does_not_depend_on_the_environment_or_the_directory_it_is_asked_from(
     fresh: Callable[..., Path],
     typescript_toolchain: ts_bridge.Toolchain,
@@ -2722,9 +2694,6 @@ def test_node_and_bun_give_the_same_answers(repo: Path, typescript_toolchain: ts
     under_node, under_bun = answers(node), answers(bun)
     assert [answer.status for answer in under_node] == ["proven"] * 4
     assert under_node == under_bun
-
-
-# ── Text, the tool and the card ──────────────────────────────────────────
 
 
 def test_the_text_of_an_answer(ask: Callable[..., nav.NavAnswer]) -> None:

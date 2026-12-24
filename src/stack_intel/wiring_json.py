@@ -262,9 +262,6 @@ def _unwritable(setup: Setup, rels: Sequence[str]) -> Item | None:
     return None
 
 
-# ── mcp ──────────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _McpFile:
     rel: str
@@ -659,9 +656,6 @@ class McpPiece:
         if (added or self.name in setup.added) and _claude_loads(text):
             setup.next_steps.append(APPROVE)
         return []
-
-
-# ── hooks ────────────────────────────────────────────────────────────────
 
 
 def _groups(text: str | None, event: str) -> list[object]:

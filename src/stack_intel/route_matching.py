@@ -77,9 +77,6 @@ _POSSIBLE_REASONS: tuple[MatchReason, ...] = ("trailing_hole", "hole_on_literal"
 _TOTAL_CONVERTORS = frozenset({"str", "path"})
 
 
-# ── Frontend side ────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Hole:
     kind: str  # "param" | "query" | "unknown"
@@ -200,9 +197,6 @@ def _hole_name(hole: Hole) -> str:
     return name if not name[0].isdigit() else f"_{name}"
 
 
-# ── Backend side ─────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class BackendSegment:
     text: str  # the raw segment, e.g. "{squad_id}" or "{year}-{month}"
@@ -279,9 +273,6 @@ def compile_backend(routes: Iterable[LiveRoute], *, redirect_slashes: bool) -> C
             )
         )
     return CompiledRoutes(tuple(compiled), redirect_slashes)
-
-
-# ── Matching ─────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -620,8 +611,6 @@ class CompiledRoutes:
                     break
         return out
 
-
-# ── Character-level matching ─────────────────────────────────────────────
 
 # A token is (character class, min repeats, max repeats or None for unbounded).
 # A class is a one-character literal or one of the names below.

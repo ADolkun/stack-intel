@@ -66,9 +66,6 @@ def values(bindings) -> list[str]:
     return [ast.unparse(b.value) if b.value is not None else b.kind for b in bindings]
 
 
-# ── Naming and relative imports ──────────────────────────────────────────
-
-
 def test_module_names_follow_the_import_system(tmp_path: Path) -> None:
     assert module_name_for(tmp_path / "pkg" / "__init__.py", tmp_path) == "pkg"
     assert module_name_for(tmp_path / "pkg" / "api" / "routes.py", tmp_path) == "pkg.api.routes"
@@ -114,9 +111,6 @@ def test_load_names_every_module_and_counts_files(tmp_path: Path) -> None:
     # `pkg.api.routes` has no __init__.py but is still a (namespace) package.
     assert sources.has_module("pkg.api.routes")
     assert not sources.has_module("pkg.nope")
-
-
-# ── Per-step diagnostics ──────────────────────────────────────────────────
 
 
 def _kinds(sources: PySources) -> list[tuple[str, str | None, str | None]]:
@@ -212,9 +206,6 @@ def test_deep_nesting_is_a_parse_failure_not_a_crash(tmp_path: Path) -> None:
     sources = load(tmp_path, {"pkg/__init__.py": "", "pkg/deep.py": deep})
     assert [p.kind for p in sources.problems] == ["parse_failed"]
     assert sources.problems[0].step == "parse file"
-
-
-# ── Parse cache ──────────────────────────────────────────────────────────
 
 
 def test_reload_reuses_unchanged_modules_and_reparses_edits(tmp_path: Path) -> None:
@@ -337,9 +328,6 @@ def test_scope_is_rebuilt_only_for_a_reparsed_module(tmp_path: Path) -> None:
     (tmp_path / "pkg" / "a.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
     sources.load()
     assert sources.scope("pkg.a") is not scope
-
-
-# ── ModuleScope ──────────────────────────────────────────────────────────
 
 
 def test_a_use_sees_only_the_bindings_before_it(tmp_path: Path) -> None:
@@ -554,9 +542,6 @@ def test_a_decorator_belongs_to_its_decorated_statement(tmp_path: Path) -> None:
     at, node = stmt_at(scope, 2)
     assert at == 1
     assert values(scope.reaching("P", at, node)) == ["'/a'"]
-
-
-# ── Code that never runs on import ───────────────────────────────────────
 
 
 def test_type_checking_and_main_blocks_bind_nothing_at_import(tmp_path: Path) -> None:
@@ -883,9 +868,6 @@ def test_the_lazy_keyword_is_read_from_the_parsed_source(tmp_path: Path) -> None
         (2, ("pkg", "pkg.api"), False, 1, "keyword", 3),
         (1, ("pkg", "pkg.b"), False, 2, None, None),
     ]
-
-
-# ── Changes in place ─────────────────────────────────────────────────────
 
 
 def test_in_place_changes_are_found_by_position_and_scope(tmp_path: Path) -> None:

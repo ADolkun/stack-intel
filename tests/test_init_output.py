@@ -29,8 +29,6 @@ from stack_intel.config import CONFIG_REL, BackendConfig, Config, parse_config
 from stack_intel.init_text import Item
 from stack_intel.repo_shape import LeftOut, Proven, Row
 
-# ── The renderer ─────────────────────────────────────────────────────────
-
 LONG = " ".join(["word"] * 60)
 
 
@@ -361,9 +359,6 @@ def test_the_backend_line_names_what_runs_the_app_only_beside_the_proven_app_and
     assert _headline(table) == shown
     said = [part.text for part in table.parts if isinstance(part, Item)]
     assert " ".join(said).count("Dockerfile:11") <= 1
-
-
-# ── Each state ───────────────────────────────────────────────────────────
 
 
 def normalised(text: str, repo: Path) -> str:

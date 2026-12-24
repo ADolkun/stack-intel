@@ -79,9 +79,6 @@ _CONTAINERS = frozenset(
 _CONTAINER_WRITES = frozenset({"append", "extend", "insert", "add", "setdefault", "update"})
 
 
-# ── Answer ───────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Place:
     file: str
@@ -210,9 +207,6 @@ def resolve(index: SymbolIndex, modules: RepoModules, registries: Iterable[Regis
     resolver = Registries(index, modules)
     found = tuple(resolver.resolve(resolver.check(registry, number)) for number, registry in enumerate(registries, 1))
     return Answer(found, tuple(resolver.problems))
-
-
-# ── Code of one module ───────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -461,9 +455,6 @@ def _annotation_names(node: ast.expr | None) -> set[str]:
     )
 
 
-# ── Frames for helper parameters ─────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Site:
     """A call: ``module``, the node, and where it runs."""
@@ -602,8 +593,6 @@ class Registries:
         self._callers: dict[tuple[str, str], tuple[list[_Site], bool, frozenset[str]]] = {}
         self._outermost: set[int] = set()
 
-    # ── Targets ──────────────────────────────────────────────────────────
-
     def check(self, registry: RegistryConfig, number: int) -> Checked:
         what = f'{registry.kind} "{registry.target}"'
         module, colon, qualname = registry.target.rpartition(":")
@@ -658,8 +647,6 @@ class Registries:
         entries = sorted(found.entries, key=lambda e: (e.is_test, e.provider.file, e.provider.line, e.value.line))
         unresolved = sorted(found.unresolved, key=lambda u: (u.is_test, u.file, u.line, u.reason))
         return Resolved(checked, tuple(_unique(entries)), tuple(_unique(unresolved)))
-
-    # ── Modules and functions ────────────────────────────────────────────
 
     def _module_code(self, module: str) -> _Code | None:
         if module in self._code:
@@ -730,8 +717,6 @@ class Registries:
                 return self._by_key.get((source.rel, target.node.lineno))
         return None
 
-    # ── Names that reach a definition ────────────────────────────────────
-
     def _spelled(self, seeds: frozenset[str]) -> frozenset[str]:
         """``seeds`` and every name bound to one of them by an assignment of the bare name or attribute
         (``Spec = PluginSpec``, ``P = plugins.PluginSpec``) or by ``import ... as``, in any file, closed.
@@ -787,8 +772,6 @@ class Registries:
                 return [Unknown("depth", self._text(loc.module, loc.node))]
             return self._targets(found[0], found[1], depth + 1)
         return self.ev.resolve_expr(loc)
-
-    # ── Constructor calls ────────────────────────────────────────────────
 
     def _instantiations(
         self, registry: RegistryConfig, targets: list[ClassRec], param: str, provider_class: ClassRec | None
@@ -1364,8 +1347,6 @@ class Registries:
                 unresolved.append(_at_class(registry, place, reason))
         return sites, unresolved
 
-    # ── Values ───────────────────────────────────────────────────────────
-
     def _value(self, loc: Located, local: LocalLookup | None) -> str | Pattern | Unknown:
         node = loc.node
         if isinstance(node, ast.JoinedStr):
@@ -1478,8 +1459,6 @@ class Registries:
         target, line = assigned
         return Constant(self._text(literal.module, target), code.rel, line)
 
-    # ── Providers and wiring ─────────────────────────────────────────────
-
     def _call_provider(self, site: _Site) -> Provider:
         place = self._place(site.module, site.node)
         bound = None
@@ -1543,8 +1522,6 @@ class Registries:
     def _unresolved(self, registry: RegistryConfig, site: _Site, reason: str, key: str | None = None) -> Unresolved:
         place = self._place(site.module, site.node)
         return Unresolved(registry.name, place.file, place.line, place.text, reason, is_test_path(place.file), key)
-
-    # ── Writes after construction ────────────────────────────────────────
 
     def _changed_after(self, site: _Site, rec: ClassRec, key: str) -> str | None:
         """Where code may set ``key`` on the instance the call ``site`` builds: a write through the name the
@@ -1916,8 +1893,6 @@ class Registries:
             )
         return out
 
-    # ── Protocol registries ──────────────────────────────────────────────
-
     def _protocol(self, registry: RegistryConfig, protocol: ClassRec) -> _Found:
         out = _Found()
         found = self.matcher.implementers(protocol)
@@ -2126,9 +2101,6 @@ class Registries:
         if isinstance(stmt, ast.AnnAssign):
             return _Abstract(f"{owner.name}.{key} is declared without a value")
         return _Unproven(f"{owner.name} binds {key} by a {type(stmt).__name__} statement")
-
-
-# ── Helpers ──────────────────────────────────────────────────────────────
 
 
 def _note(reason: str) -> _Params:

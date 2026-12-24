@@ -144,7 +144,6 @@ const ANY_PROPERTY = Symbol("any property name");
 const UNKNOWN_KEY = Symbol("unknown key");
 const WHITESPACE_RE = /\s/;
 
-// ── Request validation ───────────────────────────────────────────────────
 
 function requireString(request, key, { nullable = false } = {}) {
   const value = request[key];
@@ -279,7 +278,6 @@ function validate(request) {
   };
 }
 
-// ── Program ──────────────────────────────────────────────────────────────
 
 // One line: the compiler process reports a failure with its Go stack.
 function errorText(err) {
@@ -291,7 +289,6 @@ function errorText(err) {
 // `define.amd`.
 const MODULE_SYSTEM_NAMES = new Set(["module", "exports", "require", "define", "amd", "undefined"]);
 
-// ── Analysis ─────────────────────────────────────────────────────────────
 
 const isWellFormed = (s) => s === wellFormed(s);
 
@@ -11814,7 +11811,6 @@ function containsThis(ts, root) {
   return hit;
 }
 
-// ── Variants ─────────────────────────────────────────────────────────────
 
 function makeVariant(parts, origin) {
   return { parts, origins: new Set([origin]), via: [], confidence: "exact" };

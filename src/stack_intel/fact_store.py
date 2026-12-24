@@ -219,8 +219,6 @@ class FactStore:
         self.resets = 0
         self.busy = 0
 
-    # Opening ---------------------------------------------------------------
-
     @property
     def code(self) -> str:
         if self._identity is None:
@@ -385,8 +383,6 @@ class FactStore:
             self._move_aside()
             return
         self._turn_off(f"{type(exc).__name__}: {exc}")
-
-    # Reading and writing ---------------------------------------------------
 
     def get(self, extractor: str, content: str) -> Any | None:
         """The stored value for ``content`` (the SHA-256 hex digest of a file's
@@ -759,7 +755,6 @@ def close_shared() -> None:
         store.close()
 
 
-# ── Values ───────────────────────────────────────────────────────────────
 #
 # Facts are frozen dataclasses of strings, numbers, tuples and frozensets.
 # ``encoder(tp)`` writes a ``tp`` as nested JSON lists, a dataclass as the list

@@ -80,9 +80,6 @@ MUTATING_METHODS = frozenset(
 )
 
 
-# ── Static truth ─────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class StaticNames:
     """Names whose truth is known without running the module: ``flags`` bound to
@@ -445,9 +442,6 @@ def source_text(mod: PyModule, node: ast.AST, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-# ── Module scope ─────────────────────────────────────────────────────────
-
-
 class ParsedModule(Protocol):
     @property
     def tree(self) -> ast.Module: ...
@@ -576,8 +570,6 @@ class ModuleScope:
             name: tuple(b.binding for b in bound) for name, bound in self._by_name.items()
         }
         self.star_imports: tuple[Binding, ...] = tuple(b.binding for b in self._stars)
-
-    # ── Collection ───────────────────────────────────────────────────────
 
     def _collect(self) -> None:
         todo: list[tuple[list[ast.stmt], int | None, tuple[_Block, ...], tuple[bool, ...], _ExecStmt | None]] = [
@@ -728,8 +720,6 @@ class ModuleScope:
         start = (stmt.lineno, stmt.col_offset)
         for name in names:
             self._add(name.id, "for", stmt, None, index, start, blocks, cond, always_maybe=True)
-
-    # ── Queries ──────────────────────────────────────────────────────────
 
     def resolve_import(self, level: int, target: str | None) -> str | None:
         """Absolute module that ``from <level dots><target> import ...`` here reads."""
@@ -1019,8 +1009,6 @@ class ModuleScope:
                 found.sort(key=lambda load: (load.name.lineno, load.name.col_offset))
             self._loads = loads
         return self._loads
-
-    # ── Changes in place ─────────────────────────────────────────────────
 
     def mutated(self, name: str, at: int | None, node: ast.AST | None = None) -> bool:
         """Whether the value of module name ``name`` may have been changed in place
@@ -1378,9 +1366,6 @@ def _in_try(exec_stmt: _ExecStmt) -> bool:
     return False
 
 
-# ── Changes in place ─────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Mutations:
     at_import: Mapping[str, list[tuple[int, int]]]  # name -> sorted positions of import-time changes
@@ -1603,9 +1588,6 @@ def _function_parts(
     return [*((child, shadowed, deferred) for child in outer), *((child, inner, True) for child in body)]
 
 
-# ── Sources ──────────────────────────────────────────────────────────────
-
-
 class SharedModules(Protocol):
     """Modules kept by content across loads (``router_facts.ModuleCache``)."""
 
@@ -1813,8 +1795,6 @@ class PySources:
         # very bytes parsed is kept to compare the next time.
         return _CacheEntry(stamp=file.stamp, content_hash=digest if racy else None, module=module)
 
-    # ── Lookups ──────────────────────────────────────────────────────────
-
     def module(self, name: str) -> PyModule | None:
         return self.modules.get(name)
 
@@ -1900,8 +1880,6 @@ class PySources:
 
             self._elsewhere = ChangesElsewhere(self)
         return self._elsewhere
-
-    # ── ModuleHost ───────────────────────────────────────────────────────
 
     def own_file(self, module: str) -> _ModuleFile | None:
         return self._module_files().get(module)

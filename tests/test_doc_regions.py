@@ -34,9 +34,6 @@ def problems_of(text: str):
     return parse_markdown(text).region_problems
 
 
-# ── Marker parsing ───────────────────────────────────────────────────────
-
-
 def test_a_region_has_its_kind_its_marker_lines_and_the_text_between() -> None:
     text = f"# Title\n\n{BEGIN}\n## Heading\n- item\n{END}\n\nAfter.\n"
     regions, problems = regions_of(text)
@@ -123,9 +120,6 @@ def test_two_regions_and_a_broken_one_between_them() -> None:
     regions, problems = regions_of(text)
     assert [region.body for region in regions] == ["a", "c"]
     assert problems == ["unknown region kind 'nope'"]
-
-
-# ── Invalid forms ────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -221,9 +215,6 @@ def test_a_pair_with_a_problem_is_no_region() -> None:
     assert len(problems) == 1
 
 
-# ── Comparing with what is generated ─────────────────────────────────────
-
-
 def test_state_compares_the_body_with_what_is_generated() -> None:
     region = Region("agents", (), 1, 3, "a\nb")
     assert state(region, Generated(regions=(("agents", "a\nb"),))) == "ok"
@@ -256,8 +247,6 @@ def test_a_generated_file_is_compared_with_every_line_end_read_as_a_line_end(dat
 def test_wrap_puts_the_body_between_the_markers() -> None:
     assert wrap("agents", "x\ny") == f"{BEGIN}\nx\ny\n{END}\n"
 
-
-# ── In the docs check ────────────────────────────────────────────────────
 
 CONFIG = parse_config(config_text(), CONFIG_REL)
 BLOCK = agent_card.render_routing(CONFIG)
@@ -364,9 +353,6 @@ def test_a_stale_region_in_an_old_adr_or_a_history_section_still_fails(tmp_path:
     report = report_for(tmp_path, {"docs/adr/0003-routing.md": f"{preamble}{BEGIN}\nold\n{END}\n"})
     (ref,) = region_refs(report, "docs/adr/0003-routing.md")
     assert ref.status == "stale"
-
-
-# ── Card files ───────────────────────────────────────────────────────────
 
 
 def card_files() -> dict[str, str]:

@@ -124,9 +124,6 @@ FACTS_MODE = "facts"
 ROUTES_MODE = "routes"
 
 
-# ── Errors ───────────────────────────────────────────────────────────────
-
-
 class AnalysisFailed(RuntimeError):
     """An analyzer raised; the message names the analyzer, the step, the repo root
     and the missing path when there is one.
@@ -233,9 +230,6 @@ _PASSTHROUGH: tuple[type[Exception], ...] = (
     FrontendFailed,
     NotConfigured,
 )
-
-
-# ── Analyzers ────────────────────────────────────────────────────────────
 
 
 class _BackendBuilds:
@@ -386,9 +380,6 @@ class Analyzers:
     @classmethod
     def real(cls) -> Analyzers:
         return cls()
-
-
-# ── Analyzer code staleness ──────────────────────────────────────────────
 
 
 def watched_files(package_dir: Path = PACKAGE_DIR) -> list[Path]:
@@ -669,9 +660,6 @@ class CodeWatch:
     def stale(self) -> bool | None:
         """`CodeState.stale` for the current files."""
         return self.state().stale
-
-
-# ── Results ──────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -1242,9 +1230,6 @@ def routes_frontend_problem(diag: Mapping, toolchain: Toolchain, *, frontend_pre
     return FrontendProblem(HELPER_FAILED, message, missing, fix)
 
 
-# ── Runtime ──────────────────────────────────────────────────────────────
-
-
 class AnalysisRuntime:
     """Cached backend, DI, routes, JSX and symbol analysis for one repo checkout.
 
@@ -1352,8 +1337,6 @@ class AnalysisRuntime:
             code_files, pins=pin_files, clock=clock, loaded_at_ns=code_loaded_at_ns, imported=code_imported
         )
 
-    # ── Config ───────────────────────────────────────────────────────────
-
     def config(self, analyzer: str = "config") -> Config:
         """The config as the file holds it now. Its bytes are read on every
         call (a small file) and parsed again only when their digest changes, so
@@ -1385,8 +1368,6 @@ class AnalysisRuntime:
         """The digest of the config `config()` last read; call `config()` first."""
         assert self._config is not None
         return self._config.digest
-
-    # ── Code and interpreter ─────────────────────────────────────────────
 
     def code_state(self) -> CodeState:
         return self.code_watch.state()
@@ -1438,8 +1419,6 @@ class AnalysisRuntime:
         if out.returncode != 0:
             return None
         return out.stdout.strip() or None
-
-    # ── Toolchain ────────────────────────────────────────────────────────
 
     def toolchain(self) -> Toolchain:
         """The probed toolchain, re-probed on every call while unavailable and
@@ -1516,8 +1495,6 @@ class AnalysisRuntime:
         with self._lock:
             return self._symbol_index(self.config("symbol_resolve"))
 
-    # ── Steps and bookkeeping ────────────────────────────────────────────
-
     @contextmanager
     def _step(self, analyzer: str, step: str) -> Generator[None]:
         try:
@@ -1553,8 +1530,6 @@ class AnalysisRuntime:
                 return self.analyzers.list_repo_files(self.repo_root)
             except RepoFilesError as exc:
                 raise AnalysisFailed.build(analyzer, STEP_LIST_REPO_FILES, str(exc), self.repo_root, None) from exc
-
-    # ── Fingerprints ─────────────────────────────────────────────────────
 
     def _fingerprint(self, walk: SourceWalk) -> _Fingerprint:
         racy_paths = walk.racy_paths(self.repo_root, self._clock())
@@ -1616,8 +1591,6 @@ class AnalysisRuntime:
         configs = self._scan_configs
         return configs is None or configs.confirm(self._clock())
 
-    # ── Backend model and DI ─────────────────────────────────────────────
-
     def _backend_model(self, analyzer: str, config: Config, key: _Fingerprint, visible: AbstractSet[str]) -> Any:
         if self._model is not None and self._model_key is not None:
             if settled(self._model_key, key):
@@ -1667,8 +1640,6 @@ class AnalysisRuntime:
         self._di, self._di_model, self._di_digest = result, model, key.digest
         self._record_success("di_map", started, complete=bool(result.get("complete")))
         return result
-
-    # ── Routes ───────────────────────────────────────────────────────────
 
     def _routes_cache_key(self, backend: _Fingerprint, frontend: _Fingerprint, toolchain: Toolchain) -> tuple:
         return (backend.digest, *self._scan_cache_key(frontend, toolchain))
@@ -1833,8 +1804,6 @@ class AnalysisRuntime:
     def routes_frontend_problem(self) -> FrontendProblem | None:
         """Why the last routes result has no frontend; None when it has one."""
         return self._routes_frontend
-
-    # ── JSX and symbols ──────────────────────────────────────────────────
 
     def frontend_root_problem(self, analyzer: str = "jsx_usage") -> FrontendProblem | None:
         """`FRONTEND_NOT_FOUND` when the checkout has no configured frontend root,
@@ -2284,8 +2253,6 @@ class AnalysisRuntime:
             "usable": installed == nav_python.TESTED_TY,
         }
 
-    # ── Docs check ───────────────────────────────────────────────────────
-
     def get_doc_report(
         self,
         docs: Collection[str] | None = None,
@@ -2677,8 +2644,6 @@ class AnalysisRuntime:
                 )
             )
         return rows, backend, frontend, unavailable
-
-    # ── Refresh and status ───────────────────────────────────────────────
 
     def reset(self) -> None:
         """Drop every cache, so the next read rebuilds from source."""

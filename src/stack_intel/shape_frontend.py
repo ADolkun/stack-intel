@@ -148,9 +148,6 @@ _GENERATED_DIRS = frozenset({"generated", "openapi"})
 _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
 
 
-# ── [frontend] ───────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Reading:
     """What one TypeScript project directory gives: its config, or why it gives none and the configs a
@@ -589,9 +586,6 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     if why_not is not None:
         return left_out(why_not, (reading.config,))
     return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes), lines=tuple(lines)), reading.config
-
-
-# ── [[frontend.clients]] ─────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)

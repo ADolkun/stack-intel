@@ -49,9 +49,6 @@ def _di(results, case_id: str) -> DiResult:
     return _DI_CACHE[case_id]
 
 
-# ── The analyzer equals the runtime ──────────────────────────────────────
-
-
 @pytest.mark.parametrize("case_id", sorted(DEPENDENCY_CASES))
 def test_dependency_case_matches_the_fastapi_runtime(fastapi_oracle_results, case_id: str) -> None:
     from stack_intel.oracles import fastapi_oracle
@@ -69,9 +66,6 @@ def test_dependency_case_matches_the_fastapi_runtime(fastapi_oracle_results, cas
         assert diffs, f"{case_id} now matches the runtime: drop it from INEXACT_DEPENDENCIES"
         return
     assert diffs == {}, f"{case_id}: analyzer differs from FastAPI"
-
-
-# ── Runtime truths the cases pin ─────────────────────────────────────────
 
 
 def test_runtime_truth_class_and_instance_dependencies(fastapi_oracle_results) -> None:
@@ -119,9 +113,6 @@ def test_runtime_truth_same_named_dependencies_stay_distinct(fastapi_oracle_resu
     assert routes[("GET", "/b")]["closure"] == ["case_c14.api.routes.b:get_ctx", "case_c14.deps:verify_key"]
 
 
-# ── DI output details the runtime comparison does not cover ──────────────
-
-
 def test_di_displays_instances_factories_and_aliases(fastapi_oracle_results) -> None:
     c03 = {r["path"]: r for r in _di(fastapi_oracle_results, "c03")["routes"]}
     assert c03["/instance"]["direct_deps"] == ["RoleChecker(admin)"]
@@ -141,9 +132,6 @@ def test_di_displays_instances_factories_and_aliases(fastapi_oracle_results) -> 
     assert factory["kind"] == "factory_result"
     assert factory["aliases"] == ["_guard", "shared_guard"]
     assert factory["sub_deps"] == ["case_d02.core.policy:get_policy_context"]
-
-
-# ── Registry entries against the runtime's dependency trees ──────────────
 
 
 def _runtime_sub_deps(results, case_id: str) -> dict[str, set[tuple[str, ...]]]:
