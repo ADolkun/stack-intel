@@ -34,7 +34,7 @@ check:
     - name: rule-tests
       run: >-
         env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked pytest -q -p no:cacheprovider
-        tests/test_suppressions.py tests/test_server_start.py
+        tests/test_suppressions.py tests/test_server_start.py tests/test_doc_tables.py
     - name: docs
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked stack-intel doc-check
     # oxlint passes some files Node.js cannot load (a top-level `const exports`, JSX), so `node --check` stays beside it.
