@@ -1142,7 +1142,7 @@ def _hatch_run_env(checkout: Checkout, project: str, env: str) -> str | None:
     return _hatch_skip(envs, env)
 
 
-def _python(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
+def _python(text: str, _repo: Checkout, rel: str) -> Iterator[RunRef]:
     """``uvicorn.run(...)``, ``uvicorn.Config(...)`` and hypercorn ``serve(...)`` calls: given
     ``"module:attribute"``, a name imported from an absolute module (taken as that module's attribute), another
     name (``object``, a name of this file), or anything else (an empty spec).

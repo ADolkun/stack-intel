@@ -1003,5 +1003,5 @@ class CiPiece:
         )
         return [Change(WORKFLOW_REL, moved, "stack-intel command updated")]
 
-    def finish(self, setup: Setup) -> Sequence[str]:
+    def finish(self, setup: Setup) -> Sequence[str]:  # noqa: ARG002 -- Piece's signature
         return []

@@ -892,7 +892,7 @@ class Matcher:
 
     def resolver(self, rec: ClassRec) -> py_types.Resolver:
         if rec.local:
-            return lambda name: NotFound(f"{rec.name} is defined in a function, whose names are not read")
+            return lambda _name: NotFound(f"{rec.name} is defined in a function, whose names are not read")
         return self._module_resolver(rec.module)
 
     def _module_resolver(self, module: str) -> py_types.Resolver:
@@ -1049,8 +1049,8 @@ class Matcher:
             None,
         )
 
-    def _lookup(self, cls: ClassRec, ancestry: Ancestry, name: str) -> _Lookup:
-        """Where ``name`` is defined for ``cls``: the nearest class of its ancestry and the member's shape;
+    def _lookup(self, ancestry: Ancestry, name: str) -> _Lookup:
+        """Where ``name`` is defined for the class of ``ancestry``: the nearest one with it, and the member's shape;
         an ``Outside`` base that comes first and may define it; a reason when a shape cannot be read;
         None when nothing defines it. A class with one in-repo base shares that base's answer, so a
         chain of subclasses is walked once.
@@ -1100,7 +1100,7 @@ class Matcher:
 
     def _check(self, cls: ClassRec, ancestry: Ancestry, spec: ProtocolSpec, wanted: ProtocolMember) -> MemberCheck:
         name = wanted.name
-        found = self._lookup(cls, ancestry, name)
+        found = self._lookup(ancestry, name)
         if isinstance(found, str):
             return MemberCheck(name, cls.line, "undecided", found, cls.file, cls.name)
         if _is_dunder(name) and (cause := self._generated(ancestry, name, found)) is not None:
@@ -1110,7 +1110,7 @@ class Matcher:
                 name, wanted.member.line, "undecided", "defined only by object, whose signature is not compared"
             )
         if isinstance(found, Outside) or found is None:
-            getattr_owner = self._lookup(cls, ancestry, "__getattr__")
+            getattr_owner = self._lookup(ancestry, "__getattr__")
             if isinstance(getattr_owner, tuple):
                 owner = getattr_owner[0]
                 return MemberCheck(
@@ -1138,7 +1138,7 @@ class Matcher:
         self_id = None if cls.local else cls.id
         if wanted.member.kind == "method":
             assert wanted.member.function is not None
-            parts = self._method(wanted.member.function, protocol_side, owner, shape, member, class_side, self_id)
+            parts = self._method(wanted.member.function, protocol_side, owner, member, class_side, self_id)
         else:
             parts = self._value(wanted, protocol_side, ancestry, owner, shape, member, class_side, self_id)
         check = _check_from(name, member.line, parts, where)
@@ -1180,7 +1180,6 @@ class Matcher:
         wanted: Function,
         protocol_side: _Side,
         owner: ClassRec,
-        shape: ClassShape,
         member: Member,
         class_side: _Side,
         self_id: str | None,

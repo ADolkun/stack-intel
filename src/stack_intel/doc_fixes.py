@@ -299,7 +299,7 @@ class FixBuilder:
         else:
             draft.fix = shown
 
-    def _generic(self, draft: Draft) -> str:
+    def _generic(self, _draft: Draft) -> str:
         return _REMOVE_OR_IGNORE
 
     def _renamed_candidates(self, draft: Draft) -> list[str]:

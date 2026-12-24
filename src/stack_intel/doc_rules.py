@@ -621,7 +621,7 @@ class NoPages:
 
     public_dir: str | None = None
 
-    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:  # noqa: ARG002 -- the page providers' signature
         return PageSet(tuple(public_pages(tracked, self.public_dir)))
 
 

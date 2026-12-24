@@ -126,7 +126,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def run(args: argparse.Namespace, context: object) -> int:
+def run(args: argparse.Namespace, _context: object) -> int:
     event: str = args.subcommand
     os.environ.update(_git_settings(os.environ))
     _watch(GIVE_UP_S[event], lambda: _serve(event, experimental=args.experimental))
@@ -218,7 +218,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     except OSError:
         pass
 
-    def forward(signum: int, frame: object) -> None:
+    def forward(_signum: int, _frame: object) -> None:
         for sig in _FORWARDED:
             signal.signal(sig, signal.SIG_IGN)
         _end_group(child)

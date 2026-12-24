@@ -62,7 +62,7 @@ class SetupError(RuntimeError):
 if sys.platform == "win32":
 
     @contextmanager
-    def _exclusive(path: Path) -> Generator[None]:
+    def _exclusive(_path: Path) -> Generator[None]:
         # No flock here; the rename in `_build` still keeps the install whole.
         yield
 

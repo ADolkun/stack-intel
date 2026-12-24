@@ -418,7 +418,6 @@ def _plans(
     config: Config,
     generated: Generated,
     docs: list[str],
-    err: TextIO,
     config_path: Path | None = None,
     *,
     check: bool = False,
@@ -576,7 +575,7 @@ def sync(
         python = has_python(root)
         generated = agent_card.generated(config, python=python)
         try:
-            planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path, check=check)
+            planned = _plans(root, config, generated, _normalize_docs(root, docs), config_path, check=check)
         except RepoFilesError as exc:
             print(f"{PROG}: {exc}", file=err)
             return EXIT_REFUSED

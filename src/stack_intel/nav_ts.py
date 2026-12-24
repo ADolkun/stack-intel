@@ -313,7 +313,7 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
     return found
 
 
-def config_files(root: Path, frontend_root: str, tsconfig: str | None, visible: Collection[str]) -> list[str]:
+def config_files(tsconfig: str | None, visible: Collection[str]) -> list[str]:
     """The configured tsconfig and the ``tsconfig*.json`` files git lists beside it, repository-relative;
     none without a tsconfig.
     The helper adds what they reference. The siblings are opened because a build config rarely
@@ -648,7 +648,7 @@ def navigate(
     request: dict[str, Any] = {
         "frontendRoot": absolute(frontend_root),
         "repoRoot": str(root),
-        "configs": [absolute(rel) for rel in config_files(root, frontend_root, tsconfig, visible)],
+        "configs": [absolute(rel) for rel in config_files(tsconfig, visible)],
         "name": leaf,
         "owner": owner.rpartition(".")[2] if owner else None,
         "files": [absolute(rel) for rel, found in scanned.files.items() if found.unchecked is None],
@@ -731,7 +731,7 @@ def _conclude(
         if status == "not_found":
             return answer("not_found", detail=response.get("detail") or "")
         if status == "ambiguous":
-            return answer("ambiguous", candidates=_ambiguous(reply, options, leaf))
+            return answer("ambiguous", candidates=_ambiguous(reply, options))
         if "definition" in response:
             target = _target(reply, response["definition"], candidates, leaf)
         if status == "unsupported":
@@ -822,7 +822,7 @@ def navigate_many(
         request = {
             "frontendRoot": absolute(frontend_root),
             "repoRoot": str(root),
-            "configs": [absolute(rel) for rel in config_files(root, frontend_root, tsconfig, visible)],
+            "configs": [absolute(rel) for rel in config_files(tsconfig, visible)],
             "batch": items,
             "deadline_at_ms": int((time.time() + deadline.left() - HELPER_MARGIN_S) * 1000),
         }
@@ -897,7 +897,7 @@ def _target(
     return nav.Target(name, file, line, column, definition.get("kind") or "name", definition.get("header") or "")
 
 
-def _ambiguous(reply: _Reply, options: Sequence[nav.Candidate], leaf: str) -> tuple[nav.Candidate, ...]:
+def _ambiguous(reply: _Reply, options: Sequence[nav.Candidate]) -> tuple[nav.Candidate, ...]:
     """One candidate per definition the checker tells apart: an indexed one where there is one."""
     found = []
     for group in reply.response["groups"]:

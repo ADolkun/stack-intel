@@ -699,7 +699,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     return EXIT_OK
 
 
-def run(args: argparse.Namespace, context: Context | None) -> int:
+def run(args: argparse.Namespace, _context: Context | None) -> int:
     if not args.timings:
         return _run(args)
     timings.enable()

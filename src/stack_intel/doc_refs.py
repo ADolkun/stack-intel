@@ -1013,7 +1013,7 @@ def _selects(lines: Mapping[str, Sequence[range]] | None, doc: str) -> Selected:
     (``lines``) only the doc's lines there.
     """
     if lines is None:
-        return lambda line: True
+        return lambda _line: True
     spans = tuple(lines.get(doc, ()))
     return lambda line: any(line in span for span in spans)
 

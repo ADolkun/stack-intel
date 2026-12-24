@@ -594,7 +594,7 @@ def without_launchers(text: str) -> str:
     """``text`` with every launcher ``init`` writes taken out, so what is left names stack-intel only when
     something else runs it.
     """
-    return _on_inits_lines(text, lambda m: "", "")
+    return _on_inits_lines(text, lambda _: "", "")
 
 
 def _on_inits_lines(

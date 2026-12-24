@@ -2649,7 +2649,7 @@ class SymbolResolver:
         modules: ModulesReader,
         agents: AgentNamesReader = lambda: NO_NAMES,
         lenient: LenientReader = lambda: NO_LENIENT,
-        facts: FactsReader = lambda rel: None,
+        facts: FactsReader = lambda _rel: None,
         remotes: RemotesReader = frozenset,
         sites: SiteReader = _no_site,
         untracked_words: UntrackedWordsReader = lambda: MappingProxyType({}),

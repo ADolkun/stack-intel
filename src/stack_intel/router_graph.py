@@ -1302,7 +1302,7 @@ class _Builder:
             return [("unresolved", f"{ref.text} ({ref.reason})")]
         kind = ref[0]
         if kind in ("router", "router_rebound"):
-            return [self._ctor_res(module, cast("ast.Call", ref[1]), frame)]
+            return [self._ctor_res(cast("ast.Call", ref[1]), frame)]
         if kind == "import":
             # A guard only: `RouterRef` types the source `str`, and nothing builds it as None.
             _, source, dotted = cast("tuple[str, str | None, str]", ref)
@@ -1357,7 +1357,7 @@ class _Builder:
                 return self.resolve(escape.router, escape_module, frame.parent)
         return [("param", qualname, name)]
 
-    def _ctor_res(self, module: str, call: ast.Call, frame: _Frame | None) -> _Res:
+    def _ctor_res(self, call: ast.Call, frame: _Frame | None) -> _Res:
         entry = self._ctors.get(id(call))
         if entry is None:
             return ("unresolved", "router call not recorded")
@@ -1461,7 +1461,7 @@ class _Builder:
                 node = target.loc.node
                 if isinstance(node, ast.Call):
                     if id(node) in self._ctors:
-                        out.append(self._ctor_res(target.loc.module, node, None))
+                        out.append(self._ctor_res(node, None))
                     else:
                         out.extend(self._call(target.loc, None))
                 elif isinstance(node, (ast.Constant, ast.JoinedStr, ast.List, ast.Tuple, ast.Dict, ast.Set)):
@@ -1535,7 +1535,7 @@ class _Builder:
             return [("unresolved", self.sources.text(loc.module, call, 60))]
         if id(call) not in self._ctors:
             self._ctors[id(call)] = (loc.module, RouterCtor(loc.module, call, kind, None, 0))
-        return [self._ctor_res(loc.module, call, frame)]
+        return [self._ctor_res(call, frame)]
 
     def _site(self, target: Def, loc: Located, frame: _Frame | None, owner: str | None) -> _Frame | str:
         """The frame for running ``target``'s body from call ``loc`` (made once),
@@ -2149,7 +2149,7 @@ class _Builder:
         if isinstance(event, RouteReg):
             if owners and event.decorator:
                 self.dependencies.route_decorators.add(id(event.call))
-            self._route_reg_problems(module, event, frame, owners, rest)
+            self._route_reg_problems(module, event, owners, rest)
         elif isinstance(event, IncludeCall) and not owners:
             self._unresolved_parent(module, event, frame, rest)
         elif isinstance(event, IncludeCall) and (
@@ -2222,9 +2222,7 @@ class _Builder:
             return f"{base}.{func.attr if isinstance(func, ast.Attribute) else '?'}(...)"
         return self.sources.text(module, event.callee, 60)
 
-    def _route_reg_problems(
-        self, module: str, event: RouteReg, frame: _Frame | None, owners: list[_Node], rest: list[_Res]
-    ) -> None:
+    def _route_reg_problems(self, module: str, event: RouteReg, owners: list[_Node], rest: list[_Res]) -> None:
         mod = self.sources.module(module)
         file = mod.rel if mod else module
         label = self._reg_label(module, event)
@@ -2258,7 +2256,7 @@ class _Builder:
                 f"{label} is not counted as a route: its router could not be resolved ({detail})",
             )
 
-    def _reg_label(self, module: str, event: RouteReg) -> str:
+    def _reg_label(self, _module: str, event: RouteReg) -> str:
         call = event.call
         func = call.func
         name = f"{router_bases.dotted_label(func.value)}.{func.attr}(...)" if isinstance(func, ast.Attribute) else "?"

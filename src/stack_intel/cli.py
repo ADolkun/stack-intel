@@ -125,7 +125,7 @@ def version_text() -> str:
 class _VersionAction(argparse.Action):
     """``--version``, reading the installed distribution's metadata only when asked."""
 
-    def __init__(self, option_strings: Sequence[str], dest: str, **kwargs: object) -> None:
+    def __init__(self, option_strings: Sequence[str], dest: str, **_kwargs: object) -> None:
         super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, help="print the version and exit")
 
     @override
