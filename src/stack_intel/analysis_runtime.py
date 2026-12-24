@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel import (
     code_paths,
@@ -74,7 +74,31 @@ from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_list
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
 if TYPE_CHECKING:
-    from stack_intel.symbol_resolve import SymbolLayout
+    from typing import TypedDict, Unpack
+
+    from stack_intel.agent_files import AgentReport
+    from stack_intel.app_routes import CapturedApp
+    from stack_intel.backend_model import BackendModel
+    from stack_intel.doc_refs import DocIndex
+    from stack_intel.doc_rules import DocRefsConfig
+    from stack_intel.jsx_usage import JsxUsage
+    from stack_intel.protocol_match import ClassRec
+    from stack_intel.queries import ProtocolFound
+    from stack_intel.registries import Answer
+    from stack_intel.route_map import FrontendScan, FrontendUnavailable
+    from stack_intel.router_graph import BackendBuilder
+    from stack_intel.symbol_resolve import SymbolIndex, SymbolLayout, SymbolResult
+    from stack_intel.ts_facts import FactsCache
+
+    class _JsxOptions(TypedDict, closed=True):
+        facts: FactsCache
+        repo_root: Path
+        frontend_root: str
+        include_self_close: bool
+        include_tests: bool
+        problems: list[problems.Problem]
+        visible: AbstractSet[str]
+
 
 PACKAGE_DIR = loaded_code.PACKAGE_DIR
 
@@ -241,11 +265,11 @@ class _BackendBuilds:
     """
 
     def __init__(self) -> None:
-        self._builders: dict[tuple[Path, BackendConfig], Any] = {}
+        self._builders: dict[tuple[Path, BackendConfig], BackendBuilder] = {}
 
     def __call__(
-        self, repo_root: Path, backend: BackendConfig, previous_sources: Any, visible: AbstractSet[str]
-    ) -> Any:
+        self, repo_root: Path, backend: BackendConfig, previous_sources: object, visible: AbstractSet[str]
+    ) -> BackendModel | CapturedApp:
         if backend.source == "capture":
             from stack_intel import app_routes
 
@@ -258,7 +282,7 @@ class _BackendBuilds:
             self._builders[key] = builder
         return builder.build(visible)
 
-    def build_at(self, repo_root: Path, backend: BackendConfig, root: Path, visible: AbstractSet[str]) -> Any:
+    def build_at(self, repo_root: Path, backend: BackendConfig, root: Path, visible: AbstractSet[str]) -> BackendModel:
         """The backend of the copy of ``repo_root`` written at ``root`` (``BackendBuilder.build_at``)."""
         builder = self._builders.get((repo_root, backend)) or _backend_builder(repo_root, backend)
         return builder.build_at(root / backend.root, root, visible)
@@ -267,7 +291,7 @@ class _BackendBuilds:
         self._builders.clear()
 
 
-def _backend_builder(repo_root: Path, backend: BackendConfig) -> Any:
+def _backend_builder(repo_root: Path, backend: BackendConfig) -> BackendBuilder:
     from stack_intel import router_graph
 
     return router_graph.BackendBuilder(
@@ -282,7 +306,7 @@ def _backend_builder(repo_root: Path, backend: BackendConfig) -> Any:
     )
 
 
-def _real_build_di(model: Any) -> dict:
+def _real_build_di(model: BackendModel) -> dict[str, Any]:
     from stack_intel import di_map
 
     return dict(di_map.build_di(model))
@@ -290,25 +314,25 @@ def _real_build_di(model: Any) -> dict:
 
 def _real_scan_frontend(
     repo_root: Path, frontend: FrontendConfig, toolchain: Toolchain, files: list[SourceFile]
-) -> Any:
+) -> FrontendScan | FrontendUnavailable:
     from stack_intel import route_map
 
     return route_map.scan_frontend(repo_root, frontend, toolchain, files)
 
 
-def _real_build_routes(model: Any, scan: Any) -> dict:
+def _real_build_routes(model: BackendModel | CapturedApp, scan: FrontendScan | FrontendUnavailable) -> dict[str, Any]:
     from stack_intel import route_map
 
     return dict(route_map.build_routes(model, scan))
 
 
-def _real_facts_cache(repo_root: Path, toolchain: Callable[[], Toolchain], clock: Callable[[], int]) -> Any:
+def _real_facts_cache(repo_root: Path, toolchain: Callable[[], Toolchain], clock: Callable[[], int]) -> FactsCache:
     from stack_intel import ts_facts
 
     return ts_facts.FactsCache(repo_root, toolchain, clock=clock, store=fact_store.shared(repo_root))
 
 
-def _real_find_jsx_usage(component: str, root: Path, **kwargs: Any) -> list:
+def _real_find_jsx_usage(component: str, root: Path, **kwargs: Unpack[_JsxOptions]) -> list[JsxUsage]:
     from stack_intel import jsx_usage
 
     try:
@@ -317,7 +341,9 @@ def _real_find_jsx_usage(component: str, root: Path, **kwargs: Any) -> list:
         raise InvalidRoot(str(root), str(exc)) from exc
 
 
-def _real_symbol_index(repo_root: Path, facts: Any, layout: SymbolLayout, clock: Callable[[], int]) -> Any:
+def _real_symbol_index(
+    repo_root: Path, facts: FactsCache, layout: SymbolLayout, clock: Callable[[], int]
+) -> SymbolIndex:
     from stack_intel import symbol_resolve
 
     return symbol_resolve.SymbolIndex(repo_root, facts, layout, clock=clock, store=fact_store.shared(repo_root))
@@ -329,7 +355,7 @@ def _real_list_repo_files(repo_root: Path) -> RepoFiles:
     return repo_files.list_repo_files(repo_root)
 
 
-def _real_doc_index(repo_root: Path, clock: Callable[[], int]) -> Any:
+def _real_doc_index(repo_root: Path, clock: Callable[[], int]) -> DocIndex:
     from stack_intel import doc_refs
 
     return doc_refs.DocIndex(repo_root, clock=clock, store=fact_store.shared(repo_root))
@@ -365,11 +391,11 @@ class Analyzers:
     build_backend_model: Callable[[Path, BackendConfig, Any, AbstractSet[str]], Any] = field(
         default_factory=_BackendBuilds
     )
-    build_di: Callable[[Any], dict] = _real_build_di
+    build_di: Callable[[Any], dict[str, Any]] = _real_build_di
     scan_frontend: Callable[[Path, FrontendConfig, Toolchain, list[SourceFile]], Any] = _real_scan_frontend
-    build_routes: Callable[[Any, Any], dict] = _real_build_routes
+    build_routes: Callable[[Any, Any], dict[str, Any]] = _real_build_routes
     make_facts_cache: Callable[[Path, Callable[[], Toolchain], Callable[[], int]], Any] = _real_facts_cache
-    find_jsx_usage: Callable[..., list] = _real_find_jsx_usage
+    find_jsx_usage: Callable[..., list[JsxUsage]] = _real_find_jsx_usage
     make_symbol_index: Callable[[Path, Any, SymbolLayout, Callable[[], int]], Any] = _real_symbol_index
     list_repo_files: Callable[[Path], RepoFiles] = _real_list_repo_files
     make_doc_index: Callable[[Path, Callable[[], int]], Any] = _real_doc_index
@@ -664,8 +690,8 @@ class CodeWatch:
 
 @dataclass(frozen=True)
 class JsxResult:
-    usages: list
-    problems: list  # problems.Problem, from the walk and the helper
+    usages: list[JsxUsage]
+    problems: list[problems.Problem]  # from the walk and the helper
 
 
 @dataclass(frozen=True)
@@ -679,7 +705,7 @@ class DocReportResult:
     """
 
     report: Any  # doc_refs.DocReport
-    frontend_problems: list  # problems.Problem
+    frontend_problems: list[problems.Problem]
 
 
 @dataclass(frozen=True)
@@ -687,10 +713,10 @@ class RefreshResult:
     # None for an analyzer that was not rebuilt (`not_configured` names the tables it lacked).
     dependency_function_count: int | None
     di_route_count: int | None
-    routes_summary: dict | None
+    routes_summary: dict[str, Any] | None
     complete: bool | None  # None when nothing was rebuilt
-    diagnostics: list[dict]
-    limitations: list[dict]
+    diagnostics: list[dict[str, Any]]
+    limitations: list[dict[str, Any]]
     # Why routes have no frontend; its counts are then meaningless.
     frontend_problem: FrontendProblem | None = None
     # Why DI or routes were not rebuilt: the missing tables, and the config's display path.
@@ -721,14 +747,14 @@ class StatusSnapshot:
     runtime_compatible: bool | None
     python_running: str
     python_required: str | None
-    diagnostics: list[dict]
-    limitations: list[dict]
-    analyzers: dict[str, dict]
+    diagnostics: list[dict[str, Any]]
+    limitations: list[dict[str, Any]]
+    analyzers: dict[str, dict[str, Any]]
     cache: dict[str, Any]
     toolchain: dict[str, Any]
     counts: dict[str, Any] | None
     counts_error: dict[str, Any] | None = None
-    counts_errors: dict[str, dict] = field(default_factory=dict)
+    counts_errors: dict[str, dict[str, Any]] = field(default_factory=dict)
     code_unconfirmed: list[dict[str, str]] = field(default_factory=list)
     # The FastAPI version the configured lock pins and the include_router model
     # the backend analysis applies for it (include_model.app_block's fields).
@@ -794,12 +820,12 @@ def _unchanged(built: _Fingerprint, current: _Fingerprint) -> bool:
 class _NamedRoutes:
     """A routes result split by `route_strings.name_orphans`, and what it was built from."""
 
-    source: dict
+    source: dict[str, Any]
     config_digest: str
     searched: tuple[str, ...]
     stamps: tuple[_Fingerprint, ...]  # the searched files, then any other file the search read
     extra: tuple[str, ...]
-    result: dict
+    result: dict[str, Any]
 
 
 def _file_digest(path: Path) -> str | None:
@@ -934,7 +960,7 @@ class _KeptReport:
             return None
         return cls(result, inputs, dataclasses.replace(files, probes=None), probes, unlisted)
 
-    def holds(self, inputs: _ReportInputs, files: RepoFiles, doc_config: Any, index: Any) -> bool:
+    def holds(self, inputs: _ReportInputs, files: RepoFiles, doc_config: DocRefsConfig, index: DocIndex) -> bool:
         try:
             return (
                 inputs == self.inputs
@@ -948,7 +974,7 @@ class _KeptReport:
 
 
 # What the docs check reads from DI when the config has no backend: nothing.
-_NO_DI: Mapping[str, list] = {"routes": [], "unmounted_routes": [], "diagnostics": [], "analysis_limitations": []}
+_NO_DI: Mapping[str, list[Any]] = {"routes": [], "unmounted_routes": [], "diagnostics": [], "analysis_limitations": []}
 # The fact store's name for those four lists of a DI result, kept under `RouteInputs`' digest.
 DOC_DI_ROWS = "analysis_runtime.doc_di_rows"
 
@@ -1083,12 +1109,12 @@ def route_inputs(repo_root: Path, backend: BackendConfig, visible: AbstractSet[s
     return RouteInputs.of(repo_root, backend, backend_walk(repo_root, backend, visible), now)
 
 
-def doc_di_rows(repo_root: Path, di: Mapping[str, Any]) -> tuple[Mapping[str, list], bool]:
+def doc_di_rows(repo_root: Path, di: Mapping[str, Any]) -> tuple[Mapping[str, list[Any]], bool]:
     """The four lists of ``di`` the docs check reads, as JSON gives them back, and
     whether they may be stored: they have no diagnostic (one may be a failure that
     clears) and do not name this checkout's absolute path.
     """
-    rows: Mapping[str, list] = {name: di[name] for name in _NO_DI}
+    rows: Mapping[str, list[Any]] = {name: di[name] for name in _NO_DI}
     try:
         text = json.dumps(rows, allow_nan=False)
     except TypeError, ValueError:
@@ -1099,13 +1125,13 @@ def doc_di_rows(repo_root: Path, di: Mapping[str, Any]) -> tuple[Mapping[str, li
     return rows, True
 
 
-def _doc_di_rows(value: Any) -> Mapping[str, list] | None:
+def _doc_di_rows(value: object) -> Mapping[str, list[Any]] | None:
     """``value`` when it has the shape of the stored DI rows, else None."""
     if not isinstance(value, dict) or set(value) != set(_NO_DI):
         return None
     if not all(isinstance(rows, list) and all(isinstance(row, dict) for row in rows) for rows in value.values()):
         return None
-    return value
+    return cast("Mapping[str, list[Any]]", value)
 
 
 @dataclass(frozen=True)
@@ -1114,9 +1140,9 @@ class _LoadedConfig:
     digest: str
 
 
-def _dedupe(rows: Iterable[Mapping]) -> list[dict]:
-    seen: set[tuple] = set()
-    out: list[dict] = []
+def _dedupe(rows: Iterable[Mapping[str, object]]) -> list[dict[str, Any]]:
+    seen: set[tuple[tuple[str, str], ...]] = set()
+    out: list[dict[str, Any]] = []
     for row in rows:
         key = tuple(sorted((k, repr(v)) for k, v in row.items()))
         if key not in seen:
@@ -1153,7 +1179,7 @@ def _normalize_rel(rel: str) -> str:
 def toolchain_status(
     toolchain: Toolchain,
     repo_root: Path,
-    facts_stats: Mapping | None,
+    facts_stats: Mapping[str, object] | None,
     helper_failures: Mapping[str, FrontendProblem] | None = None,
 ) -> dict[str, Any]:
     """The `status` toolchain block. A usable toolchain whose last helper
@@ -1206,7 +1232,9 @@ def toolchain_not_configured() -> dict[str, Any]:
     }
 
 
-def routes_frontend_problem(diag: Mapping, toolchain: Toolchain, *, frontend_present: bool) -> FrontendProblem:
+def routes_frontend_problem(
+    diag: Mapping[str, Any], toolchain: Toolchain, *, frontend_present: bool
+) -> FrontendProblem:
     """The cause behind a routes result's `frontend_unavailable` diagnostic.
 
     The routes scan reports a missing frontend root, an unusable toolchain and
@@ -1276,35 +1304,35 @@ class AnalysisRuntime:
 
         self._toolchain: Toolchain | None = None
         self._toolchain_identity: tuple[object, ...] | None = None
-        self._facts: Any = None
-        self._symbols: Any = None
+        self._facts: FactsCache | None = None
+        self._symbols: SymbolIndex | None = None
         self._symbols_layout: SymbolLayout | None = None
         # The repository's modules for the registries, read through the symbol index they were made for,
         # and the last registries answer with the config entries and file stamps it was built from.
         self._repo_modules: Any = None
-        self._registries: tuple[tuple, Any] | None = None
+        self._registries: tuple[tuple[object, ...], Answer] | None = None
 
-        self._model: Any = None
+        self._model: BackendModel | CapturedApp | None = None
         self._model_key: _Fingerprint | None = None
-        self._di: dict | None = None
-        self._di_model: Any = None
+        self._di: dict[str, Any] | None = None
+        self._di_model: BackendModel | CapturedApp | None = None
         # The backend digest DI was built from: a racy rebuild replaces the model
         # object without changing the sources DI describes.
         self._di_digest: str | None = None
         # The DI result the docs check last read, and its rows as JSON gives them back.
-        self._doc_di_from: tuple[dict, Mapping[str, list]] | None = None
-        self._routes: dict | None = None
+        self._doc_di_from: tuple[dict[str, Any], Mapping[str, list[Any]]] | None = None
+        self._routes: dict[str, Any] | None = None
         # The cached routes result with its string-named routes split off; its
         # own stamps cover the text files the search reads, which the routes
         # fingerprints do not (`.json`, `.yml`, `.env`, files outside the roots).
         self._named: _NamedRoutes | None = None
-        self._routes_key: tuple | None = None
+        self._routes_key: tuple[object, ...] | None = None
         # The (backend, frontend) fingerprints the cached routes were built under.
         self._routes_built: tuple[_Fingerprint, _Fingerprint] | None = None
         # The routes helper is the slow half of a routes build, so its scan has
         # its own key: a backend-only edit rematches against the cached scan.
-        self._scan: Any = None
-        self._scan_key: tuple | None = None
+        self._scan: FrontendScan | FrontendUnavailable | None = None
+        self._scan_key: tuple[object, ...] | None = None
         self._scan_built: _Fingerprint | None = None
         # The config reads of the cached scan; None when the helper recorded
         # none, and then only the tsconfig in the frontend fingerprint counts.
@@ -1317,7 +1345,7 @@ class AnalysisRuntime:
         # tools, so a success in one says nothing about the other.
         self._helper_failures: dict[str, FrontendProblem] = {}
         # The docs check's per-file Markdown facts and code words; created on first use.
-        self._doc_index: Any = None
+        self._doc_index: DocIndex | None = None
         self._kept_report: _KeptReport | None = None
         # The frontend page provider, made for the frontend root and pages table it was built from.
         self._pages: Any = None
@@ -1468,12 +1496,12 @@ class AnalysisRuntime:
         problem = toolchain.problem
         return ("unavailable", problem.code if problem else "", str(problem.missing if problem else ""))
 
-    def _facts_cache(self) -> Any:
+    def _facts_cache(self) -> FactsCache:
         if self._facts is None:
             self._facts = self.analyzers.make_facts_cache(self.repo_root, self.toolchain, self._clock)
         return self._facts
 
-    def _symbol_index(self, config: Config) -> Any:
+    def _symbol_index(self, config: Config) -> SymbolIndex:
         """The symbol index for ``config``'s layout; an edit that moves the layout replaces it, and any other
         config edit keeps it (the facts cache, which does not depend on the config, is kept either way).
         """
@@ -1485,12 +1513,13 @@ class AnalysisRuntime:
             self._symbols_layout = layout
         return self._symbols
 
-    def facts_cache(self) -> Any:
+    # `summary` counts file statuses into a `Counter[str]`, which the exact type refuses.
+    def facts_cache(self) -> Any:  # noqa: ANN401 -- see above
         """The per-file TypeScript facts cache every frontend analysis here shares."""
         with self._lock:
             return self._facts_cache()
 
-    def symbol_index(self) -> Any:
+    def symbol_index(self) -> SymbolIndex:
         """The symbol index for the current config, sharing `facts_cache`."""
         with self._lock:
             return self._symbol_index(self.config("symbol_resolve"))
@@ -1591,7 +1620,9 @@ class AnalysisRuntime:
         configs = self._scan_configs
         return configs is None or configs.confirm(self._clock())
 
-    def _backend_model(self, analyzer: str, config: Config, key: _Fingerprint, visible: AbstractSet[str]) -> Any:
+    def _backend_model(
+        self, analyzer: str, config: Config, key: _Fingerprint, visible: AbstractSet[str]
+    ) -> BackendModel | CapturedApp:
         if self._model is not None and self._model_key is not None:
             if settled(self._model_key, key):
                 self._model_key = key
@@ -1602,14 +1633,17 @@ class AnalysisRuntime:
         self._model, self._model_key = model, key
         return model
 
-    def get_backend_model(self) -> Any:
+    def get_backend_model(self) -> BackendModel:
         with self._lock:
             config = self.config("di_map")
             self._require_static(config)
             visible = self._repo_files("di_map").files
-            return self._backend_model("di_map", config, self._backend_fingerprint("di_map", config, visible), visible)
+            return cast(
+                "BackendModel",
+                self._backend_model("di_map", config, self._backend_fingerprint("di_map", config, visible), visible),
+            )
 
-    def get_di(self) -> dict:
+    def get_di(self) -> dict[str, Any]:
         with self._lock:
             return self._get_di(None)
 
@@ -1617,7 +1651,7 @@ class AnalysisRuntime:
         if config.backend is not None and config.backend.source == "capture":
             raise NotAnalysed(config.display)
 
-    def _get_di(self, visible: AbstractSet[str] | None) -> dict:
+    def _get_di(self, visible: AbstractSet[str] | None) -> dict[str, Any]:
         """`get_di`, reusing ``visible`` when the caller already listed the files."""
         started = time.perf_counter()
         try:
@@ -1641,10 +1675,12 @@ class AnalysisRuntime:
         self._record_success("di_map", started, complete=bool(result.get("complete")))
         return result
 
-    def _routes_cache_key(self, backend: _Fingerprint, frontend: _Fingerprint, toolchain: Toolchain) -> tuple:
+    def _routes_cache_key(
+        self, backend: _Fingerprint, frontend: _Fingerprint, toolchain: Toolchain
+    ) -> tuple[object, ...]:
         return (backend.digest, *self._scan_cache_key(frontend, toolchain))
 
-    def _scan_cache_key(self, frontend: _Fingerprint, toolchain: Toolchain) -> tuple:
+    def _scan_cache_key(self, frontend: _Fingerprint, toolchain: Toolchain) -> tuple[object, ...]:
         return (frontend.digest, self._toolchain_key(toolchain))
 
     def _frontend_scan(
@@ -1654,7 +1690,7 @@ class AnalysisRuntime:
         frontend: _Fingerprint,
         toolchain: Toolchain,
         visible: AbstractSet[str],
-    ) -> tuple[Any, Any, bool]:
+    ) -> tuple[BackendModel | CapturedApp, FrontendScan | FrontendUnavailable, bool]:
         """(model, scan, scanned). Reuses the cached scan while its sources and
         the toolchain are unchanged; otherwise the helper runs in a worker
         thread while this thread builds (or reuses) the backend model.
@@ -1690,7 +1726,7 @@ class AnalysisRuntime:
         self._scan_configs = None if reads is None else _ScanConfigs(reads)
         return model, scan, True
 
-    def get_routes(self) -> dict:
+    def get_routes(self) -> dict[str, Any]:
         """Routes JSON v3. The TypeScript helper runs in a worker thread while this
         thread builds (or reuses) the backend model, so a cold call costs about
         the slower of the two plus matching. After a backend-only edit the
@@ -1742,7 +1778,7 @@ class AnalysisRuntime:
             self._record_success("route_map", started, complete=bool(result.get("complete")))
             return named
 
-    def _named_routes(self, result: dict, config: Config, visible: AbstractSet[str]) -> dict:
+    def _named_routes(self, result: dict[str, Any], config: Config, visible: AbstractSet[str]) -> dict[str, Any]:
         """``result`` split by `route_strings.name_orphans`, reused while the
         result, the config and every file the search read are unchanged.
         """
@@ -1880,7 +1916,7 @@ class AnalysisRuntime:
 
         return symbol_resolve.configured_side(self.config(), side)[0]
 
-    def resolve_symbol(self, name: str, *, side: str, kind: str | None, file_hint: str | None) -> Any:
+    def resolve_symbol(self, name: str, *, side: str, kind: str | None, file_hint: str | None) -> SymbolResult:
         """`SymbolIndex.resolve`; ``side="frontend"`` raises `ToolchainUnavailable`
         without a toolchain, ``side="both"`` returns backend candidates marked
         incomplete. ``both`` without ``[frontend]`` searches Python only and
@@ -1914,7 +1950,7 @@ class AnalysisRuntime:
                     self._helper_failures.pop(FACTS_MODE, None)
             return result
 
-    def protocol_implementers(self, protocol: str | None, *, file_hint: str | None) -> Any:
+    def protocol_implementers(self, protocol: str | None, *, file_hint: str | None) -> ProtocolFound:
         """A `queries.ProtocolFound`: with ``protocol``, the classes listed against the Protocol it names
         (`protocol_match.Matcher.implementers`), else every Protocol with its members. Python files anywhere
         in the repository, with or without ``[backend]``.
@@ -1929,7 +1965,7 @@ class AnalysisRuntime:
                 table = index.class_table(found)
                 matcher = Matcher(table, index, found)
 
-                def entry(rec: Any) -> queries.ProtocolEntry:
+                def entry(rec: ClassRec) -> queries.ProtocolEntry:
                     spec = matcher.spec(rec)
                     shape = matcher.shape(rec)
                     params = shape.type_params if shape is not None else ()
@@ -1955,7 +1991,7 @@ class AnalysisRuntime:
                 chosen = entry(protocols[0])
                 return queries.ProtocolFound("found", protocol=chosen, implementers=lists, problems=tuple(found))
 
-    def registry_lookup(self) -> Any:
+    def registry_lookup(self) -> Answer:
         """Every configured registry resolved (`registries.resolve`). Raises `NotConfigured` without
         ``[[registries]]``. The answer is kept while the registries and every Python file's stamp are
         unchanged; a stamp inside git's racy window is never trusted.
@@ -2028,7 +2064,7 @@ class AnalysisRuntime:
         unbuilt: nav_python.EngineProblem | None = None
         index_fix = nav_python.FIX_NONE
 
-        def candidates(found: Any) -> list[nav.Candidate]:
+        def candidates(found: SymbolResult) -> list[nav.Candidate]:
             problems.extend(found.problems)
             return listed(found.candidates)
 
@@ -2121,7 +2157,7 @@ class AnalysisRuntime:
                 until=until,
             )
 
-        def answer_typescript(began: nav_ts.Started, tools: Toolchain, config: Any) -> nav.NavAnswer:
+        def answer_typescript(began: nav_ts.Started, tools: Toolchain, config: FrontendConfig) -> nav.NavAnswer:
             return nav_ts.navigate(
                 self.repo_root,
                 name,
@@ -2394,7 +2430,7 @@ class AnalysisRuntime:
                 self._doc_symbols(config) if needs_symbols else ([], [], [], None)
             )
 
-            def kept(file: Any) -> bool:
+            def kept(file: object) -> bool:
                 return not doc_refs.untracked_path(files, file if isinstance(file, str) else None)
 
             extra = [_as_problem(row) for row in di["diagnostics"] if kept(row.get("file"))]
@@ -2441,7 +2477,7 @@ class AnalysisRuntime:
                 )
             return result
 
-    def _doc_di(self, config: Config, visible: AbstractSet[str]) -> Mapping[str, list]:
+    def _doc_di(self, config: Config, visible: AbstractSet[str]) -> Mapping[str, list[Any]]:
         """The four lists of the DI result that the docs check reads (`_NO_DI`'s keys).
 
         They are kept in the fact store under `RouteInputs`' digest, so a
@@ -2484,7 +2520,7 @@ class AnalysisRuntime:
             self._store.put(DOC_DI_ROWS, before.digest, rows)
         return rows
 
-    def _captured_doc_di(self, config: Config, files: RepoFiles) -> Mapping[str, list]:
+    def _captured_doc_di(self, config: Config, files: RepoFiles) -> Mapping[str, list[Any]]:
         """`_doc_di`'s lists from the captured route table. A capture file git does not track is no table:
         CI's checkout has none, and its library routes are located at it, so the report would drop them.
         """
@@ -2504,7 +2540,7 @@ class AnalysisRuntime:
             "analysis_limitations": [dict(problem.as_limitation()) for problem in captured.limitations],
         }
 
-    def build_backend_at(self, backend: BackendConfig, root: Path, visible: AbstractSet[str]) -> Any:
+    def build_backend_at(self, backend: BackendConfig, root: Path, visible: AbstractSet[str]) -> BackendModel:
         """The backend model of a copy of this checkout written at ``root`` (``doc_impact_facts.base_routes``
         writes the base commit's), on this runtime's builder where it has one, so a module with the same
         name, package flag and bytes as the work tree's is not parsed or analyzed again.
@@ -2570,8 +2606,8 @@ class AnalysisRuntime:
             self._pages_key = key
         return self._pages
 
-    def get_agent_report(self) -> Any:
-        """The agent-file report (`agent_files.AgentReport`) for the current
+    def get_agent_report(self) -> AgentReport:
+        """The agent-file report for the current
         checkout. The conventional locations are checked with or without an
         ``[agents]`` table.
         """
@@ -2583,7 +2619,7 @@ class AnalysisRuntime:
             with self._step("agent_files", STEP_CHECK_AGENT_FILES):
                 return agent_files.check(self.repo_root, agents, files)
 
-    def _doc_index_cache(self) -> Any:
+    def _doc_index_cache(self) -> DocIndex:
         if self._doc_index is None:
             self._doc_index = self.analyzers.make_doc_index(self.repo_root, self._clock)
         return self._doc_index
@@ -2697,7 +2733,7 @@ class AnalysisRuntime:
                 not_configured=NotConfigured(missing, config.display) if missing else None,
             )
 
-    def _load_counts(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, dict]]:
+    def _load_counts(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, dict[str, Any]]]:
         """(counts, counts_error, counts_errors). Each analyzer runs in its own
         try, so one failure leaves the other's counts in place.
         """
@@ -2711,8 +2747,11 @@ class AnalysisRuntime:
             }
             return None, error, {}
         counts: dict[str, Any] = {"di": None, "routes": None}
-        errors: dict[str, dict] = {}
-        loaders: tuple[tuple[str, Callable[[], dict]], ...] = (("di", self.get_di), ("routes", self.get_routes))
+        errors: dict[str, dict[str, Any]] = {}
+        loaders: tuple[tuple[str, Callable[[], dict[str, Any]]], ...] = (
+            ("di", self.get_di),
+            ("routes", self.get_routes),
+        )
         for name, load in loaders:
             try:
                 data = load()
@@ -2811,6 +2850,9 @@ class AnalysisRuntime:
                 config, config_error = None, exc.message
             else:
                 config_error = None
+            counts: dict[str, Any] | None
+            counts_error: dict[str, Any] | None
+            counts_errors: dict[str, dict[str, Any]]
             counts, counts_error, counts_errors = (None, None, {})
             if load_counts and config is not None:
                 counts, counts_error, counts_errors = self._load_counts()
@@ -2897,7 +2939,7 @@ class AnalysisRuntime:
             "summary": include_models.describe(model),
         }
 
-    def _library_status(self, backend: BackendConfig, limitations: list[dict]) -> dict[str, Any] | None:
+    def _library_status(self, backend: BackendConfig, limitations: list[dict[str, Any]]) -> dict[str, Any] | None:
         """The capture file as the analysis reads it now, what the loaded DI applied of it
         (None until it is built), and why it is stale. The status never builds anything.
         """

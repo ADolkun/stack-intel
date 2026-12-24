@@ -24,12 +24,22 @@ import ast
 import builtins
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 
 from stack_intel import py_escapes
 from stack_intel.ast_nodes import start_position
-from stack_intel.backend_model import Def, External, Located, ModuleRef, PyModule, Target, Unknown, Value
-from stack_intel.py_sources import ModuleScope
+from stack_intel.backend_model import (
+    Def,
+    External,
+    Located,
+    ModuleRef,
+    NameResolver,
+    PyModule,
+    Target,
+    Unknown,
+    Value,
+)
+from stack_intel.py_sources import Binding, ModuleScope
 
 # What a local name holds: (value, lookup to evaluate it in), with a third
 # element True when the function may change that container in place.
@@ -121,7 +131,7 @@ class ValueEvaluator:
     def __init__(self, sources: ValueSources, *, max_depth: int = 32) -> None:
         self.sources = sources
         self.max_depth = max_depth
-        self._active: set[tuple] = set()
+        self._active: set[tuple[object, ...]] = set()
         self._depth = 0
         # Nonzero while a value (string, sequence, mapping, boolean) is evaluated:
         # then a name whose value may have been changed in place has no value.
@@ -141,7 +151,7 @@ class ValueEvaluator:
             self._containers.pop()
 
     @contextmanager
-    def _enter(self, key: tuple) -> Generator[None]:
+    def _enter(self, key: tuple[object, ...]) -> Generator[None]:
         if key in self._active:
             raise _Limit("cycle")
         if self._depth >= self.max_depth:
@@ -198,7 +208,9 @@ class ValueEvaluator:
             return [Unknown("unbound", name)]
         return _unique(out)
 
-    def _changed(self, module: str, name: str, reaching, at: int | None, node: ast.AST | None) -> Unknown | None:
+    def _changed(
+        self, module: str, name: str, reaching: list[Binding], at: int | None, node: ast.AST | None
+    ) -> Unknown | None:
         """Why the value bound to ``name`` may have been changed in place by the
         time ``at`` runs, if it may.
         """
@@ -210,7 +222,9 @@ class ValueEvaluator:
             return Unknown(ESCAPED_REASON, name)
         return None
 
-    def _container_escaped(self, module: str, name: str, reaching, at: int | None, node: ast.AST | None) -> bool:
+    def _container_escaped(
+        self, module: str, name: str, reaching: list[Binding], at: int | None, node: ast.AST | None
+    ) -> bool:
         """Whether a container bound to ``name`` may have been changed in place
         through a use of the name that does not only read it (``py_escapes``).
         """
@@ -222,7 +236,7 @@ class ValueEvaluator:
             return False
         return self.sources.scope(module).escaped(name, at, node) or self.sources.escaped_elsewhere(module, name)
 
-    def _binding_targets(self, module: str, name: str, binding) -> list[Target]:
+    def _binding_targets(self, module: str, name: str, binding: Binding) -> list[Target]:
         kind = binding.kind
         if kind in ("def", "class"):
             return [Def(module, name, binding.node)]
@@ -567,7 +581,7 @@ class ValueEvaluator:
                 return Unknown("formatted value", self._text(loc.module, node))
         return "".join(parts)
 
-    def _named(self, loc: Located, local: LocalLookup | None, what: str, evaluate: Callable[..., Any]) -> Any:
+    def _named[T](self, loc: Located, local: LocalLookup | None, what: str, evaluate: Callable[..., T]) -> T | Unknown:
         """A name or attribute evaluated with ``evaluate``: what the running
         function's local holds, else the one value the module binds to it.
         """
@@ -772,7 +786,7 @@ def _method_sets(cls: Def, method: ast.FunctionDef | ast.AsyncFunctionDef, attr:
 _WRAPS = frozenset({"functools.wraps", "functools.update_wrapper"})
 
 
-def opaque_decorator(resolver, module: str, expr: ast.expr, at: int | None) -> str | None:
+def opaque_decorator(resolver: NameResolver, module: str, expr: ast.expr, at: int | None) -> str | None:
     """Why a decorator from the analyzed package may hand FastAPI a wrapper
     instead of the decorated function, or None when it returns the function
     itself or a wrapper made with ``functools.wraps`` (FastAPI then reads the
@@ -808,7 +822,7 @@ def opaque_decorator(resolver, module: str, expr: ast.expr, at: int | None) -> s
     return None
 
 
-def _returned_decorator(resolver, factory: Def, value: ast.expr) -> str | None:
+def _returned_decorator(resolver: NameResolver, factory: Def, value: ast.expr) -> str | None:
     """What a decorator factory returns must be a decorator that keeps the signature."""
     nested = _called_or_named_def(factory.node, value)
     if nested is not None:
@@ -818,7 +832,7 @@ def _returned_decorator(resolver, factory: Def, value: ast.expr) -> str | None:
     return f"{factory.qualname}() returns {ast.unparse(value)}, which the analysis cannot read as a decorator"
 
 
-def _decorator_function(resolver, decorator: Def) -> str | None:
+def _decorator_function(resolver: NameResolver, decorator: Def) -> str | None:
     fn = decorator.node
     assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
     positional = [*fn.args.posonlyargs, *fn.args.args]
@@ -869,7 +883,7 @@ def _called_or_named_def(fn: ast.AST, value: ast.expr) -> ast.FunctionDef | ast.
     return None
 
 
-def _is_wraps(resolver, module: str, node: ast.expr) -> bool:
+def _is_wraps(resolver: NameResolver, module: str, node: ast.expr) -> bool:
     """``functools.wraps(fn)``, ``functools.wraps(fn)(w)`` or ``functools.update_wrapper(w, fn)``."""
     while isinstance(node, ast.Call):
         targets = resolver.resolve_expr(Located(module, node.func, None))
@@ -879,7 +893,7 @@ def _is_wraps(resolver, module: str, node: ast.expr) -> bool:
     return False
 
 
-def _updates_wrapper(resolver, module: str, fn: ast.AST, name: str) -> bool:
+def _updates_wrapper(resolver: NameResolver, module: str, fn: ast.AST, name: str) -> bool:
     """Whether ``fn``'s own body copies the wrapped function's metadata onto
     ``name`` (``functools.update_wrapper(name, f)`` or ``functools.wraps(f)(name)``),
     which sets ``__wrapped__``, so FastAPI reads the wrapped signature.
@@ -901,7 +915,7 @@ def _updates_wrapper(resolver, module: str, fn: ast.AST, name: str) -> bool:
     return False
 
 
-def _class_updates_wrapper(resolver, cls: Def) -> bool:
+def _class_updates_wrapper(resolver: NameResolver, cls: Def) -> bool:
     """Whether a decorator class's ``__init__`` copies the wrapped function's
     metadata onto the instance.
     """
@@ -947,7 +961,7 @@ def _own_returns(fn: ast.AST) -> list[ast.expr]:
     return out
 
 
-def _key(target: Target) -> tuple:
+def _key(target: Target) -> tuple[object, ...]:
     if isinstance(target, Def):
         return ("def", target.module, target.qualname, id(target.node))
     if isinstance(target, Value):
@@ -960,7 +974,7 @@ def _key(target: Target) -> tuple:
 
 
 def _unique(targets: list[Target]) -> list[Target]:
-    seen: set[tuple] = set()
+    seen: set[tuple[object, ...]] = set()
     out: list[Target] = []
     for target in targets:
         key = _key(target)

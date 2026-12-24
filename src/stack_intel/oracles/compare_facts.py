@@ -28,16 +28,17 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import Any, cast
 
 JSX_FIELDS = ("kind", "parent", "is_test")
 DECL_FIELDS = ("kind", "end_line", "scope", "container", "exported", "is_test")
 EXAMPLES = 10
 
-Key = tuple
+Key = tuple[str | int, ...]
 Row = Mapping[str, object]
 
 
-def jsx_row(row: Row) -> dict:
+def jsx_row(row: Row) -> dict[str, object]:
     """Oracle rows use ``name``/``col``; tool rows use ``tag``/``column``."""
     return {
         "file": row["file"],
@@ -50,14 +51,14 @@ def jsx_row(row: Row) -> dict:
     }
 
 
-def decl_row(row: Row) -> dict:
+def decl_row(row: Row) -> dict[str, object]:
     return {key: row[key] for key in ("file", "name", "line", "column", *DECL_FIELDS)}
 
 
-def _index(rows: Iterable[dict], key_fields: Sequence[str], label: str) -> dict[Key, dict]:
-    out: dict[Key, dict] = {}
+def _index(rows: Iterable[Row], key_fields: Sequence[str], label: str) -> dict[Key, Row]:
+    out: dict[Key, Row] = {}
     for row in rows:
-        key = tuple(row[k] for k in key_fields)
+        key = tuple(cast("str | int", row[k]) for k in key_fields)
         if key in out:
             raise SystemExit(f"compare_facts: {label} has two rows for {key}")
         out[key] = row
@@ -65,8 +66,8 @@ def _index(rows: Iterable[dict], key_fields: Sequence[str], label: str) -> dict[
 
 
 def compare(
-    oracle_rows: Iterable[dict], tool_rows: Iterable[dict], key_fields: Sequence[str], fields: Sequence[str]
-) -> dict:
+    oracle_rows: Iterable[Row], tool_rows: Iterable[Row], key_fields: Sequence[str], fields: Sequence[str]
+) -> dict[str, Any]:
     """Missing, extra and per-field mismatches between two row sets."""
     oracle = _index(oracle_rows, key_fields, "oracle")
     tool = _index(tool_rows, key_fields, "tool")
@@ -86,7 +87,7 @@ def compare(
     }
 
 
-def _load(path: Path) -> dict:
+def _load(path: Path) -> dict[str, object]:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
@@ -95,14 +96,14 @@ def _load(path: Path) -> dict:
         raise SystemExit(f"compare_facts: {path}: could not decode JSON ({type(exc).__name__}: {exc})") from exc
 
 
-def _rows(doc: dict, key: str, path: Path) -> list:
+def _rows(doc: Mapping[str, object], key: str, path: Path) -> list[Row]:
     rows = doc.get(key)
     if not isinstance(rows, list):
         raise SystemExit(f"compare_facts: {path}: no {key!r} list in the document")
     return rows
 
 
-def _report(result: dict, label: str) -> bool:
+def _report(result: Mapping[str, Any], label: str) -> bool:
     print(f"{label}: oracle {result['oracle']}, tool {result['tool']}")
     print(f"missing (oracle only): {len(result['missing'])}")
     for key in result["missing"][:EXAMPLES]:
@@ -119,7 +120,7 @@ def _report(result: dict, label: str) -> bool:
     return not (result["missing"] or result["extra"] or total)
 
 
-def _jsx_summary(rows: list[dict]) -> str:
+def _jsx_summary(rows: Sequence[Row]) -> str:
     tests = sum(1 for r in rows if r["is_test"])
     null_parents = sum(1 for r in rows if r["parent"] is None)
     suffixes = Counter(Path(str(r["file"])).suffix for r in rows)
