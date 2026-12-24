@@ -115,9 +115,9 @@ preset = "strict"
 python-version = "3.14"
 project-includes = ["src", "tests"]
 search-path = ["src", "tests"]
-# pyrefly honors only its own comments: a `# type: ignore[x]` would hide every error on its line. There is no
-# suppression in the tree, and tests/test_suppressions.py refuses each kind, this one included.
-enabled-ignores = ["pyrefly"]
+# Empty on purpose, stricter than `["pyrefly"]`: the tree holds no suppression to honor, so no comment hides an error,
+# pyrefly's own included, and tests/test_suppressions.py refuses each kind.
+enabled-ignores = []
 
 [tool.pyrefly.errors]
 # The preset's kinds for a missing annotation or type argument, not met yet.
@@ -127,7 +127,6 @@ implicit-any-empty-container = false
 implicit-any-lambda = false
 # "error", not `true`: `true` keeps a kind's own level, and `unreachable`'s is a hint, which fails nothing.
 redundant-cast = "error"
-unused-ignore = "error"
 unreachable = "error"
 # `not-required-key-access` is off: 55 findings, not fixed yet.
 
