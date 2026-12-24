@@ -348,7 +348,10 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
     node = _write(tmp_path / "bin" / "node", "#!/bin/sh\n")
     node.chmod(0o755)
     run = _fake_run()
-    never = lambda name: None  # noqa: E731
+
+    def never(name: str) -> None:
+        return None
+
     tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: str(node)}), which=never, run=run)
     assert tc.available and (tc.runtime, tc.runtime_source) == (str(node), "env")
     assert run.calls[0]["cmd"] == [str(node), *PROBE_ARGS]

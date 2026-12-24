@@ -57,7 +57,8 @@ def test_other_comments_and_fixture_strings_are_not(source: str) -> None:
 
 def test_the_code_has_no_type_check_suppression() -> None:
     found = [
-        f"{path.relative_to(ROOT)}:{line}: fix the error, or turn its kind off in pyproject.toml and say why"
+        f"{path.relative_to(ROOT)}:{line}: fix the error; where its kind cannot be met in one file, turn it off for "
+        "that file alone in a [[tool.pyrefly.sub-config]] of pyproject.toml and say why"
         for folder in ("src", "tests", "scripts", ".claude")
         for path in sorted((ROOT / folder).rglob("*.py"))
         if "node_modules" not in path.parts
