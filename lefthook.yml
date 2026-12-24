@@ -11,6 +11,7 @@ lefthook: uv run --locked lefthook
 # The one list of checks: pre-push and CI's `lint` job run it, and no job changes a tracked file.
 check:
   parallel: true
+  fail_on_changes: always
   jobs:
     - name: workflows
       run: uv run --locked zizmor --quiet .github
@@ -67,7 +68,8 @@ pre-commit:
         tools/oxlint/node_modules/.bin/oxlint --deny-warnings {staged_files}
 
 pre-push:
-  # A script, because lefthook skips every command here when a push only deletes files, and runs scripts.
+  # A script, because lefthook skips every command here when a push only deletes files, or when the branch stood on
+  # equals its upstream though another branch or a tag is pushed. It runs scripts then.
   scripts:
     check.sh:
       runner: sh
