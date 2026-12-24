@@ -123,8 +123,8 @@ class Marker:
 
 @dataclass(frozen=True)
 class Region:
-    """A valid pair of markers. ``begin`` and ``end`` are the lines of the markers;
-    ``body`` is the text between them, lines joined with ``\\n``.
+    r"""A valid pair of markers. ``begin`` and ``end`` are the lines of the markers;
+    ``body`` is the text between them, lines joined with ``\n``.
     """
 
     kind: str
@@ -143,8 +143,8 @@ class RegionProblem:
 
 @dataclass(frozen=True)
 class Generated:
-    """What stack-intel generates for a repository: the body of each region
-    kind (lines joined with ``\\n``, no final newline), each whole generated
+    r"""What stack-intel generates for a repository: the body of each region
+    kind (lines joined with ``\n``, no final newline), each whole generated
     file by repository-relative path, ``fix``, what to run when one is stale, ``record_fix``, what writes
     the record when it is missing or git ignores it, and ``inputs``, what of the config the texts depend on
     (``generated_record``), which ``doc-sync`` records with them.

@@ -131,7 +131,7 @@ def _find_installer(toolchain: ts_bridge.Toolchain, which: Callable[[str], str |
     the install runs in the cache. npm on PATH is a script that starts ``node``
     from PATH, so it counts only when PATH has a Node.js. Bun installs as the
     runtime itself, run under the name ``bun`` (``_named_bun``).
-    """
+    """  # noqa: D403 -- the first word is a command or an identifier
     runtime, kind = toolchain.runtime, toolchain.runtime_kind
     if runtime is not None and kind == "node":
         found = toolchain.runtime_found if toolchain.runtime_source == "env" else None

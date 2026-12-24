@@ -48,8 +48,8 @@ class _Rule:
 
 
 def _translate(glob: str) -> str | None:
-    """``glob`` as a regular expression, None for what this reading does not take: a POSIX class
-    (``[[:digit:]]``), a ``/`` or ``\\`` inside brackets, an unclosed ``[`` or a trailing ``\\``.
+    r"""``glob`` as a regular expression, None for what this reading does not take: a POSIX class
+    (``[[:digit:]]``), a ``/`` or ``\`` inside brackets, an unclosed ``[`` or a trailing ``\``.
     """
     out: list[str] = []
     at = 0

@@ -1,4 +1,4 @@
-"""``stack-intel doc-sync [DOC...] [--check]``: write what stack-intel generates.
+r"""``stack-intel doc-sync [DOC...] [--check]``: write what stack-intel generates.
 
 This is the one command that writes docs. It rewrites the text between the
 markers of each generated region (``doc_regions``) and writes the two agent
@@ -16,7 +16,7 @@ without DOCs skips one git does not see, as ``doc-check`` does.
 
 A target is refused, with the reason and the fix, when it is not a regular file
 inside the repository (a symlink out of it, a FIFO, a device), is not UTF-8, has
-line ends other than ``\\n`` and ``\\r\\n``, or holds an invalid region. A file
+line ends other than ``\n`` and ``\r\n``, or holds an invalid region. A file
 keeps its mode, byte-order mark, line ends and final newline; a symlink that
 leads to another target inside the repository (``CLAUDE.md`` to ``AGENTS.md``)
 updates that target once. The new content is written to a temporary file in the

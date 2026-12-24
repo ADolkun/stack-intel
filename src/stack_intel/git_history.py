@@ -118,7 +118,7 @@ def git(
 
 
 def run_git(repo_root: Path, *args: str, budget: Budget | None = None) -> str | None:
-    """git's standard output, or None when it did not run or exited non-zero."""
+    """git's standard output, or None when it did not run or exited non-zero."""  # noqa: D403 -- the first word is a command or an identifier
     code, out = git(repo_root, *args, budget=budget)
     return out if code == 0 else None
 
@@ -1140,14 +1140,14 @@ def removed_definitions(
     budget: Budget | None = None,
     capped: bool = False,
 ) -> dict[str, Change]:
-    """The latest commit that removed a definition of each name (a ``def``,
+    r"""The latest commit that removed a definition of each name (a ``def``,
     ``class``, ``function``, ``const``… line, or a constant assigned at the
     start of a line) without defining it again in the same commit. A name no
     commit removed is absent; so is every name the budget or git cut short.
 
     All names go through one ``git log`` pass, because a scan of the whole
     history costs seconds. ``-E`` with an explicit boundary class is the form
-    git's regex finds identifiers with (``\\b`` matches nothing there).
+    git's regex finds identifiers with (``\b`` matches nothing there).
 
     The answer per name is kept in ``cache_dir`` with the commit it was
     searched up to: when ``HEAD`` descends from it, only the commits since are

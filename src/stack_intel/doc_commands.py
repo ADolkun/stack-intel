@@ -162,8 +162,8 @@ def _unquote(token: str) -> str:
 
 
 def continues(line: str) -> bool:
-    """The line ends in an unescaped backslash, an odd run of them, that no
-    comment holds: in `make lint # build \\` the backslash is part of the comment.
+    r"""The line ends in an unescaped backslash, an odd run of them, that no
+    comment holds: in `make lint # build \` the backslash is part of the comment.
     """
     if (len(line) - len(line.rstrip("\\"))) % 2 == 0:
         return False

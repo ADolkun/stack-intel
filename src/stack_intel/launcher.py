@@ -756,7 +756,7 @@ def prove(launcher: Launcher) -> Proof:
 def _first_error(output: str) -> str:
     """uv's first error line, past its ``warning:`` lines; one that ends with a colon (``No solution found
     when resolving tool dependencies:``) is joined with the line that says why.
-    """
+    """  # noqa: D403 -- the first word is a command or an identifier
     lines = [line.strip(" ×╰─▶│") for line in output.splitlines()]
     lines = [line for line in lines if line and not line.startswith("warning:")]
     if not lines:

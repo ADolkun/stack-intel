@@ -537,7 +537,7 @@ def path_matches(query: str, *candidates: str, match: str = "exact") -> bool:
 
 
 def dep_labels(dependency_functions: Mapping[str, DiDependencyFunction]) -> dict[str, str]:
-    """id -> short name, or the full id where two targets share a name."""
+    """id -> short name, or the full id where two targets share a name."""  # noqa: D403 -- the first word is a command or an identifier
     counts: dict[str, int] = {}
     for info in dependency_functions.values():
         counts[info["name"]] = counts.get(info["name"], 0) + 1

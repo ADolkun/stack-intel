@@ -293,9 +293,9 @@ def is_test_path(rel: str) -> bool:
 
 
 def split_source_lines(text: str) -> list[str]:
-    """Split Python source the way ``ast`` counts lines (``\\r\\n``, ``\\r``, ``\\n``).
+    r"""Split Python source the way ``ast`` counts lines (``\r\n``, ``\r``, ``\n``).
 
-    ``str.splitlines`` also breaks on form feeds, ``\\x85`` and U+2028, which
+    ``str.splitlines`` also breaks on form feeds, ``\x85`` and U+2028, which
     would shift every later line number.
     """
     return _LINE_BREAK_RE.split(text)

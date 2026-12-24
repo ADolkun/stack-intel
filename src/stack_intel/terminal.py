@@ -1,4 +1,4 @@
-"""What the command line prints, made inert for terminals and CI log readers.
+r"""What the command line prints, made inert for terminals and CI log readers.
 
 Output quotes repository text (doc links, file names, route paths, messages),
 which a pull request controls. A line break in it would start an output line
@@ -8,7 +8,7 @@ the cursor or rewrite what a terminal shows.
 
 ``printable`` renders one output line: every C0 and C1 control character, DEL
 and the Unicode line and paragraph separators become JSON-style escapes
-(``\\n``, ``\\u001b``, ``\\u2028``), so the line stays one line. Each text
+(``\n``, ``\u001b``, ``\u2028``), so the line stays one line. Each text
 renderer applies it to the lines it builds from repository text, before it
 joins them. ``EscapingStream`` wraps the command line's standard output and
 error and escapes the same characters except newline and tab, so text no

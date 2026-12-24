@@ -88,7 +88,7 @@ class _Lexer:
     def dedents_after_blank_lines(self) -> bool:
         """just's ``[ \t\r\n]*\n[^ \t\r\n]`` from here: the blank lines end at column 0. The end of a
         blank run is found once for all its lines, so a long run stays linear.
-        """
+        """  # noqa: D301, D403 -- a raw string would be another text; the first word is a command or an identifier
         if self.solid < self.end:
             found = _SOLID_RE.search(self.src, self.end)
             self.solid = found.start() if found is not None else len(self.src)
@@ -693,7 +693,7 @@ class _Parser:
         return "recipe-with-body"
 
     def description(self, attributes: _Attributes | None) -> str | None:
-        """just's ``take_doc_comment``: the comment on the line above, unless ``[doc]`` says otherwise."""
+        """just's ``take_doc_comment``: the comment on the line above, unless ``[doc]`` says otherwise."""  # noqa: D403 -- the first word is a command or an identifier
         if attributes is not None and attributes.has_doc:
             return attributes.doc
         items = self.items[-1:-4:-1]
@@ -1038,7 +1038,7 @@ class JustProject:
     def _module_file(self, rel: str, inclusion: JustInclusion) -> str:
         """just's ``find_module_file``: the file of a ``mod``. Raises ``Unsettled``, also for an absent
         ``mod?``, whose file may exist outside the repository's view.
-        """
+        """  # noqa: D403 -- the first word is a command or an identifier
         parent = posixpath.dirname(rel)
         candidates: list[tuple[str, bool]]
         if inclusion.path is not None:
@@ -1113,7 +1113,7 @@ def _alias_target(module: _Module, target: Sequence[str]) -> _Module | _Callable
 
 
 def _walk(root: _Module, words: Sequence[str]) -> list[Step]:
-    """just's ``InvocationParser`` over ``words``, one ``Step`` per word."""
+    """just's ``InvocationParser`` over ``words``, one ``Step`` per word."""  # noqa: D403 -- the first word is a command or an identifier
     steps: list[Step] = []
     while len(steps) < len(words):
         start = len(steps)

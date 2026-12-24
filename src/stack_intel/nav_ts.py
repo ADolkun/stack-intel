@@ -141,8 +141,8 @@ _RESIDUAL_ORDER: tuple[tuple[nav.ResidualStatus, nav.Reason], ...] = (
 
 @dataclass
 class _File:
-    """One file that spells the name, as this module reads it: lines end at ``\\r\\n``, ``\\n`` or
-    ``\\r`` and a byte order mark is no character, which is how the helper counts. ``unchecked`` says
+    r"""One file that spells the name, as this module reads it: lines end at ``\r\n``, ``\n`` or
+    ``\r`` and a byte order mark is no character, which is how the helper counts. ``unchecked`` says
     why the engine is not asked about it.
     """
 
@@ -199,8 +199,8 @@ def _escaped_words(text: str, word: str) -> Iterator[int]:
 
 
 def _line_words(text: str, word: str) -> list[int]:
-    """The columns where ``text`` holds ``word`` as a whole word, also when it is written with
-    ``\\u`` escapes, which an identifier may be. An escape is part of the word it touches.
+    r"""The columns where ``text`` holds ``word`` as a whole word, also when it is written with
+    ``\u`` escapes, which an identifier may be. An escape is part of the word it touches.
     """
     found = []
     at = text.find(word)
@@ -248,7 +248,7 @@ def _decode(data: bytes) -> tuple[str, bool]:
 
 
 def _may_spell(data: bytes, needle: bytes) -> bool:
-    """Whether the file can hold the name: its bytes, a ``\\u`` escape that could write any of
+    r"""Whether the file can hold the name: its bytes, a ``\u`` escape that could write any of
     them, or an encoding in which the bytes say nothing.
     """
     return needle in data or b"\\u" in data or data.startswith(_UTF16_BOMS)

@@ -153,7 +153,7 @@ def check(root: Path) -> str:
 
 
 def _relative(path: str | None, root: Path) -> str | None:
-    """ty prints absolute paths, through the root as given or resolved."""
+    """ty prints absolute paths, through the root as given or resolved."""  # noqa: D403 -- the first word is a command or an identifier
     if path is None:
         return None
     for base in (root, root.resolve()):

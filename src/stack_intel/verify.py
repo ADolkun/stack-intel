@@ -305,12 +305,12 @@ _CLIENT_KINDS = frozenset({"call", "options", "instance", "global", "method"})
 
 
 def call_site_problem(call: Mapping[str, Any], read_line: Callable[[str, int], str]) -> str | None:
-    """Why ``call`` does not point at a call of its kind, or None.
+    r"""Why ``call`` does not point at a call of its kind, or None.
 
     Positions only, never names: an aliased import is still a client call.
     A client or builder row carries the callee as written and the line and
     column it starts at, which may be a later line than the call's own
-    (``api\\n  .get(…)``), so the source must hold that text there.
+    (``api\n  .get(…)``), so the source must hold that text there.
     """
     kind = call["kind"]
     if kind in _CLIENT_KINDS and not call["client"]:
