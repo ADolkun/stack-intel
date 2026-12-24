@@ -29,7 +29,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import NamedTuple
 
-from stack_intel.doc_report import SymbolRow
+from stack_intel.symbol_row import SymbolRow
 
 RUST_SUFFIX = ".rs"
 GO_SUFFIX = ".go"

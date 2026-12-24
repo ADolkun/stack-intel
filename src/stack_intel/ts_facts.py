@@ -34,7 +34,7 @@ from stack_intel.result_types import FACTS_SCHEMA
 from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable
 
 if TYPE_CHECKING:
-    from stack_intel.doc_report import SymbolRow
+    from stack_intel.symbol_row import SymbolRow
 
 __all__ = [
     "FACTS_SCHEMA",

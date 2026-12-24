@@ -2,8 +2,8 @@
 over a `doc_refs.DocReport`.
 
 Nothing here reads a file, runs the analysis or formats text, as in `queries`.
-`doc_refs` is never imported, because it needs markdown-it-py and the server
-must start without it: a report reaches these functions already built, and its
+`doc_refs` is never imported at load, because it needs markdown-it-py and the server
+must start without it (``tests/test_server_start.py``): a report reaches these functions already built, and its
 types are read by attribute. Path, route and owner rules come from `doc_rules`,
 the same ones the check resolves references with, so a lookup and the check
 agree on what a mention names.

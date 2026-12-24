@@ -53,6 +53,7 @@ dev = [
     "twine>=7.0.0",
     "pre-commit>=4.7.0",
     "lefthook>=2.3.3",
+    "import-linter>=2.18",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).
@@ -133,3 +134,41 @@ matches = "src/stack_intel/oracles/fastapi_oracle.py"
 missing-override-decorator = false
 method-assign = false
 bad-assignment = false
+
+[tool.importlinter]
+root_package = "stack_intel"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "the oracle, run by the analyzed app's interpreter, imports nothing of stack_intel"
+type = "forbidden"
+source_modules = ["stack_intel.oracles.fastapi_oracle"]
+forbidden_modules = ["stack_intel.*"]
+
+[[tool.importlinter.contracts]]
+name = "only the server imports mcp, so the command line does not pay for it"
+type = "protected"
+protected_modules = ["mcp"]
+allowed_importers = ["stack_intel.server"]
+
+[[tool.importlinter.contracts]]
+name = "the backend analysis reaches neither the TypeScript side nor an entry point"
+type = "forbidden"
+# Direct imports only: every engine reaches `ts_bridge` through `fact_store`, which shares its cache directory.
+allow_indirect_imports = true
+source_modules = [
+    "stack_intel.py_sources", "stack_intel.py_escapes", "stack_intel.py_values", "stack_intel.py_index",
+    "stack_intel.py_locals", "stack_intel.py_members", "stack_intel.repo_modules", "stack_intel.module_changes",
+    "stack_intel.registries", "stack_intel.protocol_match", "stack_intel.router_bases", "stack_intel.router_graph",
+    "stack_intel.router_facts", "stack_intel.include_model", "stack_intel.dependency_resolver", "stack_intel.di_map",
+]
+forbidden_modules = [
+    "stack_intel.ts_bridge", "stack_intel.ts_facts", "stack_intel.jsx_usage", "stack_intel.route_map",
+    "stack_intel.server", "stack_intel.repo_init",
+]
+
+[[tool.importlinter.contracts]]
+name = "only the command line imports the entry points"
+type = "protected"
+protected_modules = ["stack_intel.server", "stack_intel.tool_commands", "stack_intel.hooks"]
+allowed_importers = ["stack_intel.cli"]
