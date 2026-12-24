@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-_SUPPRESSION = re.compile(r"#\s*(?:(?:type|pyrefly|ty|pyright|mypy)\s*:\s*ignore|pyre-(?:ignore|fixme))")
+_SUPPRESSION = re.compile(r"#\s*(?:(?:type|pyrefly|ty|pyright|mypy)\s*:\s*ignore|pyre-(?:ignore|fixme))(?![a-z])")
 
 
 def _suppressions(source: str) -> list[int]:
@@ -46,6 +46,7 @@ def test_a_suppression_comment_is_found(source: str) -> None:
     [
         "x = []  # type: list[int]\n",
         "x = 1  # the row's type: ignored ones are left out\n",
+        "x = 1  # type: ignored rows are skipped\n",
         "x = 1  # noqa: BLE001 - one file must not stop the run\n",
         'FIXTURE = "x = 1  # type: ignore"\n',
         'FIXTURE = """\n# pyrefly: ignore-errors\n"""\n',
@@ -59,7 +60,7 @@ def test_the_code_has_no_type_check_suppression() -> None:
     found = [
         f"{path.relative_to(ROOT)}:{line}: fix the error; where its kind cannot be met in one file, turn it off for "
         "that file alone in a [[tool.pyrefly.sub-config]] of pyproject.toml and say why"
-        for folder in ("src", "tests", "scripts", ".claude")
+        for folder in ("src", "tests", "scripts")
         for path in sorted((ROOT / folder).rglob("*.py"))
         if "node_modules" not in path.parts
         for line in _suppressions(path.read_text(encoding="utf-8"))

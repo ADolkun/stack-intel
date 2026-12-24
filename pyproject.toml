@@ -121,15 +121,18 @@ implicit-any-parameter = false
 implicit-any-type-argument = false
 implicit-any-empty-container = false
 implicit-any-lambda = false
-redundant-cast = true
-unreachable = true
+# "error", not `true`: `true` keeps a kind's own level, and `unreachable`'s is a hint, which fails nothing.
+redundant-cast = "error"
+unreachable = "error"
+# `not-required-key-access` is off: 55 findings, not fixed yet.
 
 # The oracle runs in the analyzed app's interpreter, down to Python 3.10, which has no `typing.override`. It also
-# records an app's routes by replacing `APIRouter`'s methods with functions of other signatures.
+# records an app's routes by replacing `APIRouter`'s methods, with `*args, **kwargs` wrappers that strict callable
+# subtyping refuses.
 [[tool.pyrefly.sub-config]]
 matches = "src/stack_intel/oracles/fastapi_oracle.py"
+strict-callable-subtyping = false
 
 [tool.pyrefly.sub-config.errors]
 missing-override-decorator = false
 method-assign = false
-bad-assignment = false
