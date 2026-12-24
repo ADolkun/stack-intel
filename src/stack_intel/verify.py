@@ -358,8 +358,8 @@ def _between_backticks(text: str, line: str) -> bool:
 
 # A reference's text is a whole token of its line: what a doc writes next to it
 # is white space, a quote, a bracket or punctuation, never more of a word, URL or path.
-_TOKEN_BEFORE = r"(?<![^\s\"'`<>()\[\]{},;=|])"
-_TOKEN_AFTER = r"(?![^\s\"'`<>()\[\]{},;:.!?|\\])"
+_TOKEN_BEFORE = r"(?<![^\s\"'`<>()\[\]{},;=|])"  # noqa: S105 -- a pattern over a doc's text
+_TOKEN_AFTER = r"(?![^\s\"'`<>()\[\]{},;:.!?|\\])"  # noqa: S105 -- a pattern over a doc's text
 
 
 def _token_pattern(text: str) -> re.Pattern[str]:
@@ -1084,7 +1084,7 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         return Outcome(check.name, "error", exc.message)
     except (InvalidRoot, OSError, UnicodeDecodeError) as exc:
         return Outcome(check.name, "error", f"{type(exc).__name__}: {exc}")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- one check's bug is its error; the rest still run
         detail = f"failed unexpectedly at {problems.crash_site(exc)}: {type(exc).__name__}: {exc}"
         return Outcome(check.name, "error", detail)
     return Outcome(check.name, "fail" if verdict.rows else "pass", verdict.detail, tuple(verdict.rows))

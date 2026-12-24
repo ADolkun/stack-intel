@@ -866,7 +866,9 @@ def test_the_hooks_git_settings_win_over_git_dash_c_and_keep_the_other_entries(r
     env.update(hooks._git_settings(env))
 
     def seen(key: str) -> list[str]:
-        out = subprocess.run(["git", "config", "--get-all", key], cwd=repo, env=env, capture_output=True, text=True)
+        out = subprocess.run(
+            ["git", "config", "--get-all", key], cwd=repo, env=env, capture_output=True, text=True, check=False
+        )
         return out.stdout.splitlines()
 
     assert seen("core.fsmonitor")[-1] == "false"
@@ -882,7 +884,9 @@ def test_the_hooks_git_settings_win_over_git_dash_c_and_keep_the_other_entries(r
 
 @pytest.mark.parametrize("how", ["repository config", "git -c"])
 def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
-    status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
+    status = subprocess.run(
+        ["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True, check=False
+    )
     if status.returncode == 128 or "not supported" in status.stderr:
         pytest.skip("git has no builtin fsmonitor here")
     env = {**os.environ, hooks.DEBUG_ENV: "1"}
@@ -910,7 +914,9 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
             )
             runs.append((event, done.returncode, done.stdout.decode(), done.stderr.decode()))
         assert [run[1] for run in runs] == [0, 0, 0] and '"decision": "block"' in runs[-1][2], runs
-        status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
+        status = subprocess.run(
+            ["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True, check=False
+        )
         assert status.returncode != 0, (status.stdout, status.stderr)
     finally:
         subprocess.run(["git", "fsmonitor--daemon", "stop"], cwd=repo, capture_output=True, check=False)
@@ -1421,7 +1427,7 @@ def test_an_exception_in_either_worktree_call_surfaces_as_it_would_in_sequence(
     raising: str, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fake_git(monkeypatch, {raising: RuntimeError("boom")})
-    with pytest.raises(RuntimeError, match="^boom$"):
+    with pytest.raises(RuntimeError, match=r"^boom$"):
         hooks._worktree_changes(repo)
 
 

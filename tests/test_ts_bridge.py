@@ -687,7 +687,7 @@ def test_run_helper_refuses_an_unavailable_toolchain(tmp_path: Path) -> None:
 
 def _node_raw(toolchain: ts_bridge.Toolchain, body: bytes) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        [*toolchain.runtime_argv(), str(ts_bridge.HELPER)], input=body, capture_output=True, timeout=60
+        [*toolchain.runtime_argv(), str(ts_bridge.HELPER)], input=body, capture_output=True, timeout=60, check=False
     )
 
 
@@ -891,7 +891,7 @@ def test_every_kind_test_answers_false_for_a_missing_node(
     """As TypeScript 6's did: a hole in a pattern, a missing name and the parent of a source file are asked about."""
     probe = _write(tmp_path / "probe.cjs", _MISSING_NODE_PROBE)
     argv = [str(probe), str(typescript_toolchain.typescript_dir), str(ts_bridge.HELPER_DIR / "common.cjs")]
-    proc = subprocess.run([*typescript_toolchain.runtime_argv(), *argv], capture_output=True, timeout=60)
+    proc = subprocess.run([*typescript_toolchain.runtime_argv(), *argv], capture_output=True, timeout=60, check=False)
     assert proc.returncode == 0, proc.stderr.decode()
     out = json.loads(proc.stdout)
     assert out["count"] > 200
@@ -949,6 +949,7 @@ def test_common_helpers(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Pat
         ],
         capture_output=True,
         timeout=60,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()
     out = json.loads(proc.stdout)
@@ -1152,7 +1153,7 @@ def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(
 
 
 def _on_path(**found: str) -> Callable[[str], str | None]:
-    return lambda name: found.get(name)
+    return found.get
 
 
 def _items(*items: object) -> bytes:

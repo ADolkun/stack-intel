@@ -111,7 +111,9 @@ def location(file: Path, line: int, character: int, length: int = 1) -> dict[str
 
 
 def children() -> list[int]:
-    listed = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
+    listed = subprocess.run(
+        ["pgrep", "-P", str(os.getpid())], capture_output=True, text=True, check=False
+    ).stdout.split()
     return sorted(int(pid) for pid in listed)
 
 

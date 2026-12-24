@@ -172,7 +172,7 @@ def test_build_refuses_tracked_changes(repo: Path, tmp_path: Path, change: str) 
         module.write_text(module.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")
     else:
         module.unlink()
-    with pytest.raises(build_locked.BuildError, match="src/stack_intel/cli.py"):
+    with pytest.raises(build_locked.BuildError, match=r"src/stack_intel/cli\.py"):
         build_locked.build(repo, tmp_path / "dist")
     assert not (tmp_path / "dist").exists()
 

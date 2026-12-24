@@ -934,20 +934,21 @@ class _Collector:
             around = contexts[index]
             for found in _claims_at(flow, position):
                 links = around.links_before
+                text = found.text
                 if found.partner is not None:
                     links = (*links, *contexts[flow[found.partner][0]].links_before)
                     extents = _code_extents(block.content, children) if extents is None else extents
                     first, last = sorted((index, flow[found.partner][0]))
                     if first in extents and last in extents:
                         written = block.content[extents[first][0] : extents[last][1]]
-                        found = found._replace(text=" ".join(written.split()))
+                        text = " ".join(written.split())
                 self.file_claims.append(
                     FileClaim(
                         found.name,
                         found.path,
                         lines[index],
                         found.form,
-                        found.text,
+                        text,
                         context,
                         around.sentence,
                         self.path,

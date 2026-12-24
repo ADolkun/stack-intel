@@ -53,7 +53,7 @@ def refuse(*args: object, **kwargs: object) -> None:
 def run_code(code: CodeType | None) -> dict[str, object]:
     assert code is not None
     namespace: dict[str, object] = {}
-    exec(code, namespace)
+    exec(code, namespace)  # noqa: S102 -- runs the code object under test
     return namespace
 
 
@@ -104,7 +104,12 @@ exec(loader.get_code("mod"), namespace)
 print(namespace["VALUE"], loader._compiled_digest)
 """
     proc = subprocess.run(
-        [sys.executable, "-c", probe, str(path)], capture_output=True, text=True, timeout=60, env=child_env()
+        [sys.executable, "-c", probe, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=child_env(),
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.split() == ["1", hashlib.sha256(path.read_bytes()).hexdigest()]
@@ -332,6 +337,7 @@ def load_in_child(path: Path, *flags: str, **env: str) -> str:
         text=True,
         timeout=60,
         env=child_env(**env),
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     return proc.stdout.strip()
@@ -458,6 +464,7 @@ def run_probe(script: str, site: Path, mode: str) -> dict[str, Any]:
         cwd=str(site.parent),
         timeout=180,
         env=child_env(),
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])

@@ -80,7 +80,7 @@ def test_corpus_reports_the_line_of_an_error_and_a_shared_clone_directory() -> N
     ]
     with pytest.raises(audit.AuditError, match=r"corpus.txt:2: .*3 fields"):
         audit.parse_corpus("ok\na b c\n", "corpus.txt")
-    with pytest.raises(audit.AuditError, match="corpus.txt:2: .*share the clone directory o-r"):
+    with pytest.raises(audit.AuditError, match=r"corpus\.txt:2: .*share the clone directory o-r"):
         audit.parse_corpus("https://github.com/o/r\nhttps://gitlab.com/o/r.git\n", "corpus.txt")
 
 

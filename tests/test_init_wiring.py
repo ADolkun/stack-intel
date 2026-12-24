@@ -289,7 +289,7 @@ def _run_claude_line(line: str, cwd: Path, bin_dir: Path) -> tuple[subprocess.Co
         write(bin_dir / name, script).chmod(0o755)
     log.unlink(missing_ok=True)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    ran = subprocess.run(["sh", "-c", line], cwd=cwd, capture_output=True, text=True, env=env)
+    ran = subprocess.run(["sh", "-c", line], cwd=cwd, capture_output=True, text=True, env=env, check=False)
     return ran, log.read_text().split() if log.exists() else []
 
 
@@ -943,7 +943,7 @@ def test_a_hand_edited_entry_has_its_launcher_moved_and_keeps_its_shape(
 @pytest.mark.parametrize(
     "layout",
     [
-        lambda value: json.dumps(value),
+        json.dumps,
         lambda value: json.dumps(value, indent="\t"),
         lambda value: json.dumps(value, indent=3, sort_keys=True),
     ],

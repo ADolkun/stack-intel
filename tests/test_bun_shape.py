@@ -121,7 +121,13 @@ def _drive(repo: Path, path: str, root: Path) -> Run:
         ts_bridge.CACHE_ENV: str(root / "cache"),
     }
     proc = subprocess.run(
-        [sys.executable, "-c", _DRIVER, str(repo)], cwd=repo, env=env, capture_output=True, text=True, timeout=600
+        [sys.executable, "-c", _DRIVER, str(repo)],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     return Run(**json.loads(proc.stdout))

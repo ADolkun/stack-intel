@@ -246,9 +246,9 @@ def test_a_dependency_the_capture_filled_is_compared_as_the_id_the_runtime_repor
         deps=[direct(USER, "user")], all_deps=[USER, "app.core.auth:get_manager", SESSION, "extlib:bearer"]
     )
     assert classified(runtime_rows, filled_di(route)) == []
-    assert fastapi_oracle.compare({"routes": runtime_rows}, filled_di(route)) == dict.fromkeys(
-        fastapi_oracle.CLASSES, []
-    )
+    assert fastapi_oracle.compare({"routes": runtime_rows}, filled_di(route)) == {
+        name: [] for name in fastapi_oracle.CLASSES
+    }
 
 
 def test_a_filled_dependency_is_not_opaque_so_a_difference_beneath_it_is_not_explained() -> None:

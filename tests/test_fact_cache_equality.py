@@ -698,7 +698,14 @@ def test_the_command_line_takes_files_from_the_working_directory(checkout: Check
         env[ts_bridge.CACHE_ENV] = str(checkout.root.parent / "cache")
         command = [sys.executable, "-c", "from stack_intel.cli import main; raise SystemExit(main())", "doc-check"]
         return subprocess.run(
-            [*command, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env
+            [*command, *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            env=env,
+            check=False,
         )
 
     before = working_tree(checkout.root)

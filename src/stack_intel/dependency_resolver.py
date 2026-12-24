@@ -1527,7 +1527,7 @@ class DependencyResolver:
             if isinstance(scope, ast.ClassDef):
                 if crossed_function:
                     continue
-                found = self._block_bindings(index, scope.body, name, scope)
+                found = self._block_bindings(index, scope.body, name)
                 if found:
                     return found
                 continue
@@ -1538,7 +1538,7 @@ class DependencyResolver:
                 continue
             if self._declares(scope, name, ast.Global):
                 return None
-            found = self._block_bindings(index, scope.body, name, scope)
+            found = self._block_bindings(index, scope.body, name)
             if found:
                 return found
         return None
@@ -1565,7 +1565,7 @@ class DependencyResolver:
             stack.extend(ast.iter_child_nodes(node))
         return False
 
-    def _block_bindings(self, index: _ModuleIndex, body: list[ast.stmt], name: str, scope: ast.AST) -> list[_Resolved]:
+    def _block_bindings(self, index: _ModuleIndex, body: list[ast.stmt], name: str) -> list[_Resolved]:
         found: list[_Resolved] = []
         module = index.module.name
         for stmt in self._block_statements(body):

@@ -161,9 +161,9 @@ def _lex(text: str, rust: bool) -> Lexed:
             if kind == "punct" and token_text in _QUOTES:
                 raise _LexError("unterminated literal")
             if not rust:
-                if token_text == "import":
+                if token_text == "import":  # noqa: S105 -- a lexer token
                     preamble = (mark, len(comments))
-                elif token_text == '"C"' and tokens and tokens[-1].text == "import":
+                elif token_text == '"C"' and tokens and tokens[-1].text == "import":  # noqa: S105 -- a lexer token
                     kept.update(range(*preamble))
                 mark = len(comments)
             append(Token(kinds.get(kind, "lit"), token_text, start, newline))

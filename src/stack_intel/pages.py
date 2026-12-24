@@ -122,7 +122,7 @@ class ReactRouterPages:
     public_dir: str | None
     facts: FactsCache
 
-    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
+    def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:  # noqa: ARG002 -- the page providers' signature
         public = public_pages(tracked, self.public_dir)
         problems: list[Problem] = []
         sources: list[SourceFile] = []

@@ -274,7 +274,9 @@ def test_the_wait_for_a_polite_exit_ends_with_the_deadline(tmp_path: Path) -> No
 
 
 def children() -> list[int]:
-    listed = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
+    listed = subprocess.run(
+        ["pgrep", "-P", str(os.getpid())], capture_output=True, text=True, check=False
+    ).stdout.split()
     return sorted(int(pid) for pid in listed)
 
 

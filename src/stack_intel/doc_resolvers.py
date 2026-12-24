@@ -2649,7 +2649,7 @@ class SymbolResolver:
         modules: ModulesReader,
         agents: AgentNamesReader = lambda: NO_NAMES,
         lenient: LenientReader = lambda: NO_LENIENT,
-        facts: FactsReader = lambda rel: None,
+        facts: FactsReader = lambda _rel: None,
         remotes: RemotesReader = frozenset,
         sites: SiteReader = _no_site,
         untracked_words: UntrackedWordsReader = lambda: MappingProxyType({}),
@@ -4042,8 +4042,8 @@ class CommandResolver:
 
     def _listed_root(self, monorepo: _Monorepo, path: str) -> bool:
         """``path`` matches a ``config_roots`` entry; mise ignores a ``**`` entry."""
-        for pattern in monorepo.config_roots or ():
-            pattern = _repo_dir(pattern.strip("/"))
+        for written in monorepo.config_roots or ():
+            pattern = _repo_dir(written.strip("/"))
             if "**" in pattern:
                 continue
             if pattern == path or (has_glob(pattern) and path_glob(pattern).matches(path)):

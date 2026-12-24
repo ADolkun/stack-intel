@@ -1013,7 +1013,7 @@ def _selects(lines: Mapping[str, Sequence[range]] | None, doc: str) -> Selected:
     (``lines``) only the doc's lines there.
     """
     if lines is None:
-        return lambda line: True
+        return lambda _line: True
     spans = tuple(lines.get(doc, ()))
     return lambda line: any(line in span for span in spans)
 
@@ -1804,8 +1804,8 @@ class _Run:
             named += [span.text for span in facts.code_spans if last - _INTRO_LINES <= span.line <= last]
         doc_dir = posixpath.dirname(doc)
         found: list[str] = []
-        for name in named:
-            name = name.strip("[]\"'`")
+        for written in named:
+            name = written.strip("[]\"'`")
             for path in (name, posixpath.join(doc_dir, name)) if name else ():
                 rel = normalize_repo_path(path)
                 if rel and rel in self.repo.files and rel not in found:

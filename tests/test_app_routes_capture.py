@@ -1258,7 +1258,7 @@ def test_if_stale_refuses_sources_in_a_submodule_the_index_does_not_read(repo: P
 def test_the_index_refuses_what_it_cannot_read_as_the_work_tree_does(repo: Path) -> None:
     (repo / "backend/pkg/link.py").symlink_to("api.py")
     test_verify.git(repo, "add", "-A")
-    with pytest.raises(app_routes.InputsUnknown, match="link.py is a symbolic link"):
+    with pytest.raises(app_routes.InputsUnknown, match=r"link\.py is a symbolic link"):
         app_routes.Index(repo).read(["backend/pkg/link.py"])
     test_verify.git(repo, "commit", "-q", "-m", "base")
     test_verify.git(repo, "checkout", "-q", "-b", "other")
@@ -1268,7 +1268,7 @@ def test_the_index_refuses_what_it_cannot_read_as_the_work_tree_does(repo: Path)
     write(repo, "backend/pkg/api.py", API + "# mine\n")
     test_verify.git(repo, "commit", "-q", "-am", "mine")
     subprocess.run(["git", "merge", "-q", "other"], cwd=repo, capture_output=True, check=False)
-    with pytest.raises(app_routes.InputsUnknown, match="api.py is unmerged"):
+    with pytest.raises(app_routes.InputsUnknown, match=r"api\.py is unmerged"):
         app_routes.Index(repo).read(["backend/pkg/api.py"])
 
 

@@ -100,7 +100,13 @@ def _run(
     if cache is not None:
         env[ts_bridge.CACHE_ENV] = str(cache)
     return subprocess.run(
-        [sys.executable, "-c", script, *args], input=stdin, stdout=stdout, stderr=subprocess.PIPE, env=env, timeout=120
+        [sys.executable, "-c", script, *args],
+        input=stdin,
+        stdout=stdout,
+        stderr=subprocess.PIPE,
+        env=env,
+        timeout=120,
+        check=False,
     )
 
 

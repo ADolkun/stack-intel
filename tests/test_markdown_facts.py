@@ -472,7 +472,7 @@ def test_the_host_reaches_a_section_by_line() -> None:
 
 @pytest.mark.parametrize(
     "host",
-    ["localhost:8000", "127.0.0.1", "[::1]:8000", "0.0.0.0", "app.local", "api.localhost", "svc.test"],
+    ["localhost:8000", "127.0.0.1", "[::1]:8000", "0.0.0.0", "app.local", "api.localhost", "svc.test"],  # noqa: S104 -- a host name the docs may write, bound by nothing
 )
 def test_local_hosts_never_mark_a_section(host: str) -> None:
     assert hosts_by_section(f"# API\n\n```http\nHost: {host}\n```\n") == [None]

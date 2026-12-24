@@ -664,12 +664,14 @@ def test_the_real_pre_commit_reads_the_entry_and_runs_the_line(machine: Machine,
         "STACK_INTEL_CACHE_DIR": str(tmp_path / "user-cache"),
         "CHECK_EXIT": "1",
     }
-    valid = subprocess.run([binary, "validate-config", PRE_COMMIT], cwd=repo, env=env, capture_output=True, text=True)
+    valid = subprocess.run(
+        [binary, "validate-config", PRE_COMMIT], cwd=repo, env=env, capture_output=True, text=True, check=False
+    )
     assert valid.returncode == 0, valid.stdout + valid.stderr
     fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
     write(tmp_path / "user-cache" / "latest-3.14", "1.0.1 locked\n")
     out = subprocess.run(
-        [binary, "run", "--hook-stage", "pre-commit"], cwd=repo, env=env, capture_output=True, text=True
+        [binary, "run", "--hook-stage", "pre-commit"], cwd=repo, env=env, capture_output=True, text=True, check=False
     )
     assert out.returncode == 1, out.stdout + out.stderr
     assert "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 doc-impact --staged --fail-on-broken" in (
@@ -981,7 +983,12 @@ def test_the_real_lefthook_runs_the_hook_and_passes_with_the_note(machine: Machi
     git(repo, "add", "README.md")
     env = {**os.environ, "PATH": f"{machine.bin}:/usr/bin:/bin"}
     out = subprocess.run(
-        [binary, "run", "pre-commit", "--no-auto-install"], cwd=repo, env=env, capture_output=True, text=True
+        [binary, "run", "pre-commit", "--no-auto-install"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert out.returncode == 0, out.stdout + out.stderr
     assert f"{NO_RECORD}; skipped\n" in out.stdout + out.stderr, "no record, and no uv to fetch one with"
@@ -1113,7 +1120,12 @@ def test_the_real_lefthook_returns_while_the_refresh_still_runs(machine: Machine
     env = {**os.environ, "PATH": f"{machine.bin}:/usr/bin:/bin"}
     start = time.monotonic()
     out = subprocess.run(
-        [binary, "run", "pre-commit", "--no-auto-install"], cwd=repo, env=env, capture_output=True, text=True
+        [binary, "run", "pre-commit", "--no-auto-install"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     elapsed = time.monotonic() - start
     done.touch()
@@ -1193,7 +1205,7 @@ def test_the_workflow_passes_zizmor(tmp_path: Path) -> None:
     if not zizmor.exists():
         unavailable("zizmor is not installed in the environment (uv sync)")
     path = write(tmp_path / ".github" / "workflows" / "stack-intel.yml", wiring_git.workflow_text(L, "main"))
-    out = subprocess.run([str(zizmor), "--offline", "--quiet", str(path)], capture_output=True, text=True)
+    out = subprocess.run([str(zizmor), "--offline", "--quiet", str(path)], capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stdout + out.stderr
 
 

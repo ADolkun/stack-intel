@@ -118,13 +118,13 @@ def _crowded_status(server: SimpleNamespace) -> None:
 # One entry per tool: how to fill the fakes, and the call that gets the default reply.
 REPLIES: dict[str, tuple[Callable[[SimpleNamespace], None], Callable[..., str]]] = {
     "route_match": (_pairs, lambda **k: mcp_server.route_match(path="/api", match="contains", **k)),
-    "route_unmatched": (_pairs, lambda **k: mcp_server.route_unmatched(**k)),
+    "route_unmatched": (_pairs, mcp_server.route_unmatched),
     "di_deps": (_guarded_app, lambda **k: mcp_server.di_deps(path="/api", match="contains", **k)),
     "di_reverse": (_guarded_app, lambda **k: mcp_server.di_reverse("require_user", **k)),
     "jsx_usage": (_usages, lambda **k: mcp_server.jsx_usage("Widget", **k)),
     "symbol_resolve": (_symbols, lambda **k: mcp_server.symbol_resolve("div", **k)),
     "doc_refs": (lambda s: None, lambda **k: mcp_server.doc_refs(symbol="Holder", **k)),
-    "status": (_crowded_status, lambda **k: mcp_server.status(**k)),
+    "status": (_crowded_status, mcp_server.status),
 }
 
 

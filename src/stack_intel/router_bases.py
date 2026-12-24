@@ -1089,9 +1089,8 @@ class RouterBases:
         results = [self._branch(scope, run) for run in blocks]
         bound, counts = _bound_by(results)
         for name, value in bound.items():
-            if may_skip or counts[name] < len(results):
-                value = _join_known(value, scope.state.get(name))
-            self._set(scope, name, value)
+            joins = may_skip or counts[name] < len(results)
+            self._set(scope, name, _join_known(value, scope.state.get(name)) if joins else value)
 
     def _run_if(self, stmt: ast.If, scope: _Scope) -> None:
         """An ``if``/``elif``/``else`` chain, walked in a loop so a long chain

@@ -436,11 +436,12 @@ class _Module:
 
 def _subscript_names(node: ast.expr) -> Iterator[str]:
     """``T``, ``(T, *Ts)``, ``Unpack[Ts]`` -> the names."""
-    for element in node.elts if isinstance(node, ast.Tuple) else [node]:
-        if isinstance(element, ast.Starred):
-            element = element.value
-        elif isinstance(element, ast.Subscript):
-            element = element.slice
+    for written in node.elts if isinstance(node, ast.Tuple) else [node]:
+        element = written
+        if isinstance(written, ast.Starred):
+            element = written.value
+        elif isinstance(written, ast.Subscript):
+            element = written.slice
         if isinstance(element, ast.Name):
             yield element.id
 

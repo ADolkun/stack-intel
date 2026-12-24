@@ -1068,7 +1068,7 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
     reader.find_removed(["in_python", "inScript"], groups)
     assert (reader.removed("in_python") is not None, reader.removed("inScript") is not None) == (True, True)
     assert len(runs) == 2
-    assert "*.ts" not in sum(runs, [])
+    assert not any("*.ts" in argv for argv in runs)
 
 
 # One whole commit, then a second one git is still printing when the budget ends. The first is the commit

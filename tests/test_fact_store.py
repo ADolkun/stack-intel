@@ -8,6 +8,7 @@ from __future__ import annotations
 import collections
 import dataclasses
 import importlib.metadata
+import itertools
 import json
 import os
 import sqlite3
@@ -609,7 +610,7 @@ def test_after_a_busy_flush_the_next_one_waits_longer_each_time(path: Path) -> N
             if store.busy != before:
                 tried.append(now.now)
             now.now += 0.1
-        gaps = [round(later - earlier, 1) for earlier, later in zip(tried, tried[1:], strict=False)]
+        gaps = [round(later - earlier, 1) for earlier, later in itertools.pairwise(tried)]
         assert [round(gap) for gap in gaps[2:]] == [1, 2, 4, 8, 8, 8]
         assert all(gap >= fact_store.BATCH_SECONDS for gap in gaps)
     finally:

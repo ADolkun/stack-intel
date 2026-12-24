@@ -501,7 +501,10 @@ def test_a_partial_clone_without_its_remote_reads_the_base_as_limited_and_never_
 
     plain = {key: value for key, value in os.environ.items() if key != "GIT_NO_LAZY_FETCH"}
     lazy = subprocess.run(
-        ["git", "-C", str(clone), "cat-file", "blob", f"{first}:backend/svc/models.py"], env=plain, capture_output=True
+        ["git", "-C", str(clone), "cat-file", "blob", f"{first}:backend/svc/models.py"],
+        env=plain,
+        capture_output=True,
+        check=False,
     )
     assert lazy.returncode != 0
     assert re.search(r"\bfetch\b", trace.read_text())
@@ -1125,8 +1128,9 @@ def _with_entries(repo: Path, tree: str, path: str, extra: Sequence[str]) -> str
         meta, name = entry.split("\t", 1)
         if name == head:
             child = _with_entries(repo, meta.split()[2], rest, extra)
-            entry = f"040000 tree {child}\t{name}"
-        rebuilt.append(entry)
+            rebuilt.append(f"040000 tree {child}\t{name}")
+        else:
+            rebuilt.append(entry)
     return _mktree(repo, rebuilt)
 
 

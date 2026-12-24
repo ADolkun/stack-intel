@@ -594,7 +594,7 @@ def without_launchers(text: str) -> str:
     """``text`` with every launcher ``init`` writes taken out, so what is left names stack-intel only when
     something else runs it.
     """
-    return _on_inits_lines(text, lambda m: "", "")
+    return _on_inits_lines(text, lambda _: "", "")
 
 
 def _on_inits_lines(
@@ -792,8 +792,8 @@ def _requirement_lines(text: str) -> Iterator[str]:
     """Each requirement of a requirements file, without the options, hashes, comment and line
     continuation a lock tool writes after it.
     """
-    for line in text.splitlines():
-        line = re.split(r"\s#|\s--|\\$", line, maxsplit=1)[0].strip()
+    for written in text.splitlines():
+        line = re.split(r"\s#|\s--|\\$", written, maxsplit=1)[0].strip()
         if line and not line.startswith(("#", "-")):
             yield line
 

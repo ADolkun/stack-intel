@@ -84,7 +84,7 @@ def load_cached_code(pyc: str, source: bytes, filename: str) -> CodeType | None:
             raw = f.read()
         if raw[:_PYC_HEADER_SIZE] != _pyc_header(source):
             return None
-        code = marshal.loads(memoryview(raw)[_PYC_HEADER_SIZE:])
+        code = marshal.loads(memoryview(raw)[_PYC_HEADER_SIZE:])  # noqa: S302 -- this package's own pyc, read as Python's loader reads it
     except _PYC_BODY_ERRORS:
         return None
     return _with_filename(code, filename) if isinstance(code, CodeType) else None

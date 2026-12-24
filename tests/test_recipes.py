@@ -292,7 +292,7 @@ def test_a_required_macos_check_passes_only_when_its_jobs_did(gate: str, needs: 
     lost = "::error::A macOS job was cancelled or got no runner; the gate failed only because of that.\n"
     for given in ("success", "failure", "cancelled", "abandoned", "skipped"):
         env = {**os.environ, "RESULT": given}
-        run = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+        run = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
         assert (run.returncode == 0) == (given == "success"), given
         assert run.stdout == (lost if given in ("cancelled", "abandoned") else ""), given
 
@@ -319,7 +319,7 @@ def test_a_newer_push_to_main_cancels_only_the_older_runs_macos_jobs() -> None:
 @pytest.mark.parametrize("value", ["0/2", "3/2", "1", "a/b", "1/0"])
 def test_a_shard_that_is_no_part_of_a_split_is_a_usage_error(value: str) -> None:
     command = [sys.executable, "-m", "pytest", "--collect-only", "-p", "no:cacheprovider", "--shard", value]
-    run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
     assert run.returncode == pytest.ExitCode.USAGE_ERROR
     assert f"argument --shard: expected <i>/<n> with 1 <= i <= n, got {value!r}" in run.stderr
 

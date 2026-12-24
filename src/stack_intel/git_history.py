@@ -623,9 +623,10 @@ def _load_asked(path: Path, key: str, head: str) -> dict[str, Rename | None]:
             if not (isinstance(new, str) and isinstance(sha, str) and isinstance(similarity, int)):
                 return {}
             out[old] = Rename(old, new, sha, similarity)
-        return out
     except OSError, ValueError, KeyError, TypeError, AttributeError:
         return {}
+    else:
+        return out
 
 
 def _save_asked(path: Path, key: str, head: str, answers: Mapping[str, Rename | None]) -> None:
@@ -1040,9 +1041,10 @@ def _load_cache(path: Path | None) -> dict[str, _Cached]:
             out[name] = _Cached(
                 entry["sha"], found, bool(entry["partial"]), bool(entry.get("capped", False)), bool(entry["walked"])
             )
-        return out
     except OSError, ValueError, KeyError, TypeError, AttributeError:
         return {}
+    else:
+        return out
 
 
 def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:

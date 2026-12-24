@@ -94,11 +94,11 @@ def test_an_edit_that_does_not_read_back_is_refused(monkeypatch: pytest.MonkeyPa
 
 
 def test_a_member_that_is_there_or_a_parent_that_is_not_an_object_is_refused() -> None:
-    with pytest.raises(json_splice.Refused, match="mcpServers.s is there already"):
+    with pytest.raises(json_splice.Refused, match=r"mcpServers\.s is there already"):
         json_splice.add('{"mcpServers": {"s": 1}}', ("mcpServers",), "s", 2)
     with pytest.raises(json_splice.Refused, match="hooks is not an object"):
         json_splice.append('{"hooks": []}', ("hooks", "Stop"), 1)
-    with pytest.raises(json_splice.Refused, match="hooks.Stop is not an array"):
+    with pytest.raises(json_splice.Refused, match=r"hooks\.Stop is not an array"):
         json_splice.append('{"hooks": {"Stop": {}}}', ("hooks", "Stop"), 1)
 
 

@@ -372,7 +372,9 @@ TARGET = nav.Candidate("src/def.ts", 1, "function", "module", None, "export func
 
 def direct(root: Path, toolchain: ts_bridge.Toolchain, name: str = "target", **arguments: Any) -> nav.NavAnswer:
     """``nav_ts.navigate`` over a ``SMALL`` repository, with the toolchain given."""
-    visible = set(subprocess.run(["git", "ls-files", "-co"], cwd=root, capture_output=True, text=True).stdout.split())
+    visible = set(
+        subprocess.run(["git", "ls-files", "-co"], cwd=root, capture_output=True, text=True, check=True).stdout.split()
+    )
     arguments = {"toolchain": toolchain, "frontend_root": ".", "tsconfig": "tsconfig.json", **arguments}
     return nav_ts.navigate(root, name, [TARGET], [], visible, **arguments)
 
@@ -447,7 +449,7 @@ def within(seconds: float, call: Callable[[], Any]) -> Any:
     def run() -> None:
         try:
             returned.append(call())
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 -- raised again in the test's thread
             raised.append(exc)
 
     thread = threading.Thread(target=run, daemon=True)
@@ -460,7 +462,9 @@ def within(seconds: float, call: Callable[[], Any]) -> Any:
 
 
 def children() -> list[int]:
-    listed = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
+    listed = subprocess.run(
+        ["pgrep", "-P", str(os.getpid())], capture_output=True, text=True, check=False
+    ).stdout.split()
     return sorted(int(pid) for pid in listed)
 
 
@@ -483,11 +487,11 @@ LIST_WORDS = 28
 
 def test_a_frontend_without_a_tsconfig_opens_no_project(tmp_path: Path) -> None:
     visible = ["web/tsconfig.json", "web/tsconfig.app.json"]
-    assert nav_ts.config_files(tmp_path, "web", "web/tsconfig.app.json", visible) == [
+    assert nav_ts.config_files("web/tsconfig.app.json", visible) == [
         "web/tsconfig.app.json",
         "web/tsconfig.json",
     ]
-    assert nav_ts.config_files(tmp_path, "web", None, visible) == []
+    assert nav_ts.config_files(None, visible) == []
 
 
 def test_a_member_through_aliases_re_exports_and_every_kind_of_file(ask: Callable[..., nav.NavAnswer]) -> None:
@@ -2643,7 +2647,11 @@ def test_a_killed_caller_leaves_neither_helper_nor_compiler(
             time.sleep(0.02)
         assert caller.poll() is None, errors.read_text(encoding="utf-8")
         (compiler,) = _compiler_pids(pid_file)
-        helper = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(compiler)], capture_output=True, text=True).stdout)
+        helper = int(
+            subprocess.run(
+                ["ps", "-o", "ppid=", "-p", str(compiler)], capture_output=True, text=True, check=True
+            ).stdout
+        )
     finally:
         os.killpg(caller.pid, signal.SIGKILL)
         caller.wait()
@@ -2695,7 +2703,9 @@ def test_node_and_bun_give_the_same_answers(repo: Path, typescript_toolchain: ts
     node = ts_bridge.find_toolchain(repo, env={k: v for k, v in os.environ.items() if k != ts_bridge.NODE_ENV})
     if node.runtime_kind != "node":
         pytest.skip("this job has no Node.js")
-    visible = set(subprocess.run(["git", "ls-files", "-co"], cwd=repo, capture_output=True, text=True).stdout.split())
+    visible = set(
+        subprocess.run(["git", "ls-files", "-co"], cwd=repo, capture_output=True, text=True, check=True).stdout.split()
+    )
 
     def answers(toolchain: ts_bridge.Toolchain) -> list[nav.NavAnswer]:
         asked = []
