@@ -272,19 +272,47 @@ def test_the_macos_shards_run_every_test_once_between_them() -> None:
     }
 
 
-def test_the_required_macos_check_passes_only_when_every_shard_did() -> None:
-    jobs = _jobs()
-    gate = jobs["test-macos-gate"]
-    assert (gate["needs"], gate["if"]) == ("test-macos", "${{ always() }}")
-    assert "macos-latest" not in jobs["test"]["strategy"]["matrix"]["os"]
-    (step,) = gate["steps"]
-    assert step["env"] == {"RESULT": "${{ needs.test-macos.result }}"}
-    lost = "::error::A macOS shard was cancelled or got no runner; the gate failed only because of that.\n"
-    for result in ("success", "failure", "cancelled", "abandoned", "skipped"):
-        env = {**os.environ, "RESULT": result}
+@pytest.mark.parametrize(
+    ("gate", "needs", "result"),
+    [
+        pytest.param(
+            "test-macos-gate",
+            ["test-macos", "mac"],
+            "${{ github.event_name == 'pull_request' && needs.mac.result || needs.test-macos.result }}",
+            id="test",
+        ),
+        pytest.param("wheel-macos-gate", "mac", "${{ needs.mac.result }}", id="wheel"),
+    ],
+)
+def test_a_required_macos_check_passes_only_when_its_jobs_did(gate: str, needs: object, result: str) -> None:
+    job = _jobs()[gate]
+    assert (job["needs"], job["if"], job["env"]) == (needs, "${{ always() }}", {"RESULT": result})
+    (step,) = job["steps"]
+    lost = "::error::A macOS job was cancelled or got no runner; the gate failed only because of that.\n"
+    for given in ("success", "failure", "cancelled", "abandoned", "skipped"):
+        env = {**os.environ, "RESULT": given}
         run = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
-        assert (run.returncode == 0) == (result == "success"), result
-        assert run.stdout == (lost if result in ("cancelled", "abandoned") else ""), result
+        assert (run.returncode == 0) == (given == "success"), given
+        assert run.stdout == (lost if given in ("cancelled", "abandoned") else ""), given
+
+
+def test_a_pull_request_runs_one_macos_job() -> None:
+    jobs = _jobs()
+    assert "macos" not in str((jobs["test"]["strategy"], jobs["wheel"]["strategy"]))
+    assert jobs["test-macos"]["if"] == "github.event_name != 'pull_request'"
+    assert "if" not in jobs["mac"]
+    assert jobs["mac"]["steps"] == jobs["wheel"]["steps"]
+    (selected,) = [step for step in jobs["mac"]["steps"] if '-m "os_dependent' in step.get("run", "")]
+    assert selected["if"] == "runner.os == 'macOS' && github.event_name == 'pull_request'"
+
+
+def test_a_newer_push_to_main_cancels_only_the_older_runs_macos_jobs() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert "github.run_id" in workflow["concurrency"]["group"]
+    cancelling = {
+        name for name, job in workflow["jobs"].items() if job.get("concurrency", {}).get("cancel-in-progress")
+    }
+    assert cancelling == {"test-macos", "mac"}
 
 
 @pytest.mark.parametrize("value", ["0/2", "3/2", "1", "a/b", "1/0"])
@@ -344,9 +372,11 @@ def test_ci_impact_step_is_advisory_and_keeps_the_base_name_out_of_the_shell() -
 
 def test_ci_job_names_are_the_required_checks() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    assert set(jobs) == {"lint", "test", "test-macos", "test-macos-gate", "wheel"}
+    assert set(jobs) == {"lint", "test", "test-macos", "test-macos-gate", "wheel", "mac", "wheel-macos-gate"}
     assert jobs["test"]["name"] == "test (${{ matrix.os }}${{ matrix.variant }})"
     assert jobs["test-macos-gate"]["name"] == "test (macos-latest)"
+    assert jobs["wheel-macos-gate"]["name"] == "wheel (macos-latest)"
+    assert jobs["wheel"]["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
 
 
 def test_docs_state_the_install_steps_and_the_silent_failure() -> None:

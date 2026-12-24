@@ -9,8 +9,10 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Every other run has a group of its own, so a push to main starts
+# at once, and only the macOS jobs of the older run are cancelled, by the groups of those jobs.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -111,6 +113,7 @@ jobs:
       STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
       UV_PYTHON: ${{ matrix.python }}
       FASTAPI_GROUP: fastapi-${{ matrix.fastapi }}
+      NODE_VERSION: ${{ matrix.node }}
     # test-macos runs these same steps.
     steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -120,13 +123,13 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          cache-suffix: ${{ matrix.python }}-${{ matrix.fastapi }}
+          cache-suffix: ${{ env.UV_PYTHON }}-${{ env.FASTAPI_GROUP }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.js != 'bun'
         with:
-          node-version: ${{ matrix.node }}
+          node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
       - uses: $/.github/actions/bun-only
@@ -186,55 +189,40 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && contains(fromJSON('["", ", Python 3.15"]'), matrix.variant) }}
         run: uv run --no-sync pytest -n auto --dist worksteal -m slow
 
-  # macOS runners have 3 cores to Ubuntu's 4 and start processes, git above all, much more slowly.
+  # The whole suite on macOS, on main and by hand only: GitHub has few macOS runners, so a pull request runs one macOS
+  # job (mac). scripts/ci_passed.py refuses to release a commit these did not pass on. macOS runners have 3 cores to
+  # Ubuntu's 4 and start processes, git above all, much more slowly.
   test-macos:
-    name: test (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+    # No matrix value in the name: GitHub does not fill one in for a skipped job.
+    name: macOS suite
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest]
-        python: ["3.14"]
-        fastapi: [live]
-        node: [26]
         shard: [1, 2]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     timeout-minutes: 50
+    # Only the newest commit of a branch gets released, so its run cancels the older one's.
+    concurrency:
+      group: macos-suite-${{ matrix.shard }}-${{ github.ref }}
+      cancel-in-progress: true
     env:
       STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
-      UV_PYTHON: ${{ matrix.python }}
-      FASTAPI_GROUP: fastapi-${{ matrix.fastapi }}
+      UV_PYTHON: "3.14"
+      FASTAPI_GROUP: fastapi-live
+      NODE_VERSION: 26
       SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
     steps: *test-steps
-
-  # The check the main ruleset requires. It runs whatever happened to the shards, since GitHub counts a skipped
-  # required check as passed, and passes only when every shard did.
-  test-macos-gate:
-    name: test (macos-latest)
-    needs: test-macos
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Every shard passed
-        env:
-          RESULT: ${{ needs.test-macos.result }}
-        # ci_wait.py, outside this repository, matches the sentence to re-run a shard that got no runner. GitHub
-        # gives `abandoned`, which its docs do not list, when a shard got none.
-        run: |
-          case "$RESULT" in
-            cancelled|abandoned)
-              echo "::error::A macOS shard was cancelled or got no runner; the gate failed only because of that."
-          esac
-          test "$RESULT" = success
 
   wheel:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    steps:
+    # mac runs these same steps.
+    steps: &wheel-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -246,6 +234,26 @@ jobs:
           require-checksums: true
           enable-cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      # tests/test_os_markers.py keeps the marker on the tests whose result can depend on the system. The launch lines'
+      # tests run below, with the wheel.
+      - name: Run the tests whose result can depend on the system
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        timeout-minutes: 10
+        env:
+          STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+          UV_PYTHON: "3.14"
+        run: |
+          uv sync --locked --no-default-groups --group dev --group fastapi-live
+          uv run --no-sync stack-intel setup
+          uv run --no-sync pytest -n auto --dist worksteal -m "os_dependent and not scaling" \
+            --ignore=tests/test_launch_lines.py --durations=20
 
       # Builds the sdist with the locked extra, then the wheel from it: a complete wheel proves the sdist complete.
       - run: uv run scripts/build_locked.py
@@ -265,3 +273,45 @@ jobs:
         env:
           STACK_INTEL_TEST_WHEEL_DIR: dist
         run: uv run --locked pytest tests/test_launch_lines.py
+
+  # A pull request's one macOS job: the system-dependent tests, then the wheel steps. Elsewhere it is the wheel steps,
+  # and test-macos runs the whole suite.
+  mac:
+    name: macOS wheel
+    runs-on: macos-latest
+    timeout-minutes: 15
+    concurrency:
+      group: macos-wheel-${{ github.ref }}
+      cancel-in-progress: true
+    steps: *wheel-steps
+
+  # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, since
+  # GitHub counts a skipped required check as passed, and pass only when every one of those did.
+  test-macos-gate:
+    name: test (macos-latest)
+    needs: [test-macos, mac]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULT: ${{ github.event_name == 'pull_request' && needs.mac.result || needs.test-macos.result }}
+    steps: &gate-steps
+      - name: The macOS jobs passed
+        # ci_wait.py, outside this repository, matches the sentence to re-run a job that got no runner. GitHub gives
+        # `abandoned`, which its docs do not list, when a job got none.
+        run: |
+          case "$RESULT" in
+            cancelled|abandoned)
+              echo "::error::A macOS job was cancelled or got no runner; the gate failed only because of that."
+          esac
+          test "$RESULT" = success
+
+  wheel-macos-gate:
+    name: wheel (macos-latest)
+    needs: mac
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULT: ${{ needs.mac.result }}
+    steps: *gate-steps
