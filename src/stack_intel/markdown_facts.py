@@ -274,9 +274,9 @@ _CONTROL = re.compile("[\u0000-\u001f]")
 # a site built on a Node.js whose ICU predates them slugs them as written. A character this Python
 # does not know (category Cn) may be one a newer Node.js maps.
 _UNSETTLED = re.compile(
-    "[\u1c89\ua7cb\ua7cc\ua7ce\ua7d2\ua7d4\ua7da\ua7dc\ua7f1\U000105c9\U000105e4\U00010d50-\U00010d65"
-    "\U00011383\U00011385\U0001138e\U00011391\U000113c5\U000113c7\U000113c8\U00016121-\U00016128"
-    "\U00016d68-\U00016d6a\U00016ea0-\U00016eb8\U0001ccd6-\U0001ccf9]"
+    r"[\u1c89\ua7cb\ua7cc\ua7ce\ua7d2\ua7d4\ua7da\ua7dc\ua7f1\U000105c9\U000105e4\U00010d50-\U00010d65"
+    r"\U00011383\U00011385\U0001138e\U00011391\U000113c5\U000113c7\U000113c8\U00016121-\U00016128"
+    r"\U00016d68-\U00016d6a\U00016ea0-\U00016eb8\U0001ccd6-\U0001ccf9]"
 )
 
 
