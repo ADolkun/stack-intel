@@ -9,6 +9,7 @@ run), and route/path/symbol matching works on plain strings and sets, so
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import posixpath
 import re
@@ -206,10 +207,8 @@ class DocRefsConfig:
         roots = tuple(root for index, root in enumerate(candidates) if root.prefix and root not in candidates[:index])
         text = ""
         if docs is not None:
-            try:
+            with contextlib.suppress(OSError, UnicodeDecodeError):
                 text = read_regular_text(config.path, encoding="utf-8-sig")
-            except OSError, UnicodeDecodeError:
-                pass
         return cls(
             scope=docs.scope if docs is not None else (),
             route_prefixes=docs.route_prefixes if docs is not None else (),

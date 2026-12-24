@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import selectors
@@ -343,20 +344,16 @@ class LspSession:
             self._selector.close()
             for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
                 if stream is not None:
-                    try:
+                    with contextlib.suppress(OSError):
                         stream.close()
-                    except OSError:
-                        pass
         finally:
             try:
                 # Past the deadline nothing waits for a server that holds no state worth an orderly end.
                 self._end_group(0.0 if exited or self._clock() >= self._deadline else GRACE_S)
             finally:
                 # A server that left the group (`setsid`) is still this process's child under this id.
-                try:
+                with contextlib.suppress(OSError):
                     self._proc.kill()
-                except OSError:
-                    pass
                 _reap(self._proc)
 
     def _end_group(self, grace_s: float) -> None:
@@ -370,10 +367,8 @@ class LspSession:
 
 
 def _reap(process: subprocess.Popen[bytes]) -> None:
-    try:
+    with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(REAP_S)
-    except subprocess.TimeoutExpired:
-        pass
 
 
 def _frame(message: dict[str, Any]) -> bytes:

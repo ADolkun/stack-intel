@@ -14,6 +14,7 @@ settles the git-ignored paths, applies the ignore entries and builds the report.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import functools
 import json
 import posixpath
@@ -300,10 +301,8 @@ def _glob_readings(pattern: str) -> list[GlobMatcher]:
     """``pattern`` with brackets literal, then, where ``_class_reading`` allows it, read as classes."""
     readings = [path_glob(pattern)]
     if _class_reading(pattern):
-        try:
+        with contextlib.suppress(re.error):
             readings.append(path_glob(pattern, classes=True))
-        except re.error:
-            pass
     return readings
 
 

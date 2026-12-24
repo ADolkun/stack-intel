@@ -12,6 +12,7 @@ Bun binary.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -247,10 +248,8 @@ def pid_file(tmp_path: Path) -> Iterator[Path]:
     path = tmp_path / "compiler-pids.txt"
     yield path
     for pid in _compiler_pids(path):
-        try:
+        with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
 
 
 def _request(mode: str, typescript_dir: Path, **fields: object) -> bytes:

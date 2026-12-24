@@ -7,6 +7,7 @@ The whole file runs under the runtime ``STACK_INTEL_NODE`` names (Node.js or Bun
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -2542,10 +2543,8 @@ def pid_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv(PIDS_ENV, str(path))
     yield path
     for pid in _compiler_pids(path):
-        try:
+        with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
 
 
 def wrapped(tmp_path: Path, toolchain: ts_bridge.Toolchain, body: str) -> ts_bridge.Toolchain:

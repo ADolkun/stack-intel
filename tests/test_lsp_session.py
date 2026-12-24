@@ -11,7 +11,7 @@ import sys
 import textwrap
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -307,9 +307,7 @@ def test_a_killed_caller_takes_a_stuck_server_with_it(tmp_path: Path, sig: signa
         assert gone(group), "the guard outlived its caller"
     finally:
         for pid in (server, group):
-            try:
+            with suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
         caller.kill()
         caller.wait()
