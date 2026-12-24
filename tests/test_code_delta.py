@@ -175,31 +175,6 @@ def _staged_delta(repo: Path, config: Config) -> doc_impact_facts.CodeDelta:
 
 
 @pytest.mark.parametrize(
-    ("file", "before", "after"),
-    [
-        ("package.json", json.dumps(PACKAGE), '{"scripts": {"build": "vite build",}}'),
-        ("package.json", "{", json.dumps(PACKAGE)),
-        ("mise.toml", '[tasks.build]\nrun = "echo b"\n', "[tasks.build\n"),
-    ],
-    ids=["package-json-after", "package-json-base", "mise-after"],
-)
-def test_a_command_file_that_cannot_be_parsed_is_reported_not_passed_over(
-    repo: Path, config: Config, file: str, before: str, after: str
-) -> None:
-    _put(repo, file, before)
-    _git(repo, "add", file)
-    _git(repo, "commit", "-qm", "base", "--allow-empty")
-    _put(repo, file, after)
-    _git(repo, "add", file)
-    (limitation,) = _staged_delta(repo, config).limitations
-    assert (limitation["kind"], limitation["file"], limitation["message"]) == (
-        "definitions_not_read",
-        file,
-        f"{file} could not be parsed",
-    )
-
-
-@pytest.mark.parametrize(
     ("file", "text", "runner"),
     [("justfile", "build:\n\techo b\n", "just"), ("Taskfile.yml", "version: '3'\ntasks:\n  build: echo b\n", "task")],
 )

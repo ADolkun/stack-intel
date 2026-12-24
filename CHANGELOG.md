@@ -7,7 +7,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ## Unreleased
 
 - `pydantic` is now a declared dependency (`>=2.12.0`, the floor `mcp` already asks for): the server imports it, and it arrived only through `mcp`.
-- `doc-impact` reports `definitions_not_read` for a changed Makefile, `package.json` or mise config it cannot read or parse, such as a staged one deleted from the work tree or one with a trailing comma. It passed over the file silently, so a removed command went unreported with nothing to say so.
+- `doc-impact` reports `definitions_not_read` for a changed Makefile, `package.json` or mise config it cannot read, such as a staged one deleted from the work tree. It passed over the file silently, so a removed command went unreported with nothing to say so.
 - `doc-impact` no longer reports every recipe of a justfile or Taskfile as removed when the file is missing from the work tree: it lists them as unread.
 
 ## 0.3.0rc10 - 2026-12-23

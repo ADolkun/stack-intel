@@ -140,7 +140,7 @@ external = [
 "src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "S101"]
 # pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers.
 "**/tests/**" = ["ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001"]
-# Command-line tools print, run outside the package, and take uv from the user's PATH.
+# Command-line tools print, run outside the package, and take git and uv from the user's PATH.
 "**/scripts/**" = ["INP001", "S607", "T201"]
 # git and sh are the ones on the user's PATH, as their own shell finds them; scripts/ runs uv the same way.
 "src/stack_intel/analysis_runtime.py" = ["S607"]

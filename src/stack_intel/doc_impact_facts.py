@@ -765,11 +765,8 @@ def removed_commands(
         old = blobs.of(change)
         if old is None:
             continue
-        old_path = change.old_path or change.path
-        before = _definition_names(old_path, old)
+        before = _definition_names(change.old_path or change.path, old)
         if before is None:
-            if is_definition_file(old_path):
-                limitations.append(limit("definitions_not_read", f"{change.path} could not be parsed", change.path))
             continue
         now: frozenset[tuple[str, str]] = frozenset()
         if change.status != "D":
@@ -781,8 +778,6 @@ def removed_commands(
                 )
                 continue
             after = _definition_names(change.path, data)
-            if after is None:
-                limitations.append(limit("definitions_not_read", f"{change.path} could not be parsed", change.path))
             if after is None or not after[1]:
                 continue
             now = after[0]
