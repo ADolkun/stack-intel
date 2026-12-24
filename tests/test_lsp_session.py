@@ -95,10 +95,9 @@ def test_a_server_that_never_answers_is_ended_at_the_deadline(tmp_path: Path) ->
 
 
 def test_a_server_that_stops_reading_cannot_hold_the_caller_past_the_deadline(tmp_path: Path) -> None:
-    with session_near_its_deadline(tmp_path, 0.5, actions={"stuck": "stall"}) as opened:
+    with session_near_its_deadline(tmp_path, 0.5, actions={"stuck": "stall"}) as opened, pytest.raises(LspTimeout):
         # More than a pipe holds, so a blocking write would never return.
-        with pytest.raises(LspTimeout):
-            opened.request_many("stuck", [{"text": "x" * 100_000}] * 20)
+        opened.request_many("stuck", [{"text": "x" * 100_000}] * 20)
     assert_nothing_left(opened)
 
 
