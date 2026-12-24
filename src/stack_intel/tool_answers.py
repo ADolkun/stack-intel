@@ -32,6 +32,8 @@ from stack_intel import (
     doc_rules,
     limitation_sites,
     nav,
+    nav_python,
+    nav_ts,
     presenters,
     problems,
     queries,
@@ -445,8 +447,6 @@ def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any], budget
     plan = dataclasses.replace(plan, fits=fits)
     if not wanted:
         return plan
-    from stack_intel import nav_ts
-
     answers = current_runtime().consumers([nav_ts.Definition(w.function, w.file, w.line) for w in wanted])
     if isinstance(answers, FrontendProblem):
         why = f"{answers.message}. Fix: {answers.fix}"
@@ -471,8 +471,6 @@ def _model(get: Callable[[], Mapping[str, Any]]) -> queries.Model:
 
 def _framework(answer: nav.NavAnswer) -> queries.Framework | None:
     """The framework lines of a proven answer, from the DI and routes models the runtime caches."""
-    from stack_intel import nav_python
-
     target = answer.target
     if answer.status != "proven" or target is None:
         return None

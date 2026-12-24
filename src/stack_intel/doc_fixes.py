@@ -52,6 +52,7 @@ from stack_intel.doc_rules import (
 from stack_intel.git_history import IDENTICAL, Change, Rename
 from stack_intel.make_targets import strip_dot_slash
 from stack_intel.markdown_facts import DocFacts
+from stack_intel.ts_bridge import repo_cache_dir
 
 # Source files only: a key in a TOML or JSON file is not a definition. The
 # JavaScript group goes last because a repository may commit its bundles.
@@ -108,8 +109,6 @@ _CLOSE_CACHE_VERSION = 1
 
 def hints_cache_dir(repo_root: Path) -> Path | None:
     """Where the close names are kept: the user's cache, never the audited repository (None there)."""
-    from stack_intel.ts_bridge import repo_cache_dir
-
     return repo_cache_dir(repo_root, "hints")
 
 

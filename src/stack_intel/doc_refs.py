@@ -36,7 +36,16 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
-from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, generated_record, git_history, timings
+from stack_intel import (
+    agent_json,
+    app_routes,
+    doc_generate,
+    doc_regions,
+    doc_universe,
+    generated_record,
+    git_history,
+    timings,
+)
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.bun_declared import BunDeclaration, bun_declarations_from_bytes
 from stack_intel.cargo_manifest import CargoFile, cargo_file_from_bytes
@@ -1488,8 +1497,6 @@ class _Run:
         mount's may hide a dynamic part. A StaticFiles mount is left out because it adds no route and an
         SPA served from `/` would otherwise take every path and method; `_static_files_mounts` has it.
         """
-        from stack_intel import app_routes
-
         return tuple(
             str(lim["prefix"])
             for lim in route_limitations
@@ -1504,8 +1511,6 @@ class _Run:
         refuses to list through. A captured app's are left to `_captured_mounts` and the stale-capture
         verdict.
         """
-        from stack_intel import app_routes
-
         return tuple(
             gap
             for gap in (*route_limitations, *self.route_diagnostics)

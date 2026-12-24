@@ -121,21 +121,15 @@ ignore = [
     "N818",
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
-    # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
-    "PLC0415",
 ]
-# The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
-# them unused.
-external = [
-    "C90", "PLR09",
-    "PLC0415",
-]
+# The size limits only the strict run checks, on new lines: without this, RUF100 calls a `noqa` for one unused.
+external = ["C90", "PLR09"]
 
 [tool.ruff.lint.per-file-ignores]
 # An assert in the package states what the type checker cannot see.
 "src/**" = ["S101"]
 # The oracle's stand-ins pass FastAPI's arguments through unchanged, and an app may read their hints at run time.
-"src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "PTH", "S101", "T201"]
+"src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "PLC0415", "PTH", "S101", "T201"]
 # pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers, printed measurements.
 "**/tests/**" = [
     "ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001", "T201",
@@ -143,32 +137,32 @@ external = [
 # Command-line tools print, run outside the package, and take git and uv from the user's PATH.
 "**/scripts/**" = ["INP001", "S607", "T201"]
 # git and sh are the ones on the user's PATH, as their own shell finds them; scripts/ runs uv the same way.
-"src/stack_intel/analysis_runtime.py" = ["S607"]
-"src/stack_intel/cli.py" = ["S607", "T201"]
-"src/stack_intel/git_history.py" = ["S607"]
-"src/stack_intel/launcher.py" = ["S607"]
-"src/stack_intel/verify.py" = ["S607", "T201"]
+"src/stack_intel/analysis_runtime.py" = ["PLC0415", "S607"]
+"src/stack_intel/cli.py" = ["PLC0415", "S607", "T201"]
+"src/stack_intel/git_history.py" = ["PLC0415", "S607"]
+"src/stack_intel/launcher.py" = ["PLC0415", "S607"]
+"src/stack_intel/verify.py" = ["PLC0415", "S607", "T201"]
 # A `raise` inside a `try` that its own `except` answers: that `try`'s handlers answer the block's failures, raised
 # there or by a call, and a raise moved into a helper would only hide where it comes from.
 "scripts/audit-verdicts.py" = ["TRY301"]
-"src/stack_intel/doc_sync.py" = ["TRY301"]
+"src/stack_intel/doc_sync.py" = ["PLC0415", "TRY301"]
 "src/stack_intel/doc_universe.py" = ["TRY301"]
 "src/stack_intel/lsp_session.py" = ["TRY301"]
-"src/stack_intel/nav_python.py" = ["TRY301"]
+"src/stack_intel/nav_python.py" = ["PLC0415", "TRY301"]
 "src/stack_intel/nav_ts.py" = ["TRY301"]
 # A command prints.
-"src/stack_intel/capture.py" = ["T201"]
-"src/stack_intel/di_map.py" = ["T201"]
-"src/stack_intel/doc_impact.py" = ["T201"]
+"src/stack_intel/capture.py" = ["PLC0415", "T201"]
+"src/stack_intel/di_map.py" = ["PLC0415", "T201"]
+"src/stack_intel/doc_impact.py" = ["PLC0415", "T201"]
 "src/stack_intel/jsx_usage.py" = ["T201"]
-"src/stack_intel/nav.py" = ["T201"]
+"src/stack_intel/nav.py" = ["PLC0415", "T201"]
 "src/stack_intel/oracles/compare_facts.py" = ["T201"]
-"src/stack_intel/repo_init.py" = ["T201"]
-"src/stack_intel/route_map.py" = ["T201"]
-"src/stack_intel/runtime_check.py" = ["T201"]
+"src/stack_intel/repo_init.py" = ["PLC0415", "T201"]
+"src/stack_intel/route_map.py" = ["PLC0415", "T201"]
+"src/stack_intel/runtime_check.py" = ["PLC0415", "T201"]
 "src/stack_intel/setup.py" = ["T201"]
 "src/stack_intel/summary.py" = ["T201"]
-"src/stack_intel/symbol_resolve.py" = ["T201"]
+"src/stack_intel/symbol_resolve.py" = ["PLC0415", "T201"]
 "src/stack_intel/terminal.py" = ["T201"]
 "src/stack_intel/tool_commands.py" = ["T201"]
 # Its classes work on each other's private state: one module's design.
@@ -181,6 +175,23 @@ external = [
 "src/stack_intel/file_reads.py" = ["PTH1"]
 "src/stack_intel/loaded_code.py" = ["PTH1"]
 "src/stack_intel/repo_files.py" = ["PTH1", "PTH208"]
+# An import inside a function stays where the top of the file would cost start-up time, close a cycle, or name a
+# package that may be missing; .standards.toml says which, and what each costs.
+"src/stack_intel/agent_card.py" = ["PLC0415"]
+"src/stack_intel/app_routes.py" = ["PLC0415"]
+"src/stack_intel/doc_check.py" = ["PLC0415"]
+"src/stack_intel/doc_impact_facts.py" = ["PLC0415"]
+"src/stack_intel/doc_queries.py" = ["PLC0415"]
+"src/stack_intel/hooks.py" = ["PLC0415"]
+"src/stack_intel/init_output.py" = ["PLC0415"]
+"src/stack_intel/newest_release.py" = ["PLC0415"]
+"src/stack_intel/queries.py" = ["PLC0415"]
+"src/stack_intel/shape_backend.py" = ["PLC0415"]
+"src/stack_intel/ts_facts.py" = ["PLC0415"]
+"src/stack_intel/definition_files.py" = ["PLC0415"]
+"src/stack_intel/doc_rules.py" = ["PLC0415"]
+"src/stack_intel/py_sources.py" = ["PLC0415"]
+"src/stack_intel/shape_frontend.py" = ["PLC0415"]
 
 # The convention the shared rules use.
 [tool.ruff.lint.pydocstyle]

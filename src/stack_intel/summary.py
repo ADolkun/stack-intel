@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from stack_intel import code_paths, problems, queries
+from stack_intel import code_paths, doc_queries, problems, queries
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, NotAnalysed
 from stack_intel.config import ConfigFile, NotConfigured, table_names
 from stack_intel.terminal import printable_lines
@@ -198,8 +198,6 @@ def python_symbols_section(runtime: AnalysisRuntime) -> Rows:
 
 
 def docs_section(runtime: AnalysisRuntime) -> Rows:
-    from stack_intel import doc_queries
-
     started = time.perf_counter()
     report = runtime.get_doc_report().report
     result = doc_queries.doc_check(report, runtime.get_agent_report().findings)
