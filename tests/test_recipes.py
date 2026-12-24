@@ -136,7 +136,9 @@ def test_ci_lint_job_runs_the_template_steps() -> None:
     assert impact.pop("run") == shown.ci(wiring_git.IMPACT_SUMMARY) + "\n"
     assert own_impact.pop("run") == f"{REPO_CI_LAUNCHER} {wiring_git.IMPACT_SUMMARY}"
     assert own_impact == impact
-    assert _step(actual, "lefthook run check")["run"] == "uv run --locked lefthook run check"
+    assert _step(actual, "lefthook run check")["run"] == (
+        "unset LEFTHOOK LEFTHOOK_EXCLUDE LEFTHOOK_CONFIG\nuv run --locked lefthook run check\n"
+    )
     assert _check_jobs()["docs"].endswith(f" {REPO_LAUNCHER} doc-check")
     # `init` reads a workflow's text for this, and adds its own workflow to a repository where none says it.
     assert "stack-intel doc-check" in WORKFLOW.read_text(encoding="utf-8")
@@ -157,11 +159,27 @@ def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
     assert config["pre-push"]["scripts"] == {PUSH_SCRIPT.name: {"runner": "sh"}}
     assert PUSH_SCRIPT.read_text().splitlines()[-1] == "exec uv run --locked lefthook run check --no-auto-install"
     # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
-    assert set(config["check"]) == {"parallel", "jobs"}
+    assert set(config["check"]) == {"parallel", "fail_on_changes", "jobs"}
+    assert config["check"]["fail_on_changes"] == "always"
     assert all(set(job) == {"name", "run"} for job in config["check"]["jobs"])
 
 
-def test_the_checks_run_before_a_push_that_only_deletes_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_push_script_drops_what_could_narrow_the_checks(tmp_path: Path) -> None:
+    variables = ("LEFTHOOK", "LEFTHOOK_EXCLUDE", "LEFTHOOK_CONFIG")
+    uv = tmp_path / "uv"
+    uv.write_text("#!/bin/sh\n" + "".join(f'echo "{name}=${{{name}-unset}}"\n' for name in variables))
+    uv.chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"} | dict.fromkeys(variables, "lint")
+
+    out = subprocess.run(["sh", str(PUSH_SCRIPT)], env=env, capture_output=True, text=True, check=True).stdout
+
+    assert out.splitlines() == [f"{name}=unset" for name in variables]
+
+
+# lefthook skips every pre-push command in both: a push that only deletes files, and one made while the branch stood on
+# equals its upstream.
+@pytest.mark.parametrize("pushed", ["a-deletion", "another-branch"])
+def test_the_checks_run_before_a_push(pushed: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lefthook = shutil.which("lefthook")
     if lefthook is None:
         unavailable("lefthook is not on PATH")
@@ -184,13 +202,21 @@ def test_the_checks_run_before_a_push_that_only_deletes_files(tmp_path: Path, mo
         ("commit", "-qm", "base"),
         ("remote", "add", "origin", str(tmp_path / "remote.git")),
         ("push", "-qu", "origin", "HEAD"),
-        ("rm", "-q", "gone.txt"),
-        ("commit", "-qm", "delete"),
     ):
+        git(*args).check_returncode()
+    changes = {
+        "a-deletion": [("rm", "-q", "gone.txt"), ("commit", "-qm", "delete")],
+        "another-branch": [
+            ("switch", "-qc", "other"),
+            ("commit", "-qm", "more", "--allow-empty"),
+            ("switch", "-q", "-"),
+        ],
+    }
+    for args in changes[pushed]:
         git(*args).check_returncode()
     subprocess.run([lefthook, "install"], cwd=repo, check=True, capture_output=True)
 
-    push = git("push", "origin", "HEAD")
+    push = git("push", "origin", "other" if pushed == "another-branch" else "HEAD")
 
     assert push.returncode != 0
     assert "the checks ran" in push.stdout + push.stderr
