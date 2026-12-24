@@ -18,7 +18,7 @@ It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (
 
 1. **Main holds the release.** Every pull request meant for it is merged, including the fix for every CI failure on main since `v<previous>`: a flaky test is fixed before the release, not after it.
    - `gh run list -R ADolkun/stack-intel --workflow CI --branch main --status failure --limit 200 --created ">=$(git log -1 --format=%cI v<previous>)"` lists the failures; `gh run view <id> --log-failed` shows each. A run whose only red jobs are macOS ones a newer push cancelled, and the two checks standing for them, needs no fix.
-   - A job on main's head that says it was "not acquired by Runner" never ran, which is common on macOS, and nothing asks again: `gh run rerun <run> --failed`. Leave an older run alone, since re-running it cancels the newer commit's macOS jobs.
+   - A job on main's head that says it was "not acquired by Runner" never ran, which is common on macOS, and nothing asks again: `gh run rerun <run> --failed`. Leave an older run alone, since re-running it cancels the newer commit's macOS jobs; a job with no runner there needs no fix.
    - Done when main's CI is green on its head, each failure has a merged fix, and no open pull request fixes something the release ships.
 2. **Open the release pull request** from `chore/release-<version>`, branched from origin/main.
    - `uv version <version>`, then `uv lock`. The diff touches only the project's own version in `pyproject.toml` and `uv.lock`.
