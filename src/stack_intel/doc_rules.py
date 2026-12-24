@@ -159,7 +159,7 @@ class DocRefsConfig:
     agent_files: frozenset[str] = frozenset()
     skill_roots: tuple[str, ...] = ()
     docs_configured: bool = True
-    generated: Generated = Generated()
+    generated: Generated = field(default_factory=Generated)
     frontend_pages: PageKind | None = None
     home_paths: tuple[tuple[str, str], ...] = ()
 

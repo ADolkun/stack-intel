@@ -1425,7 +1425,7 @@ def test_an_exception_in_either_worktree_call_surfaces_as_it_would_in_sequence(
     raising: str, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fake_git(monkeypatch, {raising: RuntimeError("boom")})
-    with pytest.raises(RuntimeError, match="^boom$"):
+    with pytest.raises(RuntimeError, match=r"^boom$"):
         hooks._worktree_changes(repo)
 
 
