@@ -393,9 +393,8 @@ class _RustWalk:
         if text in (")", "]", "}"):
             if self.stack:
                 self.stack.pop()
-            if text == "}":
-                if self.pending is not None and len(self.stack) < self.pending_depth:
-                    self.pending = None
+            if text == "}" and self.pending is not None and len(self.stack) < self.pending_depth:
+                self.pending = None
             return index + 1
         if text == ";":
             if self.pending is not None and len(self.stack) == self.pending_depth:

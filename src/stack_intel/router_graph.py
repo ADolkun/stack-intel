@@ -482,9 +482,10 @@ class _NameUses:
                 self.dynamic.append(f"{called}(...) at {where}")
             else:
                 self.modules.setdefault(module, f"{called}() at {where}")
-        elif called in _DYNAMIC_CALLS or called.startswith(_DYNAMIC_PREFIXES):
-            if not (called in _LOOKUP_CALLS and read_at_once):
-                self.dynamic.append(f"{called}() at {where}")
+        elif (called in _DYNAMIC_CALLS or called.startswith(_DYNAMIC_PREFIXES)) and not (
+            called in _LOOKUP_CALLS and read_at_once
+        ):
+            self.dynamic.append(f"{called}() at {where}")
 
     @staticmethod
     def _aliases(sources: PySources, module: str, tree: ast.Module) -> dict[str, str]:
@@ -2442,9 +2443,13 @@ class _Builder:
         for target in self.ev.resolve_expr(Located(module, root, at)):
             if isinstance(target, External):
                 return True
-            if depth < 3 and isinstance(target, Value) and isinstance(target.loc.node, ast.Call):
-                if self._library_built(target.loc.module, target.loc.node, target.loc.at, depth + 1):
-                    return True
+            if (
+                depth < 3
+                and isinstance(target, Value)
+                and isinstance(target.loc.node, ast.Call)
+                and self._library_built(target.loc.module, target.loc.node, target.loc.at, depth + 1)
+            ):
+                return True
         return False
 
     def _library_child(self, module: str, event: IncludeCall, frame: _Frame | None) -> _LibraryNode | None:

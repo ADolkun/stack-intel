@@ -1581,9 +1581,13 @@ class PathResolver:
             missed = mark_missing(
                 self.ctx, draft, asked, f"no repository file path ends with {expansion}", example_of=path
             )
-            if missed.status == "missing" and not bare and not has_glob(expansion):
-                if (why := self._may_be_generated(expansion)) is not None:
-                    return missed.set("not_checked", why, checked=False)
+            if (
+                missed.status == "missing"
+                and not bare
+                and not has_glob(expansion)
+                and (why := self._may_be_generated(expansion)) is not None
+            ):
+                return missed.set("not_checked", why, checked=False)
             return self._never_here(missed, cls, [expansion])
         draft.target = tries[0]
         where = (
@@ -2852,9 +2856,10 @@ class SymbolResolver:
                     names.add(re.sub(r"/v\d+$", "", path).rsplit("/", 1)[-1])
                     if (slug := repository_slug(f"https://{path}")) is not None:
                         names.add(slug)
-            elif base in ("package.json", "pyproject.toml", "Cargo.toml"):
-                if name := _package_name(base, self.ctx.repo.tracked_text(rel)):
-                    names.add(name.rsplit("/", 1)[-1])
+            elif base in ("package.json", "pyproject.toml", "Cargo.toml") and (
+                name := _package_name(base, self.ctx.repo.tracked_text(rel))
+            ):
+                names.add(name.rsplit("/", 1)[-1])
         return frozenset(name.lower() for name in names)
 
     def _repository_names(self, parts: Sequence[str]) -> bool:

@@ -358,9 +358,12 @@ class ClassTable:
                 module, _, name = ref.id.partition(":")
                 if self._leads_to_protocol(module, name, _REEXPORT_HOPS):
                     return True
-            elif "." not in ref.name and (names := self._modules.get(rec.module)) is not None:
-                if any(self._leads_to_protocol(star, ref.name, _REEXPORT_HOPS) for star in names.stars):
-                    return True
+            elif (
+                "." not in ref.name
+                and (names := self._modules.get(rec.module)) is not None
+                and any(self._leads_to_protocol(star, ref.name, _REEXPORT_HOPS) for star in names.stars)
+            ):
+                return True
         return False
 
     def _leads_to_protocol(self, module: str, name: str, hops: int) -> bool:

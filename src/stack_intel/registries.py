@@ -2038,10 +2038,13 @@ class Registries:
                     continue
                 call = hit.use.node
                 assert isinstance(call, ast.Call)
-                if call.args and _last_name(call.args[0]) in self._spelled(names):
-                    if self._names_class(hit.code, call.args[0], hit.use, keys):
-                        place = self._place(hit.code.module, hit.use.stmt)
-                        return f"{setter}() changes it at {place.file}:{place.line}"
+                if (
+                    call.args
+                    and _last_name(call.args[0]) in self._spelled(names)
+                    and self._names_class(hit.code, call.args[0], hit.use, keys)
+                ):
+                    place = self._place(hit.code.module, hit.use.stmt)
+                    return f"{setter}() changes it at {place.file}:{place.line}"
         return None
 
     def _names_class(self, code: _Code, node: ast.AST, use: _Use, keys: set[tuple[str, int]]) -> bool:
@@ -2268,14 +2271,18 @@ def _assigns_parameter(fn: ast.FunctionDef | ast.AsyncFunctionDef, key: str) -> 
     for node in ast.walk(fn):
         if _writes_any_attribute(node):
             return False
-        if isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.Delete)) and any(
-            _is_self_attribute(t, fn, key) for t in ast.walk(node)
+        if (
+            isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.Delete))
+            and any(_is_self_attribute(t, fn, key) for t in ast.walk(node))
+            and not (isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Name) and node.value.id in own)
         ):
-            if not (isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Name) and node.value.id in own):
-                return False
-        if isinstance(node, ast.Assign) and any(_is_self_attribute(t, fn, key) for t in node.targets):
-            if len(node.targets) != 1 or not (isinstance(node.value, ast.Name) and node.value.id in own):
-                return False
+            return False
+        if (
+            isinstance(node, ast.Assign)
+            and any(_is_self_attribute(t, fn, key) for t in node.targets)
+            and (len(node.targets) != 1 or not (isinstance(node.value, ast.Name) and node.value.id in own))
+        ):
+            return False
         if isinstance(node, ast.Assign) and any(
             _is_self_attribute(t, fn, key)
             for target in node.targets

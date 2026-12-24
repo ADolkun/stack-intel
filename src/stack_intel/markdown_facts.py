@@ -562,9 +562,13 @@ def inline_attr_ids(children: Sequence[Token]) -> set[str]:
         if child.type != "text":
             continue
         before = children[index - 1] if index else None
-        if before is not None and (before.type in ("image", "code_inline") or before.nesting == -1):
-            if child.content.startswith("{") and (end := child.content.find("}")) > 0:
-                curlies.append(child.content[1:end])
+        if (
+            before is not None
+            and (before.type in ("image", "code_inline") or before.nesting == -1)
+            and child.content.startswith("{")
+            and (end := child.content.find("}")) > 0
+        ):
+            curlies.append(child.content[1:end])
         if index == len(children) - 1 and (found := _trailing_attrs(child.content)) is not None:
             curlies.append(found[1])
     return {named for curly in curlies for named in _ATTR_ID.findall(curly)}
@@ -878,10 +882,14 @@ def _claims_at(flow: Sequence[tuple[int, _Piece]], position: int) -> list[_Found
         return []
     found: list[_Found] = []
     between, name = _text_at(flow, position - 1), _code_at(flow, position - 2)
-    if between is not None and name is not None and (before := claim_name(name)) is not None:
-        if (form := link_form(between)) is not None:
-            text = f"{before} ({path})" if form == "parens" else f"{before} {link_words(between)} {path}"
-            found.append(_Found(before, path, form, text, position - 2))
+    if (
+        between is not None
+        and name is not None
+        and (before := claim_name(name)) is not None
+        and (form := link_form(between)) is not None
+    ):
+        text = f"{before} ({path})" if form == "parens" else f"{before} {link_words(between)} {path}"
+        found.append(_Found(before, path, form, text, position - 2))
     colon, after = _text_at(flow, position + 1), _code_at(flow, position + 2)
     if colon is not None and after is not None and colon.strip() == ":" and (named := claim_name(after)) is not None:
         found.append(_Found(named, path, "colon", f"{path}: {named}", position + 2))

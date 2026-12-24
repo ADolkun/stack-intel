@@ -1463,9 +1463,13 @@ class AnalysisRuntime:
         frontend_root = frontend.root if frontend is not None else None
         with self._toolchain_lock:
             cached = self._toolchain
-            if cached is not None and cached.available and cached.typescript_dir is not None:
-                if self._identity(cached, cached.typescript_dir, frontend_root) == self._toolchain_identity:
-                    return cached
+            if (
+                cached is not None
+                and cached.available
+                and cached.typescript_dir is not None
+                and self._identity(cached, cached.typescript_dir, frontend_root) == self._toolchain_identity
+            ):
+                return cached
             with timings.span("typescript toolchain"):
                 probed = self._find_toolchain(self.repo_root, frontend_root=frontend_root)
             self._toolchain = probed
@@ -1623,10 +1627,9 @@ class AnalysisRuntime:
     def _backend_model(
         self, analyzer: str, config: Config, key: _Fingerprint, visible: AbstractSet[str]
     ) -> BackendModel | CapturedApp:
-        if self._model is not None and self._model_key is not None:
-            if settled(self._model_key, key):
-                self._model_key = key
-                return self._model
+        if self._model is not None and self._model_key is not None and settled(self._model_key, key):
+            self._model_key = key
+            return self._model
         previous = getattr(self._model, "sources", None)
         with self._step(analyzer, STEP_BUILD_GRAPH), timings.span("backend model"):
             model = self.analyzers.build_backend_model(self.repo_root, config.require_backend(), previous, visible)
@@ -2824,10 +2827,13 @@ class AnalysisRuntime:
         if self._routes is None:
             return False
         fresh = pending = False
-        if backend is not None and frontend is not None:
-            if self._routes_cache_key(backend, frontend, self.toolchain()) == self._routes_key:
-                fresh = self._routes_settled(backend, frontend)
-                pending = not fresh and (backend.racy or frontend.racy)
+        if (
+            backend is not None
+            and frontend is not None
+            and self._routes_cache_key(backend, frontend, self.toolchain()) == self._routes_key
+        ):
+            fresh = self._routes_settled(backend, frontend)
+            pending = not fresh and (backend.racy or frontend.racy)
         if not (fresh or pending):
             self._routes = self._routes_key = self._routes_built = None
             self._routes_frontend = None
