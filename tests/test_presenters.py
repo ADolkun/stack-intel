@@ -454,20 +454,20 @@ def test_symbol_text_reports_a_missing_frontend() -> None:
 
 
 def _snapshot(**overrides) -> StatusSnapshot:
-    base = dict(
-        repo_root="/repo",
-        tool_dir="/repo/src/stack_intel",
-        git_sha="abc",
-        complete=None,
-        code_stale=False,
-        python="3.14.3",
-        executable="/py",
-        runtime_compatible=True,
-        python_running="3.14",
-        python_required="3.14",
-        diagnostics=[],
-        limitations=[],
-        analyzers={
+    base = {
+        "repo_root": "/repo",
+        "tool_dir": "/repo/src/stack_intel",
+        "git_sha": "abc",
+        "complete": None,
+        "code_stale": False,
+        "python": "3.14.3",
+        "executable": "/py",
+        "runtime_compatible": True,
+        "python_running": "3.14",
+        "python_required": "3.14",
+        "diagnostics": list[dict[str, str]](),
+        "limitations": list[dict[str, str]](),
+        "analyzers": {
             "di_map": {
                 "state": "not_run",
                 "last_step": None,
@@ -483,12 +483,12 @@ def _snapshot(**overrides) -> StatusSnapshot:
                 "last_error": None,
             },
         },
-        cache={
+        "cache": {
             "backend_model": {"loaded": False},
             "di": {"loaded": False, "fresh": False},
             "routes": {"loaded": False, "fresh": False},
         },
-        toolchain={
+        "toolchain": {
             "state": "ok",
             "runtime": {"kind": "node", "path": "/usr/bin/node", "version": "24.21.0", "source": "path"},
             "typescript": {
@@ -503,8 +503,8 @@ def _snapshot(**overrides) -> StatusSnapshot:
             "warnings": [],
             "facts_cache": None,
         },
-        counts=None,
-    )
+        "counts": None,
+    }
     base.update(overrides)
     return StatusSnapshot(**base)
 
@@ -1168,7 +1168,7 @@ def test_status_text_says_what_is_not_configured() -> None:
 
 
 @pytest.mark.parametrize(
-    "runtime,shown",
+    ("runtime", "shown"),
     [
         (
             {"kind": "node", "path": "/usr/bin/node", "version": "26.14.0", "source": "path"},

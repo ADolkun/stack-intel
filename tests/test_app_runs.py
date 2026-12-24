@@ -671,10 +671,16 @@ def test_a_dockerignore_git_ignores_still_counts(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("head", "archive"),
-    [(b"\x1f\x8b\x08\x00", True), (b"BZh91AY", True), (b"\xfd7zXZ\x00", True), (b"\x28\xb5\x2f\xfd", True)]
-    + [(b"\x50\x2a\x4d\x18", True), (b"plain text\n", False)]
-    + [(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", True)]
-    + [(b"a" * 21 + b"'" + b"\x00" * 126 + b"4434\x007  " + b"\x00" * 356, True)],
+    [
+        (b"\x1f\x8b\x08\x00", True),
+        (b"BZh91AY", True),
+        (b"\xfd7zXZ\x00", True),
+        (b"(\xb5/\xfd", True),
+        (b"P*M\x18", True),
+        (b"plain text\n", False),
+        (b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", True),
+        (b"a" * 21 + b"'" + b"\x00" * 126 + b"4434\x007  " + b"\x00" * 356, True),
+    ],
     ids=["gzip", "bzip2", "xz", "zstd", "zstd-skippable-frame", "text", "lfs-pointer", "tar-checksum-ended-by-a-nul"],
 )
 def test_an_add_may_unpack_a_file_whose_content_is_an_archive_whatever_its_name(

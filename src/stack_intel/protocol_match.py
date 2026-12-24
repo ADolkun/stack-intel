@@ -380,7 +380,7 @@ class ClassTable:
         """Where the name ``dotted``, as ``module`` spells it, is defined."""
         names = self._modules.get(module)
         if names is None:
-            if module.split(".")[0] in self._roots:
+            if module.split(".", maxsplit=1)[0] in self._roots:
                 return _Unknown(f"{module} is not a module of the repository")
             return _Away(f"{module}.{dotted}")
         if f"{module}:{dotted}" in self._class_ids:
@@ -436,7 +436,7 @@ class ClassTable:
                 return External(full)
             case _Unknown(reason):
                 return NotFound(reason)
-        head = dotted.split(".")[0]
+        head = dotted.split(".", maxsplit=1)[0]
         if hasattr(builtins, head):
             return External(f"builtins.{dotted}")
         return NotFound(f"{module} does not bind {head}")

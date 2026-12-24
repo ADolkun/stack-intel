@@ -40,7 +40,7 @@ def sources(
 
 
 def route(method: str, path: str, handler: str = "mod:handler") -> RouteRow:
-    return RouteRow(method, path, "route", handler.split(":")[-1], "mod.py", 1, handler_id=handler)
+    return RouteRow(method, path, "route", handler.rsplit(":", maxsplit=1)[-1], "mod.py", 1, handler_id=handler)
 
 
 def lines(text: str | Unavailable) -> list[str]:

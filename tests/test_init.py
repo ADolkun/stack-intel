@@ -84,10 +84,10 @@ CONFIG_SHAPES = {
     + '[[docs.ignore]]\nfile = "a.md"\nkind = "command"\ntext = "make deploy"\nreason = "r"\n',
     "docs-tuning-only": '[docs]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = ["links"]\nreason = "r"\n',
     "agents-every-key": '[agents]\nskill_dirs = ["skills/", "./more/skills"]\nstrict = true\n'
-    + 'launcher = "uvx -p 3.14 \'stack-intel[locked]@0.3.0\'"\ntools = "cli"\n'
-    + '[agents.instruction_map]\nfile = "AGENTS.md"\nheading = "Map"\n',
+    'launcher = "uvx -p 3.14 \'stack-intel[locked]@0.3.0\'"\ntools = "cli"\n'
+    '[agents.instruction_map]\nfile = "AGENTS.md"\nheading = "Map"\n',
     "strings-to-escape": '[docs]\nscope = ["a.md"]\n[[docs.ignore]]\nfile = "a.md"\nkind = "route"\n'
-    + 'text = "say \\"hi\\" \\\\ there\\ttab\\u007f\\u0001 é ✓"\nreason = "line one\\nline two"\n',
+    'text = "say \\"hi\\" \\\\ there\\ttab\\u007f\\u0001 é ✓"\nreason = "line one\\nline two"\n',
 }
 
 

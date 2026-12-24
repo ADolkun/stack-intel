@@ -498,7 +498,7 @@ def test_a_run_that_leaves_the_file_alone_adds_no_install_step_where_this_clone_
     out = set_up_twice(repo, capsys, "pre-commit", "pre-push")
     assert INSTALL_STEP not in lines(out)
     assert "teammate" not in out
-    assert re.search(r"^Already set up: .*git hooks.* Nothing to write\.$", out, re.M)
+    assert re.search(r"^Already set up: .*git hooks.* Nothing to write\.$", out, re.MULTILINE)
 
 
 def test_a_run_that_leaves_the_file_alone_still_asks_for_the_hooks_this_clone_lacks(
@@ -509,7 +509,7 @@ def test_a_run_that_leaves_the_file_alone_still_asks_for_the_hooks_this_clone_la
     assert "Turn on the git hooks in this clone:\n" in out
     assert "teammate" not in out
     assert INSTALL_STEP in lines(out)
-    assert "git hooks" not in re.findall(r"^Already set up: .*$", out, re.M)[0]
+    assert "git hooks" not in re.findall(r"^Already set up: .*$", out, re.MULTILINE)[0]
 
 
 def test_a_dry_run_that_would_add_the_entry_prints_no_install_step(
@@ -550,7 +550,7 @@ def test_a_dry_run_names_the_lefthook_install_it_would_run_and_runs_nothing(
     repo = repo_with(tmp_path)
     assert init(repo, "--dry-run") == 0
     out = capsys.readouterr().out
-    assert re.search(r"^Would write \d+ files?\n(?:.*\n)+\n" + re.escape(WOULD_INSTALL) + r"\n", out, re.M), out
+    assert re.search(r"^Would write \d+ files?\n(?:.*\n)+\n" + re.escape(WOULD_INSTALL) + r"\n", out, re.MULTILINE), out
     assert machine.installs() == []
     assert not (repo / OURS).exists()
 

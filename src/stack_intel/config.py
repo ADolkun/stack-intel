@@ -535,7 +535,7 @@ class _Table:
 
     def done(self) -> None:
         if self._data:
-            raise self.fail(f"unknown key {sorted(self._data)[0]!r} in {self.where}")
+            raise self.fail(f"unknown key {min(self._data)!r} in {self.where}")
 
 
 def _parse_capture(table: _Table) -> CaptureConfig:

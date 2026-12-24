@@ -882,7 +882,7 @@ def _script_writes(text: str) -> frozenset[Runner]:
         for item in [*_scan(line), ";"]:
             if isinstance(item, str):
                 out |= _command_writes(words)
-                if ALL_RUNNERS <= out:
+                if out >= ALL_RUNNERS:
                     return ALL_RUNNERS
                 words, redirected = [], False
                 continue

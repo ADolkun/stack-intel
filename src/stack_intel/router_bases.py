@@ -1222,7 +1222,7 @@ class RouterBases:
         merged: dict[str, _Verdict | None] = {}
         for name in done.keys() | bound.keys() | start.keys():
             original = start[name] if name in start else scope.state.get(name)
-            value = done[name] if name in done else original
+            value = done.get(name, original)
             if handled:
                 value = _join_known(value, bound.get(name))
                 if counts.get(name, 0) < len(handled):
@@ -1605,24 +1605,24 @@ __all__ = [
     "DEFAULT_METHODS",
     "HTTP_METHOD_DECORATORS",
     "INCLUDE_ROUTER",
+    "METHOD_REFERENCES",
     "MOUNT",
     "MUTATED_ATTRIBUTES",
     "REGISTRATION_CALLS",
-    "ROUTER_CLASSES",
     "ROUTERISH_KINDS",
+    "ROUTER_CLASSES",
     "SAFE_ARGUMENT_CALLS",
     "STARLETTE_REGISTRATIONS",
     "FunctionScope",
     "ModuleAnalysis",
+    "PrefilterFacts",
     "RouterBases",
     "analyze",
     "call_argument",
     "dotted_label",
     "is_route_decorator",
     "method_names",
-    "METHOD_REFERENCES",
     "module_defs",
-    "PrefilterFacts",
     "module_may_touch_routers",
     "prefilter_facts",
     "qualnames",

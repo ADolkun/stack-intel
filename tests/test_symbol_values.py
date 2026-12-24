@@ -184,7 +184,7 @@ def test_a_declared_function_that_resolves_nowhere_is_not_failed_by_the_noun(tmp
     ],
 )
 def test_the_prose_around_a_name_never_fails_it(tmp_path: Path, markdown: str) -> None:
-    assert all(ref.status not in ("missing",) for ref in _symbols(tmp_path, markdown))
+    assert all(ref.status != "missing" for ref in _symbols(tmp_path, markdown))
 
 
 def test_a_declared_function_in_an_agent_file_keeps_the_agent_file_rule(tmp_path: Path) -> None:

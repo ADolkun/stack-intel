@@ -1167,9 +1167,9 @@ def test_the_route_checks_need_a_client(tmp_path: Path) -> None:
     fakes = FakeAnalyzers()
     outcomes = {o.name: o for o in verify.verify(make_runtime(repo, fakes), verify.CHECKS)}
     route_checks = [c.name for c in verify.CHECKS if c.needs == verify.BOTH_SIDES]
-    assert {name: (outcomes[name].status, outcomes[name].detail) for name in route_checks} == {
-        name: ("skipped", "the config has no [[frontend.clients]] table") for name in route_checks
-    }
+    assert {name: (outcomes[name].status, outcomes[name].detail) for name in route_checks} == dict.fromkeys(
+        route_checks, ("skipped", "the config has no [[frontend.clients]] table")
+    )
     assert "scan_frontend" not in fakes.calls
 
 

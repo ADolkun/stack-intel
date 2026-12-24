@@ -128,7 +128,7 @@ def test_cards_another_release_wrote_are_notes_too(tmp_path: Path, capsys: pytes
         sync(root)
     code, out, err = doc_check(root, capsys)
     assert (code, out) == (0, "")
-    assert notes(err) == sorted(f"{rel}:1: {NOTE}" for rel in agent_card.CARD_FILES) + [f"AGENTS.md:3: {NOTE}"]
+    assert notes(err) == [*sorted(f"{rel}:1: {NOTE}" for rel in agent_card.CARD_FILES), f"AGENTS.md:3: {NOTE}"]
     code, out, err = sync(root, check=True)
     assert (code, out) == (0, "")
     assert sorted(err.splitlines()) == sorted(

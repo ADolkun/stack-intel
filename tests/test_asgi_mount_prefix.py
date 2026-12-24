@@ -231,7 +231,7 @@ def test_the_static_flag_is_in_the_row_only_when_it_is_true(tmp_path: Path) -> N
     app.mount("/b", other())
     """
     rows = {row["prefix"]: row for row in mounts(tmp_path, source)}
-    assert rows["/a"]["static_files"] is True
+    assert rows["/a"].get("static_files") is True
     assert "static_files" not in rows["/b"]
 
 

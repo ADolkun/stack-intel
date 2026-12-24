@@ -470,8 +470,17 @@ def _ty_rejections(root: Path, files: dict[str, str]) -> dict[str, dict[int, lis
     environment = {k: v for k, v in nav_python.engine_environment().items() if not k.startswith("TY_")}
     environment["XDG_CONFIG_HOME"] = str(root / "config")
     done = subprocess.run(
-        [ty.find_ty_bin(), "check", "--output-format", "concise", "--python-version", "3.14"]
-        + ["--config-file", str(root / "ty.toml"), *files],
+        [
+            ty.find_ty_bin(),
+            "check",
+            "--output-format",
+            "concise",
+            "--python-version",
+            "3.14",
+            "--config-file",
+            str(root / "ty.toml"),
+            *files,
+        ],
         cwd=root,
         env=environment,
         capture_output=True,

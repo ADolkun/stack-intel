@@ -657,7 +657,7 @@ def _layouts(files: _Files, rel: str) -> tuple[list[tuple[str, str | None]], str
     names = {name for name in names if normalized_name(name.split(".")[0]) not in installed}
     supported = [root for root in _upward(directory) if any(files.has_module(root, name) for name in names)]
     layouts: list[tuple[str, str | None]] = [
-        (root, None) if root == directory else (root, rel[len(root) + 1 if root else 0 :].split("/")[0])
+        (root, None) if root == directory else (root, rel[len(root) + 1 if root else 0 :].split("/", maxsplit=1)[0])
         for root in supported
     ]
     siblings = [other for other in files.python if _parent(other) == directory]
@@ -945,7 +945,7 @@ def _contradicts(ref: RunRef, reading: _Reading, refs: Sequence[RunRef], files: 
     reference whose directory cannot be told but whose spec names its app and can name no other module of the
     repository do not.
     """
-    module, _, attribute = reading.config.app.partition(":")
+    _module, _, attribute = reading.config.app.partition(":")
     if ref.kind == "script" or _runs(ref, reading, refs):
         return False
     if ref.kind == "object":

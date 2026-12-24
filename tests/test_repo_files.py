@@ -89,7 +89,7 @@ def test_ignored_answers_for_missing_paths(repo: Path) -> None:
 def test_a_path_starting_with_a_colon_is_a_path_not_pathspec_magic(repo: Path, path: str) -> None:
     files = list_repo_files(repo)
     assert files.ignored([path, "gone.log"]) == {"gone.log"}
-    write(repo, {".gitignore": f"build/\n*.log\n.env\n/{path.split('/')[0]}/\n/{path}\n"})
+    write(repo, {".gitignore": f"build/\n*.log\n.env\n/{path.split('/', maxsplit=1)[0]}/\n/{path}\n"})
     assert files.ignored([path, "docs/x.md"]) == {path}
 
 

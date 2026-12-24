@@ -71,7 +71,7 @@ def test_a_heading_in_a_region_still_counts_as_an_anchor() -> None:
 
 @pytest.mark.parametrize("fence", ["```", "~~~", "````md"])
 def test_markers_in_a_code_fence_are_text(fence: str) -> None:
-    text = f"{fence}\n{BEGIN}\nx\n{END}\n{fence.split('md')[0]}\n"
+    text = f"{fence}\n{BEGIN}\nx\n{END}\n{fence.split('md', maxsplit=1)[0]}\n"
     facts = parse_markdown(text)
     assert (facts.regions, facts.region_problems) == ((), ())
     assert [line for fence_ in facts.fences for line in fence_.lines] == [BEGIN, "x", END]

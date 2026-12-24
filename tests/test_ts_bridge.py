@@ -544,7 +544,7 @@ def test_run_helper_uses_create_no_window_on_windows(tmp_path: Path, monkeypatch
 
 
 @pytest.mark.parametrize(
-    "run,step,detail",
+    ("run", "step", "detail"),
     [
         (_fake_run(raises=FileNotFoundError(2, "No such file")), "start", "FileNotFoundError"),
         (_fake_run(raises=subprocess.TimeoutExpired(["node"], 3)), "timeout", "no response within 3 s"),
@@ -578,7 +578,7 @@ def _report(**fields: object) -> bytes:
 
 
 @pytest.mark.parametrize(
-    "stdout,stderr,stopped",
+    ("stdout", "stderr", "stopped"),
     [
         (b"", b"", "before it had read its request"),
         (b"", _report(), "while opening the projects (for 9.8 s)"),
@@ -765,7 +765,7 @@ def test_helper_reports_unreadable_files_per_file(typescript_toolchain, tmp_path
 
 
 @pytest.mark.parametrize(
-    "body,reason",
+    ("body", "reason"),
     [
         (b"{not json", "request is not valid JSON"),
         (b"[]", "request must be a JSON object"),
@@ -1273,7 +1273,7 @@ class TestRuntimeDiscovery:
         assert tc.problem.fix == ts_bridge.RUNTIME_ENV_FIX
 
     @pytest.mark.parametrize(
-        "version,refused",
+        ("version", "refused"),
         [(b"1.1.45\n", True), (b"1.4.5\n", False), (b"v26.14.0\n", False), (b"", False)],
     )
     def test_where_a_bunfig_could_run_code_an_old_bun_is_refused_from_its_version(
@@ -1311,7 +1311,7 @@ class TestRuntimeDiscovery:
             assert tc.available
 
     @pytest.mark.parametrize(
-        "printed,kind,version",
+        ("printed", "kind", "version"),
         [
             (node_probe("26.14.0"), "node", "26.14.0"),
             (bun_probe("1.4.5"), "bun", "1.4.5"),
@@ -1336,7 +1336,7 @@ class TestRuntimeDiscovery:
         assert tc.stamp()[:2] == (kind, version)
 
     @pytest.mark.parametrize(
-        "run,cause",
+        ("run", "cause"),
         [
             (_fake_run(stdout=b"v1.4.5\n"), "it printed 'v1.4.5'"),
             (_fake_run(stdout=b"PRELOAD\n" + BUN_PROBE), _printed(b"PRELOAD\n" + BUN_PROBE)),
@@ -1389,7 +1389,7 @@ class TestRuntimeDiscovery:
         assert (tc.runtime, tc.runtime_kind, tc.runtime_version) == (str(tool), None, None)
 
     @pytest.mark.parametrize(
-        "printed,message",
+        ("printed", "message"),
         [
             (bun_probe("1.4.3"), "bun 1.4.3 at /x/bun is older than the 1.4.5 the helper needs"),
             (bun_probe("1.1.45"), "bun 1.1.45 at /x/bun is older than the 1.4.5 the helper needs"),
@@ -1435,7 +1435,7 @@ class TestRunningUnderBun:
         assert [line for line in ts_bridge.BUNFIG_EMPTY.read_text().splitlines() if not line.startswith("#")] == []
         settings = [line for line in ts_bridge.TSCONFIG_EMPTY.read_text().splitlines() if not line.startswith("//")]
         assert settings == ["{}"]
-        assert ts_bridge.TSCONFIG_EMPTY == ts_bridge.HELPER.with_name("tsconfig.json"), (
+        assert ts_bridge.HELPER.with_name("tsconfig.json") == ts_bridge.TSCONFIG_EMPTY, (
             "under that name it is also the nearest one for the helper's own files"
         )
 

@@ -1326,7 +1326,7 @@ class HistoryReader:
         if (
             known
             and deletion is not None
-            and (self._renames.complete and deletion.count == 1 or not self._has_merges())
+            and ((self._renames.complete and deletion.count == 1) or not self._has_merges())
         ):
             if deletion.new is None:
                 return None

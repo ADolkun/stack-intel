@@ -262,7 +262,7 @@ NEVER_MISSING += [
 
 @pytest.mark.parametrize(("text", "extra"), NEVER_MISSING, ids=[text for text, _ in NEVER_MISSING])
 def test_a_name_rust_or_go_code_may_have_is_never_missing(tmp_path: Path, text: str, extra: dict[str, str]) -> None:
-    name = text.split(" (")[0]
+    name = text.split(" (", maxsplit=1)[0]
     ref = refs(report(tmp_path, f"`{name}`\n", {**RUST_GO_REPO, **extra}))[name]
     assert ref.status in ("ok", "unresolved"), ref
     assert ref.status == "ok" or not ref.checked

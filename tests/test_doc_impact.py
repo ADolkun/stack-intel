@@ -403,7 +403,8 @@ def test_a_relative_link_that_a_doc_move_broke_is_broken_and_an_old_broken_link_
     assert code == 0
     assert _lines(out) == [
         (
-            "docs/sub/guide.md:3: broken: other.md (docs/sub/guide.md was moved from docs/guide.md, where other.md resolved). "
+            "docs/sub/guide.md:3: broken: other.md (docs/sub/guide.md was moved from docs/guide.md, where "
+            "other.md resolved). "
             "Fix: point the link at ../other.md"
         )
     ]
@@ -829,7 +830,7 @@ def test_a_typo_fix_on_a_line_with_an_old_failing_reference_is_not_broken(repo: 
 
 
 def test_agent_files_are_checked_without_a_docs_table(repo: Path, run: Run) -> None:
-    _put(repo, ".stack-intel/config.toml", CONFIG.split("[docs]")[0])
+    _put(repo, ".stack-intel/config.toml", CONFIG.split("[docs]", maxsplit=1)[0])
     _put(repo, "CLAUDE.md", "Utilities live in `backend/svc/util.py`.\n")
     _commit(repo, "agent file")
     _git(repo, "rm", "-q", "backend/svc/util.py")
@@ -876,7 +877,7 @@ def test_a_pure_move_beside_a_nested_repository_lists_nothing(repo: Path, run: R
     _git(nested, "init", "-q")
     (repo / "docs/ref").mkdir()
     (repo / "docs/api.md").rename(repo / "docs/ref/api.md")
-    code, out, err = run("--fail-on-broken")
+    _code, out, err = run("--fail-on-broken")
     assert [line for line in _lines(out) if "old.py" in line] == []
     assert "move pairing skipped" not in err
 

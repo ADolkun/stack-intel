@@ -872,7 +872,7 @@ ESCAPES = {
 
 
 @pytest.mark.parametrize(
-    "call,expected",
+    ("call", "expected"),
     [
         ("read_state(app, ORIGINS)", []),
         ("chain(app)", []),
@@ -1149,7 +1149,8 @@ def _include_site(tmp_path: Path, main: str) -> tuple[list[tuple[str, str]], lis
         # imported under a branch, so what that module registers is conditional.
         (
             (
-                "from fastapi import FastAPI\nimport os\nif os.environ.get('X') is None:\n    from pkg.r import orig as child\n"
+                "from fastapi import FastAPI\nimport os\nif os.environ.get('X') is None:\n"
+                "    from pkg.r import orig as child\n"
                 "app = FastAPI()\napp.include_router(child)\n"
             ),
             [("/orig/x", "conditional")],

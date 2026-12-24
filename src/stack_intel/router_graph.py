@@ -649,7 +649,7 @@ class _Builder:
                 if verdict[0] in ("router", "router_rebound", "import", "star", "call", "module"):
                     out.add((module, name))
             for qualname, verdict in facts.function_returns.items():
-                if verdict[0] not in ("other",):
+                if verdict[0] != "other":
                     out.add((module, qualname.split(".")[0]))
         names = self._route_changing_functions(analyses)
         for module, analysis in analyses:
@@ -2676,7 +2676,7 @@ class _Emitter:
                     executed,
                     module,
                     path_prefix + node_prefix,
-                    layers + (own,),
+                    (*layers, own),
                     chain,
                     event_mount,
                     out,
@@ -2698,8 +2698,8 @@ class _Emitter:
                             child,
                             edge,
                             path_prefix + node_prefix + self._prefix_text(edge.prefix),
-                            layers + (own, DepLayer("router", edge_label, edge.dependencies)),
-                            chain + (child.id,),
+                            (*layers, own, DepLayer("router", edge_label, edge.dependencies)),
+                            (*chain, child.id),
                             _worst(event_mount, edge.mount),
                             out,
                             through,
@@ -2708,13 +2708,13 @@ class _Emitter:
                     self.emit(
                         child,
                         path_prefix + node_prefix + self._prefix_text(edge.prefix),
-                        layers + (own, DepLayer("router", edge_label, edge.dependencies)),
-                        chain + (child.id,),
+                        (*layers, own, DepLayer("router", edge_label, edge.dependencies)),
+                        (*chain, child.id),
                         _worst(event_mount, edge.mount),
                         edge.snapshot,
                         "router",
                         out,
-                        stack + (node.key,),
+                        (*stack, node.key),
                         included=True,
                         include=edge,
                         sites=through,
@@ -3135,7 +3135,7 @@ class _Emitter:
             event.call.lineno,
             b._reg_label(module, event),
         )
-        route_layers = layers + (DepLayer("route decorator", f"{node.id}:{handler}", dec_deps),)
+        route_layers = (*layers, DepLayer("route decorator", f"{node.id}:{handler}", dec_deps))
         own_state = b.mount_state(module, event.context, frame, executed)
         route_mount = _worst(mount, own_state)
         where = None
@@ -3302,12 +3302,12 @@ class _Emitter:
             sub,
             prefix + path_text,
             (),
-            chain + (sub.id,),
+            (*chain, sub.id),
             _worst(mount, own_state),
             None,
             "app",
             out,
-            stack + (node.key,),
+            (*stack, node.key),
             sites=(*sites, *self._event_sites(module, file, event.call.lineno, frame, why)),
         )
         if not isinstance(path, Unknown):
@@ -3712,7 +3712,7 @@ _MAY_REGISTER = re.compile(
 
 def _unread_reason_text(name: str, reason: str, locked: AbstractSet[str]) -> str:
     """``reason``, except that a directory named like a package the lock installs is that package's."""
-    top = name.split(".")[0]
+    top = name.split(".", maxsplit=1)[0]
     if reason == NAMESPACE_REASON and toolchain_pins.normalized_name(top) in locked:
         return (
             f"a top-level directory without __init__.py named like {top}, which the backend's lock installs "

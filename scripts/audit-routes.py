@@ -33,8 +33,8 @@ def _load_verdicts() -> Any:
     spec = importlib.util.spec_from_file_location(
         "audit_routes_verdicts", Path(__file__).with_name("audit-verdicts.py")
     )
-    assert spec is not None
-    assert spec.loader is not None
+    assert spec is not None  # noqa: S101 -- tells the type checker what the lookup above guarantees
+    assert spec.loader is not None  # noqa: S101 -- the same
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)

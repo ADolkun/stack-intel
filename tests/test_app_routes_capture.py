@@ -2103,7 +2103,7 @@ def with_server(repo: Path, server: str) -> None:
 
 def test_a_bump_of_distributions_the_import_does_not_read_leaves_the_table_fresh(repo: Path) -> None:
     committed_capture(repo)
-    assert FIXTURE_COUNTED <= counted(repo)
+    assert counted(repo) >= FIXTURE_COUNTED
     assert not counted(repo) & {"fakestub", "fakecli", "fakemeta", "fakeplugins", "fakens-a", "fakens-b"}
     relock(repo, fakestub=registry_entry("fakestub", "1.1"), fakecli=registry_entry("fakecli", "1.1"))
     assert is_fresh(repo)

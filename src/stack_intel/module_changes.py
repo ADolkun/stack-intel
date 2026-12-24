@@ -473,7 +473,7 @@ def _imported_by_call(node: ast.Call, imports: Mapping[str, Import]) -> str | No
     if named is None:
         return None
     if not named.startswith("."):
-        return named if named else None
+        return named or None
     if dotted.endswith("__import__") or len(literals) < 2 or literals[1] is None:
         return None
     rest = named.lstrip(".")

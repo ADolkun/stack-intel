@@ -168,7 +168,7 @@ def test_a_user_rule_narrows_a_vendored_agent_file(tmp_path: Path) -> None:
 def test_the_rule_of_an_agent_file_is_in_the_json_rule_docs(tmp_path: Path) -> None:
     files = {"vendor/AGENTS.md": "# Vendored\n", "docs/a.md": "# A\n"}
     rule = '\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = ["links"]\nreason = "vendored"\n'
-    code, out, err = run(repo(tmp_path, DOCS + rule, files), as_json=True)
+    _code, out, _err = run(repo(tmp_path, DOCS + rule, files), as_json=True)
     body = json.loads("\n".join(out))
     assert [row["doc"] for row in body["rule_docs"]] == ["vendor/AGENTS.md"]
     assert body["rule_docs"][0]["default"] is False
@@ -281,7 +281,8 @@ def test_a_skill_path_missing_from_every_base_is_still_missing(tmp_path: Path) -
         ),
         (
             f"{GUIDE}:1: stale path: scripts/gone.py (not found under .claude/skills/x/ or the repository root). "
-            "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py (the check also tried scripts/gone.py)"
+            "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py (the check also tried "
+            "scripts/gone.py)"
         ),
     ]
 
@@ -749,7 +750,7 @@ def test_a_docs_table_without_scope_counts_agent_files_not_docs(tmp_path: Path) 
 
 
 def test_the_json_report_counts_the_agent_files(tmp_path: Path) -> None:
-    code, out, err = run(report_repo(tmp_path), as_json=True)
+    _code, out, _err = run(report_repo(tmp_path), as_json=True)
     body = json.loads("\n".join(out))
     assert body["agent_files"] == {"files": 4, "references": 4, "findings": 2}
     assert body["finding_count"] == 3

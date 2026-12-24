@@ -318,7 +318,7 @@ def _check_paths_as_text(
     """``paths: [...]`` that is not a list on its own, which Claude Code's
     retry quoted into one string: reported only when no piece of it matches.
     """
-    pieces = {glob: False for glob in split_globs(value)} | {
+    pieces = dict.fromkeys(split_globs(value), False) | {
         piece.strip(): False for piece in value.split(",") if piece.strip()
     }
     if _any_piece_may_match(list(pieces.items()), checkout):

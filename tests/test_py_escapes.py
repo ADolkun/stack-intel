@@ -148,8 +148,19 @@ def test_a_function_local_name_hides_the_module_one() -> None:
 
 @pytest.mark.parametrize(
     ("value", "mutable"),
-    [("[1]", True), ("{1: 2}", True), ("list(X)", True), ("make()", True), ("A + B", True)]
-    + [("'/x'", False), ("f'{A}'", False), ("(1, 2)", False), ("tuple(X)", False), ("OTHER", False), ("m.X", False)],
+    [
+        ("[1]", True),
+        ("{1: 2}", True),
+        ("list(X)", True),
+        ("make()", True),
+        ("A + B", True),
+        ("'/x'", False),
+        ("f'{A}'", False),
+        ("(1, 2)", False),
+        ("tuple(X)", False),
+        ("OTHER", False),
+        ("m.X", False),
+    ],
 )
 def test_which_values_may_be_containers(value: str, mutable: bool) -> None:
     assert mutable_value(ast.parse(value, mode="eval").body) is mutable

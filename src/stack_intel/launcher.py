@@ -358,7 +358,8 @@ class Launcher:
         return [
             "-c",
             (
-                "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/)' >&2; "
+                "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed "
+                "(https://docs.astral.sh/uv/)' >&2; "
                 f'exit 1; }}; {self.record}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
                 f"{{ {self._cannot_start('')}; }} >&2; exit 1"
             ),

@@ -454,8 +454,8 @@ def test_orphan_gap_kinds_are_registered_and_the_stage_is_the_routes_scan() -> N
     from stack_intel import route_map
 
     registered = set(problems.DIAGNOSTIC_KINDS) | set(problems.LIMITATION_KINDS)
-    assert queries.FRONTEND_CALL_GAP_KINDS <= registered
-    assert queries.BACKEND_ROUTE_GAP_KINDS <= registered
+    assert registered >= queries.FRONTEND_CALL_GAP_KINDS
+    assert registered >= queries.BACKEND_ROUTE_GAP_KINDS
     assert queries.FRONTEND_ROUTES_STAGE == route_map.STAGE
 
 

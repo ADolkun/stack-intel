@@ -40,7 +40,7 @@ OTHER_RELEASE = "generated text from another stack-intel release; the repository
 
 def digest(inputs: str, text: str) -> str:
     """The entry of ``text`` (already normalised) generated from ``inputs``."""
-    data = "\0".join((SCHEME, inputs, text)).encode()
+    data = f"{SCHEME}\x00{inputs}\x00{text}".encode()
     return f"{SCHEME}:{hashlib.sha256(data).hexdigest()[:16]}"
 
 

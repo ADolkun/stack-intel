@@ -443,8 +443,7 @@ def _is_stub(body: list[ast.stmt]) -> bool:
     """A body that does nothing (``...``, ``pass``) or raises."""
     rest = _docstring_free(body)
     return not rest or all(
-        isinstance(s, ast.Pass)
-        or isinstance(s, ast.Raise)
+        isinstance(s, (ast.Pass, ast.Raise))
         or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and s.value.value is Ellipsis)
         for s in rest
     )

@@ -893,7 +893,7 @@ DECORATORS = """
 
 
 @pytest.mark.parametrize(
-    "decorator,reason",
+    ("decorator", "reason"),
     [
         ("plain", None),
         ("register", None),

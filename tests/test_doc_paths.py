@@ -41,7 +41,7 @@ def checkout(
     hermetic_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "git"
     gone = list(removed)
-    for rel, text in {**{rel: "x\n" for rel in gone}, **files}.items():
+    for rel, text in {**dict.fromkeys(gone, "x\n"), **files}.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
     _git(root, "init", "-q")

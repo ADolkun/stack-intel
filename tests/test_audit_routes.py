@@ -25,8 +25,8 @@ audit = _load()
 
 ENTRY = audit.verdicts.CorpusEntry("https://github.com/o/r", "abc", "o-r")
 SIDES = [
-    audit.verdicts.Side("base", "main", Path("."), sha="1"),
-    audit.verdicts.Side("head", "topic", Path("."), sha="2"),
+    audit.verdicts.Side("base", "main", Path(), sha="1"),
+    audit.verdicts.Side("head", "topic", Path(), sha="2"),
 ]
 
 GET = ["a.js", 1, "fetch", "GET", "/a"]

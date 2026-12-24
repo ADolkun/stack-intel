@@ -2343,7 +2343,8 @@ INJECTED_FETCH_CLIENTS = {
         ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
         (
             "declare const o: { fetch?: typeof fetch };\n"
-            "export function api(path: string) { const send = o.fetch ?? fetch; return send.call(globalThis, `${base}${path}`); }"
+            "export function api(path: string) { const send = o.fetch ?? fetch; return send.call(globalThis, "
+            "`${base}${path}`); }"
         ),
         'import { api } from "../lib/api";\napi("/a");',
     ),
@@ -4285,7 +4286,8 @@ OTHER_WRAPPERS = {
         "options",
         (
             "export function api({ url, ...options }) { "
-            "const config = { method: options.method || 'GET', body: options.body }; return fetch(url, { ...config }); }"
+            "const config = { method: options.method || 'GET', body: options.body }; return fetch(url, { "
+            "...config }); }"
         ),
     ),
     "options-object-destructured": (
@@ -4311,7 +4313,8 @@ OTHER_WRAPPERS = {
     "instance-request": (
         "instance",
         (
-            "export const http = { request({ url, ...o }) { const config = { method: o.method || 'GET', body: o.body }; "
+            "export const http = { request({ url, ...o }) { const config = { method: o.method || 'GET', body: "
+            "o.body }; "
             "return fetch(url, { ...config }); } };"
         ),
     ),
@@ -4515,7 +4518,8 @@ HELPER_SENDS = {
     ),
     "after-a-guard-and-in-a-try": (
         (
-            "async function send(url, options) { if (!url) throw new Error(); try { const r = await fetch(url, options); "
+            "async function send(url, options) { if (!url) throw new Error(); try { const r = await "
+            "fetch(url, options); "
             "return r; } catch (error) { console.log(error); throw error; } }\n"
         ),
         "return send(url, { method: 'PUT' });",
@@ -4543,7 +4547,8 @@ HELPER_SENDS = {
     # Three that all call each other, one passing on by the call it returns, which leaves its others unread.
     "asked-after-one-whose-circle-was-not-read": (
         (
-            "async function first(u, o) { await fetch(u, o); await second(u, o); await first(u, o); return third(u, o); }\n"
+            "async function first(u, o) { await fetch(u, o); await second(u, o); await first(u, o); return "
+            "third(u, o); }\n"
             "async function second(u, o) { await second(u, o); await fetch(u, o); await first(u, o); }\n"
             "async function third(u, o) { await first(u, o); await fetch(u, o); }\n"
         ),
@@ -4565,7 +4570,8 @@ HELPER_SENDS = {
     ),
     "two-requests": (
         (
-            "async function send(url, options) { await fetch('/log', { method: 'POST' }); const r = await fetch(url, options); "
+            "async function send(url, options) { await fetch('/log', { method: 'POST' }); const r = await "
+            "fetch(url, options); "
             "return r; }\n"
         ),
         "return send(url, { method: 'PUT' });",

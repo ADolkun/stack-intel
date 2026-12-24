@@ -290,7 +290,7 @@ def _results(tmp_path: Path, doc: str, text: str, files: Mapping[str, str] = MON
     ],
 )
 def test_monorepo_references(tmp_path: Path, doc: str, command: str, status: str, detail: str) -> None:
-    assert _results(tmp_path, doc, f"`{command}`\n") == [(command.split("&& ")[-1], status, detail)]
+    assert _results(tmp_path, doc, f"`{command}`\n") == [(command.rsplit("&& ", maxsplit=1)[-1], status, detail)]
 
 
 def test_without_config_roots_every_config_directory_counts(tmp_path: Path) -> None:

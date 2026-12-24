@@ -1164,4 +1164,4 @@ class _Classifier:
 
     def env_key(self, index: int) -> bool:
         token = self.at(index)
-        return token is not None and (token.text == "env" and token.kind == "w" or token.value == "env")
+        return token is not None and ((token.text == "env" and token.kind == "w") or token.value == "env")

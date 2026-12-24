@@ -131,7 +131,7 @@ def region_text(root: Path, kind: str) -> str:
 
 def region_text_of(root: Path, args: str) -> str:
     text = (root / "docs/api.md").read_text()
-    return text.split(BEGIN.format(args))[1].split(END.format(args.split()[0]))[0]
+    return text.split(BEGIN.format(args))[1].split(END.format(args.split(maxsplit=1)[0]))[0]
 
 
 def findings(out: str) -> list[str]:
@@ -269,7 +269,7 @@ def test_an_incomplete_analysis_never_fails_the_check_and_never_looks_fresh(tmp_
         "app.include_router(router)",
         "app.include_router(router)\napp.include_router(unknown())",
     )
-    code, out, err = check(root)
+    code, out, _err = check(root)
     assert code == 0
     assert findings(out) == []
     assert "stale" not in out
@@ -365,7 +365,7 @@ def test_a_routes_region_makes_the_backend_model_be_built_whatever_the_rule_chec
 def test_a_marker_with_a_missing_or_malformed_argument_is_an_invalid_region_with_a_fix(
     tmp_path: Path, marker: str, message: str
 ) -> None:
-    kind = marker.split()[0]
+    kind = marker.split(maxsplit=1)[0]
     root = make_repo(tmp_path, {"docs/api.md": f"{BEGIN.format(marker)}\n{END.format(kind)}\n"})
     code, out, _ = check(root)
     assert code == 1
@@ -379,7 +379,7 @@ def test_a_marker_with_a_missing_or_malformed_argument_is_an_invalid_region_with
 
 def test_a_doc_outside_the_scope_has_no_text_and_is_named_not_written(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"notes/api.md": "x\n" + BEGIN.format("env") + "\n" + END.format("env") + "\n"})
-    code, out, err = sync(root, "notes/api.md")
+    code, _out, err = sync(root, "notes/api.md")
     assert code == 0
     assert "notes/api.md:2: env region not generated: doc-check reads no text for this region" in err
     assert sync(root, "notes/api.md", strict=True)[0] == 3
@@ -398,7 +398,7 @@ def test_a_symlinked_doc_is_written_once_through_its_target(tmp_path: Path) -> N
 def test_the_new_kinds_are_known_to_the_marker_core() -> None:
     from stack_intel.doc_regions import KINDS
 
-    assert doc_generate.KINDS == set(REGIONS)
+    assert set(REGIONS) == doc_generate.KINDS
     assert set(REGIONS) <= set(KINDS)
 
 
@@ -505,7 +505,7 @@ def test_a_bad_backend_root_without_a_routes_region_does_not_fail_the_sync(tmp_p
 
 def test_a_makefile_that_is_not_utf8_is_not_generated_and_nothing_crashes(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"Makefile": b"lint: ## Caf\xe9\n\truff check\n"})
-    code, out, err = sync(root, "docs/api.md")
+    code, _out, err = sync(root, "docs/api.md")
     assert code == 0
     assert "commands region not generated: Makefile is not UTF-8" in err
     assert region_text(root, "commands") == "\n"

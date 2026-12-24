@@ -129,7 +129,7 @@ new Holds().run({e});
 
 def in_pattern(pattern: str, names: str, value: str) -> str:
     """The binding pattern ``pattern``, which binds ``names``, where it may take what a request is given."""
-    a, b = names.split()[0], names.split()[-1]
+    a, b = names.split(maxsplit=1)[0], names.rsplit(maxsplit=1)[-1]
     use = (
         f"fetch({a}, {{ method: {b} }}); apiFetch({a}, {{ ...{b} }}); send({{ url: {a}, ...{b} }}); "
         f"client.getJson({a}, {b}); help({a}, {b}); {a}.method = {b};"

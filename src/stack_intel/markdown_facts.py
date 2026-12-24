@@ -1072,7 +1072,7 @@ class _Collector:
             self.vitepress_doubt = (
                 "a heading has emphasis beside CJK text or an emoji, which VitePress reads differently"
             )
-        elif blocks and titles[:2] != titles[2:] or _quoted_attrs(block.content):
+        elif (blocks and titles[:2] != titles[2:]) or _quoted_attrs(block.content):
             self.vitepress_doubt = "a heading holds attribute blocks VitePress 1 and 2 may cut differently"
         elif any(_unsettled_slug(title) for title in titles):
             self.vitepress_doubt = "a heading holds a character whose slug depends on the Unicode version"

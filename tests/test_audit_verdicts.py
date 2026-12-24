@@ -163,7 +163,7 @@ def _run(exit=0, complete=True, diagnostics=(), counts=None):
 
 
 ENTRY = audit.CorpusEntry("https://github.com/o/r", "abc", "o-r")
-SIDES = [audit.Side("base", "main", Path("."), sha="1"), audit.Side("head", "topic", Path("."), sha="2")]
+SIDES = [audit.Side("base", "main", Path(), sha="1"), audit.Side("head", "topic", Path(), sha="2")]
 SAME = {("a.md", 1, "path", "x", 0): audit.Verdict("ok", False)}
 
 

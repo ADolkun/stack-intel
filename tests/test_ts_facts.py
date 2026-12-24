@@ -13,6 +13,7 @@ import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -421,15 +422,15 @@ def test_facts_cache_clear(repo: Path) -> None:
 
 
 def _facts(**fields) -> ts_facts.FileFacts:
-    base: dict = dict(
-        rel="frontend/x.tsx",
-        status="ok",
-        error=None,
-        syntax_errors=0,
-        first_syntax_error=None,
-        elements=(),
-        decls=(),
-    )
+    base: dict[str, Any] = {
+        "rel": "frontend/x.tsx",
+        "status": "ok",
+        "error": None,
+        "syntax_errors": 0,
+        "first_syntax_error": None,
+        "elements": (),
+        "decls": (),
+    }
     base.update(fields)
     return ts_facts.FileFacts(**base)
 
@@ -515,7 +516,7 @@ def test_helper_facts_lines_columns_snippets_and_encodings(facts_helper) -> None
     lines = run.by_rel["frontend/lines.tsx"]
     assert lines["status"] == "ok"
     assert [(e["line"], e["column"], e["parent"]) for e in lines["elements"]] == [(1, 30, "B"), (2, 32, "D")]
-    assert [(e["line"], e["snippet"]) for e in lines["elements"]][0] == (
+    assert next((e["line"], e["snippet"]) for e in lines["elements"]) == (
         1,
         "const a = 1;\u2028const B = () => <Kid />;",
     )

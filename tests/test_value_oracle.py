@@ -2751,7 +2751,6 @@ NOT_KEPT = "a kept case without exactly its rows"
 
 def expected_violations() -> list[tuple[str, str, list[str]]]:
     """``(kind, cause, case names)``, one group per cause, so that the fix of a cause removes exactly its group."""
-
     return [
         (
             FALSE_ROW,
@@ -4383,7 +4382,8 @@ _OVERRIDDEN = {
     ),
     "super-called": (
         (
-            "class {C} {{ {I}() {{ return {{}}; }} }}\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} "
+            "class {C} {{ {I}() {{ return {{}}; }} }}\n"
+            "class {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} "
             "go() {{ return /*call*/fetch('/y', {{ ...super.{I}() }}); }} }}\nnew {K}().go();"
         ),
         False,

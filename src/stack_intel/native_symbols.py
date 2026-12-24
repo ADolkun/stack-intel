@@ -275,7 +275,7 @@ RUST_PATH_ANCHORS = ("crate", "self", "super")
 
 
 class _Frame:
-    __slots__ = ("kind", "name", "expect")
+    __slots__ = ("expect", "kind", "name")
 
     def __init__(self, kind: str, name: str | None = None, *, expect: bool = False) -> None:
         self.kind = kind

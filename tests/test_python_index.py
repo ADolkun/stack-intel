@@ -327,7 +327,7 @@ def test_the_index_and_the_docs_check_parse_each_file_once(tmp_path: Path, monke
 
     monkeypatch.setattr(ast, "parse", counting)
     runtime_for(repo).get_doc_report()
-    assert {rel: n for rel, n in parses.items() if rel.endswith(".py")} == {rel: 1 for rel in PARSE_ONCE_FILES}
+    assert {rel: n for rel, n in parses.items() if rel.endswith(".py")} == dict.fromkeys(PARSE_ONCE_FILES, 1)
 
 
 @pytest.mark.usefixtures("ctime_follows_mtime")
@@ -808,7 +808,7 @@ def test_no_attribute_set_through_a_variable_a_rebinding_or_a_dynamic_write_is_m
     ],
 )
 def test_no_class_attr_shape_is_missing_without_a_backend(tmp_path: Path, mention: str, source: str) -> None:
-    owner = mention.split(".")[0]
+    owner = mention.split(".", maxsplit=1)[0]
     files = {**PACKAGE_WITHOUT_CONFIG, "src/plainpkg/head.py": f"class {owner}:\n    PRESENT = 1\n\n\n{source}"}
     repo = make_checkout(tmp_path / "repo", files, doc=f"`{mention}`")
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0

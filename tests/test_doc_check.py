@@ -191,7 +191,7 @@ def test_a_diagnostic_not_tied_to_a_repository_path_still_exits_2(repo: Path) ->
     """
     fakes = fixture_fakes()
     fakes.di = di_result(routes=[], complete=False, diagnostics=[unresolved_app()])
-    code, out, err = check(repo, fakes)
+    code, _out, err = check(repo, fakes)
     assert code == 2, err
     assert "[unresolved_app] service_backend.main" in err
 
@@ -411,7 +411,8 @@ def test_agent_files_are_checked_without_an_agents_table(repo: Path) -> None:
         1,
         [
             (
-                ".mcp.json:3: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server and skips "
+                ".mcp.json:3: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server "
+                "and skips "
                 'it (add "type": "http")'
             )
         ],
@@ -563,7 +564,7 @@ def _rename_linked_heading(repo: Path) -> None:
 
 def _delete_named_route(repo: Path) -> None:
     main = repo / "backend/service_backend/main.py"
-    main.write_text(E2E_MAIN.split('\n\n\n@app.delete("/items/{item_id}")')[0] + "\n", encoding="utf-8")
+    main.write_text(E2E_MAIN.split('\n\n\n@app.delete("/items/{item_id}")', maxsplit=1)[0] + "\n", encoding="utf-8")
 
 
 def _rename_named_route(repo: Path) -> None:
@@ -803,7 +804,7 @@ def test_end_to_end_the_check_writes_nothing_in_the_repository(
     write(repo / "notes.txt", "untracked\n")
     before = snapshot(repo)
 
-    code, out, err = run_cli(repo, {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)})
+    code, _out, err = run_cli(repo, {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)})
     assert code in (0, 1), err
     assert "frontend_definitions_unavailable" not in err
     assert snapshot(repo) == before
@@ -1022,7 +1023,8 @@ def test_without_docs_the_agent_files_found_without_a_table_decide_the_exit_code
         1,
         [
             (
-                ".mcp.json:1: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server and skips "
+                ".mcp.json:1: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server "
+                "and skips "
                 'it (add "type": "http")'
             )
         ],

@@ -790,7 +790,7 @@ def _in_scope(impacts: Iterable[Impact], start: Start) -> list[Impact]:
 
 
 def _key(impact: Impact) -> str:
-    return "\0".join((impact.doc, impact.kind, impact.text))
+    return f"{impact.doc}\x00{impact.kind}\x00{impact.text}"
 
 
 def _occurrence_keys(impacts: Sequence[Impact]) -> list[str]:

@@ -163,7 +163,7 @@ def test_iter_source_files_stat_failure_names_file(tmp_path: Path, monkeypatch: 
 
 
 @pytest.mark.parametrize(
-    "rel,expected",
+    ("rel", "expected"),
     [
         ("frontend/components/__tests__/Table.tsx", True),
         ("frontend/__mocks__/api.ts", True),
@@ -580,7 +580,7 @@ def test_problem_registries_hold_exactly_the_documented_kinds() -> None:
 
 def test_backend_route_gap_kinds_are_the_keys_of_the_route_gap_effects() -> None:
 
-    assert problems.BACKEND_ROUTE_GAP_KINDS == frozenset(queries.BACKEND_ROUTE_GAPS)
+    assert frozenset(queries.BACKEND_ROUTE_GAPS) == problems.BACKEND_ROUTE_GAP_KINDS
     assert queries.BACKEND_ROUTE_GAP_KINDS is problems.BACKEND_ROUTE_GAP_KINDS
 
 
@@ -738,7 +738,7 @@ def test_a_limitation_of_no_file_has_no_location_prefix() -> None:
 
 
 @pytest.mark.parametrize(
-    "running,minimum,expected",
+    ("running", "minimum", "expected"),
     [
         ((3, 14), (3, 14), True),
         ((3, 15), (3, 14), True),
@@ -805,7 +805,7 @@ def test_an_unreadable_python_version_file_falls_back_and_says_why(tmp_path: Pat
 
 
 @pytest.mark.parametrize(
-    "path,key",
+    ("path", "key"),
     [
         ("/articles/{article_id}", "/articles/{}"),
         ("/articles/{id:int}/files", "/articles/{}/files"),

@@ -641,7 +641,8 @@ def _dependency_group_rows(
         return [
             (
                 (
-                    f"    {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]  ({_via_text(r, group.target)})"
+                    f"    {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]  "
+                    f"({_via_text(r, group.target)})"
                     f"{_mounted(relevance, r)}"
                 ),
                 True,

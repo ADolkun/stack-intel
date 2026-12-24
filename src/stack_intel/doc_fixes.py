@@ -305,7 +305,7 @@ class FixBuilder:
     def _renamed_candidates(self, draft: Draft) -> list[str]:
         """The paths ``_gone`` asks git the rename of."""
         path = draft.target
-        if not path or has_glob(path) or draft.kind == "link" and self._linked(draft, path) is not None:
+        if not path or has_glob(path) or (draft.kind == "link" and self._linked(draft, path) is not None):
             return []
         return self._candidates(draft, path)
 

@@ -77,7 +77,7 @@ def test_module_names_follow_the_import_system(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "module,is_package,level,target,expected",
+    ("module", "is_package", "level", "target", "expected"),
     [
         ("pkg.api.routes", False, 0, "fastapi", "fastapi"),
         ("pkg.api.routes", False, 1, None, "pkg.api"),
@@ -189,7 +189,7 @@ def test_any_other_per_file_error_is_analysis_failed(tmp_path: Path, monkeypatch
     monkeypatch.setattr(py_sources.ast, "parse", flaky_parse)
     sources = PySources(tmp_path, "pkg", tmp_path).load()
     assert _kinds(sources) == [("analysis_failed", "analyze module", "pkg/a.py")]
-    assert "pkg/a.py: could not analyze module (RuntimeError: boom)" == sources.problems[0].message
+    assert sources.problems[0].message == "pkg/a.py: could not analyze module (RuntimeError: boom)"
     assert "pkg.b" in sources.modules
 
 

@@ -268,7 +268,7 @@ def compile_backend(routes: Iterable[LiveRoute], *, redirect_slashes: bool) -> C
     """Compile live routes for matching, kept in dispatch order."""
     compiled = []
     for route in sorted(routes, key=lambda r: r.order):
-        bare = route.path[1:] if route.path.startswith("/") else route.path
+        bare = route.path.removeprefix("/")
         segments = tuple(_compile_segment(s) for s in bare.split("/"))
         compiled.append(
             CompiledRoute(
@@ -446,7 +446,7 @@ def _toggle_slash(url: FrontendUrl) -> FrontendUrl | None:
         if not segments:
             return None
     else:
-        segments = url.segments + ((),)
+        segments = (*url.segments, ())
     return FrontendUrl(url.method, url.kind, segments, url.trailing, url.confidence)
 
 
@@ -698,7 +698,7 @@ def _path_tokens(path: str) -> list[tuple[_Token, ...]]:
         out = [[*prefix, *literal, *option] for prefix in out for option in options]
         last = m.end()
     tail = _literal_tokens(path[last:])
-    return [tuple([*prefix, *tail]) for prefix in out]
+    return [(*prefix, *tail) for prefix in out]
 
 
 def _intersects(left: Sequence[_Token], right: Sequence[_Token]) -> bool:

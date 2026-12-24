@@ -3877,7 +3877,7 @@ class CommandResolver:
                     "not_checked", f"{rel} {targets.opaque}, so its targets are not all known", checked=False
                 )
             if mention.overrides and targets.variables:
-                detail = f"the command sets {sorted(mention.overrides)[0]}, and {rel} names targets with variables"
+                detail = f"the command sets {min(mention.overrides)}, and {rel} names targets with variables"
                 return draft.set("not_checked", detail, checked=False)
         if not candidates:
             return draft.set("not_checked", "no makefile where the doc runs it", checked=False)

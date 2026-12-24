@@ -147,7 +147,7 @@ def test_code_watch_covers_every_module_the_server_imports() -> None:
     assert PACKAGE_DIR / "server.py" in loaded
     assert loaded <= watched
     assert loaded <= recorded, "every loaded module has the digest of the bytes it was compiled from"
-    assert {p for p in PACKAGE_DIR.rglob("*.py")} <= watched
+    assert set(PACKAGE_DIR.rglob("*.py")) <= watched
 
 
 def _copy_package(tmp_path: Path) -> Path:
@@ -1047,7 +1047,7 @@ def test_symbol_kind_argument_is_every_symbol_kind_plus_none(server: SimpleNames
     """
     from stack_intel import symbol_resolve
 
-    assert tool_answers._SYMBOL_KINDS == (*symbol_resolve.SYMBOL_KINDS, "none")
+    assert (*symbol_resolve.SYMBOL_KINDS, "none") == tool_answers._SYMBOL_KINDS
     payload = j(mcp_server.symbol_resolve("X", kind=cast("Any", "struct"), output_format="json"))
     assert payload["allowed"] == list(tool_answers._SYMBOL_KINDS)
 
@@ -2590,7 +2590,7 @@ def test_symbol_resolve_names_the_config_read_on_a_broken_config(
 
 
 @pytest.mark.parametrize(
-    "runtime,kind,version,source,installer,shown",
+    ("runtime", "kind", "version", "source", "installer", "shown"),
     [
         ("/usr/bin/node", "node", "26.14.0", "path", "npm", "node 26.14.0 (/usr/bin/node, from PATH)"),
         ("/opt/bun/bin/bun", "bun", "1.4.5", "path", "bun", "bun 1.4.5 (/opt/bun/bin/bun, from PATH; node not found)"),

@@ -1408,7 +1408,7 @@ class DependencyResolver:
             if isinstance(node, _ScopeNode):
                 continue
             for child in ast.iter_child_nodes(node):
-                if isinstance(child, ast.stmt) or isinstance(child, (ast.excepthandler, ast.match_case)):
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
                     stack.append(child)
         out.sort(key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
         return out

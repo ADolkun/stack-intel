@@ -546,7 +546,7 @@ class FactsCache:
         lowered = tuple(cache_key(suffix) for suffix in suffixes)
         for held in (self._entries, self._rows):
             for key in list(held):
-                under = key.startswith(prefix + "/") or key.startswith(prefix + "\\")
+                under = key.startswith((prefix + "/", prefix + "\\"))
                 if under and key.endswith(lowered) and key not in keep:
                     del held[key]
 

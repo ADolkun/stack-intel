@@ -339,7 +339,7 @@ def test_what_the_reader_cannot_settle_is_not_checked(
     ],
 )
 def test_a_package_an_earlier_command_creates_is_not_checked(tmp_path: Path, doc: str) -> None:
-    (ref,) = [ref for ref in _commands(_report(tmp_path, _cargo_repo(**{"README.md": doc})), "README.md")]
+    (ref,) = list(_commands(_report(tmp_path, _cargo_repo(**{"README.md": doc})), "README.md"))
     assert (ref.status, ref.detail) == ("not_checked", "an earlier command of the doc may create it")
 
 

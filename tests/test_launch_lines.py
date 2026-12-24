@@ -175,7 +175,7 @@ class Warmed:
 
 
 @pytest.fixture(scope="module")
-def warmed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Warmed]:
+def warmed(tmp_path_factory: pytest.TempPathFactory) -> Warmed:
     """A cold cache warmed by the SessionStart line alone: it returns at once and fetches in the background,
     which ends by writing the record. Then one more SessionStart, unchecked, so that no checked hook is the
     first to run: on a macOS runner in its first minutes (load average above 100) the first one makes the
@@ -201,7 +201,7 @@ def warmed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Warmed]:
     inode = record.stat().st_ino
     uv.hook("SessionStart", "first-run")
     _settled(record, inode)
-    yield Warmed(uv, took, out)
+    return Warmed(uv, took, out)
 
 
 @needs_wheel

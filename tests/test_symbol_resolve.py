@@ -837,10 +837,9 @@ def test_corpus_b_components_and_corpus_c_jsx(symbols: Repo) -> None:
     kinds = {n: k for n, k, *_ in _decls(symbols, "corpus/b.tsx")}
     assert {
         n: kinds[n] for n in ("MemoComp", "MemoArrow", "FwdComp", "FwdNs", "NamedDefault", "LongComponent", "Guarded")
-    } == {
-        n: "component"
-        for n in ("MemoComp", "MemoArrow", "FwdComp", "FwdNs", "NamedDefault", "LongComponent", "Guarded")
-    }
+    } == dict.fromkeys(
+        ("MemoComp", "MemoArrow", "FwdComp", "FwdNs", "NamedDefault", "LongComponent", "Guarded"), "component"
+    )
     assert {n: kinds[n] for n in ("Generic", "Satisfied", "Render")} == {
         "Generic": "component",
         "Satisfied": "component",
@@ -2051,9 +2050,9 @@ def test_a_protocol_method_candidate_is_labelled_and_lists_no_matches(protocol_r
 
 
 def test_a_protocol_match_carries_the_protocol_id_and_method_location(protocol_repo: Repo) -> None:
-    [match] = [c for c in protocol_repo.resolve("fetch", side="backend").candidates if c.container == "Matching"][
-        0
-    ].protocols
+    [match] = next(
+        c for c in protocol_repo.resolve("fetch", side="backend").candidates if c.container == "Matching"
+    ).protocols
     assert (match.name, match.id, match.file, match.line) == (
         "Gateway",
         "service_backend.gateway:Gateway",
@@ -2063,7 +2062,7 @@ def test_a_protocol_match_carries_the_protocol_id_and_method_location(protocol_r
 
 
 def test_only_methods_are_annotated(protocol_repo: Repo) -> None:
-    [gateway] = [c for c in protocol_repo.resolve("Gateway", side="backend").candidates]
+    [gateway] = list(protocol_repo.resolve("Gateway", side="backend").candidates)
     assert (gateway.kind, gateway.protocol_method, gateway.protocols) == ("interface", False, [])
 
 
@@ -2118,9 +2117,9 @@ def test_nested_classes_are_owners_with_dotted_qualnames(protocol_repo: Repo) ->
     fetch = _matches(protocol_repo, "fetch")
     assert fetch["Outer.Inner"] == ["Gateway:7"]
     assert fetch["Outer"] == [], "Outer.fetch is not Outer.Inner.fetch"
-    [match] = [c for c in protocol_repo.resolve("ping", side="backend").candidates if c.container == "Pinger"][
-        0
-    ].protocols
+    [match] = next(
+        c for c in protocol_repo.resolve("ping", side="backend").candidates if c.container == "Pinger"
+    ).protocols
     assert (match.name, match.id) == ("NestedGateway", "service_backend.gateway:Namespace.NestedGateway")
 
 
@@ -2158,13 +2157,13 @@ def test_the_two_arms_of_an_if_type_checking_are_two_classes(protocol_repo: Repo
 def test_an_edited_file_is_indexed_again_and_its_matches_change(protocol_repo: Repo) -> None:
     path = protocol_repo.root / "backend/service_backend/solo.py"
     before = protocol_repo.resolve("fetch", side="backend")
-    reexported = [c for c in before.candidates if c.container == "ReexportedBase"][0]
+    reexported = next(c for c in before.candidates if c.container == "ReexportedBase")
     assert [(m.name, m.match) for m in reexported.protocols] == [("Gateway", "structural")]
     stat = path.stat()
     path.write_text("class Solo:\n    def store(self, item): ...\n", encoding="utf-8")
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000_000))
     after = protocol_repo.resolve("fetch", side="backend")
-    reexported = [c for c in after.candidates if c.container == "ReexportedBase"][0]
+    reexported = next(c for c in after.candidates if c.container == "ReexportedBase")
     # Solo lost `name`; the base resolves only through the unique-name guess, so `name` may still come from it.
     assert [(m.name, m.match) for m in reexported.protocols] == [("Gateway", "undecided")]
 

@@ -100,7 +100,7 @@ def _client(client: ClientSpec) -> Iterator[str]:
     yield _line("kind", client.kind)
     for key in _CLIENT_KEYS[client.kind]:
         value = getattr(client, key)
-        if value is None or _CLIENT_DEFAULTS.get(key, None) == value:
+        if value is None or _CLIENT_DEFAULTS.get(key) == value:
             continue
         if key == "export" and client.package is not None and value == "default":
             continue

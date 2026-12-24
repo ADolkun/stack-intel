@@ -469,7 +469,7 @@ def test_a_package_json_nested_too_deeply_to_parse_is_unreadable(monkeypatch: py
 
 
 def _manifest(name: str | None, *scripts: str, workspaces: object = None) -> str:
-    body: dict[str, object] = {"scripts": {script: "true" for script in scripts}}
+    body: dict[str, object] = {"scripts": dict.fromkeys(scripts, "true")}
     if name is not None:
         body["name"] = name
     if workspaces is not None:
@@ -1301,7 +1301,7 @@ def test_a_named_directory_file_nothing_earlier_creates_is_missing(tmp_path: Pat
     [("bun", "touch gone.ts"), ("uv run", "touch gone.py"), ("node", "touch gone.js")],
 )
 def test_each_runner_honours_an_earlier_creation(tmp_path: Path, runner: str, creator: str) -> None:
-    file = creator.split()[-1]
+    file = creator.rsplit(maxsplit=1)[-1]
     text = f"```sh\n{creator}\ncd server && {runner} {file}\n```"
     assert _command_statuses(tmp_path, SERVER, text)[-1][1] == "not_checked"
 

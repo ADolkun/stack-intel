@@ -597,7 +597,7 @@ def test_an_interface_property_the_index_does_not_hold(ask: Callable[..., nav.Na
     ]
     # Typed `Account | { display_name: number }`: one of two definitions.
     assert residual(answer, "not_proven", "several_definitions") == [("web/src/lib/shapes.ts", 31, 62)]
-    assert lines(tuple(r for r in answer.residuals if r.reason == "another_definition")[0].sites) == {
+    assert lines(next(r for r in answer.residuals if r.reason == "another_definition").sites) == {
         ("web/src/lib/shapes.ts", 26),  # a parameter of the same name
         ("web/src/lib/shapes.ts", 31),  # the other member of the union's type
         ("web/src/lib/shapes.ts", 32),  # an untyped object
@@ -1783,7 +1783,7 @@ def test_the_words_of_another_name_are_counted_too(
     fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, change: Callable[[dict], object], said: str
 ) -> None:
     root = fresh(SCHEMA)
-    tamper(monkeypatch, lambda response: change(rows(response, "src/schema-use.ts")) and response or response)
+    tamper(monkeypatch, lambda response: (change(rows(response, "src/schema-use.ts")) and response) or response)
     answer = asker(root)("User", at="src/schema.ts:1")
     assert answer.status == "not_proven"
     assert answer.sites == ()

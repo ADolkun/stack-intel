@@ -1041,7 +1041,7 @@ def _counted(
                 continue
             dist = importlib.metadata.PathDistribution(info)
             fields = dist.metadata
-            raw_name, version = (fields[key] if key in fields else None for key in ("Name", "Version"))
+            raw_name, version = (fields.get(key, None) for key in ("Name", "Version"))
             if not isinstance(raw_name, str) or not isinstance(version, str):
                 continue
             name = _normalized(raw_name)
@@ -1106,8 +1106,7 @@ def load_env_file(path: Path) -> int:
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        if line.startswith("export "):
-            line = line[len("export ") :]
+        line = line.removeprefix("export ")
         key, _, value = line.partition("=")
         key = key.strip()
         value = value.strip()

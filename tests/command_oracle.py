@@ -212,7 +212,7 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
 
 def _names(found: str, name: str) -> bool:
     """The name in the tool's error is the mention's: just writes a module path ``db nope`` or ``db::nope``."""
-    return found == name or found.split()[-1] == name
+    return found == name or found.rsplit(maxsplit=1)[-1] == name
 
 
 def _layouts(base: Path, layouts: tuple[Layout, ...], config: Any, env: Mapping[str, str], failures: list[str]) -> int:

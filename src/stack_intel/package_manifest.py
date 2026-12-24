@@ -34,7 +34,7 @@ def ordered_scripts(rel: str, data: bytes) -> list[Target] | Unreadable:
     return [Target(name) for name in scripts] if isinstance(scripts, dict) else []
 
 
-def package_manager_field(rel: str, data: bytes) -> str | None | Unreadable:
+def package_manager_field(rel: str, data: bytes) -> str | Unreadable | None:
     """The package manager the manifest's ``packageManager`` names (``bun@1.4.5`` is ``bun``), None without one."""
     try:
         manifest = json.loads(data)

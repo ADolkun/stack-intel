@@ -341,7 +341,7 @@ FRAMEWORK_PATHS = frozenset({"/docs", "/redoc", "/openapi.json", "/docs/oauth2-r
 
 
 def _trim_route_path(raw: str) -> str:
-    depth = {opener: 0 for opener in _CLOSERS.values()}
+    depth = dict.fromkeys(_CLOSERS.values(), 0)
     end = len(raw)
     for index, ch in enumerate(raw):
         if ch in depth:
@@ -678,7 +678,7 @@ class NextAppPages:
                 dirs = rel[len(prefix) :].split("/")[:-1]
                 segments = page_route_segments(dirs)
                 if segments is not None:
-                    display = "/" + "/".join(seg for seg in dirs if not (seg.startswith("(") or seg.startswith("@")))
+                    display = "/" + "/".join(seg for seg in dirs if not (seg.startswith(("(", "@"))))
                     found.append(FrontendPage(segments, display, rel))
         return PageSet((*found, *public))
 
@@ -1230,7 +1230,7 @@ def path_variants(path: str, extensions: frozenset[str] = KNOWN_EXTENSIONS) -> l
 def normalize_repo_path(path: str) -> str | None:
     """POSIX-normalized repo-relative path, or None when it escapes the repository."""
     normalized = posixpath.normpath(path)
-    if normalized == "." or normalized.startswith("../") or normalized == ".." or normalized.startswith("/"):
+    if normalized == "." or normalized.startswith(("../", "/")) or normalized == "..":
         return None
     return normalized
 

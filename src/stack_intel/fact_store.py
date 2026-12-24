@@ -787,7 +787,6 @@ def _expect(kind: type) -> Decoder:
 def _decode_none(data: Any) -> None:
     if data is not None:
         raise TypeError(f"expected null, got {type(data).__name__}")
-    return None
 
 
 def _items(data: Any) -> Iterator[Any]:
@@ -804,7 +803,7 @@ def _strings(data: Any) -> list[str]:
 
 def _json_dict(data: Any) -> dict:
     """An untyped ``dict`` field: JSON values as they are."""
-    return {key: value for key, value in (_pair(item) for item in _items(data))}
+    return dict(_pair(item) for item in _items(data))
 
 
 def _pair(data: Any) -> tuple[Any, Any]:

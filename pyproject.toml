@@ -101,19 +101,51 @@ extend-exclude = [".standards"]
 "src/stack_intel/oracles/fastapi_oracle.py" = "py310"
 
 [tool.ruff.lint]
-select = [
-    "E4", "E7", "E9", "F", "I", "B", "UP", "PLE",
-    "ASYNC", "DTZ", "T10", "LOG", "G", "ICN", "INT", "PGH", "Q", "RSE", "TID", "YTT", "FA", "TD", "FIX",
-    "S602", "S608", "RUF100",
+select = ["ALL"]
+ignore = [
+    # Where the shared rules (.standards/rules.toml) differ from ruff's `ALL`:
+    "COM812",  # The formatter owns trailing commas.
+    "CPY001",  # The licence lives in LICENSE, not in per-file headers.
+    "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107",  # Docstrings only where they add something.
+    "D203", "D213",  # Each contradicts a rule that stays (D211, D212).
+    "EM101", "EM102", "TRY003",  # An error carries its message at the raise site.
+    "RUF001", "RUF002", "RUF003",  # Text in other scripts is data.
+    "S603",  # Subprocess calls pass an argv list; S602 and S604 still refuse shell=True.
+    "TC001", "TC002", "TC003",  # Annotations are read at run time, so imports stay real.
+    # Dropped from the shared set: none is about what the code does.
+    "D205", "D401", "FURB157", "PLR2004", "SIM905",
+    # Limits on size hold on new lines only: splitting an old function changes its logic.
+    "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
+    # Not met by the old code yet; the run on added lines checks them.
+    "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001", "ARG002",
+    "ARG005", "BLE001", "D301", "D400", "D403", "D404", "D415", "E501", "ERA001", "EXE001", "FBT001", "FBT002",
+    "FBT003", "N802", "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603",
+    "PLW1510", "PLW2901", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109",
+    "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211",
+    "PYI034", "RET504", "RUF005", "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "S102", "S104", "S105", "S110",
+    "S302", "S310", "S506", "S607", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201",
+    "TRY004", "TRY300", "TRY301",
 ]
-# Families that only the run on added lines checks (.standards/new_lines.py): without this, RUF100 calls a `noqa`
+# The rules that only the run on added lines checks (.standards/new_lines.py): without this, RUF100 calls a `noqa`
 # for one of them unused.
 external = [
-    "A0", "AIR", "ANN", "ARG", "BLE", "C4", "C90", "COM", "D1", "D2", "D3", "D4", "DJ", "DOC", "EM", "E1", "E2", "E3", "E5", "ERA",
-    "EXE", "FAST", "FBT", "FLY", "FURB", "INP", "ISC", "N", "NPY", "PD", "PERF", "PIE", "PLC", "PLR", "PLW", "PT", "PYI",
-    "RET", "RUF0", "RUF2", "S1", "S2", "S3", "S4", "S5", "S601", "S603", "S604", "S605", "S606", "S607", "S609", "S61",
-    "S7", "SIM", "SLF", "SLOT", "T20", "TC", "TRY", "W",
+    "C90", "PLR09", "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001",
+    "ARG002", "ARG005", "BLE001", "D301", "D400", "D403", "D404", "D415", "E501", "ERA001", "EXE001", "FBT001",
+    "FBT002", "FBT003", "N802", "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108",
+    "PLW0603", "PLW1510", "PLW2901", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108",
+    "PTH109", "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208",
+    "PTH211", "PYI034", "RET504", "RUF005", "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "S102", "S104", "S105",
+    "S110", "S302", "S310", "S506", "S607", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000",
+    "T201", "TRY004", "TRY300", "TRY301",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# An assert in the package states what the type checker cannot see.
+"src/**" = ["S101"]
+# A tool's docstring is its description over MCP, byte for byte.
+"src/stack_intel/server.py" = ["D413"]
+"**/tests/**" = ["ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001"]
+"**/scripts/**" = ["INP001", "T201"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["stack_intel"]

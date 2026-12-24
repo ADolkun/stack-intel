@@ -304,6 +304,7 @@ def di_deps(
         match: "exact" (default), "suffix", "contains", or "auto".
         limit: Max rows; default 50, null for every row.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -353,6 +354,7 @@ def di_reverse(
         detail: One full line per route (handler, file:line and how it reaches
             the dependency) instead of compact rows.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -401,6 +403,7 @@ def route_match(
         limit: Max rows; default 50, null for every row.
         consumers: Also who uses each matched call's function (slower).
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -510,6 +513,7 @@ def route_unmatched(
         side: "backend", "frontend", or "both" (default).
         limit: Max rows per side; default 50, null for every row.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -552,6 +556,7 @@ def jsx_usage(
         include_self_close: Include `<Foo />` usages. Default true.
         include_tests: Include test, spec and mock files. Default false.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -608,6 +613,7 @@ def symbol_resolve(
             "both" (default).
         limit: Max rows; default 20, null for every row.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -655,6 +661,7 @@ def symbol_refs(
         side: "backend", "frontend" or "both" (default).
         limit: Files or callers listed; default 12, null for all.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -699,6 +706,7 @@ def protocol_implementers(
             Protocols, or filters the listing.
         limit: Max rows per list; default 20, null for every row.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -740,6 +748,7 @@ def registry_lookup(
         registry: The name of one [[registries]] entry; default all.
         limit: Max rows per list; default 50, null for every row.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:
@@ -790,6 +799,7 @@ def doc_refs(
         doc: A Markdown doc ("docs/items.md").
         limit: Max rows per list; default 50, null for every row.
         output_format: "text" (default) or "json".
+
     """
 
     def body() -> str:

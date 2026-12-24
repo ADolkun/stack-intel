@@ -289,7 +289,7 @@ def test_tests_that_build_their_own_app_leave_the_backend_proven(isolated: Path)
 
 def test_an_examples_directory_with_its_own_app_is_left_out(isolated: Path) -> None:
     repo = package_backend(isolated / "repo", **{"examples/hello.py": SERVED_APP})
-    finding, notes = left_out(repo)
+    finding, _notes = left_out(repo)
     assert len(finding.candidates) == 2
     assert "2 FastAPI apps or import roots fit" in finding.reason
 

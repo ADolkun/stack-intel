@@ -143,7 +143,7 @@ def test_init_sets_each_shape_up_once_and_the_check_passes(
 
     assert init(repo) == 0
     first = capsys.readouterr().out
-    assert re.search(r"^Wrote \d+ files\n", first, re.M)
+    assert re.search(r"^Wrote \d+ files\n", first, re.MULTILINE)
     assert "\nThe git hooks are on in this clone (init ran lefthook install).\n" in first
     after = snapshot(repo)
     assert init(repo) == 0

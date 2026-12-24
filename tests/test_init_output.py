@@ -507,7 +507,7 @@ def test_a_repository_with_left_out_tables_and_a_hook_manager(
 ) -> None:
     fake_lefthook(with_toolchain, monkeypatch)
     repo = shop(with_toolchain / "shop")
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == SHOP
 
@@ -547,7 +547,7 @@ Next
 def test_a_kept_config_with_nothing_to_write(with_toolchain: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = notes_app(with_toolchain / "notes-app")
     assert run(repo, capsys, "--yes")[0] == 0
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == KEPT
 
@@ -594,7 +594,7 @@ def test_a_dry_run(with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys
     fake_lefthook(with_toolchain, monkeypatch)
     repo = shop(with_toolchain / "shop")
     before = snapshot(repo)
-    code, out, err = run(repo, capsys, "--dry-run")
+    code, out, _err = run(repo, capsys, "--dry-run")
     assert code == 0
     assert snapshot(repo) == before
     assert out == DRY_RUN
@@ -705,7 +705,7 @@ Next
 def test_a_check_that_finds_problems(with_toolchain: Path, capsys: pytest.CaptureFixture[str]) -> None:
     missing = "".join(f"- [{n}](./m{n}.md)\n" for n in range(1, 13))
     repo = notes_app(with_toolchain / "notes-app", **{"docs/guide.md": f"# Guide\n\n{missing}"})
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == PROBLEMS
 
@@ -740,7 +740,7 @@ Next
 def test_pieces_that_are_not_in_the_repository(with_toolchain: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = notes_app(with_toolchain / "notes-app")
     assert run(repo, capsys, "--yes", "--skip", "mcp,hooks")[0] == 0
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == NOT_IN_THE_REPOSITORY
 
@@ -783,7 +783,7 @@ def test_git_hooks_are_set_up_once_this_clone_has_them(
     repo = notes_app(with_toolchain / "notes-app")
     assert run(repo, capsys, "--yes", "--skip", "mcp,hooks")[0] == 0
     install_pre_commit_hooks(repo, "pre-commit", "pre-push")
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == NOT_IN_THE_REPOSITORY_WITH_THE_HOOKS
 
@@ -877,7 +877,7 @@ def test_a_launcher_that_does_not_start(
     error = "uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
     monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof(error=error))
     repo = notes_app(with_toolchain / "notes-app")
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == LAUNCHER_DOES_NOT_START
 
@@ -889,7 +889,7 @@ def test_an_offline_rerun_after_a_full_setup_leaves_what_is_there_as_it_is(
     assert run(repo, capsys, "--yes")[0] == 0
     error = "uv is offline (UV_OFFLINE is set) and has no copy of the latest release"
     monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof(error=error))
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == OFFLINE_RERUN
 
@@ -901,7 +901,7 @@ def test_skipping_ci_leaves_the_workflow_that_is_there_as_it_is(
     subprocess.run(["git", "remote", "add", "origin", "https://github.com/acme/notes.git"], cwd=repo, check=True)
     assert run(repo, capsys, "--yes")[0] == 0
     assert (repo / ".github/workflows/stack-intel.yml").exists()
-    code, out, err = run(repo, capsys, "--yes", "--skip", "ci")
+    code, out, _err = run(repo, capsys, "--yes", "--skip", "ci")
     assert code == 0
     assert out == SKIPPED_CI
 
@@ -1024,7 +1024,7 @@ def test_a_kept_config_gets_what_it_lacks_with_its_toml(
 ) -> None:
     repo = notes_app(with_toolchain / "notes-app", **ROUTES_UNDER_API, **{CONFIG_REL: DOCS_ONLY})
     before = snapshot(repo)[CONFIG_REL]
-    code, out, err = run(repo, capsys, "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    code, out, _err = run(repo, capsys, "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci")
     assert code == 0
     assert snapshot(repo)[CONFIG_REL] == before
     assert out == KEPT_WITH_SUGGESTIONS
@@ -1085,7 +1085,7 @@ def test_a_kept_config_without_docs_has_no_route_prefix_row(
     with_toolchain: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = notes_app(with_toolchain / "notes-app", **ROUTES_UNDER_API, **{CONFIG_REL: "[agents]\nstrict = true\n"})
-    code, out, err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    code, out, _err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
     assert code == 0
     assert out == KEPT_WITHOUT_DOCS
     assert "route prefixes" not in out
@@ -1146,7 +1146,7 @@ def test_candidates_that_describe_alike_show_their_toml(
             "web/tsconfig.b.json": options,
         },
     )
-    code, out, err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    code, out, _err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
     assert code == 0
     assert out == LOOK_ALIKE
 
@@ -1284,7 +1284,7 @@ def test_a_dry_run_with_verbose_adds_the_details_and_each_candidate_as_toml(
 ) -> None:
     fake_lefthook(with_toolchain, monkeypatch)
     repo = shop(with_toolchain / "shop")
-    code, out, err = run(repo, capsys, "--dry-run", "--verbose")
+    code, out, _err = run(repo, capsys, "--dry-run", "--verbose")
     assert code == 0
     assert re.sub(r"\b(?:node|bun) \d[\d.]*", "<runtime>", out) == VERBOSE
 
@@ -1332,6 +1332,6 @@ def test_an_upgrade_that_rewrites_the_launchers(
     assert run(repo, capsys, "--yes")[0] == 0
     monkeypatch.setattr(launcher, "python_for", python_for)
     monkeypatch.setattr(launcher, "running_version", lambda: "1.1.0")
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == UPGRADE

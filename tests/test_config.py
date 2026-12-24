@@ -369,7 +369,7 @@ def test_the_capture_table_reads_its_file_and_a_sorted_environment() -> None:
 
 
 @pytest.mark.parametrize(
-    "table,expected",
+    ("table", "expected"),
     [
         ("", "missing required key 'python' in [backend.capture]"),
         ('python = "/abs/python"', "'python' in [backend.capture] must be a repository-relative path"),
@@ -404,7 +404,7 @@ def test_missing_required_keys_are_named() -> None:
 
 
 @pytest.mark.parametrize(
-    "text,expected",
+    ("text", "expected"),
     [
         (with_section("backend", "lock = 3"), "'lock' in [backend] must be a non-empty string"),
         (with_section("backend", 'lock = "/abs/uv.lock"'), "'lock' in [backend] must be a repository-relative path"),

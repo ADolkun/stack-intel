@@ -1787,7 +1787,7 @@ def test_camel_case_humps() -> None:
 
 
 def _manifest(*scripts: str) -> str:
-    return json.dumps({"name": "pkg", "scripts": {name: "true" for name in scripts}})
+    return json.dumps({"name": "pkg", "scripts": dict.fromkeys(scripts, "true")})
 
 
 FRONTEND_MANIFEST = {"frontend/package.json": _manifest("build", "lint:fix", "test", "start")}
@@ -2786,7 +2786,7 @@ def test_path_roots_follow_the_backend_and_frontend_layout() -> None:
 )
 def test_path_roots_leave_out_the_repository_root(layout: str, roots: list[tuple[str, str]]) -> None:
     config = parse_config(layout + '[docs]\nscope = ["docs/**/*.md"]\n')
-    cfg = DocRefsConfig.from_config(config, Path("."))
+    cfg = DocRefsConfig.from_config(config, Path())
     assert [(r.prefix, r.name) for r in cfg.path_roots] == roots
 
 
@@ -3754,7 +3754,7 @@ def test_output_a_command_writes_after_a_cd_is_skipped(tmp_path: Path, monkeypat
     report = _checkout_report(tmp_path, monkeypatch, files)
     outside = "its first directory is not in the directory the command runs in"
     got = [(r.text, r.status, r.detail) for r in refs(report, "docs/guide.md", "path")]
-    assert [row for row in got if row[0] not in ("services/api",)] == [
+    assert [row for row in got if row[0] != "services/api"] == [
         ("out/data.json", "skipped", outside),
         ("results/run.csv", "skipped", outside),
         ("build/app.js", "skipped", outside),
@@ -4222,7 +4222,7 @@ def test_a_path_in_a_sentence_that_places_it_in_another_repository_is_not_checke
 )
 def test_other_sentences_keep_checking_the_path(tmp_path: Path, markdown: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doc_refs, "remote_slugs", lambda root: frozenset({"github.com/me/this"}))
-    status, detail = other_repository_status(tmp_path, markdown)
+    status, _detail = other_repository_status(tmp_path, markdown)
     assert status == "missing"
 
 
@@ -4478,7 +4478,7 @@ def test_a_root_catch_all_is_the_last_resort_for_a_route_mention(
 ) -> None:
     found = catch_all_route(tmp_path, mention)
     assert (found.status, found.target, found.detail) == (status, target, detail)
-    assert found.checked is (status not in ("not_checked",))
+    assert found.checked is (status != "not_checked")
 
 
 @pytest.mark.parametrize(
