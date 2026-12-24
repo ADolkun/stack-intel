@@ -214,8 +214,8 @@ def test_doc_sync_writes_nothing_outside_the_markers_and_keeps_bom_and_crlf(tmp_
     assert b"\r\n" in after
     assert after.replace(b"\r\n", b"").count(b"\n") == 0
     kept = after
-    for kind in REGIONS:
-        begin, end = BEGIN.format(REGIONS[kind]).encode(), END.format(kind).encode()
+    for kind, region in REGIONS.items():
+        begin, end = BEGIN.format(region).encode(), END.format(kind).encode()
         kept = kept.replace(kept.split(begin)[1].split(end)[0], b"\r\n")
     assert kept == doc
 
