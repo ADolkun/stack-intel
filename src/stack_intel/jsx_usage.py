@@ -275,7 +275,9 @@ def _unavailable(problem: ToolchainProblem, *, as_json: bool) -> int:
     return 2
 
 
-def _document(diagnostics: list[Problem], limitations: list[Problem], key: str, rows: list) -> str:
+def _document(
+    diagnostics: list[Problem], limitations: list[Problem], key: str, rows: list[JsxElementRow] | list[JsxUsage]
+) -> str:
     return json.dumps(
         {
             "schema_version": SCHEMA_VERSION,

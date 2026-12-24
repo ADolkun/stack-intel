@@ -539,8 +539,12 @@ def _audit(argv: Sequence[str] | None) -> int:
         except AuditError as exc:
             print(f"audit-verdicts: {exc}", file=sys.stderr)
             return 2
+
+        def audit(entry: CorpusEntry) -> RepoResult:
+            return audit_repo(entry, sides, work, default_config)
+
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            results = list(pool.map(lambda e: audit_repo(e, sides, work, default_config), entries))
+            results = list(pool.map(audit, entries))
     finally:
         for side in made.values():
             if not _run_ok(["git", "-C", SCRIPT_REPO, "worktree", "remove", "--force", side.checkout]):

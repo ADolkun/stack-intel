@@ -608,7 +608,7 @@ def test_frontend_unavailable_does_not_repeat_a_fix_the_message_carries() -> Non
 def test_route_frontend_missing_body_lists_routes_without_an_orphan_heading() -> None:
     result = queries.RouteFrontendMissing(
         query=queries.RouteQuery(path="/v", handler=None, frontend_func=None, match="exact"),
-        backend=queries.Page([{"method": "GET", "path": "/v", "handler": "v", "file": "b.py", "line": 3}], 1, 0),
+        backend=queries.Page([backend_side("GET", "/v", "v", file="b.py", line=3)], 1, 0),
         frontend_problem="node not found (missing: node). Fix: install node",
     )
     body = presenters.route_match(result)

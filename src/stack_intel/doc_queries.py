@@ -16,14 +16,18 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
 from stack_intel import doc_rules
 from stack_intel.code_paths import is_under
 from stack_intel.problems import limitation
 from stack_intel.queries import DOC_ROUTE_KINDS, DOCS, AnswerScope, Page, Relevance, page, problem_dicts, relevance_of
+from stack_intel.result_types import ProblemDict
+
+if TYPE_CHECKING:
+    from stack_intel.doc_report import DocReport, Reference
 
 
 @dataclass(frozen=True)
@@ -66,8 +70,8 @@ class DocCheck:
     reference_count: int
     checked_count: int
     complete: bool
-    diagnostics: list[dict]
-    limitations: list[dict]
+    diagnostics: Sequence[Mapping[str, object]]
+    limitations: Sequence[Mapping[str, object]]
     docs_configured: bool = True
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
     agent_files: AgentFiles = AgentFiles()
@@ -91,7 +95,7 @@ class DocCheck:
         return Relevance(tuple(self.limitations), flags)
 
 
-def _report_problems(report: Any, extra: Iterable[Any] = ()) -> tuple[list[dict], list[dict]]:
+def _report_problems(report: DocReport, extra: Iterable[Any] = ()) -> tuple[list[ProblemDict], list[ProblemDict]]:
     """(diagnostics, limitations) of ``report``, with ``extra`` problems sorted
     into the two by their ``category``. ``report.route_limitations`` holds only
     route gaps: the runtime filters the DI limitations before the report is
@@ -102,12 +106,12 @@ def _report_problems(report: Any, extra: Iterable[Any] = ()) -> tuple[list[dict]
     limitations = [
         *problem_dicts(report.limitations),
         *(p for p in added if not p.get("category")),
-        *(dict(lim) for lim in report.route_limitations),
+        *(cast("ProblemDict", dict(lim)) for lim in report.route_limitations),
     ]
     return diagnostics, limitations
 
 
-def _docs_not_configured(config_path: str | None) -> dict:
+def _docs_not_configured(config_path: str | None) -> ProblemDict:
     note = limitation(
         "not_configured",
         stage=doc_rules.STAGE,
@@ -118,7 +122,7 @@ def _docs_not_configured(config_path: str | None) -> dict:
     return problem_dicts([note])[0]
 
 
-def _outside_home(ref: Any) -> bool:
+def _outside_home(ref: Reference) -> bool:
     return ref.detail in (doc_rules.HOME_UNMAPPED, doc_rules.HOME_OTHER_USER)
 
 
@@ -132,7 +136,7 @@ def _counts(references: Iterable[Any]) -> dict[str, dict[str, int]]:
 
 
 def doc_check(
-    report: Any,
+    report: DocReport | None,
     extra_findings: Iterable[Any] = (),
     *,
     config_path: str | None = None,
@@ -230,6 +234,46 @@ def doc_lookup_needs_frontend(*, file: str | None, symbol: str | None, frontend_
     return symbol is not None or (file is not None and is_under(file, frontend_root))
 
 
+class Definition(TypedDict):
+    """A symbol query's definition (``name`` to ``scope``) or a route query's live route (``method`` to
+    ``library``).
+    """
+
+    kind: str
+    file: str
+    line: int
+    name: NotRequired[str]
+    container: NotRequired[str | None]
+    language: NotRequired[str]
+    scope: NotRequired[str]
+    method: NotRequired[str]
+    path: NotRequired[str]
+    handler: NotRequired[str]
+    library: NotRequired[str]
+
+
+class MentionRow(TypedDict):
+    """A doc's reference, as a lookup lists it."""
+
+    file: str
+    line: int
+    kind: str
+    text: str
+    target: str | None
+    status: str
+    detail: str | None
+    message: str | None
+    fix: str | None
+    checked: bool
+    defined_in: list[str]
+    ambiguous: bool | None
+
+
+class InboundRow(TypedDict):
+    file: str
+    line: int
+
+
 @dataclass(frozen=True)
 class DocRefs:
     """`doc_refs` over a `doc_refs.DocReport`.
@@ -252,14 +296,14 @@ class DocRefs:
     value: str
     method: str | None
     complete: bool
-    diagnostics: list[dict]
-    limitations: list[dict]
-    definitions: Page[dict] | None = None
-    mentions: Page[dict] | None = None
+    diagnostics: Sequence[Mapping[str, object]]
+    limitations: Sequence[Mapping[str, object]]
+    definitions: Page[Definition] | None = None
+    mentions: Page[MentionRow] | None = None
     doc_count: int | None = None
-    links: Page[dict] | None = None
-    references: Page[dict] | None = None
-    inbound: Page[dict] | None = None
+    links: Page[MentionRow] | None = None
+    references: Page[MentionRow] | None = None
+    inbound: Page[InboundRow] | None = None
     reachable: bool | None = None
     reachability_root: str | None = None
     checks: list[str] | None = None
@@ -286,7 +330,7 @@ def _location_file(location: str) -> str:
     return location.rsplit(":", 1)[0]
 
 
-def _ref_row(ref: Any, message: Any, ambiguous: bool | None = None) -> dict[str, Any]:
+def _ref_row(ref: Reference, message: Callable[[Reference], str], *, ambiguous: bool | None = None) -> MentionRow:
     return {
         "file": ref.doc,
         "line": ref.line,
@@ -303,7 +347,7 @@ def _ref_row(ref: Any, message: Any, ambiguous: bool | None = None) -> dict[str,
     }
 
 
-def _ref_order(ref: Any) -> tuple:
+def _ref_order(ref: Reference) -> tuple[str, int, str, str]:
     return (ref.doc, ref.line, ref.kind, ref.text)
 
 
@@ -339,7 +383,7 @@ def _same_route_end(tail: tuple[str, ...], path: tuple[str, ...]) -> bool:
     )
 
 
-def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]) -> tuple[bool, bool | None]:
+def _file_mention(ref: Reference, path: str, nonlocal_defs: frozenset[tuple[str, str]]) -> tuple[bool, bool | None]:
     """(whether ``ref`` mentions the file or directory ``path``, ambiguous).
     A symbol counts only through a definition outside a function body: a
     local variable or parameter (``id``, ``value``) is not what a doc names.
@@ -362,7 +406,7 @@ def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]
     return True, any(not is_under(f, path) for f in files)
 
 
-def _symbol_matches(ref: Any, query: str, locations: frozenset[str]) -> bool:
+def _symbol_matches(ref: Reference, query: str, locations: frozenset[str]) -> bool:
     """A bare query matches the whole name or its first or last part
     (``Appointment`` finds ``Appointment.status``; ``status`` finds it too). A
     dotted query names one attribute of one owner, so it matches that text, a
@@ -403,7 +447,7 @@ def _symbol_definitions(
     query: str,
     bindings: Mapping[str, frozenset[str]] = doc_rules.NO_BINDINGS,
     agent_symbols: Iterable[Any] = (),
-) -> list[dict]:
+) -> list[Definition]:
     """Symbol-table rows for ``query``; a dotted ``Owner.attr`` needs a row
     for ``attr`` whose container and module fit the qualifiers as the check
     resolves them (`doc_rules.qualifiers_match`, with the report's package
@@ -438,7 +482,9 @@ def _symbol_definitions(
     ]
 
 
-def _route_definitions(routes: Iterable[Any], method: str | None, path: str, prefixes: Iterable[str]) -> list[dict]:
+def _route_definitions(
+    routes: Iterable[Any], method: str | None, path: str, prefixes: Iterable[str]
+) -> list[Definition]:
     variants = _path_variants(path, prefixes)
     rows = [
         r
@@ -462,7 +508,7 @@ def _route_definitions(routes: Iterable[Any], method: str | None, path: str, pre
 
 
 def doc_refs_lookup(
-    report: Any,
+    report: DocReport,
     *,
     file: str | None = None,
     route: str | None = None,
@@ -494,10 +540,10 @@ def doc_refs_lookup(
         return _doc_lookup(report, doc, limit, reference_message, analysis)
 
     method: str | None = None
-    definitions: list[dict] | None = None
+    definitions: list[Definition] | None = None
     owners: list[str] | None = None
     not_analyzed: str | None = None
-    rows: list[dict] = []
+    rows: list[MentionRow] = []
     refs = sorted(report.references(), key=_ref_order)
     config = report.config
     if file is not None:
@@ -508,7 +554,7 @@ def doc_refs_lookup(
         for ref in refs:
             hit, ambiguous = _file_mention(ref, file, nonlocal_defs)
             if hit:
-                rows.append(_ref_row(ref, reference_message, ambiguous))
+                rows.append(_ref_row(ref, reference_message, ambiguous=ambiguous))
     elif route is not None:
         parsed = parse_doc_route(route)
         if parsed is None:
@@ -556,12 +602,18 @@ def doc_refs_lookup(
     )
 
 
-def _doc_lookup(report: Any, doc: str, limit: int | None, message: Any, analysis: Mapping[str, Any]) -> DocRefs:
+def _doc_lookup(
+    report: DocReport,
+    doc: str,
+    limit: int | None,
+    message: Callable[[Reference], str],
+    analysis: Mapping[str, Any],
+) -> DocRefs:
     entry = report.docs.get(doc)
     references = list(entry.references) if entry is not None else []
     links = [_ref_row(ref, message) for ref in references if ref.kind == "link"]
     code = [_ref_row(ref, message) for ref in references if ref.kind != "link"]
-    inbound = [{"file": source, "line": line} for source, line in report.inbound.get(doc, ())]
+    inbound: list[InboundRow] = [{"file": source, "line": line} for source, line in report.inbound.get(doc, ())]
     config = report.config
     return DocRefs(
         kind="doc",

@@ -1973,6 +1973,22 @@ def _route_stages(draft: Draft, variants: Sequence[tuple[str, ...]], stages: Seq
     return None
 
 
+def _no_detail(_rows: Sequence[RouteRow]) -> None:
+    return None
+
+
+def _start_of_route(_rows: Sequence[RouteRow]) -> str:
+    return "the start of a live route"
+
+
+def _fits_by_word(rows: Sequence[RouteRow]) -> str:
+    return f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter"
+
+
+def _ends_by_word(rows: Sequence[RouteRow]) -> str:
+    return f"only {' or '.join(sorted({r.path for r in rows}))} ends that way, by a word in a parameter"
+
+
 def _served(rows: Sequence[RouteRow]) -> str:
     return "served: " + ", ".join(sorted({r.method for r in rows}))
 
@@ -2385,7 +2401,7 @@ class RouteResolver:
         # so explicitly, also with a method (`GET /appointments/*`).
         wild = bool(segments) and segments[-1] == WILD
         exact_stages = (
-            _RouteStage(True, self.live_routes, fits, "ok", lambda rows: None),
+            _RouteStage(True, self.live_routes, fits, "ok", _no_detail),  # noqa: FBT003 -- a stage row, read by position
             _RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),
         )
         found = _route_stages(draft, written, exact_stages)
@@ -2407,9 +2423,7 @@ class RouteResolver:
         if found is not None:
             return found
         variants = [*written, *added]
-        starts = _RouteStage(
-            method is None or wild, self.live_routes, prefix, "prefix", lambda rows: "the start of a live route"
-        )
+        starts = _RouteStage(method is None or wild, self.live_routes, prefix, "prefix", _start_of_route)
         hidden = bool(self.gaps or self.mounts)
         found = _route_stages(
             draft,
@@ -2420,7 +2434,7 @@ class RouteResolver:
                     self.live_routes,
                     weak,
                     "weak_param",
-                    lambda rows: f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter",
+                    _fits_by_word,
                 ),
                 # A hidden include may mount the unmounted router elsewhere, after which a mention that starts a
                 # live route is that start: the live routes decide first then.
@@ -2520,9 +2534,7 @@ class RouteResolver:
                     self.live_routes,
                     weak,
                     "weak_param",
-                    lambda rows: (
-                        f"only {' or '.join(sorted({r.path for r in rows}))} ends that way, by a word in a parameter"
-                    ),
+                    _ends_by_word,
                 ),
                 _RouteStage(True, ctx.unmounted, fits, "unmounted", _unmounted),
             ),
@@ -4323,7 +4335,7 @@ class CommandResolver:
     def _just_repo(self) -> JustProject:
         if self._just_project is None:
             repo = self.ctx.repo
-            on_disk = functools.cache(lambda directory: repo.named_in(directory, JUSTFILE_LOWER_NAMES))
+            on_disk = functools.cache(functools.partial(repo.named_in, names=JUSTFILE_LOWER_NAMES))
             self._just_project = JustProject(repo.files, repo.tracked, repo.dirs, self.just, on_disk)
         return self._just_project
 
@@ -4431,7 +4443,7 @@ class CommandResolver:
     def _task_repo(self) -> TaskProject:
         if self._task_project is None:
             repo = self.ctx.repo
-            on_disk = functools.cache(lambda directory: repo.named_in(directory, TASK_LOWER_NAMES))
+            on_disk = functools.cache(functools.partial(repo.named_in, names=TASK_LOWER_NAMES))
             self._task_project = TaskProject(repo.files, repo.tracked, repo.dirs, self.task, on_disk)
         return self._task_project
 

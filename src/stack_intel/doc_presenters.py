@@ -7,16 +7,19 @@ docs reply has the same banners and JSON shape as every other tool's.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any
 
 from stack_intel import doc_queries, problems
 from stack_intel.presenters import Body, fit_rows, incomplete_banner, omitted_note
 from stack_intel.queries import Page
 from stack_intel.terminal import printable
 
+if TYPE_CHECKING:
+    from stack_intel.doc_report import Finding
 
-def _finding_line(finding: Any) -> str:
+
+def _finding_line(finding: Finding) -> str:
     fix = f". Fix: {finding.fix}" if finding.fix else ""
     return f"{finding.file}:{finding.line}: {finding.message}{fix}"
 
@@ -75,7 +78,7 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
 _NARROW = "a more specific file, route, symbol or doc"
 
 
-def _doc_ref_line(row: Mapping[str, Any]) -> str:
+def _doc_ref_line(row: Mapping[str, object]) -> str:
     """``  docs/a.md:12  route  GET /x  ok``; a status other than ok carries its detail."""
     detail = f" ({row['detail']})" if row["detail"] and row["status"] != "ok" else ""
     ambiguous = "  [also defined outside it]" if row.get("ambiguous") else ""
@@ -89,7 +92,9 @@ def _page_fields(name: str, rows: Page[Any] | None, *, plural: str | None = None
     return {key: rows.items, f"{name}_count": rows.total, f"{name}_omitted": rows.omitted}
 
 
-def _rows_block(title: str, rows: Page[Any], noun: str, render: Any, budget: int | None = None) -> list[str]:
+def _rows_block[Row](
+    title: str, rows: Page[Row], noun: str, render: Callable[[Row], str], budget: int | None = None
+) -> list[str]:
     shown = fit_rows([render(row) for row in rows.items], budget)
     lines = [f"{title} ({rows.total}):", *shown]
     if len(shown) < rows.total:
@@ -97,7 +102,7 @@ def _rows_block(title: str, rows: Page[Any], noun: str, render: Any, budget: int
     return lines
 
 
-def _definition_line(result: doc_queries.DocRefs, row: Mapping[str, Any]) -> str:
+def _definition_line(result: doc_queries.DocRefs, row: Mapping[str, object]) -> str:
     if result.kind == "route":
         library = f" · {row['library']}" if row.get("library") else ""
         return f"Live route: {row['method']} {row['path']}  {row['handler']}()  [{row['file']}:{row['line']}{library}]"

@@ -53,6 +53,8 @@ _UNPARSE_ERRORS: tuple[type[BaseException], ...] = (RecursionError, ValueError, 
 # A binding inside a conditional block reaches a use only "maybe", unless the
 # use sits in that same block.
 _Block = tuple[int, str]
+# Where a binding sits: statement index, end position, enclosing blocks, and which of them may be skipped.
+_At = tuple[int, tuple[int, int], tuple[_Block, ...], tuple[bool, ...]]
 
 _TYPING_MODULES = frozenset({"typing", "typing_extensions"})
 # Methods that change a list, dict or set in place.
@@ -621,7 +623,9 @@ class ModuleScope:
         else:
             self._by_name.setdefault(name, []).append(bound)
 
-    def _bind_target(self, target: ast.expr, value: ast.expr | None, kind: BindingKind, stmt: ast.stmt, *ctx) -> None:
+    def _bind_target(
+        self, target: ast.expr, value: ast.expr | None, kind: BindingKind, stmt: ast.stmt, *ctx: *_At
+    ) -> None:
         if isinstance(target, ast.Name):
             self._add(target.id, kind, stmt, value, *ctx)
         elif isinstance(target, (ast.Tuple, ast.List)):
@@ -657,7 +661,7 @@ class ModuleScope:
         else:
             self._bind_block_names(stmt, ctx)
 
-    def _bind_assignment(self, stmt: ast.Assign | ast.AnnAssign | ast.AugAssign, ctx: tuple) -> None:
+    def _bind_assignment(self, stmt: ast.Assign | ast.AnnAssign | ast.AugAssign, ctx: _At) -> None:
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 self._bind_target(target, stmt.value, "assign", stmt, *ctx)
@@ -667,7 +671,7 @@ class ModuleScope:
         else:
             self._bind_target(stmt.target, None, "augmented_assign", stmt, *ctx)
 
-    def _bind_import(self, stmt: ast.Import | ast.ImportFrom, ctx: tuple) -> None:
+    def _bind_import(self, stmt: ast.Import | ast.ImportFrom, ctx: _At) -> None:
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 if alias.asname:
@@ -691,7 +695,7 @@ class ModuleScope:
                     imported_name=alias.name,
                 )
 
-    def _bind_block_names(self, stmt: ast.stmt, ctx: tuple) -> None:
+    def _bind_block_names(self, stmt: ast.stmt, ctx: _At) -> None:
         """Names a compound statement binds itself: a loop target, ``with ... as``,
         an ``except ... as`` name, a ``match`` capture.
         """
@@ -713,7 +717,15 @@ class ModuleScope:
                 for capture in _match_captures(case.pattern):
                     self._add(capture[0], "match", capture[1], None, index, _end(case.pattern), cblocks, (*cond, True))
 
-    def _bind_loop_target(self, target: ast.expr, stmt: ast.stmt, index, _end_pos, blocks, cond) -> None:
+    def _bind_loop_target(
+        self,
+        target: ast.expr,
+        stmt: ast.stmt,
+        index: int,
+        _end_pos: tuple[int, int],
+        blocks: tuple[_Block, ...],
+        cond: tuple[bool, ...],
+    ) -> None:
         # The target is bound before the body runs, so uses in the body see it.
         names: list[ast.Name] = []
         _target_names(target, names)

@@ -81,6 +81,9 @@ ERROR_FIELDS: dict[ErrorCode, tuple[str, ...]] = {
 }
 
 
+ProblemDict = DiagnosticDict | LimitationDict
+
+
 class DiApp(TypedDict):
     id: str
     redirect_slashes: bool
@@ -336,6 +339,8 @@ class MatchRow(TypedDict):
 
 BackendOnlyRow = MatchBackendSide
 FrontendOnlyRow = MatchFrontendSide
+# A route in any of the lists DI and routes JSON hold.
+RouteRow = DiRoute | BackendRouteRow | MatchBackendSide
 
 
 class StringSiteDict(TypedDict):
@@ -490,7 +495,7 @@ class RoutesRequest(TypedDict):
     frontend_root: str
     tsconfig: str | None
     files: list[RoutesRequestFile]
-    clients: list[dict]  # config.ClientSpec.as_request()
+    clients: list[dict[str, object]]  # config.ClientSpec.as_request()
     builder_modules: list[str]
     packages: list[str]
     websocket_marker: str
@@ -612,6 +617,45 @@ class RoutesConfigReadsJson(TypedDict):
     probes: list[RoutesConfigProbeJson]
 
 
+class RoutesWrapperJson(TypedDict):
+    """A wrapper of a client the helper proved, answered to ``propose_wrappers``."""
+
+    file: str
+    export: str
+    member: NotRequired[str | None]
+    url_arg: int
+    init_arg: int
+    default_method: str
+    base_path: str
+    via: list[str]
+    line: int
+    endpoint_calls: int
+
+
+class RoutesTemplateJson(TypedDict):
+    export: str
+    member: str
+    url_arg: int
+    init_arg: int
+    default_method: str
+    field: str
+
+
+class RoutesRefusedJson(TypedDict):
+    file: str
+    line: int
+    name: str
+    why: str
+    hand: NotRequired[bool]
+    template: NotRequired[RoutesTemplateJson]
+    replaced: NotRequired[bool]
+
+
+class RoutesPatchJson(TypedDict):
+    file: str
+    line: int
+
+
 class RoutesResponse(TypedDict):
     """The ``routes`` response.
 
@@ -636,3 +680,7 @@ class RoutesResponse(TypedDict):
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
     timings_ms: dict[str, int]
+    # Only in the answer to ``propose_wrappers``.
+    wrappers: NotRequired[list[RoutesWrapperJson]]
+    refused_wrappers: NotRequired[list[RoutesRefusedJson]]
+    unproven_patches: NotRequired[list[RoutesPatchJson]]

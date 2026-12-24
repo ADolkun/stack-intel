@@ -14,7 +14,7 @@ import json
 import statistics
 import time
 from pathlib import Path
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
 from fixture_repo import git_init, hermetic_git, write
@@ -22,6 +22,9 @@ from fixture_repo import git_init, hermetic_git, write
 from stack_intel import analysis_runtime, nav, nav_python, queries, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
+
+if TYPE_CHECKING:
+    from stack_intel.result_types import MatchRow
 
 CONFIG = """\
 [backend]
@@ -818,14 +821,14 @@ def test_a_used_by_line_names_fewer_callers_rather_than_pass_its_length() -> Non
         def holder(self, m: Any) -> queries.Wrapper:
             return wrapper
 
-    line, left_out = presenters._used_by({}, Holding(answers={wrapper: answer}))
+    line, left_out = presenters._used_by(cast("MatchRow", {}), Holding(answers={wrapper: answer}))
     assert line is not None
     assert not left_out
     assert len(line) <= 200
     assert line.startswith("  Used by:  4 sites in 4 files: caller0() ")
     assert ", … 3 more callers; 1 more site not proven (symbol_refs" in line
     failed = SimpleNamespace(status="not_proven", cause="engine_failed", detail="d" * 200, fix="f" * 400)
-    line, _ = presenters._used_by({}, Holding(answers={wrapper: failed}))
+    line, _ = presenters._used_by(cast("MatchRow", {}), Holding(answers={wrapper: failed}))
     assert line is not None
     assert len(line) == 200
 

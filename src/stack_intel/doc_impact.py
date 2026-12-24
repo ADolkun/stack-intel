@@ -41,7 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
 from urllib.parse import unquote
 
 from stack_intel import git_history
@@ -53,10 +53,12 @@ from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
-    from stack_intel.analysis_runtime import DocReportResult
+    from stack_intel.analysis_runtime import AnalysisRuntime, DocReportResult
     from stack_intel.cli import Context
     from stack_intel.config import BackendConfig, Config
+    from stack_intel.doc_commands import CommandMention
     from stack_intel.doc_impact_facts import BuildAt, CodeDelta, Definition
+    from stack_intel.doc_report import Reference
     from stack_intel.ts_facts import FactsCache
 
 PROG = "doc-impact"
@@ -171,7 +173,7 @@ class RuntimeHead:
         self._runtime: Any = None
 
     @property
-    def runtime(self) -> Any:
+    def runtime(self) -> AnalysisRuntime:
         if self._runtime is None:
             from stack_intel.analysis_runtime import AnalysisRuntime
             from stack_intel.config import ConfigFile
@@ -401,7 +403,7 @@ def _identifier_words(delta: CodeDelta, changed: Iterable[Definition]) -> set[st
     return {d.name for d in delta.removed} | {d.name for d in changed} | commands
 
 
-def _namespace_parts(mention: Any) -> tuple[str, ...]:
+def _namespace_parts(mention: CommandMention) -> tuple[str, ...]:
     """The parts of a namespaced just or task name: ``a::b`` or ``a:b`` and the module words before a
     just recipe each name a declaration of their own file.
     """
@@ -794,7 +796,7 @@ class _Classifier:
             self._types[path] = git_history.object_type(self.analysis.repo_root, self._base, path)
         return self._types[path]
 
-    def _impact(self, ref: Any, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> Impact | None:
+    def _impact(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> Impact | None:
         producers = (
             lambda: self._removal(ref, removed, by_name),
             lambda: self._vanished_path(ref),
@@ -828,7 +830,7 @@ class _Classifier:
             self.pending.append(impact)
 
     @staticmethod
-    def _make(ref: Any, cls: str, cause: str, fix: str | None) -> Impact:
+    def _make(ref: Reference, cls: str, cause: str, fix: str | None) -> Impact:
         return Impact(ref.doc, ref.line, ref.kind, ref.text, cls, cause, fix, is_agent_file(ref.doc))
 
     def _line_of(self, doc: str, line: int) -> str | None:
@@ -872,7 +874,7 @@ class _Classifier:
         bodies = [data.decode("utf-8", "replace") for data in contents.values()]
         return {text for text in texts if any(text in body for body in bodies)}
 
-    def _removal(self, ref: Any, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
+    def _removal(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
         from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, qualifiers_match, route_tail
 
         if ref.kind == "symbol" and ref.target and not ref.defined_in:
@@ -913,7 +915,7 @@ class _Classifier:
                     return _Cause(cause, None, lambda: self._served_at_base(ref))
         return None
 
-    def _vanished_path(self, ref: Any) -> _Cause | None:
+    def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
             return None
         target = ref.target
@@ -939,7 +941,7 @@ class _Classifier:
             return _Cause(f"{target} was deleted", None, proof)
         return None
 
-    def _link_of_moved_doc(self, ref: Any) -> _Cause | None:
+    def _link_of_moved_doc(self, ref: Reference) -> _Cause | None:
         """A relative link that resolved from the doc's old directory at the base and no longer
         resolves from its new one: moving the doc broke it.
         """
@@ -958,7 +960,7 @@ class _Classifier:
         fixed = posixpath.relpath(old_target, posixpath.dirname(ref.doc) or ".")
         return _Cause(cause, f"point the link at {fixed}", _settled(True))
 
-    def _removed_command(self, ref: Any) -> _Cause | None:
+    def _removed_command(self, ref: Reference) -> _Cause | None:
         """A command whose definition the change removed. The name is looked up as the docs check looks
         it up, which finds a definition in any file of the runner (``ok``, or ``not_checked`` when it is
         not where the doc runs it), so the mention resolved at the base. Not proven: a mise task run in a
@@ -1013,7 +1015,7 @@ class _Classifier:
             return _Cause(cause, None, _settled(True))
         return None
 
-    def _touched(self, mention: Any) -> _Cause | None:
+    def _touched(self, mention: CommandMention) -> _Cause | None:
         """A cargo, go, just or task command whose package, target, alias, recipe, task or directory the
         change touched. Nothing is proven (cargo and go may find what the files do not show, and the
         justfile and Taskfile readers are not proven exact), so it is listed as changed, a removal too.
@@ -1060,7 +1062,7 @@ class _Classifier:
     def _doc_at_base(self, doc: str) -> str | None:
         return None if doc in self.added else self.old_paths.get(doc, doc)
 
-    def _link_at_base(self, ref: Any) -> bool:
+    def _link_at_base(self, ref: Reference) -> bool:
         """Whether a link resolved at the base, read as the docs check reads it from where its doc was:
         the path existed, and a fragment into a Markdown file named a heading or id there. A fragment
         into a directory or a ``?plain=1`` line link is not proven.
@@ -1099,7 +1101,7 @@ class _Classifier:
         facts, _ = doc_facts_from_text(path, text) if text else (None, None)
         return bool(fragment) and facts is not None and match_anchor(fragment, facts.anchors)
 
-    def _path_at_base(self, ref: Any, target: str) -> bool:
+    def _path_at_base(self, ref: Reference, target: str) -> bool:
         """Whether a path mention found ``target`` at the base, read as the docs check reads it. A path it
         tried first (``ref.target``) was found by the same lookup at the base, where ``target`` existed,
         unless the doc moved, which changes the directories it tries; a path written from the repository
@@ -1120,7 +1122,7 @@ class _Classifier:
         from_roots = {written, *(posixpath.normpath(posixpath.join(root, written)) for root in roots)}
         if target == ref.target:
             return posixpath.dirname(doc) == posixpath.dirname(ref.doc) or target in from_roots
-        if ref.target.removeprefix("./") != written or "/" not in written or written.startswith("../"):
+        if cast("str", ref.target).removeprefix("./") != written or "/" not in written or written.startswith("../"):
             return False
         if target in from_roots or target == posixpath.normpath(posixpath.join(posixpath.dirname(doc), written)):
             return True
@@ -1159,7 +1161,7 @@ class _Classifier:
             self._routes = tuple(row for row in rows if not is_root_catch_all(row[1], prefixes))
         return self._routes
 
-    def _served_at_base(self, ref: Any) -> bool:
+    def _served_at_base(self, ref: Reference) -> bool:
         """Whether a route mention resolved at the base: a base route with a method it allows fits its
         whole path (as written, or with a configured prefix left out or added), or, for a ``.../tail``,
         the routes it ends are one path.
@@ -1173,7 +1175,7 @@ class _Classifier:
             route_tail,
         )
 
-        method, path = ref.route
+        method, path = cast("tuple[str, str]", ref.route)
         rows = [row for row in self._base_route_table() if methods_compatible(method, row[0])]
         tail = route_tail(path)
         if tail is not None:
@@ -1182,7 +1184,7 @@ class _Classifier:
         variants = [mention_segments(v) for v in route_path_variants(path, self.result.report.config.route_prefixes)]
         return any(match_segments(variant, row[1]) == "exact" for variant in variants for row in rows)
 
-    def _through_target(self, ref: Any) -> Impact | None:
+    def _through_target(self, ref: Reference) -> Impact | None:
         """A failing reference on a line the change did not write: broken only when it resolved at the
         base and the change edited what it points at, which is proven for an anchor (the base file had
         the heading) and a route (a base route served the mention, and the declaration that serves its
@@ -1229,7 +1231,7 @@ class _Classifier:
                 return True
         return False
 
-    def _changed_definition(self, ref: Any) -> str | None:
+    def _changed_definition(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
             return None
         for loc in ref.defined_in:
@@ -1300,7 +1302,7 @@ def json_document(report: ImpactReport) -> dict[str, Any]:
     }
 
 
-def print_report(report: ImpactReport, args: argparse.Namespace, out: Any, err: Any) -> None:
+def print_report(report: ImpactReport, args: argparse.Namespace, out: TextIO, err: TextIO) -> None:
     if report.silent:
         return
     for note in report.limitations:

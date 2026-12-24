@@ -458,7 +458,8 @@ class Creations:
         for item in [*_scan(line), ";"]:
             if isinstance(item, str):
                 self._command(words)
-                words, redirected = [], False
+                words = []
+                redirected = False
                 continue
             word = item[0]
             if redirected:
@@ -621,7 +622,8 @@ def written_words(line: str) -> frozenset[int]:
             index = _head_index([word for word, _ in words])
             if index is not None and words[index][0] == "tee":
                 written.update(start for word, start in words[index + 1 :] if not word.startswith("-"))
-            words, redirected = [], False
+            words = []
+            redirected = False
             continue
         word, start, _ = item
         if redirected:
@@ -884,7 +886,8 @@ def _script_writes(text: str) -> frozenset[Runner]:
                 out |= _command_writes(words)
                 if out >= ALL_RUNNERS:
                     return ALL_RUNNERS
-                words, redirected = [], False
+                words = []
+                redirected = False
                 continue
             word = item[0]
             if redirected:
@@ -1100,7 +1103,8 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
             state.env.update(_assignment(word) for word in words[1:] if not word.startswith("-"))
         elif words:
             yield _Command(words, spans, line, cwd)
-        words, spans = [], []
+        words = []
+        spans = []
         if item == "(":
             stack.append((cwd, dict(state.env)))
             moved_in.append(False)

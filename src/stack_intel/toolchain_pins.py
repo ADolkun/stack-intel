@@ -57,7 +57,7 @@ def normalized_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def lock_packages(data: bytes, where: str) -> dict[str, list[dict]]:
+def lock_packages(data: bytes, where: str) -> dict[str, list[dict[str, object]]]:
     """Every ``[[package]]`` table of a ``uv.lock``'s bytes, by normalized name, in lock order: a forked
     lock holds several of one name. ``where`` names the lock in a ``PinError``.
     """
@@ -70,7 +70,7 @@ def lock_packages(data: bytes, where: str) -> dict[str, list[dict]]:
     packages = lock.get("package")
     if not isinstance(packages, list):
         raise PinError(f"{where} cannot be read as a lock (it has no [[package]] list)")
-    found: dict[str, list[dict]] = {}
+    found: dict[str, list[dict[str, object]]] = {}
     for package in packages:
         name = package.get("name") if isinstance(package, dict) else None
         if not isinstance(name, str):

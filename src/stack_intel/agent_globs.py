@@ -25,7 +25,7 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Collection
-from typing import Literal
+from typing import Literal, cast
 
 Verdict = Literal["matches", "no_match", "unmodelled"]
 
@@ -41,7 +41,7 @@ def split_globs(value: str) -> list[str]:
     """A comma-separated glob string as its non-empty globs; a comma inside
     braces or brackets does not split.
     """
-    parts, depth, start, in_class = [], 0, 0, False
+    parts, depth, start, in_class = cast("list[str]", []), 0, 0, False
     for i, char in enumerate(value):
         if in_class:
             in_class = char != "]"

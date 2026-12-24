@@ -72,13 +72,13 @@ from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel.process_group import KILL_S, end_group
 
 if TYPE_CHECKING:
     from stack_intel.config import Config
-    from stack_intel.doc_impact import Impact
+    from stack_intel.doc_impact import Impact, ImpactReport
     from stack_intel.git_history import FileChange
 
 NEEDS_CONFIG = False
@@ -234,7 +234,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     # One sent since the fork is delivered here.
     signal.pthread_sigmask(signal.SIG_SETMASK, before)
     # The pipe reads as closed once the child has exited.
-    ready, _, _ = select.select([done, woken], [], [], seconds)
+    ready, _, _ = select.select([done, woken], cast("list[int]", []), cast("list[int]", []), seconds)
     os.close(done)
     if done in ready:
         os.waitpid(child, 0)
@@ -479,7 +479,7 @@ class Session:
         self._deferred.append((kind, value))
 
     def flush(self) -> None:
-        deferred, self._deferred = self._deferred, []
+        deferred, self._deferred = self._deferred, cast("list[tuple[str, object]]", [])
         for kind, value in deferred:
             self.append(kind, value)
 
@@ -761,7 +761,9 @@ def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange]) -> 
     return digest.hexdigest()
 
 
-def _analyze(root: Path, config: Config, start: Start, changes: Sequence[FileChange], *, broken_only: bool) -> Any:
+def _analyze(
+    root: Path, config: Config, start: Start, changes: Sequence[FileChange], *, broken_only: bool
+) -> ImpactReport:
     from stack_intel import doc_impact
 
     head = doc_impact.RuntimeHead(root, None)

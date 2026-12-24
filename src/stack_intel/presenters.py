@@ -16,14 +16,31 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from stack_intel import problems, queries, route_strings, ts_bridge
 from stack_intel.code_paths import is_test_path
 from stack_intel.config import NotConfigured, table_names
 from stack_intel.nav import ROLES
-from stack_intel.result_types import ERROR_FIELDS, SCHEMA_VERSION, ErrorCode, route_where, target_where
+from stack_intel.result_types import (
+    ERROR_FIELDS,
+    SCHEMA_VERSION,
+    ErrorCode,
+    MatchFrontendSide,
+    MatchRow,
+    StringReferencedRow,
+    route_where,
+    target_where,
+)
 from stack_intel.terminal import printable
+
+if TYPE_CHECKING:
+    from stack_intel import nav, protocol_match, registries
+    from stack_intel.analysis_runtime import RefreshResult, StatusSnapshot
+    from stack_intel.jsx_usage import JsxUsage
+    from stack_intel.protocol_match import ProtocolMatch
+    from stack_intel.py_members import Member
+    from stack_intel.registries import Pattern
 
 STALE_CODE_WARNING = (
     "⚠ stack-intel changed since this server started (its code, or the version pinned for it); "
@@ -64,7 +81,7 @@ class Body:
     says_what_it_lacks: bool = False
 
 
-def error_body(code: ErrorCode, message: str, **fields: Any) -> Body:
+def error_body(code: ErrorCode, message: str, **fields: object) -> Body:
     """The one error shape: text is the message, JSON is
     ``{"schema_version": 3, "error": code, "message": message, **fields}``.
 
@@ -84,7 +101,7 @@ def error_body(code: ErrorCode, message: str, **fields: Any) -> Body:
     return Body(message, payload, is_error=True)
 
 
-def invalid_argument(argument: str, value: Any, allowed: Sequence[str], reason: str) -> Body:
+def invalid_argument(argument: str, value: object, allowed: Sequence[str], reason: str) -> Body:
     shown = ", ".join(repr(a) for a in allowed)
     text = f"Invalid {argument} {value!r}: {reason}."
     if allowed:
@@ -94,7 +111,7 @@ def invalid_argument(argument: str, value: Any, allowed: Sequence[str], reason: 
     return error_body("invalid_argument", text, argument=argument, value=value, **extra)
 
 
-def unknown_arguments(tool: str, unknown: Sequence[str], value: Any, allowed: Sequence[str]) -> Body:
+def unknown_arguments(tool: str, unknown: Sequence[str], value: object, allowed: Sequence[str]) -> Body:
     """An argument name the tool does not declare; ``argument`` and ``value``
     are the first unknown one.
     """
@@ -127,7 +144,7 @@ def not_configured(tool: str, exc: NotConfigured) -> Body:
     return error_body("not_configured", exc.describe(tool), **exc.fields())
 
 
-def json_text(payload: Any) -> str:
+def json_text(payload: object) -> str:
     return json.dumps(payload, indent=2, sort_keys=True)
 
 
@@ -137,13 +154,15 @@ _NOTE_LOCATIONS = 3
 _KIND_ORDER = {kind: i for i, kind in enumerate(queries.RELEVANT_KINDS)}
 
 
-def _location(lim: Mapping) -> str:
+def _location(lim: Mapping[str, object]) -> str:
     file, line = lim.get("file"), lim.get("line")
     return f"{file}:{line}" if file and line else str(file or "")
 
 
-def _distinct_places(items: Sequence[tuple[Mapping, str | None]]) -> list[tuple[Mapping, str | None]]:
-    seen: set[tuple] = set()
+def _distinct_places(
+    items: Sequence[tuple[Mapping[str, object], str | None]],
+) -> list[tuple[Mapping[str, object], str | None]]:
+    seen: set[tuple[object, ...]] = set()
     out = []
     for lim, phrase in items:
         key = (lim.get("kind"), lim.get("file"), lim.get("line"))
@@ -153,7 +172,7 @@ def _distinct_places(items: Sequence[tuple[Mapping, str | None]]) -> list[tuple[
     return out
 
 
-def _group_label(kind: str, items: Sequence[Mapping]) -> str:
+def _group_label(kind: str, items: Sequence[Mapping[str, object]]) -> str:
     """``kind at file:line``, or ``kind ×3 at file:1, :5, other.py:2``."""
     places: list[str] = []
     seen_file = None
@@ -171,7 +190,7 @@ def _group_label(kind: str, items: Sequence[Mapping]) -> str:
 
 
 def limitations_note(
-    relevant: Sequence[Mapping], *, in_status: bool = True, phrases: Sequence[str | None] | None = None
+    relevant: Sequence[Mapping[str, object]], *, in_status: bool = True, phrases: Sequence[str | None] | None = None
 ) -> str:
     """One line, at most `NOTE_CHARS` long, naming the limitations that can affect the answer
     (``phrases`` says more about one, by position); the rest of them are in `status`, and in the JSON.
@@ -180,15 +199,15 @@ def limitations_note(
     a phrase share it: ``a at x:1 and b at x:2 (mounted only when F)``. Those a phrase says
     something about, which belong to the route itself, come first.
     """
-    seen: set[tuple] = set()
-    groups: dict[tuple[str, str | None], list[Mapping]] = {}
+    seen: set[tuple[object, ...]] = set()
+    groups: dict[tuple[str, str | None], list[Mapping[str, object]]] = {}
     for lim, phrase in zip(relevant, phrases or [None] * len(relevant), strict=True):
         place = (lim.get("kind"), lim.get("file"), lim.get("line"), phrase)
         if place not in seen:
             seen.add(place)
             groups.setdefault((str(lim.get("kind") or "?"), phrase), []).append(lim)
     ordered = sorted(groups, key=lambda key: (key[1] is None, _KIND_ORDER.get(key[0], -1)))
-    clusters: dict[str | tuple, list[tuple[str, str | None]]] = {}
+    clusters: dict[str | tuple[str, str | None], list[tuple[str, str | None]]] = {}
     for key in ordered:
         clusters.setdefault(key[1] or key, []).append(key)
     labels = [
@@ -302,7 +321,7 @@ _FRONTEND_NOT_ANALYZED = "the frontend was not analyzed, so frontend-derived res
 FRONTEND_NOT_ANALYZED_BANNER = f"⚠ INCOMPLETE — {_FRONTEND_NOT_ANALYZED}"
 
 
-def incomplete_banner(diagnostics: Sequence[Mapping]) -> str:
+def incomplete_banner(diagnostics: Sequence[Mapping[str, object]]) -> str:
     """`problems.incomplete_banner`, except for a frontend that was not analyzed:
     its counts are n/a, not undercounts, so it gets its own sentence.
     """
@@ -373,7 +392,7 @@ def call_site(file: str, call_line: int, def_line: int | None) -> str:
     return f"[{file} def {def_line} · call {call_line}]"
 
 
-def problems_text(items: Sequence[Mapping]) -> list[str]:
+def problems_text(items: Sequence[Mapping[str, object]]) -> list[str]:
     """One line per diagnostic, naming its file and failed step (it is in the message)."""
     lines = []
     for p in items[:5]:
@@ -398,7 +417,7 @@ def _with_alias(display: str, alias: str | None) -> str:
     return f"{display} [as {alias}]" if alias else display
 
 
-def _mounted(relevance: queries.Relevance, row: Mapping[str, Any]) -> str:
+def _mounted(relevance: queries.Relevance, row: Mapping[str, object]) -> str:
     """``  (mounted only when FEATURE_X_ENABLED)`` after a route on a conditional mount, else nothing."""
     text = relevance.mount_text(row)
     return f"  ({text})" if text else ""
@@ -415,7 +434,7 @@ _HIDING_SENTENCES = {
 
 def _hiding_sentence(relevance: queries.Relevance) -> tuple[str, frozenset[str]]:
     """The relevant limitations that can hide what a lookup did not find, with their fixes, and their kinds."""
-    groups: dict[str, list[Mapping]] = {}
+    groups: dict[str, list[Mapping[str, object]]] = {}
     for lim in relevance.relevant:
         kind = str(lim.get("kind"))
         if queries.ROUTE_MISSING in queries.RELEVANT_KINDS.get(kind, ()):
@@ -495,7 +514,13 @@ def _di_routes(result: queries.DiRouteSelection, budget: int | None) -> Body:
     if not routes.total:
         given = _given(handler=q.handler, path=q.path, method=q.method)
         text, named = _not_found(f"No route found matching {given} (match={q.match}).", result.relevance, result.hints)
-        payload = {"matches": [], "match_count": 0, "omitted": 0, "hints": result.hints, "query": q.as_dict()}
+        payload = {
+            "matches": cast("list[object]", []),
+            "match_count": 0,
+            "omitted": 0,
+            "hints": result.hints,
+            "query": q.as_dict(),
+        }
         return Body(text, payload, relevance=result.relevance, named_kinds=named)
 
     blocks = []
@@ -572,7 +597,7 @@ def di_reverse(
         "groups": groups_payload,
         "route_count": result.route_count,
         "omitted": sum(g.omitted for g in result.groups),
-        "suggestions": [],
+        "suggestions": cast("list[object]", []),
     }
     return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
@@ -586,7 +611,7 @@ def _unknown_dependency(result: queries.UnknownDependency) -> Body:
     payload = {
         "dep_function": result.dep_function,
         "matched_on": None,
-        "groups": [],
+        "groups": cast("list[object]", []),
         "route_count": 0,
         "omitted": 0,
         "suggestions": result.suggestions,
@@ -712,14 +737,14 @@ _NOT_ANALYZED = "n/a (frontend not analyzed)"
 _GAPS_SHOWN = 5
 
 
-def _gap_label(gap: Mapping) -> str:
+def _gap_label(gap: queries.GapRow) -> str:
     where = gap.get("file")
     if where and gap.get("line") is not None:
         where = f"{where}:{gap['line']}"
     return f"{where} ({gap.get('kind')})" if where else str(gap.get("kind"))
 
 
-def _gap_list(gaps: Sequence[Mapping]) -> str:
+def _gap_list(gaps: Sequence[queries.GapRow]) -> str:
     labels = list(dict.fromkeys(_gap_label(g) for g in gaps))
     shown = ", ".join(labels[:_GAPS_SHOWN])
     rest = len(labels) - _GAPS_SHOWN
@@ -777,7 +802,18 @@ def _missing_notes(gaps: queries.OrphanGaps, figure: str, entry: str, named: fro
     return [f"⚠ May be incomplete: a {entry} may be missing here ({_gap_list(rows)})."] if rows else []
 
 
-def _orphan_gap_fields(gaps: queries.OrphanGaps, backend_count: int | None, frontend_count: int | None) -> dict:
+class _OrphanGapFields(TypedDict):
+    backend_only_confirmed: bool | None
+    backend_only_gaps: list[queries.GapRow] | None
+    backend_only_count_bound: str | None
+    frontend_only_confirmed: bool | None
+    frontend_only_gaps: list[queries.GapRow] | None
+    frontend_only_count_bound: str | None
+
+
+def _orphan_gap_fields(
+    gaps: queries.OrphanGaps, backend_count: int | None, frontend_count: int | None
+) -> _OrphanGapFields:
     """The JSON fields that qualify each side's orphan claim; a side not
     reported is null.
     """
@@ -803,11 +839,11 @@ def _orphan_heading(title: str, count: int, confirmed: bool | None, bound: str |
     return f"{title}{', ' + ' and '.join(flags) if flags else ''} ({count}):"
 
 
-def _count(value: Any) -> str:
+def _count(value: object) -> str:
     return _NOT_ANALYZED if value is None else str(value)
 
 
-def _figure(value: Any, bound: str | None, extra: str | None = None) -> str:
+def _figure(value: object, bound: str | None, extra: str | None = None) -> str:
     """A summary figure with what it bounds; the findings behind it are noted below."""
     words = [w for w in (extra, _BOUND_WORDS.get(bound or "")) if w]
     if bound in _BOUND_WORDS:
@@ -894,14 +930,14 @@ _ROUTE_QUERY_KEYS: dict[str, Any] = {
 }
 
 
-def _route_query_payload(query: queries.RouteQuery, **values: Any) -> dict[str, Any]:
+def _route_query_payload(query: queries.RouteQuery, **values: object) -> dict[str, Any]:
     unknown = set(values) - set(_ROUTE_QUERY_KEYS)
     if unknown:
         raise ValueError(f"route_match payload keys {sorted(unknown)} are not in _ROUTE_QUERY_KEYS")
     return {**_ROUTE_QUERY_KEYS, **values, "query": query.as_dict()}
 
 
-def _frontend_line(f: Mapping) -> str:
+def _frontend_line(f: MatchFrontendSide) -> str:
     client = f" via {f['client']}" if f.get("client") else ""
     return f"{f.get('function') or '(module)'}()  {call_site(f['file'], f['line'], f.get('def_line'))}{client}"
 
@@ -937,7 +973,7 @@ def _route_matches(result: queries.RouteMatches, budget: int | None, consumers: 
 
 
 # A pair's `Used by` line, or None; whether the cap on followed functions left the pair out.
-UsedBy = Callable[[Mapping[str, Any]], tuple[str | None, bool]]
+UsedBy = Callable[[MatchRow], tuple[str | None, bool]]
 
 
 def _matches_layout(
@@ -977,7 +1013,7 @@ def followed_functions(
     """
     order: list[queries.Wrapper] = []
 
-    def planned(m: Mapping[str, Any]) -> tuple[str | None, bool]:
+    def planned(m: MatchRow) -> tuple[str | None, bool]:
         held = consumers.holder(m)
         if isinstance(held, str):
             return f"  Used by:  not followed: {held}", False
@@ -1007,7 +1043,7 @@ _CONSUMER_DETAIL_CHARS = 160
 _USED_BY_CHARS = 200
 
 
-def _used_by(m: Mapping[str, Any], consumers: queries.Consumers) -> tuple[str | None, bool]:
+def _used_by(m: MatchRow, consumers: queries.Consumers) -> tuple[str | None, bool]:
     """(`  Used by:  N sites in M files: caller() file:line, …` for the function that holds a pair's
     call, from its proven sites only, at most `_USED_BY_CHARS` (fewer callers are named to fit), or
     None when it was not followed; whether the cap on followed functions left it out).
@@ -1176,7 +1212,7 @@ def _list_rows(rows: Sequence[str], total: int, noun: str, budget: int | None, n
 
 
 def _string_referenced_lines(
-    named: queries.Page[dict], relevance: queries.Relevance, *, columns: bool, budget: int | None = None
+    named: queries.Page[StringReferencedRow], relevance: queries.Relevance, *, columns: bool, budget: int | None = None
 ) -> list[str]:
     """Backend-only routes some string names: possibly reached, so never confirmed orphans."""
     rows = []
@@ -1325,7 +1361,7 @@ def route_unmatched(result: queries.UnmatchedRoutes, *, budget: int | None = Non
     return Body("\n".join(lines).rstrip("\n"), payload, relevance=result.relevance)
 
 
-def _jsx_usage_row(u: Any) -> dict[str, Any]:
+def _jsx_usage_row(u: JsxUsage) -> dict[str, Any]:
     return {
         "file": u.file,
         "line": u.line,
@@ -1409,7 +1445,7 @@ def _symbol_row(row: queries.SymbolRow) -> dict[str, Any]:
     }
 
 
-def _protocol_method(match: Any, method: str) -> str:
+def _protocol_method(match: ProtocolMatch, method: str) -> str:
     """`Protocol.method`, from the Protocol's id (`module:Qual.Name`)."""
     return f"{match.id.partition(':')[2]}.{method}"
 
@@ -1519,7 +1555,7 @@ def _plural(count: int, noun: str) -> str:
     return f"{count} {noun if count == 1 else noun + 's'}"
 
 
-def _nav_site(site: Any) -> dict[str, Any]:
+def _nav_site(site: nav.Site) -> dict[str, Any]:
     return {
         "file": site.file,
         "line": site.line,
@@ -1553,7 +1589,7 @@ def _nav_left_out(sites: Sequence[Any], shown: int) -> str | None:
     )
 
 
-def _nav_residual_lines(answer: Any, files: int | None, capped: bool) -> list[str]:
+def _nav_residual_lines(answer: nav.NavAnswer, files: int | None, *, capped: bool) -> list[str]:
     """The lines after the proven sites; each block lists at most ``files`` files."""
     leaf = answer.name.rpartition(".")[2]
     lines: list[str] = []
@@ -1873,7 +1909,7 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     tail: list[str] = []
     shown: list[str] = []
     for per_block in _NAV_RESIDUAL_FILES if capped else (result.limit,):
-        tail = [*after, *_nav_residual_lines(answer, per_block, capped)]
+        tail = [*after, *_nav_residual_lines(answer, per_block, capped=capped)]
         used = sum(len(line) + 1 for line in [*head, *tail])
         shown = fit_rows(rows, budget, used) if rows else []
         if budget is None or used + sum(len(row) + 1 for row in shown) <= budget:
@@ -1935,7 +1971,7 @@ def _toolchain_text(t: Mapping[str, Any]) -> str:
     )
 
 
-def _limitation_places(items: Sequence[Mapping], cap: int | None) -> str:
+def _limitation_places(items: Sequence[Mapping[str, object]], cap: int | None) -> str:
     """``file:1, :5, other.py:2``: the places of one kind's limitations, ``cap`` of them at most."""
     places: list[str] = []
     seen_file = None
@@ -1948,11 +1984,11 @@ def _limitation_places(items: Sequence[Mapping], cap: int | None) -> str:
     return ", ".join(places)
 
 
-def _status_limitations(limitations: Sequence[Mapping], room: int) -> list[str]:
+def _status_limitations(limitations: Sequence[Mapping[str, object]], room: int) -> list[str]:
     """Every limitation, by kind with its places, in at most ``room`` characters: when the places
     do not fit, each kind shows fewer of them and counts the rest.
     """
-    groups: dict[str, list[Mapping]] = {}
+    groups: dict[str, list[Mapping[str, object]]] = {}
     for lim in limitations:
         groups.setdefault(str(lim.get("kind") or "?"), []).append(lim)
     ordered = sorted(groups, key=lambda kind: _KIND_ORDER.get(kind, -1))
@@ -1969,7 +2005,7 @@ def _status_limitations(limitations: Sequence[Mapping], room: int) -> list[str]:
     return [head, *lines]
 
 
-def status(s: Any, *, budget: int | None = None) -> Body:
+def status(s: StatusSnapshot, *, budget: int | None = None) -> Body:
     """`status` body; ``s`` is an `analysis_runtime.StatusSnapshot`. ``budget`` is the characters
     its text may take, which the limitations list adjusts to.
     """
@@ -2077,7 +2113,7 @@ def _library_capture_text(block: Mapping[str, Any]) -> str:
     return f"{block['file']}: {counts}; {versions or 'no distributions'}{suffix}"
 
 
-def _status_payload(s: Any) -> dict[str, Any]:
+def _status_payload(s: StatusSnapshot) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "repo_root": s.repo_root,
         "tool_dir": s.tool_dir,
@@ -2107,7 +2143,7 @@ def _status_payload(s: Any) -> dict[str, Any]:
     return payload
 
 
-def _status_counts_lines(s: Any) -> list[str]:
+def _status_counts_lines(s: StatusSnapshot) -> list[str]:
     if s.counts_error is not None:
         return [f"  Counts: not loaded: {s.counts_error['message']}"]
     if s.counts is None:
@@ -2132,7 +2168,7 @@ def _status_counts_lines(s: Any) -> list[str]:
     return lines
 
 
-def _complete_text(s: Any) -> str:
+def _complete_text(s: StatusSnapshot) -> str:
     if s.complete is None and all(info["state"] == "not_configured" for info in s.analyzers.values()):
         return "n/a (no analyzer configured)"
     return _tri(s.complete)
@@ -2161,7 +2197,7 @@ def _fact_store_text(info: Mapping[str, Any] | None) -> str | None:
     return None
 
 
-def _status_incomplete_banner(s: Any) -> str:
+def _status_incomplete_banner(s: StatusSnapshot) -> str:
     if s.diagnostics:
         return incomplete_banner(s.diagnostics)
     failed = [name for name, info in s.analyzers.items() if info["state"] == "failed"]
@@ -2172,7 +2208,7 @@ def _status_incomplete_banner(s: Any) -> str:
     return "⚠ INCOMPLETE — a loaded analysis reported an incomplete run."
 
 
-def refresh(result: Any) -> Body:
+def refresh(result: RefreshResult) -> Body:
     """``result`` is an `analysis_runtime.RefreshResult`. Without an analyzed
     frontend the matched counts would read as "nothing matched", so they are
     null and the text names the problem instead. An analyzer the config does
@@ -2181,7 +2217,7 @@ def refresh(result: Any) -> Body:
     """
     if result.not_configured is not None:
         return _refresh_not_configured(result)
-    routes = dict(result.routes_summary)
+    routes = dict(cast("Mapping[str, object]", result.routes_summary))
     frontend_problem = result.frontend_problem
     if frontend_problem is None:
         routes_line = (
@@ -2208,9 +2244,9 @@ def refresh(result: Any) -> Body:
     return Body(text, payload)
 
 
-def _refresh_not_configured(result: Any) -> Body:
+def _refresh_not_configured(result: RefreshResult) -> Body:
     """A refresh that rebuilt DI only (no ``[frontend]``) or nothing (no ``[backend]``)."""
-    exc = result.not_configured
+    exc = cast("NotConfigured", result.not_configured)
     missing = f"no {table_names(exc.tables, 'or')} table in {exc.config}"
     if result.dependency_function_count is None:
         text = f"Caches dropped; nothing to rebuild: {missing}."
@@ -2255,20 +2291,20 @@ def protocol_implementers(
     return _protocol_not_found(result)
 
 
-def _class_ref(rec: Any) -> dict[str, Any]:
+def _class_ref(rec: protocol_match.ClassRec) -> dict[str, Any]:
     return {"name": rec.name, "id": rec.id, "file": rec.file, "line": rec.line, "is_test": is_test_path(rec.file)}
 
 
 _TEST_MARK = "  [test]"
 
 
-def _class_row(rec: Any, *details: str) -> str:
+def _class_row(rec: protocol_match.ClassRec, *details: str) -> str:
     """``  Name  file:line  details``, with ``[test]`` last for a class under a test path."""
     test = _TEST_MARK if is_test_path(rec.file) else ""
     return "  ".join(["", rec.qualname, f"{rec.file}:{rec.line}", *details]) + test
 
 
-def _member_kind(member: Any) -> str:
+def _member_kind(member: Member) -> str:
     attribute = member.attribute
     if attribute is not None and attribute.classvar:
         return "classvar"
@@ -2300,7 +2336,7 @@ def _params_text(params: Sequence[Any]) -> str:
     return ", ".join(parts)
 
 
-def member_signature(name: str, member: Any) -> str:
+def member_signature(name: str, member: Member) -> str:
     """A Protocol member as its declaration reads, rebuilt from its shape (`py_members.Member`)."""
     if (function := member.function) is not None:
         binding = {"classmethod": "@classmethod ", "staticmethod": "@staticmethod "}.get(function.binding, "")
@@ -2370,11 +2406,11 @@ def _protocol_listing(result: queries.ProtocolListing, budget: int | None) -> Bo
     return Body(text, payload, relevance=result.relevance)
 
 
-def _check_reason(check: Any) -> str:
+def _check_reason(check: protocol_match.MemberCheck) -> str:
     return printable(check.reason or check.outcome)
 
 
-def _check_payload(check: Any) -> dict[str, Any]:
+def _check_payload(check: protocol_match.MemberCheck) -> dict[str, Any]:
     """A member's line in the class's lineage; null with the file for a member the lineage does not define."""
     defined = bool(check.file)
     return {
@@ -2385,7 +2421,7 @@ def _check_payload(check: Any) -> dict[str, Any]:
     }
 
 
-def _undecided_reasons(verdict: Any) -> list[dict[str, Any]]:
+def _undecided_reasons(verdict: protocol_match.ProtocolVerdict) -> list[dict[str, Any]]:
     """Why a class is undecided: the class-wide doubt first (a base or decorator that may make ty accept it),
     with the members that fail without it, then each member that could not be decided.
     """
@@ -2401,13 +2437,13 @@ def _reason_text(reasons: Sequence[Mapping[str, Any]]) -> str:
     return "; ".join(f"{r['member']}: {r['reason']}" if r["member"] else r["reason"] for r in reasons)
 
 
-def _implementer_label(verdict: Any) -> str:
+def _implementer_label(verdict: protocol_match.ProtocolVerdict) -> str:
     if verdict.match == "explicit":
         return f"explicit via {verdict.via.qualname}" if verdict.via is not None else "explicit"
     return "structural, low confidence" if verdict.confidence == "low" else "structural"
 
 
-def _near_miss_label(verdict: Any) -> str:
+def _near_miss_label(verdict: protocol_match.ProtocolVerdict) -> str:
     missing = ", ".join(check.member for check in verdict.missing)
     undecided = "; ".join(f"undecided {check.member}: {_check_reason(check)}" for check in verdict.undecided)
     if verdict.match == "mismatch":
@@ -2544,8 +2580,8 @@ def _protocol_found(result: queries.ProtocolAnswer, budget: int | None) -> Body:
         "query": result.query,
         "file_hint": result.file_hint,
         "protocol": _protocol_payload(entry, signatures=True),
-        "candidates": [],
-        "suggestions": [],
+        "candidates": cast("list[object]", []),
+        "suggestions": cast("list[object]", []),
         "implementers": [
             {
                 **_class_ref(v.cls),
@@ -2649,14 +2685,14 @@ def _place(file: str, line: int) -> str:
     return f"{file}:{line}" if line else file
 
 
-def _registry_target(found: Any) -> dict[str, Any] | None:
+def _registry_target(found: registries.Resolved) -> dict[str, Any] | None:
     rec = found.checked.target
     if rec is None:
         return None
     return {"name": rec.name, "id": rec.id, "file": rec.file, "line": rec.line}
 
 
-def _registry_payload(found: Any) -> dict[str, Any]:
+def _registry_payload(found: registries.Resolved) -> dict[str, Any]:
     registry = found.checked.registry
     return {
         "name": registry.name,
@@ -2671,7 +2707,7 @@ def _registry_payload(found: Any) -> dict[str, Any]:
     }
 
 
-def _registry_row(found: Any) -> str:
+def _registry_row(found: registries.Resolved) -> str:
     """``plugin (constructor PluginSpec, key name): 42 entries, 5 in tests, 3 unresolved``."""
     registry = found.checked.registry
     head = f"{registry.name} ({registry.kind} {printable(registry.target)}, key {registry.key})"
@@ -2709,7 +2745,7 @@ def _entry_payload(m: queries.RegistryMatch) -> dict[str, Any]:
     }
 
 
-def _unresolved_payload(u: Any) -> dict[str, Any]:
+def _unresolved_payload(u: registries.Unresolved) -> dict[str, Any]:
     return {
         "registry": u.registry,
         "file": u.file,
@@ -2721,7 +2757,7 @@ def _unresolved_payload(u: Any) -> dict[str, Any]:
     }
 
 
-def _entry_block(e: Any, *, named: bool, budget: int | None) -> str:
+def _entry_block(e: registries.Entry, *, named: bool, budget: int | None) -> str:
     """An entry as up to three lines: the key with the provider's place and the provider, where the value is
     written with the constant it comes from, and the wiring::
 
@@ -2729,7 +2765,7 @@ def _entry_block(e: Any, *, named: bool, budget: int | None) -> str:
           pkg/export/csv.py:15  (constant CSV  pkg/export/names.py:3)  format = CSV
           wired at pkg/export/__init__.py:22, pkg/app.py:40
     """
-    label = f'"{e.key}"' if e.key is not None else f'pattern "{e.pattern.text}"'
+    label = f'"{e.key}"' if e.key is not None else f'pattern "{cast("Pattern", e.pattern).text}"'
     provider = e.provider.name if e.provider.kind == "class" else f"{e.provider.name}(…)"
     if e.provider.bound:
         provider = f"{e.provider.bound} = {provider}"
@@ -2759,7 +2795,7 @@ def _entry_block(e: Any, *, named: bool, budget: int | None) -> str:
     return "\n".join(lines)
 
 
-def _unresolved_row(u: Any, *, named: bool, budget: int | None) -> str:
+def _unresolved_row(u: registries.Unresolved, *, named: bool, budget: int | None) -> str:
     """``  plugin  pkg/a.py:12  key "k"  [test]  <reason>  <source text>``; the source text is cut first."""
     parts: list[_Part] = [
         (u.registry if named else "", False),

@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment
@@ -934,7 +934,12 @@ def _scan(
                 finish()
                 sha, _, rest = line[1:].partition("\t")
                 date, _, full = rest.partition("\t")
-                commit, removed, files, in_header = (sha, date, full), set(), [], False
+                commit, removed, files, in_header = (
+                    (sha, date, full),
+                    cast("set[str]", set()),
+                    cast("list[tuple[set[str], list[str]]]", []),
+                    False,
+                )
             elif line.startswith("diff --git"):
                 in_header = True
                 files.append((set(), []))

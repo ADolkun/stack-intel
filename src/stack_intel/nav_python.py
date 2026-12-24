@@ -719,7 +719,7 @@ def navigate(
     scanned = scan(root, visible, leaf, unparsed, expired=lambda: left() <= 0)
     scans = scanned.files
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def not_found(detail: str = "", on: tuple[str, int] | None = None) -> nav.NavAnswer:
@@ -1103,7 +1103,9 @@ def _callers(
     hidden: set[tuple[str | None, int, str]] = set()
     for declaration in declarations:
         for caller, rel, line, calls in engine.callers(*declaration):
-            kept = [] if rel is None else [position for position in calls if not unproven((rel, position))]
+            kept: list[Position] = (
+                [] if rel is None else [position for position in calls if not unproven((rel, position))]
+            )
             if rel is None or rel not in visible or rel in broken or not kept:
                 hidden.add((rel, line, caller))
             else:

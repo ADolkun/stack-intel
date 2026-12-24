@@ -152,7 +152,9 @@ class ErrorText(str):
     __slots__ = ()
 
 
-def respond(body: presenters.Body, output_format: str, analysis: Any = None, *, banners: bool = True) -> str:
+def respond(
+    body: presenters.Body, output_format: str, analysis: Mapping[str, Any] | None = None, *, banners: bool = True
+) -> str:
     rt = current_runtime()
     code = rt.code_state()
     text = presenters.envelope(
@@ -211,14 +213,14 @@ def _check_name(argument: str, value: str | None, *, required: bool = False) -> 
 
 
 def _check_choice(
-    argument: str, value: Any, allowed: tuple[str, ...], *, optional: bool = False
+    argument: str, value: object, allowed: tuple[str, ...], *, optional: bool = False
 ) -> presenters.Body | None:
     if (optional and value is None) or value in allowed:
         return None
     return presenters.invalid_argument(argument, value, allowed, "not an accepted value")
 
 
-def _check_limit(limit: Any) -> presenters.Body | None:
+def _check_limit(limit: object) -> presenters.Body | None:
     if limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and limit >= 0):
         return None
     return presenters.invalid_argument("limit", limit, (), "must be an integer >= 0, or null for every row")

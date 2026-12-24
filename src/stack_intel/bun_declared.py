@@ -56,7 +56,7 @@ def bun_declarations_from_bytes(rel: str, data: bytes) -> tuple[BunDeclaration, 
     return _from_proto(rel, parsed) if name == ".prototools" else _from_mise(rel, parsed)
 
 
-def _from_manifest(rel: str, manifest: Any) -> tuple[BunDeclaration, ...]:
+def _from_manifest(rel: str, manifest: object) -> tuple[BunDeclaration, ...]:
     if not isinstance(manifest, dict):
         return ()
     out: list[BunDeclaration] = []

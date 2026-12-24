@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from stack_intel import ts_bridge
 from stack_intel.code_paths import FileStamp, SourceFile, cache_key, content_digest, is_racy
@@ -35,6 +35,11 @@ from stack_intel.ts_bridge import HelperError, Toolchain, ToolchainUnavailable
 
 if TYPE_CHECKING:
     from stack_intel.symbol_row import SymbolRow
+
+    # The fact store writes a bare ``dict`` as JSON values and has no form for a typed one.
+    JsonDict = Mapping[str, object]
+else:
+    JsonDict = dict
 
 __all__ = [
     "FACTS_SCHEMA",
@@ -93,7 +98,7 @@ class FileFacts:
     status: Literal["ok", "read_failed", "decode_failed", "parse_failed", "extract_failed"]
     error: str | None
     syntax_errors: int
-    first_syntax_error: dict | None
+    first_syntax_error: JsonDict | None
     elements: tuple[JsxElement, ...]
     decls: tuple[TsDecl, ...]
 
@@ -211,7 +216,7 @@ def facts_problems(facts: FileFacts, *, stage: str) -> list[Problem]:
             stage=stage,
             step="parse file",
             file=rel,
-            line=first.get("line") if isinstance(first.get("line"), int) else None,
+            line=cast("int", first.get("line")) if isinstance(first.get("line"), int) else None,
             message=(
                 f"TypeScript reported {count} syntax error{'' if count == 1 else 's'} in {rel}{where}; "
                 "results come from TypeScript's recovered tree"
@@ -239,7 +244,7 @@ class FactsCache:
         toolchain: Callable[[], Toolchain],
         *,
         clock: Callable[[], int] = time.time_ns,
-        run_helper: Callable[..., dict] = ts_bridge.run_helper,
+        run_helper: Callable[..., dict[str, Any]] = ts_bridge.run_helper,
         snippet_max: int = SNIPPET_MAX,
         signature_max: int = SIGNATURE_MAX,
         attribute_tags: Sequence[str] = (),
@@ -258,7 +263,7 @@ class FactsCache:
         self._entries: dict[str, _Entry] = {}
         # ``decl_rows_for``'s symbol rows by normalized path, with the stamp of the file they were read for.
         self._rows: dict[str, tuple[FileStamp, list[SymbolRow]]] = {}
-        self._stamp: tuple | None = None
+        self._stamp: tuple[int, tuple[str, ...]] | None = None
         self._hits = 0
         self._misses = 0
         self._helper_runs = 0
@@ -585,7 +590,7 @@ def _fact(reader: str, source: SourceFile) -> Fact:
     return Fact(f"{reader} name={_name_kind(source.path.name)}", FileFacts)
 
 
-def _parse_response(response: dict, misses: list[SourceFile]) -> dict[str, FileFacts]:
+def _parse_response(response: dict[str, Any], misses: list[SourceFile]) -> dict[str, FileFacts]:
     """The facts of each requested file, checked against the facts protocol."""
     if response.get("facts_schema") != FACTS_SCHEMA:
         raise HelperError(

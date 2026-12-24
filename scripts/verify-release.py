@@ -8,6 +8,8 @@ by this repository's release workflow in the environment of that index. The whee
 Exit status 1 when a check fails.
 """
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
@@ -17,6 +19,10 @@ import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 REPOSITORY = "ADolkun/stack-intel"
 INDEXES = {"pypi": "pypi.org", "testpypi": "test.pypi.org"}
@@ -29,16 +35,17 @@ def fetch(url: str, accept: str | None = None) -> bytes:
         return response.read()
 
 
-def declared_repository(info: dict) -> str:
-    url = (info.get("project_urls") or {}).get("Repository", "")
+def declared_repository(info: Mapping[str, object]) -> str:
+    url = cast("Mapping[str, str]", info.get("project_urls") or {}).get("Repository", "")
     return url.removeprefix("https://github.com/").strip("/")
 
 
-def publishers(provenance: dict) -> list[dict]:
-    return [bundle.get("publisher", {}) for bundle in provenance.get("attestation_bundles", [])]
+def publishers(provenance: Mapping[str, object]) -> list[Mapping[str, object]]:
+    bundles = cast("list[Mapping[str, Mapping[str, object]]]", provenance.get("attestation_bundles", []))
+    return [bundle.get("publisher", {}) for bundle in bundles]
 
 
-def attestation_problem(provenance: dict, repo: str, environment: str) -> str | None:
+def attestation_problem(provenance: Mapping[str, object], repo: str, environment: str) -> str | None:
     found = publishers(provenance)
     for publisher in found:
         if (

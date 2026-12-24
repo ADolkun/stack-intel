@@ -22,6 +22,7 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack, suppress
 from pathlib import Path
+from typing import Any
 
 from stack_intel.config import CaptureConfig
 from stack_intel.oracles import fastapi_oracle
@@ -63,7 +64,7 @@ def resolve_python(value: Path, repo_root: Path, *, label: str, from_cwd: bool) 
     virtual environment's interpreter is found through the link's own location.
     """
     path = value.expanduser()
-    bases = [] if path.is_absolute() else [*([Path.cwd()] if from_cwd else []), repo_root]
+    bases: list[Path] = [] if path.is_absolute() else [*([Path.cwd()] if from_cwd else []), repo_root]
     for candidate in [path] if path.is_absolute() else [base / path for base in bases]:
         if candidate.is_file():
             return candidate
@@ -158,7 +159,7 @@ def _tail(path: Path) -> str:
 
 def run_oracle(
     python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None
-) -> dict:
+) -> dict[str, Any]:
     """The oracle's ``--out`` JSON for ``arguments``. ``request`` is written as JSON and passed as ``--capture``."""
     try:
         return _run_oracle(python, arguments, env, request)
@@ -168,7 +169,9 @@ def run_oracle(
         raise
 
 
-def _run_oracle(python: Path, arguments: Sequence[str], env: Mapping[str, str], request: object | None) -> dict:
+def _run_oracle(
+    python: Path, arguments: Sequence[str], env: Mapping[str, str], request: object | None
+) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="stack-intel-oracle-") as tmp:
         root = Path(tmp)
         out = root / "result.json"

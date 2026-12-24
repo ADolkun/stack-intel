@@ -15,7 +15,7 @@ import traceback
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from stack_intel.file_reads import read_regular_text
 from stack_intel.terminal import printable
@@ -387,7 +387,7 @@ class Problem:
         return out
 
 
-ProblemLike = Problem | Mapping
+ProblemLike = Problem | Mapping[str, object]
 
 
 def failure_message(file: str | None, step: str, exc: BaseException) -> str:
@@ -480,7 +480,7 @@ def partition(problems: Iterable[Problem]) -> tuple[list[Problem], list[Problem]
     return diagnostics, limitations
 
 
-def _field(problem: ProblemLike, name: str):
+def _field(problem: ProblemLike, name: str) -> object:
     if isinstance(problem, Problem):
         return getattr(problem, name)
     return problem.get(name)
@@ -549,10 +549,10 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
     Example: ``⚠ INCOMPLETE — 2 files could not be read, 1 include could not be
     resolved; counts may be undercounts.``
     """
-    groups: dict[tuple[str | None, str | None, str | None], int] = {}
+    groups: dict[tuple[str | None, str | None, object], int] = {}
     for problem in diagnostics:
-        step = _field(problem, "step")
-        kind = _field(problem, "kind")
+        step = cast("str | None", _field(problem, "step"))
+        kind = cast("str | None", _field(problem, "kind"))
         # Kinds with their own phrase group by kind; the rest share a step phrase.
         if (kind, step) in _KIND_STEP_PHRASES:
             key = (step, kind, _field(problem, "category"))
