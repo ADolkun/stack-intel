@@ -1138,6 +1138,7 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
     data = read_capture(repo_root, capture)
     if isinstance(data, NoTable):
         return stale(backend, data.reason, data.fix)
+    assert "app_routes" in data
     table = data["app_routes"]
     if not any((repo_root / candidate).is_file() for candidate in pyvenv_candidates(capture.python)):
         return stale(

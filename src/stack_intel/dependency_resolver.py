@@ -665,6 +665,7 @@ class DependencyResolver:
         filled: DepTarget | None = None
         if view is not None and entry is not None:
             self._matched.add(("binding", binding.id))
+            assert "bound_to" in entry
             if entry["bound_to"] != binding.bound_to:
                 self.report_stale(
                     view.not_applied(
@@ -733,7 +734,11 @@ class DependencyResolver:
         if view is None or view.capture is None:
             return
         for entry in view.capture["dependencies"]:
-            kind, name = ("binding", entry["binding"]) if "binding" in entry else ("external", entry["external"])
+            if "binding" in entry:
+                kind, name = "binding", entry["binding"]
+            else:
+                assert "external" in entry
+                kind, name = "external", entry["external"]
             if (kind, name) not in self._matched:
                 what = "no external dependency binding" if kind == "binding" else "no unresolved dependency"
                 self.report_stale(view.not_applied(f"{kind} {name}", f"{what} of that name is used"))

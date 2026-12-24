@@ -10,6 +10,11 @@ rules = ["S101"]
 paths = ["src/**"]
 reason = "An assert in the package states what the type checker cannot see."
 
+[[off]]
+rules = ["not-required-key-access"]
+paths = ["tests/**"]
+reason = "A test that reads a key that is not there fails, which is what it is for."
+
 # Old lines count too. These are the rules they do not meet yet; a change deletes a rule once the whole tree meets it.
 [old_lines]
 may_miss = [
@@ -21,5 +26,5 @@ may_miss = [
     "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "RUF100", "S102", "S104", "S105", "S110", "S302", "S310",
     "S506", "S607", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300",
     "TRY301", "implicit-any-empty-container", "implicit-any-lambda", "implicit-any-parameter",
-    "implicit-any-type-argument", "not-required-key-access",
+    "implicit-any-type-argument",
 ]
