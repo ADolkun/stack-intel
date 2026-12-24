@@ -106,5 +106,5 @@ reason = "The old-code cleanup moves old lines before it reaches their arguments
 # Old lines count too. These are the rules they do not meet yet; a change deletes a rule once the whole tree meets it.
 [old_lines]
 may_miss = [
-    "FBT001", "FBT002", "FBT003", "N806", "PLC0415",
+    "FBT001", "FBT002", "FBT003", "PLC0415",
 ]

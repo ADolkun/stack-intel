@@ -120,13 +120,13 @@ ignore = [
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
     # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
-    "FBT001", "FBT002", "FBT003", "N806", "PLC0415",
+    "FBT001", "FBT002", "FBT003", "PLC0415",
 ]
 # The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
 # them unused.
 external = [
     "C90", "PLR09",
-    "FBT001", "FBT002", "FBT003", "N806", "PLC0415",
+    "FBT001", "FBT002", "FBT003", "PLC0415",
 ]
 
 [tool.ruff.lint.per-file-ignores]
