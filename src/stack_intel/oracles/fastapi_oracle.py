@@ -1507,8 +1507,7 @@ def exit_without_joining_threads(run: Callable[[], int]) -> NoReturn:
         try:
             if stream is not None:
                 stream.flush()
-        except BaseException:  # noqa: BLE001, S110, PERF203 -- exit regardless
-            # The app may have closed or replaced the stream; exit regardless.
+        except BaseException:  # noqa: BLE001, S110, PERF203 -- the app may have closed or replaced it
             pass
     os._exit(code)
 

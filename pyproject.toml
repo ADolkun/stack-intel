@@ -140,7 +140,7 @@ external = [
 "src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "S101"]
 # pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers.
 "**/tests/**" = ["ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001"]
-# Command-line tools print and run outside the package.
+# Command-line tools print, run outside the package, and take uv from the user's PATH.
 "**/scripts/**" = ["INP001", "S607", "T201"]
 # git and sh are the ones on the user's PATH, as their own shell finds them; scripts/ runs uv the same way.
 "src/stack_intel/analysis_runtime.py" = ["S607"]
@@ -148,8 +148,8 @@ external = [
 "src/stack_intel/git_history.py" = ["S607"]
 "src/stack_intel/launcher.py" = ["S607"]
 "src/stack_intel/verify.py" = ["S607"]
-# A `raise` inside a `try` that its own `except` answers: the handler gives one answer to every failure of the block,
-# raised there or by a call, and a raise moved into a helper would only hide where it comes from.
+# A `raise` inside a `try` that its own `except` answers: that `try`'s handlers answer the block's failures, raised
+# there or by a call, and a raise moved into a helper would only hide where it comes from.
 "scripts/audit-verdicts.py" = ["TRY301"]
 "src/stack_intel/doc_sync.py" = ["TRY301"]
 "src/stack_intel/doc_universe.py" = ["TRY301"]

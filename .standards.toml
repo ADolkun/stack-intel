@@ -38,7 +38,7 @@ paths = [
     "src/stack_intel/nav_python.py",
     "src/stack_intel/nav_ts.py",
 ]
-reason = "The handler of the same `try` gives one answer to every failure of the block, raised there or by a call."
+reason = "The handler of the same `try` answers the block's failures, raised there or by a call."
 
 # Old lines count too. These are the rules they do not meet yet; a change deletes a rule once the whole tree meets it.
 [old_lines]

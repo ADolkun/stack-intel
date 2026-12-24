@@ -197,8 +197,7 @@ def answer(tool: str, output_format: str, body: Callable[[], str]) -> str:
     except InvalidRoot as exc:
         return respond(presenters.error_body("invalid_root", str(exc), root=exc.root), output_format)
     except Exception as exc:  # noqa: BLE001 -- a tool answers with an error, never raises
-        # Every tool answers with an error body instead of raising into the
-        # transport; the traceback goes to the server log (stderr on stdio).
+        # The traceback goes to the server log (stderr on stdio).
         _log.exception("%s failed unexpectedly", tool)
         message = f"{tool} failed unexpectedly at {problems.crash_site(exc)}: {type(exc).__name__}: {exc}"
         return respond(presenters.error_body("internal_error", message, tool=tool), output_format)
