@@ -118,7 +118,7 @@ class Fake:
             if self.spec.get("ask_client"):
                 self.write({"id": "ask-1", "method": "workspace/configuration", "params": {"items": [{}, {}]}})
             result: Any = {
-                "serverInfo": {"name": "fake", "version": "1.2.0 (fake)"},
+                "serverInfo": {"name": "fake", "version": "0 (fake)"},
                 "capabilities": dict(CAPABILITIES),
             }
         elif method == "stats":

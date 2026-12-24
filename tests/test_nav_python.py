@@ -84,6 +84,8 @@ def use_fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, upstream: bool 
     """Put a ``fake_lsp.py`` in front of the real ty, or in its place."""
     if upstream:
         spec["upstream"] = real_engine()
+    else:
+        spec.setdefault("version", f"{nav_python.TESTED_TY} (fake)")
     command = fake_engine(tmp_path, **spec)
     monkeypatch.setattr(nav_python, "engine_command", lambda: command)
 
