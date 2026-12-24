@@ -156,15 +156,18 @@ def test_a_yaml_config_with_its_own_output_gets_only_the_extends_lines(
     assert set(dumped["pre-push"]["commands"]) == {"stack-intel-doc-check"}
 
 
-@pytest.mark.parametrize(("template", "runs"), [(True, True), (False, False)])
-def test_the_pre_push_check_runs_when_only_another_branch_is_pushed(tmp_path: Path, template: bool, runs: bool) -> None:
+@pytest.mark.parametrize("names_files", [True, False], ids=["as-init-writes-it", "without-files"])
+def test_the_pre_push_check_runs_when_the_current_branch_has_nothing_to_push(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names_files: bool
+) -> None:
     lefthook = real_lefthook()
+    hermetic_git(monkeypatch, tmp_path / "home")
     data = yaml.safe_load(wiring_git.hooks_text(L))
     command = data["pre-push"]["commands"]["stack-intel-doc-check"]
     check, *rest = command["run"].splitlines()
     assert "doc-check" in check
     command["run"] = "\n".join(["echo RAN-DOC-CHECK", *rest])
-    if not template:
+    if not names_files:
         del command["files"]
         command["run"] = "echo RAN-DOC-CHECK"
     upstream = tmp_path / "upstream.git"
@@ -184,7 +187,7 @@ def test_the_pre_push_check_runs_when_only_another_branch_is_pushed(tmp_path: Pa
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    assert ("RAN-DOC-CHECK" in done.stdout) is runs, done.stdout
+    assert ("RAN-DOC-CHECK" in done.stdout) is names_files, done.stdout
 
 
 @pytest.mark.parametrize("rel", [".config/lefthook.yml", ".lefthook.yaml"])
