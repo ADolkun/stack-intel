@@ -1065,6 +1065,33 @@ def test_the_command_prints_one_line_per_check_and_exits_0(repo: Path) -> None:
     assert code == 0 and text.count("PASS") == 2
 
 
+# Calls whose callee has no name of its own: their rows point at the first name in it.
+UNNAMED_CALLEES_TS = """\
+import { api } from "./http";
+
+export async function load(m: "get", flag: boolean) {
+  await api[m]("/items");
+  await (typeof window !== "undefined" ? window.fetch : undefined)!("/api/items");
+  await fetch.bind(window)("/api/items");
+  await (0, fetch)("/api/items");
+  await (window.fetch ?? undefined)("/api/items");
+  await (window && window.fetch)("/api/items");
+  await (flag ? fetch : window.fetch)("/api/items");
+}
+"""
+
+
+def test_calls_whose_callee_has_no_name_pass_the_call_sites_check(repo: Path) -> None:
+    (repo / "frontend" / "lib" / "unnamed.ts").write_text(UNNAMED_CALLEES_TS, encoding="utf-8")
+    (repo / ".stack-intel" / "config.toml").write_text(
+        CONFIG + '\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n', encoding="utf-8"
+    )
+    git(repo, "add", "-A")
+    code, text = run_cli(repo, "call-sites")
+    assert code == 0, text
+    assert "8 frontend calls" in text
+
+
 def test_a_handler_defined_inside_a_block_passes_the_handler_locations_check(repo: Path) -> None:
     main = repo / "backend" / "service_backend" / "main.py"
     block = 'if Path("dist").is_dir():\n\n    @app.get("/{path:path}")\n    def frontend(path: str) -> None:\n        pass\n'

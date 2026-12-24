@@ -1542,6 +1542,20 @@ class RoutesAnalyzer {
     return null;
   }
 
+  // Where the row of a callee with no name of its own points, as in `axios[method]` or `(0, fetch)`: the first name or
+  // `this` written in it, types aside.
+  firstName(callee) {
+    const ts = this.ts;
+    let first = null;
+    walkNodes(ts, callee, (n) => {
+      // `axios<T>` is a type node to the compiler, and names the value.
+      if (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) return false;
+      if ((ts.isIdentifier(n) || n.kind === ts.SyntaxKind.ThisKeyword) && (!first || n.pos < first.pos)) first = n;
+      return true;
+    });
+    return first;
+  }
+
   // The node naming what a callee denotes: `f`, the `f` of `a.f`, or the
   // string literal of `a["f"]`.
   calleeName(callee) {
@@ -5114,7 +5128,6 @@ class RoutesAnalyzer {
       builder: null,
       method,
       unresolvedClient: spec.label,
-      callee: this.calleeName(site.expression),
       basePath: spec.basePath,
       sameOriginOnly: spec.sameOriginOnly,
     });
@@ -5141,14 +5154,14 @@ class RoutesAnalyzer {
     if (paths.length === 0) return;
     const caller = this.enclosingCaller(node, src.sf);
     const loc = this.location(node, src);
-    const callee = info.callee || null;
+    const callee = this.calleeName(node.expression) || this.firstName(node.expression);
     // A member call can put its callee on a later line than the call starts.
-    const at = callee === null ? null : this.location(callee, src);
+    const at = this.location(callee, src);
     this.calls.push({
       ...loc,
-      callee: callee === null ? null : this.rawText(callee),
-      callee_line: at === null ? null : at.line,
-      callee_column: at === null ? null : at.column,
+      callee: this.rawText(callee),
+      callee_line: at.line,
+      callee_column: at.column,
       is_test: src.isTest,
       kind: info.kind,
       client: info.client,
@@ -8613,7 +8626,6 @@ class RoutesAnalyzer {
         builder: builder.name,
         method: { method: "GET", source: "default" },
         unresolvedClient: builder.name,
-        callee: this.calleeName(node.expression),
       });
     }
   }

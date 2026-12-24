@@ -30,7 +30,7 @@ from test_route_map import (
     write_tree,
 )
 
-from stack_intel import route_map, ts_bridge
+from stack_intel import route_map, ts_bridge, verify
 
 pytestmark = pytest.mark.usefixtures("module_git")
 
@@ -2914,6 +2914,11 @@ def judge(table: list[Case], calls: list[dict], found: list, ran: dict) -> Resul
         parts = path.split("/")
         return (parts[2], parts[3]) if parts[1] == "cases" else ("", "")
 
+    def line_of(path: str, line: int) -> str:
+        key, name = local(path)
+        return table[int(key[1:])].files[name].split("\n")[line - 1]
+
+    assert not verify.call_site_problems([call for call in calls if local(call["file"])[0]], line_of)
     rows: dict[str, list[Row]] = {}
     for call in calls:
         key, name = local(call["file"])

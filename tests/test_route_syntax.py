@@ -15,9 +15,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from test_route_map import FETCH_SPEC, JS_FRONTEND, write_tree
+from test_route_map import FETCH_SPEC, JS_FRONTEND, lines_of, write_tree
 
-from stack_intel import route_map, ts_bridge
+from stack_intel import route_map, ts_bridge, verify
 from stack_intel.config import ClientSpec
 
 pytestmark = pytest.mark.usefixtures("module_git")
@@ -933,6 +933,7 @@ def test_no_syntax_fails_the_route_scan(
     lost = sorted({f"frontend/{file}" for file, text in files.items() if 'fetch("/ok")' in text} - given)
     assert not lost, f"{len(lost)} files lost their request: {lost[:20]}"
     assert {call["client"] for call in scan.calls} >= CLIENT_NAMES, "a client's reader did not run"
+    assert not verify.call_site_problems(scan.calls, lines_of(tmp_path))[:20]
 
     met = {name for name, _, held in kinds if held}
     missed = sorted({name for name, _, _ in kinds} - met - _excused(kinds))
