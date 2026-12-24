@@ -36,6 +36,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import cast
 
 from stack_intel.ast_nodes import ExprCtx, evaluated_children, literal_strings
 from stack_intel.backend_model import (
@@ -51,6 +52,7 @@ from stack_intel.backend_model import (
     RouteReg,
     RouterEscape,
     RouterKind,
+    RouterRef,
     Unknown,
 )
 from stack_intel.problems import Problem, diagnostic
@@ -107,7 +109,7 @@ _TOUCH_DECORATORS = frozenset({*ROUTE_DECORATORS, "route", "websocket_route"})
 _Compound = ast.For | ast.AsyncFor | ast.While | ast.With | ast.AsyncWith | ast.Match | ast.Try | ast.TryStar
 _COMPOUND_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "cases"})
 
-_Verdict = tuple
+_Verdict = RouterRef
 _UNRESOLVED: _Verdict = ("unresolved", None)
 _OTHER: _Verdict = ("other", None)
 # A router (`router`), or one read at import time whose name a function may
@@ -189,7 +191,7 @@ def qualnames(tree: ast.Module) -> dict[int, str]:
     return out
 
 
-def router_config(call: ast.Call | None) -> tuple:
+def router_config(call: ast.Call | None) -> tuple[tuple[str | None, str], ...]:
     """What decides a router's routes besides its identity: ``prefix=``,
     ``dependencies=`` and ``**options``, compared by their syntax.
     """
@@ -251,14 +253,14 @@ def _join(a: _Verdict | None, b: _Verdict | None) -> _Verdict:
             return a if a[0] == "router_rebound" else b
         # Two different router calls: one verdict only when FastAPI would give
         # their routes the same prefix and guards either way.
-        if router_config(a[1]) != router_config(b[1]):
+        if router_config(cast("ast.Call", a[1])) != router_config(cast("ast.Call", b[1])):
             return _UNRESOLVED
         kept, dropped = (a, b) if a[0] == "router_rebound" else (b, a)
         merges = _MERGES.get()
         if merges is not None:
             if id(a[1]) in merges.blocked or id(b[1]) in merges.blocked:
                 return _UNRESOLVED
-            merges.dropped[id(dropped[1])] = dropped[1]
+            merges.dropped[id(dropped[1])] = cast("ast.Call", dropped[1])
         return kept
     return _UNRESOLVED
 

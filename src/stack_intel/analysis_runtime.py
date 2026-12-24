@@ -2853,7 +2853,7 @@ class AnalysisRuntime:
             counts: dict[str, Any] | None
             counts_error: dict[str, Any] | None
             counts_errors: dict[str, dict[str, Any]]
-            counts, counts_error, counts_errors = (None, None, {})
+            counts, counts_error, counts_errors = (None, None, cast("dict[str, dict[str, Any]]", {}))
             if load_counts and config is not None:
                 counts, counts_error, counts_errors = self._load_counts()
             di_fresh, routes_fresh, files = self._revalidate(config)
