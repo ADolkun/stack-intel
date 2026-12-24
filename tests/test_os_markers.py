@@ -106,17 +106,6 @@ def _resolves(node: ast.AST) -> bool:
     )
 
 
-def _requested(node: ast.AST) -> set[str]:
-    """The fixtures ``usefixtures`` names under ``node``."""
-    return {
-        argument.value
-        for call in ast.walk(node)
-        if isinstance(call, ast.Call) and ast.unparse(call.func).endswith("mark.usefixtures")
-        for argument in call.args
-        if isinstance(argument, ast.Constant) and isinstance(argument.value, str)
-    }
-
-
 def _marked(decorators: list[ast.expr]) -> bool:
     return any(ast.unparse(decorator) == f"pytest.mark.{MARKER}" for decorator in decorators)
 

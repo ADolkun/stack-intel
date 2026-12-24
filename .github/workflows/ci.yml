@@ -241,7 +241,7 @@ jobs:
           node-version: 26
           package-manager-cache: false
 
-      # tests/test_os_markers.py keeps the marker on the tests whose result can depend on the system. The launch lines'
+      # tests/test_os_markers.py refuses a test that names a part of the system and lacks the marker. The launch lines'
       # tests run below, with the wheel.
       - name: Run the tests whose result can depend on the system
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
