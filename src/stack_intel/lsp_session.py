@@ -25,7 +25,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from stack_intel.process_group import REAP_S, end_group
 
@@ -136,7 +136,7 @@ class LspSession:
             self._release(exited=False)
             raise
 
-    def __enter__(self) -> LspSession:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
