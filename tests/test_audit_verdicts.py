@@ -1,15 +1,17 @@
 import importlib.util
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Never
+from types import ModuleType
+from typing import Any, Never, Protocol
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "audit-verdicts.py"
 
 
-def _load():
+def _load() -> ModuleType:
     spec = importlib.util.spec_from_file_location("audit_verdicts", SCRIPT)
     assert spec is not None
     assert spec.loader is not None
@@ -22,11 +24,17 @@ def _load():
 audit = _load()
 
 
-def _ref(doc, line, kind, text, status, broken=False):
+class RepoResult(Protocol):
+    """The script's ``RepoResult``, which is loaded by path and cannot be imported."""
+
+    error: str | None
+
+
+def _ref(doc: str, line: int, kind: str, text: str, status: str, broken: bool = False) -> list[bool | int | str]:
     return [doc, line, kind, text, status, broken]
 
 
-def _finding(file, line, kind, text, status):
+def _finding(file: str, line: int, kind: str, text: str, status: str) -> dict[str, Any]:
     return {"file": file, "line": line, "kind": kind, "text": text, "status": status}
 
 
@@ -42,7 +50,7 @@ def _finding(file, line, kind, text, status):
         ("git@github.com:o/r.git", ("git@github.com:o/r.git", None)),
     ],
 )
-def test_corpus_line(line: str, expected) -> None:
+def test_corpus_line(line: str, expected: tuple[str, str | None] | None) -> None:
     assert audit.parse_corpus_line(line) == expected
 
 
@@ -154,7 +162,12 @@ def test_compare_counts_transitions_including_rows_one_side_lacks() -> None:
     assert audit.compare(base, base) == []
 
 
-def _run(exit=0, complete=True, diagnostics=(), counts=None):
+def _run(
+    exit: int = 0,
+    complete: bool = True,
+    diagnostics: list[dict[str, Any]] | tuple[()] = (),
+    counts: dict[str, dict[str, int]] | None = None,
+) -> dict[str, Any]:
     return {
         "exit": exit,
         "complete": complete,
@@ -242,7 +255,7 @@ def test_the_report_and_doc_check_must_agree_on_broken_references() -> None:
 
 
 def test_a_crash_checking_a_repository_is_its_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    def crash(entry, repos_dir) -> Never:
+    def crash(entry: object, repos_dir: Path) -> Never:
         raise KeyError("boom")
 
     monkeypatch.setattr(audit, "prepare_clone", crash)
@@ -255,7 +268,7 @@ def test_a_crash_checking_a_repository_is_its_error(monkeypatch: pytest.MonkeyPa
 def test_a_crash_of_the_audit_exits_2_with_the_traceback(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def crash(*args) -> Never:
+    def crash(*args: object) -> Never:
         raise RuntimeError("boom")
 
     corpus = tmp_path / "corpus.txt"
@@ -267,7 +280,7 @@ def test_a_crash_of_the_audit_exits_2_with_the_traceback(
     assert "RuntimeError: boom" in err
 
 
-def _clone_with_a_dirty_checkout(tmp_path, monkeypatch):
+def _clone_with_a_dirty_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     clone = tmp_path / "clone"
@@ -283,11 +296,11 @@ def _clone_with_a_dirty_checkout(tmp_path, monkeypatch):
     return clone
 
 
-def _clean_run(side, clone, config, cache):
+def _clean_run(side: object, clone: Path, config: Path, cache: Path) -> dict[str, Any]:
     return {"exit": 0, "check": {"complete": True, "findings": []}, "references": [], "stderr": "", "seconds": 0}
 
 
-def _audit(monkeypatch, tmp_path, run_side):
+def _audit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_side: Callable[..., object]) -> RepoResult:
     clone = _clone_with_a_dirty_checkout(tmp_path, monkeypatch)
     monkeypatch.setattr(audit, "prepare_clone", lambda entry, repos_dir: (clone, "abc"))
     monkeypatch.setattr(audit, "run_side", run_side)
@@ -308,7 +321,7 @@ def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(
 def test_any_file_a_run_writes_in_the_clone_is_an_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rel: str, text: str
 ) -> None:
-    def writes(side, clone, config, cache):
+    def writes(side: object, clone: Path, config: Path, cache: Path) -> dict[str, Any]:
         (clone / rel).parent.mkdir(exist_ok=True)
         (clone / rel).write_text(text)
         return _clean_run(side, clone, config, cache)

@@ -8,13 +8,17 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from subprocess import CompletedProcess, Popen
+from typing import Any, Unpack
 from unittest.mock import ANY
 
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 from mcp_fixtures import FakeAnalyzers, make_runtime
+from spawn_options import PopenOptions, RunOptions
+from typing_extensions import TypedDict
 
 from stack_intel import cli, git_history, repo_files
 
@@ -40,6 +44,11 @@ from stack_intel import cli, git_history, repo_files
 )
 def test_repository_slug(url: str, slug: str | None) -> None:
     assert git_history.repository_slug(url) == slug
+
+
+class GitOptions(TypedDict, total=False, closed=True):
+    budget: git_history.Budget | None
+    timeout: float | None
 
 
 def test_remote_slugs_lists_every_remote_of_a_real_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,7 +169,15 @@ def _history_pass(argv: list[str]) -> bool:
     return "log" in argv and "-U0" in argv
 
 
-def _removed(repo: Path, *names: str, pathspecs: tuple[str, ...] = ("*.py", "*.js"), **kw) -> dict:
+class RemovedOptions(TypedDict, total=False, closed=True):
+    cache_dir: Path | None
+    budget: git_history.Budget | None
+    capped: bool
+
+
+def _removed(
+    repo: Path, *names: str, pathspecs: tuple[str, ...] = ("*.py", "*.js"), **kw: Unpack[RemovedOptions]
+) -> dict[str, Any]:
     return git_history.removed_definitions(repo, names, pathspecs, **kw)
 
 
@@ -183,7 +200,7 @@ def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -194,7 +211,7 @@ def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest
     assert len(runs) == 1
 
 
-def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict, dict]:
+def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """Each name searched by itself, and all of them in one search; every search has its own empty cache,
     so it reads every change, and must answer as the pass that git limits to the names (no cache).
     """
@@ -342,7 +359,7 @@ def test_the_answer_is_kept_and_only_new_commits_are_read_again(
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -371,7 +388,7 @@ def _passes(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -943,14 +960,14 @@ def test_every_git_stack_intel_starts_refuses_a_lazy_fetch(
     _put(repo, "a.py", "")
     _commit(repo, "drop")
     monkeypatch.delenv("GIT_NO_LAZY_FETCH", raising=False)
-    environments: list[dict[str, str]] = []
+    environments: list[Mapping[str, str]] = []
     run, popen = subprocess.run, subprocess.Popen
 
-    def spy_run(argv, *args, **kwargs):
+    def spy_run(argv: list[str], *args: *tuple[()], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         environments.append(kwargs.get("env") or dict(os.environ))
         return run(argv, *args, **kwargs)
 
-    def spy_popen(argv, *args, **kwargs):
+    def spy_popen(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         environments.append(kwargs.get("env") or dict(os.environ))
         return popen(argv, *args, **kwargs)
 
@@ -1006,7 +1023,7 @@ def test_a_git_pass_that_outlives_the_budget_is_killed_and_leaves_only_a_partial
     _commit(repo, "drop")
     real = subprocess.Popen
 
-    def stalled(argv, *args, **kwargs):
+    def stalled(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             argv = [sys.executable, "-c", "import time; time.sleep(60)"]
         return real(argv, *args, **kwargs)
@@ -1031,7 +1048,7 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -1062,7 +1079,7 @@ STALLS_IN_THE_SECOND_COMMIT = (
 def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]]) -> None:
     real = subprocess.Popen
 
-    def stalled(argv, *args, **kwargs):
+    def stalled(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
             head = argv[argv.index("--") - 1].rpartition("..")[2]
@@ -1111,7 +1128,7 @@ def test_a_changed_line_outside_any_files_diff_is_not_read(repo: Path, monkeypat
     real = subprocess.Popen
     no_file = "import sys; sys.stdout.write('\\x01abc1234\\t2026-01-01\\n@@ -1 +0,0 @@\\n-def early():\\n')"
 
-    def without_a_file_line(argv, *args, **kwargs):
+    def without_a_file_line(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         return real([sys.executable, "-c", no_file] if _history_pass(argv) else argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", without_a_file_line)
@@ -1137,7 +1154,7 @@ def test_a_commit_the_budget_cut_short_is_no_removal(
     real = subprocess.Popen
     printed_by_then = tmp_path / "cut.patch"
 
-    def killed_between_the_files(argv, *args, **kwargs):
+    def killed_between_the_files(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             whole, _ = real(argv, stdout=subprocess.PIPE, env=kwargs.get("env")).communicate()
             before, removal, after = whole.partition(b"-def moved():\n")
@@ -1193,7 +1210,7 @@ def test_the_scan_never_runs_a_text_conversion_or_an_external_diff(repo: Path, m
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -1220,7 +1237,7 @@ def test_concurrent_cache_writers_use_different_temporary_files(
     written: list[str] = []
     real = Path.replace
 
-    def spy(self: Path, target):
+    def spy(self: Path, target: Path) -> Path:
         written.append(self.name)
         return real(self, target)
 
@@ -1244,7 +1261,7 @@ def test_one_ancestry_check_serves_every_name_cached_at_the_same_commit(
     calls: list[tuple[str, ...]] = []
     real = git_history.git
 
-    def spy(root, *args, **kwargs):
+    def spy(root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, str]:
         calls.append(args)
         return real(root, *args, **kwargs)
 
@@ -1298,7 +1315,7 @@ def _log_passes(
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if "--diff-filter=DR" in argv:
             runs.append(argv)
             if stall is not None:
@@ -1323,7 +1340,7 @@ def _asked_alone(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     asked: list[str] = []
     real = git_history._renamed_alone
 
-    def spy(root: Path, path: str, budget: git_history.Budget | None):
+    def spy(root: Path, path: str, budget: git_history.Budget | None) -> tuple[bool, git_history.Rename | None, str]:
         asked.append(path)
         return real(root, path, budget)
 
@@ -1522,11 +1539,11 @@ def test_the_git_calls_of_the_rename_hints_do_not_grow_with_the_stale_paths(
     calls: list[list[str]] = []
     real_run, real_popen = subprocess.run, subprocess.Popen
 
-    def spy_run(argv, *args, **kwargs):
+    def spy_run(argv: list[str], *args: *tuple[()], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         calls.append(argv)
         return real_run(argv, *args, **kwargs)
 
-    def spy_popen(argv, *args, **kwargs):
+    def spy_popen(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         calls.append(argv)
         return real_popen(argv, *args, **kwargs)
 
@@ -1622,7 +1639,7 @@ def test_a_rename_map_git_cannot_extend_keeps_its_cache(
     monkeypatch.setattr(git_history, "_is_ancestor", real_is_ancestor)
     real_git = git_history.git
 
-    def no_config(root: Path, *args: str, **kwargs):
+    def no_config(root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, str]:
         return (None, "") if args[:1] == ("config",) and "diff.renameLimit" in args else real_git(root, *args, **kwargs)
 
     monkeypatch.setattr(git_history, "git", no_config)
@@ -1636,7 +1653,7 @@ def test_a_lookup_git_failed_is_not_kept(repo: Path, tmp_path: Path, monkeypatch
     cache = tmp_path / "cache"
     real_git = git_history.git
 
-    def failing_show(root: Path, *args: str, **kwargs):
+    def failing_show(root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, str]:
         return (128, "") if args[:1] == ("show",) else real_git(root, *args, **kwargs)
 
     monkeypatch.setattr(git_history, "git", failing_show)
@@ -1666,7 +1683,7 @@ def test_the_answered_renames_are_abbreviated_in_one_call(
     calls: list[tuple[str, ...]] = []
     real = git_history.git_bytes
 
-    def spy(root: Path, *args: str, **kwargs):
+    def spy(root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, bytes]:
         calls.append(args)
         return real(root, *args, **kwargs)
 
@@ -1695,7 +1712,7 @@ def test_a_hint_from_the_map_is_abbreviated_after_the_lookups_spent_their_share(
     _git(repo, "merge", "-q", "--no-edit", "side")
     expected = git_history.renamed_path(repo, "a.md")
 
-    def slow(root: Path, path: str, budget: git_history.Budget | None):
+    def slow(root: Path, path: str, budget: git_history.Budget | None) -> tuple[bool, None, str]:
         time.sleep((budget.remaining() or 0.0) if budget is not None else 0.0)
         return False, None, ""
 

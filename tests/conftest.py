@@ -14,7 +14,7 @@ import zlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 import scaling_check
@@ -250,8 +250,8 @@ def module_git(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
 @dataclass
 class FactsRun:
     root: Path
-    response: dict
-    by_rel: dict[str, dict] = field(default_factory=dict)  # tree key -> file entry
+    response: dict[str, Any]
+    by_rel: dict[str, dict[str, Any]] = field(default_factory=dict)  # tree key -> file entry
 
 
 @pytest.fixture(scope="session")
@@ -264,7 +264,7 @@ def facts_helper(
     Results are memoized per tree, so a module can batch its fixtures into one
     tree (one helper process) and look files up in ``by_rel``.
     """
-    memo: dict[tuple, FactsRun] = {}
+    memo: dict[tuple[Any, ...], FactsRun] = {}
 
     def run(
         files: Mapping[str, str],

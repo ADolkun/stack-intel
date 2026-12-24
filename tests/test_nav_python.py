@@ -796,7 +796,7 @@ def test_an_engine_that_dies_or_answers_what_is_not_an_answer(
     assert children() == before
 
 
-WRONG_SHAPES = [
+WRONG_SHAPES: list[object] = [
     {"sites": []},
     [{"uri": 5}],
     [{"uri": "file:///x.py", "range": {"start": {}}}],

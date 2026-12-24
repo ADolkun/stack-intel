@@ -8,21 +8,32 @@ and Go file names and extensions are paths only where that language's code is tr
 from __future__ import annotations
 
 import posixpath
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Unpack
 
 import pytest
 from polyglot_fixtures import RUST_GO_REPO, refs, report
+from typing_extensions import TypedDict
 
 from stack_intel import native_symbols
 from stack_intel.doc_refs import DocIndex
+from stack_intel.doc_report import Reference
 from stack_intel.doc_rules import symbol_mention
 
 
-def ref_of(tmp_path: Path, text: str, files: dict[str, str] = RUST_GO_REPO, **kwargs):
+class ReportOptions(TypedDict, total=False, closed=True):
+    index: DocIndex | None
+    symbols: Sequence[Mapping[str, object]]
+
+
+def ref_of(
+    tmp_path: Path, text: str, files: dict[str, str] = RUST_GO_REPO, **kwargs: Unpack[ReportOptions]
+) -> Reference:
     return refs(report(tmp_path, f"`{text}`\n", files, **kwargs))[text]
 
 
-def status_of(tmp_path: Path, text: str, files: dict[str, str] = RUST_GO_REPO, **kwargs) -> str:
+def status_of(tmp_path: Path, text: str, files: dict[str, str] = RUST_GO_REPO, **kwargs: Unpack[ReportOptions]) -> str:
     return ref_of(tmp_path, text, files, **kwargs).status
 
 
@@ -94,7 +105,7 @@ def _crate(name: str, lib: str, **modules: str) -> dict[str, str]:
     return files
 
 
-NEVER_MISSING = [
+NEVER_MISSING: list[tuple[str, dict[str, str]]] = [
     ("AppState::gone()", {}),
     ("crate::config::gone()", {}),
     ("Status::Gone", {}),

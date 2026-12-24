@@ -20,13 +20,14 @@ from dataclasses import replace
 from functools import cache
 from itertools import product
 from pathlib import Path
-from typing import Never
+from typing import Any, Never, Unpack, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
 from no_clients_repo import NO_CLIENTS, no_clients_repo
 from scaling_check import assert_child_costs_like
 from test_dependency_resolver import FakeResolver, FakeSources
+from typing_extensions import TypedDict
 
 from stack_intel import cli, include_model, route_map, ts_bridge, verify
 from stack_intel.backend_model import BackendModel, CapturedEndpoint, Library, LiveRoute, Located, RouteKind
@@ -121,10 +122,10 @@ class Scan:
         self.calls = result.calls
         self.problems = result.problems
 
-    def at(self, rel: str, line: int) -> list[dict]:
+    def at(self, rel: str, line: int) -> list[dict[str, Any]]:
         return [c for c in self.calls if c["file"] == f"frontend/{rel}" and c["line"] == line]
 
-    def one(self, rel: str, line: int) -> dict:
+    def one(self, rel: str, line: int) -> dict[str, Any]:
         found = self.at(rel, line)
         assert len(found) == 1, (rel, line, found, [(c["file"], c["line"]) for c in self.calls])
         return found[0]
@@ -136,7 +137,7 @@ class Scan:
         return [p for p in self.problems if p.kind == kind]
 
 
-def render(variant: dict) -> str:
+def render(variant: dict[str, Any]) -> str:
     return "".join(p["text"] if "text" in p else "{" + p["hole"] + ":" + p["expr"] + "}" for p in variant["parts"])
 
 
@@ -155,7 +156,7 @@ def write_tree(repo: Path, tree: Mapping[str, str | bytes]) -> None:
 def scan_tree(
     typescript_toolchain: ts_bridge.Toolchain, tmp_path_factory: pytest.TempPathFactory
 ) -> Callable[..., Scan]:
-    memo: dict[tuple, Scan] = {}
+    memo: dict[tuple[Any, ...], Scan] = {}
 
     def run(tree: Mapping[str, str], frontend: FrontendConfig = FRONTEND) -> Scan:
         key = (frontend, *sorted(tree.items()))
@@ -946,7 +947,7 @@ def _line(rel: str, snippet: str) -> int:
     return next(i + 1 for i, line in enumerate(RESOLUTION_FILES[rel].split("\n")) if snippet in line)
 
 
-def _call(scan: Scan, rel: str, snippet: str) -> dict:
+def _call(scan: Scan, rel: str, snippet: str) -> dict[str, Any]:
     return scan.one(rel, _line(rel, snippet))
 
 
@@ -1333,7 +1334,25 @@ def model(
     )
 
 
-def call(path_parts: list[dict], *, file: str = "frontend/lib/api.ts", line: int = 1, column: int = 10, **kw) -> dict:
+class CallFields(TypedDict, total=False, closed=True):
+    is_test: bool
+    kind: str
+    client: str
+    function: str
+    def_line: int
+    method: str
+    urls: list[dict[str, Any]]
+    raw: str
+
+
+def call(
+    path_parts: list[dict[str, str]],
+    *,
+    file: str = "frontend/lib/api.ts",
+    line: int = 1,
+    column: int = 10,
+    **kw: Unpack[CallFields],
+) -> dict[str, Any]:
     return {
         "file": file,
         "line": line,
@@ -1351,7 +1370,7 @@ def call(path_parts: list[dict], *, file: str = "frontend/lib/api.ts", line: int
     }
 
 
-def scan_of(*calls: dict, problems: list[Problem] | None = None) -> route_map.FrontendScan:
+def scan_of(*calls: dict[str, Any], problems: list[Problem] | None = None) -> route_map.FrontendScan:
     return route_map.FrontendScan(calls=list(calls), problems=problems or [], files_scanned=1, typescript_version="6")
 
 
@@ -1871,7 +1890,7 @@ NOT_CALLED = "client_reference_not_called"
 UNREAD = ("UNKNOWN", "/x")
 # A request made through an instance other than as `api.get(url)`: the rows of the one-line file, and how often it says
 # that the client is referenced without being called.
-THROUGH_INSTANCE = {
+THROUGH_INSTANCE: dict[str, tuple[list[tuple[str, str]], int]] = {
     'const m = "post"; api[m]("/x");': ([("POST", "/api/x")], 0),
     'api[pick()]("/x");': ([("UNKNOWN", "/api/x")], 0),
     'axios[pick() ? "put" : "post"]("/x");': ([UNREAD], 0),
@@ -1947,7 +1966,7 @@ def test_patching_an_instance_by_a_key_is_quiet(scan_tree: Callable[..., Scan], 
 
 # The built-in `fetch` reached other than as `fetch(…)`, outside any client: the rows of a tree whose two `lib` files
 # hand it on. What never requests, or requests another service, gives nothing.
-REACHED_FETCH = {
+REACHED_FETCH: dict[str, list[tuple[str, str]]] = {
     'window.fetch("/api/x");': [("GET", "/api/x")],
     'window?.fetch("/api/x");': [("GET", "/api/x")],
     'globalThis.fetch("/api/x", { method: "POST" });': [("POST", "/api/x")],
@@ -2438,7 +2457,7 @@ def test_an_injected_fetch_inside_a_read_client_is_quiet(scan_tree: Callable[...
 # What a configured `call` client at lib/api.ts sends: its body, the rows besides its caller's and the reasons said.
 _OWN = "export const api = async (path: string, send = fetch) => {{ {} }};"
 _APPLIES = "export const api = (path: string) => {{ {} }};"
-CLIENT_SENDS = {
+CLIENT_SENDS: dict[str, tuple[str, list[str], list[str]]] = {
     "new-url": (_OWN.format("return send(new URL(path, base));"), [], []),
     "built": (_OWN.format("return send(build(path));"), [], []),
     "appended": (_OWN.format("let url = base; url += path; return send(url);"), [], []),
@@ -2614,7 +2633,7 @@ def test_a_replacement_that_changes_its_input_is_reported(scan_tree: Callable[..
 
 # What a replacement hands its input to is quiet only while nothing else uses it: the files, and whether another use
 # of the helper is found.
-HELPER_USES = {
+HELPER_USES: dict[str, tuple[list[str], bool]] = {
     "only-called": ([], False),
     "taken-as-a-value": (["export const other = helper;"], True),
     "taken-in-a-function": (["export function f() { return helper; }"], True),
@@ -2738,7 +2757,7 @@ def test_what_a_fetch_replacement_requests_itself_is_a_call(patched_fetch: Scan)
 # Two clients of one maker, and what else uses the maker: the inner request is quiet only where every use of the maker
 # is a configured client, since it is the only sign of a call of any other.
 _MAKER = "export function make(base) {\n  return (url, init) => fetch(base + url, init);\n}\n"
-MADE_TWICE = {
+MADE_TWICE: dict[str, tuple[tuple[str, ...], str, list[str]]] = {
     "both-configured": (("users", "orders"), "", []),
     "one-configured": (("users",), "", ["url_not_static"]),
     "made-elsewhere": (("users", "orders"), 'import { make } from "./made";\nmake("/x")("/c");\n', ["url_not_static"]),
@@ -2777,7 +2796,7 @@ def test_a_maker_of_more_than_its_configured_clients_keeps_the_inner_diagnostic(
 
 
 # axios as ordinary code spells a request with it: a row, a diagnostic, or nothing where nothing is requested.
-AXIOS_USES = {
+AXIOS_USES: dict[str, tuple[list[tuple[str, str]], str]] = {
     'axios.postForm("/api/a", {});': ([("POST", "/api/a")], ""),
     'axios.putForm("/api/a");': ([("PUT", "/api/a")], ""),
     'axios.patchForm("/api/a");': ([("PATCH", "/api/a")], ""),
@@ -2984,7 +3003,11 @@ def test_a_client_that_lacks_its_base_path_is_named_once(
     if based and asked is None:
         pytest.skip("no base_path to set")
     method = name == "a class method"
-    extra = {"url_arg": 0, **({"base_path": asked} if based else {}), **({"member": "request"} if method else {})}
+    extra: ClientFields = {
+        "url_arg": 0,
+        **({"base_path": asked} if based else {}),
+        **({"member": "request"} if method else {}),
+    }
     client = _shape_client("method" if method else "call", "lib/api.js", "Api" if method else "api", **extra)
     others = (
         ClientSpec(kind="instance", package="axios", export="default"),
@@ -3017,7 +3040,7 @@ def test_only_a_base_path_that_is_not_set_is_asked_for(
             "export const api = new Api();"
         ),
     }[kind]
-    extra = {"member": "request"} if kind == "method" else {}
+    extra: MemberFields = {"member": "request"} if kind == "method" else {}
     client = _shape_client(
         kind, "lib/api.js", "api" if kind == "call" else "Api", url_arg=0, base_path=base_path, **extra
     )
@@ -3069,7 +3092,7 @@ def test_a_commonjs_client_is_read_and_asked_for_its_base_path(
 _AXIOS = 'import axios from "axios";\n'
 # What the clients of `lib/api.js` send their URLs through: the clients configured, and the `base_path` each is asked
 # for, "?" where no value is named. A client left out of the second map is asked for nothing.
-PATHS_UNDER = {
+PATHS_UNDER: dict[str, tuple[str, tuple[str, ...], dict[str, str]]] = {
     "two layers": (
         'export const base = (u) => fetch("/api" + u);\nexport const api = (u) => base("/admin" + u);',
         ("base", "api"),
@@ -3237,7 +3260,7 @@ PATHS_UNDER = {
 NONE_FITS = 'give each path a client of its own, or set `base_path = ""` to have the calls read as given'
 
 
-def _asked(problems) -> dict[str, str]:
+def _asked(problems: list[Problem]) -> dict[str, str]:
     """The ``base_path`` each client is asked for, "?" where the message names no value, "differ" where it says that
     no one value fits.
     """
@@ -3267,7 +3290,24 @@ def _layered(source: str, clients: Iterable[ClientSpec], fetch: bool) -> tuple[d
     return {**tree, "use.js": use}, replace(JS_FRONTEND, clients=configured)
 
 
-def _under_client(name: str, **extra) -> ClientSpec:
+class PathFields(TypedDict, total=False, closed=True):
+    base_path: str | None
+
+
+class MemberFields(TypedDict, total=False, closed=True):
+    member: str
+
+
+class ClientFields(TypedDict, total=False, closed=True):
+    url_arg: int
+    init_arg: int
+    options_arg: int
+    url_property: str
+    base_path: str | None
+    member: str
+
+
+def _under_client(name: str, **extra: Unpack[PathFields]) -> ClientSpec:
     if name == "http":
         return _shape_client("instance", "lib/api.js", name, **extra)
     return _shape_client("call", "lib/api.js", name, url_arg=0, **extra)
@@ -3583,7 +3623,7 @@ def test_missing_frontend_root_returns_the_backend_as_partial(
 
 
 def test_a_frontend_without_clients_is_not_scanned_and_claims_no_orphan(tmp_path: Path) -> None:
-    def never(*_args, **_kwargs) -> Never:
+    def never(*_args: object, **_kwargs: object) -> Never:
         raise AssertionError("the helper ran without a client")
 
     frontend = parse_config(MINIMAL_CONFIG).require_frontend()
@@ -3662,7 +3702,7 @@ def test_helper_failure_is_frontend_unavailable_not_a_crash(
     git_init(tmp_path)
     (tmp_path / "frontend").mkdir()
 
-    def broken(*_args, **_kwargs) -> Never:
+    def broken(*_args: object, **_kwargs: object) -> Never:
         raise ts_bridge.HelperError("routes", "exit", "node exited with code 1: boom")
 
     scan = route_map.scan_frontend(tmp_path, FRONTEND, typescript_toolchain, run_helper=broken)
@@ -3675,7 +3715,7 @@ def test_helper_failure_is_frontend_unavailable_not_a_crash(
 
 
 def test_routes_protocol_rejects_a_malformed_request(typescript_toolchain: ts_bridge.Toolchain) -> None:
-    request = {
+    request: dict[str, object] = {
         "repo_root": "/nowhere",
         "frontend_root": "/nowhere/frontend",
         "tsconfig": None,
@@ -3737,7 +3777,9 @@ def test_a_per_file_extraction_failure_is_analysis_failed_and_keeps_the_other_fi
     files = iter_source_files(tmp_path / "frontend", TS_SUFFIXES, tmp_path, [])
     broken = str(tmp_path / "frontend" / "app" / "page.ts")
 
-    def helper(_toolchain, mode, request, *, timeout_s):
+    def helper(
+        _toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
+    ) -> dict[str, Any]:
         assert mode == "routes"
         assert request["files"]
         return {
@@ -3907,11 +3949,11 @@ export const run = () => { anon(); new Anon().send("/from-anon"); arrow(); ns.de
 }
 
 
-def _shape_client(kind: ClientKind, module: str, export: str, **extra) -> ClientSpec:
+def _shape_client(kind: ClientKind, module: str, export: str, **extra: Unpack[ClientFields]) -> ClientSpec:
     return ClientSpec(kind=kind, module=f"frontend/{module}", export=export, **extra)
 
 
-SHAPE_CLIENTS = {
+SHAPE_CLIENTS: dict[str, list[ClientSpec]] = {
     "global": [],
     "call": [_shape_client("call", "lib/api.ts", "apiFetch", url_arg=0, init_arg=1)],
     "options": [_shape_client("options", "lib/api.ts", "download", options_arg=0, url_property="url")],
@@ -4243,7 +4285,7 @@ PATTERN_ASSIGNED = {
 
 @pytest.mark.parametrize(("body", "methods"), PATTERN_ASSIGNED.values(), ids=PATTERN_ASSIGNED)
 def test_what_a_pattern_assigns_in_a_client_is_read_as_a_declaration_is(
-    scan_tree: Callable[..., Scan], body: str, methods
+    scan_tree: Callable[..., Scan], body: str, methods: tuple[str, str]
 ) -> None:
     tree = {
         "lib/api.js": f"export function api(url, o = {{}}) {{ {body} }}\n",
@@ -4316,7 +4358,9 @@ REST_OF_BUILT = {
 
 
 @pytest.mark.parametrize(("body", "methods"), REST_OF_BUILT.values(), ids=REST_OF_BUILT)
-def test_a_rest_of_a_built_object_is_read_with_its_writes(scan_tree: Callable[..., Scan], body: str, methods) -> None:
+def test_a_rest_of_a_built_object_is_read_with_its_writes(
+    scan_tree: Callable[..., Scan], body: str, methods: tuple[str, str, str, str]
+) -> None:
     calls = ("'/body', { body: 'x' }", "'/none'", "'/get', { method: 'GET', body: 'x' }", "'/put', { method: 'PUT' }")
     use = "import { api } from '../lib/api.js';\n" + "".join(f"api({c});\n" for c in calls)
     client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
@@ -4354,7 +4398,9 @@ QUERY_ADDED = {
 
 
 @pytest.mark.parametrize(("body", "methods"), QUERY_ADDED.values(), ids=QUERY_ADDED)
-def test_a_request_with_an_added_query_is_the_clients_own(scan_tree: Callable[..., Scan], body: str, methods) -> None:
+def test_a_request_with_an_added_query_is_the_clients_own(
+    scan_tree: Callable[..., Scan], body: str, methods: tuple[str, str]
+) -> None:
     use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'POST' });\n"
     client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
     tree = {"lib/api.js": f"export function api(url, init = {{}}) {{ {body} }}\n", "app/use.js": use}
@@ -4605,7 +4651,9 @@ _WRAPPER_CLIENTS = {
 }
 
 
-def _wrapper_methods(scan_tree, kind: str, module: str, fetch=True, files=()) -> tuple[str, ...]:
+def _wrapper_methods(
+    scan_tree: Callable[..., Scan], kind: str, module: str, fetch: bool = True, files: dict[str, str] | tuple[()] = ()
+) -> tuple[str, ...]:
     # ``combinations`` imports this module.
     from combinations import LIBRARY
 
@@ -4637,7 +4685,7 @@ def test_a_wrapper_as_people_write_it_keeps_its_callers_method(scan_tree: Callab
 
 @pytest.mark.parametrize(("body", "methods"), SPREAD_CHANGES.values(), ids=SPREAD_CHANGES)
 def test_a_spread_that_changes_the_method_is_not_the_callers(
-    scan_tree: Callable[..., Scan], body: str, methods
+    scan_tree: Callable[..., Scan], body: str, methods: tuple[str, str, str]
 ) -> None:
     assert _wrapper_methods(scan_tree, "call", _wrapper_module(body)) == methods
 
@@ -4810,7 +4858,7 @@ HELPER_SENDS = {
 @pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "client-only"])
 @pytest.mark.parametrize(("head", "body", "methods"), HELPER_SENDS.values(), ids=HELPER_SENDS)
 def test_a_helper_that_passes_a_request_on_is_that_request(
-    scan_tree: Callable[..., Scan], head, body, methods, fetch: bool
+    scan_tree: Callable[..., Scan], head: str, body: str, methods: tuple[str, str, str], fetch: bool
 ) -> None:
     files = {"lib/send.js": "export " + _SEND_ON}
     assert _wrapper_methods(scan_tree, "call", _wrapper_module((head, body)), fetch, files) == methods
@@ -4959,7 +5007,7 @@ HELPER_DEFAULTS = {
 @pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "client-only"])
 @pytest.mark.parametrize(("module", "methods"), HELPER_DEFAULTS.values(), ids=HELPER_DEFAULTS)
 def test_a_helpers_default_init_counts_as_the_clients_would(
-    scan_tree: Callable[..., Scan], module: str, methods, fetch: bool
+    scan_tree: Callable[..., Scan], module: str, methods: tuple[str, str, str], fetch: bool
 ) -> None:
     assert _wrapper_methods(scan_tree, "call", module, fetch) == methods
 
@@ -5000,7 +5048,7 @@ _DEFAULT_FILES = {
     ids=[f"with-{name}" for name in _DEFAULTS_WITH_A_METHOD] + [f"without-{name}" for name in _DEFAULTS_WITHOUT_ONE],
 )
 def test_a_default_kept_elsewhere_is_read_as_a_spread_of_it(
-    scan_tree: Callable[..., Scan], place: str, written, methods
+    scan_tree: Callable[..., Scan], place: str, written: tuple[str, str], methods: tuple[str, str, str]
 ) -> None:
     head, default = written
     module = _DEFAULT_PLACES[place].replace("{head}", head).replace("{default}", default)
@@ -5020,7 +5068,7 @@ _WRITES_OVER_A_DEFAULT = {
 @pytest.mark.parametrize(("writes", "methods"), _WRITES_OVER_A_DEFAULT.values(), ids=_WRITES_OVER_A_DEFAULT)
 @pytest.mark.parametrize("default", ["DEFAULTS", "{}"], ids=["a-constant", "a-literal"])
 def test_a_default_is_read_beside_the_clients_own_writes(
-    scan_tree: Callable[..., Scan], default: str, writes: str, methods
+    scan_tree: Callable[..., Scan], default: str, writes: str, methods: tuple[str, str, str]
 ) -> None:
     module = (
         "const DEFAULTS = { credentials: 'include' };\n"
@@ -5048,7 +5096,9 @@ def test_a_method_written_on_a_default_from_outside_is_not_the_callers(scan_tree
     ],
     ids=["to-a-helper", "or-to-a-helper", "to-fetch", "or-to-fetch"],
 )
-def test_void_is_no_init_as_undefined_is(scan_tree: Callable[..., Scan], nothing: str, module: str, methods) -> None:
+def test_void_is_no_init_as_undefined_is(
+    scan_tree: Callable[..., Scan], nothing: str, module: str, methods: tuple[str, str, str]
+) -> None:
     assert _wrapper_methods(scan_tree, "call", module.replace("{nothing}", nothing)) == methods
 
 
@@ -5211,7 +5261,7 @@ METHOD_AGAINST_A_CONSTANT = {
 }
 
 
-def _method_scan(scan_tree, source: str) -> list[str]:
+def _method_scan(scan_tree: Callable[..., Scan], source: str) -> list[str]:
     client = _shape_client("call", "lib/api.ts", "api", url_arg=0, init_arg=1)
     tree = {
         "lib/api.ts": source,
@@ -6177,7 +6227,7 @@ def _options_method(scan: Scan, name: str) -> tuple[str, str]:
 DOWNLOAD_WITH_METHOD_TS = DOWNLOAD_TS.replace("${suffix}`)", "${suffix}`, { method: (options as RequestInit).method })")
 
 
-def _options_scan(scan_tree, method_property: str | None = None, **files: str):
+def _options_scan(scan_tree: Callable[..., Scan], method_property: str | None = None, **files: str) -> Scan:
     clients = (FETCH_SPEC, replace(DOWNLOAD_SPEC, method_property=method_property))
     return scan_tree(base_tree(**{"app/uses.ts": OPTIONS_METHOD_USES}, **files), replace(FRONTEND, clients=clients))
 
@@ -6219,7 +6269,7 @@ export async function spreadDownload(options: { url: string }, extra: object): P
 """
 
 
-def _owner_scan(scan_tree, inner: ClientSpec = DOWNLOAD_SPEC):
+def _owner_scan(scan_tree: Callable[..., Scan], inner: ClientSpec = DOWNLOAD_SPEC) -> Scan:
     owners = tuple(
         ClientSpec(
             kind="options",
@@ -6239,7 +6289,9 @@ def test_an_options_call_that_sets_a_method_is_not_the_request_of_the_client_aro
     scan_tree: Callable[..., Scan],
 ) -> None:
     scan = _owner_scan(scan_tree)
-    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    unread = sorted(
+        cast("int", p.line) for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None
+    )
     assert unread == [3, 9]
 
 
@@ -6255,10 +6307,14 @@ def test_an_options_call_that_reads_a_different_method_is_not_the_request_of_the
     scan_tree: Callable[..., Scan],
 ) -> None:
     scan = _owner_scan(scan_tree, replace(DOWNLOAD_SPEC, method_property="method"))
-    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    unread = sorted(
+        cast("int", p.line) for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None
+    )
     assert unread == [3, 9]
     scan = _owner_scan(scan_tree, replace(DOWNLOAD_SPEC, default_method="POST"))
-    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    unread = sorted(
+        cast("int", p.line) for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None
+    )
     assert unread == [3, 6, 9]
 
 
@@ -6592,12 +6648,14 @@ def method_wrappers(scan: route_map.FrontendScan) -> dict[str, route_map.Wrapper
     return {f"{w.export}.{w.member}": w for w in scan.wrappers}
 
 
-def client_scan(propose_tree, items: str = CLIENT_TS, **files: str) -> route_map.FrontendScan:
+def client_scan(
+    propose_tree: Callable[..., route_map.FrontendScan], items: str = CLIENT_TS, **files: str
+) -> route_map.FrontendScan:
     return propose_tree({**CLIENT_FILES, "lib/items.ts": items, **files})
 
 
 def assert_client_refused(
-    propose_tree,
+    propose_tree: Callable[..., route_map.FrontendScan],
     why: str,
     *changes: tuple[str, str],
     name: str = "ItemsClient.request",
@@ -6725,7 +6783,7 @@ FIELD_RULE = "calls `this.fetchImpl`, which may be fetch, but `fetchImpl` "
     ],
 )
 def test_a_field_the_class_may_not_keep_refuses_with_the_rule_it_breaks(
-    propose_tree: Callable[..., route_map.FrontendScan], why: str, changes, files
+    propose_tree: Callable[..., route_map.FrontendScan], why: str, changes: list[tuple[str, str]], files: dict[str, Any]
 ) -> None:
     assert_client_refused(propose_tree, FIELD_RULE + why, *changes, **files)
 
@@ -7483,7 +7541,7 @@ def test_an_unresolved_import_is_a_package_only_when_declared_and_no_paths_patte
     assert (reported(scan) == [("frontend/app/registry.ts", 3)]) is opaque
 
 
-def _import_use(scan_tree, specifier: str, **manifests: str) -> Scan:
+def _import_use(scan_tree: Callable[..., Scan], specifier: str, **manifests: str) -> Scan:
     use = f'import {{ apiJson }} from "{specifier}";\nexport const e = () => apiJson("/external");\n'
     return scan_tree(base_tree(**{"app/use.ts": use, **manifests}))
 
@@ -7513,7 +7571,7 @@ def test_a_client_name_imported_from_an_undeclared_specifier_is_not_resolved(sca
     ],
 )
 def test_a_client_name_imported_from_a_declared_package_is_never_a_client(
-    scan_tree: Callable[..., Scan], manifests: dict
+    scan_tree: Callable[..., Scan], manifests: dict[str, str]
 ) -> None:
     scan = _import_use(scan_tree, "ui-kit", **manifests)
     assert scan.at("app/use.ts", 2) == []
@@ -7531,7 +7589,9 @@ def test_a_client_name_imported_from_a_declared_package_is_never_a_client(
         },
     ],
 )
-def test_a_workspace_or_local_dependency_is_not_a_package(scan_tree: Callable[..., Scan], manifests: dict) -> None:
+def test_a_workspace_or_local_dependency_is_not_a_package(
+    scan_tree: Callable[..., Scan], manifests: dict[str, str]
+) -> None:
     scan = _import_use(scan_tree, "ui-kit", **manifests)
     assert scan.at("app/use.ts", 2) == []
     assert _use_problems(scan) == ["unparsed_frontend_callsite"]
@@ -7678,7 +7738,7 @@ APIJSON_CLIENTS = (
 APIJSON_USE = 'const { apiJson } = require("../lib/api");\nexport const load = () => apiJson("/api/items");\n'
 
 
-def _apijson_scan(scan_tree, exports: str):
+def _apijson_scan(scan_tree: Callable[..., Scan], exports: str) -> Scan:
     api = f"async function apiJson(url, init) {{\n  return fetch(url, init);\n}}\n{exports}"
     tree = js_tree(**{"lib/api.js": api, "app/use.js": APIJSON_USE})
     return scan_tree(tree, replace(JS_FRONTEND, clients=APIJSON_CLIENTS))
@@ -7695,7 +7755,7 @@ ALIAS_CLIENTS = (
 )
 
 
-def _alias_scan(scan_tree, use: str):
+def _alias_scan(scan_tree: Callable[..., Scan], use: str) -> Scan:
     tree = js_tree(**{"lib/request-json.js": ALIAS_REQUEST_JSON, "app/use.js": use})
     return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
 
@@ -7820,7 +7880,7 @@ def test_an_instance_exported_under_another_name_is_never_dropped(scan_tree: Cal
     )
 
 
-def _outcomes(scan, path: str, line: int) -> tuple[list[str], int]:
+def _outcomes(scan: Scan, path: str, line: int) -> tuple[list[str], int]:
     file = f"frontend/{path}"
     return scan.paths(path, line), len([p for p in scan.problems if (p.file, p.line) == (file, line)])
 
@@ -7861,7 +7921,9 @@ RENAMED_TAKES = {
 }
 
 
-def _cjs_scan(scan_tree, api: str, path: str, use: str, others: dict[str, str] | None = None):
+def _cjs_scan(
+    scan_tree: Callable[..., Scan], api: str, path: str, use: str, others: dict[str, str] | None = None
+) -> Scan:
     tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": api, path: use, **(others or {})}
     return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
 
@@ -8060,7 +8122,7 @@ NESTED_USE = 'import { json } from "../lib/api.js";\nexport const f = () => json
 NESTED_RJ = 'import * as rj from "./request-json.js";\n'
 
 
-def _nested_scan(scan_tree, lib: str, use: str = NESTED_USE):
+def _nested_scan(scan_tree: Callable[..., Scan], lib: str, use: str = NESTED_USE) -> Scan:
     tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": lib, "app/use.js": use}
     return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
 
@@ -8135,7 +8197,7 @@ DEFAULT_LIB = {
 }
 
 
-def _default_scan(scan_tree, use: str):
+def _default_scan(scan_tree: Callable[..., Scan], use: str) -> Scan:
     return scan_tree({**DEFAULT_LIB, "app/use.js": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
 
 
@@ -8625,10 +8687,10 @@ def test_a_re_export_from_a_declared_package_name_shared_with_a_base_url_file_is
     assert _outcomes(scan, "app/use.js", 2)[1] == 1
 
 
-def _rows_and_reported_lines(scan, path: str = "app/use.js") -> tuple[list[int], list[int]]:
+def _rows_and_reported_lines(scan: Scan, path: str = "app/use.js") -> tuple[list[int], list[int]]:
     file = f"frontend/{path}"
     rows = sorted(c["line"] for c in scan.calls if c["file"] == file)
-    return rows, sorted({p.line for p in scan.problems if p.file == file})
+    return rows, sorted({cast("int", p.line) for p in scan.problems if p.file == file})
 
 
 @pytest.mark.parametrize(
@@ -8760,7 +8822,7 @@ def test_a_typescript_caller_of_a_commonjs_module(
 API_MODULE_TREE = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": MEMBER_API}
 
 
-def _member_scan(scan_tree, use: str):
+def _member_scan(scan_tree: Callable[..., Scan], use: str) -> Scan:
     return scan_tree({**API_MODULE_TREE, "app/use.js": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
 
 
@@ -8927,7 +8989,7 @@ def test_a_write_to_an_object_that_holds_the_client_leaves_the_row(
 OWN_HEAD = 'const { requestJson } = require("./request-json.js");\n'
 
 
-def _own_scan(scan_tree, body: str):
+def _own_scan(scan_tree: Callable[..., Scan], body: str) -> Scan:
     tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": OWN_HEAD + body}
     return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
 
@@ -8967,7 +9029,9 @@ OWN_EXPORT = OWN_HEAD + "exports.requestJson = requestJson;\n"
 REQUIRE_OWN = 'const { requestJson } = require("../lib/own.js");\nrequestJson("/api/x");\n'
 
 
-def _own_export_scan(scan_tree, own: str, use: str = REQUIRE_OWN, extra: dict[str, str] | None = None):
+def _own_export_scan(
+    scan_tree: Callable[..., Scan], own: str, use: str = REQUIRE_OWN, extra: dict[str, str] | None = None
+) -> Scan:
     tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": own, "app/use.js": use, **(extra or {})}
     return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
 
@@ -9502,7 +9566,7 @@ def test_a_function_of_its_own_under_a_clients_name_is_no_client(scan_tree: Call
     ("export", "reported"), [("requestJson", ([2], [])), ("other", ([], [2]))], ids=["configured", "another-name"]
 )
 def test_a_function_written_in_a_clients_own_module_may_be_the_client(
-    scan_tree: Callable[..., Scan], export: str, reported
+    scan_tree: Callable[..., Scan], export: str, reported: tuple[list[int], list[int]]
 ) -> None:
     spec = ClientSpec(kind="call", module="frontend/lib/own.js", export=export, url_arg=0)
     use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
@@ -10076,7 +10140,9 @@ def edit(source: str, *changes: tuple[str, str]) -> str:
     return source
 
 
-def assert_field_refused(scan_tree, *changes: tuple[str, str], function: str = "getItem", **files: str) -> None:
+def assert_field_refused(
+    scan_tree: Callable[..., Scan], *changes: tuple[str, str], function: str = "getItem", **files: str
+) -> None:
     control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
     source = edit(FIELDS_TS, *changes)
     changed = scan_tree(items_tree(source, **files), ITEMS_FRONTEND)
@@ -10088,7 +10154,9 @@ def assert_field_refused(scan_tree, *changes: tuple[str, str], function: str = "
     assert line in not_static(changed)
 
 
-def assert_field_kept(scan_tree, *changes: tuple[str, str], function: str = "getItem", **files: str) -> Scan:
+def assert_field_kept(
+    scan_tree: Callable[..., Scan], *changes: tuple[str, str], function: str = "getItem", **files: str
+) -> Scan:
     scan = scan_tree(items_tree(edit(FIELDS_TS, *changes), **files), ITEMS_FRONTEND)
     assert function in field_rows(scan)
     assert not_static(scan) == []
@@ -10327,7 +10395,7 @@ def forwarded(scan: Scan, callee: str) -> dict[str, tuple[str, list[str]]]:
     return {c["function"]: (c["method"], [render(u) for u in c["urls"]]) for c in scan.calls if c["callee"] == callee}
 
 
-def assert_forward_refused(scan_tree, *changes: tuple[str, str], callee: str = "postForm") -> None:
+def assert_forward_refused(scan_tree: Callable[..., Scan], *changes: tuple[str, str], callee: str = "postForm") -> None:
     control = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
     source = edit(FORWARD_TS, *changes)
     changed = scan_tree(items_tree(source), ITEMS_FRONTEND)
@@ -10465,7 +10533,7 @@ PAGES_SITE = "    return this.getJson(this.listUrl, next, signal === undefined ?
 PAGES_INNER = "    return this.request(page, init);"
 
 
-def pages(scan_tree, *changes: tuple[str, str]) -> Scan:
+def pages(scan_tree: Callable[..., Scan], *changes: tuple[str, str]) -> Scan:
     return scan_tree(items_tree(edit(PAGES_TS, *changes)), PAGES_FRONTEND)
 
 
@@ -10798,7 +10866,7 @@ KEPT_LITERALS = {
 }
 
 
-def _init_methods(scan_tree) -> Scan:
+def _init_methods(scan_tree: Callable[..., Scan]) -> Scan:
     tree = {
         **{f"written/{name}.js": _init_case(write) for name, write in METHOD_WRITES.items()},
         **{f"other/{name}.js": _init_case(write) for name, write in OTHER_WRITES.items()},
@@ -10935,7 +11003,7 @@ def test_a_request_of_its_own_beside_the_clients_leaves_the_callers_method(
 
 # Each body of a client a caller asks a DELETE of: the method its row states, and the lines where the client's own
 # request is reported.
-OWN_REQUESTS = {
+OWN_REQUESTS: dict[str, tuple[str, str, list[int]]] = {
     "a new init that sets a method": ('  return fetch(url, { method: "PUT" });', "UNKNOWN", []),
     "a new init that passes it on": ("  return fetch(url, { method: init.method });", "DELETE", []),
     "a new init without one": ("  return fetch(url, { headers: init.headers });", "UNKNOWN", []),
@@ -11222,7 +11290,8 @@ def test_init_proposes_a_wrapper_over_a_client_only_where_routes_reads_its_calls
     typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:
     repo = tmp_path / "repo"
-    tree, inner, outer, proposed, sends = {}, [], {}, set(), {}
+    tree, outer, proposed = dict[str, str](), dict[str, str | None](), set[str]()
+    sends = dict[str, tuple[str, str]]()
     for (name, (body, sent)), (shape, given) in product(INNER_CLIENTS.items(), OUTER_WRAPPERS.items()):
         wrapper = f"{name}_{shape.replace('-', '_')}"
         tree[f"lib/{name}.js"] = _client_of(body, name=name)
@@ -11549,7 +11618,7 @@ def test_objects_assigned_over_each_other_read_the_same_in_either_order(
 
 
 # Each write's key is read from the object the other writes, so reading one asks about the other.
-CROSSED_KEYS = {
+CROSSED_KEYS: dict[str, tuple[str, list[str]]] = {
     "another-member-written": ('k: "/other"', []),
     "the-read-member-written": ('k: "url"', ["url_written", "url_written"]),
 }
@@ -12886,7 +12955,7 @@ PACKAGE_MADE = {
 }
 
 
-def _instance_scan(scan_tree, export: str, files: dict[str, str], use: str) -> Scan:
+def _instance_scan(scan_tree: Callable[..., Scan], export: str, files: dict[str, str], use: str) -> Scan:
     load = "api" if export == "default" else f"{{ {export} as api }}"
     tree = files | {"app/use.js": f'import {load} from "../lib/http.js";\n{use}'}
     spec = ClientSpec(kind="instance", module="frontend/lib/http.js", export=export, base_path="")
@@ -13047,7 +13116,7 @@ _METHOD = _shape_client("method", "lib/api.js", "Api", member="request", url_arg
 _AXIOS_PACKAGE = ClientSpec(kind="instance", package="axios", export="default", base_path="/a")
 _GLOBAL = ClientSpec(kind="global", name="send", url_arg=0)
 # Entries that a config may list in either order: the files, the entries, the calls, and each call's client and URL.
-ENTRIES = {
+ENTRIES: dict[str, tuple[dict[str, str], tuple[ClientSpec, ...], str, list[tuple[str, str]]]] = {
     "one function through its module and a barrel": (
         {"lib/api.js": _SEND, "lib/index.js": _BARREL},
         (_API, _INDEX),

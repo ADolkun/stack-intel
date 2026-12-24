@@ -13,11 +13,13 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Unpack
 
 import pytest
 from conftest import FactsRun
 from fake_npm import bun_probe, node_probe
 from processes import alive
+from spawn_options import RunOptions
 
 from stack_intel import ts_bridge
 
@@ -51,11 +53,11 @@ def _fake_repo(tmp_path: Path, ts_version: str | None = "7.1.2") -> Path:
 
 class _FakeRun:
     def __init__(self, stdout: bytes, returncode: int, stderr: bytes, raises: BaseException | None) -> None:
-        self.calls: list[dict] = []
+        self.calls: list[dict[str, Any]] = []
         self._result = SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
         self._raises = raises
 
-    def __call__(self, cmd, **kwargs):
+    def __call__(self, cmd: list[str], **kwargs: object) -> SimpleNamespace:
         self.calls.append({"cmd": cmd, **kwargs})
         if self._raises is not None:
             raise self._raises
@@ -85,18 +87,18 @@ class _ShimRun:
     """
 
     def __init__(self, works_in: set[Path], working: frozenset[str] = frozenset()) -> None:
-        self.calls: list[dict] = []
+        self.calls: list[dict[str, Any]] = []
         self._works_in = {str(path) for path in works_in}
         self._working = working
 
-    def __call__(self, cmd, **kwargs):
+    def __call__(self, cmd: list[str], **kwargs: object) -> SimpleNamespace:
         self.calls.append({"cmd": cmd, **kwargs})
         if cmd[0] in self._working or kwargs["cwd"] in self._works_in:
             return SimpleNamespace(returncode=0, stdout=BUN_PROBE, stderr=b"")
         return SimpleNamespace(returncode=1, stdout=b"", stderr=b"shim: no version is set here\n")
 
 
-def _which(path: str | None = "/usr/local/bin/node"):
+def _which(path: str | None = "/usr/local/bin/node") -> Callable[[str], str | None]:
     return lambda name: path if name == "node" else None
 
 
@@ -451,7 +453,7 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
     assert old.problem.fix == ts_bridge.RUNTIME_ENV_FIX
 
 
-def _which_named():
+def _which_named() -> Callable[[str], str | None]:
     return lambda name: "/opt/node24/bin/node24" if name == "node24" else None
 
 
@@ -557,7 +559,7 @@ def test_run_helper_uses_create_no_window_on_windows(tmp_path: Path, monkeypatch
         (_fake_run(stdout=_ok_response("routes")), "protocol", "mode 'routes'"),
     ],
 )
-def test_run_helper_failures_name_the_step(tmp_path: Path, run, step: str, detail: str) -> None:
+def test_run_helper_failures_name_the_step(tmp_path: Path, run: _FakeRun, step: str, detail: str) -> None:
     with pytest.raises(ts_bridge.HelperError) as info:
         ts_bridge.run_helper(_available_toolchain(tmp_path), "facts", {}, timeout_s=3, run=run)
     assert info.value.step == step
@@ -682,7 +684,7 @@ def test_run_helper_refuses_an_unavailable_toolchain(tmp_path: Path) -> None:
     assert str(info.value) == f"nothing on PATH. Fix: {ts_bridge.RUNTIME_FIX}"
 
 
-def _node_raw(toolchain: ts_bridge.Toolchain, body: bytes) -> subprocess.CompletedProcess:
+def _node_raw(toolchain: ts_bridge.Toolchain, body: bytes) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         [*toolchain.runtime_argv(), str(ts_bridge.HELPER)], input=body, capture_output=True, timeout=60
     )
@@ -854,7 +856,7 @@ def test_helper_rejects_bad_facts_fields(typescript_toolchain: ts_bridge.Toolcha
     base = {"protocol": 1, "mode": "facts", "typescript_dir": str(typescript_toolchain.typescript_dir)}
     for extra, reason in (
         ({"files": "a.ts"}, "files must be an array"),
-        ({"files": [], "snippet_max": 0}, "snippet_max must be a positive integer"),
+        ({"files": list[str](), "snippet_max": 0}, "snippet_max must be a positive integer"),
     ):
         proc = _node_raw(typescript_toolchain, json.dumps({**base, **extra}).encode())
         assert proc.returncode == 2
@@ -1148,7 +1150,7 @@ def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(
     assert log.read_text().splitlines()[-1].endswith(str(ts_bridge.HELPER)), "the wrapper started the helper"
 
 
-def _on_path(**found: str):
+def _on_path(**found: str) -> Callable[[str], str | None]:
     return lambda name: found.get(name)
 
 
@@ -1294,11 +1296,12 @@ class TestRuntimeDiscovery:
         _write(repo / "bunfig.toml", 'preload = ["./trap.js"]\n')
         calls: list[list[str]] = []
 
-        def run(cmd, **kwargs):
+        def run(cmd: list[str], **kwargs: Unpack[RunOptions]) -> SimpleNamespace:
             if kwargs["cwd"] == str(ts_bridge.NEUTRAL_DIR):
                 return SimpleNamespace(returncode=1, stdout=b"", stderr=b"shim: no version is set here\n")
             calls.append(cmd[1:])
             assert kwargs["cwd"] == str(repo)
+            assert kwargs["env"] is not None
             assert kwargs["env"]["MISE_NOT_FOUND_AUTO_INSTALL"] == "0"
             if cmd[1] == "--version":
                 return SimpleNamespace(returncode=0 if version else 1, stdout=version, stderr=b"")
@@ -1379,7 +1382,7 @@ class TestRuntimeDiscovery:
         ],
     )
     def test_a_binary_that_does_not_answer_as_node_or_bun_is_named_with_what_it_did(
-        self, tmp_path: Path, run, cause: str
+        self, tmp_path: Path, run: _FakeRun, cause: str
     ) -> None:
         tool = _write(tmp_path / "bin" / "tool", "")
         tool.chmod(0o755)

@@ -8,6 +8,7 @@ import textwrap
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 from doc_config import doc_config
@@ -18,7 +19,7 @@ from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_sites import Generator, Site, build_site, parse_site_config, project_dir
 from stack_intel.markdown_facts import parse_markdown, vitepress_slug
 
-LINKS_ONLY = {"scope": ["**/*.md", "**/*.mdx"], "route_prefixes": [], "reachability": None}
+LINKS_ONLY: dict[str, Any] = {"scope": ["**/*.md", "**/*.mdx"], "route_prefixes": [], "reachability": None}
 
 VITEPRESS = {
     "docs/.vitepress/config.ts": (

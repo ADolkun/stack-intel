@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import ast
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel import di_map, include_model, router_bases, router_graph
-from stack_intel.backend_model import Located, Unknown
+from stack_intel.backend_model import BackendModel, IncludeModel, LiveRoute, Located, PyModule, Unknown
 from stack_intel.oracles.fastapi_cases import CASES
 from stack_intel.py_sources import PySources
 from stack_intel.router_graph import BackendBuilder, build_backend_model
@@ -34,13 +37,19 @@ LIVE = include_model.for_version("0.143.0", source=None)
 UNKNOWN = include_model.for_version(None, source=None, reason="no lock in this test")
 
 
-def build(tmp_path: Path, files: dict[str, str], app: str = MAIN, **kwargs):
+class ModelOptions(TypedDict, total=False, closed=True):
+    include_model: IncludeModel | None
+    python_version_file: str | None
+    lock: str | None
+
+
+def build(tmp_path: Path, files: dict[str, str], app: str = MAIN, **kwargs: Unpack[ModelOptions]) -> BackendModel:
     write(tmp_path, {"pkg/__init__.py": "", **files})
     kwargs.setdefault("include_model", COPY)
     return build_backend_model(tmp_path, "pkg", app, tmp_path, **kwargs)
 
 
-def guards(route) -> list[str]:
+def guards(route: LiveRoute) -> list[str]:
     """Route-level dependency targets as written (``Depends(x)`` -> ``x``), in order."""
     out: list[str] = []
     for layer in route.layers:
@@ -51,11 +60,11 @@ def guards(route) -> list[str]:
     return out
 
 
-def rows(model) -> list[tuple[str, str, str, list[str]]]:
+def rows(model: BackendModel) -> list[tuple[str, str, str, list[str]]]:
     return [(r.method, r.path, r.handler, guards(r)) for r in model.routes]
 
 
-def limits(model) -> list[tuple[str, str, int]]:
+def limits(model: BackendModel) -> list[tuple[str, str | None, int | None]]:
     return [(p.kind, p.file, p.line) for p in model.limitations]
 
 
@@ -953,7 +962,7 @@ def test_a_router_replay_failure_is_named_per_module(tmp_path: Path, monkeypatch
     }
     real = router_bases.RouterBases.__init__
 
-    def fail(self, module) -> None:
+    def fail(self: router_bases.RouterBases, module: PyModule) -> None:
         if module.name == "pkg.r":
             raise RecursionError("maximum recursion depth exceeded")
         real(self, module)
@@ -1004,8 +1013,8 @@ def test_a_factory_bound_at_module_level_resolves_as_the_fix_says(tmp_path: Path
     assert model.diagnostics == ()
 
 
-def _signature(model) -> tuple:
-    def route(r):
+def _signature(model: BackendModel) -> tuple[Any, ...]:
+    def route(r: LiveRoute) -> tuple[object, ...]:
         layers = tuple(
             (layer.via, layer.owner, "?" if isinstance(layer.dependencies, Unknown) else len(layer.dependencies))
             for layer in r.layers
@@ -1262,7 +1271,7 @@ def _include_site(tmp_path: Path, main: str) -> tuple[list[tuple[str, str]], lis
     ],
 )
 def test_an_include_sees_only_the_binding_live_when_it_runs(
-    tmp_path: Path, main: str, routes: list, kinds: list[str]
+    tmp_path: Path, main: str, routes: list[tuple[str, str]], kinds: list[str]
 ) -> None:
     assert _include_site(tmp_path, main) == (routes, kinds)
 
@@ -1317,7 +1326,11 @@ def test_an_include_is_marked_by_when_it_may_run(tmp_path: Path, statement: str,
     """
     routes, kinds = _include_site(tmp_path, _HEAD + statement)
     assert routes == [("/orig/x", mount)]
-    expected = {"static": [], "conditional": ["conditional_router_mount"], "deferred": ["deferred_router_mount"]}
+    expected: dict[str, Any] = {
+        "static": [],
+        "conditional": ["conditional_router_mount"],
+        "deferred": ["deferred_router_mount"],
+    }
     assert kinds == expected[mount]
 
 
@@ -1492,7 +1505,7 @@ def test_fan_out_past_the_call_chain_budget_is_reported(tmp_path: Path) -> None:
 
 @pytest.mark.scaling
 @pytest.mark.parametrize("make", [_fan_out, _recursive], ids=["fan-out", "recursion"])
-def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make) -> None:
+def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make: Callable[[Path, int], Path]) -> None:
     """Each call chain runs its function's body again: without the recursion
     check and the call chain budget, doubling the calls per body multiplies the
     work by 2 ** depth.
@@ -1599,7 +1612,9 @@ def test_a_module_first_imported_under_a_branch_is_conditional(tmp_path: Path, i
     assert limits(model) == [("conditional_import", "pkg/main.py", line)]
 
 
-def build_lazy(tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs):
+def build_lazy(
+    tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs: Unpack[ModelOptions]
+) -> BackendModel:
     """``build`` with the imports on the given lines of each module marked lazy,
     as Python 3.15 parses ``lazy import`` (PEP 810).
     """
@@ -1619,7 +1634,7 @@ _LAZY_ROUTER = "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get
 
 
 @pytest.mark.parametrize("model", [COPY, LIVE], ids=["copy", "live"])
-def test_a_lazy_import_nothing_uses_at_import_is_deferred(tmp_path: Path, model) -> None:
+def test_a_lazy_import_nothing_uses_at_import_is_deferred(tmp_path: Path, model: IncludeModel) -> None:
     """The module, and what it imports first, runs at the first use of the name,
     later or never: its routes are deferred, and the message names the import.
     """
@@ -2785,7 +2800,7 @@ _AGENTS_INIT = """
     """
 
 
-def chat_route(model):
+def chat_route(model: BackendModel) -> LiveRoute:
     return next(r for r in model.routes if r.path == "/chat")
 
 

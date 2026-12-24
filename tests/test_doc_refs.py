@@ -22,6 +22,7 @@ from fixture_repo import hermetic_git
 
 from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, problems
 from stack_intel.code_paths import FileStamp
+from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
 from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_report import route_rows, symbol_rows
@@ -51,7 +52,8 @@ from stack_intel.doc_rules import (
     route_root,
     split_path_token,
 )
-from stack_intel.problems import limitation
+from stack_intel.markdown_facts import DocFacts
+from stack_intel.problems import Problem, limitation
 from stack_intel.repo_files import list_repo_files
 
 PAGES = NextAppPages("frontend", "frontend/public")
@@ -3849,7 +3851,7 @@ def _counting(monkeypatch: pytest.MonkeyPatch, name: str) -> list[str]:
     calls: list[str] = []
     real = getattr(doc_refs, name)
 
-    def wrapper(path: Path, rel: str, **kw: Any):
+    def wrapper(path: Path, rel: str, **kw: Any) -> tuple[DocFacts, str, None]:
         calls.append(rel)
         return real(path, rel, **kw)
 
@@ -3862,7 +3864,7 @@ def test_doc_facts_and_words_are_cached_until_a_file_changes(tmp_path: Path, mon
     word_calls: list[str] = []
     real_words = doc_refs.code_words_from_bytes
 
-    def words(rel: str, data: bytes, **kw: Any):
+    def words(rel: str, data: bytes, **kw: Any) -> tuple[CodeWords, list[Problem]]:
         word_calls.append(rel)
         return real_words(rel, data, **kw)
 
@@ -3889,7 +3891,7 @@ def test_package_bindings_are_cached_until_the_init_changes(tmp_path: Path, monk
     calls: list[str] = []
     real = doc_refs.package_bindings_from_bytes
 
-    def bindings(rel: str, data: bytes, **kw: Any):
+    def bindings(rel: str, data: bytes, **kw: Any) -> tuple[frozenset[str], list[Problem]]:
         calls.append(rel)
         return real(rel, data, **kw)
 

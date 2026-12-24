@@ -16,10 +16,12 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel import code_paths, code_words, fact_store, markdown_facts, symbol_resolve, ts_bridge, ts_facts
 from stack_intel.code_paths import RACY_WINDOW_NS, bytes_digest
@@ -37,7 +39,13 @@ class Clock:
         return self.now
 
 
-def open_store(path: Path, *, code: str = "code-a", python: str = "py-a", **kw) -> FactStore:
+class StoreOptions(TypedDict, total=False, closed=True):
+    clock: Callable[[], float]
+    monotonic: Callable[[], float]
+    max_bytes: int
+
+
+def open_store(path: Path, *, code: str = "code-a", python: str = "py-a", **kw: Unpack[StoreOptions]) -> FactStore:
     return FactStore(path, identity=CodeIdentity(code, {}), imported={}, python=python, **kw)
 
 
@@ -46,7 +54,7 @@ def path(tmp_path: Path) -> Path:
     return tmp_path / "cache" / fact_store.FILE_NAME
 
 
-def written(path: Path, rows: dict[tuple[str, str], object] | None = None, **kw) -> None:
+def written(path: Path, rows: dict[tuple[str, str], object] | None = None, **kw: Unpack[StoreOptions]) -> None:
     store = open_store(path, **kw)
     for (extractor, content), value in (rows or {("x", CONTENT): {"a": 1}}).items():
         store.put(extractor, content, value)
@@ -64,6 +72,11 @@ def test_a_written_row_is_read_by_the_same_process_and_by_the_next(path: Path) -
     assert (again.hits, again.misses) == (1, 0)
 
 
+class KeyParts(TypedDict, total=False, closed=True):
+    code: str
+    python: str
+
+
 @pytest.mark.parametrize(
     ("reader", "extractor", "content"),
     [
@@ -74,7 +87,7 @@ def test_a_written_row_is_read_by_the_same_process_and_by_the_next(path: Path) -
     ],
     ids=["content", "extractor", "package-code", "python"],
 )
-def test_changing_one_part_of_the_key_is_a_miss(path: Path, reader: dict, extractor: str, content: str) -> None:
+def test_changing_one_part_of_the_key_is_a_miss(path: Path, reader: KeyParts, extractor: str, content: str) -> None:
     written(path)
     assert open_store(path).get("x", CONTENT) == {"a": 1}
     assert open_store(path, **reader).get(extractor, content) is None
@@ -265,9 +278,16 @@ class Normalised:
         object.__setattr__(self, "name", self.name.strip())
 
 
+# The store reads this at run time, where a bare `dict` is a form of its own.
+if TYPE_CHECKING:
+    Extra = dict[object, object]
+else:
+    Extra = dict
+
+
 @dataclasses.dataclass(frozen=True)
 class Loose:
-    extra: dict
+    extra: Extra
     anything: Any
 
 
@@ -352,8 +372,8 @@ def test_every_fact_of_this_repository_is_stored_and_reads_back_equal(path: Path
     sources = sorted((root / "src" / "stack_intel").glob("*.py")) + sorted((root / "tests").glob("test_*.py"))
     docs = sorted((root / "docs").glob("*.md"))
 
-    def read(store: FactStore) -> list:
-        found: list = []
+    def read(store: FactStore) -> list[Any]:
+        found: list[Any] = []
         for source in sources:
             rel = source.relative_to(root).as_posix()
             data = source.read_bytes()
@@ -414,7 +434,7 @@ def test_adr_marks_and_a_type_alias_binding_are_stored_and_read_back_equal(path:
     doc = tmp_path / "ledger-decision.md"
     doc.write_text(SUPERSEDED_ADR, encoding="utf-8")
 
-    def read(store: FactStore) -> list:
+    def read(store: FactStore) -> list[Any]:
         return [
             code_words.code_words_from_bytes("mods/kinds.py", b"type RowId = int\n", store=store),
             markdown_facts.read_doc_facts(doc, "docs/ledger-decision.md", store=store),
@@ -460,7 +480,7 @@ for i in range(count):
 """
 
 
-def run_script(script: str, *args: object) -> subprocess.Popen:
+def run_script(script: str, *args: object) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
         [sys.executable, "-c", textwrap.dedent(script), *map(str, args)], stderr=subprocess.PIPE, text=True
     )
@@ -1456,7 +1476,7 @@ class CountingHelper:
         self.files: list[str] = []
         self.status = status
 
-    def __call__(self, toolchain: object, mode: str, request: dict, *, timeout_s: float) -> dict:
+    def __call__(self, toolchain: object, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
         self.files += request["files"]
         return {
             "protocol": 1,
@@ -1466,7 +1486,7 @@ class CountingHelper:
             "files": [self.entry(path) for path in request["files"]],
         }
 
-    def entry(self, path: str) -> dict:
+    def entry(self, path: str) -> dict[str, Any]:
         tag = Path(path).read_text(encoding="utf-8").strip()
         element = {"tag": tag, "line": 1, "column": 1, "kind": "self_close", "parent": None, "snippet": f"<{tag} />"}
         ok = self.status == "ok"
@@ -1490,13 +1510,26 @@ def frontend(tmp_path: Path, ctime_follows_mtime: None) -> Path:
     return tmp_path / "repo"
 
 
-def read_facts(repo: Path, path: Path, *, toolchain: ts_bridge.Toolchain | None = None, status: str = "ok", **kw):
+class FactsOptions(TypedDict, total=False, closed=True):
+    attribute_tags: list[str]
+    snippet_max: int
+    signature_max: int
+
+
+def read_facts(
+    repo: Path,
+    path: Path,
+    *,
+    toolchain: ts_bridge.Toolchain | None = None,
+    status: str = "ok",
+    **kw: Unpack[FactsOptions],
+) -> tuple[dict[str, ts_facts.FileFacts], list[str]]:
     """One process: a new facts cache over a new view of the store. Returns the facts and the files the helper read."""
     helper = CountingHelper(status)
     store = open_store(path)
     chain = toolchain or helper_toolchain()
     cache = ts_facts.FactsCache(repo, lambda: chain, clock=lambda: NOW_NS, run_helper=helper, store=store, **kw)
-    problems: list = []
+    problems: list[Any] = []
     files = code_paths.iter_source_files(repo / "frontend", code_paths.TS_SUFFIXES, repo, problems)
     assert problems == []
     facts = cache.facts_for(files)
@@ -1536,7 +1569,9 @@ def test_typescript_facts_are_read_from_the_store_by_the_next_process(frontend: 
         "signature-length",
     ],
 )
-def test_typescript_facts_miss_when_one_thing_that_read_them_changes(frontend: Path, path: Path, change: dict) -> None:
+def test_typescript_facts_miss_when_one_thing_that_read_them_changes(
+    frontend: Path, path: Path, change: dict[str, Any]
+) -> None:
     assert read_facts(frontend, path)[1] == ["a.tsx"]
     assert read_facts(frontend, path)[1] == []
     assert read_facts(frontend, path, **change)[1] == ["a.tsx"]
@@ -1634,7 +1669,7 @@ def test_the_real_helper_reads_a_declaration_file_the_same_cold_and_warm(
 
     def names(store: FactStore) -> dict[str, list[str]]:
         cache = ts_facts.FactsCache(repo, lambda: pinned, store=store)
-        problems: list = []
+        problems: list[Any] = []
         files = code_paths.iter_source_files(repo / "frontend", code_paths.TS_SUFFIXES, repo, problems)
         facts = cache.facts_for(files)
         store.close()
@@ -1693,7 +1728,7 @@ class Process:
         self.cache = ts_facts.FactsCache(repo, lambda: chain, clock=clock, run_helper=self.helper, store=self.store)
 
     def tags(self) -> dict[str, str]:
-        problems: list = []
+        problems: list[Any] = []
         files = code_paths.iter_source_files(self.repo / "frontend", code_paths.TS_SUFFIXES, self.repo, problems)
         assert problems == []
         return {rel: facts.elements[0].tag for rel, facts in self.cache.facts_for(files).items()}

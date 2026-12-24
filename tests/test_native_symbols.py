@@ -22,7 +22,7 @@ from stack_intel.code_words import (
     native_read_from_bytes,
 )
 from stack_intel.fact_store import CodeIdentity, FactStore
-from stack_intel.native_symbols import NativeFacts, go_package_dirs, lex, native_facts, native_index
+from stack_intel.native_symbols import NativeFacts, NativeIndex, go_package_dirs, lex, native_facts, native_index
 
 
 def rust_words(source: str) -> frozenset[str]:
@@ -258,7 +258,7 @@ def test_a_name_only_in_a_comment_is_neither_a_word_nor_a_definition() -> None:
     assert not {"ghost", "Phantom"} & rust_words(source)
 
 
-def index_of(files: dict[str, str]):
+def index_of(files: dict[str, str]) -> NativeIndex:
     return native_index({rel: native_facts(rel, textwrap.dedent(text)) for rel, text in files.items()})
 
 

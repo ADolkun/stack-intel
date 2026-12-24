@@ -247,7 +247,7 @@ def ids(uses: list[DepUse]) -> list[str]:
     return [u.target.id for u in uses]
 
 
-def summary(uses: list[DepUse]) -> list[tuple]:
+def summary(uses: list[DepUse]) -> list[tuple[str | None, ...]]:
     return [(u.param, u.target.id, u.target.kind, u.display, u.alias, u.marker, u.via) for u in uses]
 
 
@@ -651,7 +651,7 @@ def test_methods_lambdas_and_generators(analyze: Callable[[Mapping[str, str]], A
             """
         }
     )
-    expected = {
+    expected: dict[str, tuple[str, str, str, list[str]]] = {
         "bound": ("pkg.a:Svc().get_items", "method", "get_items", ["pkg.deps:get_db"]),
         "static": ("pkg.a:Svc.static_dep", "method", "static_dep", ["pkg.deps:get_user"]),
         "classm": ("pkg.a:Svc.cls_dep", "method", "cls_dep", ["pkg.deps:get_db"]),

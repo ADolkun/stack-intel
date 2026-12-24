@@ -56,7 +56,7 @@ ALL_TOOLS = (
 )
 
 
-def config(shape: str, agents: str = ""):
+def config(shape: str, agents: str = "") -> Config:
     return parse_config(SHAPES[shape] + agents)
 
 
@@ -541,7 +541,7 @@ def test_doc_refs_is_named_only_where_a_docs_table_exists() -> None:
 MCP_SNAPSHOT: Mapping[str, str] = json.loads((Path(__file__).parent / "agent_texts_mcp.json").read_text())
 
 
-def _texts(cfg, provides: Mapping[str, Mapping[str, Provider]]) -> dict[str, str]:
+def _texts(cfg: Config | None, provides: Mapping[str, Mapping[str, Provider]]) -> dict[str, str]:
     return {
         "block": agent_card.render_routing(cfg, provides),
         "session": agent_card.render_card(cfg, "session", provides),
@@ -699,7 +699,7 @@ def test_every_command_a_cli_text_names_exists_and_its_shown_arguments_parse() -
         assert args.command == argv[0], command
 
 
-def _recorded_texts(cfg) -> tuple[str, ...]:
+def _recorded_texts(cfg: Config) -> tuple[str, ...]:
     generated = agent_card.generated(cfg)
     return (*(body for _, body in generated.regions), *(text for _, text in generated.files))
 

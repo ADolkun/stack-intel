@@ -13,9 +13,12 @@ import json
 import os
 import subprocess
 import sys
+from ast import Module
+from collections.abc import Callable
 from dataclasses import dataclass
+from os import stat_result
 from pathlib import Path
-from typing import Never
+from typing import Any, Never, Unpack
 
 import pytest
 from fixture_repo import (
@@ -26,10 +29,12 @@ from fixture_repo import (
     git_init,
     write,
 )
+from typing_extensions import TypedDict
 
-from stack_intel import cli, code_paths, py_index, repo_files, symbol_resolve, ts_bridge, ts_facts
+from stack_intel import cli, code_paths, fact_store, py_index, repo_files, symbol_resolve, ts_bridge, ts_facts
 from stack_intel.config import parse_config
 from stack_intel.oracles import compare_facts
+from stack_intel.problems import Problem
 from stack_intel.repo_files import RepoFilesError
 
 pytestmark = pytest.mark.usefixtures("module_git")
@@ -43,8 +48,13 @@ LAYOUT = symbol_resolve.SymbolLayout(
 )
 
 
+class IndexOptions(TypedDict, total=False, closed=True):
+    clock: Callable[[], int]
+    store: fact_store.FactStore | None
+
+
 def _index(
-    root: Path, facts: ts_facts.FactsCache, layout: symbol_resolve.SymbolLayout, **kwargs
+    root: Path, facts: ts_facts.FactsCache, layout: symbol_resolve.SymbolLayout, **kwargs: Unpack[IndexOptions]
 ) -> symbol_resolve.SymbolIndex:
     """An index over ``root`` made a git work tree: the walk covers the files git sees."""
     return symbol_resolve.SymbolIndex(git_init(root), facts, layout, **kwargs)
@@ -654,16 +664,24 @@ def _write_tree(root: Path, files: dict[str, str | bytes]) -> None:
             path.write_text(source, encoding="utf-8", newline="")
 
 
+class ResolveOptions(TypedDict, total=False, closed=True):
+    side: str
+    kind_filter: str | None
+    file_hint: str | None
+
+
 @dataclass
 class Repo:
     root: Path
     index: symbol_resolve.SymbolIndex
     toolchain: ts_bridge.Toolchain | None
 
-    def resolve(self, name: str, **kwargs) -> symbol_resolve.SymbolResult:
+    def resolve(self, name: str, **kwargs: Unpack[ResolveOptions]) -> symbol_resolve.SymbolResult:
         return self.index.resolve(name, **kwargs)
 
-    def found(self, name: str, prefix: str = "", *fields: str, **kwargs) -> list[tuple]:
+    def found(
+        self, name: str, prefix: str = "", *fields: str, **kwargs: Unpack[ResolveOptions]
+    ) -> list[tuple[Any, ...]]:
         fields = fields or ("kind", "start_line")
         return [
             tuple(getattr(c, f) for f in fields)
@@ -725,7 +743,7 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
         timeout=120,
     )
     oracle = json.loads(out.read_text(encoding="utf-8"))
-    problems: list = []
+    problems: list[Any] = []
     tool = [
         {"file": rel, **vars(decl), "is_test": code_paths.is_test_path(rel)}
         for rel, decl in symbols.index.typescript_decls(problems)
@@ -740,8 +758,8 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
     assert result["tool"] > 8000
 
 
-def _decls(symbols: Repo, rel: str) -> list[tuple]:
-    problems: list = []
+def _decls(symbols: Repo, rel: str) -> list[tuple[str, str, int, str, str | None, bool]]:
+    problems: list[Any] = []
     return [
         (d.name, d.kind, d.line, d.scope, d.container, d.exported)
         for r, d in symbols.index.typescript_decls(problems)
@@ -1019,7 +1037,7 @@ def test_resolve_typescript_names_come_from_declarations_not_words(symbols: Repo
 
 
 def test_resolve_typescript_variables_without_initializers(symbols: Repo) -> None:
-    def f(name: str) -> list[tuple]:
+    def f(name: str) -> list[tuple[str, int]]:
         return symbols.found(name, "frontend/vars")
 
     assert f("decodedToken") == [("variable", 2)]
@@ -1139,7 +1157,7 @@ def test_resolve_typescript_reads_declarations_as_typescript_does(symbols: Repo,
 
 
 def test_resolve_typescript_indexes_every_declaration_on_a_line(symbols: Repo) -> None:
-    def f(name: str) -> list[tuple]:
+    def f(name: str) -> list[tuple[str, int]]:
         return symbols.found(name, "frontend/oneline/one_line.tsx")
 
     assert f("View") == [("component", 1)]
@@ -1294,7 +1312,7 @@ def test_frontend_side_raises_and_both_degrades_without_the_toolchain(python_rep
 
 
 def test_edge_declarations_exports_namespaces_and_lines(symbols: Repo) -> None:
-    def found(name: str, *fields: str) -> list[tuple]:
+    def found(name: str, *fields: str) -> list[tuple[bool | int | str, ...]]:
         return symbols.found(name, "frontend/edges/", *fields, side="frontend")
 
     # `export default X;` and `export = X;` export that declaration.
@@ -1312,7 +1330,7 @@ def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> No
     _write_tree(tmp_path / "frontend", {"a.ts": "export const Appointment = 1;\n"})
     toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", Path("/ts"), "7.1.2", "env", "7.1.2", None, ())
 
-    def crashed(*_args, **_kwargs) -> Never:
+    def crashed(*_args: object, **_kwargs: object) -> Never:
         raise ts_bridge.HelperError("facts", "exit", "node exited with code 1: RangeError")
 
     facts = ts_facts.FactsCache(tmp_path, lambda: toolchain, run_helper=crashed)
@@ -1356,7 +1374,9 @@ def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> 
     """A file the helper could not analyze is a named diagnostic; others still resolve."""
     toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", Path("/ts"), "7.1.2", "env", "7.1.2", None, ())
 
-    def helper(toolchain, mode, request, *, timeout_s):
+    def helper(
+        toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
+    ) -> dict[str, Any]:
         files = []
         for path in request["files"]:
             ok = path.endswith("ok.tsx")
@@ -1378,7 +1398,7 @@ def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> 
                     "error": None if ok else "RangeError: Maximum call stack size exceeded",
                     "syntax_errors": 0,
                     "first_syntax_error": None,
-                    "elements": [],
+                    "elements": list[object](),
                     "decls": [decl] if ok else [],
                 }
             )
@@ -1412,7 +1432,7 @@ def test_resolve_python_function_class_async_method(python_repo: Repo) -> None:
 
 
 def test_resolve_python_module_level_assignments(python_repo: Repo) -> None:
-    def f(name: str) -> list[tuple]:
+    def f(name: str) -> list[tuple[str, int]]:
         return python_repo.found(name, "backend/service_backend/routes.py", "kind", "start_line", side="backend")
 
     assert f("router") == [("variable", 3)]
@@ -1461,7 +1481,7 @@ def test_python_type_alias_kinds(python_repo: Repo) -> None:
 
 
 def test_python_control_flow_walrus_class_bodies_and_nested_defs(python_repo: Repo) -> None:
-    def rows(name: str) -> list[tuple]:
+    def rows(name: str) -> list[tuple[str, int, str, str | None]]:
         return python_repo.found(name, "backend/corpus/", "kind", "start_line", "scope", "container", side="backend")
 
     assert rows("OnlyForTypes") == [("class", 5, "module", None)]
@@ -1513,7 +1533,7 @@ def test_python_lines_follow_the_parser(python_repo: Repo) -> None:
     assert (after_ff.start_line, after_ff.signature) == (2, "def after_ff():")
     [after_line] = python_repo.resolve("after_form_feed_line", side="backend").candidates
     assert (after_line.start_line, after_line.signature) == (3, "def after_form_feed_line():")
-    problems: list = []
+    problems: list[Problem] = []
     unicode_rows = [
         (s.name, s.column) for rel, s in python_repo.index.python_symbols(problems) if rel.endswith("unicode.py")
     ]
@@ -1590,7 +1610,7 @@ def test_resolve_reports_stat_failures(python_repo: Repo, monkeypatch: pytest.Mo
     (root / "locked.py").write_text("def target():\n    pass\n", encoding="utf-8")
     real_stat = code_paths._stat
 
-    def flaky_stat(entry):
+    def flaky_stat(entry: os.DirEntry[str]) -> stat_result:
         if entry.name == "locked.py":
             raise PermissionError(13, "Permission denied")
         return real_stat(entry)
@@ -1606,7 +1626,7 @@ def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeyp
     """An unexpected exception while indexing one file names the file and step."""
     real = symbol_resolve.index_python_module
 
-    def flaky(tree, text):
+    def flaky(tree: Module, text: str) -> list[py_index.PySymbol]:
         if "after_ff" in text:
             raise RuntimeError("boom")
         return real(tree, text)
@@ -1616,6 +1636,12 @@ def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeyp
     assert [c.file for c in result.candidates] == ["backend/service_backend/service.py"]
     [problem] = [p for p in result.problems if p.file == "backend/corpus/ff.py"]
     assert (problem.kind, problem.step, problem.exception) == ("analysis_failed", "index symbols", "RuntimeError")
+
+
+class FileIndexOptions(TypedDict, total=False, closed=True):
+    digest: bool
+    words: bool
+    store: fact_store.FactStore
 
 
 @pytest.mark.usefixtures("ctime_follows_mtime")
@@ -1631,7 +1657,7 @@ def test_resolve_caches_per_file_index(tmp_path: Path, monkeypatch: pytest.Monke
     builds: list[str] = []
     real = symbol_resolve._index_python_file
 
-    def counting(source, **kwargs):
+    def counting(source: code_paths.SourceFile, **kwargs: Unpack[FileIndexOptions]) -> symbol_resolve._Indexed:
         builds.append(Path(source.rel).name)
         return real(source, **kwargs)
 
@@ -1732,7 +1758,7 @@ def test_python_index_has_every_module_level_def_and_class(python_repo: Repo) ->
     """Every module-level FunctionDef/AsyncFunctionDef/ClassDef found by a plain
     `ast` walk is indexed at the same line.
     """
-    problems: list = []
+    problems: list[Problem] = []
     indexed = {(rel, s.name, s.line) for rel, s in python_repo.index.python_symbols(problems)}
     for path in sorted((python_repo.root / "backend").rglob("*.py")):
         rel = path.relative_to(python_repo.root).as_posix()
@@ -2185,7 +2211,7 @@ def test_symbol_resolve_cli_dumps(typescript_toolchain: ts_bridge.Toolchain, tmp
     git_init(tmp_path)
     env = {**os.environ, ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)}
 
-    def run(*args: str) -> dict:
+    def run(*args: str) -> dict[str, Any]:
         proc = subprocess.run(
             [sys.executable, "-m", "stack_intel.cli", "dump", "symbols", *args, "--json", "--repo-root", str(tmp_path)],
             capture_output=True,

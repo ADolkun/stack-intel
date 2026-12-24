@@ -1336,6 +1336,7 @@ dev = [
     { name = "ruff" },
     { name = "twine" },
     { name = "types-pyyaml" },
+    { name = "typing-extensions" },
     { name = "zizmor" },
 ]
 fastapi-copy = [
@@ -1370,6 +1371,7 @@ dev = [
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "twine", specifier = ">=7.0.0" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },
+    { name = "typing-extensions", specifier = ">=4.16.0" },
     { name = "zizmor", specifier = ">=1.33.1" },
 ]
 fastapi-copy = [{ name = "fastapi", specifier = "<0.137" }]

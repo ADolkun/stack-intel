@@ -8,9 +8,10 @@ import json
 import os
 import subprocess
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, Unpack
 
 import pytest
 from fake_npm import (
@@ -26,6 +27,8 @@ from fake_npm import (
     which,
     which_bun,
 )
+from spawn_options import RunOptions
+from typing_extensions import TypedDict
 
 from stack_intel import cli, setup, ts_bridge
 
@@ -151,7 +154,7 @@ def test_a_failing_npm_leaves_nothing_behind(tmp_path: Path) -> None:
 
 
 def test_an_unrunnable_npm_is_named(tmp_path: Path) -> None:
-    def run(cmd, **kwargs):
+    def run(cmd: list[str], **kwargs: Unpack[RunOptions]) -> SimpleNamespace:
         if cmd[0] == NODE:
             return SimpleNamespace(returncode=0, stdout=node_probe(), stderr=b"")
         raise subprocess.TimeoutExpired(cmd, 600)
@@ -414,7 +417,14 @@ def test_bun_installs_as_itself_only_under_its_own_name(tmp_path: Path) -> None:
     assert _chosen(_runtime(copy, "bun", "path"), {"node": str(copy), "npm": NPM}) is None
 
 
-def _bun(**kwargs) -> FakeInstaller:
+class BunOptions(TypedDict, total=False, closed=True):
+    exit_code: int
+    version: str
+    typescript: Path | None
+    works_in: Path | None
+
+
+def _bun(**kwargs: Unpack[BunOptions]) -> FakeInstaller:
     return FakeInstaller(runtime=BUN, probe_out=bun_probe(), **kwargs)
 
 
@@ -454,7 +464,7 @@ def test_bun_installs_from_the_packaged_lock_with_a_cache_of_its_own(tmp_path: P
     assert _entries(target) == [target.name]
 
 
-def _failed_bun_install(tmp_path: Path, layout) -> str:
+def _failed_bun_install(tmp_path: Path, layout: Callable[..., object]) -> str:
     bun = _bun()
     bun.bun_layout = layout
     with pytest.raises(setup.SetupError) as failed:
@@ -534,7 +544,7 @@ def test_a_version_the_lock_does_not_name_fails_the_bun_install(tmp_path: Path) 
 def test_a_failing_bun_install_reports_its_error_line(tmp_path: Path) -> None:
     bun = _bun()
 
-    def run(cmd, **kwargs):
+    def run(cmd: list[str], **kwargs: Unpack[RunOptions]) -> SimpleNamespace:
         if cmd[1] != "install":
             return bun(cmd, **kwargs)
         stderr = b"[0.24ms] migrated lockfile from package-lock.json\nerror: Integrity check failed for tarball: x\n"

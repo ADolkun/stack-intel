@@ -8,6 +8,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 from command_layouts import JUST_TASK_LAYOUTS, Layout, write_layout
@@ -22,7 +23,7 @@ from stack_intel.doc_refs import DocReport, build_report
 from stack_intel.repo_files import list_repo_files
 
 Row = tuple[str, str, str | None, str]
-ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, Any] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 
 JUST_FORMS: list[tuple[str, list[Row]]] = [
     ("just build", [("just", "build", None, "check")]),
@@ -445,7 +446,9 @@ def test_a_prefix_rule_may_allow_a_namespaced_name(tmp_path: Path, entry: str, e
         ".claude/settings.json": json.dumps({"permissions": {"allow": [entry]}}),
     }
     entry_refs = _report(tmp_path, files).docs.get(".claude/settings.json")
-    found = [] if entry_refs is None else [(r.text, r.status) for r in entry_refs.references if r.kind == "command"]
+    found: list[tuple[str, str]] = (
+        [] if entry_refs is None else [(r.text, r.status) for r in entry_refs.references if r.kind == "command"]
+    )
     assert found == expected
 
 

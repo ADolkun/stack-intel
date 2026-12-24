@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import copy
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -18,7 +19,7 @@ def location(line: int = 10) -> dict[str, Any]:
 
 
 def sample() -> dict[str, Any]:
-    route = {
+    route: dict[str, object] = {
         "method": "GET",
         "path": "/me",
         "kind": "http",
@@ -103,7 +104,7 @@ def test_unfilled_gaps_survive_a_write_and_a_read_with_the_same_bytes() -> None:
     assert library_capture.unfilled_of(capture)["dependencies"][1] == {"external": "extlib.Missing"}
 
 
-def mutated(change) -> dict[str, Any]:
+def mutated(change: Callable[..., object]) -> dict[str, Any]:
     data = copy.deepcopy(sample())
     change(data)
     return data
@@ -141,7 +142,7 @@ def mutated(change) -> dict[str, Any]:
         ),
     ],
 )
-def test_a_malformed_unfilled_key_is_refused_with_where_and_why(change, message: str) -> None:
+def test_a_malformed_unfilled_key_is_refused_with_where_and_why(change: Callable[..., object], message: str) -> None:
     data = copy.deepcopy(with_unfilled())
     change(data)
     with pytest.raises(CaptureFormatError, match=message.replace("[", r"\[").replace("]", r"\]")):
@@ -184,7 +185,7 @@ def test_a_malformed_unfilled_key_is_refused_with_where_and_why(change, message:
         (lambda d: d["distributions"].update(extlib=3), "distributions.extlib: must be a non-empty string"),
     ],
 )
-def test_a_malformed_capture_is_refused_with_where_and_why(change, message: str) -> None:
+def test_a_malformed_capture_is_refused_with_where_and_why(change: Callable[..., object], message: str) -> None:
     with pytest.raises(CaptureFormatError, match=message.replace("[", r"\[").replace("]", r"\]")):
         library_capture.from_json(mutated(change))
 
@@ -268,7 +269,7 @@ def test_differences_name_each_added_removed_and_changed_unfilled_gap() -> None:
 def test_a_mount_that_only_gains_or_loses_the_static_files_flag_is_one_changed_line() -> None:
     def with_mounts(*mounts: dict[str, object]) -> library_capture.LibraryCapture:
         data = sample()
-        data["app_routes"] = {"inputs": "x", "redirect_slashes": True, "routes": [], "mounts": list(mounts)}
+        data["app_routes"] = {"inputs": "x", "redirect_slashes": True, "routes": list[object](), "mounts": list(mounts)}
         return library_capture.from_json(data)
 
     plain = with_mounts({"path": "/files", "app": "StaticFiles"}, {"path": "/old", "app": "Starlette"})

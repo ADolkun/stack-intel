@@ -258,7 +258,7 @@ def test_the_offline_line_still_runs_after_uv_sees_newer_dependencies(warmed: Wa
         assert "missing.md" in json.loads(edit.stdout)["hookSpecificOutput"]["additionalContext"]
 
 
-INITIALIZE = {
+INITIALIZE: dict[str, object] = {
     "jsonrpc": "2.0",
     "id": 1,
     "method": "initialize",
@@ -284,7 +284,7 @@ def _initialize(uv: Uv, **extra: str) -> dict[str, object]:
         assert server.stdout is not None
         server.stdin.write(json.dumps(INITIALIZE) + "\n")
         server.stdin.flush()
-        ready, _, _ = select.select([server.stdout], [], [], WARM_S)
+        ready, _, _ = select.select([server.stdout], list[int](), list[int](), WARM_S)
         assert ready, "the MCP line did not answer initialize"
         return json.loads(server.stdout.readline())
     finally:
@@ -713,7 +713,7 @@ def test_a_release_published_after_uv_cached_the_index_page_is_fetched(
     assert (ci.returncode, ci.stdout) == (0, f"::warning::{note}\n" * refused + "stack-intel 1.0.1\n"), ci.stderr
 
 
-_UNREACHABLE = {
+_UNREACHABLE: dict[str, dict[str, str]] = {
     "UV_OFFLINE": {"UV_OFFLINE": "1"},
     "uv.toml": {},
     "index-unreachable": {"UV_DEFAULT_INDEX": "http://127.0.0.1:9/simple/", "UV_HTTP_RETRIES": "0"},

@@ -6,6 +6,7 @@ exit code says whether any section failed.
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -47,7 +48,7 @@ def test_render_escapes_table_pipes(value: object) -> None:
     assert text.splitlines()[4] == f"| x | {str(value).replace('|', '/')} |"
 
 
-def crashing(error: Exception):
+def crashing(error: Exception) -> Callable[[AnalysisRuntime], summary.Rows]:
     def section(runtime: AnalysisRuntime) -> summary.Rows:
         raise error
 

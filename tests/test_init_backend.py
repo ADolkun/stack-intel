@@ -9,8 +9,10 @@ import io
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fixture_repo import hermetic_git
@@ -65,11 +67,11 @@ LOCK_AFTER = "Without one, the analysis does not know which FastAPI version deci
 IMAGE = "FROM python\nWORKDIR /app\nCOPY . .\n"
 
 
-def rows(repo: Path) -> dict[str, Row]:
+def rows(repo: Path) -> dict[str, Row[Any]]:
     return {row.label: row for row in repo_shape.detect(repo, list_repo_files(repo))}
 
 
-def backend(repo: Path) -> Row:
+def backend(repo: Path) -> Row[BackendConfig]:
     return rows(repo)[shape_backend.LABEL]
 
 
@@ -79,13 +81,15 @@ def proven(repo: Path) -> BackendConfig:
     return finding.value
 
 
-def left_out(repo: Path) -> tuple[LeftOut, tuple[str, ...]]:
+def left_out(repo: Path) -> tuple[LeftOut[BackendConfig], tuple[str, ...]]:
     row = backend(repo)
     assert isinstance(row.finding, LeftOut), row.finding
     return row.finding, (*row.lines, *(note.text for note in row.notes))
 
 
-def config(root: str, app: str, package: str | None = None, lock: str | None = None, pvf: str | None = None):
+def config(
+    root: str, app: str, package: str | None = None, lock: str | None = None, pvf: str | None = None
+) -> BackendConfig:
     return BackendConfig(root=root, package=package, app=app, lock=lock, python_version_file=pvf)
 
 
@@ -94,7 +98,7 @@ def commit(repo: Path) -> None:
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
 
 
-def doc_check(repo: Path, config_file: Path, capsys: pytest.CaptureFixture[str]) -> list[dict]:
+def doc_check(repo: Path, config_file: Path, capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
     capsys.readouterr()
     cli.main(["doc-check", "--json", "--repo-root", str(repo), "--config", str(config_file)])
     report = json.loads(capsys.readouterr().out)
@@ -116,7 +120,7 @@ def assert_doc_check_agrees(
     backend: BackendConfig | None,
     prefixes: tuple[str, ...] = (),
     readme: str | None = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """With ``readme`` (when given) committed, ``init --yes`` writes a config under which ``doc-check``
     reports exactly what it reports under the right config, and ``config-check`` passes.
     """
@@ -156,7 +160,7 @@ PROVEN = {
 def test_one_app_the_analyzer_resolves_is_proven(
     isolated: Path,
     capsys: pytest.CaptureFixture[str],
-    build,
+    build: Callable[[Path], Path],
     expected: BackendConfig,
     prefixes: tuple[str, ...],
     route: str,
@@ -323,7 +327,7 @@ def test_with_yes_two_services_are_printed_as_candidates(isolated: Path, capsys:
 
 
 @pytest.mark.parametrize("build", [readme_only, router_named_app, apps_in_tests], ids=["none", "router", "tests"])
-def test_no_app_outside_tests_is_absent(isolated: Path, build) -> None:
+def test_no_app_outside_tests_is_absent(isolated: Path, build: Callable[[Path], Path]) -> None:
     row = backend(build(isolated / "repo"))
     assert isinstance(row.finding, Absent)
     assert not row.notes
@@ -1459,7 +1463,7 @@ def venv_image(root: Path, dockerfile: str, **extra: str) -> Path:
     )
 
 
-VENV_IMAGES = {
+VENV_IMAGES: dict[str, tuple[str, dict[str, str]]] = {
     "uv-sync": (BUILDER + RUNTIME, {}),
     "project-environment": (
         BUILDER.replace("WORKDIR /app\n", "WORKDIR /app\nENV UV_PROJECT_ENVIRONMENT=/opt/venv\n")
@@ -1623,7 +1627,7 @@ COMPOSE_API = "services:\n  api:\n    build: .\n    command: uvicorn pkg.main:ap
 UNREAD = "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
 PIP_BUILDER = "FROM python:3.14-slim AS builder\nRUN python -m venv /app/.venv\nWORKDIR /app\nCOPY . .\n"
 PIP_PATH = 'ENV PATH="/app/.venv/bin:$PATH"\n'
-MORE_VENV_LEFT_OUT = {
+MORE_VENV_LEFT_OUT: dict[str, tuple[str, dict[str, str], str]] = {
     "another-directory-in-src": (
         BUILDER.replace("COPY . .\n", "COPY legacy/ ./src/\n") + RUNTIME,
         {},
@@ -1763,7 +1767,7 @@ def test_a_submodule_that_is_not_checked_out_beside_the_venv(isolated: Path, cop
 GLOB_IMAGE = (
     'FROM python\nWORKDIR /app\nCOPY pyproject.toml uv.lock* ./\nCOPY app ./app\nCMD ["uvicorn", "app.main:app"]\n'
 )
-GLOB_IMAGES = {
+GLOB_IMAGES: dict[str, tuple[dict[str, str], str | None]] = {
     "lock": ({"uv.lock": FASTAPI_LOCK}, "uv.lock"),
     "no-lock": ({}, None),
     "two-requirements-files": (

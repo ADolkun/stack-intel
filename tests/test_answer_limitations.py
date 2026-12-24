@@ -28,6 +28,7 @@ from mcp_fixtures import (
     use,
     write,
 )
+from typing_extensions import TypedDict
 
 from stack_intel import di_map, include_model, limitation_sites, presenters, problems, queries, route_map, tool_answers
 from stack_intel import server as mcp_server
@@ -80,7 +81,7 @@ MOUNT_LIMITATIONS = [
 ]
 
 
-def j(text: str) -> dict:
+def j(text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
@@ -204,7 +205,7 @@ def test_a_limitation_on_the_routes_own_declaration_belongs_to_it() -> None:
     decorated = lim("unresolved_prop_value", ITEMS_FILE, 38)
     far = lim("unresolved_prop_value", ITEMS_FILE, 12)
     elsewhere = lim("unresolved_prop_value", "backend/service_backend/other.py", 38)
-    data = {"routes": [route], "routers": []}
+    data: dict[str, Any] = {"routes": [route], "routers": []}
     scope = queries.route_scope(data, {queries.ROUTE}, [route])
     assert queries.relevant_limitations(scope, [own, decorated, far, elsewhere]) == [own, decorated]
 
@@ -1074,11 +1075,16 @@ def sx(): ...
 }
 
 
+class LooseQuery(TypedDict, total=False, closed=True):
+    path: str
+    match: Literal["contains", "suffix"]
+
+
 @pytest.mark.parametrize(
     "query",
     [{"path": "me", "match": "contains"}, {"path": "/me", "match": "suffix"}],
 )
-def test_a_loose_query_keeps_the_include_whatever_routes_it_finds(server: SimpleNamespace, query: dict) -> None:
+def test_a_loose_query_keeps_the_include_whatever_routes_it_finds(server: SimpleNamespace, query: LooseQuery) -> None:
     real_app(server, PLUGINS, "/api/plugins/me")
     assert lead(mcp_server.route_match(**query)).startswith(UNRESOLVED_LINE)
     limitations = j(mcp_server.route_match(**query, output_format="json"))["analysis_limitations"]

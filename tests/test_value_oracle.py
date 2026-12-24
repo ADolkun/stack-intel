@@ -14,9 +14,11 @@ import json
 import random
 import re
 import subprocess
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fixture_repo import git_init
@@ -31,6 +33,11 @@ from test_route_map import (
 )
 
 from stack_intel import route_map, ts_bridge, verify
+from stack_intel.problems import Problem
+
+# `combinations` imports this module.
+if TYPE_CHECKING:
+    from combinations import Said
 
 pytestmark = pytest.mark.usefixtures("module_git")
 
@@ -1551,7 +1558,7 @@ def _client_calls() -> list[Case]:
     ]
     for name in CHANGING_CLIENTS:
         imports = f'import {{ {name} }} from "../../lib/{name}.js";'
-        callers = {**CLIENT_CALLERS, **({"none": None} if name in NO_INIT else {})}
+        callers: dict[str, str | None] = {**CLIENT_CALLERS, **({"none": None} if name in NO_INIT else {})}
         if name in BUILT_CLIENTS:
             callers["body"] = '{ body: "{}" }'
         if name in REWRITTEN_CLIENTS:
@@ -2644,7 +2651,7 @@ VARIABLES = [
 
 # The ways an object gets another name: what gives it, with ``{W}`` where that name is written, the name, and the
 # other modules.
-NAMES = {
+NAMES: dict[str, tuple[str, str, dict[str, str]]] = {
     "alias": ("const o = E;\n{W}", "o", {}),
     "either-branch": ("const o = globalThis.none ? {} : E;\n{W}", "o", {}),
     "fallback": ("const o = globalThis.none || E;\n{W}", "o", {}),
@@ -2787,13 +2794,16 @@ _VALUES = (*_NAMES, *(f"{name}?.k" for name in _NAMES), "{ k: q }", "{ k: a }", 
 _TARGETS = (*_NAMES, "a?.k", "x?.k")
 
 
-def _choice(pick: random.Random, depth: int) -> str | tuple:
+type _Choice = str | tuple[str, _Choice, _Choice]
+
+
+def _choice(pick: random.Random, depth: int) -> _Choice:
     if depth > 1 or pick.random() < 0.45:
         return pick.choice(_VALUES)
     return (pick.choice((*_NAMES, "d")), _choice(pick, depth + 1), _choice(pick, depth + 1))
 
 
-def _written_choice(value: str | tuple, flipped: bool) -> str:
+def _written_choice(value: _Choice, flipped: bool) -> str:
     if isinstance(value, str):
         return value
     flag, then, other = value
@@ -2810,7 +2820,7 @@ def _value_circles() -> list[Case]:
         (("a", "b", "x?.k"), ("b", "x", ("d", "a", "{ k: q }")), ("x", "b", "{}")),
         "a",
     )
-    programs: list[tuple[str, str, tuple[str | tuple, ...], str]] = [missed]
+    programs: list[tuple[str, str, tuple[_Choice, ...], str]] = [missed]
     pick = random.Random(7)
     for number in range(48):
         steps = ", ".join(
@@ -3012,7 +3022,7 @@ class Result:
 class Row:
     line: tuple[str, int]
     method: str
-    parts: tuple[dict, ...]
+    parts: tuple[dict[str, Any], ...]
 
     @property
     def url(self) -> str:
@@ -3034,7 +3044,9 @@ def _marked(case: Case) -> tuple[str, int]:
     return found[0]
 
 
-def _violation(case: Case, requests: set[tuple[str, str]], rows: list[Row], problems: list) -> str | None:
+def _violation(
+    case: Case, requests: set[tuple[str, str]], rows: list[Row], problems: list[Problem | Said]
+) -> str | None:
     requests = {(method, url) for method, url in requests if method not in case.aside}
     if case.kept:
         exact = {(row.method, row.url) for row in rows} == requests
@@ -3063,7 +3075,7 @@ def tree(table: list[Case], library: dict[str, str] = LIBRARY) -> dict[str, str]
     return files
 
 
-def run_cases(root: Path, repo: Path, table: list[Case], toolchain: ts_bridge.Toolchain) -> dict:
+def run_cases(root: Path, repo: Path, table: list[Case], toolchain: ts_bridge.Toolchain) -> dict[str, Any]:
     """What the runtime does with each case of ``tree(table)`` written to ``repo``: its ``requests`` and ``errors``,
     by ``c<number>``.
     """
@@ -3089,7 +3101,9 @@ def run_cases(root: Path, repo: Path, table: list[Case], toolchain: ts_bridge.To
     return json.loads(proc.stdout)
 
 
-def judge(table: list[Case], calls: list[dict], found: list, ran: dict) -> Result:
+def judge(
+    table: list[Case], calls: list[dict[str, Any]], found: Sequence[Problem | Said], ran: dict[str, Any]
+) -> Result:
     """Each case's rows and problems, of the scan's ``calls`` and ``found``, against what ``run_cases`` ran."""
 
     def local(path: str) -> tuple[str, str]:
@@ -3108,7 +3122,7 @@ def judge(table: list[Case], calls: list[dict], found: list, ran: dict) -> Resul
         rows.setdefault(key, []).extend(
             Row((name, call["line"]), call["method"], tuple(url["parts"])) for url in call["urls"]
         )
-    problems: dict[str, list] = {}
+    problems: dict[str, list[Problem | Said]] = {}
     for problem in found:
         key, name = local(problem.file or "frontend/-")
         problems.setdefault(key, []).append(replace(problem, file=name))
@@ -3290,10 +3304,10 @@ def _assert_methods_sent(
     ran = run_cases(tmp_path, repo, table, toolchain)
     assert not ran["errors"]
     said = {(p.file, p.line) for p in scan.problems if p.kind == "unresolved_http_method"}
-    rows: dict[str, list] = {}
+    rows: dict[str, list[Any]] = {}
     for call in scan.calls:
         rows.setdefault(call["file"], []).extend((url["parts"], call["method"], call["line"]) for url in call["urls"])
-    wrong, lost = [], []
+    wrong, lost = list[str](), list[str]()
     for n, (name, _, exact) in enumerate(written):
         file = f"frontend/cases/c{n}/use.js"
         stated = {
@@ -4201,7 +4215,7 @@ _INSTANCE_SEEN_SHAPES = (
 
 
 def _instance_cases() -> list[Case]:
-    cases = []
+    cases: list[Case] = []
 
     def add(name: str, program: str, *, kept: bool, typed: bool = False) -> None:
         member = f"d{len(cases)}"
@@ -4930,7 +4944,7 @@ def _overridden_cases() -> list[Case]:
 
 @pytest.mark.parametrize("table", [_inner_field_cases, _overridden_cases], ids=["inside-a-field", "overridden"])
 def test_a_write_through_a_field_or_an_overriding_method_is_not_missed(
-    table, typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+    table: Callable[[], list[Case]], typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:
     cases = table()
     assert len({case.name for case in cases}) == len(cases)

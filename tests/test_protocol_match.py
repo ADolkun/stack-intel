@@ -15,7 +15,8 @@ from fixture_repo import git_init
 
 from stack_intel import symbol_resolve, ts_bridge, ts_facts
 from stack_intel.problems import Problem
-from stack_intel.protocol_match import ClassRec, ClassTable, Implementers, Matcher, listing_threshold
+from stack_intel.protocol_match import ClassRec, ClassTable, Implementers, Matcher, ProtocolVerdict, listing_threshold
+from stack_intel.py_members import ClassShape
 
 pytestmark = pytest.mark.usefixtures("module_git")
 
@@ -204,7 +205,7 @@ def answer(index: symbol_resolve.SymbolIndex, protocol: str = "pkg.protocols:Run
     return found
 
 
-def names(verdicts: list) -> list[str]:
+def names(verdicts: list[ProtocolVerdict]) -> list[str]:
     return [v.cls.name for v in verdicts]
 
 
@@ -381,7 +382,7 @@ def test_a_query_reads_only_the_classes_sharing_a_member_name(
     read: list[str] = []
     real = repo.class_shape
 
-    def counting(rec: ClassRec, problems: list[Problem]):
+    def counting(rec: ClassRec, problems: list[Problem]) -> ClassShape | None:
         read.append(rec.name)
         return real(rec, problems)
 

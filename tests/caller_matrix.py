@@ -447,7 +447,7 @@ def container_cells(changed: Sequence[str] | None = None) -> list[Cell]:
 
 
 def cells() -> list[Cell]:
-    out = []
+    out: list[Cell] = []
     turn = 0
     for part in (*OBJECT_PARTS, *PRIMITIVE_PARTS):
         reads = OBJECT_READS if part in OBJECT_PARTS else PRIMITIVE_READS

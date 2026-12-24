@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from fixture_repo import hermetic_git
 from test_agent_card import SHAPES
 
 from stack_intel import agent_card, code_paths
+from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import parse_config
 from stack_intel.launcher import Launcher
 
@@ -154,7 +156,7 @@ def test_a_scoped_check_of_a_doc_without_route_references_builds_no_route_model(
 
 
 def test_a_warm_symbol_lookup_parses_nothing(checkout: Checkout) -> None:
-    def lookup(runtime) -> list[str]:
+    def lookup(runtime: AnalysisRuntime) -> list[str]:
         result = runtime.resolve_symbol("load_record_41", side="backend", kind=None, file_hint=None)
         return [candidate.file for candidate in result.candidates]
 
@@ -164,13 +166,13 @@ def test_a_warm_symbol_lookup_parses_nothing(checkout: Checkout) -> None:
         assert lookup(runtime) == ["backend/service_backend/records/record_41.py"]
         assert checkout.counted(lambda: lookup(runtime)).python_indexes == 0
     with checkout.process() as runtime:
-        found: list = []
+        found: list[list[str]] = []
         warm = checkout.counted(lambda: found.append(lookup(runtime)))
         assert warm.python_indexes == 0
         assert found == [["backend/service_backend/records/record_41.py"]]
 
 
-def seconds(run) -> float:
+def seconds(run: Callable[[], object]) -> float:
     start = time.perf_counter()
     run()
     return time.perf_counter() - start
@@ -226,7 +228,7 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
         return real(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    problems: list = []
+    problems: list[Any] = []
     found = code_paths.iter_source_files(root / "backend", code_paths.PY_SUFFIXES, root, problems, visible=visible)
     assert [file.rel for file in found] == ["backend/app/api/items.py", "backend/app/main.py"]
     assert sorted(entered) == ["backend", "backend/app", "backend/app/api"]

@@ -46,7 +46,9 @@ def _toolchain(runtime_version: str = "24.0.0", available: bool = True) -> ts_br
     )
 
 
-def _entry(path: str, *, status: str = "ok", error: str | None = None, tag: str = "Widget", syntax: int = 0) -> dict:
+def _entry(
+    path: str, *, status: str = "ok", error: str | None = None, tag: str = "Widget", syntax: int = 0
+) -> dict[str, Any]:
     return {
         "path": path,
         "status": status,
@@ -63,14 +65,16 @@ def _entry(path: str, *, status: str = "ok", error: str | None = None, tag: str 
 class FakeHelper:
     """Stands in for ``ts_bridge.run_helper``: records each request's files."""
 
-    def __init__(self, entry: Callable[[str], dict] | None = None) -> None:
+    def __init__(self, entry: Callable[[str], dict[str, Any]] | None = None) -> None:
         self.requests: list[list[str]] = []
         self.attribute_tags: list[list[str]] = []
         self.entry = entry or (lambda path: _entry(path, tag=Path(path).read_text(encoding="utf-8").strip()))
         self.fail: Exception | None = None
         self.schema = ts_facts.FACTS_SCHEMA
 
-    def __call__(self, toolchain, mode, request, *, timeout_s):
+    def __call__(
+        self, toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
+    ) -> dict[str, Any]:
         assert mode == "facts"
         assert timeout_s == ts_bridge.FACTS_TIMEOUT_S
         self.requests.append(list(request["files"]))
@@ -87,7 +91,7 @@ class FakeHelper:
 
 
 def _walk(root: Path, repo_root: Path) -> list[SourceFile]:
-    problems: list = []
+    problems: list[Any] = []
     files = code_paths.iter_source_files(root, code_paths.TS_SUFFIXES, repo_root, problems)
     assert problems == []
     return files
@@ -113,7 +117,13 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _cache(repo: Path, helper: FakeHelper, *, clock: Callable[[], int] = lambda: NOW, toolchain=None):
+def _cache(
+    repo: Path,
+    helper: FakeHelper,
+    *,
+    clock: Callable[[], int] = lambda: NOW,
+    toolchain: ts_bridge.Toolchain | None = None,
+) -> tuple[ts_facts.FactsCache, dict[str, ts_bridge.Toolchain]]:
     current = {"toolchain": toolchain or _toolchain()}
     cache = ts_facts.FactsCache(repo, lambda: current["toolchain"], clock=clock, run_helper=helper)
     return cache, current
@@ -331,7 +341,7 @@ def test_facts_cache_read_failures_are_not_cached(repo: Path) -> None:
     """A permission fix leaves the stamp unchanged, so a cached failure would stick."""
     failing = {"on": True}
 
-    def entry(path: str) -> dict:
+    def entry(path: str) -> dict[str, Any]:
         if failing["on"] and path.endswith("a.tsx"):
             return _entry(path, status="read_failed", error="EACCES: permission denied")
         return _entry(path, tag=Path(path).read_text(encoding="utf-8"))
@@ -367,8 +377,10 @@ def test_facts_cache_failed_helper_run_caches_nothing(repo: Path) -> None:
         ({"files": []}, "protocol"),
     ],
 )
-def test_facts_cache_rejects_malformed_responses(repo: Path, response_change: dict, step: str) -> None:
-    def helper(toolchain, mode, request, *, timeout_s):
+def test_facts_cache_rejects_malformed_responses(repo: Path, response_change: dict[str, Any], step: str) -> None:
+    def helper(
+        toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
+    ) -> dict[str, Any]:
         body = {
             "protocol": 1,
             "mode": "facts",
@@ -386,7 +398,9 @@ def test_facts_cache_rejects_malformed_responses(repo: Path, response_change: di
 
 
 def test_facts_cache_malformed_entry_names_the_file(repo: Path) -> None:
-    def helper(toolchain, mode, request, *, timeout_s):
+    def helper(
+        toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
+    ) -> dict[str, Any]:
         files = [_entry(p) for p in request["files"]]
         del files[0]["decls"]
         return {"protocol": 1, "mode": "facts", "facts_schema": ts_facts.FACTS_SCHEMA, "files": files}
@@ -416,7 +430,7 @@ def test_facts_cache_clear(repo: Path) -> None:
     assert len(helper.requests) == 2
 
 
-def _facts(**fields) -> ts_facts.FileFacts:
+def _facts(**fields: object) -> ts_facts.FileFacts:
     base: dict[str, Any] = {
         "rel": "frontend/x.tsx",
         "status": "ok",
@@ -589,7 +603,7 @@ def test_helper_parses_nesting_that_overflowed_the_typescript_6_parser(facts_hel
     assert run.by_rel["frontend/ok.tsx"]["status"] == "ok"
 
 
-def _run_probe(toolchain: ts_bridge.Toolchain, tmp_path: Path, script: str, *args: Path) -> dict:
+def _run_probe(toolchain: ts_bridge.Toolchain, tmp_path: Path, script: str, *args: Path) -> dict[str, Any]:
     """Runs `script` with the helper directory and `args` as arguments and
     returns the JSON it prints.
     """
@@ -814,7 +828,7 @@ def test_helper_snippet_and_signature_limits_count_code_points(facts_helper: Cal
 
 
 def test_facts_cache_sends_the_attribute_tags_and_reads_attributes_and_ancestors(repo: Path) -> None:
-    def entry(path: str) -> dict:
+    def entry(path: str) -> dict[str, Any]:
         row = {"tag": "Route", "line": 3, "column": 5, "kind": "open", "parent": "App", "snippet": "<Route>"}
         inner = {**row, "line": 4, "attributes": {"path": "assets"}, "ancestor": {"line": 3, "column": 5}}
         return {**_entry(path), "elements": [{**row, "attributes": {"path": "/"}, "ancestor": None}, inner]}

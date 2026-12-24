@@ -5,11 +5,14 @@ from __future__ import annotations
 import dataclasses
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Never
+from subprocess import CompletedProcess
+from typing import Never, Unpack
 
 import pytest
 from fixture_repo import hermetic_git
+from spawn_options import RunOptions
 
 from stack_intel import repo_files
 from stack_intel.repo_files import RepoFilesError, Unfollowed, list_repo_files
@@ -99,7 +102,7 @@ def test_ignored_sends_paths_on_stdin_with_a_fixed_argv(repo: Path, monkeypatch:
     calls: list[tuple[list[str], bytes | None]] = []
     real_run = subprocess.run
 
-    def recording_run(argv, **kwargs):
+    def recording_run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         calls.append((list(argv), kwargs.get("input")))
         assert "shell" not in kwargs
         return real_run(argv, **kwargs)
@@ -118,7 +121,7 @@ def test_ignored_skips_paths_git_would_reject(repo: Path, monkeypatch: pytest.Mo
     calls: list[bytes | None] = []
     real_run = subprocess.run
 
-    def recording_run(argv, **kwargs):
+    def recording_run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         calls.append(kwargs.get("input"))
         return real_run(argv, **kwargs)
 
@@ -164,7 +167,7 @@ def test_ignored_never_asks_git_beyond_a_symlink(repo: Path, tmp_path: Path, mon
     asked_of_git: list[bytes | None] = []
     real_run = subprocess.run
 
-    def recording_run(argv, **kwargs):
+    def recording_run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         asked_of_git.append(kwargs.get("input"))
         return real_run(argv, **kwargs)
 
@@ -309,7 +312,7 @@ def test_a_git_that_refuses_staged_recursion_gets_the_same_files(
 
     real_run = subprocess.run
 
-    def run(argv, **kwargs):
+    def run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         if tuple(argv) == repo_files._GIT_COMMANDS["ls_tracked_recursive"]:
             return subprocess.CompletedProcess(
                 argv, 128, b"", b"fatal: ls-files --recurse-submodules unsupported mode\n"
@@ -343,7 +346,7 @@ def test_submodule_listings_use_fixed_argv_with_the_submodule_as_cwd(
     calls: list[tuple[tuple[str, ...], str]] = []
     real_run = subprocess.run
 
-    def recording_run(argv, **kwargs):
+    def recording_run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         calls.append((tuple(argv), kwargs["cwd"]))
         assert "shell" not in kwargs
         return real_run(argv, **kwargs)
@@ -360,7 +363,7 @@ def _recorded_git_commands(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, .
     calls: list[tuple[str, ...]] = []
     real_run = subprocess.run
 
-    def recording_run(argv, **kwargs):
+    def recording_run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         calls.append(tuple(argv))
         return real_run(argv, **kwargs)
 
@@ -396,7 +399,7 @@ def test_git_failure_inside_a_submodule_raises_with_stderr(
     add_submodule(repo, sub, "ext")
     real_run = subprocess.run
 
-    def failing_in_sub(argv, **kwargs):
+    def failing_in_sub(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         if kwargs["cwd"] == str(repo / "ext") and tuple(argv) == repo_files._GIT_COMMANDS["ls_deleted"]:
             return subprocess.CompletedProcess(argv, 128, b"", b"fatal: broken submodule\n")
         return real_run(argv, **kwargs)
@@ -433,10 +436,11 @@ def test_not_a_git_repository_raises_with_stderr(tmp_path: Path, monkeypatch: py
 def test_git_messages_are_not_localized(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LC_ALL", "tr_TR.UTF-8")
     monkeypatch.setenv("LANGUAGE", "tr")
-    envs: list[dict[str, str]] = []
+    envs: list[Mapping[str, str]] = []
     real_run = subprocess.run
 
-    def recording_run(argv, **kwargs):
+    def recording_run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
+        assert kwargs["env"] is not None
         envs.append(kwargs["env"])
         return real_run(argv, **kwargs)
 
@@ -448,7 +452,7 @@ def test_git_messages_are_not_localized(repo: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_git_missing_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def missing(argv, **kwargs) -> Never:
+    def missing(argv: list[str], **kwargs: Unpack[RunOptions]) -> Never:
         raise FileNotFoundError(2, "No such file or directory", argv[0])
 
     monkeypatch.setattr(repo_files.subprocess, "run", missing)
@@ -498,7 +502,7 @@ def test_a_failing_listing_raises_the_error_the_listings_one_after_another_would
     real_run = subprocess.run
     finished: list[str] = []
 
-    def run(argv, **kwargs):
+    def run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         name = next((n for n in SUBMODULE_COMMANDS if repo_files._GIT_COMMANDS[n] == tuple(argv)), None)
         if kwargs["cwd"] != str(repo) or name not in failing:
             return real_run(argv, **kwargs)

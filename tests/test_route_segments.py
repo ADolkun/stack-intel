@@ -5,6 +5,7 @@ several consecutive param segments, never for a literal one.
 from __future__ import annotations
 
 import ast
+from typing import Any
 
 from stack_intel import route_matching as rmatch
 from stack_intel.backend_model import LiveRoute, Located
@@ -35,12 +36,12 @@ def compiled(*specs: tuple[str, str]) -> rmatch.CompiledRoutes:
     return rmatch.compile_backend(routes, redirect_slashes=False)
 
 
-def template(*parts: str | dict, method: str = "GET") -> rmatch.FrontendUrl:
+def template(*parts: str | dict[str, Any], method: str = "GET") -> rmatch.FrontendUrl:
     """Text parts and holes; a hole is ``{"hole": "param", "expr": ...}``."""
     return rmatch.prepare_url([{"text": p} if isinstance(p, str) else p for p in parts], method, "http")
 
 
-def hole(expr: str, **extra: object) -> dict:
+def hole(expr: str, **extra: object) -> dict[str, Any]:
     return {"hole": "param", "expr": expr, **extra}
 
 

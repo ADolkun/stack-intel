@@ -29,6 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
+from typing import Any
 
 from fixture_repo import git_init
 from test_route_map import write_tree
@@ -468,7 +469,7 @@ def generate(seed: int, count: int) -> list[Program]:
 class Rendered:
     case: Case
     files: dict[str, str]  # the modules of the library, ``lib/...``
-    clients: tuple[dict, ...]  # ``ClientSpec`` arguments: the wrapper, then any instance it sends through
+    clients: tuple[dict[str, Any], ...]  # ``ClientSpec`` arguments: the wrapper, then any instance it sends through
     given: str  # the URL the caller passes
     as_given: bool  # no ``base_path`` is right for the client, so a row names ``given``
 
@@ -639,7 +640,7 @@ class Said:
 
 @dataclass
 class Scanned:
-    calls: list[dict] = field(default_factory=list)
+    calls: list[dict[str, Any]] = field(default_factory=list)
     problems: list[Said] = field(default_factory=list)
     crashed: dict[int, str] = field(default_factory=dict)  # by program number: what failed
     # Groups that fail a scan though neither half of them does.
@@ -672,7 +673,7 @@ class Trees:
         rendered: Sequence[Rendered],
         toolchain: ts_bridge.Toolchain,
         *,
-        shared: tuple | None = None,
+        shared: tuple[dict[str, Any], ...] | None = None,
     ) -> None:
         self.shared = SHARED_CLIENTS if shared is None else shared
         self.root = root
@@ -756,8 +757,8 @@ class Verdict:
     read_as_given: bool = False
 
 
-def _by_case(calls: Iterable[dict]) -> dict[str, list[dict]]:
-    out: dict[str, list[dict]] = {}
+def _by_case(calls: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
     for call in calls:
         parts = call["file"].split("/")
         if parts[1] == "cases":
@@ -765,13 +766,13 @@ def _by_case(calls: Iterable[dict]) -> dict[str, list[dict]]:
     return out
 
 
-def _rows(call: dict) -> list[Row]:
+def _rows(call: dict[str, Any]) -> list[Row]:
     return [Row((call["file"], call["line"]), call["method"], tuple(url["parts"])) for url in call["urls"]]
 
 
-def _path(parts: Sequence[dict]) -> list[dict]:
+def _path(parts: Sequence[dict[str, str]]) -> list[dict[str, str]]:
     """A row's parts without the query, which is no part of the route it names."""
-    out: list[dict] = []
+    out: list[dict[str, str]] = []
     for part in parts:
         if "?" in part.get("text", ""):
             return [*out, {"text": part["text"].split("?")[0]}]
@@ -779,17 +780,19 @@ def _path(parts: Sequence[dict]) -> list[dict]:
     return out
 
 
-def _paths(calls: Iterable[dict]) -> list[dict]:
+def _paths(calls: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{**call, "urls": [{**url, "parts": _path(url["parts"])} for url in call["urls"]]} for call in calls]
 
 
-def _true_rows(requests: list, calls: list[dict]) -> set[tuple[str, str]]:
+def _true_rows(requests: list[tuple[str, str]], calls: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """The requests a row states with its method."""
     rows = [row for call in calls for row in _rows(call)]
     return {(method, url) for method, url in requests if any(row.method == method and row.may_be(url) for row in rows)}
 
 
-def _show(rendered: Rendered, requests: list, sides: Sequence[tuple[str, Scanned]], number: int, error: str) -> str:
+def _show(
+    rendered: Rendered, requests: list[tuple[str, str]], sides: Sequence[tuple[str, Scanned]], number: int, error: str
+) -> str:
     lines = [f"--- {name}\n{text}" for name, text in {**rendered.files, **rendered.case.files}.items()]
     truth = ", ".join(f"{method} {url}" for method, url in requests) or "none"
     lines.append(f"truth: {truth}{f' then {error}' if error else ''}\n")

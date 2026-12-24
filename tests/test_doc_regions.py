@@ -16,7 +16,18 @@ from fake_repo_files import repo_files_on_disk
 from stack_intel import agent_card
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.doc_refs import DocIndex, DocReport
-from stack_intel.doc_regions import KINDS, Generated, Region, find_regions, marker_from_html, same_file, state, wrap
+from stack_intel.doc_regions import (
+    KINDS,
+    Generated,
+    Region,
+    RegionProblem,
+    find_regions,
+    marker_from_html,
+    same_file,
+    state,
+    wrap,
+)
+from stack_intel.doc_report import Reference
 from stack_intel.doc_rules import NoPages
 from stack_intel.markdown_facts import parse_markdown
 
@@ -30,7 +41,7 @@ def regions_of(text: str) -> tuple[tuple[Region, ...], list[str]]:
     return facts.regions, [problem.message for problem in facts.region_problems]
 
 
-def problems_of(text: str):
+def problems_of(text: str) -> tuple[RegionProblem, ...]:
     return parse_markdown(text).region_problems
 
 
@@ -267,7 +278,7 @@ def report_for(root: Path, files: dict[str, str], *, generated: Generated | None
     return DocIndex(root).report(repo, [], [], [], [], True, cfg, pages=NoPages())
 
 
-def region_refs(report: DocReport, doc: str = "AGENTS.md"):
+def region_refs(report: DocReport, doc: str = "AGENTS.md") -> list[Reference]:
     return [ref for ref in report.docs[doc].references if ref.kind == "region"]
 
 

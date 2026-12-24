@@ -285,15 +285,18 @@ def test_the_fixture_rows_cover_every_field_the_readers_check(rows: dict[str, li
 
 
 def test_a_group_named_twice_reads_as_the_typed_path_reads_it() -> None:
-    symbol = ["f", "function", 1, 2, 0, "module", None, [1, 0], [], []]
-    later = ["f", "function", 5, 6, 0, "module", None, [5, 0], [], []]
-    data = [[["f", [symbol]], ["g", [["g", "function", 3, 4, 0, "module", None, [3, 0], [], []]]], ["f", [later]]], []]
+    symbol: list[Any] = ["f", "function", 1, 2, 0, "module", None, [1, 0], [], []]
+    later: list[Any] = ["f", "function", 5, 6, 0, "module", None, [5, 0], [], []]
+    data: list[object] = [
+        [["f", [symbol]], ["g", [["g", "function", 3, 4, 0, "module", None, [3, 0], [], []]]], ["f", [later]]],
+        [],
+    ]
     python_agrees("m.py", data)
     assert [(row.name, row.line) for row in doc_universe.python_rows(data, "m.py") or []] == [("f", 5), ("g", 3)]
 
 
 def test_a_syntax_error_key_that_is_a_list_is_a_miss_as_for_the_typed_decoder() -> None:
-    data = ["", "ok", None, 0, [[["line"], 2]], [], []]
+    data: list[object] = ["", "ok", None, 0, [[["line"], 2]], [], []]
     assert typed(ts_facts.FileFacts, data) is None
     assert doc_universe.typescript_rows(data, "a.ts") is None
 
@@ -340,7 +343,7 @@ def python_index(root: Path, store: FactStore, clock: Callable[[], int] = lambda
 
 
 def universe(index: SymbolIndex) -> tuple[list[tuple[str, int]], list[str]]:
-    problems: list = []
+    problems: list[Any] = []
     found, words = index.python_universe(problems)
     assert problems == []
     return [(row.name, row.line) for row in found], sorted(rel for rel, _, _ in words)
@@ -432,7 +435,7 @@ class DeclHelper:
     def __init__(self) -> None:
         self.files: list[str] = []
 
-    def __call__(self, toolchain: object, mode: str, request: dict, *, timeout_s: float) -> dict:
+    def __call__(self, toolchain: object, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
         self.files += [Path(path).name for path in request["files"]]
         entries = []
         for path in request["files"]:
@@ -455,7 +458,7 @@ class DeclHelper:
                     "error": None,
                     "syntax_errors": 0,
                     "first_syntax_error": None,
-                    "elements": [],
+                    "elements": list[object](),
                     "decls": [decl],
                 }
             )
@@ -470,11 +473,11 @@ def frontend(tmp_path: Path) -> Path:
 
 
 def decl_names(cache: ts_facts.FactsCache, root: Path) -> list[str]:
-    problems: list = []
+    problems: list[Any] = []
     files = code_paths.iter_source_files(root / "web", code_paths.TS_SUFFIXES, root, problems)
     assert problems == []
     found = cache.decl_rows_for(files, root=root / "web", suffixes=code_paths.TS_SUFFIXES)
-    names = []
+    names: list[str] = []
     for source in files:
         item = found[source.rel]
         names += [decl.name for decl in item.decls] if isinstance(item, ts_facts.FileFacts) else [r.name for r in item]

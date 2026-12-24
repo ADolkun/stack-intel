@@ -5,9 +5,11 @@ string may name a route, and the strings that must not count.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Unpack
 
 import pytest
 from fixture_repo import write
+from typing_extensions import TypedDict
 
 from stack_intel import route_strings
 
@@ -29,7 +31,12 @@ def sites(
     return {key: [(s.file, s.line, s.kind) for s in hits] for key, hits in found.sites.items()}
 
 
-def named(root: Path, files: dict[str, str], path: str, **kw) -> list[tuple[str, int, str]]:
+class SiteOptions(TypedDict, total=False, closed=True):
+    base_paths: tuple[str, ...]
+    names: frozenset[str]
+
+
+def named(root: Path, files: dict[str, str], path: str, **kw: Unpack[SiteOptions]) -> list[tuple[str, int, str]]:
     return sites(root, files, [path], **kw).get(path, [])
 
 

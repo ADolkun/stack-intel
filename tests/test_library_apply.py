@@ -631,7 +631,7 @@ def test_a_matched_library_backend_must_be_a_live_library_route() -> None:
         "matches": [{"backend": side}],
     }
     assert verify.stray_matched_backends(routes) == []
-    routes["library_routes"] = []
+    routes["library_routes"] = list[object]()
     assert verify.stray_matched_backends(routes) == ["GET /me -> backend/app/main.py:170"]
 
 

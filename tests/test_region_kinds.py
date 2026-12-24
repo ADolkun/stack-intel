@@ -10,6 +10,7 @@ import io
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fixture_repo import hermetic_git
@@ -17,6 +18,7 @@ from fixture_repo import hermetic_git
 from stack_intel import doc_check, doc_generate, doc_regions, doc_sync, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import CONFIG_REL, ConfigFile, parse_config
+from stack_intel.doc_report import DocReport
 
 CONFIG = """\
 [backend]
@@ -402,7 +404,13 @@ def test_the_new_kinds_are_known_to_the_marker_core() -> None:
     assert set(REGIONS) <= set(KINDS)
 
 
-def report_of(root: Path, *, gaps: tuple[dict, ...] = (), diagnostics: tuple[dict, ...] = (), extra: tuple = ()):
+def report_of(
+    root: Path,
+    *,
+    gaps: tuple[dict[str, Any], ...] = (),
+    diagnostics: tuple[dict[str, str | None], ...] = (),
+    extra: tuple[Any, ...] = (),
+) -> DocReport:
     from doc_config import doc_config
     from fake_repo_files import repo_files_on_disk
 
@@ -510,7 +518,7 @@ def test_a_makefile_that_is_not_utf8_is_not_generated_and_nothing_crashes(tmp_pa
 UNRELATED = {"tests/broken_fixture.py": "def (:\n"}
 
 
-def bodies(root: Path, *docs: str) -> dict:
+def bodies(root: Path, *docs: str) -> dict[str, Any]:
     runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
     return dict(runtime.get_doc_report(list(docs) or None).report.region_bodies)
 

@@ -10,6 +10,7 @@ import json
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import bun_shape
 import pytest
@@ -74,7 +75,9 @@ def frontend_files(root: str = "web", tsconfig: str = TSCONFIG, **sources: str) 
     return files
 
 
-def detect(repo: Path, backend: Row | None = None, existing: Config | None = None) -> dict[str, Row]:
+def detect(
+    repo: Path, backend: Row[BackendConfig] | None = None, existing: Config | None = None
+) -> dict[str, Row[Any]]:
     """The frontend and clients detectors' rows, after ``backend`` when given, beside the ``existing`` config."""
     files = list_repo_files(repo)
     with one_listing():
@@ -90,15 +93,15 @@ def frontend(repo: Path) -> FrontendConfig:
     return finding.value
 
 
-def proven_backend(config: BackendConfig = BACKEND) -> Row:
+def proven_backend(config: BackendConfig = BACKEND) -> Row[BackendConfig]:
     return Row("backend", Proven(config), lambda c, _v: c)
 
 
-def clients(repo: Path, backend: Row | None = None) -> Row:
+def clients(repo: Path, backend: Row[BackendConfig] | None = None) -> Row[tuple[ClientSpec, ...]]:
     return detect(repo, backend if backend is not None else proven_backend())[shape_frontend.CLIENTS_LABEL]
 
 
-def note_texts(row: Row) -> tuple[str, ...]:
+def note_texts(row: Row[Any]) -> tuple[str, ...]:
     return tuple(note.text for note in row.notes)
 
 
@@ -2238,7 +2241,7 @@ def test_what_a_replaced_fetch_requests_does_not_hide_a_call_that_is_not_read(wi
 _EXPORTING = "(url, init) => fetch(url, init);\n"
 
 
-def _exporting_clients(repo: Path, api: str) -> Row:
+def _exporting_clients(repo: Path, api: str) -> Row[tuple[ClientSpec, ...]]:
     use = 'const { api } = require("./api");\nexport const items = () => api("/items");\n'
     files = {"web/package.json": PACKAGE, "web/src/api.js": api, "web/src/use.js": use}
     return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
@@ -2904,7 +2907,7 @@ def request_json(init: str, *, params: str = "url, options", before: str = "") -
     )
 
 
-def javascript_clients(repo: Path, source: str) -> Row:
+def javascript_clients(repo: Path, source: str) -> Row[tuple[ClientSpec, ...]]:
     files = {"web/package.json": PACKAGE, "web/src/api.js": source}
     return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
 
@@ -3470,7 +3473,7 @@ POST_ONLY = (
 SEE = "See " + docs_url("configuration.md#frontendclients")
 
 
-def refused_clients(repo: Path) -> Row:
+def refused_clients(repo: Path) -> Row[tuple[ClientSpec, ...]]:
     row = clients(repo)
     assert isinstance(row.finding, LeftOut), row.finding
     return row

@@ -18,6 +18,7 @@ from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import unavailable
@@ -51,7 +52,7 @@ def fastapi_runtime() -> FastapiRuntime:
 class OracleResults:
     root: Path  # import root holding one case_<id> package per case
     cases: dict[str, Case]
-    results: dict  # the oracle's --out JSON
+    results: dict[str, Any]  # the oracle's --out JSON
 
 
 def _load_cases(module_name: str, attribute: str) -> dict[str, Case]:
@@ -125,7 +126,7 @@ def _exclusive(path: Path) -> Generator[None]:
         yield
 
 
-def _shared_oracle_results(root: Path, python: str, cases: dict[str, Case], *, shared: bool) -> dict:
+def _shared_oracle_results(root: Path, python: str, cases: dict[str, Case], *, shared: bool) -> dict[str, Any]:
     """The oracle's results for ``cases`` under ``root``, run by whoever gets here first.
 
     A failed run leaves its message in ``oracle_results.failed``, and every

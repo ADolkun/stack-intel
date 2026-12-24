@@ -96,11 +96,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: 
     return root
 
 
-def orphans() -> dict:
+def orphans() -> dict[str, Any]:
     return j(mcp_server.route_unmatched(side="both", output_format="json"))
 
 
-def named(data: dict) -> dict[str, list[tuple[str, int, str]]]:
+def named(data: dict[str, Any]) -> dict[str, list[tuple[str, int, str]]]:
     return {
         r["path"]: [(s["file"], s["line"], s["kind"]) for s in r["strings"]]
         for r in data["backend_only_string_referenced"]
