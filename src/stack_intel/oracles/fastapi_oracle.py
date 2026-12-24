@@ -594,12 +594,18 @@ def _normalized(dist: str) -> str:
 
 
 def _top_level_owners(distributions: Iterable[Any]) -> dict[str, list[str]]:
-    """The distributions that hold each top-level name. Python 3.10's ``packages_distributions`` reads
-    ``top_level.txt`` alone, which hatchling, flit, pdm and uv's build backend do not write."""
+    """The distributions that hold each top-level name, as ``packages_distributions`` of later Pythons gives
+    them. 3.10's reads ``top_level.txt`` alone, which hatchling, flit, pdm and uv's build backend do not write."""
     owners: dict[str, list[str]] = defaultdict(list)
     for dist in distributions:
-        declared = (dist.read_text("top_level.txt") or "").split()
-        for name in declared or {path.parts[0].removesuffix(".py") for path in dist.files or ()}:
+        names = (dist.read_text("top_level.txt") or "").split()
+        if not names:
+            inferred = {
+                path.parts[0] if len(path.parts) > 1 else inspect.getmodulename(path) or str(path)
+                for path in dist.files or ()
+            }
+            names = [name for name in inferred if "." not in name]
+        for name in names:
             owners[name].append(dist.metadata["Name"])
     return owners
 
@@ -614,7 +620,10 @@ class _Installed:
         self.package = package
         self.import_root = import_root.resolve()
         self.metadata = importlib.metadata
-        self.owners = _top_level_owners(importlib.metadata.distributions())
+        if sys.version_info >= (3, 11):
+            self.owners = importlib.metadata.packages_distributions()
+        else:
+            self.owners = _top_level_owners(importlib.metadata.distributions())
         roots = {Path(entry).resolve() for entry in sys.path if entry and Path(entry).is_dir()}
         self.roots = sorted(roots, key=lambda root: len(root.parts), reverse=True)
         self.versions: dict[str, str] = {"fastapi": importlib.metadata.version("fastapi")}

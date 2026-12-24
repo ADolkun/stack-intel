@@ -7,6 +7,7 @@ file imports only the standard library, FastAPI and Starlette.
 from __future__ import annotations
 
 import ast
+import importlib.machinery
 import importlib.metadata
 from pathlib import Path
 
@@ -46,7 +47,10 @@ def test_the_oracle_parses_on_the_oldest_app_interpreter() -> None:
     ast.parse(runner.ORACLE.read_text(encoding="utf-8"), filename=str(runner.ORACLE), feature_version=FLOOR)
 
 
-# Each distribution's files: what its RECORD lists, and its top_level.txt if it has one.
+EXTENSION = importlib.machinery.EXTENSION_SUFFIXES[0]
+
+
+# Each distribution's files, as its RECORD lists them from site-packages, and its top_level.txt if it has one.
 @pytest.mark.parametrize(
     ("distributions", "owners"),
     [
@@ -54,20 +58,44 @@ def test_the_oracle_parses_on_the_oldest_app_interpreter() -> None:
         ({"packaged": (["pkg/__init__.py", "pkg/sub/a.py"], None)}, {"pkg": ["packaged"]}),
         ({"single": (["mod.py"], None)}, {"mod": ["single"]}),
         ({"ns-a": (["ns/a.py"], None), "ns-b": (["ns/b.py"], None)}, {"ns": ["ns-a", "ns-b"]}),
+        (
+            {
+                "compiled": (
+                    [f"_ext{EXTENSION}", "compiled-1.0.dist-info/METADATA", "../bin/tool", "__pycache__/a.pyc"],
+                    None,
+                )
+            },
+            {"_ext": ["compiled"], "__pycache__": ["compiled"]},
+        ),
     ],
 )
 def test_a_distribution_owns_its_top_level_names_with_or_without_top_level_txt(
-    tmp_path: Path, distributions: dict[str, tuple[list[str], str | None]], owners: dict[str, list[str]]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    distributions: dict[str, tuple[list[str], str | None]],
+    owners: dict[str, list[str]],
 ) -> None:
+    site = tmp_path / "site-packages"
     for name, (files, top_level) in distributions.items():
-        info = tmp_path / f"{name.replace('-', '_')}-1.0.dist-info"
-        info.mkdir()
+        info = site / f"{name.replace('-', '_')}-1.0.dist-info"
+        info.mkdir(parents=True)
+        for file in files:
+            (site / file).parent.mkdir(parents=True, exist_ok=True)
+            (site / file).touch()
         (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n", encoding="utf-8")
         (info / "RECORD").write_text("".join(f"{file},,\n" for file in files), encoding="utf-8")
         if top_level is not None:
             (info / "top_level.txt").write_text(top_level, encoding="utf-8")
-        for file in files:
-            (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
-            (tmp_path / file).touch()
-    found = fastapi_oracle._top_level_owners(importlib.metadata.distributions(path=[str(tmp_path)]))
-    assert {name: sorted(dists) for name, dists in found.items()} == owners
+    installed = importlib.metadata.distributions
+    monkeypatch.setattr(importlib.metadata, "distributions", lambda: installed(path=[str(site)]))
+    for found in (
+        fastapi_oracle._top_level_owners(importlib.metadata.distributions()),
+        importlib.metadata.packages_distributions(),
+    ):
+        assert {name: sorted(dists) for name, dists in found.items()} == owners
+
+
+def test_the_owners_on_3_10_are_the_standard_ones_for_every_installed_distribution() -> None:
+    ours = fastapi_oracle._top_level_owners(importlib.metadata.distributions())
+    standard = importlib.metadata.packages_distributions()
+    assert {name: set(dists) for name, dists in ours.items()} == {name: set(dists) for name, dists in standard.items()}
