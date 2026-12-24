@@ -361,6 +361,7 @@ def test_a_missing_doc_is_refused(tmp_path: Path) -> None:
     assert code == 2 and err == "nope.md:1: does not exist. Fix: name an existing file\n"
 
 
+@pytest.mark.os_dependent
 def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     os.mkfifo(root / "AGENTS.md")

@@ -16,7 +16,7 @@ TESTS = Path(__file__).resolve().parent
 MARKER = "os_dependent"
 
 # Every use of anything imported from these. The last ones are helpers beside the tests that start and watch processes.
-_MODULES = frozenset({"signal", "fcntl", "stack_intel.process_group", "processes", "oracle_group"})
+_MODULES = frozenset({"signal", "fcntl", "multiprocessing", "stack_intel.process_group", "processes", "oracle_group"})
 # The helpers beside the tests that reach into the system without that making their callers depend on it.
 _EXEMPT = {
     "command_layouts": "links only in the layouts that ask for one, and the tests that pick those link themselves",
@@ -32,6 +32,9 @@ _ATTRIBUTES = frozenset(
         "os.fork",
         "os.setsid",
         "os.getpgid",
+        "os.waitpid",
+        "os.mkfifo",
+        "os.readlink",
         "os.symlink",
         "os.link",
         "os.path.realpath",
@@ -40,9 +43,11 @@ _ATTRIBUTES = frozenset(
         "platform.system",
         "platform.mac_ver",
         "subprocess.Popen",
+        "asyncio.create_subprocess_exec",
+        "asyncio.create_subprocess_shell",
     }
 )
-_METHODS = frozenset({"symlink_to", "hardlink_to"})
+_METHODS = frozenset({"symlink_to", "hardlink_to", "kill", "terminate", "send_signal"})
 _KEYWORDS = frozenset({"start_new_session", "process_group", "preexec_fn"})
 
 # What reaches into the system and still runs on macOS only on ``main``, where the whole suite does.
@@ -87,6 +92,9 @@ def _dotted(node: ast.expr, bound: dict[str, str]) -> str:
 def _is_use(node: ast.AST, bound: dict[str, str]) -> bool:
     if isinstance(node, ast.keyword):
         return node.arg in _KEYWORDS
+    if isinstance(node, ast.Call):
+        # ``monkeypatch.setattr(sys, "platform", ...)`` acts out another system.
+        return [ast.unparse(argument) for argument in node.args[:2]] == ["sys", "'platform'"]
     if not isinstance(node, (ast.Name, ast.Attribute)) or not isinstance(node.ctx, ast.Load):
         return False
     if isinstance(node, ast.Attribute) and node.attr in _METHODS:
@@ -108,16 +116,37 @@ def _resolves(node: ast.AST) -> bool:
     )
 
 
+def _requested(node: ast.AST) -> set[str]:
+    """The fixtures ``usefixtures`` names under ``node``."""
+    return {
+        argument.value
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call) and ast.unparse(call.func).endswith("mark.usefixtures")
+        for argument in call.args
+        if isinstance(argument, ast.Constant) and isinstance(argument.value, str)
+    }
+
+
 def _names(node: ast.AST) -> set[str]:
-    """What ``node`` refers to by a bare name, the fixtures it asks for by parameter included."""
+    """What ``node`` refers to by a bare name, the fixtures it asks for included."""
     used = {child.id for child in ast.walk(node) if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)}
     used |= {child.arg for child in ast.walk(node) if isinstance(child, ast.arg)}
-    return used
+    return used | _requested(node)
 
 
 def _bound_by(node: ast.stmt) -> list[str]:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return [node.name]
+        # A fixture can be asked for under the name its decorator gives it.
+        renamed = [
+            keyword.value.value
+            for decorator in node.decorator_list
+            if isinstance(decorator, ast.Call) and ast.unparse(decorator.func).endswith("fixture")
+            for keyword in decorator.keywords
+            if keyword.arg == "name"
+            and isinstance(keyword.value, ast.Constant)
+            and isinstance(keyword.value.value, str)
+        ]
+        return [node.name, *renamed]
     targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
     return [target.id for target in targets if isinstance(target, ast.Name)]
 
@@ -148,16 +177,25 @@ def _autouse(node: ast.stmt) -> bool:
     )
 
 
-def _tests(tree: ast.Module) -> Iterator[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
-    """Each test with the top-level name it lives under, and whether it or its class is marked."""
-    for node in tree.body:
-        members = node.body if isinstance(node, ast.ClassDef) and node.name.startswith("Test") else [node]
-        for member in members:
-            if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name.startswith("test_"):
-                marked = _marked(member.decorator_list)
-                if isinstance(node, ast.ClassDef):
-                    marked = marked or _marked(node.decorator_list)
-                yield node.name if isinstance(node, ast.ClassDef) else member.name, member, marked
+def _tests(body: list[ast.stmt]) -> Iterator[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.ClassDef]]]:
+    """Each test with the classes around it, the outermost first."""
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            yield node, []
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            for test, classes in _tests(node.body):
+                yield test, [node, *classes]
+
+
+def _shared(group: ast.ClassDef) -> list[ast.AST]:
+    """What a class gives all its tests: its decorators, attributes, helpers and fixtures."""
+    own = [
+        member
+        for member in group.body
+        if not (isinstance(member, ast.ClassDef) and member.name.startswith("Test"))
+        and not (isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name.startswith("test_"))
+    ]
+    return [*group.decorator_list, *own]
 
 
 def unmarked(source: str) -> list[str]:
@@ -168,13 +206,23 @@ def unmarked(source: str) -> list[str]:
         return []
     bound = _imports(tree)
     dependent = _dependent(tree)
+
+    def reaches(node: ast.AST) -> bool:
+        return any(_is_use(child, bound) for child in ast.walk(node)) or bool(_names(node) & dependent)
+
     everywhere = any(
         any(_is_use(n, bound) for n in ast.walk(node)) for node in tree.body if not isinstance(node, _Def)
-    ) or any(_autouse(node) and set(_bound_by(node)) & dependent for node in tree.body)
+    ) or any(
+        (_autouse(node) and set(_bound_by(node)) & dependent)
+        or ("pytestmark" in _bound_by(node) and _requested(node) & dependent)
+        for node in tree.body
+    )
     missing = ["<module>"] if everywhere else []
-    for owner, test, marked in _tests(tree):
-        direct = any(_is_use(n, bound) or _resolves(n) for n in ast.walk(test))
-        if not marked and (direct or _names(test) & dependent or (owner == test.name and owner in dependent)):
+    for test, classes in _tests(tree.body):
+        if any(_marked(owner.decorator_list) for owner in (test, *classes)):
+            continue
+        shared = [member for group in classes for member in _shared(group)]
+        if any(map(reaches, [test, *shared])) or any(_resolves(n) for n in ast.walk(test)):
             missing.append(test.name)
     return missing
 
@@ -221,6 +269,14 @@ def test_every_test_that_reaches_into_the_system_is_marked() -> None:
         "from oracle_group import outlived\ndef test_a():\n    outlived(1)\n",
         "import signal, pytest\nN = [signal.SIGINT]\n@pytest.mark.parametrize('n', N)\ndef test_a(n):\n    pass\n",
         "import os\nclass TestA:\n    def test_a(self):\n        os.fork()\n",
+        "import os\nclass TestA:\n    class TestB:\n        def test_a(self):\n            os.fork()\n",
+        "import os\nclass TestA:\n    def _end(self):\n        os.fork()\n    def test_a(self):\n        self._end()\n",
+        "import os\nclass TestA:\n    def setup_method(self):\n        os.fork()\n    def test_a(self):\n        pass\n",
+        "import os, pytest\n@pytest.fixture\ndef c():\n    os.fork()\n@pytest.mark.usefixtures('c')\ndef test_a():\n    pass\n",
+        "import os, pytest\n@pytest.fixture(name='c')\ndef _c():\n    os.fork()\ndef test_a(c):\n    pass\n",
+        "def test_a(child):\n    child.send_signal(2)\n",
+        "import os\ndef test_a(tmp_path):\n    os.mkfifo(tmp_path / 'pipe')\n",
+        "import sys\ndef test_a(monkeypatch):\n    monkeypatch.setattr(sys, 'platform', 'linux')\n",
     ],
 )
 def test_an_unmarked_test_that_reaches_into_the_system_is_refused(source: str) -> None:
@@ -232,6 +288,7 @@ def test_an_unmarked_test_that_reaches_into_the_system_is_refused(source: str) -
     [
         "import sys\nif sys.platform == 'darwin':\n    pass\ndef test_a():\n    pass\n",
         "import os, pytest\n@pytest.fixture(autouse=True)\ndef group():\n    os.setsid()\ndef test_a():\n    pass\n",
+        "import os, pytest\n@pytest.fixture\ndef c():\n    os.fork()\npytestmark = pytest.mark.usefixtures('c')\ndef test_a():\n    pass\n",
     ],
 )
 def test_code_that_runs_for_every_test_needs_the_module_marked(source: str) -> None:

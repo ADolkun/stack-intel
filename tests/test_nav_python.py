@@ -755,6 +755,7 @@ def test_the_deadline_is_the_one_the_docs_state() -> None:
     assert nav_python.DEADLINE_S == 10.0
 
 
+@pytest.mark.os_dependent
 def test_an_engine_that_never_answers_is_stopped_at_the_deadline(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -767,6 +768,7 @@ def test_an_engine_that_never_answers_is_stopped_at_the_deadline(
     assert children() == before
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("fault", ["die", "garbage", "error", "unknown_id"])
 def test_an_engine_that_dies_or_answers_what_is_not_an_answer(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
@@ -939,6 +941,7 @@ def test_an_edit_on_disk_changes_the_next_answer(repo: Path, ask: Callable[..., 
     assert len(answer.sites) == 10 and ("shop/star_use.py", 9) in lines(answer.sites)
 
 
+@pytest.mark.os_dependent
 def test_the_real_engine_leaves_no_process_behind(ask: Callable[..., nav.NavAnswer]) -> None:
     before = children()
     assert ask("total_price").status == "proven"
@@ -1081,6 +1084,7 @@ def test_the_engine_gets_the_time_the_scan_left(
     assert 0 < given[0] <= nav_python.DEADLINE_S - 0.3
 
 
+@pytest.mark.os_dependent
 def test_a_call_that_waits_out_its_deadline_for_an_engine_is_busy_and_starts_none(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:

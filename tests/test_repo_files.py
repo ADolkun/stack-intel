@@ -196,6 +196,7 @@ def test_a_symlink_that_is_not_ignored_is_not_reported_ignored(repo: Path, tmp_p
     assert files.ignored(["notes/", "debug.log"]) == {"debug.log"}
 
 
+@pytest.mark.os_dependent
 def test_ignore_rules_are_case_sensitive_whatever_core_ignorecase_says(repo: Path) -> None:
     # macOS checkouts set core.ignorecase=true; CI's Linux checkout does not.
     git(repo, "config", "core.ignorecase", "true")

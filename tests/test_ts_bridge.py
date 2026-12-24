@@ -1398,6 +1398,7 @@ time.sleep(120)
 """
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX")
 class TestHelperSession:
     def _toolchain(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> ts_bridge.Toolchain:
@@ -1405,7 +1406,6 @@ class TestHelperSession:
         monkeypatch.setattr(ts_bridge, "HELPER", _write(tmp_path / "helper.py", script))
         return dataclasses.replace(_available_toolchain(tmp_path), runtime=sys.executable)
 
-    @pytest.mark.os_dependent
     def test_a_timeout_kills_the_processes_the_helper_started(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1450,7 +1450,6 @@ class TestHelperSession:
         ), info.value.stopped
         assert info.value.detail == f"no response within 2 s: the helper was stopped {info.value.stopped}"
 
-    @pytest.mark.os_dependent
     def test_a_helper_that_answers_takes_what_it_started_with_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

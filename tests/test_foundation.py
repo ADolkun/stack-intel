@@ -301,6 +301,7 @@ def test_without_a_root_a_symlink_may_leave_the_directory_but_must_reach_a_regul
         file_reads.read_regular_file(tmp_path / "repo" / "zero")
 
 
+@pytest.mark.os_dependent
 @posix_only
 def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "pipe")
@@ -379,6 +380,7 @@ def test_one_listing_resolves_each_root_once(tmp_path: Path, monkeypatch: pytest
     assert calls.count(os.fspath(root)) == 1
 
 
+@pytest.mark.os_dependent
 @posix_only
 def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Past the checks before the open (a path swapped for a FIFO after its
