@@ -12,6 +12,8 @@ import pytest
 
 from stack_intel.process_group import end_group
 
+pytestmark = pytest.mark.os_dependent
+
 # Ignores SIGTERM, as its children then do, says it has begun, and goes on forking for a while.
 FORKER = "trap '' TERM; echo; i=0; while [ $i -lt 100 ]; do sleep 300 & i=$((i+1)); done; wait"
 # A killed process stays listed until it is reaped, which load can delay; an unkilled one sleeps far longer.

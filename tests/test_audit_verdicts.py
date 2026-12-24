@@ -307,6 +307,7 @@ def _audit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_side: Callable[.
     return audit.audit_repo(ENTRY, SIDES, tmp_path, tmp_path / "config.toml")
 
 
+@pytest.mark.os_dependent
 def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

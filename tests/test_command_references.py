@@ -352,6 +352,7 @@ CASES = [
 ]
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(("files", "expected"), CASES)
 def test_command_references(
     tmp_path: Path, files: Mapping[str, str | bytes], expected: list[tuple[str, str, str]]

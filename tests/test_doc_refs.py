@@ -2807,6 +2807,7 @@ def test_the_docs_table_is_required() -> None:
     assert (caught.value.tables, str(caught.value)) == (("docs",), f"{CONFIG_REL} has no [docs] table")
 
 
+@pytest.mark.os_dependent
 def test_the_config_file_is_named_relative_to_the_repository(tmp_path: Path) -> None:
     assert doc_config().path == CONFIG_REL
     assert disk_config(tmp_path).path == CONFIG_REL

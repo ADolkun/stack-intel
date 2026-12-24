@@ -19,6 +19,8 @@ from bun_env import BUN_TRAPS, TRAP_FILE, TRAP_MARKER, bin_directory, bun_binary
 
 from stack_intel import setup, toolchain_pins, ts_bridge, verify
 
+pytestmark = pytest.mark.os_dependent
+
 
 @pytest.fixture(scope="module")
 def bun() -> str:

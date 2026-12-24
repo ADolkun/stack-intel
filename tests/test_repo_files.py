@@ -17,6 +17,8 @@ from spawn_options import RunOptions
 from stack_intel import repo_files
 from stack_intel.repo_files import RepoFilesError, Unfollowed, list_repo_files
 
+pytestmark = pytest.mark.os_dependent
+
 
 @pytest.fixture(autouse=True)
 def _hermetic_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

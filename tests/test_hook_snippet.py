@@ -17,6 +17,8 @@ from markdown_it import MarkdownIt
 from stack_intel import hooks, process_group, wiring_json
 from stack_intel.launcher import Launcher
 
+pytestmark = pytest.mark.os_dependent
+
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS_DOC = ROOT / "docs" / "agents.md"
 SECTION = "Claude Code and Copilot CLI hooks"

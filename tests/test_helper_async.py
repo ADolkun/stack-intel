@@ -30,6 +30,8 @@ from processes import alive
 
 from stack_intel import ts_bridge, verify
 
+pytestmark = pytest.mark.os_dependent
+
 BUN_ENV = "STACK_INTEL_TEST_BUN"
 PIDS_ENV = "STACK_INTEL_TEST_COMPILER_PIDS"
 ATTEMPTS_ENV = "STACK_INTEL_TEST_COMPILER_ATTEMPTS"
