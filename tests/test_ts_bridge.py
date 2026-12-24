@@ -372,6 +372,7 @@ def test_find_toolchain_env_override(tmp_path: Path) -> None:
     assert unset.problem.code == "typescript_not_found"
 
 
+@pytest.mark.os_dependent
 def test_find_toolchain_node_override(tmp_path: Path) -> None:
     repo = _fake_repo(tmp_path)
     node = _write(tmp_path / "bin" / "node", "#!/bin/sh\n")
@@ -1491,6 +1492,7 @@ time.sleep(120)
 """
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX")
 class TestHelperSession:
     def _toolchain(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> ts_bridge.Toolchain:

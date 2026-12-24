@@ -577,6 +577,7 @@ def test_the_nearest_lock_is_the_only_one_read(isolated: Path) -> None:
     )
 
 
+@pytest.mark.os_dependent
 def test_a_symlink_to_a_fifo_is_not_read(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", {"main.py": SERVED_APP, "Procfile": "web: uvicorn main:app\n"})
     os.mkfifo(isolated / "pipe")
@@ -1814,6 +1815,7 @@ LEFT_OUT_IMAGES = {
 }
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(("extra", "why"), LEFT_OUT_IMAGES.values(), ids=LEFT_OUT_IMAGES.keys())
 def test_an_image_that_may_not_hold_what_its_copies_name_is_left_out(
     isolated: Path, extra: dict[str, str], why: str
@@ -1897,6 +1899,7 @@ SYMBOLIC_LINKS = {
 }
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(("copy", "target", "holds"), SYMBOLIC_LINKS.values(), ids=SYMBOLIC_LINKS.keys())
 def test_a_symbolic_link_source_matters_only_when_it_may_place_a_directory_in_the_workdir(
     isolated: Path, copy: str, target: str, holds: bool

@@ -10,7 +10,10 @@ from pathlib import Path
 import pytest
 from processes import alive
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX signals and process ids")
+pytestmark = [
+    pytest.mark.skipif(os.name == "nt", reason="needs POSIX signals and process ids"),
+    pytest.mark.os_dependent,
+]
 
 
 def _procfs(tmp_path: Path, stat: str | None) -> Path:

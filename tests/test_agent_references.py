@@ -17,7 +17,7 @@ from mcp_fixtures import CONFIG_FILE, FakeAnalyzers, make_runtime
 from stack_intel import doc_check
 from stack_intel.doc_rules import agent_kinds, slash_command
 
-pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
+pytestmark = [pytest.mark.usefixtures("ctime_follows_mtime"), pytest.mark.os_dependent]
 
 NO_DOCS = "[agents]\n"
 DOCS = '[docs]\nscope = ["docs/**"]\n'

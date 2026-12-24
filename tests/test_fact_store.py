@@ -29,6 +29,8 @@ from stack_intel.code_paths import RACY_WINDOW_NS, bytes_digest
 from stack_intel.fact_store import NO_STORE, CodeIdentity, Fact, FactStore
 from stack_intel.problems import Problem
 
+pytestmark = pytest.mark.os_dependent
+
 DAY = 86_400
 CONTENT = "c" * 64
 

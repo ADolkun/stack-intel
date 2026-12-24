@@ -24,6 +24,8 @@ from hook_runs import BUDGET_S, UNHURRIED
 from stack_intel import cli, hooks, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
 
+pytestmark = pytest.mark.os_dependent
+
 CONFIG = """\
 [backend]
 root = "backend"

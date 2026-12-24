@@ -874,6 +874,7 @@ def test_a_name_python_and_typescript_both_define_is_ambiguous_until_a_side_is_n
     assert ask("target", file_hint="tool.py").engine.startswith("ty ")
 
 
+@pytest.mark.os_dependent
 def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_checked(
     fresh: Callable[..., Path],
 ) -> None:
@@ -2190,6 +2191,7 @@ def test_a_call_that_waits_out_its_deadline_for_a_helper_is_busy_and_starts_none
     assert held.acquire(blocking=False)
 
 
+@pytest.mark.os_dependent
 def test_helpers_of_every_mode_share_the_slots(
     typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2552,6 +2554,7 @@ def wrapped(tmp_path: Path, toolchain: ts_bridge.Toolchain, body: str) -> ts_bri
     return dataclasses.replace(toolchain, typescript_dir=_wrapped_typescript(tmp_path, toolchain.typescript_dir, body))
 
 
+@pytest.mark.os_dependent
 def test_a_helper_that_never_answers_is_stopped_at_the_deadline_with_its_compiler(
     fresh: Callable[..., Path], typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, pid_file: Path
 ) -> None:
@@ -2568,6 +2571,7 @@ def test_a_helper_that_never_answers_is_stopped_at_the_deadline_with_its_compile
     _assert_compilers_gone(pid_file, started=1)
 
 
+@pytest.mark.os_dependent
 def test_a_compiler_that_waits_for_its_stdin_gets_a_message_and_answers(
     fresh: Callable[..., Path], typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, pid_file: Path
 ) -> None:
@@ -2581,6 +2585,7 @@ def test_a_compiler_that_waits_for_its_stdin_gets_a_message_and_answers(
     assert answer == direct(root, typescript_toolchain)
 
 
+@pytest.mark.os_dependent
 def test_a_stopped_helper_says_what_it_was_doing_and_what_its_compiler_owed(
     fresh: Callable[..., Path], typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, pid_file: Path
 ) -> None:
@@ -2597,6 +2602,7 @@ def test_a_stopped_helper_says_what_it_was_doing_and_what_its_compiler_owed(
     ), answer.detail
 
 
+@pytest.mark.os_dependent
 def test_a_compiler_that_dies_gives_the_not_proven_answer_and_leaves_no_process(
     fresh: Callable[..., Path], typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, pid_file: Path
 ) -> None:
@@ -2622,6 +2628,7 @@ nav_ts.navigate(root, "target", [candidate], [], {"src/def.ts", "src/use.ts", "t
 """
 
 
+@pytest.mark.os_dependent
 def test_a_killed_caller_leaves_neither_helper_nor_compiler(
     fresh: Callable[..., Path], typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, pid_file: Path
 ) -> None:

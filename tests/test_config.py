@@ -495,6 +495,7 @@ def test_invalid_toml_names_the_file() -> None:
     assert error_of("[backend\n").startswith("cfg.toml: invalid TOML: ")
 
 
+@pytest.mark.os_dependent
 def test_load_config_reads_the_default_file_and_an_explicit_one(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
     default = config.load_config(repo)
@@ -564,6 +565,7 @@ def create_configured_paths(repo: Path, text: str) -> None:
         path.touch()
 
 
+@pytest.mark.os_dependent
 def test_config_check_accepts_a_valid_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = make_repo(tmp_path / "repo")
     create_configured_paths(repo, FULL_CONFIG)
@@ -576,6 +578,7 @@ def test_config_check_accepts_a_valid_config(tmp_path: Path, capsys: pytest.Capt
 NO_TSCONFIG = '[frontend]\nroot = "frontend"\n'
 
 
+@pytest.mark.os_dependent
 def test_a_frontend_without_a_tsconfig_parses_renders_and_passes_the_paths_check(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -594,6 +597,7 @@ def test_a_frontend_without_a_tsconfig_parses_renders_and_passes_the_paths_check
     assert capsys.readouterr().out == f"ok: {explicit.resolve()}\ntables: frontend\n"
 
 
+@pytest.mark.os_dependent
 def test_config_check_takes_an_explicit_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -637,6 +641,7 @@ def test_config_check_requires_a_lock_for_captured_routes(tmp_path: Path, capsys
     assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
 
 
+@pytest.mark.os_dependent
 def test_config_check_finds_the_repo_root_from_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -651,6 +656,7 @@ def test_config_check_finds_the_repo_root_from_git(
     assert capsys.readouterr().out.splitlines()[0] == f"ok: {(repo / '.stack-intel' / 'config.toml').resolve()}"
 
 
+@pytest.mark.os_dependent
 def test_a_repo_root_whose_name_ends_in_a_space_is_found_from_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -774,6 +780,7 @@ def test_version_without_installed_metadata_says_so(
     assert capsys.readouterr().out == "stack-intel (version unknown: the stack-intel distribution is not installed)\n"
 
 
+@pytest.mark.os_dependent
 def test_a_command_module_gets_its_options_and_the_loaded_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1071,6 +1078,7 @@ def test_require_names_every_missing_table_in_order() -> None:
     }
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(
     ("text", "tables"),
     [

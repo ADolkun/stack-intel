@@ -437,6 +437,7 @@ def _dump_di(*args: str | Path) -> int:
     return cli.main(["dump", "di", *map(str, args)])
 
 
+@pytest.mark.os_dependent
 def test_cli_prints_json_and_exits_zero(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -535,6 +536,7 @@ def test_cli_refuses_a_too_old_interpreter(
     assert "older than the repo minimum 99.0" in capsys.readouterr().err
 
 
+@pytest.mark.os_dependent
 def test_cli_names_a_missing_backend_package(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write(tmp_path / ".stack-intel" / "config.toml", MINIMAL_CONFIG)
     assert _dump_di("--json", "--repo-root", tmp_path) == 1

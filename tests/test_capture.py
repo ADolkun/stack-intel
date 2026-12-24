@@ -706,6 +706,7 @@ def test_the_clean_environment_keeps_only_the_inherited_names_the_run_temp_dir_a
     }
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="the fake interpreter is a shell script")
 def test_a_timeout_kills_the_whole_process_group_so_a_child_holding_the_pipe_cannot_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -724,6 +725,7 @@ def test_a_timeout_kills_the_whole_process_group_so_a_child_holding_the_pipe_can
     assert took < 10
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="the fake interpreter is a shell script")
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
 def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Path, signum: int) -> None:
@@ -757,6 +759,7 @@ def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Pa
     assert list(temp.iterdir()) == [], "the oracle's temporary directory was left behind"
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="the fake interpreter is a shell script")
 def test_a_signal_the_caller_ignores_leaves_the_oracle_running(tmp_path: Path) -> None:
     pid_file, go = tmp_path / "oracle.pid", tmp_path / "go"
@@ -935,6 +938,7 @@ def test_without_a_capture_table_the_config_is_named_as_displayed(
     assert run_capture(tmp_path, *args) == (code, "", f"capture: .stack-intel/config.toml{message}\n")
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_check_never_reads_a_capture_file_symlinked_out_of_the_repository(tmp_path: Path) -> None:
     made = library_capture.from_json(

@@ -1186,6 +1186,7 @@ def test_a_base_symlink_with_a_file_under_its_name_writes_nothing_outside_the_sc
     assert list(scratch.iterdir()) == []
 
 
+@pytest.mark.os_dependent
 def test_write_inside_refuses_paths_that_leave_the_root_or_pass_a_symlink(tmp_path: Path) -> None:
     root = (tmp_path / "root").resolve()
     outside = tmp_path / "outside"

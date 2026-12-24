@@ -783,6 +783,7 @@ def test_a_cd_up_inside_a_line_gives_no_failure_main_does_not(
     assert all(status != "missing" for _, status in _command_statuses(tmp_path, files))
 
 
+@pytest.mark.os_dependent
 def test_make_dir_up_from_a_symlinked_directory_gives_no_failure(tmp_path: Path) -> None:
     (tmp_path / "real" / "deep").mkdir(parents=True)
     (tmp_path / "real" / "deep" / "x.txt").write_text("", encoding="utf-8")

@@ -957,6 +957,7 @@ def test_a_module_outside_the_root_that_the_import_reads_is_part_of_the_digest(r
     assert "GET /api/beta" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
 
 
+@pytest.mark.os_dependent
 def test_a_module_outside_the_repository_that_the_import_reads_is_refused(repo: Path, tmp_path: Path) -> None:
     outside = tmp_path / "elsewhere"
     with_shared_router(repo, outside)
@@ -1051,6 +1052,7 @@ def reads_of(files: Sequence[str | tuple[str, str]], **other: list[Any]) -> dict
     }
 
 
+@pytest.mark.os_dependent
 def test_the_reads_are_sorted_into_inputs_refusals_and_what_is_not_an_input(tmp_path: Path) -> None:
     repo = (tmp_path / "repo").resolve()
     reads = reads_of(
@@ -1084,6 +1086,7 @@ def test_the_reads_are_sorted_into_inputs_refusals_and_what_is_not_an_input(tmp_
     )
 
 
+@pytest.mark.os_dependent
 def test_a_repository_under_an_interpreter_prefix_is_still_the_repository(tmp_path: Path) -> None:
     # Debian's interpreter has base_prefix /usr, and an app at /usr/src/app lies under it.
     repo = (tmp_path / "usr/src/app").resolve()
@@ -1106,6 +1109,7 @@ def test_a_repository_under_an_interpreter_prefix_is_still_the_repository(tmp_pa
     assert found.files == {"pkg/api.py": "sha of /usr/lib/app/pkg/api.py"}
 
 
+@pytest.mark.os_dependent
 def test_a_path_is_excluded_as_opened_or_as_its_realpath_and_in_the_repository_by_its_realpath(tmp_path: Path) -> None:
     repo = (tmp_path / "repo").resolve()
     site = "/opt/python/lib/python3.14/site-packages"
@@ -1127,6 +1131,7 @@ def nothing_ignored(paths: Iterable[str]) -> frozenset[str]:
     return frozenset()
 
 
+@pytest.mark.os_dependent
 def test_a_listed_directory_is_refused_outside_the_repository_or_when_git_ignores_a_name_in_it(
     tmp_path: Path,
 ) -> None:
@@ -1256,6 +1261,7 @@ def test_if_stale_refuses_sources_in_a_submodule_the_index_does_not_read(repo: P
     assert "backend/pkg/vendor/lib.py (in the submodule backend/pkg/vendor) differ between" in err
 
 
+@pytest.mark.os_dependent
 def test_the_index_refuses_what_it_cannot_read_as_the_work_tree_does(repo: Path) -> None:
     (repo / "backend/pkg/link.py").symlink_to("api.py")
     test_verify.git(repo, "add", "-A")
@@ -1352,6 +1358,7 @@ print(json.dumps({pathlib.Path(d["opened"]).name: d["discovery"] for d in reads.
 """
 
 
+@pytest.mark.os_dependent
 def test_a_listing_is_module_discovery_when_the_standard_library_lists_for_pkgutil_or_resources(
     tmp_path: Path,
 ) -> None:
@@ -1418,6 +1425,7 @@ def linked_from_site_packages(capture_python: Path, tmp_path: Path) -> Iterator[
     link.unlink()
 
 
+@pytest.mark.os_dependent
 def test_a_file_opened_through_a_link_in_an_excluded_directory_is_not_an_input(
     repo: Path, linked_from_site_packages: str
 ) -> None:
@@ -1430,6 +1438,7 @@ def test_a_file_opened_through_a_link_in_an_excluded_directory_is_not_an_input(
     assert other_reads(repo) == []
 
 
+@pytest.mark.os_dependent
 def test_a_read_on_another_thread_while_one_is_recorded_is_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1517,6 +1526,7 @@ def with_entry_point_app(repo: Path, metadata: Mapping[str, str]) -> None:
     assert "GET /alpha" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
 
 
+@pytest.mark.os_dependent
 def test_a_router_registered_through_static_entry_points_is_tracked_by_those_tables(
     repo: Path, installed_editable: None
 ) -> None:
@@ -1527,6 +1537,7 @@ def test_a_router_registered_through_static_entry_points_is_tracked_by_those_tab
     assert_stale(repo, because="the entry points of backend changed")
 
 
+@pytest.mark.os_dependent
 def test_a_project_installed_through_a_symlinked_path_is_recorded_as_through_the_real_one(
     repo: Path, through_a_link: Path, installed_editable: None
 ) -> None:
@@ -1541,6 +1552,7 @@ def test_a_project_installed_through_a_symlinked_path_is_recorded_as_through_the
     assert run_capture(through_a_link, "--check")[0] == 0
 
 
+@pytest.mark.os_dependent
 def test_a_module_read_through_a_symlinked_path_is_recorded_as_through_the_real_one(
     repo: Path, through_a_link: Path
 ) -> None:
@@ -1552,6 +1564,7 @@ def test_a_module_read_through_a_symlinked_path_is_recorded_as_through_the_real_
     assert run_capture(repo, "--check")[0] == 0
 
 
+@pytest.mark.os_dependent
 def test_a_stray_egg_info_at_the_import_root_leaves_the_table_as_it_is(repo: Path, installed_editable: None) -> None:
     write(repo, ".gitignore", ".venv/\n*.egg-info/\n")
     write(repo, "backend/pyproject.toml", PYPROJECT)
@@ -1690,6 +1703,7 @@ extra = "pkg.extra:router"
 """
 
 
+@pytest.mark.os_dependent
 def test_a_poetry_project_is_tracked_by_its_plugins_and_scripts(repo: Path, installed_editable: None) -> None:
     with_entry_point_app(repo, {"pyproject.toml": POETRY})
     edited = POETRY.replace('version = "1.0"', 'version = "1.1"') + '\n[tool.poetry.dependencies]\nhttpx = "*"\n'
@@ -1699,6 +1713,7 @@ def test_a_poetry_project_is_tracked_by_its_plugins_and_scripts(repo: Path, inst
     assert_stale(repo, because="the entry points of backend changed")
 
 
+@pytest.mark.os_dependent
 def test_entry_points_a_pyproject_lists_as_dynamic_are_tracked_by_setup_cfg(
     repo: Path, installed_editable: None
 ) -> None:
@@ -1819,6 +1834,7 @@ def test_what_the_app_writes_to_the_temp_directory_is_removed_after_the_capture(
     assert not made.exists()
 
 
+@pytest.mark.os_dependent
 def test_a_capture_interpreter_without_pyvenv_cfg_is_refused(repo: Path, tmp_path: Path) -> None:
     bare = tmp_path / "bare" / "python"
     bare.parent.mkdir()
@@ -2283,6 +2299,7 @@ def test_the_workspaces_own_projects_always_count(repo: Path) -> None:
     assert captured(repo)["input_parts"]["locked:pkg"].startswith("(dynamic) ")
 
 
+@pytest.mark.os_dependent
 def test_an_own_project_locked_at_a_version_not_synced_still_captures(repo: Path, own_python: Path) -> None:
     write(repo, "backend/pyproject.toml", MEMBER_PYPROJECT)
     site = site_of(own_python)
@@ -2341,6 +2358,7 @@ def test_a_distribution_the_import_read_that_the_lock_does_not_hold_at_its_versi
     assert code == 0, err
 
 
+@pytest.mark.os_dependent
 def test_a_module_in_site_packages_no_distribution_owns_counts_for_none(repo: Path, own_python: Path) -> None:
     (site_of(own_python) / "fakeloose.py").write_text("", encoding="utf-8")
     committed_capture(repo)
@@ -2412,6 +2430,7 @@ def with_fakeabsent_from_fakestub(repo: Path, own_python: Path, module: str) -> 
     relock(repo, fakestub=registry_entry("fakestub", "1.1"))
 
 
+@pytest.mark.os_dependent
 def test_check_fails_when_a_bump_of_a_distribution_the_import_did_not_read_changes_the_routes(
     repo: Path, own_python: Path
 ) -> None:
@@ -2423,6 +2442,7 @@ def test_check_fails_when_a_bump_of_a_distribution_the_import_did_not_read_chang
     assert "route GET /absent: added" in out
 
 
+@pytest.mark.os_dependent
 def test_check_notes_and_passes_when_only_the_distributions_read_differ(
     repo: Path, own_python: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2476,6 +2496,7 @@ def test_the_oracle_records_what_importing_fastapi_reads(repo: Path) -> None:
     ]["files"]
 
 
+@pytest.mark.os_dependent
 def test_an_installed_repository_project_read_through_entry_points_is_an_input(repo: Path, own_python: Path) -> None:
     write(
         repo,
@@ -2546,6 +2567,7 @@ def compile_tree(python: Path, directory: Path) -> None:
 OPTIONAL_FAKEFAIL = "try:\n    import fakefail\nexcept ImportError:\n    fakefail = None\n\n"
 
 
+@pytest.mark.os_dependent
 def test_a_distribution_module_run_from_its_cache_counts_though_its_import_raised(repo: Path, own_python: Path) -> None:
     site = site_of(own_python)
     install(site, "fakefail", "1.0", {"fakefail/__init__.py": "raise ImportError('not on this machine')\n"})
@@ -2557,6 +2579,7 @@ def test_a_distribution_module_run_from_its_cache_counts_though_its_import_raise
     assert_stale(repo, because=f"{LOCK}: fakefail 1.0 -> 1.1")
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("where", ["inside", "outside"])
 def test_a_module_run_from_a_pycache_prefix_counts_though_its_import_raised(
     repo: Path, own_python: Path, tmp_path: Path, where: str
@@ -2576,6 +2599,7 @@ def test_a_module_run_from_a_pycache_prefix_counts_though_its_import_raised(
     assert_stale(repo, because=f"{LOCK}: fakefail 1.0 -> 1.1")
 
 
+@pytest.mark.os_dependent
 def test_a_distribution_module_that_replaces_itself_counts(repo: Path, own_python: Path) -> None:
     site = site_of(own_python)
     module = "import sys\nimport types\n\nsys.modules[__name__] = types.SimpleNamespace()\n"
@@ -2599,6 +2623,7 @@ def test_a_repository_module_run_from_its_cache_is_read_though_its_import_raised
     assert_stale(repo, because="backend/pkg/extra.py changed")
 
 
+@pytest.mark.os_dependent
 def test_a_handler_in_a_namespace_portion_belongs_to_the_distribution_that_installs_it(
     repo: Path, own_python: Path
 ) -> None:

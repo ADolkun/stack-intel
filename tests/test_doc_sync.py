@@ -285,6 +285,7 @@ def test_a_new_card_file_is_world_readable(tmp_path: Path) -> None:
     assert stat.S_IMODE((root / agent_card.CARD_SESSION).stat().st_mode) == 0o644
 
 
+@pytest.mark.os_dependent
 def test_a_symlinked_claude_md_updates_agents_md_once_and_stays_a_link(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"AGENTS.md": STALE})
     (root / "CLAUDE.md").symlink_to("AGENTS.md")
@@ -332,6 +333,7 @@ def test_a_doc_with_an_invalid_region_is_refused_with_the_marker_fix_and_the_oth
     assert block() in (root / "docs/ok.md").read_text()
 
 
+@pytest.mark.os_dependent
 def test_a_symlink_that_leaves_the_repository_is_refused_and_the_target_is_untouched(tmp_path: Path) -> None:
     outside = tmp_path / "outside.md"
     outside.write_text(STALE)
@@ -360,6 +362,7 @@ def test_a_missing_doc_is_refused(tmp_path: Path) -> None:
     assert err == "nope.md:1: does not exist. Fix: name an existing file\n"
 
 
+@pytest.mark.os_dependent
 def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     os.mkfifo(root / "AGENTS.md")
@@ -369,6 +372,7 @@ def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     assert run(root)[0] == 0
 
 
+@pytest.mark.os_dependent
 def test_a_card_directory_that_leads_outside_the_repository_is_refused(tmp_path: Path) -> None:
     outside = tmp_path / "elsewhere"
     outside.mkdir()

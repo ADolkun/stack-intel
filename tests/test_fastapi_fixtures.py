@@ -10,6 +10,7 @@ import fastapi_fixtures
 import pytest
 
 
+@pytest.mark.os_dependent
 def test_the_oracle_runs_once_per_shared_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("fcntl")
     runs: list[Path] = []
@@ -24,6 +25,7 @@ def test_the_oracle_runs_once_per_shared_directory(tmp_path: Path, monkeypatch: 
     assert len(runs) == 1
 
 
+@pytest.mark.os_dependent
 def test_a_failed_oracle_run_fails_every_worker_without_another_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

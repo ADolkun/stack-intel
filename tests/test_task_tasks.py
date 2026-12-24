@@ -212,6 +212,7 @@ def test_the_first_taskfile_at_or_above_the_directory_is_read() -> None:
     assert _project({"web/Taskfile.yml": "version: 3\n"}).taskfile("") is None
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(
     ("files", "reason"),
     [

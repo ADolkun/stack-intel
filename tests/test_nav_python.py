@@ -516,6 +516,7 @@ def test_each_unresolved_site_has_its_own_reason(case: Callable[[str], Path]) ->
     assert "not proven: 1 site the engine names no definition for" in text_of(answer)
 
 
+@pytest.mark.os_dependent
 def test_a_byte_order_mark_old_line_ends_and_a_form_feed_do_not_move_a_site(case: Callable[[str], Path]) -> None:
     root = case("text")
     (root / "pkg" / "linked.py").symlink_to("../outside/real.py")
@@ -774,6 +775,7 @@ def test_the_deadline_is_the_one_the_docs_state() -> None:
     assert nav_python.DEADLINE_S == 10.0
 
 
+@pytest.mark.os_dependent
 def test_an_engine_that_never_answers_is_stopped_at_the_deadline(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -787,6 +789,7 @@ def test_an_engine_that_never_answers_is_stopped_at_the_deadline(
     assert children() == before
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("fault", ["die", "garbage", "error", "unknown_id"])
 def test_an_engine_that_dies_or_answers_what_is_not_an_answer(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
@@ -930,6 +933,7 @@ def test_engine_sites_in_files_git_does_not_list_are_counted_and_not_listed(
     assert "1 more site in files git does not list" in text_of(answer)
 
 
+@pytest.mark.os_dependent
 def test_utf_16_columns_are_converted_both_ways(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hermetic_git(monkeypatch, tmp_path / "home")
     root = (tmp_path / "wide").resolve()
@@ -959,6 +963,7 @@ def test_an_edit_on_disk_changes_the_next_answer(repo: Path, ask: Callable[..., 
     assert ("shop/star_use.py", 9) in lines(answer.sites)
 
 
+@pytest.mark.os_dependent
 def test_the_real_engine_leaves_no_process_behind(ask: Callable[..., nav.NavAnswer]) -> None:
     before = children()
     assert ask("total_price").status == "proven"
@@ -991,6 +996,7 @@ def test_one_engine_process_per_call_and_one_request_per_identifier(
     assert ask("total", at="shop/typed.py:9").requests == 2 + 6
 
 
+@pytest.mark.os_dependent
 def test_the_answer_does_not_depend_on_the_environment_stack_intel_was_started_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1064,6 +1070,7 @@ def test_the_deadline_is_checked_in_the_work_after_the_engines_last_reply(
     assert "more sites that spell the name are not listed" in answer.detail
 
 
+@pytest.mark.os_dependent
 @pytest.mark.budget
 def test_a_call_on_a_large_tree_ends_within_half_a_second_of_its_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1107,6 +1114,7 @@ def test_the_engine_gets_the_time_the_scan_left(
     assert 0 < given[0] <= nav_python.DEADLINE_S - 0.3
 
 
+@pytest.mark.os_dependent
 def test_a_call_that_waits_out_its_deadline_for_an_engine_is_busy_and_starts_none(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
