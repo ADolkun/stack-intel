@@ -745,7 +745,7 @@ def match_segments(mention: Sequence[str], route: Sequence[str], *, root: bool =
         m, r = mention[i], route[j]
         if m == r:
             return go(i + 1, j + 1, weak)
-        if r == PARAM and m != PARAM and m != "":
+        if r == PARAM and m not in (PARAM, ""):
             return go(i + 1, j + 1, weak or not any(ch.isdigit() for ch in m))
         return None
 

@@ -390,7 +390,7 @@ def _check_instructions(rel: str, text: str, checkout: _Checkout, strict: bool, 
     if strict:
         findings.extend(meta.repeat_findings(rel))
         value = meta.data.get("applyTo")
-        if value is not None and value != "" and value != [] and not _is_glob_value(value):
+        if value is not None and value not in ("", []) and not _is_glob_value(value):
             message = "frontmatter 'applyTo' must be a string or a list of non-blank strings (strict)"
             findings.append(finding(rel, meta.line("applyTo"), "applyTo", message))
     _check_globs(rel, "applyTo", _glob_items(meta, "applyTo"), checkout, findings)

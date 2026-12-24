@@ -834,7 +834,7 @@ class RouterBases:
         """
         if attr in HTTP_METHOD_DECORATORS:
             return (HTTP_METHOD_DECORATORS[attr],)
-        if attr == WEBSOCKET or attr == "add_api_websocket_route":
+        if attr in (WEBSOCKET, "add_api_websocket_route"):
             return ("WS",)
         for kw in call.keywords:
             if kw.arg != "methods":

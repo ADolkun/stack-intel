@@ -436,7 +436,7 @@ class Creations:
             return True
         where = directory or ""
         if any(
-            (only is None or only == runner) and (tree == "" or where == tree or where.startswith(tree + "/"))
+            (only is None or only == runner) and (tree in ("", where) or where.startswith(tree + "/"))
             for tree, only in self._trees
         ):
             return True

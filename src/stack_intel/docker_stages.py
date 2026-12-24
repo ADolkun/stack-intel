@@ -477,7 +477,7 @@ class Image:
                 if target.startswith("/")
                 else posixpath.join(posixpath.dirname(inner), target)
             )
-            if not rel.startswith(prefix) or joined == "." or joined == ".." or joined.startswith("../"):
+            if not rel.startswith(prefix) or joined in {".", ".."} or joined.startswith("../"):
                 return None
             rel = prefix + joined
         return None
