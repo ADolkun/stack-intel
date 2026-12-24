@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 import textwrap
 from collections.abc import Mapping
-from typing import SupportsIndex
+from typing import SupportsIndex, override
 
 import pytest
 
@@ -372,6 +372,7 @@ class _CopyCounter(str):
 
     copied = 0
 
+    @override
     def __getitem__(self, key: SupportsIndex | slice) -> str:
         part = str.__getitem__(self, key)
         _CopyCounter.copied += len(part)

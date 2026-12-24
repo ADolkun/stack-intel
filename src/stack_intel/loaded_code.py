@@ -31,6 +31,7 @@ from collections.abc import Sequence
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import CodeType, ModuleType
+from typing import override
 
 PACKAGE = __name__.rpartition(".")[0]
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -115,6 +116,7 @@ class _RecordingLoader(importlib.machinery.SourceFileLoader):
 
     _compiled_digest: str | None = None
 
+    @override
     def get_code(self, fullname: str) -> CodeType:
         path = self.get_filename(fullname)
         data = self.get_data(path)
@@ -130,6 +132,7 @@ class _RecordingLoader(importlib.machinery.SourceFileLoader):
         self._compiled_digest = digest(data)
         return code
 
+    @override
     def exec_module(self, module: ModuleType) -> None:
         """Records the digest only once the module ran: a failed first import
         leaves nothing loaded (the import system drops the module), so it

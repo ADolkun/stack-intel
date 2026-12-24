@@ -62,7 +62,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, override
 
 from stack_intel import fact_store, problems, toolchain_pins
 from stack_intel.backend_model import (
@@ -429,6 +429,7 @@ def _groups(tables: Mapping[str, Any]) -> EntryPoints | None:
 
 
 class _CaseKept(configparser.ConfigParser):
+    @override
     def optionxform(self, optionstr: str) -> str:
         return optionstr
 
@@ -521,9 +522,11 @@ class WorkTree(Snapshot):
         self.repo_root = repo_root
         self.files = frozenset(files)
 
+    @override
     def ids(self, rels: Sequence[str]) -> dict[str, str]:
         return blob_ids(self.repo_root, rels)
 
+    @override
     def read(self, rels: Sequence[str]) -> dict[str, bytes]:
         found: dict[str, bytes] = {}
         for rel in rels:
@@ -535,6 +538,7 @@ class WorkTree(Snapshot):
                 raise InputsUnknown(f"{rel} cannot be read ({type(exc).__name__})") from exc
         return found
 
+    @override
     def blob(self, rel: str, blob: str) -> bytes:
         from stack_intel import git_history
 
@@ -547,6 +551,7 @@ class WorkTree(Snapshot):
             raise InputsUnknown(f"{rel} changed while it was read; run again")
         return data
 
+    @override
     def untracked(self, rels: Sequence[str]) -> frozenset[str]:
         from stack_intel import git_history
 
@@ -600,9 +605,11 @@ class Index(Snapshot):
                 raise InputsUnknown(f"{rel} is unmerged")
         return staged
 
+    @override
     def ids(self, rels: Sequence[str]) -> dict[str, str]:
         return {rel: self.blobs[rel] for rel in self._staged(rels)}
 
+    @override
     def read(self, rels: Sequence[str]) -> dict[str, bytes]:
         from stack_intel import git_history
 
@@ -612,6 +619,7 @@ class Index(Snapshot):
             raise InputsUnknown(f"git could not read the staged {lost[0]}")
         return found
 
+    @override
     def blob(self, rel: str, blob: str) -> bytes:
         from stack_intel import git_history
 

@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from functools import cache, cached_property
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import quote, unquote
 
 from stack_intel import code_paths, doc_regions, problems, py_index
@@ -454,6 +454,7 @@ class _StartTags(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.values: list[str] = []
 
+    @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self.getpos()[0] == 1:
             self.values.extend(value for _, value in attrs if value is not None)

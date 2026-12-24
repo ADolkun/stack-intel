@@ -13,7 +13,7 @@ import json
 import statistics
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 from fixture_repo import git_init, hermetic_git, write
@@ -812,6 +812,7 @@ def test_a_used_by_line_names_fewer_callers_rather_than_pass_its_length() -> Non
     )
 
     class Holding(queries.Consumers):
+        @override
         def holder(self, m: Any) -> queries.Wrapper:
             return wrapper
 

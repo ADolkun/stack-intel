@@ -237,7 +237,6 @@ REVIEWED = {
         "mods._native",
         "mods.exc.json_impl",
         "mods.exc.import_error",
-        "mods.fast",
         "mods.speedups",
         "pkg.ids.parse_ref",
         "mods.alias.__doc__",

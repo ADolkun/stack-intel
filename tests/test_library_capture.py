@@ -123,8 +123,16 @@ def mutated(change) -> dict[str, Any]:
         (lambda d: d["unfilled"]["includes"][0].update(routes=[]), "unfilled.includes[0]: unknown key 'routes'"),
         (lambda d: d["unfilled"]["dependencies"][0].pop("bound_to"), "dependencies[0]: missing 'bound_to'"),
         (lambda d: d["unfilled"]["dependencies"][1].update(bound_to="x"), "dependencies[1]: unknown key 'bound_to'"),
-        (lambda d: d["unfilled"]["dependencies"][0].update(external="x"), "exactly one of 'binding' and 'external'"),
-        (lambda d: d["unfilled"]["dependencies"][1].pop("external"), "exactly one of 'binding' and 'external'"),
+        pytest.param(
+            lambda d: d["unfilled"]["dependencies"][0].update(external="x"),
+            "exactly one of 'binding' and 'external'",
+            id="binding-and-external",
+        ),
+        pytest.param(
+            lambda d: d["unfilled"]["dependencies"][1].pop("external"),
+            "exactly one of 'binding' and 'external'",
+            id="neither-binding-nor-external",
+        ),
         (lambda d: d["unfilled"]["dependencies"][0].update(id="x"), "dependencies[0]: unknown key 'id'"),
         (lambda d: d["unfilled"]["dependencies"][0].update(reason="x"), "dependencies[0]: unknown key 'reason'"),
         (
@@ -161,8 +169,16 @@ def test_a_malformed_unfilled_key_is_refused_with_where_and_why(change, message:
         ),
         (lambda d: d["dependencies"][0].pop("bound_to"), "dependencies[0]: missing 'bound_to'"),
         (lambda d: d["dependencies"][1].update(bound_to="x"), "dependencies[1]: unknown key 'bound_to'"),
-        (lambda d: d["dependencies"][0].update(external="x"), "exactly one of 'binding' and 'external'"),
-        (lambda d: d["dependencies"][1].pop("external"), "exactly one of 'binding' and 'external'"),
+        pytest.param(
+            lambda d: d["dependencies"][0].update(external="x"),
+            "exactly one of 'binding' and 'external'",
+            id="binding-and-external",
+        ),
+        pytest.param(
+            lambda d: d["dependencies"][1].pop("external"),
+            "exactly one of 'binding' and 'external'",
+            id="neither-binding-nor-external",
+        ),
         (lambda d: d["callables"].pop("extlib:audit"), "no location for 'extlib:audit'"),
         (lambda d: d["distributions"].pop("extlib"), "no version for 'extlib'"),
         (lambda d: d["distributions"].update(extlib=3), "distributions.extlib: must be a non-empty string"),

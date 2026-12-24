@@ -13,7 +13,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
@@ -653,6 +653,7 @@ class _Counting(doc_impact.RuntimeHead):
         self.asked: list[Sequence[str]] = []
         self.options: list[tuple[Lines | None, bool]] = []
 
+    @override
     def report(
         self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, route_refs: bool = True
     ) -> DocReportResult:

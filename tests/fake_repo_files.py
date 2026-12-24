@@ -7,6 +7,7 @@ import posixpath
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import override
 
 from stack_intel.repo_files import RepoFiles
 
@@ -19,6 +20,7 @@ class FakeRepoFiles(RepoFiles):
     ignored_paths: frozenset[str] = field(default_factory=frozenset)
     asked: list[set[str]] = field(default_factory=list, compare=False)
 
+    @override
     def ignored(self, paths: Iterable[str]) -> frozenset[str]:
         wanted = set(paths)
         self.asked.append(wanted)

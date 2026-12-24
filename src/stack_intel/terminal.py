@@ -27,7 +27,7 @@ import shutil
 import sys
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
-from typing import TextIO
+from typing import TextIO, override
 
 _LINE_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _STREAM_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
@@ -85,6 +85,7 @@ class EscapingStream(io.TextIOBase):
         # (`print` writes the text and its line end apart; callers write pieces).
         self._held = ""
 
+    @override
     def write(self, text: str) -> int:
         data = self._held + text
         cut = len(data) - self._undecided(data)
@@ -96,6 +97,7 @@ class EscapingStream(io.TextIOBase):
     def raw(self) -> TextIO:
         return self._stream
 
+    @override
     def flush(self) -> None:
         held, self._held = self._held, ""
         # IOBase's finalizer flushes too, and by then the wrapped stream may be closed.
@@ -126,11 +128,14 @@ class EscapingStream(io.TextIOBase):
             return match.group()
         return _escape_colon(match)
 
+    @override
     def writable(self) -> bool:
         return True
 
+    @override
     def isatty(self) -> bool:
         return self._stream.isatty()
 
+    @override
     def fileno(self) -> int:
         return self._stream.fileno()

@@ -80,6 +80,7 @@ source-exclude = ["node_modules"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+strict = true
 pythonpath = ["tests"]
 addopts = "-ra"
 # A test still running after 5 minutes prints every thread's stack and goes on; the slowest take under a minute locally.
@@ -107,6 +108,28 @@ external = ["BLE"]
 known-first-party = ["stack_intel"]
 
 [tool.pyrefly]
+preset = "strict"
 python-version = "3.14"
 project-includes = ["src", "tests"]
 search-path = ["src", "tests"]
+# No comment suppresses an error: `# type: ignore` and `# pyrefly: ignore` leave it standing.
+enabled-ignores = []
+
+[tool.pyrefly.errors]
+# The preset's kinds for a missing annotation or type argument, not met yet.
+implicit-any-parameter = false
+implicit-any-type-argument = false
+implicit-any-empty-container = false
+implicit-any-lambda = false
+redundant-cast = true
+unreachable = true
+
+# The oracle runs in the analyzed app's interpreter, down to Python 3.10, which has no `typing.override`. It also
+# records an app's routes by replacing `APIRouter`'s methods with functions of other signatures.
+[[tool.pyrefly.sub-config]]
+matches = "src/stack_intel/oracles/fastapi_oracle.py"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = false
+method-assign = false
+bad-assignment = false
