@@ -7,7 +7,8 @@
     uv run --no-project scripts/ci_passed.py COMMIT
 
 COMMIT is the full SHA. Exit status 0 when a run of ci.yml on it succeeded; otherwise 1, naming what is missing or red
-in the newest run. It reads GitHub with `gh`, and fails when it cannot.
+in the newest run. A pull request's run does not count: GitHub lists it under the branch head but it tests that head
+merged into the base. It reads GitHub with `gh`, and fails when it cannot.
 """
 
 import json
@@ -18,10 +19,13 @@ from typing import Any, TypedDict
 
 REPOSITORY = "ADolkun/stack-intel"
 WORKFLOW = "ci.yml"
+# The events whose runs check out the commit they are listed under.
+OWN_TREE = ("push", "workflow_dispatch")
 
 
 class Run(TypedDict):
     id: int
+    event: str
     status: str
     conclusion: str | None
     created_at: str
@@ -34,13 +38,14 @@ class Job(TypedDict):
 
 
 def refusal(commit: str, runs: list[Run], jobs_of: Callable[[int], list[Job]]) -> str | None:
+    runs = [run for run in runs if run["event"] in OWN_TREE]
     if any(run["conclusion"] == "success" for run in runs):
         return None
     again = (
         f"Once CI passes on this commit, re-run this job. To start CI on it: `gh workflow run {WORKFLOW} --ref <tag>`."
     )
     if not runs:
-        return f"CI is missing: {WORKFLOW} has no run on {commit}.\n{again}"
+        return f"CI is missing: {WORKFLOW} has no push or workflow_dispatch run on {commit}.\n{again}"
     newest = max(runs, key=lambda run: run["created_at"])
     jobs = [
         f"  {job['name']}: {job['conclusion'] or job['status']}"

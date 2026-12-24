@@ -42,14 +42,21 @@ def test_a_red_commit_is_refused_and_its_red_checks_are_named() -> None:
     assert "lint" not in refusal
 
 
-def _run(number: int, conclusion: str | None, status: str = "completed") -> dict[str, object]:
-    return {"id": number, "status": status, "conclusion": conclusion, "created_at": f"2026-01-0{number}T00:00:00Z"}
+def _run(number: int, conclusion: str | None, status: str = "completed", event: str = "push") -> dict[str, object]:
+    created = f"2026-01-0{number}T00:00:00Z"
+    return {"id": number, "event": event, "status": status, "conclusion": conclusion, "created_at": created}
 
 
 @pytest.mark.parametrize(
     ("runs", "jobs", "said"),
     [
-        pytest.param([], [], ["CI is missing: ci.yml has no run on abc."], id="no-run"),
+        pytest.param([], [], ["CI is missing: ci.yml has no push or workflow_dispatch run on abc."], id="no-run"),
+        pytest.param(
+            [_run(1, "success", event="pull_request")],
+            [],
+            ["CI is missing", "gh workflow run ci.yml --ref <tag>"],
+            id="only-a-pull-request-run",
+        ),
         pytest.param(
             [_run(1, None, "in_progress")],
             [{"name": "lint", "status": "in_progress", "conclusion": None}],
@@ -71,6 +78,10 @@ def test_a_commit_without_a_successful_run_is_refused(
 
 def test_a_successful_run_counts_beside_a_newer_red_one() -> None:
     assert ci_passed.refusal("abc", [_run(2, "failure"), _run(1, "success")], lambda _: []) is None
+
+
+def test_a_run_started_by_hand_counts() -> None:
+    assert ci_passed.refusal("abc", [_run(1, "success", event="workflow_dispatch")], lambda _: []) is None
 
 
 def test_release_yml_asks_before_it_builds_a_tag() -> None:
