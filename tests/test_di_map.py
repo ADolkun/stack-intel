@@ -12,7 +12,6 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fixture_repo import DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo, write
@@ -133,7 +132,7 @@ def _route(
 
 
 def _model(
-    *, diagnostics: tuple[Any, ...] = (), limitations: tuple[problems.Problem, ...] = ()
+    *, diagnostics: tuple[problems.Problem, ...] = (), limitations: tuple[problems.Problem, ...] = ()
 ) -> tuple[BackendModel, FakeSources]:
     sources = FakeSources(FILES)
     app_layer = DepLayer("app", "pkg.main:app", _elements(sources, "pkg.main", "APP_DEPS"))

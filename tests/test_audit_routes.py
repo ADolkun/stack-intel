@@ -40,7 +40,7 @@ def _run(
     rows: tuple[list[int | str], ...] = (GET,),
     diagnostics: tuple[list[int | str], ...] = (NOT_STATIC,),
     wrappers: tuple[str, ...] = (WRAPPER,),
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "rows": [list(row) for row in rows],
         "diagnostics": [list(d) for d in diagnostics],
@@ -90,7 +90,7 @@ def _method(method: str) -> list[int | str]:
         "wrapper-proposed",
     ],
 )
-def test_compare(base: dict[str, Any], head: dict[str, Any], found: dict[str, Any], regressed: bool) -> None:
+def test_compare(base: dict[str, object], head: dict[str, object], found: dict[str, object], regressed: bool) -> None:
     comparison = audit.compare(base, head)
     assert comparison.regressed == regressed
     for name in audit.Comparison.__dataclass_fields__:

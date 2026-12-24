@@ -12,7 +12,6 @@ from argparse import Namespace
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fixture_repo import (
@@ -701,7 +700,7 @@ class _FakeCommand(types.ModuleType):
     run: Callable[[argparse.Namespace, cli.Context], int]
 
 
-def fake_command(monkeypatch: pytest.MonkeyPatch, name: str, calls: list[Any]) -> None:
+def fake_command(monkeypatch: pytest.MonkeyPatch, name: str, calls: list[tuple[str | None, Path, str | None]]) -> None:
     module = _FakeCommand(f"stack_intel.{name}")
     module.__spec__ = importlib.machinery.ModuleSpec(f"stack_intel.{name}", None)
     module.add_arguments = lambda parser: parser.add_argument("--flag")
@@ -778,7 +777,7 @@ def test_version_without_installed_metadata_says_so(
 def test_a_command_module_gets_its_options_and_the_loaded_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[tuple[str, Path, str]] = []
+    calls: list[tuple[str | None, Path, str | None]] = []
     fake_command(monkeypatch, "fake_dump", calls)
     fake_command(monkeypatch, "fake_top", calls)
     monkeypatch.setitem(cli.COMMANDS, "dump fake", ("fake_dump", "a fake dump"))
@@ -810,7 +809,7 @@ def test_an_uncaught_exception_exits_2_with_its_traceback_escaped(
 def test_a_command_with_a_bad_config_exits_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    calls: list[Any] = []
+    calls: list[tuple[str | None, Path, str | None]] = []
     fake_command(monkeypatch, "fake_top", calls)
     monkeypatch.setitem(cli.COMMANDS, "fake", ("fake_top", "a fake command"))
     assert cli.main(["fake", "--repo-root", str(tmp_path)]) == 2

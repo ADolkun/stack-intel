@@ -341,7 +341,7 @@ def frontend_unavailable_diagnostic() -> dict[str, object]:
     )
 
 
-def limitation(kind: str = "opaque_router_call", message: str = "app escapes to an external call") -> dict[str, Any]:
+def limitation(kind: str = "opaque_router_call", message: str = "app escapes to an external call") -> dict[str, object]:
     return dict(
         problems.limitation(
             kind, stage="router_graph", file="backend/service_backend/main.py", line=764, message=message
@@ -432,14 +432,14 @@ class FakeCandidate:
     exported: bool = True
     is_test: bool = False
     protocol_method: bool = False
-    protocols: list[Any] = field(default_factory=list)
+    protocols: list[object] = field(default_factory=list)
 
 
 @dataclass
 class FakeSymbolResult:
-    candidates: list[Any]
+    candidates: list[object]
     complete: bool = True
-    problems: list[Any] = field(default_factory=list)
+    problems: list[object] = field(default_factory=list)
     frontend_problem: Any = None
 
 
@@ -478,24 +478,24 @@ class FakeAnalyzers:
         self.calls: dict[str, int] = {}
         self.di: DiResult = di_result()
         self.routes: RoutesResult = routes_result()
-        self.usages: list[Any] = []
-        self.jsx_problems: list[Any] = []
+        self.usages: list[FakeUsage] = []
+        self.jsx_problems: list[object] = []
         self.symbols: FakeSymbolResult | ToolchainProblem = FakeSymbolResult([])
-        self.symbol_calls: list[dict[str, Any]] = []
+        self.symbol_calls: list[dict[str, object]] = []
         self.symbol_layouts: list[SymbolLayout] = []
-        self.jsx_calls: list[dict[str, Any]] = []
-        self.scan_files: list[Any] = []
+        self.jsx_calls: list[dict[str, object]] = []
+        self.scan_files: list[str] = []
         self.scan_frontends: list[FrontendConfig] = []
-        self.previous_sources: list[Any] = []
+        self.previous_sources: list[object] = []
         self.backends: list[BackendConfig] = []
         self.visible: list[AbstractSet[str]] = []
         self.raise_in: dict[str, BaseException] = {}
         self.facts = FakeFacts()
         self.repo_files: RepoFiles | None = None
-        self.py_symbols: list[Any] = []
-        self.py_symbol_problems: list[Any] = []
-        self.ts_decls: list[Any] = []
-        self.ts_problems: list[Any] = []
+        self.py_symbols: list[dict[str, object]] = []
+        self.py_symbol_problems: list[object] = []
+        self.ts_decls: list[object] = []
+        self.ts_problems: list[object] = []
         self.ts_error: BaseException | ToolchainProblem | None = None
         self.page_provider: doc_rules.PageProvider | None = None
 
@@ -515,7 +515,7 @@ class FakeAnalyzers:
             sources=f"sources-{self.calls['build_backend_model']}", serial=self.calls["build_backend_model"]
         )
 
-    def build_di(self, model: Any) -> dict[str, Any]:
+    def build_di(self, model: Any) -> dict[str, object]:
         self._count("build_di")
         return dict(self.di)
 
@@ -528,7 +528,7 @@ class FakeAnalyzers:
             return ("unavailable", tc.problem)
         return ("scan", len(files))
 
-    def build_routes(self, model: Any, scan: Any) -> dict[str, Any]:
+    def build_routes(self, model: Any, scan: Any) -> dict[str, object]:
         self._count("build_routes")
         if scan[0] == "unavailable":
             # As `route_map.build_routes` does: every backend route is backend-only.
@@ -563,15 +563,15 @@ class FakeAnalyzers:
                     raise ToolchainUnavailable(fake.symbols)
                 return fake.symbols
 
-            def python_symbols(self, problems: list[Any]) -> list[dict[str, Any]]:
+            def python_symbols(self, problems: list[object]) -> list[dict[str, object]]:
                 fake._count("python_symbols")
                 problems.extend(fake.py_symbol_problems)
                 return list(fake.py_symbols)
 
-            def python_universe(self, problems: list[Any]) -> tuple[list[dict[str, Any]], list[Any]]:
+            def python_universe(self, problems: list[object]) -> tuple[list[dict[str, object]], list[object]]:
                 return self.python_symbols(problems), []
 
-            def typescript_universe(self, problems: list[Any]) -> list[Any]:
+            def typescript_universe(self, problems: list[object]) -> list[object]:
                 fake._count("typescript_universe")
                 if isinstance(fake.ts_error, ToolchainProblem):
                     raise ToolchainUnavailable(fake.ts_error)
@@ -867,7 +867,7 @@ def doc_lookup_two_owner_report(root: Path) -> Any:
 def doc_lookup_report(
     root: Path,
     *,
-    route_limitations: Iterable[dict[str, Any]] = (),
+    route_limitations: Iterable[dict[str, object]] = (),
     extra_problems: Sequence[problems.Problem] = (),
     route: DiRoute | None = None,
 ) -> Any:

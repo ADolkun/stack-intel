@@ -10,7 +10,7 @@ import ast
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Unpack
+from typing import Unpack
 
 import pytest
 from typing_extensions import TypedDict
@@ -1013,7 +1013,7 @@ def test_a_factory_bound_at_module_level_resolves_as_the_fix_says(tmp_path: Path
     assert model.diagnostics == ()
 
 
-def _signature(model: BackendModel) -> tuple[Any, ...]:
+def _signature(model: BackendModel) -> tuple[object, ...]:
     def route(r: LiveRoute) -> tuple[object, ...]:
         layers = tuple(
             (layer.via, layer.owner, "?" if isinstance(layer.dependencies, Unknown) else len(layer.dependencies))
@@ -1326,7 +1326,7 @@ def test_an_include_is_marked_by_when_it_may_run(tmp_path: Path, statement: str,
     """
     routes, kinds = _include_site(tmp_path, _HEAD + statement)
     assert routes == [("/orig/x", mount)]
-    expected: dict[str, Any] = {
+    expected: dict[str, object] = {
         "static": [],
         "conditional": ["conditional_router_mount"],
         "deferred": ["deferred_router_mount"],

@@ -205,7 +205,7 @@ def test_a_limitation_on_the_routes_own_declaration_belongs_to_it() -> None:
     decorated = lim("unresolved_prop_value", ITEMS_FILE, 38)
     far = lim("unresolved_prop_value", ITEMS_FILE, 12)
     elsewhere = lim("unresolved_prop_value", "backend/service_backend/other.py", 38)
-    data: dict[str, Any] = {"routes": [route], "routers": []}
+    data: dict[str, object] = {"routes": [route], "routers": []}
     scope = queries.route_scope(data, {queries.ROUTE}, [route])
     assert queries.relevant_limitations(scope, [own, decorated, far, elsewhere]) == [own, decorated]
 

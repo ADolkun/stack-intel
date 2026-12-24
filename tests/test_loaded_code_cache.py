@@ -50,9 +50,9 @@ def refuse(*args: object, **kwargs: object) -> None:
     raise AssertionError("compiled")
 
 
-def run_code(code: CodeType | None) -> dict[str, Any]:
+def run_code(code: CodeType | None) -> dict[str, object]:
     assert code is not None
-    namespace: dict[str, Any] = {}
+    namespace: dict[str, object] = {}
     exec(code, namespace)
     return namespace
 

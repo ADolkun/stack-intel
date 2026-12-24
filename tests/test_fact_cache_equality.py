@@ -420,7 +420,7 @@ def test_di_rows_with_a_diagnostic_are_not_stored(checkout: Checkout) -> None:
     assert (first.di_builds, second.di_builds) == (1, 1)
 
 
-def doc_di(runtime: analysis_runtime.AnalysisRuntime) -> tuple[dict[str, Any], dict[str, Any]]:
+def doc_di(runtime: analysis_runtime.AnalysisRuntime) -> tuple[dict[str, object], dict[str, object]]:
     """The rows the docs check gets, and the DI result they are taken from."""
     config = runtime.config("doc_refs")
     visible = runtime._repo_files("doc_refs").files
@@ -437,7 +437,7 @@ def test_stored_di_rows_are_what_the_build_returned(checkout: Checkout) -> None:
     with checkout.process() as runtime:
         config = runtime.config("doc_refs")
         visible = runtime._repo_files("doc_refs").files
-        stored: list[Any] = []
+        stored: list[object] = []
         counts = checkout.counted(lambda: stored.append(runtime._doc_di(config, visible)))
     assert (counts.backend_models, counts.di_builds) == (0, 0)
     assert stored == [rows]
@@ -458,7 +458,7 @@ def _check_with(checkout: Checkout, before_build: Callable[[], None], after_buil
     """One docs check whose DI build runs between ``before_build`` and ``after_build``."""
     real = analysis_runtime.AnalysisRuntime._get_di
 
-    def get_di(runtime: analysis_runtime.AnalysisRuntime, visible: Any) -> dict[str, Any]:
+    def get_di(runtime: analysis_runtime.AnalysisRuntime, visible: Any) -> dict[str, object]:
         before_build()
         try:
             return real(runtime, visible)

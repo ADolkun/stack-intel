@@ -1784,7 +1784,7 @@ def test_a_file_outside_the_root_edited_while_the_app_is_imported_writes_nothing
 def test_a_module_added_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = runner.run_oracle
 
-    def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict[str, Any]:
+    def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict[str, object]:
         write(repo, "backend/pkg/late.py", "")
         return real(python, arguments, env)
 
@@ -2515,7 +2515,7 @@ def test_the_lock_is_parsed_once_per_blob(repo: Path, monkeypatch: pytest.Monkey
     assert app_routes.load(repo, backend, tree).stale is None
     parse = toolchain_pins.lock_packages
 
-    def refused(data: bytes, where: str) -> dict[str, list[dict[str, Any]]]:
+    def refused(data: bytes, where: str) -> dict[str, list[dict[str, object]]]:
         raise AssertionError("parsed again")
 
     monkeypatch.setattr(toolchain_pins, "lock_packages", refused)

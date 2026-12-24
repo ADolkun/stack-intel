@@ -250,7 +250,7 @@ def module_git(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
 @dataclass
 class FactsRun:
     root: Path
-    response: dict[str, Any]
+    response: dict[str, object]
     by_rel: dict[str, dict[str, Any]] = field(default_factory=dict)  # tree key -> file entry
 
 
@@ -264,7 +264,7 @@ def facts_helper(
     Results are memoized per tree, so a module can batch its fixtures into one
     tree (one helper process) and look files up in ``by_rel``.
     """
-    memo: dict[tuple[Any, ...], FactsRun] = {}
+    memo: dict[tuple[object, ...], FactsRun] = {}
 
     def run(
         files: Mapping[str, str],

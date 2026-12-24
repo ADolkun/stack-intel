@@ -109,7 +109,7 @@ GAP = {"kind": "opaque_router_call", "file": "m.py", "line": 3}
     ids=["opaque", "include-no-prefix", "include-below", "include-above", "mount-no-path", "mount-root", "no-app"],
 )
 def test_a_gap_that_may_hide_a_route_under_the_prefix_makes_the_region_unavailable(
-    tmp_path: Path, gap: dict[str, Any]
+    tmp_path: Path, gap: dict[str, object]
 ) -> None:
     found = generate(
         region("routes", "prefix=/api/v1"), sources(tmp_path, routes=(route("GET", "/api/v1/x"),), route_gaps=(gap,))
@@ -128,7 +128,7 @@ def test_a_gap_that_may_hide_a_route_under_the_prefix_makes_the_region_unavailab
     ids=["static-elsewhere", "include-elsewhere", "shadow", "unregistered-kind"],
 )
 def test_a_gap_elsewhere_or_one_that_leaves_every_route_listed_does_not_block(
-    tmp_path: Path, gap: dict[str, Any]
+    tmp_path: Path, gap: dict[str, object]
 ) -> None:
     found = generate(
         region("routes", "prefix=/api/v1"), sources(tmp_path, routes=(route("GET", "/api/v1/x"),), route_gaps=(gap,))

@@ -16,7 +16,6 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from typing import Any
 
 import pytest
 import test_verify
@@ -293,7 +292,7 @@ def oracle_calls(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[str]]:
 
     def spy(
         python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         calls.append(arguments)
         return original(python, arguments, env, request=request)
 

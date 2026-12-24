@@ -743,7 +743,7 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
         timeout=120,
     )
     oracle = json.loads(out.read_text(encoding="utf-8"))
-    problems: list[Any] = []
+    problems: list[Problem] = []
     tool = [
         {"file": rel, **vars(decl), "is_test": code_paths.is_test_path(rel)}
         for rel, decl in symbols.index.typescript_decls(problems)
@@ -759,7 +759,7 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
 
 
 def _decls(symbols: Repo, rel: str) -> list[tuple[str, str, int, str, str | None, bool]]:
-    problems: list[Any] = []
+    problems: list[Problem] = []
     return [
         (d.name, d.kind, d.line, d.scope, d.container, d.exported)
         for r, d in symbols.index.typescript_decls(problems)
@@ -1376,7 +1376,7 @@ def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> 
 
     def helper(
         toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         files = []
         for path in request["files"]:
             ok = path.endswith("ok.tsx")

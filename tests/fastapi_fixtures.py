@@ -126,7 +126,7 @@ def _exclusive(path: Path) -> Generator[None]:
         yield
 
 
-def _shared_oracle_results(root: Path, python: str, cases: dict[str, Case], *, shared: bool) -> dict[str, Any]:
+def _shared_oracle_results(root: Path, python: str, cases: dict[str, Case], *, shared: bool) -> dict[str, object]:
     """The oracle's results for ``cases`` under ``root``, run by whoever gets here first.
 
     A failed run leaves its message in ``oracle_results.failed``, and every

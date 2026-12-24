@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 import pytest
 from conftest import TOMLLIB_READS_TOML_1_1
@@ -233,7 +232,7 @@ MONOREPO = {
     "frontend/mise.toml": '[tasks.build]\nrun = "npm run build"\n[tasks."frontend:literal"]\nrun = "x"\n',
     "frontend/mise-tasks/check/_default": "#!/bin/sh\n",
 }
-COMMANDS_ONLY: dict[str, Any] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+COMMANDS_ONLY: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 
 
 def _results(tmp_path: Path, doc: str, text: str, files: Mapping[str, str] = MONOREPO) -> list[tuple[str, str, str]]:

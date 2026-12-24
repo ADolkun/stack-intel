@@ -135,7 +135,9 @@ class Fake:
             time.sleep(0.01)
             with self.lock:
                 quiet = self.held and time.monotonic() - self.last_request > 0.05
-                ready, self.held = (self.held, list[dict[str, Any]]()) if quiet else (list[dict[str, Any]](), self.held)
+                ready, self.held = (
+                    (self.held, list[dict[str, object]]()) if quiet else (list[dict[str, object]](), self.held)
+                )
             for message in ready:
                 self.scripted(message)
 

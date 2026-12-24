@@ -22,6 +22,7 @@ from stack_intel import code_paths, code_words, doc_universe, fact_store, symbol
 from stack_intel.code_paths import RACY_WINDOW_NS, FileStamp, SourceFile
 from stack_intel.doc_report import symbol_rows
 from stack_intel.fact_store import DECODE_ERRORS, CodeIdentity, FactStore
+from stack_intel.problems import Problem
 from stack_intel.symbol_resolve import PY_FACTS, SymbolIndex, SymbolLayout
 from stack_intel.ts_bridge import Toolchain
 
@@ -285,8 +286,8 @@ def test_the_fixture_rows_cover_every_field_the_readers_check(rows: dict[str, li
 
 
 def test_a_group_named_twice_reads_as_the_typed_path_reads_it() -> None:
-    symbol: list[Any] = ["f", "function", 1, 2, 0, "module", None, [1, 0], [], []]
-    later: list[Any] = ["f", "function", 5, 6, 0, "module", None, [5, 0], [], []]
+    symbol: list[object] = ["f", "function", 1, 2, 0, "module", None, [1, 0], [], []]
+    later: list[object] = ["f", "function", 5, 6, 0, "module", None, [5, 0], [], []]
     data: list[object] = [
         [["f", [symbol]], ["g", [["g", "function", 3, 4, 0, "module", None, [3, 0], [], []]]], ["f", [later]]],
         [],
@@ -343,7 +344,7 @@ def python_index(root: Path, store: FactStore, clock: Callable[[], int] = lambda
 
 
 def universe(index: SymbolIndex) -> tuple[list[tuple[str, int]], list[str]]:
-    problems: list[Any] = []
+    problems: list[Problem] = []
     found, words = index.python_universe(problems)
     assert problems == []
     return [(row.name, row.line) for row in found], sorted(rel for rel, _, _ in words)
@@ -435,7 +436,7 @@ class DeclHelper:
     def __init__(self) -> None:
         self.files: list[str] = []
 
-    def __call__(self, toolchain: object, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
+    def __call__(self, toolchain: object, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, object]:
         self.files += [Path(path).name for path in request["files"]]
         entries = []
         for path in request["files"]:
@@ -473,7 +474,7 @@ def frontend(tmp_path: Path) -> Path:
 
 
 def decl_names(cache: ts_facts.FactsCache, root: Path) -> list[str]:
-    problems: list[Any] = []
+    problems: list[Problem] = []
     files = code_paths.iter_source_files(root / "web", code_paths.TS_SUFFIXES, root, problems)
     assert problems == []
     found = cache.decl_rows_for(files, root=root / "web", suffixes=code_paths.TS_SUFFIXES)

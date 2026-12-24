@@ -15,7 +15,6 @@ import ast
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 import scaling_check
@@ -33,7 +32,7 @@ from stack_intel.backend_model import (
 )
 from stack_intel.code_paths import FileStamp
 from stack_intel.py_sources import PySources
-from stack_intel.router_bases import RouterBases, analyze, module_may_touch_routers, prefilter_facts
+from stack_intel.router_bases import Event, RouterBases, analyze, module_may_touch_routers, prefilter_facts
 from stack_intel.router_graph import build_backend_model
 
 APP = "from fastapi import FastAPI\napp = FastAPI()\n"
@@ -90,7 +89,7 @@ def module_of(tmp_path: Path, source: str, name: str = "pkg.r") -> PyModule:
     return mod
 
 
-def events(tmp_path: Path, source: str) -> list[Any]:
+def events(tmp_path: Path, source: str) -> list[Event]:
     return list(RouterBases(module_of(tmp_path, source)).events)
 
 

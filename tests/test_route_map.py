@@ -156,7 +156,7 @@ def write_tree(repo: Path, tree: Mapping[str, str | bytes]) -> None:
 def scan_tree(
     typescript_toolchain: ts_bridge.Toolchain, tmp_path_factory: pytest.TempPathFactory
 ) -> Callable[..., Scan]:
-    memo: dict[tuple[Any, ...], Scan] = {}
+    memo: dict[tuple[object, ...], Scan] = {}
 
     def run(tree: Mapping[str, str], frontend: FrontendConfig = FRONTEND) -> Scan:
         key = (frontend, *sorted(tree.items()))
@@ -1341,7 +1341,7 @@ class CallFields(TypedDict, total=False, closed=True):
     function: str
     def_line: int
     method: str
-    urls: list[dict[str, Any]]
+    urls: list[dict[str, object]]
     raw: str
 
 
@@ -1352,7 +1352,7 @@ def call(
     line: int = 1,
     column: int = 10,
     **kw: Unpack[CallFields],
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "file": file,
         "line": line,
@@ -1370,7 +1370,7 @@ def call(
     }
 
 
-def scan_of(*calls: dict[str, Any], problems: list[Problem] | None = None) -> route_map.FrontendScan:
+def scan_of(*calls: dict[str, object], problems: list[Problem] | None = None) -> route_map.FrontendScan:
     return route_map.FrontendScan(calls=list(calls), problems=problems or [], files_scanned=1, typescript_version="6")
 
 
@@ -3778,8 +3778,8 @@ def test_a_per_file_extraction_failure_is_analysis_failed_and_keeps_the_other_fi
     broken = str(tmp_path / "frontend" / "app" / "page.ts")
 
     def helper(
-        _toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
-    ) -> dict[str, Any]:
+        _toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, object], *, timeout_s: float
+    ) -> dict[str, object]:
         assert mode == "routes"
         assert request["files"]
         return {

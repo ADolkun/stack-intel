@@ -9,6 +9,7 @@ import dataclasses
 import io
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from stack_intel import doc_check, doc_generate, doc_regions, doc_sync, ts_bridg
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import CONFIG_REL, ConfigFile, parse_config
 from stack_intel.doc_report import DocReport
+from stack_intel.problems import Problem
 
 CONFIG = """\
 [backend]
@@ -407,9 +409,9 @@ def test_the_new_kinds_are_known_to_the_marker_core() -> None:
 def report_of(
     root: Path,
     *,
-    gaps: tuple[dict[str, Any], ...] = (),
+    gaps: tuple[Mapping[str, object], ...] = (),
     diagnostics: tuple[dict[str, str | None], ...] = (),
-    extra: tuple[Any, ...] = (),
+    extra: tuple[Problem, ...] = (),
 ) -> DocReport:
     from doc_config import doc_config
     from fake_repo_files import repo_files_on_disk

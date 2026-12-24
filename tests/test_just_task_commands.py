@@ -8,7 +8,6 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 import pytest
 from command_layouts import JUST_TASK_LAYOUTS, Layout, write_layout
@@ -23,7 +22,7 @@ from stack_intel.doc_refs import DocReport, build_report
 from stack_intel.repo_files import list_repo_files
 
 Row = tuple[str, str, str | None, str]
-ALL_DOCS: dict[str, Any] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 
 JUST_FORMS: list[tuple[str, list[Row]]] = [
     ("just build", [("just", "build", None, "check")]),

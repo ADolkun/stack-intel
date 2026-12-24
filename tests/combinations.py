@@ -757,8 +757,8 @@ class Verdict:
     read_as_given: bool = False
 
 
-def _by_case(calls: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    out: dict[str, list[dict[str, Any]]] = {}
+def _by_case(calls: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, object]]]:
+    out: dict[str, list[dict[str, object]]] = {}
     for call in calls:
         parts = call["file"].split("/")
         if parts[1] == "cases":
@@ -780,11 +780,11 @@ def _path(parts: Sequence[dict[str, str]]) -> list[dict[str, str]]:
     return out
 
 
-def _paths(calls: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+def _paths(calls: Iterable[dict[str, Any]]) -> list[dict[str, object]]:
     return [{**call, "urls": [{**url, "parts": _path(url["parts"])} for url in call["urls"]]} for call in calls]
 
 
-def _true_rows(requests: list[tuple[str, str]], calls: list[dict[str, Any]]) -> set[tuple[str, str]]:
+def _true_rows(requests: list[tuple[str, str]], calls: list[dict[str, object]]) -> set[tuple[str, str]]:
     """The requests a row states with its method."""
     rows = [row for call in calls for row in _rows(call)]
     return {(method, url) for method, url in requests if any(row.method == method and row.may_be(url) for row in rows)}

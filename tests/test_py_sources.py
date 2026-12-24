@@ -185,7 +185,9 @@ def test_any_other_per_file_error_is_analysis_failed(tmp_path: Path, monkeypatch
     write_tree(tmp_path, {"pkg/__init__.py": "", "pkg/a.py": "x = 1\n", "pkg/b.py": "y = 2\n"})
     real_parse = ast.parse
 
-    def flaky_parse(source: str, filename: str = "<unknown>", *args: Never, **kwargs: Never) -> Module:
+    def flaky_parse(
+        source: str, filename: str | bytes | os.PathLike[str] = "<unknown>", *args: Never, **kwargs: Never
+    ) -> Module:
         if str(filename).endswith("a.py"):
             raise RuntimeError("boom")
         return real_parse(source, filename, *args, **kwargs)

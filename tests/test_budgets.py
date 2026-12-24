@@ -23,6 +23,7 @@ from stack_intel import agent_card, code_paths
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import parse_config
 from stack_intel.launcher import Launcher
+from stack_intel.problems import Problem
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -228,7 +229,7 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
         return real(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    problems: list[Any] = []
+    problems: list[Problem] = []
     found = code_paths.iter_source_files(root / "backend", code_paths.PY_SUFFIXES, root, problems, visible=visible)
     assert [file.rel for file in found] == ["backend/app/api/items.py", "backend/app/main.py"]
     assert sorted(entered) == ["backend", "backend/app", "backend/app/api"]

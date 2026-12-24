@@ -34,7 +34,7 @@ def _ref(doc: str, line: int, kind: str, text: str, status: str, broken: bool = 
     return [doc, line, kind, text, status, broken]
 
 
-def _finding(file: str, line: int, kind: str, text: str, status: str) -> dict[str, Any]:
+def _finding(file: str, line: int, kind: str, text: str, status: str) -> dict[str, object]:
     return {"file": file, "line": line, "kind": kind, "text": text, "status": status}
 
 
@@ -163,13 +163,13 @@ def test_compare_counts_transitions_including_rows_one_side_lacks() -> None:
 
 
 def _run(
-    exit: int = 0,
+    exit_code: int = 0,
     complete: bool = True,
     diagnostics: list[dict[str, Any]] | tuple[()] = (),
     counts: dict[str, dict[str, int]] | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
-        "exit": exit,
+        "exit": exit_code,
         "complete": complete,
         "diagnostics": list(diagnostics),
         "reference_counts": counts if counts is not None else {"path": {"ok": 1}},
@@ -296,7 +296,7 @@ def _clone_with_a_dirty_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     return clone
 
 
-def _clean_run(side: object, clone: Path, config: Path, cache: Path) -> dict[str, Any]:
+def _clean_run(side: object, clone: Path, config: Path, cache: Path) -> dict[str, object]:
     return {"exit": 0, "check": {"complete": True, "findings": []}, "references": [], "stderr": "", "seconds": 0}
 
 
@@ -321,7 +321,7 @@ def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(
 def test_any_file_a_run_writes_in_the_clone_is_an_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rel: str, text: str
 ) -> None:
-    def writes(side: object, clone: Path, config: Path, cache: Path) -> dict[str, Any]:
+    def writes(side: object, clone: Path, config: Path, cache: Path) -> dict[str, object]:
         (clone / rel).parent.mkdir(exist_ok=True)
         (clone / rel).write_text(text)
         return _clean_run(side, clone, config, cache)

@@ -590,7 +590,7 @@ class JsxTree:
             **kwargs,
         )
 
-    def rows(self, case: str, name: str, *fields: str, **kwargs: Unpack[FindOptions]) -> list[tuple[Any, ...]]:
+    def rows(self, case: str, name: str, *fields: str, **kwargs: Unpack[FindOptions]) -> list[tuple[object, ...]]:
         return [tuple(getattr(u, f) for f in fields) for u in self.find(case, name, **kwargs)]
 
 
@@ -610,7 +610,7 @@ def jsx_tree(typescript_toolchain: ts_bridge.Toolchain, tmp_path_factory: pytest
     _write_tree(repo, FIXTURES)
     facts = ts_facts.FactsCache(repo, lambda: typescript_toolchain)
     # One helper run reads the whole tree; every query after it is a cache hit.
-    problems: list[Any] = []
+    problems: list[Problem] = []
     files = code_paths.iter_source_files(repo / "frontend", code_paths.JSX_SUFFIXES, repo, problems)
     facts.facts_for(files)
     assert facts.stats()["helper_runs"] == 1
@@ -1114,7 +1114,7 @@ def test_find_jsx_usage_extract_failures_are_diagnostics(tmp_path: Path) -> None
 
     def helper(
         toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         files = []
         for path in request["files"]:
             ok = path.endswith("good.tsx")

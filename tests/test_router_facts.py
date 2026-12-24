@@ -75,7 +75,7 @@ def plain(v: object) -> object:
     return v
 
 
-def signature(model: Any) -> tuple[Any, ...]:
+def signature(model: Any) -> tuple[object, ...]:
     return (
         model.app_id,
         model.redirect_slashes,
@@ -91,7 +91,7 @@ def signature(model: Any) -> tuple[Any, ...]:
     )
 
 
-def digest_of(sig: tuple[Any, ...]) -> str:
+def digest_of(sig: tuple[object, ...]) -> str:
     return hashlib.sha256(repr(sig).encode()).hexdigest()
 
 
@@ -151,7 +151,7 @@ MODES = ("cross", "shared", "in_place")
 
 def from_a_to_b(
     tmp: Path, app: App, a: dict[str, str], b: dict[str, str], mode: str
-) -> tuple[tuple[Any, ...], router_facts.Stats]:
+) -> tuple[tuple[object, ...], router_facts.Stats]:
     """B's signature after A was built with an empty store, and what B's build took from A's."""
     empty_store()
     first = write_tree(tmp / "a", a)
@@ -648,7 +648,7 @@ def test_a_module_with_a_problem_is_never_stored_and_is_analyzed_again(
     assert any("analysis_failed" in repr(problem) for problem in model[6])
 
 
-def _warm(root: Path, app: App = BACKEND) -> tuple[tuple[Any, ...], router_facts.Stats]:
+def _warm(root: Path, app: App = BACKEND) -> tuple[tuple[object, ...], router_facts.Stats]:
     fact_store.close_shared()
     builder = app.builder(root, fact_store.shared(root))
     got = signature(builder.build())
@@ -657,7 +657,7 @@ def _warm(root: Path, app: App = BACKEND) -> tuple[tuple[Any, ...], router_facts
     return got, builder._modules.stats
 
 
-def _cold(tmp_path: Path, files: dict[str, str] = BASE) -> tuple[Path, tuple[Any, ...]]:
+def _cold(tmp_path: Path, files: dict[str, str] = BASE) -> tuple[Path, tuple[object, ...]]:
     empty_store()
     root = write_tree(tmp_path / "tree", files)
     BACKEND.builder(root, fact_store.shared(root)).build()

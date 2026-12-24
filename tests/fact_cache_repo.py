@@ -229,7 +229,7 @@ class Checkout:
             counts.backend_models += 1
             return real.build_backend_model(*args)
 
-        def build_di(model: Any) -> dict[str, Any]:
+        def build_di(model: Any) -> dict[str, object]:
             counts.di_builds += 1
             return real.build_di(model)
 

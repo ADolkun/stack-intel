@@ -108,7 +108,7 @@ class FakeHelper:
         self.runs = 0
         self.error: Exception | None = None
 
-    def __call__(self, tc: Any, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
+    def __call__(self, tc: Any, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, object]:
         self.runs += 1
         if self.error is not None:
             raise self.error

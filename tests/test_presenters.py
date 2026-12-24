@@ -160,7 +160,7 @@ def test_incomplete_banner_groups_diagnostics_by_step() -> None:
         ("internal_error", {"tool": "di_deps"}),
     ],
 )
-def test_error_body_shape_per_code(code: str, fields: dict[str, Any]) -> None:
+def test_error_body_shape_per_code(code: str, fields: dict[str, object]) -> None:
     body = presenters.error_body(cast("Any", code), "what failed", **fields)
     assert body.text == "what failed"
     assert body.payload == {"schema_version": 3, "error": code, "message": "what failed", **fields}
@@ -441,16 +441,16 @@ def test_symbol_text_reports_a_missing_frontend() -> None:
 
 class SnapshotFields(TypedDict, total=False, closed=True):
     repo: dict[str, Any] | None
-    diagnostics: list[dict[str, Any]]
+    diagnostics: list[dict[str, object]]
     complete: bool | None
     runtime_compatible: bool | None
     python_running: str
-    toolchain: dict[str, Any]
+    toolchain: dict[str, object]
     analyzers: dict[str, dict[str, Any]]
     counts: dict[str, Any] | None
     counts_errors: dict[str, dict[str, Any]]
-    counts_error: dict[str, Any] | None
-    library_capture: dict[str, Any] | None
+    counts_error: dict[str, object] | None
+    library_capture: dict[str, object] | None
 
 
 def _snapshot(**overrides: Unpack[SnapshotFields]) -> StatusSnapshot:

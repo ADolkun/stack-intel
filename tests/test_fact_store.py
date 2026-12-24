@@ -26,6 +26,7 @@ from typing_extensions import TypedDict
 from stack_intel import code_paths, code_words, fact_store, markdown_facts, symbol_resolve, ts_bridge, ts_facts
 from stack_intel.code_paths import RACY_WINDOW_NS, bytes_digest
 from stack_intel.fact_store import NO_STORE, CodeIdentity, Fact, FactStore
+from stack_intel.problems import Problem
 
 DAY = 86_400
 CONTENT = "c" * 64
@@ -372,8 +373,8 @@ def test_every_fact_of_this_repository_is_stored_and_reads_back_equal(path: Path
     sources = sorted((root / "src" / "stack_intel").glob("*.py")) + sorted((root / "tests").glob("test_*.py"))
     docs = sorted((root / "docs").glob("*.md"))
 
-    def read(store: FactStore) -> list[Any]:
-        found: list[Any] = []
+    def read(store: FactStore) -> list[object]:
+        found: list[object] = []
         for source in sources:
             rel = source.relative_to(root).as_posix()
             data = source.read_bytes()
@@ -1476,7 +1477,7 @@ class CountingHelper:
         self.files: list[str] = []
         self.status = status
 
-    def __call__(self, toolchain: object, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
+    def __call__(self, toolchain: object, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, object]:
         self.files += request["files"]
         return {
             "protocol": 1,
@@ -1486,7 +1487,7 @@ class CountingHelper:
             "files": [self.entry(path) for path in request["files"]],
         }
 
-    def entry(self, path: str) -> dict[str, Any]:
+    def entry(self, path: str) -> dict[str, object]:
         tag = Path(path).read_text(encoding="utf-8").strip()
         element = {"tag": tag, "line": 1, "column": 1, "kind": "self_close", "parent": None, "snippet": f"<{tag} />"}
         ok = self.status == "ok"
@@ -1529,7 +1530,7 @@ def read_facts(
     store = open_store(path)
     chain = toolchain or helper_toolchain()
     cache = ts_facts.FactsCache(repo, lambda: chain, clock=lambda: NOW_NS, run_helper=helper, store=store, **kw)
-    problems: list[Any] = []
+    problems: list[Problem] = []
     files = code_paths.iter_source_files(repo / "frontend", code_paths.TS_SUFFIXES, repo, problems)
     assert problems == []
     facts = cache.facts_for(files)
@@ -1669,7 +1670,7 @@ def test_the_real_helper_reads_a_declaration_file_the_same_cold_and_warm(
 
     def names(store: FactStore) -> dict[str, list[str]]:
         cache = ts_facts.FactsCache(repo, lambda: pinned, store=store)
-        problems: list[Any] = []
+        problems: list[Problem] = []
         files = code_paths.iter_source_files(repo / "frontend", code_paths.TS_SUFFIXES, repo, problems)
         facts = cache.facts_for(files)
         store.close()
@@ -1728,7 +1729,7 @@ class Process:
         self.cache = ts_facts.FactsCache(repo, lambda: chain, clock=clock, run_helper=self.helper, store=self.store)
 
     def tags(self) -> dict[str, str]:
-        problems: list[Any] = []
+        problems: list[Problem] = []
         files = code_paths.iter_source_files(self.repo / "frontend", code_paths.TS_SUFFIXES, self.repo, problems)
         assert problems == []
         return {rel: facts.elements[0].tag for rel, facts in self.cache.facts_for(files).items()}

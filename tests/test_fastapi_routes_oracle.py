@@ -57,7 +57,7 @@ def analyzer_rows(model: BackendModel) -> list[tuple[str, str, RouteKind, str, s
     return rows
 
 
-def runtime_rows(result: dict[str, Any]) -> list[tuple[int | list[tuple[Any, ...]] | str, ...]]:
+def runtime_rows(result: dict[str, Any]) -> list[tuple[int | list[tuple[object, ...]] | str, ...]]:
     return [
         (
             row["method"],

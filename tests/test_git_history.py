@@ -211,7 +211,7 @@ def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest
     assert len(runs) == 1
 
 
-def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict[str, object], dict[str, Any]]:
     """Each name searched by itself, and all of them in one search; every search has its own empty cache,
     so it reads every change, and must answer as the pass that git limits to the names (no cache).
     """

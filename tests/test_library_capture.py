@@ -104,7 +104,7 @@ def test_unfilled_gaps_survive_a_write_and_a_read_with_the_same_bytes() -> None:
     assert library_capture.unfilled_of(capture)["dependencies"][1] == {"external": "extlib.Missing"}
 
 
-def mutated(change: Callable[..., object]) -> dict[str, Any]:
+def mutated(change: Callable[..., object]) -> dict[str, object]:
     data = copy.deepcopy(sample())
     change(data)
     return data

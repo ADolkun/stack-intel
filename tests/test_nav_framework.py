@@ -205,11 +205,11 @@ def refs(name: str, **arguments: Any) -> str:
 def nav_requests(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The `nav` helper requests made from now on."""
     real = ts_bridge.run_helper
-    made: list[dict[str, Any]] = []
+    made: list[dict[str, object]] = []
 
     def run(
-        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, Any], **arguments: Any
-    ) -> dict[str, Any]:
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         if mode == "nav":
             made.append(request)
         return real(toolchain, mode, request, **arguments)
@@ -547,7 +547,7 @@ def test_two_answers_over_one_analysis_show_the_limitations_of_either() -> None:
 def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken() -> dict[str, Any]:
+    def broken() -> dict[str, object]:
         raise analysis_runtime.AnalysisFailed("di_map", "resolve dependencies", "boom")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_di", broken)
@@ -560,7 +560,7 @@ def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
 
 
 def test_a_captured_app_has_no_framework_lines_and_no_note(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def captured() -> dict[str, Any]:
+    def captured() -> dict[str, object]:
         raise analysis_runtime.NotAnalysed(".stack-intel/config.toml")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_di", captured)
@@ -584,7 +584,7 @@ def test_without_the_frontend_a_handler_says_its_calls_are_not_checked(
 
 
 def test_a_frontend_function_whose_routes_cannot_be_read_says_so(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken() -> dict[str, Any]:
+    def broken() -> dict[str, object]:
         raise analysis_runtime.AnalysisFailed("route_map", "match routes", "boom")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_routes", broken)
@@ -697,8 +697,8 @@ def test_a_wrapper_the_helper_cannot_prove_is_not_checked(repo: Path, monkeypatc
     real = ts_bridge.run_helper
 
     def run(
-        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, Any], **arguments: Any
-    ) -> dict[str, Any]:
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         response = real(toolchain, mode, request, **arguments)
         if mode == "nav":
             response["answers"][0]["engine"].append(["/elsewhere.ts", 1, 1, "getItem", True])
@@ -713,8 +713,8 @@ def test_a_wrapper_the_helper_cannot_prove_is_not_checked(repo: Path, monkeypatc
 
 def test_a_failed_batch_leaves_every_wrapper_not_checked(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def run(
-        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, Any], **arguments: Any
-    ) -> dict[str, Any]:
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         return {"status": "ok", "answers": []}
 
     held = tool_answers.current_runtime().get_routes()
@@ -1150,8 +1150,8 @@ def test_a_batch_the_deadline_stops_keeps_the_answers_it_finished(repo: Path, mo
     real = ts_bridge.run_helper
 
     def run(
-        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, Any], **arguments: Any
-    ) -> dict[str, Any]:
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         response = real(toolchain, mode, request, **arguments)
         if mode == "nav":
             first = response["answers"][0]
@@ -1170,7 +1170,7 @@ def test_a_stopped_batch_that_names_no_answers_leaves_every_wrapper_timed_out(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def run(
-        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, Any], **arguments: Any
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
     ) -> dict[str, str]:
         return {"status": "timeout", "detail": "opening the projects"}
 

@@ -691,7 +691,7 @@ def test_a_client_without_the_fields_the_helper_reads_is_refused_by_name(
     assert "\n" not in reason
 
 
-def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[dict[str, Any]]:
+def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[dict[str, object]]:
     proc = subprocess.run(
         [
             *toolchain.runtime_argv(),

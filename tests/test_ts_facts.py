@@ -20,6 +20,7 @@ from conftest import FactsRun
 
 from stack_intel import code_paths, ts_bridge, ts_facts
 from stack_intel.code_paths import RACY_WINDOW_NS, SourceFile
+from stack_intel.problems import Problem
 
 NOW = 1_000_000_000_000_000_000  # injected clock value, far past every test file's mtime
 # Cache tests set mtimes against NOW and rewrite files keeping their stamp to
@@ -48,7 +49,7 @@ def _toolchain(runtime_version: str = "24.0.0", available: bool = True) -> ts_br
 
 def _entry(
     path: str, *, status: str = "ok", error: str | None = None, tag: str = "Widget", syntax: int = 0
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "path": path,
         "status": status,
@@ -65,7 +66,7 @@ def _entry(
 class FakeHelper:
     """Stands in for ``ts_bridge.run_helper``: records each request's files."""
 
-    def __init__(self, entry: Callable[[str], dict[str, Any]] | None = None) -> None:
+    def __init__(self, entry: Callable[[str], dict[str, object]] | None = None) -> None:
         self.requests: list[list[str]] = []
         self.attribute_tags: list[list[str]] = []
         self.entry = entry or (lambda path: _entry(path, tag=Path(path).read_text(encoding="utf-8").strip()))
@@ -74,7 +75,7 @@ class FakeHelper:
 
     def __call__(
         self, toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         assert mode == "facts"
         assert timeout_s == ts_bridge.FACTS_TIMEOUT_S
         self.requests.append(list(request["files"]))
@@ -91,7 +92,7 @@ class FakeHelper:
 
 
 def _walk(root: Path, repo_root: Path) -> list[SourceFile]:
-    problems: list[Any] = []
+    problems: list[Problem] = []
     files = code_paths.iter_source_files(root, code_paths.TS_SUFFIXES, repo_root, problems)
     assert problems == []
     return files
@@ -341,7 +342,7 @@ def test_facts_cache_read_failures_are_not_cached(repo: Path) -> None:
     """A permission fix leaves the stamp unchanged, so a cached failure would stick."""
     failing = {"on": True}
 
-    def entry(path: str) -> dict[str, Any]:
+    def entry(path: str) -> dict[str, object]:
         if failing["on"] and path.endswith("a.tsx"):
             return _entry(path, status="read_failed", error="EACCES: permission denied")
         return _entry(path, tag=Path(path).read_text(encoding="utf-8"))
@@ -400,7 +401,7 @@ def test_facts_cache_rejects_malformed_responses(repo: Path, response_change: di
 def test_facts_cache_malformed_entry_names_the_file(repo: Path) -> None:
     def helper(
         toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         files = [_entry(p) for p in request["files"]]
         del files[0]["decls"]
         return {"protocol": 1, "mode": "facts", "facts_schema": ts_facts.FACTS_SCHEMA, "files": files}
@@ -828,7 +829,7 @@ def test_helper_snippet_and_signature_limits_count_code_points(facts_helper: Cal
 
 
 def test_facts_cache_sends_the_attribute_tags_and_reads_attributes_and_ancestors(repo: Path) -> None:
-    def entry(path: str) -> dict[str, Any]:
+    def entry(path: str) -> dict[str, object]:
         row = {"tag": "Route", "line": 3, "column": 5, "kind": "open", "parent": "App", "snippet": "<Route>"}
         inner = {**row, "line": 4, "attributes": {"path": "assets"}, "ancestor": {"line": 3, "column": 5}}
         return {**_entry(path), "elements": [{**row, "attributes": {"path": "/"}, "ancestor": None}, inner]}

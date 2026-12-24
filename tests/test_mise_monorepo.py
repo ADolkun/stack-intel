@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import pytest
 from doc_config import doc_config
@@ -18,7 +17,7 @@ from fake_repo_files import repo_files_on_disk
 
 from stack_intel.doc_refs import build_report
 
-ALL_DOCS: dict[str, Any] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 FILE_TASK = "#!/bin/sh\ntrue\n"
 
 

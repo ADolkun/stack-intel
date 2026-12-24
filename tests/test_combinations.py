@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import combinations as combined
 import pytest
@@ -54,7 +53,7 @@ def test_combined_wrappers_neither_crash_the_scan_nor_give_false_rows(
     stopped = [f"{p}: {v.error}" for p, v in zip(programs, verdicts, strict=True) if not v.runs]
     assert len(stopped) <= len(programs) // 100, stopped[:5]
     failing = [(p, v) for p, v in zip(programs, verdicts, strict=True) if v.failed]
-    ways: dict[tuple[str, str], list[Any]] = {}
+    ways: dict[tuple[str, str], list[tuple[combined.Program, combined.Verdict]]] = {}
     for program, verdict in failing:
         for way in verdict.failed.items():
             ways.setdefault(way, []).append((program, verdict))

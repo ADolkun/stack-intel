@@ -379,7 +379,7 @@ def test_tool_schemas_advertise_enums_bounds_and_defaults() -> None:
     ],
 )
 def test_schema_violations_reach_the_client_as_the_invalid_argument_body(
-    server: SimpleNamespace, tool: str, args: dict[str, Any], argument: str
+    server: SimpleNamespace, tool: str, args: dict[str, object], argument: str
 ) -> None:
     """A value the schema refuses gets the documented error body, in JSON when
     asked for, with isError and before any analysis runs.
@@ -1618,7 +1618,7 @@ def test_status_counts_report_an_internal_error_per_analyzer(
     lands in counts_errors for that analyzer, beside the other's counts.
     """
 
-    def broken() -> dict[str, Any]:
+    def broken() -> dict[str, object]:
         raise KeyError("summary")
 
     monkeypatch.setattr(server.rt, "get_routes", broken)

@@ -98,7 +98,7 @@ def commit(repo: Path) -> None:
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
 
 
-def doc_check(repo: Path, config_file: Path, capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+def doc_check(repo: Path, config_file: Path, capsys: pytest.CaptureFixture[str]) -> list[dict[str, object]]:
     capsys.readouterr()
     cli.main(["doc-check", "--json", "--repo-root", str(repo), "--config", str(config_file)])
     report = json.loads(capsys.readouterr().out)
@@ -120,7 +120,7 @@ def assert_doc_check_agrees(
     backend: BackendConfig | None,
     prefixes: tuple[str, ...] = (),
     readme: str | None = None,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     """With ``readme`` (when given) committed, ``init --yes`` writes a config under which ``doc-check``
     reports exactly what it reports under the right config, and ``config-check`` passes.
     """

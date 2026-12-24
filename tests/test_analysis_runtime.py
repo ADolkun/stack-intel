@@ -318,7 +318,7 @@ def _record_matched_models(rt: analysis_runtime.AnalysisRuntime, fakes: FakeAnal
     serials: list[int] = []
     build = fakes.build_routes
 
-    def build_in(model: FakeModel, scan: tuple[str, int]) -> dict[str, Any]:
+    def build_in(model: FakeModel, scan: tuple[str, int]) -> dict[str, object]:
         serials.append(model.serial)
         return build(model, scan)
 
@@ -1658,7 +1658,7 @@ def test_status_right_after_an_edit_keeps_the_caches_it_built(repo: Path, fakes:
 def test_git_sha_hides_the_console_window_on_windows(
     repo: Path, fakes: FakeAnalyzers, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: dict[str, Any] = {}
+    seen: dict[str, object] = {}
 
     def fake_run(args: list[str], **kwargs: object) -> CompletedProcess[str]:
         seen.update(kwargs)
