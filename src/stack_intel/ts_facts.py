@@ -585,7 +585,7 @@ def _name_kind(name: str) -> str:
     return name[start:] if start >= 0 else Path(name).suffix
 
 
-def _fact(reader: str, source: SourceFile) -> Fact:
+def _fact(reader: str, source: SourceFile) -> Fact[FileFacts]:
     """The helper parses a file by its name's kind, so each kind has its own rows."""
     return Fact(f"{reader} name={_name_kind(source.path.name)}", FileFacts)
 

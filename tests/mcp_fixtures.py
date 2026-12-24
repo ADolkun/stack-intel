@@ -23,6 +23,7 @@ from stack_intel import analysis_runtime, doc_rules, problems
 from stack_intel.code_paths import SourceFile
 from stack_intel.config import BackendConfig, Config, ConfigFile, FrontendConfig, load_config
 from stack_intel.doc_rules import DocRefsConfig
+from stack_intel.jsx_usage import JsxUsage
 from stack_intel.repo_files import RepoFiles
 from stack_intel.result_types import (
     BackendRouteRow,
@@ -437,7 +438,7 @@ class FakeCandidate:
 
 @dataclass
 class FakeSymbolResult:
-    candidates: list[object]
+    candidates: list[Any]
     complete: bool = True
     problems: list[object] = field(default_factory=list)
     frontend_problem: Any = None
@@ -542,11 +543,11 @@ class FakeAnalyzers:
         self._count("make_facts_cache")
         return self.facts
 
-    def find_jsx_usage(self, component: str, root: Path, **kwargs: Any) -> list[FakeUsage]:
+    def find_jsx_usage(self, component: str, root: Path, **kwargs: Any) -> list[JsxUsage]:
         self._count("find_jsx_usage")
         self.jsx_calls.append({"component": component, "root": root, **kwargs})
         kwargs["problems"].extend(self.jsx_problems)
-        return list(self.usages)
+        return cast("list[JsxUsage]", list(self.usages))
 
     def make_symbol_index(self, repo_root: Path, facts: Any, layout: SymbolLayout, clock: Callable[[], int]) -> Any:
         self._count("make_symbol_index")

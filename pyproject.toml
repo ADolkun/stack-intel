@@ -117,7 +117,7 @@ ignore = [
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
     # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
-    "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001", "ARG002",
+    "A002", "ARG001", "ARG002",
     "ARG005", "BLE001", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806",
     "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW1510", "PLW2901",
     "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
@@ -128,7 +128,7 @@ ignore = [
 # The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
 # them unused.
 external = [
-    "C90", "PLR09", "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001",
+    "C90", "PLR09", "A002", "ARG001",
     "ARG002", "ARG005", "BLE001", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802",
     "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW1510", "PLW2901",
     "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
@@ -162,22 +162,19 @@ search-path = ["src", "tests"]
 enabled-ignores = []
 
 [tool.pyrefly.errors]
-# The preset's kinds for a missing annotation or type argument, not met yet.
-implicit-any-parameter = false
-implicit-any-type-argument = false
-implicit-any-empty-container = false
-implicit-any-lambda = false
 # "error", not `true`: `true` keeps a kind's own level, and `unreachable`'s is a hint, which fails nothing.
 redundant-cast = "error"
 unreachable = "error"
 not-required-key-access = "error"
 
-# A test that reads a key that is not there fails, which is what it is for.
+# A test that reads a key that is not there fails, which is what it is for. A test's lambda stands in for a function
+# whose types are written where it is defined.
 [[tool.pyrefly.sub-config]]
 matches = "tests/**"
 
 [tool.pyrefly.sub-config.errors]
 not-required-key-access = false
+implicit-any-lambda = false
 
 # The oracle runs in the analyzed app's interpreter, down to Python 3.10, which has no `typing.override`. It also
 # records an app's routes by replacing `APIRouter`'s methods, with `*args, **kwargs` wrappers that strict callable

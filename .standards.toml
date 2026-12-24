@@ -18,13 +18,12 @@ reason = "A test that reads a key that is not there fails, which is what it is f
 # Old lines count too. These are the rules they do not meet yet; a change deletes a rule once the whole tree meets it.
 [old_lines]
 may_miss = [
-    "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001", "ARG002",
+    "A002", "ARG001", "ARG002",
     "ARG005", "BLE001", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802",
     "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW1510", "PLW2901",
     "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
     "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
     "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "RUF100", "S102", "S104", "S105", "S110", "S302", "S310",
     "S506", "S607", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300",
-    "TRY301", "implicit-any-empty-container", "implicit-any-lambda", "implicit-any-parameter",
-    "implicit-any-type-argument",
+    "TRY301",
 ]

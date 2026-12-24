@@ -102,11 +102,12 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, cast
 
 if TYPE_CHECKING:
     from importlib.metadata import Distribution
-    from typing import NotRequired, Protocol, TypedDict
+    from typing import Protocol, TypedDict
 
     from fastapi import APIRouter, FastAPI
     from fastapi.dependencies.models import Dependant
     from starlette.routing import BaseRoute, Route, WebSocketRoute
+    from typing_extensions import NotRequired
 
     class _ServedRoute(Protocol):
         """An API route as served: the route itself, or from FastAPI 0.137 its route context."""
