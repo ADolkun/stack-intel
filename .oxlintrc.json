@@ -1,0 +1,14 @@
+{
+  "plugins": ["eslint", "oxc", "unicorn", "typescript", "import", "node", "promise"],
+  "categories": { "correctness": "error", "suspicious": "error" },
+  "env": { "node": true },
+  "rules": {
+    // The helper's walks keep short names across scopes, and small closures where they are used.
+    "no-shadow": "off",
+    "unicorn/consistent-function-scoping": "off",
+    // `toSorted` is newer than the oldest Node.js the helper runs on.
+    "unicorn/no-array-sort": "off",
+    // A `then` that ends its chain returns nothing to anyone.
+    "promise/always-return": ["error", { "ignoreLastCallback": true }]
+  }
+}

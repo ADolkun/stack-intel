@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "The linter of this repository's .cjs files, held apart so that the repository root has no package.json.",
+  "devDependencies": {
+    "oxlint": ">=1.99.0"
+  }
+}
