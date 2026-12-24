@@ -768,7 +768,10 @@ def removed_commands(
         if change.status != "D":
             try:
                 data = read_file_bytes(repo_root / change.path)
-            except OSError:
+            except OSError as exc:
+                limitations.append(
+                    limit("definitions_not_read", f"{change.path} could not be read ({exc})", change.path)
+                )
                 continue
             after = _definition_names(change.path, data)
             if after is None or not after[1]:

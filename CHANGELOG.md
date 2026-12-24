@@ -7,6 +7,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ## Unreleased
 
 - `pydantic` is now a declared dependency (`>=2.12.0`, the floor `mcp` already asks for): the server imports it, and it arrived only through `mcp`.
+- `doc-impact` reports `definitions_not_read` for a changed Makefile, `package.json` or mise config it cannot read, such as a staged one deleted from the work tree. It passed over the file silently, so a removed command went unreported with nothing to say so.
 
 ## 0.3.0rc10 - 2026-12-23
 

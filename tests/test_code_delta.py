@@ -152,3 +152,16 @@ def test_an_unreadable_work_tree_python_file_keeps_its_limitation_and_its_remove
         "message": "backend/svc/main.py could not be read (denied)",
     }
     assert delta.fragments == {"/api/old": "backend/svc/main.py"}
+
+
+def test_a_command_file_missing_from_the_work_tree_is_reported_not_passed_over(repo: Path, config: Config) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    _put(repo, "Makefile", "build:\n\techo b\n")
+    _git(repo, "add", "Makefile")
+    (repo / "Makefile").unlink()
+    changes = git_history.changed_files(repo, git_history.Scope("staged", base))
+    assert changes is not None
+    delta = doc_impact_facts.code_delta(repo, config, changes, base, _unavailable)
+    (limitation,) = delta.limitations
+    assert (limitation["kind"], limitation["file"]) == ("definitions_not_read", "Makefile")
+    assert limitation["message"].startswith("Makefile could not be read (")
