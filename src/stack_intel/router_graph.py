@@ -1111,7 +1111,7 @@ class _Builder:
             self._frame_keys[frame.key] = found
         return found
 
-    def key(self, module: str, event: Event, frame: _Frame | None, executed: bool) -> _ExecKey:
+    def key(self, module: str, event: Event, frame: _Frame | None, executed: bool) -> _ExecKey:  # noqa: FBT001 -- its callers pass it by position
         """Execution key of an event: keys compare in the order the events run."""
         if not executed or event.context.lazy or self._origin(module, frame) in self._lazy_imports:
             return (INF, 1, module, event.seq)
@@ -2313,7 +2313,13 @@ class _Builder:
         )
 
     def _edges(
-        self, module: str, parent: _Node, event: IncludeCall, frame: _Frame | None, executed: bool, key: _ExecKey
+        self,
+        module: str,
+        parent: _Node,
+        event: IncludeCall,
+        frame: _Frame | None,
+        executed: bool,  # noqa: FBT001 -- its callers pass it by position
+        key: _ExecKey,
     ) -> list[_Edge]:
         mod = self.sources.module(module)
         file = mod.rel if mod else module

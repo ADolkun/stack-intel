@@ -236,7 +236,7 @@ class ValueEvaluator:
             return False
         return self.sources.scope(module).escaped(name, at, node) or self.sources.escaped_elsewhere(module, name)
 
-    def _binding_targets(self, module: str, name: str, binding: Binding) -> list[Target]:
+    def _binding_targets(self, module: str, name: str, binding: Binding) -> list[Target]:  # noqa: PLR0911 -- one return per kind of binding
         kind = binding.kind
         if kind in ("def", "class"):
             return [Def(module, name, binding.node)]

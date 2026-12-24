@@ -811,7 +811,7 @@ def _pair(data: object) -> tuple[object, object]:
 
 
 @functools.cache
-def decoder(tp: object) -> Decoder:
+def decoder(tp: object) -> Decoder:  # noqa: C901, PLR0911 -- one branch per type the codec has a form for
     """The function that turns ``encoder(tp)``'s output back into a ``tp``. Raises
     ``TypeError`` for a type the store has no form for, when it is built.
     """
@@ -900,7 +900,7 @@ def _typed[T](kind: type[T], value: object) -> T:
 
 
 @functools.cache
-def encoder(tp: object) -> Encoder:
+def encoder(tp: object) -> Encoder:  # noqa: C901, PLR0911 -- one branch per type the codec has a form for
     """The function that writes a ``tp`` in the form ``decoder(tp)`` reads,
     or raises one of ``DECODE_ERRORS`` for a value that is not exactly a ``tp``.
     """

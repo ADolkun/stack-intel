@@ -429,7 +429,7 @@ def _decode_problem(_data: object, _nodes: _Nodes) -> object:
 
 
 @functools.cache
-def _codec(tp: object) -> tuple[_Encode, _Decode]:
+def _codec(tp: object) -> tuple[_Encode, _Decode]:  # noqa: C901, PLR0911 -- one branch per type the codec has a form for
     """The encoder and decoder of a ``tp``, each checking every value it meets
     against the type declared for it. Raises ``TypeError`` for a type without one.
     """

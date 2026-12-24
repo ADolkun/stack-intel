@@ -582,7 +582,10 @@ def _library_of(endpoint: Callable[..., object], installed: _Installed | None) -
 
 
 def _layered_dependants(
-    route: _ServedRoute, endpoint: Callable[..., object], n_app: int, is_ws: bool
+    route: _ServedRoute,
+    endpoint: Callable[..., object],
+    n_app: int,
+    is_ws: bool,  # noqa: FBT001 -- its callers pass it by position
 ) -> list[tuple[Dependant, str]]:
     """The route's dependants with the layer each comes from: ``app``, ``router``,
     ``route decorator`` (``unknown`` when stacked decorators leave it ambiguous)
@@ -609,7 +612,10 @@ def _layered_dependants(
 
 
 def _route_dependencies(
-    route: _ServedRoute, endpoint: Callable[..., object], n_app: int, is_ws: bool
+    route: _ServedRoute,
+    endpoint: Callable[..., object],
+    n_app: int,
+    is_ws: bool,  # noqa: FBT001 -- its callers pass it by position
 ) -> tuple[list[_DepTree], list[_DepTree]]:
     """The route's dependency layers (app, router, decorator) and its parameters'
     dependencies, each a tree, in FastAPI's order.
@@ -685,7 +691,7 @@ class _IncludeSites:
             *args: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
             **kwargs: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
         ) -> None:
-            sites.record(sys._getframe(1), cast("APIRouter", args[0] if args else kwargs.get("router")))
+            sites.record(sys._getframe(1), cast("APIRouter", args[0] if args else kwargs.get("router")))  # noqa: SLF001 -- the one way to the caller's frame
             return original(router, *args, **kwargs)
 
         routing.APIRouter.include_router = include_router
