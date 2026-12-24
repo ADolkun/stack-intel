@@ -687,7 +687,11 @@ def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileCh
                 runner = "just" if is_just_file(path) else "task"
                 before = blobs.of(change) if path == old_path and change.status != "A" else None
                 after = None if path in gone else _read_or_none(repo_root / path)
-                for name, how in _changed_declarations(path, before, after).items():
+                if after is None and path not in gone:
+                    found = dict.fromkeys(_runner_declarations(path, before) or {}, "unread")
+                else:
+                    found = _changed_declarations(path, before, after)
+                for name, how in found.items():
                     out.setdefault((runner if how == "changed" else f"{runner} {how}", name), path)
     cargo.aliases()
     out.update({("cargo", name): path for name, path in cargo.names.items()})
@@ -761,8 +765,11 @@ def removed_commands(
         old = blobs.of(change)
         if old is None:
             continue
-        before = _definition_names(change.old_path or change.path, old)
+        old_path = change.old_path or change.path
+        before = _definition_names(old_path, old)
         if before is None:
+            if is_definition_file(old_path):
+                limitations.append(limit("definitions_not_read", f"{change.path} could not be parsed", change.path))
             continue
         now: frozenset[tuple[str, str]] = frozenset()
         if change.status != "D":
@@ -774,6 +781,8 @@ def removed_commands(
                 )
                 continue
             after = _definition_names(change.path, data)
+            if after is None:
+                limitations.append(limit("definitions_not_read", f"{change.path} could not be parsed", change.path))
             if after is None or not after[1]:
                 continue
             now = after[0]

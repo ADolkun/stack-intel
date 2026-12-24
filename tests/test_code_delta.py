@@ -165,3 +165,52 @@ def test_a_command_file_missing_from_the_work_tree_is_reported_not_passed_over(r
     (limitation,) = delta.limitations
     assert (limitation["kind"], limitation["file"]) == ("definitions_not_read", "Makefile")
     assert limitation["message"].startswith("Makefile could not be read (")
+
+
+def _staged_delta(repo: Path, config: Config) -> doc_impact_facts.CodeDelta:
+    base = _git(repo, "rev-parse", "HEAD")
+    changes = git_history.changed_files(repo, git_history.Scope("staged", base))
+    assert changes is not None
+    return doc_impact_facts.code_delta(repo, config, changes, base, _unavailable)
+
+
+@pytest.mark.parametrize(
+    ("file", "before", "after"),
+    [
+        ("package.json", json.dumps(PACKAGE), '{"scripts": {"build": "vite build",}}'),
+        ("package.json", "{", json.dumps(PACKAGE)),
+        ("mise.toml", '[tasks.build]\nrun = "echo b"\n', "[tasks.build\n"),
+    ],
+    ids=["package-json-after", "package-json-base", "mise-after"],
+)
+def test_a_command_file_that_cannot_be_parsed_is_reported_not_passed_over(
+    repo: Path, config: Config, file: str, before: str, after: str
+) -> None:
+    _put(repo, file, before)
+    _git(repo, "add", file)
+    _git(repo, "commit", "-qm", "base", "--allow-empty")
+    _put(repo, file, after)
+    _git(repo, "add", file)
+    (limitation,) = _staged_delta(repo, config).limitations
+    assert (limitation["kind"], limitation["file"], limitation["message"]) == (
+        "definitions_not_read",
+        file,
+        f"{file} could not be parsed",
+    )
+
+
+@pytest.mark.parametrize(
+    ("file", "text", "runner"),
+    [("justfile", "build:\n\techo b\n", "just"), ("Taskfile.yml", "version: '3'\ntasks:\n  build: echo b\n", "task")],
+)
+def test_a_runner_file_missing_from_the_work_tree_is_unread_not_emptied(
+    repo: Path, config: Config, file: str, text: str, runner: str
+) -> None:
+    _put(repo, file, text)
+    _git(repo, "add", file)
+    _git(repo, "commit", "-qm", "base")
+    _put(repo, file, text.replace("echo b", "echo c"))
+    _git(repo, "add", file)
+    (repo / file).unlink()
+    commands = _staged_delta(repo, config).commands
+    assert [(c.runner, c.name) for c in commands] == [(f"{runner} unread", "build")]
