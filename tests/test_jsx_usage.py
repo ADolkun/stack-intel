@@ -15,13 +15,15 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import get_args
+from typing import Any, Unpack, get_args
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, MINIMAL_CONFIG, git_init
+from typing_extensions import TypedDict
 
 from stack_intel import code_paths, jsx_usage, ts_bridge, ts_facts
 from stack_intel.oracles import compare_facts
+from stack_intel.problems import Problem
 
 ORACLE = Path(compare_facts.__file__).parent / "jsx_oracle.cjs"
 
@@ -564,25 +566,31 @@ EDGES = {
 FIXTURES = {**SYN, **REAL, **BEHAVIOUR, **EDGES}
 
 
+class FindOptions(TypedDict, total=False, closed=True):
+    include_tests: bool
+    include_self_close: bool
+
+
 @dataclass
 class JsxTree:
     repo: Path
     facts: ts_facts.FactsCache
     toolchain: ts_bridge.Toolchain
 
-    def find(self, case: str, name: str, **kwargs) -> list[jsx_usage.JsxUsage]:
-        problems: list = kwargs.pop("problems", [])
+    def find(
+        self, case: str, name: str, *, problems: list[Problem] | None = None, **kwargs: Unpack[FindOptions]
+    ) -> list[jsx_usage.JsxUsage]:
         return jsx_usage.find_jsx_usage(
             name,
             Path("frontend") / case,
             facts=self.facts,
             frontend_root="frontend",
             repo_root=self.repo,
-            problems=problems,
+            problems=[] if problems is None else problems,
             **kwargs,
         )
 
-    def rows(self, case: str, name: str, *fields: str, **kwargs) -> list[tuple]:
+    def rows(self, case: str, name: str, *fields: str, **kwargs: Unpack[FindOptions]) -> list[tuple[object, ...]]:
         return [tuple(getattr(u, f) for f in fields) for u in self.find(case, name, **kwargs)]
 
 
@@ -602,7 +610,7 @@ def jsx_tree(typescript_toolchain: ts_bridge.Toolchain, tmp_path_factory: pytest
     _write_tree(repo, FIXTURES)
     facts = ts_facts.FactsCache(repo, lambda: typescript_toolchain)
     # One helper run reads the whole tree; every query after it is a cache hit.
-    problems: list = []
+    problems: list[Problem] = []
     files = code_paths.iter_source_files(repo / "frontend", code_paths.JSX_SUFFIXES, repo, problems)
     facts.facts_for(files)
     assert facts.stats()["helper_runs"] == 1
@@ -636,7 +644,7 @@ def test_jsx_fixtures_equal_the_typescript_oracle(jsx_tree: JsxTree, tmp_path: P
         timeout=120,
     )
     oracle = json.loads(out.read_text(encoding="utf-8"))
-    problems: list = []
+    problems: list[Problem] = []
     rows = jsx_usage.all_jsx_elements(
         Path("frontend"),
         facts=jsx_tree.facts,
@@ -694,7 +702,9 @@ def test_jsx_fixtures_equal_the_typescript_oracle(jsx_tree: JsxTree, tmp_path: P
         ("edges/utf16le.tsx", "A24", (1, 19, "X24")),
     ],
 )
-def test_edge_corpus_lines_columns_and_parents(jsx_tree: JsxTree, case: str, tag: str, expected: tuple) -> None:
+def test_edge_corpus_lines_columns_and_parents(
+    jsx_tree: JsxTree, case: str, tag: str, expected: tuple[int, int, str | None]
+) -> None:
     found = [(u.line, u.column, u.parent_function) for u in jsx_tree.find("edges", tag) if u.file == f"frontend/{case}"]
     assert found == [expected]
 
@@ -902,7 +912,7 @@ def test_find_jsx_usage_parent_function_forms(jsx_tree: JsxTree) -> None:
     assert parents == ["Typed", "Annotated", "handleOpen", "Forwarded", None]
 
 
-TRICKY = {
+TRICKY: dict[str, tuple[str, str, list[tuple[object, ...]]]] = {
     "separators": ("tricky/separators.tsx", "Widget", [(1, "Card"), (2, "Row"), (3, "Frag"), (4, None), (5, None)]),
     "type_arguments_in_tags": ("tricky/typeargs-page.tsx", "Widget", [(3, "Page")]),
     "type_arguments_presets": ("tricky/typeargs-presets.tsx", "Widget", [(2, None)]),
@@ -1066,7 +1076,7 @@ def test_find_jsx_usage_syntax_errors_are_diagnostics_not_fatal(
         typescript_toolchain,
         {"good.tsx": "function Page() { return <Widget />; }\n", "bad.tsx": "function Bad() { return <Widget>; }\n"},
     )
-    problems: list = []
+    problems: list[Problem] = []
     usages = tree.find(".", "Widget", problems=problems)
     assert [(u.file, u.parent_function) for u in usages] == [("frontend/bad.tsx", "Bad"), ("frontend/good.tsx", "Page")]
     assert [(p.kind, p.file, p.step) for p in problems] == [
@@ -1087,7 +1097,7 @@ def test_find_jsx_usage_reports_unreadable_files_and_keeps_going(
     locked = tmp_path / "frontend" / "locked.tsx"
     locked.chmod(0)
     try:
-        problems: list = []
+        problems: list[Problem] = []
         usages = tree.find(".", "Widget", problems=problems)
     finally:
         locked.chmod(0o644)
@@ -1102,7 +1112,9 @@ def test_find_jsx_usage_extract_failures_are_diagnostics(tmp_path: Path) -> None
     """A file the helper could not analyze is reported by name and step; the rest still count."""
     toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", Path("/ts"), "7.1.2", "env", "7.1.2", None, ())
 
-    def helper(toolchain, mode, request, *, timeout_s):
+    def helper(
+        toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
+    ) -> dict[str, object]:
         files = []
         for path in request["files"]:
             ok = path.endswith("good.tsx")
@@ -1125,14 +1137,14 @@ def test_find_jsx_usage_extract_failures_are_diagnostics(tmp_path: Path) -> None
                     ]
                     if ok
                     else [],
-                    "decls": [],
+                    "decls": list[object](),
                 }
             )
         return {"protocol": 1, "mode": "facts", "facts_schema": 1, "files": files}
 
     _write_tree(tmp_path, {"good.tsx": "x", "bad.tsx": "x"})
     facts = ts_facts.FactsCache(tmp_path, lambda: toolchain, run_helper=helper)
-    problems: list = []
+    problems: list[Problem] = []
     usages = jsx_usage.find_jsx_usage(
         "Widget", Path("frontend"), facts=facts, frontend_root="frontend", repo_root=tmp_path, problems=problems
     )
@@ -1203,7 +1215,7 @@ def test_find_jsx_usage_raises_when_the_toolchain_is_unavailable(tmp_path: Path)
     assert info.value.problem.missing == "cache/ts/node_modules/typescript/package.json"
 
 
-def _cli(repo: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+def _cli(repo: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "stack_intel.cli", "dump", "jsx", "--repo-root", str(repo), *args],
         capture_output=True,

@@ -10,6 +10,8 @@ parameter dependencies, closures and ``redirect_slashes``. A case in
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from fastapi_fixtures import OracleResults
 
@@ -19,14 +21,14 @@ from stack_intel.oracles.fastapi_dependency_cases import DEPENDENCY_CASES, INEXA
 from stack_intel.result_types import DiResult
 
 
-def _runtime(results, case_id: str) -> dict:
+def _runtime(results: OracleResults, case_id: str) -> dict[str, Any]:
     case = results.results["cases"].get(case_id)
     assert case is not None, f"oracle produced no result for {case_id}"
     assert "error" not in case, f"{case_id}: FastAPI could not import the case ({case['error']})"
     return case
 
 
-def _routes(results, case_id: str) -> dict[tuple[str, str], dict]:
+def _routes(results: OracleResults, case_id: str) -> dict[tuple[str, str], dict[str, Any]]:
     return {(r["method"], r["path"]): r for r in _runtime(results, case_id)["routes"]}
 
 
@@ -37,7 +39,7 @@ def _short(dep_id: str) -> str:
 _DI_CACHE: dict[str, DiResult] = {}
 
 
-def _di(results, case_id: str) -> DiResult:
+def _di(results: OracleResults, case_id: str) -> DiResult:
     if case_id not in _DI_CACHE:
         from stack_intel import router_graph
 
@@ -135,11 +137,11 @@ def test_di_displays_instances_factories_and_aliases(fastapi_oracle_results: Ora
     assert factory["sub_deps"] == ["case_d02.core.policy:get_policy_context"]
 
 
-def _runtime_sub_deps(results, case_id: str) -> dict[str, set[tuple[str, ...]]]:
+def _runtime_sub_deps(results: OracleResults, case_id: str) -> dict[str, set[tuple[str, ...]]]:
     """id -> every distinct list of direct sub-dependency ids FastAPI built for it."""
     out: dict[str, set[tuple[str, ...]]] = {}
 
-    def visit(node: dict) -> None:
+    def visit(node: dict[str, Any]) -> None:
         subs = tuple(dict.fromkeys(s["id"] for s in node["sub"]))
         out.setdefault(node["id"], set()).add(subs)
         for sub in node["sub"]:

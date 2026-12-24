@@ -8,6 +8,8 @@ import tarfile
 import tomllib
 import zipfile
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -15,7 +17,7 @@ CHECKOUT = Path(__file__).resolve().parent.parent
 SCRIPT = CHECKOUT / "scripts" / "build_locked.py"
 
 
-def _load():
+def _load() -> ModuleType:
     spec = importlib.util.spec_from_file_location("build_locked", SCRIPT)
     assert spec is not None
     assert spec.loader is not None
@@ -28,9 +30,9 @@ def _load():
 build_locked = _load()
 
 
-def _runtime_closure(lock: dict) -> dict[str, set[str]]:
+def _runtime_closure(lock: dict[str, Any]) -> dict[str, set[str]]:
     """Name to versions of every package stack-intel needs at runtime, walked from uv.lock's graph."""
-    packages: dict[str, list[dict]] = {}
+    packages: dict[str, list[dict[str, Any]]] = {}
     for package in lock["package"]:
         packages.setdefault(package["name"], []).append(package)
     (root,) = packages["stack-intel"]

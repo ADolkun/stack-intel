@@ -368,7 +368,7 @@ def test_a_go_import_of_another_package_is_fine() -> None:
     )
 
 
-CLICK_NAMES = [
+CLICK_NAMES: list[tuple[str, list[str]]] = [
     ('import click\n@click.option("--a", envvar="A_VAR")\ndef f(a): ...\n', ["A_VAR"]),
     ('import click\n@click.option("--a", envvar=["A", "B"])\ndef f(a): ...\n', ["A", "B"]),
     ('import click\n@click.argument("a", envvar=("A", "B"))\ndef f(a): ...\n', ["A", "B"]),

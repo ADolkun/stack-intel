@@ -12,9 +12,10 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Literal, NoReturn, cast
+from types import ModuleType, SimpleNamespace
+from typing import Any, Literal, NoReturn, Unpack, cast
 
 import mcp_fixtures
 import pytest
@@ -32,6 +33,7 @@ from mcp_fixtures import (
     FakeCandidate,
     FakeSymbolResult,
     FakeUsage,
+    RuntimeOptions,
     backend_side,
     config_toml,
     dep,
@@ -51,6 +53,7 @@ from mcp_fixtures import (
     write,
     write_config,
 )
+from typing_extensions import TypedDict
 
 from stack_intel import analysis_runtime, library_capture, loaded_code, presenters, problems, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
@@ -69,7 +72,9 @@ GET_DB = "service_backend.core.database:get_db"
 PERM = "service_backend.core.auth:require_permission"
 
 
-def _server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs) -> SimpleNamespace:
+def _server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs: Unpack[RuntimeOptions]
+) -> SimpleNamespace:
     fakes = FakeAnalyzers()
     repo = make_repo(tmp_path / "repo")
     rt = make_runtime(repo, fakes, **runtime_kwargs)
@@ -82,7 +87,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return _server(tmp_path, monkeypatch)
 
 
-def j(text: str) -> dict:
+def j(text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
@@ -154,7 +159,7 @@ def _copy_package(tmp_path: Path) -> Path:
     return site
 
 
-def _run_probe(script: str, site: Path, *args: str) -> dict:
+def _run_probe(script: str, site: Path, *args: str) -> dict[str, Any]:
     proc = subprocess.run(
         [sys.executable, "-c", script, str(site), *args],
         capture_output=True,
@@ -306,7 +311,7 @@ def _text(result: CallToolResult) -> str:
     return item.text
 
 
-def _call_over_the_wire(tool: str, arguments: dict) -> CallToolResult:
+def _call_over_the_wire(tool: str, arguments: dict[str, Any]) -> CallToolResult:
     """One tool call through a connected in-memory client, as a real client sees it."""
 
     async def call() -> CallToolResult:
@@ -374,7 +379,7 @@ def test_tool_schemas_advertise_enums_bounds_and_defaults() -> None:
     ],
 )
 def test_schema_violations_reach_the_client_as_the_invalid_argument_body(
-    server: SimpleNamespace, tool: str, args: dict, argument: str
+    server: SimpleNamespace, tool: str, args: dict[str, object], argument: str
 ) -> None:
     """A value the schema refuses gets the documented error body, in JSON when
     asked for, with isError and before any analysis runs.
@@ -449,7 +454,9 @@ def test_schema_refusals_list_the_allowed_values_and_missing_arguments(server: S
         (lambda: mcp_server.doc_refs(route="FETCH /x", output_format="json"), "route"),
     ],
 )
-def test_invalid_arguments_are_rejected_before_analysis(server: SimpleNamespace, call, argument: str) -> None:
+def test_invalid_arguments_are_rejected_before_analysis(
+    server: SimpleNamespace, call: Callable[[], str], argument: str
+) -> None:
     """Direct calls skip pydantic, so the tools validate in-function first."""
     payload = j(call())
     assert payload["error"] == "invalid_argument"
@@ -1100,7 +1107,7 @@ def test_status_renders_a_lock_and_a_capture_nested_past_the_parsers(
     node: dict[str, Any] = {"id": "lib:x"}
     for _ in range(1200):
         node = {"id": "lib:x", "sub": [node]}
-    capture = {
+    capture: dict[str, object] = {
         "format": 1,
         "app": "service_backend.main:app",
         "distributions": {"lib": "1"},
@@ -1561,7 +1568,9 @@ def test_refresh_with_a_frontend_reports_matched_counts(server: SimpleNamespace)
     assert j(mcp_server.refresh(output_format="json"))["frontend_problem"] is None
 
 
-def test_route_match_query_replies_share_one_key_set(server: SimpleNamespace, no_toolchain_server_factory) -> None:
+def test_route_match_query_replies_share_one_key_set(
+    server: SimpleNamespace, no_toolchain_server_factory: Callable[[], ModuleType]
+) -> None:
     server.fakes.routes = routes_result([pair("/a", "a", "fa")], backend_only=[backend_side("GET", "/b", "b")])
     hit = j(mcp_server.route_match(path="/a", output_format="json"))
     orphan = j(mcp_server.route_match(path="/b", output_format="json"))
@@ -1571,8 +1580,8 @@ def test_route_match_query_replies_share_one_key_set(server: SimpleNamespace, no
 
 
 @pytest.fixture
-def no_toolchain_server_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    def make():
+def no_toolchain_server_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], ModuleType]:
+    def make() -> ModuleType:
         _server(tmp_path / "nt", monkeypatch, toolchain_available=False)
         return mcp_server
 
@@ -1609,7 +1618,7 @@ def test_status_counts_report_an_internal_error_per_analyzer(
     lands in counts_errors for that analyzer, beside the other's counts.
     """
 
-    def broken() -> dict:
+    def broken() -> dict[str, object]:
         raise KeyError("summary")
 
     monkeypatch.setattr(server.rt, "get_routes", broken)
@@ -1684,7 +1693,11 @@ def list_orders():
 
 
 def _orphan_server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain, frontend: dict[str, str], backend_extra=None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typescript_toolchain: ts_bridge.Toolchain,
+    frontend: dict[str, str],
+    backend_extra: dict[str, str] | None = None,
 ) -> None:
     """A real repo (a git work tree) analyzed by the real analyzers behind the tools."""
     hermetic_git(monkeypatch, tmp_path / "home")
@@ -2030,7 +2043,9 @@ def test_a_router_class_that_changes_registration_bounds_no_route_figure(
     assert "⚠" not in mcp_server.route_match(path="/items"), "a found match makes no claim of absence"
 
 
-def _doc_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs) -> SimpleNamespace:
+def _doc_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs: Unpack[RuntimeOptions]
+) -> SimpleNamespace:
     s = _server(tmp_path, monkeypatch, **runtime_kwargs)
     doc_lookup_repo(s.repo)
     s.fakes.di = di_result(routes=[doc_lookup_route()])
@@ -2043,7 +2058,7 @@ def docs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return _doc_server(tmp_path, monkeypatch)
 
 
-_DOC_REFS_INVALID = [
+_DOC_REFS_INVALID: list[tuple[dict[str, object], str, str | int | None]] = [
     ({}, "file", None),
     ({"file": "a.py", "symbol": "X"}, "symbol", "X"),
     ({"route": "/x", "doc": "docs/a.md"}, "doc", "docs/a.md"),
@@ -2066,7 +2081,7 @@ _DOC_REFS_INVALID = [
 
 @pytest.mark.parametrize(("arguments", "argument", "value"), _DOC_REFS_INVALID)
 def test_doc_refs_rejects_invalid_arguments_before_analysis(
-    docs: SimpleNamespace, arguments: dict, argument: str, value
+    docs: SimpleNamespace, arguments: dict[str, Any], argument: str, value: int | str | None
 ) -> None:
     payload = j(mcp_server.doc_refs(**arguments, output_format="json"))
     assert (payload["error"], payload["argument"], payload["value"]) == ("invalid_argument", argument, value)
@@ -2077,8 +2092,15 @@ def test_doc_refs_rejects_invalid_arguments_before_analysis(
     assert docs.fakes.calls == {}, "no analysis may run for an invalid argument"
 
 
+class DocQuery(TypedDict, total=False, closed=True):
+    file: str
+    route: str
+    symbol: str
+    doc: str
+
+
 def test_doc_refs_names_the_rule_an_argument_breaks(docs: SimpleNamespace) -> None:
-    def message(**arguments) -> str:
+    def message(**arguments: Unpack[DocQuery]) -> str:
         return j(mcp_server.doc_refs(**arguments, output_format="json"))["message"]
 
     assert message().endswith("give exactly one of file, route, symbol or doc.")
@@ -2268,7 +2290,7 @@ def _partial_server(
     return s
 
 
-NOT_CONFIGURED_CELLS = [
+NOT_CONFIGURED_CELLS: list[tuple[str, str, dict[str, str], list[str]]] = [
     ("frontend-only", "di_deps", {}, ["backend"]),
     ("docs-only", "di_reverse", {"dep_function": "get_db"}, ["backend"]),
     ("backend-only", "route_match", {}, ["frontend"]),
@@ -2285,7 +2307,12 @@ NOT_CONFIGURED_CELLS = [
 
 @pytest.mark.parametrize(("config", "tool", "arguments", "tables"), NOT_CONFIGURED_CELLS)
 def test_a_tool_whose_table_is_missing_answers_not_configured(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, tool: str, arguments: dict, tables: list[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: str,
+    tool: str,
+    arguments: dict[str, str],
+    tables: list[str],
 ) -> None:
     s = _partial_server(tmp_path, monkeypatch, config)
     fn = getattr(mcp_server, tool)
@@ -2337,7 +2364,7 @@ def test_a_missing_table_comes_before_the_interpreter_refusal(tmp_path: Path, mo
     ],
 )
 def test_a_tool_with_its_tables_is_unaffected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, tool: str, arguments: dict
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, tool: str, arguments: dict[str, str]
 ) -> None:
     _partial_server(tmp_path, monkeypatch, config)
     payload = j(getattr(mcp_server, tool)(**arguments, output_format="json"))

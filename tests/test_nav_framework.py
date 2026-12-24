@@ -205,12 +205,14 @@ def refs(name: str, **arguments: Any) -> str:
     return mcp_server.symbol_refs(name=name, **arguments)
 
 
-def nav_requests(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+def nav_requests(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The `nav` helper requests made from now on."""
     real = ts_bridge.run_helper
-    made: list[dict] = []
+    made: list[dict[str, object]] = []
 
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         if mode == "nav":
             made.append(request)
         return real(toolchain, mode, request, **arguments)
@@ -548,7 +550,7 @@ def test_two_answers_over_one_analysis_show_the_limitations_of_either() -> None:
 def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken() -> dict:
+    def broken() -> dict[str, object]:
         raise analysis_runtime.AnalysisFailed("di_map", "resolve dependencies", "boom")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_di", broken)
@@ -561,7 +563,7 @@ def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
 
 
 def test_a_captured_app_has_no_framework_lines_and_no_note(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def captured() -> dict:
+    def captured() -> dict[str, object]:
         raise analysis_runtime.NotAnalysed(".stack-intel/config.toml")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_di", captured)
@@ -585,7 +587,7 @@ def test_without_the_frontend_a_handler_says_its_calls_are_not_checked(
 
 
 def test_a_frontend_function_whose_routes_cannot_be_read_says_so(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken() -> dict:
+    def broken() -> dict[str, object]:
         raise analysis_runtime.AnalysisFailed("route_map", "match routes", "boom")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_routes", broken)
@@ -697,7 +699,9 @@ def test_consumers_when_the_toolchain_goes_after_the_routes_were_read(
 def test_a_wrapper_the_helper_cannot_prove_is_not_checked(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = ts_bridge.run_helper
 
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         response = real(toolchain, mode, request, **arguments)
         if mode == "nav":
             response["answers"][0]["engine"].append(["/elsewhere.ts", 1, 1, "getItem", True])
@@ -711,7 +715,9 @@ def test_a_wrapper_the_helper_cannot_prove_is_not_checked(repo: Path, monkeypatc
 
 
 def test_a_failed_batch_leaves_every_wrapper_not_checked(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         return {"status": "ok", "answers": []}
 
     held = tool_answers.current_runtime().get_routes()
@@ -1146,7 +1152,9 @@ def test_a_batch_whose_scan_ran_out_of_time_answers_each_definition_as_not_prove
 def test_a_batch_the_deadline_stops_keeps_the_answers_it_finished(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = ts_bridge.run_helper
 
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         response = real(toolchain, mode, request, **arguments)
         if mode == "nav":
             first = response["answers"][0]
@@ -1164,7 +1172,9 @@ def test_a_batch_the_deadline_stops_keeps_the_answers_it_finished(repo: Path, mo
 def test_a_stopped_batch_that_names_no_answers_leaves_every_wrapper_timed_out(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, str]:
         return {"status": "timeout", "detail": "opening the projects"}
 
     held = tool_answers.current_runtime().get_routes()
@@ -1192,7 +1202,7 @@ def test_the_helper_answers_a_batch_it_stops_with_the_answers_it_finished(
 
 def test_the_helper_refuses_an_empty_batch(repo: Path, typescript_toolchain: ts_bridge.Toolchain) -> None:
     toolchain = dataclasses.replace(typescript_toolchain, repo_root=repo)
-    request = {
+    request: dict[str, object] = {
         "frontendRoot": str(repo / "web"),
         "repoRoot": str(repo),
         "configs": [str(repo / "web/tsconfig.json")],

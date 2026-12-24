@@ -8,13 +8,16 @@ import ast
 import os
 import sys
 import textwrap
-from collections.abc import Callable
+from ast import Module
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Never, Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel import code_paths, problems, py_sources
-from stack_intel.backend_model import PyModule
+from stack_intel.backend_model import Binding, PyModule
 from stack_intel.py_sources import ModuleScope, PySources, module_name_for, resolve_relative, static_names
 
 
@@ -25,7 +28,11 @@ def write_tree(root: Path, files: dict[str, str]) -> None:
         path.write_text(textwrap.dedent(source).lstrip("\n"), encoding="utf-8")
 
 
-def load(tmp_path: Path, files: dict[str, str], package: str = "pkg", **kwargs) -> PySources:
+class SourcesOptions(TypedDict, total=False, closed=True):
+    clock: Callable[[], int]
+
+
+def load(tmp_path: Path, files: dict[str, str], package: str = "pkg", **kwargs: Unpack[SourcesOptions]) -> PySources:
     write_tree(tmp_path, files)
     return PySources(tmp_path, package, tmp_path, **kwargs).load()
 
@@ -63,7 +70,7 @@ def stmt_at(scope: ModuleScope, line: int) -> tuple[int, ast.AST]:
     raise AssertionError(f"no Name load on line {line}")
 
 
-def values(bindings) -> list[str]:
+def values(bindings: Sequence[Binding]) -> list[str]:
     return [ast.unparse(b.value) if b.value is not None else b.kind for b in bindings]
 
 
@@ -178,7 +185,9 @@ def test_any_other_per_file_error_is_analysis_failed(tmp_path: Path, monkeypatch
     write_tree(tmp_path, {"pkg/__init__.py": "", "pkg/a.py": "x = 1\n", "pkg/b.py": "y = 2\n"})
     real_parse = ast.parse
 
-    def flaky_parse(source, filename="<unknown>", *args, **kwargs):
+    def flaky_parse(
+        source: str, filename: str | bytes | os.PathLike[str] = "<unknown>", *args: Never, **kwargs: Never
+    ) -> Module:
         if str(filename).endswith("a.py"):
             raise RuntimeError("boom")
         return real_parse(source, filename, *args, **kwargs)
@@ -651,7 +660,13 @@ def test_import_targets_list_every_module_a_statement_runs(tmp_path: Path) -> No
     ]
 
 
-def runs(scope: ModuleScope, **kwargs) -> list[tuple]:
+class ImportOptions(TypedDict, total=False, closed=True):
+    lazy_modules: bool
+
+
+def runs(
+    scope: ModuleScope, **kwargs: Unpack[ImportOptions]
+) -> list[tuple[int | None, tuple[str, ...], bool, int, str | None, int | None]]:
     """``import_targets`` as ``(index, modules, conditional, line, lazy, use_line)``."""
     return [(r.index, r.modules, r.conditional, r.line, r.lazy, r.use_line) for r in scope.import_targets(**kwargs)]
 

@@ -12,11 +12,13 @@ import stat
 import threading
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Never
+from types import SimpleNamespace
+from typing import Never, Unpack
 
 import pytest
 from fake_npm import BUN, NODE, NPM, FakeInstaller, bun_probe, which, which_bun
 from fixture_repo import FULL_CONFIG, git_init, hermetic_git, make_repo, write
+from spawn_options import RunOptions
 
 from stack_intel import analysis_runtime, cli, provision, setup, timings, tool_answers, toolchain_pins, ts_bridge
 from stack_intel import server as mcp_server
@@ -125,7 +127,7 @@ def test_an_install_that_leaves_no_toolchain_prints_only_the_progress_line(
 def test_an_install_that_raises_prints_only_the_progress_line_and_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def broken(*args, **kwargs) -> Never:
+    def broken(*args: object, **kwargs: object) -> Never:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(setup, "install", broken)
@@ -368,7 +370,7 @@ def test_the_mcp_server_answers_provisioning_and_then_in_full(
     def find(name: str) -> str | None:
         return node if name == "node" else which(name)
 
-    def run(cmd, **kwargs):
+    def run(cmd: list[str], **kwargs: Unpack[RunOptions]) -> SimpleNamespace:
         return npm(cmd, **kwargs) if cmd[0] != node else npm([NODE, *cmd[1:]], **kwargs)
 
     runtime = analysis_runtime.AnalysisRuntime(

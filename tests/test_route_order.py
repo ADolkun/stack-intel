@@ -28,7 +28,7 @@ from test_route_map import (
 )
 
 from stack_intel import route_map, ts_bridge
-from stack_intel.code_paths import TS_SUFFIXES, iter_source_files
+from stack_intel.code_paths import TS_SUFFIXES, SourceFile, iter_source_files
 
 pytestmark = pytest.mark.usefixtures("module_git")
 
@@ -187,7 +187,7 @@ def test_the_reply_does_not_depend_on_the_order_of_the_files(
     listed = list(iter_source_files(repo / "frontend", TS_SUFFIXES, repo, []))
     frontend = replace(JS_FRONTEND, clients=clients)
 
-    def scan(order: list) -> Counter[str]:
+    def scan(order: list[SourceFile]) -> Counter[str]:
         return _reply(route_map.scan_frontend(repo, frontend, typescript_toolchain, order, propose_wrappers=True))
 
     first = scan(listed)

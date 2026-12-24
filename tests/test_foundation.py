@@ -147,7 +147,7 @@ def test_iter_source_files_stat_failure_names_file(tmp_path: Path, monkeypatch: 
     _write(tmp_path / "a.py")
     _write(tmp_path / "b.py")
 
-    def failing_stat(entry: os.DirEntry) -> os.stat_result:
+    def failing_stat(entry: os.DirEntry[str]) -> os.stat_result:
         if entry.name == "a.py":
             raise PermissionError(13, "Permission denied")
         return entry.stat(follow_symlinks=False)
@@ -740,7 +740,7 @@ def test_a_limitation_of_no_file_has_no_location_prefix() -> None:
         ((3, 13), (3, 14), False),
     ],
 )
-def test_runtime_is_compatible_uses_ge(running, minimum, expected: bool) -> None:
+def test_runtime_is_compatible_uses_ge(running: tuple[int, int], minimum: tuple[int, int], expected: bool) -> None:
     assert problems.runtime_is_compatible(minimum, running) is expected
 
 

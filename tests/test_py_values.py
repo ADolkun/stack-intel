@@ -7,8 +7,10 @@ from __future__ import annotations
 import ast
 import textwrap
 from pathlib import Path
+from typing import Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel.backend_model import Def, External, Located, ModuleRef, Unknown, Value
 from stack_intel.module_changes import ImportCycles
@@ -16,7 +18,11 @@ from stack_intel.py_sources import PySources
 from stack_intel.py_values import ESCAPED_REASON, IMPORT_CYCLE_REASON, ValueEvaluator
 
 
-def evaluator(tmp_path: Path, files: dict[str, str], **kwargs) -> ValueEvaluator:
+class EvaluatorOptions(TypedDict, total=False, closed=True):
+    max_depth: int
+
+
+def evaluator(tmp_path: Path, files: dict[str, str], **kwargs: Unpack[EvaluatorOptions]) -> ValueEvaluator:
     for rel, source in files.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,7 +54,8 @@ def reason(result: object) -> str:
     return result.reason
 
 
-def texts(locs) -> list[str]:
+def texts(locs: Unknown | tuple[Located, ...]) -> list[str]:
+    assert not isinstance(locs, Unknown)
     return [ast.unparse(loc.node) for loc in locs]
 
 
@@ -809,7 +816,7 @@ def test_local_names_come_from_the_lookup_never_the_module(tmp_path: Path) -> No
     ev = evaluator(tmp_path, {**BASE, "pkg/m.py": "PATH = '/module'\nITEMS = ['/m']\n"})
     given = Located("pkg.m", ast.Constant("/local"), None)
 
-    def lookup(name: str):
+    def lookup(name: str) -> Unknown | tuple[Located, None] | None:
         if name == "PATH":
             return given, None
         if name == "unknown":

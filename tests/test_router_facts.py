@@ -46,6 +46,7 @@ from stack_intel import (
     router_bases,
     router_facts,
 )
+from stack_intel.backend_model import BackendModel
 from stack_intel.oracles.fastapi_cases import CASES
 from stack_intel.oracles.fastapi_dependency_cases import DEPENDENCY_CASES
 from stack_intel.problems import Problem
@@ -74,7 +75,7 @@ def plain(v: object) -> object:
     return v
 
 
-def signature(model: Any) -> tuple:
+def signature(model: Any) -> tuple[object, ...]:
     return (
         model.app_id,
         model.redirect_slashes,
@@ -90,7 +91,7 @@ def signature(model: Any) -> tuple:
     )
 
 
-def digest_of(sig: tuple) -> str:
+def digest_of(sig: tuple[object, ...]) -> str:
     return hashlib.sha256(repr(sig).encode()).hexdigest()
 
 
@@ -115,7 +116,7 @@ class App:
             store=store,
         )
 
-    def fresh(self, repo: Path) -> tuple:
+    def fresh(self, repo: Path) -> tuple[Any, ...]:
         return signature(self.builder(repo, None).build())
 
 
@@ -150,7 +151,7 @@ MODES = ("cross", "shared", "in_place")
 
 def from_a_to_b(
     tmp: Path, app: App, a: dict[str, str], b: dict[str, str], mode: str
-) -> tuple[tuple, router_facts.Stats]:
+) -> tuple[tuple[object, ...], router_facts.Stats]:
     """B's signature after A was built with an empty store, and what B's build took from A's."""
     empty_store()
     first = write_tree(tmp / "a", a)
@@ -547,7 +548,9 @@ def _lazy_source(text: str, lines: set[int]) -> str:
     return "".join(rows)
 
 
-def _build_lazy_through_the_store(tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs: Any):
+def _build_lazy_through_the_store(
+    tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs: Any
+) -> BackendModel:
     """``test_router_graph.build_lazy`` with the ``lazy`` keyword written into the source, built
     cold and warm through the store; both equal a fresh build, and the warm one is returned.
     """
@@ -645,7 +648,7 @@ def test_a_module_with_a_problem_is_never_stored_and_is_analyzed_again(
     assert any("analysis_failed" in repr(problem) for problem in model[6])
 
 
-def _warm(root: Path, app: App = BACKEND) -> tuple[tuple, router_facts.Stats]:
+def _warm(root: Path, app: App = BACKEND) -> tuple[tuple[object, ...], router_facts.Stats]:
     fact_store.close_shared()
     builder = app.builder(root, fact_store.shared(root))
     got = signature(builder.build())
@@ -654,7 +657,7 @@ def _warm(root: Path, app: App = BACKEND) -> tuple[tuple, router_facts.Stats]:
     return got, builder._modules.stats
 
 
-def _cold(tmp_path: Path, files: dict[str, str] = BASE) -> tuple[Path, tuple]:
+def _cold(tmp_path: Path, files: dict[str, str] = BASE) -> tuple[Path, tuple[object, ...]]:
     empty_store()
     root = write_tree(tmp_path / "tree", files)
     BACKEND.builder(root, fact_store.shared(root)).build()
@@ -970,7 +973,7 @@ print(json.dumps([t.digest_of(t.signature(model)), stats.summaries_loaded if sta
 """
 
 
-def _child(tmp_path: Path, root: Path, mode: str, seed: str = "0") -> subprocess.Popen:
+def _child(tmp_path: Path, root: Path, mode: str, seed: str = "0") -> subprocess.Popen[bytes]:
     script = tmp_path / "child.py"
     # Written once: rewriting it would empty the file under a child started earlier that is still reading it.
     if not script.exists():
@@ -985,7 +988,7 @@ def _child(tmp_path: Path, root: Path, mode: str, seed: str = "0") -> subprocess
     )
 
 
-def _result(child: subprocess.Popen) -> list:
+def _result(child: subprocess.Popen[bytes]) -> list[Any]:
     try:
         out, err = child.communicate(timeout=120)
     finally:
@@ -994,7 +997,7 @@ def _result(child: subprocess.Popen) -> list:
     return json.loads(out)
 
 
-def _reap(*children: subprocess.Popen) -> None:
+def _reap(*children: subprocess.Popen[bytes]) -> None:
     for child in children:
         child.kill()
         child.wait()
@@ -1088,7 +1091,7 @@ def _stop(root: Path, base: str, *, store: bool = True) -> doc_impact.ImpactRepo
     return report
 
 
-def _impacts(report: doc_impact.ImpactReport) -> list[tuple]:
+def _impacts(report: doc_impact.ImpactReport) -> list[tuple[object, ...]]:
     return [(i.doc, i.cls, i.kind, i.text) for i in report.impacts] + [
         tuple(sorted(n.items())) for n in report.limitations
     ]

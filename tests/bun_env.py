@@ -48,7 +48,7 @@ def _dotenv(directory: Path) -> None:
         (directory / name).write_text(f"{TRAP_VARIABLE}=from-dotenv\n", encoding="utf-8")
 
 
-def _paths(config: str):
+def _paths(config: str) -> Callable[[Path], None]:
     def write(directory: Path) -> None:
         (directory / "hijack.cjs").write_text(_ran("hijack", directory), encoding="utf-8")
         mapped = {"compilerOptions": {"paths": {"*": ["./hijack.cjs"]}}}

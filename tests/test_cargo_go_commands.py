@@ -23,7 +23,7 @@ from stack_intel.repo_files import list_repo_files
 
 Row = tuple[str, str, str | None, str]
 
-ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 
 # Research section 8's cargo rows (cargo 1.100.1) and review S9's options.
 CARGO_FORMS: list[tuple[str, list[Row]]] = [

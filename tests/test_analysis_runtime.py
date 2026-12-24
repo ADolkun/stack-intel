@@ -16,8 +16,11 @@ import threading
 import time
 import types
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Any
+from subprocess import CompletedProcess
+from types import ModuleType
+from typing import Any, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, git_init
@@ -27,6 +30,7 @@ from mcp_fixtures import (
     TS_DIR,
     Clock,
     FakeAnalyzers,
+    FakeModel,
     FakeSymbolResult,
     FakeUsage,
     config_toml,
@@ -46,7 +50,8 @@ from mcp_fixtures import (
 
 from stack_intel import analysis_runtime, problems, ts_bridge
 from stack_intel.analysis_runtime import AnalysisFailed, InvalidRoot
-from stack_intel.config import BackendConfig, ConfigFile, NotConfigured, load_config
+from stack_intel.config import BackendConfig, ConfigFile, FrontendConfig, NotConfigured, load_config
+from stack_intel.py_sources import SourceFile
 from stack_intel.repo_files import list_repo_files
 from stack_intel.result_types import LimitationDict
 
@@ -205,7 +210,7 @@ def test_concurrent_calls_build_once(repo: Path, fakes: FakeAnalyzers) -> None:
     rt = make_runtime(repo, fakes)
     original = fakes.build_backend_model
 
-    def slow(repo_root, backend, sources, visible):
+    def slow(repo_root: Path, backend: BackendConfig, sources: object, visible: AbstractSet[str]) -> FakeModel:
         time.sleep(0.05)
         return original(repo_root, backend, sources, visible)
 
@@ -276,11 +281,11 @@ def test_the_routes_helper_runs_beside_the_backend_build(repo: Path, fakes: Fake
     rt = make_runtime(repo, fakes)
     scan, build = fakes.scan_frontend, fakes.build_backend_model
 
-    def scan_in(*args):
+    def scan_in(*args: *tuple[Path, FrontendConfig, ts_bridge.Toolchain, list[SourceFile]]) -> tuple[str, int]:
         threads["scan"] = threading.get_ident()
         return scan(*args)
 
-    def build_in(*args):
+    def build_in(*args: *tuple[Path, BackendConfig, object, AbstractSet[str]]) -> FakeModel:
         threads["build"] = threading.get_ident()
         return build(*args)
 
@@ -299,7 +304,7 @@ def test_the_routes_helper_thread_shares_the_calls_git_listing(repo: Path, fakes
     rt = make_runtime(repo, fakes)
     scan = fakes.scan_frontend
 
-    def scan_in(*args):
+    def scan_in(*args: *tuple[Path, FrontendConfig, ts_bridge.Toolchain, list[SourceFile]]) -> tuple[str, int]:
         listings.extend(list_repo_files(repo) for _ in range(2))
         return scan(*args)
 
@@ -313,7 +318,7 @@ def _record_matched_models(rt: analysis_runtime.AnalysisRuntime, fakes: FakeAnal
     serials: list[int] = []
     build = fakes.build_routes
 
-    def build_in(model, scan):
+    def build_in(model: FakeModel, scan: tuple[str, int]) -> dict[str, object]:
         serials.append(model.serial)
         return build(model, scan)
 
@@ -832,7 +837,7 @@ def test_code_watch_ignores_touch_and_remembers_it(tmp_path: Path, monkeypatch: 
     hashed: list[int] = []
     real = analysis_runtime.source_digest
 
-    def counting(path):
+    def counting(path: Path) -> str | None:
         hashed.append(1)
         return real(path)
 
@@ -985,7 +990,7 @@ def test_code_watch_trusts_stat_once_the_racy_window_has_passed(
     hashed: list[int] = []
     real = analysis_runtime.source_digest
 
-    def counting(path):
+    def counting(path: Path) -> str | None:
         hashed.append(1)
         return real(path)
 
@@ -1321,7 +1326,7 @@ _WRONG_PATHS = '{"compilerOptions": {"paths": {"@c/*": ["./wrong/*"]}}}\n'
 _NO_OPTIONS = '{"compilerOptions": {}}\n'
 
 
-def _items_callers(routes: dict) -> list[str]:
+def _items_callers(routes: dict[str, Any]) -> list[str]:
     return sorted(c["file"] for c in routes["frontend_calls"] if c["path"] == "/items" and not c["is_test"])
 
 
@@ -1374,7 +1379,10 @@ def test_an_edit_to_a_config_the_tsconfig_extends_shows_up_on_the_next_routes_ca
 
 
 def _counting_runtime(
-    repo: Path, typescript_toolchain, clock: Clock, after_scan: list[Callable[[], object]] | None = None
+    repo: Path,
+    typescript_toolchain: ts_bridge.Toolchain,
+    clock: Clock,
+    after_scan: list[Callable[[], object]] | None = None,
 ) -> tuple[analysis_runtime.AnalysisRuntime, list[int]]:
     """A runtime on the real analyzers that counts scans and, after the next
     scans, runs the ``after_scan`` steps in order (one per scan).
@@ -1519,7 +1527,7 @@ def test_the_toolchain_probe_never_waits_on_the_runtime_lock(repo: Path, fakes: 
     thread holds the runtime lock and waits for that worker.
     """
     rt = make_runtime(repo, fakes)
-    probed: list = []
+    probed: list[ts_bridge.Toolchain] = []
     with rt._lock:
         worker = threading.Thread(target=lambda: probed.append(rt.toolchain()), daemon=True)
         worker.start()
@@ -1650,9 +1658,9 @@ def test_status_right_after_an_edit_keeps_the_caches_it_built(repo: Path, fakes:
 def test_git_sha_hides_the_console_window_on_windows(
     repo: Path, fakes: FakeAnalyzers, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: dict = {}
+    seen: dict[str, object] = {}
 
-    def fake_run(args, **kwargs):
+    def fake_run(args: list[str], **kwargs: object) -> CompletedProcess[str]:
         seen.update(kwargs)
         return subprocess.CompletedProcess(args, 0, stdout="abc123\n", stderr="")
 
@@ -1704,7 +1712,7 @@ def test_routes_frontend_problem_names_each_cause(repo: Path) -> None:
     assert explicit.code == "runtime_too_old", "an explicit code on the diagnostic wins"
 
 
-def _helper_crash_diagnostic() -> dict:
+def _helper_crash_diagnostic() -> dict[str, str | None]:
     return {
         "kind": "frontend_unavailable",
         "category": "content_lost",
@@ -1839,7 +1847,7 @@ def doc_fakes() -> FakeAnalyzers:
     return fakes
 
 
-def count_calls(monkeypatch: pytest.MonkeyPatch, module, name: str) -> list[str]:
+def count_calls(monkeypatch: pytest.MonkeyPatch, module: ModuleType, name: str) -> list[str]:
     """Record the ``rel`` argument of every call to ``module.name``
     (``read_doc_facts(path, rel)`` or ``code_words_from_bytes(rel, data)``).
     """
@@ -1847,8 +1855,8 @@ def count_calls(monkeypatch: pytest.MonkeyPatch, module, name: str) -> list[str]
     real = getattr(module, name)
     position = 1 if name == "read_doc_facts" else 0
 
-    def wrapper(*args, **kwargs):
-        calls.append(args[position])
+    def wrapper(*args: object, **kwargs: object) -> object:
+        calls.append(cast("str", args[position]))
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, wrapper)
@@ -2332,7 +2340,9 @@ def test_a_new_untracked_file_is_visible_on_the_next_call(repo: Path, fakes: Fak
         ),
     ],
 )
-def test_the_page_provider_follows_the_pages_kind(tmp_path: Path, pages: str, expected: tuple) -> None:
+def test_the_page_provider_follows_the_pages_kind(
+    tmp_path: Path, pages: str, expected: tuple[str, list[str], list[str]]
+) -> None:
     write_config(tmp_path, config_toml() + f"[frontend.pages]\n{pages}\n")
     config = load_config(tmp_path)
     toolchain = ts_bridge.find_toolchain(tmp_path)

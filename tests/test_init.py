@@ -10,7 +10,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -144,7 +144,7 @@ AGENTS_TABLE = '\n[agents]\nlauncher = "uvx -p 3.14 \'stack-intel[locked]@latest
     ],
     ids=["readme", "docs", "vitepress"],
 )
-def test_the_docs_scope_is_the_markdown_git_sees(isolated: Path, build, config: str) -> None:
+def test_the_docs_scope_is_the_markdown_git_sees(isolated: Path, build: Callable[[Path], Path], config: str) -> None:
     repo = build(isolated / "repo")
     assert init(repo, "--yes") == 0
     assert config_of(repo) == config + AGENTS_TABLE

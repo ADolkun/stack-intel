@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import io
 import subprocess
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 import pytest
@@ -35,7 +35,7 @@ def hermetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture
-def patched(monkeypatch: pytest.MonkeyPatch):
+def patched(monkeypatch: pytest.MonkeyPatch) -> Callable[..., AbstractContextManager[None]]:
     """Run the body under another release's wording of the routing block (and, with ``cards``, of the cards)."""
 
     @contextmanager
@@ -102,7 +102,7 @@ def test_current_recorded_text_is_ok_without_a_note(tmp_path: Path, capsys: pyte
 
 
 def test_text_another_release_wrote_for_the_same_config_is_a_note_everywhere(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
 ) -> None:
     root = make_repo(tmp_path)
     with patched():
@@ -119,7 +119,9 @@ def test_text_another_release_wrote_for_the_same_config_is_a_note_everywhere(
     assert sync(root, check=True) == (0, "", f"AGENTS.md:3: {NOTE}\n")
 
 
-def test_cards_another_release_wrote_are_notes_too(tmp_path: Path, capsys: pytest.CaptureFixture[str], patched) -> None:
+def test_cards_another_release_wrote_are_notes_too(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
+) -> None:
     root = make_repo(tmp_path)
     with patched(cards=True):
         sync(root)
@@ -134,7 +136,7 @@ def test_cards_another_release_wrote_are_notes_too(tmp_path: Path, capsys: pytes
 
 
 def test_text_a_newer_release_wrote_is_a_note_under_the_current_one(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
 ) -> None:
     root = make_repo(tmp_path)
     sync(root)
@@ -153,7 +155,9 @@ def test_text_a_newer_release_wrote_is_a_note_under_the_current_one(
         pytest.param(f'{CONFIG_TEXT}[agents]\ntools = "cli"\n', id="tools"),
     ],
 )
-def test_another_release_s_text_is_stale_once_the_config_changed(tmp_path: Path, patched, config: str) -> None:
+def test_another_release_s_text_is_stale_once_the_config_changed(
+    tmp_path: Path, patched: Callable[..., AbstractContextManager[None]], config: str
+) -> None:
     root = make_repo(tmp_path)
     with patched():
         sync(root)
@@ -167,7 +171,10 @@ def test_another_release_s_text_is_stale_once_the_config_changed(tmp_path: Path,
     "config", [f'{CONFIG_TEXT}[agents]\nlauncher = "uv run stack-intel"\n', f'{CONFIG_TEXT}[agents]\ntools = "cli"\n']
 )
 def test_the_docs_check_fails_another_release_s_text_once_the_agents_table_changed(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched, config: str
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched: Callable[..., AbstractContextManager[None]],
+    config: str,
 ) -> None:
     root = make_repo(tmp_path)
     with patched():
@@ -179,7 +186,7 @@ def test_the_docs_check_fails_another_release_s_text_once_the_agents_table_chang
 
 
 def test_a_hand_edit_of_another_release_s_text_is_stale(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
 ) -> None:
     root = make_repo(tmp_path)
     with patched():
@@ -204,7 +211,10 @@ def test_a_hand_edit_under_the_same_wording_is_stale(tmp_path: Path, capsys: pyt
 
 @pytest.mark.parametrize("record", ["none", "other-inputs", "v2"])
 def test_without_a_matching_entry_another_release_s_text_is_stale(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched, record: str
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched: Callable[..., AbstractContextManager[None]],
+    record: str,
 ) -> None:
     root = make_repo(tmp_path)
     with patched():
@@ -227,7 +237,7 @@ def test_without_a_matching_entry_another_release_s_text_is_stale(
 
 
 def test_of_two_copies_of_the_region_only_the_edited_one_is_stale(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
 ) -> None:
     root = make_repo(tmp_path, {"CLAUDE.md": f"# Claude\n\n{EMPTY_REGION}"})
     with patched():
@@ -280,7 +290,9 @@ def test_doc_sync_writes_the_record_alone_when_only_it_differs(tmp_path: Path) -
     assert (root / RECORD).read_text() == recorded
 
 
-def test_a_run_with_docs_updates_only_their_entries(tmp_path: Path, patched) -> None:
+def test_a_run_with_docs_updates_only_their_entries(
+    tmp_path: Path, patched: Callable[..., AbstractContextManager[None]]
+) -> None:
     root = make_repo(tmp_path)
     with patched(cards=True):
         sync(root)
@@ -296,7 +308,9 @@ def test_a_run_with_docs_updates_only_their_entries(tmp_path: Path, patched) -> 
     assert entries(root)[agent_card.CARD_SESSION] != before[agent_card.CARD_SESSION]
 
 
-def test_doc_sync_rewrites_another_release_s_text(tmp_path: Path, capsys: pytest.CaptureFixture[str], patched) -> None:
+def test_doc_sync_rewrites_another_release_s_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
+) -> None:
     root = make_repo(tmp_path)
     with patched(cards=True):
         sync(root)
@@ -309,7 +323,7 @@ def test_doc_sync_rewrites_another_release_s_text(tmp_path: Path, capsys: pytest
 
 
 def test_syncing_one_copy_of_the_region_leaves_the_other_s_proof_alone(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
 ) -> None:
     root = make_repo(tmp_path, {"CLAUDE.md": f"# Claude\n\n{EMPTY_REGION}"})
     with patched():
@@ -323,7 +337,7 @@ def test_syncing_one_copy_of_the_region_leaves_the_other_s_proof_alone(
 
 
 def test_a_record_git_ignores_is_read_by_neither_command_and_doc_sync_says_so(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
 ) -> None:
     root = make_repo(tmp_path, {".gitignore": f"{RECORD}\n"})
     with patched():

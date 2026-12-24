@@ -290,7 +290,9 @@ def oracle_calls(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[str]]:
     calls: list[Sequence[str]] = []
     original = runner.run_oracle
 
-    def spy(python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None) -> dict:
+    def spy(
+        python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None
+    ) -> dict[str, object]:
         calls.append(arguments)
         return original(python, arguments, env, request=request)
 

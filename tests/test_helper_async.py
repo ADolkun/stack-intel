@@ -22,6 +22,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from processes import alive
@@ -288,7 +289,7 @@ def _numbered_sources(root: Path, count: int) -> list[Path]:
     return files
 
 
-def _facts_with_one_fatal_file(runtime: str, fake: Path, root: Path, position: int) -> dict:
+def _facts_with_one_fatal_file(runtime: str, fake: Path, root: Path, position: int) -> dict[str, Any]:
     """Facts of forty files of which the one at `position` kills the compiler.
     Returns that file's entry, having checked that every other file has its facts.
     """
@@ -496,7 +497,7 @@ def test_an_oracle_pings_its_stalled_compiler_awake(
     fake = _wrapped_typescript(tmp_path, real_typescript, _STALLS_UNTIL_PINGED)
     monkeypatch.setattr(verify, "ORACLE_TIMEOUT_S", _PINGED_AWAKE_WITHIN_S)
 
-    def answer(typescript_dir: Path) -> dict:
+    def answer(typescript_dir: Path) -> dict[str, Any]:
         out = tmp_path / "out.json"
         arguments = {
             "decl_oracle.cjs": [str(typescript_dir), str(source), str(out)],
@@ -690,7 +691,7 @@ def test_a_client_without_the_fields_the_helper_reads_is_refused_by_name(
     assert "\n" not in reason
 
 
-def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[dict]:
+def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[dict[str, object]]:
     proc = subprocess.run(
         [
             *toolchain.runtime_argv(),

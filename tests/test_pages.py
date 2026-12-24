@@ -14,7 +14,7 @@ import pytest
 from mcp_fixtures import LAYOUT, toolchain, write
 
 from stack_intel import ts_bridge
-from stack_intel.config import parse_config
+from stack_intel.config import Config, parse_config
 from stack_intel.doc_rules import CATCH_OPT, PARAM, FrontendPage
 from stack_intel.pages import ReactRouterPages, page_provider, route_pages, skipped_routes
 from stack_intel.ts_facts import FactsCache, JsxElement
@@ -108,11 +108,11 @@ class FakeHelper:
         self.runs = 0
         self.error: Exception | None = None
 
-    def __call__(self, tc: Any, mode: str, request: dict, *, timeout_s: float) -> dict:
+    def __call__(self, tc: Any, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, object]:
         self.runs += 1
         if self.error is not None:
             raise self.error
-        entries = [
+        entries: list[dict[str, object]] = [
             {
                 "path": path,
                 "status": "ok",
@@ -215,7 +215,7 @@ def test_a_syntax_error_in_the_route_module_is_a_diagnostic_and_the_pages_stay(r
 
 
 def test_a_route_with_a_path_the_facts_hold_no_value_for_is_in_skipped(repo: Path) -> None:
-    routes = [*ROUTES, {"line": 8, "attributes": {}, "dynamic": ["path"], "ancestor": None}]
+    routes: list[dict[str, Any]] = [*ROUTES, {"line": 8, "attributes": {}, "dynamic": ["path"], "ancestor": None}]
     found = provider(repo, FakeHelper(routes)).pages(TRACKED)
     assert found.skipped == (f"{MODULE}:8 a <Route> whose path is not a string literal",)
     assert provider(repo, FakeHelper(ROUTES)).pages(TRACKED).skipped == ()
@@ -287,7 +287,7 @@ def test_the_real_helper_reports_a_route_whose_path_is_not_a_literal(
     )
 
 
-def config_for(pages: str):
+def config_for(pages: str) -> Config:
     return parse_config(LAYOUT + f"[frontend.pages]\n{pages}\n", ".stack-intel/config.toml", Path("/x/config.toml"))
 
 

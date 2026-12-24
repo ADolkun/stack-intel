@@ -1,6 +1,8 @@
 import importlib.util
 import sys
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import pytest
 from fixture_repo import git_init
@@ -11,7 +13,7 @@ from stack_intel import ts_bridge
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "audit-routes.py"
 
 
-def _load():
+def _load() -> ModuleType:
     spec = importlib.util.spec_from_file_location("audit_routes", SCRIPT)
     assert spec is not None
     assert spec.loader is not None
@@ -34,7 +36,11 @@ NOT_STATIC = ["a.js", 2, "unresolved_frontend_path", "the URL does not evaluate"
 WRAPPER = "lib/api.js api (url_arg 0, init_arg 1, default GET)"
 
 
-def _run(rows=(GET,), diagnostics=(NOT_STATIC,), wrappers=(WRAPPER,)):
+def _run(
+    rows: tuple[list[int | str], ...] = (GET,),
+    diagnostics: tuple[list[int | str], ...] = (NOT_STATIC,),
+    wrappers: tuple[str, ...] = (WRAPPER,),
+) -> dict[str, object]:
     return {
         "rows": [list(row) for row in rows],
         "diagnostics": [list(d) for d in diagnostics],
@@ -43,7 +49,7 @@ def _run(rows=(GET,), diagnostics=(NOT_STATIC,), wrappers=(WRAPPER,)):
     }
 
 
-def _method(method):
+def _method(method: str) -> list[int | str]:
     return [*GET[:3], method, GET[4]]
 
 
@@ -84,7 +90,7 @@ def _method(method):
         "wrapper-proposed",
     ],
 )
-def test_compare(base, head, found, regressed: bool) -> None:
+def test_compare(base: dict[str, object], head: dict[str, object], found: dict[str, object], regressed: bool) -> None:
     comparison = audit.compare(base, head)
     assert comparison.regressed == regressed
     for name in audit.Comparison.__dataclass_fields__:
@@ -116,12 +122,14 @@ def test_report_exit_status_and_listing() -> None:
 
 
 @pytest.fixture
-def two_sides(typescript_toolchain: ts_bridge.Toolchain):
+def two_sides(typescript_toolchain: ts_bridge.Toolchain) -> list[object]:
     """Both sides run this checkout."""
     return [audit.verdicts.Side(label, ".", SCRIPT.parent.parent, sys.executable) for label in ("base", "head")]
 
 
-def _audit_tree(monkeypatch, tmp_path, sides, tree):
+def _audit_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sides: list[object], tree: dict[str, str]
+) -> dict[str, Any]:
     write_tree(tmp_path, tree)
     clone = git_init(tmp_path / "frontend")
     monkeypatch.setattr(audit.verdicts, "prepare_clone", lambda entry, repos_dir: (clone, "abc"))
@@ -134,7 +142,7 @@ def _audit_tree(monkeypatch, tmp_path, sides, tree):
 
 @pytest.mark.usefixtures("module_git")
 def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides: list[object]
 ) -> None:
     run = _audit_tree(
         monkeypatch,
@@ -158,7 +166,7 @@ def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(
 
 @pytest.mark.usefixtures("module_git")
 def test_a_repositorys_own_clients_are_the_ones_scanned(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides: list[object]
 ) -> None:
     run = _audit_tree(
         monkeypatch,
@@ -191,7 +199,7 @@ config.load_config = load_config
 
 @pytest.mark.usefixtures("module_git")
 def test_a_base_path_no_config_sets_is_unset_on_both_sides(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides: list[object]
 ) -> None:
     write_tree(
         tmp_path,

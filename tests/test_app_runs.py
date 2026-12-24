@@ -461,7 +461,7 @@ IMAGE_FILES = {"svc/__init__.py": "", "svc/main.py": "", "pyproject.toml": "", "
 SERVE = f'CMD ["uvicorn", "{APP}"]\n'
 # The image's WORKDIR is /app unless the case sets another; the repository's lib/shared is a submodule that is not
 # checked out.
-WORKDIR_HOLDS = {
+WORKDIR_HOLDS: dict[str, tuple[str, dict[str, str | None], str | None]] = {
     "lock-glob": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {}, ""),
     "lock-glob-no-lock": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {"uv.lock": None}, ""),
     "glob-with-no-match": ("COPY missing* ./\nCOPY svc/ svc/\n", {}, ""),
@@ -773,7 +773,7 @@ def test_fastapi_run_serves_what_fastapi_cli_picks_first(command: str, read: tup
     assert (ref.anchor, ref.spec, ref.attribute, ref.kind) == read
 
 
-FASTAPI_DISCOVERY = {
+FASTAPI_DISCOVERY: dict[str, tuple[dict[str, str], str, str | None]] = {
     "tests-ignored": ({}, "tests\n", None),
     "module-ignored": ({}, "app/main.py\n", "app/main.py"),
     "package-init-ignored": ({}, "app/__init__.py\n", "app/__init__.py"),

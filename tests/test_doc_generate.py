@@ -108,7 +108,9 @@ GAP = {"kind": "opaque_router_call", "file": "m.py", "line": 3}
     ],
     ids=["opaque", "include-no-prefix", "include-below", "include-above", "mount-no-path", "mount-root", "no-app"],
 )
-def test_a_gap_that_may_hide_a_route_under_the_prefix_makes_the_region_unavailable(tmp_path: Path, gap: dict) -> None:
+def test_a_gap_that_may_hide_a_route_under_the_prefix_makes_the_region_unavailable(
+    tmp_path: Path, gap: dict[str, object]
+) -> None:
     found = generate(
         region("routes", "prefix=/api/v1"), sources(tmp_path, routes=(route("GET", "/api/v1/x"),), route_gaps=(gap,))
     )
@@ -125,7 +127,9 @@ def test_a_gap_that_may_hide_a_route_under_the_prefix_makes_the_region_unavailab
     ],
     ids=["static-elsewhere", "include-elsewhere", "shadow", "unregistered-kind"],
 )
-def test_a_gap_elsewhere_or_one_that_leaves_every_route_listed_does_not_block(tmp_path: Path, gap: dict) -> None:
+def test_a_gap_elsewhere_or_one_that_leaves_every_route_listed_does_not_block(
+    tmp_path: Path, gap: dict[str, object]
+) -> None:
     found = generate(
         region("routes", "prefix=/api/v1"), sources(tmp_path, routes=(route("GET", "/api/v1/x"),), route_gaps=(gap,))
     )
@@ -171,7 +175,7 @@ def test_frontend_pages_are_a_table_of_path_and_file(tmp_path: Path) -> None:
         ({"pages_kind": "next-app"}, "no page is found"),
     ],
 )
-def test_frontend_pages_that_are_not_known_are_unavailable(tmp_path: Path, kw: dict, message: str) -> None:
+def test_frontend_pages_that_are_not_known_are_unavailable(tmp_path: Path, kw: dict[str, Any], message: str) -> None:
     assert message in reason(generate(region("routes", "side=frontend"), sources(tmp_path, **kw)))
 
 
@@ -226,7 +230,7 @@ def test_package_scripts_fall_back_to_the_one_lockfile_beside_the_manifest(tmp_p
     [{}, {"deno.lock": ""}],
     ids=["no-lockfile", "unknown-manager"],
 )
-def test_package_scripts_without_a_known_package_manager_are_unavailable(tmp_path: Path, extra: dict) -> None:
+def test_package_scripts_without_a_known_package_manager_are_unavailable(tmp_path: Path, extra: dict[str, str]) -> None:
     files = {"package.json": '{"scripts": {"dev": "x"}}', **extra}
     assert "does not say which package manager" in reason(
         generate(region("commands", "file=package.json"), sources(tmp_path, files))
@@ -254,7 +258,9 @@ def test_mise_tasks_keep_file_order_with_descriptions_and_leave_out_hidden_ones(
         ({"mise.toml": "["}, "could not be read"),
     ],
 )
-def test_a_mise_config_whose_tasks_are_not_all_in_it_is_unavailable(tmp_path: Path, files: dict, message: str) -> None:
+def test_a_mise_config_whose_tasks_are_not_all_in_it_is_unavailable(
+    tmp_path: Path, files: dict[str, str], message: str
+) -> None:
     assert message in reason(generate(region("commands", "file=mise.toml"), sources(tmp_path, files)))
 
 
@@ -291,7 +297,9 @@ def test_just_recipes_keep_file_order_with_descriptions_and_leave_out_private_on
         ({"justfile": "[doc(x)]\na:\n"}, "not a plain string"),
     ],
 )
-def test_a_justfile_whose_recipes_are_not_all_known_is_unavailable(tmp_path: Path, files: dict, message: str) -> None:
+def test_a_justfile_whose_recipes_are_not_all_known_is_unavailable(
+    tmp_path: Path, files: dict[str, str], message: str
+) -> None:
     assert message in reason(generate(region("commands", "file=justfile"), sources(tmp_path, files)))
 
 
@@ -314,7 +322,9 @@ def test_taskfile_tasks_keep_file_order_with_descriptions_and_leave_out_internal
         ({"Taskfile.yml": "version: 2\n"}, "version"),
     ],
 )
-def test_a_taskfile_whose_tasks_are_not_all_known_is_unavailable(tmp_path: Path, files: dict, message: str) -> None:
+def test_a_taskfile_whose_tasks_are_not_all_known_is_unavailable(
+    tmp_path: Path, files: dict[str, str], message: str
+) -> None:
     assert message in reason(generate(region("commands", "file=Taskfile.yml"), sources(tmp_path, files)))
 
 

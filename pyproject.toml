@@ -57,6 +57,7 @@ dev = [
     "import-linter>=2.18",
     "deptry>=0.25.1",
     "ast-grep-cli>=0.51",
+    "typing-extensions>=4.16.0",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).

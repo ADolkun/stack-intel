@@ -32,6 +32,7 @@ from fact_cache_repo import (
     TOOL,
     TWIN,
     Checkout,
+    Result,
     git,
     make_checkout,
     run_check,
@@ -52,6 +53,7 @@ from stack_intel import (
     ts_bridge,
 )
 from stack_intel import server as mcp_server
+from stack_intel.doc_report import DocReport
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -71,7 +73,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
     return make_checkout(tmp_path / "repo", monkeypatch)
 
 
-def findings(result) -> list[tuple[str, str]]:
+def findings(result: Result) -> list[tuple[str, str]]:
     return [(row["file"], row["kind"]) for row in json.loads(result.out)["findings"]]
 
 
@@ -107,7 +109,7 @@ def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: C
 def test_cold_warm_and_uncached_reports_are_the_same_bytes(checkout: Checkout) -> None:
     reference = checkout.uncached()
     cold = checkout.check()
-    results: list = []
+    results: list[Result] = []
     warm_counts = checkout.counted(lambda: results.append(checkout.check()))
     assert (cold.code, cold.out, cold.err) == (reference.code, reference.out, reference.err)
     assert (results[0].code, results[0].out, results[0].err) == (reference.code, reference.out, reference.err)
@@ -163,7 +165,7 @@ def test_rows_swapped_between_files_change_nothing(checkout: Checkout) -> None:
     assert counts.backend_models == 1
 
 
-def changes(checkout: Checkout) -> dict:
+def changes(checkout: Checkout) -> dict[str, Any]:
     """Each change with a finding it must cause (None: the report changes some other way)."""
     root = checkout.root
 
@@ -277,7 +279,7 @@ def test_tracking_an_untracked_router_adds_its_routes(checkout: Checkout) -> Non
             "backend/service_backend/api/more.py"
         ]
         git(checkout.root, "add", "-A")
-        tracked: list = []
+        tracked: list[Result] = []
         counts = checkout.counted(lambda: tracked.append(checkout.check()))
         assert counts.di_builds == 0
         assert findings(tracked[0]) == BASE_FINDINGS
@@ -418,7 +420,7 @@ def test_di_rows_with_a_diagnostic_are_not_stored(checkout: Checkout) -> None:
     assert (first.di_builds, second.di_builds) == (1, 1)
 
 
-def doc_di(runtime: analysis_runtime.AnalysisRuntime) -> tuple[dict, dict]:
+def doc_di(runtime: analysis_runtime.AnalysisRuntime) -> tuple[dict[str, object], dict[str, object]]:
     """The rows the docs check gets, and the DI result they are taken from."""
     config = runtime.config("doc_refs")
     visible = runtime._repo_files("doc_refs").files
@@ -435,7 +437,7 @@ def test_stored_di_rows_are_what_the_build_returned(checkout: Checkout) -> None:
     with checkout.process() as runtime:
         config = runtime.config("doc_refs")
         visible = runtime._repo_files("doc_refs").files
-        stored: list = []
+        stored: list[object] = []
         counts = checkout.counted(lambda: stored.append(runtime._doc_di(config, visible)))
     assert (counts.backend_models, counts.di_builds) == (0, 0)
     assert stored == [rows]
@@ -456,7 +458,7 @@ def _check_with(checkout: Checkout, before_build: Callable[[], None], after_buil
     """One docs check whose DI build runs between ``before_build`` and ``after_build``."""
     real = analysis_runtime.AnalysisRuntime._get_di
 
-    def get_di(runtime: analysis_runtime.AnalysisRuntime, visible: Any) -> dict:
+    def get_di(runtime: analysis_runtime.AnalysisRuntime, visible: Any) -> dict[str, object]:
         before_build()
         try:
             return real(runtime, visible)
@@ -605,7 +607,7 @@ def test_a_doc_without_a_symbol_span_is_checked_without_the_symbol_table(checkou
         full = runtime.get_doc_report().report
     assert "symbols" in full.docs[doc].checks
     with checkout.process(store=False) as runtime:
-        loaded: list = []
+        loaded: list[DocReport] = []
         counts = checkout.counted(lambda: loaded.append(runtime.get_doc_report([doc]).report))
     assert loaded[0].docs[doc] == full.docs[doc]
     assert (counts.python_indexes, counts.code_words, counts.backend_models) == (0, 0, 0)

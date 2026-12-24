@@ -1758,7 +1758,7 @@ def test_where_a_projects_entry_points_are_read_from(tmp_path: Path) -> None:
 
 def test_input_files_must_be_sorted_repository_paths() -> None:
     for files in (["b.py", "a.py"], ["/abs.py"], ["../up.py"]):
-        bad = {
+        bad: dict[str, object] = {
             **library_capture.empty("pkg.server:create_app()"),
             "app_routes": {"inputs": "x", "input_files": files, "redirect_slashes": True, "routes": [], "mounts": []},
         }
@@ -1784,7 +1784,7 @@ def test_a_file_outside_the_root_edited_while_the_app_is_imported_writes_nothing
 def test_a_module_added_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = runner.run_oracle
 
-    def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict:
+    def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict[str, object]:
         write(repo, "backend/pkg/late.py", "")
         return real(python, arguments, env)
 
@@ -2515,7 +2515,7 @@ def test_the_lock_is_parsed_once_per_blob(repo: Path, monkeypatch: pytest.Monkey
     assert app_routes.load(repo, backend, tree).stale is None
     parse = toolchain_pins.lock_packages
 
-    def refused(data: bytes, where: str) -> dict[str, list[dict]]:
+    def refused(data: bytes, where: str) -> dict[str, list[dict[str, object]]]:
         raise AssertionError("parsed again")
 
     monkeypatch.setattr(toolchain_pins, "lock_packages", refused)
@@ -2998,7 +2998,7 @@ def test_the_dependency_tools_say_dependencies_are_not_analysed(repo: Path, monk
 
 
 def capture_with(route: dict[str, Any]) -> dict[str, Any]:
-    table = {"inputs": "x", "redirect_slashes": True, "mounts": [], "routes": [route]}
+    table: dict[str, object] = {"inputs": "x", "redirect_slashes": True, "mounts": [], "routes": [route]}
     return {**library_capture.empty("pkg.server:create_app()"), "app_routes": table}
 
 

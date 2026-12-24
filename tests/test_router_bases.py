@@ -20,6 +20,7 @@ import pytest
 import scaling_check
 
 from stack_intel.backend_model import (
+    BackendModel,
     DepLayer,
     IncludeCall,
     Located,
@@ -31,7 +32,7 @@ from stack_intel.backend_model import (
 )
 from stack_intel.code_paths import FileStamp
 from stack_intel.py_sources import PySources
-from stack_intel.router_bases import RouterBases, analyze, module_may_touch_routers, prefilter_facts
+from stack_intel.router_bases import Event, RouterBases, analyze, module_may_touch_routers, prefilter_facts
 from stack_intel.router_graph import build_backend_model
 
 APP = "from fastapi import FastAPI\napp = FastAPI()\n"
@@ -44,7 +45,9 @@ def write(root: Path, files: dict[str, str]) -> None:
         path.write_text(textwrap.dedent(source).lstrip("\n"), encoding="utf-8")
 
 
-def scan(tmp_path: Path, source: str, extra: dict[str, str] | None = None):
+def scan(
+    tmp_path: Path, source: str, extra: dict[str, str] | None = None
+) -> tuple[list[tuple[str, str, str]], list[tuple[str, int | None]], BackendModel]:
     """Unmounted ``(method, path, handler)`` rows and ``(kind, line)`` limitations
     (other than ``unmounted_router``) for ``pkg/r.py``.
     """
@@ -61,7 +64,7 @@ def _located(layer: DepLayer) -> tuple[Located, ...]:
     return layer.dependencies
 
 
-def guards(model) -> list[tuple[str, list[str]]]:
+def guards(model: BackendModel) -> list[tuple[str, list[str]]]:
     """Router-level dependency targets per unmounted route."""
     out = []
     for route in model.unmounted_routes:
@@ -69,6 +72,7 @@ def guards(model) -> list[tuple[str, list[str]]]:
         for layer in route.layers:
             if layer.via == "route decorator":
                 continue
+            assert not isinstance(layer.dependencies, Unknown)
             for loc in layer.dependencies:
                 node = loc.node
                 names.append(ast.unparse(node.args[0]) if isinstance(node, ast.Call) and node.args else "?")
@@ -85,7 +89,7 @@ def module_of(tmp_path: Path, source: str, name: str = "pkg.r") -> PyModule:
     return mod
 
 
-def events(tmp_path: Path, source: str) -> list:
+def events(tmp_path: Path, source: str) -> list[Event]:
     return list(RouterBases(module_of(tmp_path, source)).events)
 
 
@@ -206,7 +210,7 @@ def test_an_imported_router_takes_its_own_modules_prefix(tmp_path: Path) -> None
     ids=["factory", "inner", "alias", "ifexp", "subclass", "casted", "klass", "later", "literal"],
 )
 def test_route_decorators_resolve_scopes_aliases_and_factories(
-    tmp_path: Path, body: str, expected: list, limited: bool
+    tmp_path: Path, body: str, expected: list[tuple[str, str, str]], limited: bool
 ) -> None:
     """Routes vanished with no limitation when the base was not a literal
     module-level ``APIRouter(...)``. Each shape now resolves to its router, with
@@ -841,7 +845,7 @@ def test_methods_names_are_left_for_the_graph_and_calls_are_recorded(tmp_path: P
 def test_a_replay_failure_is_an_analysis_problem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mod = module_of(tmp_path, "from fastapi import APIRouter\nrouter = APIRouter()\n")
 
-    def fail(self, module) -> None:
+    def fail(self: RouterBases, module: PyModule) -> None:
         raise RecursionError("maximum recursion depth exceeded")
 
     monkeypatch.setattr(RouterBases, "__init__", fail)

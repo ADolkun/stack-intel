@@ -14,12 +14,13 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi_fixtures import FastapiRuntime, OracleResults
 
 from stack_intel import di_map, include_model
-from stack_intel.backend_model import BackendModel, Def, Located, Unknown
+from stack_intel.backend_model import BackendModel, Def, Located, RouteKind, Unknown
 from stack_intel.oracles import case_package, fastapi_cases, fastapi_dependency_cases, fastapi_oracle
 from stack_intel.oracles.fastapi_cases import CASES, IMPORT_ERRORS_ON_NEWER_FASTAPI, INEXACT, INEXACT_LIVE
 from stack_intel.router_graph import build_backend_model
@@ -43,7 +44,7 @@ def dependency_id(model: BackendModel, loc: Located) -> str:
     return f"?{ast.unparse(node)}"
 
 
-def analyzer_rows(model: BackendModel) -> list[tuple]:
+def analyzer_rows(model: BackendModel) -> list[tuple[str, str, RouteKind, str, str, int, list[tuple[str, str]]]]:
     rows = []
     for route in model.routes:
         deps: list[tuple[str, str]] = []
@@ -56,7 +57,7 @@ def analyzer_rows(model: BackendModel) -> list[tuple]:
     return rows
 
 
-def runtime_rows(result: dict) -> list[tuple]:
+def runtime_rows(result: dict[str, Any]) -> list[tuple[int | list[tuple[object, ...]] | str, ...]]:
     return [
         (
             row["method"],
@@ -71,7 +72,7 @@ def runtime_rows(result: dict) -> list[tuple]:
     ]
 
 
-def check_case(case_id: str, results: dict, root: Path, inexact: dict[str, frozenset[str]]) -> None:
+def check_case(case_id: str, results: dict[str, Any], root: Path, inexact: dict[str, frozenset[str]]) -> None:
     """The analyzer, told the FastAPI version that built ``results``, gives the
     same live routes, or reports the limitations ``inexact`` lists for the case.
     """

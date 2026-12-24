@@ -449,7 +449,9 @@ def test_a_property_stacked_on_another_decorator_keeps_it() -> None:
         ('"not valid ["', ("'not valid ['", False, False)),
     ],
 )
-def test_string_annotations_are_read_for_their_qualifier(annotation: str, expected: tuple) -> None:
+def test_string_annotations_are_read_for_their_qualifier(
+    annotation: str, expected: tuple[str | None, bool, bool]
+) -> None:
     source = f"import typing as t\nfrom typing import ClassVar, Final\nclass C:\n    a: {annotation} = 1\n"
     found = attribute(source, "a")
     assert (found.annotation, found.classvar, found.final) == expected

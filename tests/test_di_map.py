@@ -131,7 +131,9 @@ def _route(
     )
 
 
-def _model(*, diagnostics: tuple = (), limitations: tuple = ()) -> tuple[BackendModel, FakeSources]:
+def _model(
+    *, diagnostics: tuple[problems.Problem, ...] = (), limitations: tuple[problems.Problem, ...] = ()
+) -> tuple[BackendModel, FakeSources]:
     sources = FakeSources(FILES)
     app_layer = DepLayer("app", "pkg.main:app", _elements(sources, "pkg.main", "APP_DEPS"))
     include = DepLayer("router", "pkg.main:app->pkg.locations:router", _elements(sources, "pkg.main", "INCLUDE_DEPS"))

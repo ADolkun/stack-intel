@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ WITH_CLIENT = parse_config(
 
 
 @pytest.fixture
-def restore_instructions():
+def restore_instructions() -> Generator[None]:
     saved = mcp_server.mcp.instructions
     yield
     assert saved is not None

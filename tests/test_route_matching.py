@@ -5,8 +5,10 @@ from __future__ import annotations
 import ast
 import itertools
 import re
+from typing import Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel import route_matching as rmatch
 from stack_intel.backend_model import LiveRoute, Located, RouteKind
@@ -39,19 +41,26 @@ def routes(*specs: tuple[str, str], kind: RouteKind = "http") -> list[LiveRoute]
     return [route(m, p, i, kind=kind) for i, (m, p) in enumerate(specs)]
 
 
-def text(t: str) -> dict:
+def text(t: str) -> dict[str, str]:
     return {"text": t}
 
 
-def hole(expr: str, kind: str = "param") -> dict:
+def hole(expr: str, kind: str = "param") -> dict[str, str]:
     return {"hole": kind, "expr": expr}
 
 
-def url(*parts: dict, method: str = "GET", kind: str = "http", confidence: Confidence = "exact") -> rmatch.FrontendUrl:
+def url(
+    *parts: dict[str, str], method: str = "GET", kind: str = "http", confidence: Confidence = "exact"
+) -> rmatch.FrontendUrl:
     return rmatch.prepare_url(list(parts), method, kind, confidence)
 
 
-def lit(path: str, method: str = "GET", **kw) -> rmatch.FrontendUrl:
+class UrlFields(TypedDict, total=False, closed=True):
+    kind: str
+    confidence: Confidence
+
+
+def lit(path: str, method: str = "GET", **kw: Unpack[UrlFields]) -> rmatch.FrontendUrl:
     return url(text(path), method=method, **kw)
 
 
@@ -266,7 +275,7 @@ def test_a_hole_glued_mid_path_may_be_empty_or_span_segments() -> None:
         [text("/a/"), hole("p"), text("/"), hole("q", "unknown")],
     ],
 )
-def test_character_matching_agrees_with_starlettes_regex(path: str, parts: list[dict]) -> None:
+def test_character_matching_agrees_with_starlettes_regex(path: str, parts: list[dict[str, str]]) -> None:
     """Brute force over every string of "/a" plus up to 5 characters from a
     small alphabet: the token search finds a common string exactly when one
     exists.

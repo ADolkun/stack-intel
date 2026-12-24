@@ -145,7 +145,7 @@ def j(text: str) -> Any:
     return json.loads(text)
 
 
-def named(payload: dict) -> dict[str, list[tuple[str, int]]]:
+def named(payload: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
     return {
         r["path"]: sorted({(s["file"], s["line"]) for s in r["strings"]})
         for r in payload["backend_only_string_referenced"]

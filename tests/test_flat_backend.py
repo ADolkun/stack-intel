@@ -21,7 +21,7 @@ from fixture_repo import git_init, hermetic_git
 
 from stack_intel import analysis_runtime, cli, include_model, runner, runtime_check, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
-from stack_intel.backend_model import Unknown
+from stack_intel.backend_model import BackendModel, Unknown
 from stack_intel.config import ConfigError, ConfigFile, load_config
 from stack_intel.py_sources import NAMESPACE_REASON, TEST_REASON, PySources, flat_tops, stdlib_reason
 from stack_intel.router_graph import build_backend_model
@@ -87,16 +87,16 @@ def write(root: Path, files: dict[str, str]) -> Path:
     return root
 
 
-def model(root: Path, files: dict[str, str]):
+def model(root: Path, files: dict[str, str]) -> BackendModel:
     write(root, files)
     return build_backend_model(root, None, "main:app", root, include_model=COPY)
 
 
-def routes(built) -> list[tuple[str, str, str, str]]:
+def routes(built: BackendModel) -> list[tuple[str, str, str, str]]:
     return [(r.method, r.path, r.handler_id, r.file) for r in built.routes]
 
 
-def unresolved(built) -> list[tuple[str, str]]:
+def unresolved(built: BackendModel) -> list[tuple[str, str]]:
     return [(p.kind, p.message) for p in built.limitations if p.kind.startswith("unresolved")]
 
 

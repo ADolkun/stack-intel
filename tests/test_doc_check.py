@@ -11,7 +11,9 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Unpack
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, hermetic_git
@@ -20,6 +22,7 @@ from mcp_fixtures import (
     CONFIG_FILE,
     E2E_LAYOUT,
     FakeAnalyzers,
+    RuntimeOptions,
     config_toml,
     di_result,
     di_route,
@@ -34,7 +37,7 @@ from mcp_fixtures import (
 )
 
 from stack_intel import cli, doc_check, ts_bridge
-from stack_intel.doc_rules import STAGE
+from stack_intel.doc_rules import STAGE, PageSet
 from stack_intel.problems import limitation
 from stack_intel.repo_files import RepoFilesError
 
@@ -83,7 +86,9 @@ def fixture_fakes() -> FakeAnalyzers:
     return fakes
 
 
-def check(repo: Path, fakes: FakeAnalyzers, *, as_json: bool = False, **runtime_kw) -> tuple[int, str, str]:
+def check(
+    repo: Path, fakes: FakeAnalyzers, *, as_json: bool = False, **runtime_kw: Unpack[RuntimeOptions]
+) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     code = doc_check.check(make_runtime(repo, fakes, **runtime_kw), out, err, as_json=as_json)
     return code, out.getvalue(), err.getvalue()
@@ -150,7 +155,9 @@ def _plant_make_typo(repo: Path) -> None:
     ],
     ids=["stale-path", "broken-anchor", "removed-route", "orphaned-doc", "missing-make-target"],
 )
-def test_each_planted_drift_prints_its_exact_line_and_exits_1(repo: Path, plant, expected: str) -> None:
+def test_each_planted_drift_prints_its_exact_line_and_exits_1(
+    repo: Path, plant: Callable[..., object], expected: str
+) -> None:
     plant(repo)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out.splitlines()) == (1, [expected])
@@ -432,7 +439,7 @@ def test_agent_findings_are_in_the_json_findings_and_counts(tmp_path: Path) -> N
 
 def test_a_page_provider_limitation_is_a_note_and_the_run_still_passes(repo: Path) -> None:
     class Unavailable:
-        def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()):
+        def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
             from stack_intel.doc_rules import PageSet
 
             note = limitation("frontend_pages_unavailable", stage=STAGE, file=None, line=None, message="no node")
@@ -630,7 +637,9 @@ def test_end_to_end_a_clean_checkout_exits_0(tmp_path: Path) -> None:
     ],
     ids=["deleted-file", "renamed-heading", "deleted-route", "renamed-route", "unlinked-doc"],
 )
-def test_end_to_end_a_code_change_fails_the_check_with_its_line(tmp_path: Path, mutate, expected: str) -> None:
+def test_end_to_end_a_code_change_fails_the_check_with_its_line(
+    tmp_path: Path, mutate: Callable[..., object], expected: str
+) -> None:
     repo = e2e_repo(tmp_path / "repo")
     mutate(repo)
     # What CI checks out: the change is in the index, not only on disk.

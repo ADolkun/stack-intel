@@ -17,7 +17,7 @@ from fake_repo_files import repo_files_on_disk
 
 from stack_intel.doc_refs import build_report
 
-ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 FILE_TASK = "#!/bin/sh\ntrue\n"
 
 

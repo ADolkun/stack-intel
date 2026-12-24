@@ -19,7 +19,7 @@ from stack_intel import package_manifest
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_refs import build_report
 
-ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 
 
 def _write(tmp_path: Path, files: Mapping[str, str | bytes]) -> None:
