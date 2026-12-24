@@ -191,7 +191,7 @@ def test_a_clean_exchange_leaves_no_process(tmp_path: Path) -> None:
 
 def test_a_command_that_cannot_start_leaves_no_guard(tmp_path: Path) -> None:
     before = set(children())
-    with pytest.raises(OSError):
+    with pytest.raises(FileNotFoundError):
         LspSession([str(tmp_path / "missing-binary")], tmp_path, deadline_s=1.0)
     assert set(children()) == before
 
