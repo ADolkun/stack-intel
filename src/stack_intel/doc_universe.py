@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from stack_intel.code_words import TopLevel
-from stack_intel.doc_report import SymbolRow
+from stack_intel.symbol_row import SymbolRow
 
 
 class _Bad(Exception):

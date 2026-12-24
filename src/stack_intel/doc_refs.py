@@ -94,7 +94,6 @@ from stack_intel.doc_report import (
     Finding,
     Reference,
     RouteRow,
-    SymbolRow,
     reference_message,
     route_rows,
     symbol_rows,
@@ -179,6 +178,7 @@ from stack_intel.problems import (
     may_hide_routes,
 )
 from stack_intel.repo_files import RepoFiles
+from stack_intel.symbol_row import SymbolRow
 from stack_intel.task_tasks import TaskFile, task_file_from_bytes
 
 # A limitation, not the `frontend_unavailable` diagnostic: existence still
