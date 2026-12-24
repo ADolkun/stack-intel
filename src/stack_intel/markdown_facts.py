@@ -511,8 +511,9 @@ def vitepress_titles(children: Sequence[Token], *, cut: bool) -> tuple[str, str,
 
 
 class VitePressSlugger:
-    """Heading ids as @mdit/plugin-anchor assigns them on one page: a ``{#id}``
-    attribute is taken as written, a taken slug becomes ``slug-1``, ``slug-2``, …
+    """Heading ids as @mdit/plugin-anchor assigns them on one page.
+
+    A ``{#id}`` attribute is taken as written, a taken slug becomes ``slug-1``, ``slug-2``, …
     """
 
     def __init__(self) -> None:

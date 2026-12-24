@@ -576,7 +576,7 @@ class RouterBases:
                 self.returns[scope.qualname] = _join_known(self.returns.get(scope.qualname), _OTHER) or _OTHER
 
     def _scan_writes(self, tree: ast.Module) -> None:
-        """Find the names written from a scope other than their own:
+        """Find the names written from a scope other than their own.
 
         - ``_rebound``: module names a function (or a class inside one) assigns
           under ``global``, so they may change whenever it runs;

@@ -313,7 +313,7 @@ class NotConfigured(Exception):
         return "; ".join(_TABLE_FIXES[table] for table in self.tables)
 
     def describe(self, user: str) -> str:
-        """``<user> needs the [backend] table, and <config> has none. Fix: ...``"""
+        """``<user> needs the [backend] table, and <config> has none. Fix: ...``."""
         needs, has = ("table", "none") if len(self.tables) == 1 else ("tables", "neither")
         return f"{user} needs the {table_names(self.tables)} {needs}, and {self.config} has {has}. Fix: {self.fix}."
 

@@ -2758,8 +2758,10 @@ def _unresolved_payload(u: registries.Unresolved) -> dict[str, Any]:
 
 
 def _entry_block(e: registries.Entry, *, named: bool, budget: int | None) -> str:
-    """An entry as up to three lines: the key with the provider's place and the provider, where the value is
-    written with the constant it comes from, and the wiring::
+    """An entry as up to three lines.
+
+    The key with the provider's place and the provider, where the value is written with the constant it comes from,
+    and the wiring::
 
         exporter "csv"  pkg/export/csv.py:14  CsvExporter
           pkg/export/csv.py:15  (constant CSV  pkg/export/names.py:3)  format = CSV

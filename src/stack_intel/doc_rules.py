@@ -1189,8 +1189,9 @@ def expand_braces(path: str, limit: int = MAX_BRACE_EXPANSIONS) -> list[str] | N
 
 
 def path_variants(path: str, extensions: frozenset[str] = KNOWN_EXTENSIONS) -> list[str]:
-    """The path, then the files it may stand for: ``pkg/mod.attr`` →
-    ``pkg/mod.py``…; an import specifier without extension → ``x.ts``…
+    """The path, then the files it may stand for.
+
+    ``pkg/mod.attr`` → ``pkg/mod.py``…; an import specifier without extension → ``x.ts``…
     """
     out = [path]
     name = path.rsplit("/", 1)[-1]
