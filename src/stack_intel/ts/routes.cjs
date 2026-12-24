@@ -144,7 +144,6 @@ const ANY_PROPERTY = Symbol("any property name");
 const UNKNOWN_KEY = Symbol("unknown key");
 const WHITESPACE_RE = /\s/;
 
-
 function requireString(request, key, { nullable = false } = {}) {
   const value = request[key];
   if (nullable && (value === null || value === undefined)) return null;
@@ -278,7 +277,6 @@ function validate(request) {
   };
 }
 
-
 // One line: the compiler process reports a failure with its Go stack.
 function errorText(err) {
   const text = err && typeof err.message === "string" ? `${err.name || "Error"}: ${err.message}` : String(err);
@@ -288,7 +286,6 @@ function errorText(err) {
 // What the test of a branch may name for loading a CommonJS file to run it: `typeof module !== "undefined"`, a UMD's
 // `define.amd`.
 const MODULE_SYSTEM_NAMES = new Set(["module", "exports", "require", "define", "amd", "undefined"]);
-
 
 const isWellFormed = (s) => s === wellFormed(s);
 
@@ -432,8 +429,6 @@ class RoutesAnalyzer {
     this.urlFirstSpecs = new Map(); // instance spec -> the spec of its `(url, config)` form
     this.baseUrlWritten = null; // whether the program writes a `baseURL`, once asked
   }
-
-  // ── setup ──
 
   async analyze() {
     await this.collectSources();
@@ -1506,7 +1501,6 @@ class RoutesAnalyzer {
     }
   }
 
-
   // The file an import or export declaration's module specifier resolves to, or null.
   async importedModuleFile(decl) {
     const ts = this.ts;
@@ -1515,8 +1509,6 @@ class RoutesAnalyzer {
     const target = sym && (await sym.declarationNodes())[0];
     return target && ts.isSourceFile(target) ? target.fileName : null;
   }
-
-  // ── shared node helpers ──
 
   isConstDeclaration(decl) {
     return (
@@ -3231,8 +3223,6 @@ class RoutesAnalyzer {
     for (const expr of exprs) why ||= await this.whyUnresolved(expr);
     this.addUnresolved(src, node, client, "client_not_resolved", why);
   }
-
-  // ── client calls ──
 
   async walkClientCalls(src) {
     const calls = this.callsIn(src);
@@ -8124,8 +8114,6 @@ class RoutesAnalyzer {
     return given && { ...given, name, fallback };
   }
 
-  // ── uncalled client references ──
-
   async walkClientReferences(src) {
     if (src.isTest) return;
     // Every client call has been read by now, so the references left to check
@@ -8592,8 +8580,6 @@ class RoutesAnalyzer {
     return this.isConstDeclaration(c.parent) && c.parent.initializer === c.node;
   }
 
-  // ── builder calls ──
-
   async walkBuilderCalls(src) {
     if (this.builderByDecl.size === 0) return;
     const ts = this.ts;
@@ -8623,8 +8609,6 @@ class RoutesAnalyzer {
       });
     }
   }
-
-  // ── wrapper proposals (init) ──
 
   // The top-level functions that pass their URL parameter on to a known
   // client unchanged (wrappers, which init proposes as `call` clients), and
@@ -9411,8 +9395,6 @@ class RoutesAnalyzer {
     return ok ? d : null;
   }
 
-  // ── injected clients ──
-
   // A call of a local name that the program proves is a global client,
   // unless a parameter path is given (`const { fetch: fetchImpl } =
   // resolveDeps(deps)` with `resolveDeps` returning `{ fetch: deps?.fetch ??
@@ -10056,8 +10038,6 @@ class RoutesAnalyzer {
     return hit;
   }
 
-  // ── WebSocket strings ──
-
   async walkWebSockets() {
     const marker = this.req.marker;
     const markerConsts = await this.markerConstNames(marker);
@@ -10176,8 +10156,6 @@ class RoutesAnalyzer {
     if (ts.isCallExpression(p) && (p.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(p.expression) && p.expression.text === "require"))) return false;
     return true;
   }
-
-  // ── evaluator ──
 
   newContext({ propFlow, record, src = null }) {
     return { propFlow, record, src, truncated: false, usedDecls: new Set(), stack: new Set(), nonLiteralSites: [], adding: 0, nested: 0 };
@@ -10912,8 +10890,6 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // ── Class fields ──
-
   // The class of an instance field declaration: a property, or a constructor parameter property.
   fieldClass(decl) {
     const ts = this.ts;
@@ -11385,8 +11361,6 @@ class RoutesAnalyzer {
     return out;
   }
 
-  // ── prop flow ──
-
   async applyPropFlows(variants, ctx, src) {
     let out = variants;
     for (let guard = 0; guard < 8; guard++) {
@@ -11810,7 +11784,6 @@ function containsThis(ts, root) {
   });
   return hit;
 }
-
 
 function makeVariant(parts, origin) {
   return { parts, origins: new Set([origin]), via: [], confidence: "exact" };

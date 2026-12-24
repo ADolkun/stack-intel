@@ -596,9 +596,6 @@ def test_a_placeholder_or_an_example_is_never_a_finding(tmp_path: Path, claim: s
     assert "wrong_file" not in statuses(tmp_path, claim + "\n", {"app/example.py": "x = 1\n"})
 
 
-# ── Closed files: a name's absence proves nothing in a file that can expose names it does not spell ──
-
-
 def _only_status(tmp_path: Path, doc: str, files: Mapping[str, str]) -> tuple[str, str | None]:
     ((_, status, detail),) = claims(tmp_path, doc, files)
     return status, detail

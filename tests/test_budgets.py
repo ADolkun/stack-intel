@@ -237,8 +237,6 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
     assert len(entered) > 100
 
 
-# ── The routing block, the cards and the MCP instructions with init's launcher ──
-
 # The launchers init writes (with `-p 3.15`, 40 characters), and the release spellings earlier releases wrote,
 # which stay until init runs again and, read as init's, get the unlocked fallback too (46 characters with
 # `-p 3.15`, the longest).

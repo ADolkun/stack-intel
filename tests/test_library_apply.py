@@ -465,9 +465,6 @@ def test_the_di_result_counts_what_was_applied(captured: Path) -> None:
     assert di["summary"]["routes"] == 7
 
 
-# The oracle cases
-
-
 def write_case(repo: Path, case: LibraryCase) -> None:
     edit_main(repo, (repo / "backend/pkg/main.py").read_text(encoding="utf-8"), case.main)
     if case.deps is not None:

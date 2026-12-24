@@ -1709,8 +1709,6 @@ def sites_by_file(sites: Iterable[Any]) -> list[tuple[str, list[int]]]:
     return sorted(((file, sorted(lines)) for file, lines in by_file.items()), key=lambda row: (-len(row[1]), row[0]))
 
 
-# ── Framework lines: what a navigation answer's sites mean in the application ──
-
 PYTHON_SUFFIXES = (".py", ".pyi")
 # The most functions around matched calls `route_match consumers=true` follows, earlier pairs included.
 CONSUMER_WRAPPERS = 10

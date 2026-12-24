@@ -1458,8 +1458,6 @@ def test_a_decorated_dependency_without_wraps_is_reported(analyze) -> None:
     assert "needs_verify() returns wrapper without functools.wraps" in problem[3]
 
 
-# ── Callables of the package named by their runtime id (the library capture's leaves) ──
-
 THINGS = """
 from fastapi import Depends
 

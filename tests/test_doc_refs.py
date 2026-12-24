@@ -4071,9 +4071,6 @@ def test_a_path_with_too_many_brace_alternatives_is_skipped(tmp_path: Path) -> N
     assert (ref.status, ref.detail) == ("skipped", "a brace pattern with too many alternatives")
 
 
-# ── Doc context: command-form paths, other repositories, external hosts, default rules ──
-
-
 ROOT_SCRIPT = {"test_all.sh": "echo test\n"}
 
 

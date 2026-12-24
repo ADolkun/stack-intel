@@ -470,9 +470,6 @@ def test_two_regions_of_one_kind_with_different_arguments_are_generated_apart(tm
     assert len({key[:3] for key in report.region_bodies}) == 2
 
 
-# ── An analysis that raised, input that is not UTF-8, and one set of inputs ──
-
-
 def test_a_backend_that_cannot_be_analyzed_fails_its_region_only_and_the_rest_is_written(tmp_path: Path) -> None:
     bad = CONFIG.replace('root = "backend"', 'root = "missing"')
     root = make_repo(tmp_path, {CONFIG_REL: bad})

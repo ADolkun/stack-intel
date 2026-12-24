@@ -714,9 +714,6 @@ def test_the_code_spelling_costs_the_paths_times_the_code_read() -> None:
     )
 
 
-# ── Review repros: each was a finding origin/main never gives, or a lost true finding ──
-
-
 @pytest.mark.parametrize(
     ("files", "markdown", "status"),
     [

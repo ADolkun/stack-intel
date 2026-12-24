@@ -540,9 +540,6 @@ def test_a_dry_run_over_an_existing_config_checks_it(isolated: Path, capsys: pyt
     assert "  README.md:3: broken link: gone.md" in out
 
 
-# ── Pieces: a stand-in that edits the config, adds notes and steps, and can refuse ──
-
-
 @dataclass
 class FakePiece:
     name: str = "fake"
