@@ -88,7 +88,7 @@ def test_get_di_reuses_the_model_until_a_backend_file_changes(repo: Path, fakes:
 
 @pytest.mark.real_ctime
 def test_get_di_sees_a_same_size_rewrite_with_its_mtime_restored_after_the_window(
-    repo: Path, fakes: FakeAnalyzers, rewrite_keeping_mtime
+    repo: Path, fakes: FakeAnalyzers, rewrite_keeping_mtime: Callable[[Path, str], None]
 ) -> None:
     """A DI cache built once its sources are past the racy window is reused by
     stamp alone; the kernel's ctime in the stamp still shows a router module
@@ -1000,7 +1000,7 @@ def test_code_watch_trusts_stat_once_the_racy_window_has_passed(
 
 @pytest.mark.real_ctime
 def test_code_watch_sees_a_rewrite_with_its_mtime_restored_after_the_window(
-    tmp_path: Path, rewrite_keeping_mtime
+    tmp_path: Path, rewrite_keeping_mtime: Callable[[Path, str], None]
 ) -> None:
     """Once the window has passed the watch compares stat only, and the
     kernel's ctime in it still shows an analyzer file rewritten with the same
@@ -1287,7 +1287,9 @@ def _e2e_repo(root: Path) -> Path:
 
 
 @pytest.mark.usefixtures("module_git")
-def test_get_routes_end_to_end_keeps_same_line_calls_in_two_files(tmp_path: Path, typescript_toolchain) -> None:
+def test_get_routes_end_to_end_keeps_same_line_calls_in_two_files(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
     """The runtime does not dedupe; two files calling the same route on
     the same line are two frontend calls, and both match.
     """
@@ -1302,7 +1304,9 @@ def test_get_routes_end_to_end_keeps_same_line_calls_in_two_files(tmp_path: Path
 
 
 @pytest.mark.usefixtures("module_git")
-def test_jsx_edit_in_a_jsx_file_shows_up_on_the_next_call(tmp_path: Path, typescript_toolchain) -> None:
+def test_jsx_edit_in_a_jsx_file_shows_up_on_the_next_call(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
     """A `.jsx` edit, and a root outside the frontend root, are seen on the next call."""
     repo = git_init(tmp_path / "repo")
     write_config(repo, config_toml(E2E_LAYOUT))
@@ -1345,7 +1349,7 @@ def _write_items_caller(repo: Path, specifier: str) -> None:
     ids=["relative-chain", "package"],
 )
 def test_an_edit_to_a_config_the_tsconfig_extends_shows_up_on_the_next_routes_call(
-    tmp_path: Path, typescript_toolchain, holder: str, fixed: str
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, holder: str, fixed: str
 ) -> None:
     """The helper reports every config it read, so a file reached only through
     `extends` (a chain, an array, a package in node_modules) is stamped too.
@@ -1399,7 +1403,7 @@ def _counting_runtime(
 
 @pytest.mark.usefixtures("module_git")
 def test_an_extended_config_inside_the_racy_window_is_confirmed_by_its_content(
-    tmp_path: Path, typescript_toolchain
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """A racy stamp is never remembered as confirmed, so a rewrite that keeps
     the stamp (same size, same mtime, same inode) is still caught.
@@ -1431,7 +1435,7 @@ def test_an_extended_config_inside_the_racy_window_is_confirmed_by_its_content(
     ids=["utf-16-le", "utf-16-be", "utf-8"],
 )
 def test_a_tsconfig_with_a_byte_order_mark_is_decoded_by_it(
-    tmp_path: Path, typescript_toolchain, encoding: str, bom: bytes
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, encoding: str, bom: bytes
 ) -> None:
     repo = _e2e_repo(tmp_path / "repo")
     _write_items_caller(repo, "@c/consts")
@@ -1446,7 +1450,7 @@ def test_a_tsconfig_with_a_byte_order_mark_is_decoded_by_it(
 @pytest.mark.usefixtures("module_git")
 @pytest.mark.parametrize("change", ["edit", "delete"])
 def test_an_extended_config_changed_during_the_scan_is_rescanned(
-    tmp_path: Path, typescript_toolchain, change: str
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, change: str
 ) -> None:
     """The scan is checked against what the helper read, not against stamps
     taken after it: a config edited or deleted while it ran is not trusted.
@@ -1465,7 +1469,7 @@ def test_an_extended_config_changed_during_the_scan_is_rescanned(
 
 @pytest.mark.usefixtures("module_git")
 def test_a_nearer_package_for_an_extended_config_shows_up_on_the_next_routes_call(
-    tmp_path: Path, typescript_toolchain
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """The node_modules lookups of a package-name `extends` are recorded, so a
     package installed nearer the frontend counts without a lockfile change.
@@ -1488,7 +1492,7 @@ def test_a_nearer_package_for_an_extended_config_shows_up_on_the_next_routes_cal
 
 @pytest.mark.usefixtures("module_git")
 def test_an_edit_to_the_frontend_package_json_shows_up_on_the_next_routes_call(
-    tmp_path: Path, typescript_toolchain
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """Its `imports` field is part of module resolution."""
     repo = _e2e_repo(tmp_path / "repo")
@@ -1539,7 +1543,9 @@ print(json.dumps({"complete": result.complete, "rows": sorted([c.language, c.fil
 
 
 @pytest.mark.usefixtures("module_git")
-def test_symbol_search_on_both_sides_runs_with_the_real_index(tmp_path: Path, typescript_toolchain) -> None:
+def test_symbol_search_on_both_sides_runs_with_the_real_index(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
     """End to end with the real index and facts cache; a subprocess with a
     timeout, so a deadlock fails the test instead of hanging the suite.
     """
@@ -1641,7 +1647,9 @@ def test_status_right_after_an_edit_keeps_the_caches_it_built(repo: Path, fakes:
     assert fakes.calls["build_backend_model"] == builds, "status confirms without rebuilding"
 
 
-def test_git_sha_hides_the_console_window_on_windows(repo: Path, fakes: FakeAnalyzers, monkeypatch) -> None:
+def test_git_sha_hides_the_console_window_on_windows(
+    repo: Path, fakes: FakeAnalyzers, monkeypatch: pytest.MonkeyPatch
+) -> None:
     seen: dict = {}
 
     def fake_run(args, **kwargs):
@@ -1794,12 +1802,13 @@ def test_a_symbol_helper_crash_on_side_both_is_remembered(repo: Path, fakes: Fak
 
 
 def test_a_relative_typescript_dir_resolves_against_the_repo_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """Not against the server's working directory, which an MCP client chooses."""
     repo = make_repo(tmp_path / "repo")
     vendored = repo / "vendor" / "typescript"
     vendored.parent.mkdir(parents=True)
+    assert typescript_toolchain.typescript_dir is not None
     vendored.symlink_to(typescript_toolchain.typescript_dir, target_is_directory=True)
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, "vendor/typescript")
     monkeypatch.chdir(tmp_path)

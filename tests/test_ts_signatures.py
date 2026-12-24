@@ -192,20 +192,22 @@ def signatures(
     return result
 
 
-def test_generic_function_header_keeps_type_parameters_and_return_type(signatures) -> None:
+def test_generic_function_header_keeps_type_parameters_and_return_type(signatures: dict[str, dict[str, str]]) -> None:
     assert signatures["frontend/functions.ts"]["load"] == (
         "export async function load<T extends object, K = keyof T>(source: Source<T>, keys: K[]): "
         "Promise<Pick<T, K & keyof T>>"
     )
 
 
-def test_comments_in_a_header_are_dropped_and_strings_are_kept(signatures) -> None:
+def test_comments_in_a_header_are_dropped_and_strings_are_kept(signatures: dict[str, dict[str, str]]) -> None:
     functions = signatures["frontend/functions.ts"]
     assert functions["pick"] == "export function pick<T>(source: T, key: string): string"
     assert functions["open"] == "export function open(url: string = \"http://example.test/a\", mode = 'r'): void"
 
 
-def test_class_header_has_type_parameters_extends_and_implements_but_no_decorator_or_comment(signatures) -> None:
+def test_class_header_has_type_parameters_extends_and_implements_but_no_decorator_or_comment(
+    signatures: dict[str, dict[str, str]],
+) -> None:
     classes = signatures["frontend/classes.ts"]
     assert (
         classes["Box"] == "export class Box<T extends object, U = string> extends Base<T> implements Shape, Disposable"
@@ -213,7 +215,7 @@ def test_class_header_has_type_parameters_extends_and_implements_but_no_decorato
     assert classes["Plain"] == "export abstract class Plain"
 
 
-def test_signature_is_capped_with_an_ellipsis(signatures) -> None:
+def test_signature_is_capped_with_an_ellipsis(signatures: dict[str, dict[str, str]]) -> None:
     wide = signatures["frontend/functions.ts"]["wide"]
     assert SIGNATURE_MAX - 2 <= len(wide) <= SIGNATURE_MAX
     assert wide.startswith("export function wide(parameter0: Map<string, number>, parameter1:")
@@ -221,26 +223,28 @@ def test_signature_is_capped_with_an_ellipsis(signatures) -> None:
     assert not wide.endswith("  …")
 
 
-def test_arrow_function_const_header_runs_through_parameters_and_return_type(signatures) -> None:
+def test_arrow_function_const_header_runs_through_parameters_and_return_type(
+    signatures: dict[str, dict[str, str]],
+) -> None:
     assert signatures["frontend/variables.tsx"]["fetchPage"] == (
         "export const fetchPage = async <T extends Row>(url: string, "
         "options: { retries?: number; signal?: AbortSignal } = {}): Promise<Page<T>> =>"
     )
 
 
-def test_arrow_function_exported_by_default_has_the_full_header(signatures) -> None:
+def test_arrow_function_exported_by_default_has_the_full_header(signatures: dict[str, dict[str, str]]) -> None:
     assert signatures["frontend/variables.tsx"]["Page"] == "const Page = (props: PageProps): ReactNode =>"
 
 
-def test_function_expression_header_stops_at_the_body(signatures) -> None:
+def test_function_expression_header_stops_at_the_body(signatures: dict[str, dict[str, str]]) -> None:
     assert signatures["frontend/variables.tsx"]["legacy"] == "export const legacy = function named(a: number): number"
 
 
-def test_annotated_arrow_keeps_the_declarator_annotation(signatures) -> None:
+def test_annotated_arrow_keeps_the_declarator_annotation(signatures: dict[str, dict[str, str]]) -> None:
     assert signatures["frontend/variables.tsx"]["handler"] == "export const handler: Handler = (event) =>"
 
 
-def test_typed_const_value_is_cut_at_eighty_characters(signatures) -> None:
+def test_typed_const_value_is_cut_at_eighty_characters(signatures: dict[str, dict[str, str]]) -> None:
     header = signatures["frontend/variables.tsx"]["DEFAULTS"]
     head, _, value = header.partition(" = ")
     assert head == "export const DEFAULTS: Readonly<Settings>"
@@ -249,7 +253,7 @@ def test_typed_const_value_is_cut_at_eighty_characters(signatures) -> None:
     assert value.endswith(" …")
 
 
-def test_short_values_and_patterns_are_kept_whole(signatures) -> None:
+def test_short_values_and_patterns_are_kept_whole(signatures: dict[str, dict[str, str]]) -> None:
     variables = signatures["frontend/variables.tsx"]
     assert variables["compose"] == "const compose = ((a: number) => a + 1) as Step"
     assert variables["LIMIT"] == "const LIMIT = 10"
@@ -259,11 +263,11 @@ def test_short_values_and_patterns_are_kept_whole(signatures) -> None:
     assert variables["shaped"] == "export const shaped: Record<string, number> = { a: 1, b: 2 }"
 
 
-def test_comments_in_a_value_are_dropped(signatures) -> None:
+def test_comments_in_a_value_are_dropped(signatures: dict[str, dict[str, str]]) -> None:
     assert signatures["frontend/variables.tsx"]["withComment"] == "export const withComment = { run: 1 }"
 
 
-def test_javascript_type_comment_does_not_hide_the_declarator(signatures) -> None:
+def test_javascript_type_comment_does_not_hide_the_declarator(signatures: dict[str, dict[str, str]]) -> None:
     jsdoc = signatures["frontend/jsdoc.js"]
     assert jsdoc["m"] == "const m = { a: 1 }"
     assert jsdoc["n"] == "export let n = 5"
@@ -271,17 +275,17 @@ def test_javascript_type_comment_does_not_hide_the_declarator(signatures) -> Non
     assert jsdoc["aa"] == jsdoc["bb"] == "const [aa, bb] = pair"
 
 
-def test_comments_in_a_variable_prefix_and_before_a_colon_are_dropped(signatures) -> None:
+def test_comments_in_a_variable_prefix_and_before_a_colon_are_dropped(signatures: dict[str, dict[str, str]]) -> None:
     variables = signatures["frontend/variables.tsx"]
     assert variables["prefixed"] == "export const prefixed = 1"
     assert variables["spaced"] == "const spaced: number = 1"
 
 
-def test_a_decorator_after_export_is_not_in_the_header(signatures) -> None:
+def test_a_decorator_after_export_is_not_in_the_header(signatures: dict[str, dict[str, str]]) -> None:
     assert signatures["frontend/tokens.ts"]["Dec2"] == "export class Dec2"
 
 
-def test_text_inside_strings_templates_and_regexes_is_kept_as_written(signatures) -> None:
+def test_text_inside_strings_templates_and_regexes_is_kept_as_written(signatures: dict[str, dict[str, str]]) -> None:
     tokens = signatures["frontend/tokens.ts"]
     assert tokens["s1"] == (
         "export function s1(url = \"http://x\", re = /,\\s*\\)/, t = `a, )`, c = '// not a comment', "
@@ -295,29 +299,29 @@ def test_text_inside_strings_templates_and_regexes_is_kept_as_written(signatures
     assert tokens["v10"] == "export const v10 = /a  b/"
 
 
-def test_array_holes_keep_their_commas(signatures) -> None:
+def test_array_holes_keep_their_commas(signatures: dict[str, dict[str, str]]) -> None:
     tokens = signatures["frontend/tokens.ts"]
     assert (tokens["v11"], tokens["v12"]) == ("export const v11 = [1,,]", "export const v12 = [,]")
 
 
-def test_a_template_with_a_line_break_stays_on_one_line(signatures) -> None:
+def test_a_template_with_a_line_break_stays_on_one_line(signatures: dict[str, dict[str, str]]) -> None:
     assert signatures["frontend/tokens.ts"]["v13"] == "export const v13 = `two lines`"
 
 
-def test_members_and_statements_a_newline_separates_get_a_semicolon(signatures) -> None:
+def test_members_and_statements_a_newline_separates_get_a_semicolon(signatures: dict[str, dict[str, str]]) -> None:
     tokens = signatures["frontend/tokens.ts"]
     assert tokens["v14"] == "export const v14 = { a: 1 } satisfies { a: number; b?: string }"
     assert tokens["v15"] == "export const v15 = (): void =>"
     assert tokens["v16"] == "export const v16: { module: ModuleId; children: React.ReactNode } = make()"
 
 
-def test_the_semicolon_goes_after_the_whole_member(signatures) -> None:
+def test_the_semicolon_goes_after_the_whole_member(signatures: dict[str, dict[str, str]]) -> None:
     tokens = signatures["frontend/tokens.ts"]
     assert tokens["v17"] == "export const v17: { a: { x: string }; b: Item[]; c: Y } = make()"
     assert tokens["v18"] == "export const v18 = wrap(() => { const k = tgt[key]; return k })"
 
 
-def test_a_value_longer_than_the_read_window_ends_cleanly(signatures) -> None:
+def test_a_value_longer_than_the_read_window_ends_cleanly(signatures: dict[str, dict[str, str]]) -> None:
     window = signatures["frontend/window.ts"]
     assert window["w1"] == "export const w1 = …"
     assert window["w2"].startswith('export const w2 = ["')
@@ -325,7 +329,7 @@ def test_a_value_longer_than_the_read_window_ends_cleanly(signatures) -> None:
     assert "\ufffd" not in window["w2"]
 
 
-def test_a_header_cut_early_counts_code_points_and_ends_with_an_ellipsis(signatures) -> None:
+def test_a_header_cut_early_counts_code_points_and_ends_with_an_ellipsis(signatures: dict[str, dict[str, str]]) -> None:
     cut = signatures["frontend/cut.tsx"]
     header = cut["emoji"]
     assert len(header) == SIGNATURE_MAX
@@ -336,7 +340,7 @@ def test_a_header_cut_early_counts_code_points_and_ends_with_an_ellipsis(signatu
     assert value.endswith(" …")
 
 
-def test_a_jsx_value_cut_at_eighty_characters_ends_with_an_ellipsis(signatures) -> None:
+def test_a_jsx_value_cut_at_eighty_characters_ends_with_an_ellipsis(signatures: dict[str, dict[str, str]]) -> None:
     """Whitespace text between elements lands at every offset, so one value ends on it."""
     for n in range(8):
         value = signatures["frontend/cut.tsx"][f"jsx{n}"].partition(" = ")[2]

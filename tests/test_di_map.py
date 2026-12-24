@@ -435,7 +435,9 @@ def _dump_di(*args: str | Path) -> int:
     return cli.main(["dump", "di", *map(str, args)])
 
 
-def test_cli_prints_json_and_exits_zero(monkeypatch, tmp_path, capsys) -> None:
+def test_cli_prints_json_and_exits_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     model, _ = _model()
     result = di_map.build_di(model)
     seen: list[tuple[Path, str]] = []
@@ -470,7 +472,9 @@ def test_cli_finds_a_dotted_package_by_its_directory(tmp_path: Path) -> None:
     assert [route["path"] for route in json.loads(proc.stdout)["routes"]] == ["/items"]
 
 
-def test_cli_reports_diagnostics_by_their_own_message_on_stderr(monkeypatch, tmp_path, capsys) -> None:
+def test_cli_reports_diagnostics_by_their_own_message_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """A read failure is reported as the read failure, never as "could not parse"."""
     read = problems.diagnostic(
         "read_failed",
@@ -488,7 +492,9 @@ def test_cli_reports_diagnostics_by_their_own_message_on_stderr(monkeypatch, tmp
     assert "could not parse" not in err
 
 
-def test_cli_prints_a_diagnostics_fix(monkeypatch, tmp_path, capsys) -> None:
+def test_cli_prints_a_diagnostics_fix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     factory = problems.diagnostic(
         "unresolved_app", stage="build", step="resolve app", file="pkg/main.py", message="m", fix="set app"
     )
@@ -498,7 +504,9 @@ def test_cli_prints_a_diagnostics_fix(monkeypatch, tmp_path, capsys) -> None:
     assert "  [unresolved_app] m Fix: set app\n" in capsys.readouterr().err
 
 
-def test_cli_text_report_prints_the_incomplete_banner_once_on_stdout(monkeypatch, tmp_path, capsys) -> None:
+def test_cli_text_report_prints_the_incomplete_banner_once_on_stdout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     read = problems.diagnostic(
         "read_failed",
         stage="load python sources",
@@ -515,7 +523,9 @@ def test_cli_text_report_prints_the_incomplete_banner_once_on_stdout(monkeypatch
     assert "backend/service_backend/x.py: could not read file (PermissionError: denied)" in err
 
 
-def test_cli_refuses_a_too_old_interpreter(monkeypatch, tmp_path, capsys) -> None:
+def test_cli_refuses_a_too_old_interpreter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     repo = _repo(tmp_path)
     write(repo / "backend" / ".python-version", "99.0\n")
     monkeypatch.setattr(di_map, "compute", lambda root, backend: pytest.fail("analysis must not run"))
@@ -523,7 +533,7 @@ def test_cli_refuses_a_too_old_interpreter(monkeypatch, tmp_path, capsys) -> Non
     assert "older than the repo minimum 99.0" in capsys.readouterr().err
 
 
-def test_cli_names_a_missing_backend_package(tmp_path, capsys) -> None:
+def test_cli_names_a_missing_backend_package(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write(tmp_path / ".stack-intel" / "config.toml", MINIMAL_CONFIG)
     assert _dump_di("--json", "--repo-root", tmp_path) == 1
     err = capsys.readouterr().err
@@ -532,7 +542,7 @@ def test_cli_names_a_missing_backend_package(tmp_path, capsys) -> None:
 
 
 @pytest.mark.usefixtures("module_git")
-def test_cli_runs_end_to_end_on_a_small_backend(tmp_path) -> None:
+def test_cli_runs_end_to_end_on_a_small_backend(tmp_path: Path) -> None:
     files = {
         "service_backend/__init__.py": "",
         "service_backend/deps.py": DEPS,
@@ -573,7 +583,9 @@ def test_cli_runs_end_to_end_on_a_small_backend(tmp_path) -> None:
     assert data["summary"]["files_scanned"] == 3
 
 
-def test_text_report_leads_with_banners_and_json_carries_limitations(monkeypatch, tmp_path, capsys) -> None:
+def test_text_report_leads_with_banners_and_json_carries_limitations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     mount = problems.limitation(
         "opaque_router_call", stage="router graph", file="backend/pkg/main.py", line=9, message="app escapes"
     )
@@ -607,7 +619,7 @@ def test_text_report_leads_with_banners_and_json_carries_limitations(monkeypatch
     assert "ⓘ 1 analysis limitation(s)" in out
 
 
-def test_cli_without_a_backend_table_says_so_and_exits_1(tmp_path, capsys) -> None:
+def test_cli_without_a_backend_table_says_so_and_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write(tmp_path / ".stack-intel" / "config.toml", DOCS_ONLY_CONFIG)
     assert _dump_di("--repo-root", tmp_path) == 1
     assert capsys.readouterr().err == (

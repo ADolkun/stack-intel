@@ -38,7 +38,9 @@ def _find(
 PROGRESS = "stack-intel: installing TypeScript (first use, one time)…"
 
 
-def test_a_missing_toolchain_is_provisioned_once_with_one_progress_line(tmp_path: Path, capsys) -> None:
+def test_a_missing_toolchain_is_provisioned_once_with_one_progress_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     npm = FakeInstaller()
     toolchain = _find(tmp_path, npm)
     assert toolchain.available
@@ -74,7 +76,9 @@ def test_two_provisions_in_one_process_install_once(tmp_path: Path) -> None:
     assert [toolchain.available for toolchain in found] == [True, True]
 
 
-def test_the_background_mode_answers_provisioning_then_the_toolchain(tmp_path: Path, capsys) -> None:
+def test_the_background_mode_answers_provisioning_then_the_toolchain(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     npm = FakeInstaller()
     release = threading.Event()
     npm.before_exit = lambda cwd: release.wait(30)
@@ -91,7 +95,7 @@ def test_the_background_mode_answers_provisioning_then_the_toolchain(tmp_path: P
 
 
 def test_a_failed_attempt_names_the_cause_and_is_not_retried(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     npm = FakeInstaller(exit_code=1)
     problem = _find(tmp_path, npm).problem
@@ -111,7 +115,7 @@ def test_a_failed_attempt_names_the_cause_and_is_not_retried(
 
 
 def test_an_install_that_leaves_no_toolchain_prints_only_the_progress_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(setup, "install", lambda *args, **kwargs: None)
     assert not _find(tmp_path, FakeInstaller()).available
@@ -119,7 +123,7 @@ def test_an_install_that_leaves_no_toolchain_prints_only_the_progress_line(
 
 
 def test_an_install_that_raises_prints_only_the_progress_line_and_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def broken(*args, **kwargs) -> Never:
         raise RuntimeError("boom")
@@ -320,7 +324,7 @@ def test_the_cli_provisions_on_first_use_and_succeeds(
     monkeypatch: pytest.MonkeyPatch,
     frontend_repo: Path,
     typescript_toolchain: ts_bridge.Toolchain,
-    capsys,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """With Node.js, the ``npm`` first on PATH links an existing TypeScript. A
     machine with only Bun has no ``node`` to run npm with, so there the install

@@ -2906,7 +2906,7 @@ def test_verify_names_the_checks_a_captured_app_skips_and_why(repo: Path) -> Non
 
 
 @pytest.fixture
-def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) -> Path:
+def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
     from stack_intel import ts_bridge
 
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))

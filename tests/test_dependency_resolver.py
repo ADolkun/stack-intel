@@ -251,7 +251,7 @@ def summary(uses: list[DepUse]) -> list[tuple]:
     return [(u.param, u.target.id, u.target.kind, u.display, u.alias, u.marker, u.via) for u in uses]
 
 
-def test_security_and_depends_markers_in_every_position(analyze) -> None:
+def test_security_and_depends_markers_in_every_position(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -278,7 +278,7 @@ def test_security_and_depends_markers_in_every_position(analyze) -> None:
     assert ids(a.params("pkg.a", "params_class")) == ["pkg.deps:get_db"]
 
 
-def test_a_local_function_named_depends_is_not_a_marker(analyze) -> None:
+def test_a_local_function_named_depends_is_not_a_marker(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """A marker is identified by what it resolves to, never by its spelling."""
     a = analyze(
         {
@@ -296,7 +296,9 @@ def test_a_local_function_named_depends_is_not_a_marker(analyze) -> None:
     assert a.problems() == []
 
 
-def test_dependency_keyword_and_bare_depends_use_the_annotation(analyze) -> None:
+def test_dependency_keyword_and_bare_depends_use_the_annotation(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -329,7 +331,7 @@ def test_dependency_keyword_and_bare_depends_use_the_annotation(analyze) -> None
 # Annotated: last marker wins (oracle case c17)
 
 
-def test_only_the_last_fastapi_marker_in_annotated_counts(analyze) -> None:
+def test_only_the_last_fastapi_marker_in_annotated_counts(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -360,7 +362,9 @@ def test_only_the_last_fastapi_marker_in_annotated_counts(analyze) -> None:
     assert a.problems() == []
 
 
-def test_a_dependency_in_both_annotated_and_the_default_is_rejected(analyze) -> None:
+def test_a_dependency_in_both_annotated_and_the_default_is_rejected(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -386,7 +390,9 @@ def test_a_dependency_in_both_annotated_and_the_default_is_rejected(analyze) -> 
     assert "parameter 'db'" in found[0][3]
 
 
-def test_annotation_aliases_resolve_across_modules_and_spellings(analyze) -> None:
+def test_annotation_aliases_resolve_across_modules_and_spellings(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/core/__init__.py": """
@@ -443,7 +449,7 @@ def test_annotation_aliases_resolve_across_modules_and_spellings(analyze) -> Non
     assert a.params("pkg.a", "pep695_inside_annotated") == []
 
 
-def test_empty_annotated_is_a_limitation_not_a_crash(analyze) -> None:
+def test_empty_annotated_is_a_limitation_not_a_crash(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -461,7 +467,7 @@ def test_empty_annotated_is_a_limitation_not_a_crash(analyze) -> None:
     assert "Annotated[()] has no type argument" in message
 
 
-def test_positional_only_defaults_are_right_aligned(analyze) -> None:
+def test_positional_only_defaults_are_right_aligned(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -479,7 +485,7 @@ def test_positional_only_defaults_are_right_aligned(analyze) -> None:
     ]
 
 
-def test_a_name_bound_to_a_marker_counts_as_the_marker(analyze) -> None:
+def test_a_name_bound_to_a_marker_counts_as_the_marker(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -495,7 +501,9 @@ def test_a_name_bound_to_a_marker_counts_as_the_marker(analyze) -> None:
     assert ids(a.params("pkg.a", "handler")) == ["pkg.deps:get_user"]
 
 
-def test_import_aliases_and_module_attributes_reach_the_definition(analyze) -> None:
+def test_import_aliases_and_module_attributes_reach_the_definition(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     """`get_user as current_user` and `deps.get_user` are the same target (c02)."""
     a = analyze(
         {
@@ -515,7 +523,7 @@ def test_import_aliases_and_module_attributes_reach_the_definition(analyze) -> N
         assert [t.id for t in a.resolver.closure([use])] == ["pkg.deps:get_user", "pkg.deps:get_db"]
 
 
-def test_same_named_dependencies_in_two_modules_stay_distinct(analyze) -> None:
+def test_same_named_dependencies_in_two_modules_stay_distinct(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """c14: two `get_ctx` and a method `UserRepo.get_user` never merge."""
     a = analyze(
         {
@@ -558,7 +566,7 @@ def test_same_named_dependencies_in_two_modules_stay_distinct(analyze) -> None:
     assert [t.id for t in a.resolver.closure([u_use])] == ["pkg.deps:get_user", "pkg.deps:get_db"]
 
 
-def test_class_and_instance_dependencies(analyze) -> None:
+def test_class_and_instance_dependencies(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """c03: a class reads `__init__`; an instance reads `__call__` (also through an alias and a base)."""
     a = analyze(
         {
@@ -608,7 +616,7 @@ def test_class_and_instance_dependencies(analyze) -> None:
     )
 
 
-def test_methods_lambdas_and_generators(analyze) -> None:
+def test_methods_lambdas_and_generators(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """c04: bound, static and class methods skip exactly the bound parameter; a
     method bound to an instance is ``C().m``.
     """
@@ -656,7 +664,9 @@ def test_methods_lambdas_and_generators(analyze) -> None:
         assert ids(a.resolver.sub_deps(use.target)) == subs, handler
 
 
-def test_a_class_its_instances_and_its_bound_methods_have_their_own_ids(analyze) -> None:
+def test_a_class_its_instances_and_its_bound_methods_have_their_own_ids(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     """``Depends(C)`` reads ``__init__`` and ``Depends(C())`` reads ``__call__``;
     ``Depends(C.m)`` reads every parameter of ``m`` and ``Depends(C().m)`` skips
     the first. One id each, so neither form takes the other's sub-dependencies.
@@ -685,7 +695,9 @@ def test_a_class_its_instances_and_its_bound_methods_have_their_own_ids(analyze)
     assert a.problems() == []
 
 
-def test_a_factory_returning_forms_with_other_parameters_under_one_id_is_reported(analyze) -> None:
+def test_a_factory_returning_forms_with_other_parameters_under_one_id_is_reported(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     """Which form ``make(flag)`` returns depends on ``flag`` at runtime: both
     share the id ``pkg.a:make``, so every call gets the sub-dependencies of
     both, and the factory is reported.
@@ -713,7 +725,9 @@ def test_a_factory_returning_forms_with_other_parameters_under_one_id_is_reporte
     assert "(pkg.a:make)" in message
 
 
-def test_factory_results_take_their_deps_from_the_returned_callable_only(analyze) -> None:
+def test_factory_results_take_their_deps_from_the_returned_callable_only(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     """c16: the id is the factory's; neither its own parameters nor unused nested defs count."""
     a = analyze(
         {
@@ -782,7 +796,7 @@ def test_factory_results_take_their_deps_from_the_returned_callable_only(analyze
     assert "returned callable" in message
 
 
-def test_names_resolve_in_their_own_scope_and_position(analyze) -> None:
+def test_names_resolve_in_their_own_scope_and_position(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """c25: a later local def shadows an import; a nested def does not touch module scope."""
     a = analyze(
         {
@@ -807,7 +821,9 @@ def test_names_resolve_in_their_own_scope_and_position(analyze) -> None:
     assert ids(a.params("pkg.a", "u")) == ["pkg.deps:get_user"]
 
 
-def test_unresolvable_targets_get_an_unresolved_id_and_a_limitation(analyze) -> None:
+def test_unresolvable_targets_get_an_unresolved_id_and_a_limitation(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -857,7 +873,7 @@ SECURITY_CLASSES = {
 @pytest.mark.parametrize("via_module", [False, True], ids=["fastapi.security", "defining module"])
 @pytest.mark.parametrize("name", sorted(SECURITY_CLASSES))
 def test_an_instance_of_a_fastapi_security_class_is_a_leaf_without_a_limitation(
-    analyze, name: str, via_module: bool
+    analyze: Callable[[Mapping[str, str]], Analysis], name: str, via_module: bool
 ) -> None:
     module = SECURITY_CLASSES[name]
     source = module if via_module else "fastapi.security"
@@ -898,7 +914,9 @@ def test_an_instance_of_a_fastapi_security_class_is_a_leaf_without_a_limitation(
     assert a.problems() == []
 
 
-def test_a_factory_returning_a_security_instance_is_the_library_leaf(analyze) -> None:
+def test_a_factory_returning_a_security_instance_is_the_library_leaf(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -922,7 +940,9 @@ def test_a_factory_returning_a_security_instance_is_the_library_leaf(analyze) ->
     assert a.problems() == []
 
 
-def test_a_security_instance_imported_from_another_module_keeps_its_binding(analyze) -> None:
+def test_a_security_instance_imported_from_another_module_keeps_its_binding(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/auth.py": """
@@ -950,7 +970,9 @@ def test_a_security_instance_imported_from_another_module_keeps_its_binding(anal
     assert a.problems() == []
 
 
-def test_a_local_class_named_like_a_security_class_is_read_from_source(analyze) -> None:
+def test_a_local_class_named_like_a_security_class_is_read_from_source(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -974,7 +996,9 @@ def test_a_local_class_named_like_a_security_class_is_read_from_source(analyze) 
     assert a.problems() == []
 
 
-def test_a_subclass_of_a_security_class_is_read_like_any_class(analyze) -> None:
+def test_a_subclass_of_a_security_class_is_read_like_any_class(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     """A subclass may define a ``__call__`` with dependencies of its own; one that
     does not inherits a ``__call__`` from outside the package, which is not read.
     """
@@ -1006,7 +1030,7 @@ def test_a_subclass_of_a_security_class_is_read_like_any_class(analyze) -> None:
     assert "Inherits" in message
 
 
-def test_a_captured_security_binding_takes_the_capture(analyze) -> None:
+def test_a_captured_security_binding_takes_the_capture(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """The capture applies before the known leaf, so its entry is used and stays matched."""
     from stack_intel.library_view import LibraryView
 
@@ -1060,7 +1084,7 @@ def _route(a: Analysis, module: str, handler: str, layers: tuple[DepLayer, ...])
     )
 
 
-def test_route_deps_follow_fastapi_order_without_dedupe(analyze) -> None:
+def test_route_deps_follow_fastapi_order_without_dedupe(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """App, include and router layers, then the decorator, then parameters (c12 keeps duplicates)."""
     a = analyze(
         {
@@ -1103,7 +1127,7 @@ def test_route_deps_follow_fastapi_order_without_dedupe(analyze) -> None:
     assert "'not a marker'" in message
 
 
-def test_closure_is_cycle_safe(analyze) -> None:
+def test_closure_is_cycle_safe(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """Lazily evaluated annotations let two dependencies name each other."""
     a = analyze(
         {
@@ -1121,7 +1145,7 @@ def test_closure_is_cycle_safe(analyze) -> None:
     assert [t.id for t in a.resolver.closure(uses)] == ["pkg.a:first", "pkg.a:<lambda>@L4", "pkg.a:second"]
 
 
-def test_alias_cycles_and_rebinding_follow_module_execution(analyze) -> None:
+def test_alias_cycles_and_rebinding_follow_module_execution(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -1147,7 +1171,9 @@ def test_alias_cycles_and_rebinding_follow_module_execution(analyze) -> None:
     assert ids(a.params("pkg.a", "rebound")) == ["pkg.deps:get_user"], "the last binding wins"
 
 
-def test_wrapper_aliases_are_identified_by_their_binding_instead_of_making_the_wrapper_a_dependency(analyze) -> None:
+def test_wrapper_aliases_are_identified_by_their_binding_instead_of_making_the_wrapper_a_dependency(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     """`get_settings = lru_cache(_settings)` must not register `lru_cache` as a dependency."""
     a = analyze(
         {
@@ -1170,7 +1196,7 @@ def test_wrapper_aliases_are_identified_by_their_binding_instead_of_making_the_w
     assert "functools.lru_cache" in message
 
 
-def test_an_external_object_has_one_id_however_it_is_imported(analyze) -> None:
+def test_an_external_object_has_one_id_however_it_is_imported(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """`guard = make_guard(...)` is built by a library the analysis cannot see into; every
     module that imports it, under any name, depends on the one object bound in `pkg.auth`.
     """
@@ -1226,7 +1252,7 @@ def test_an_external_object_has_one_id_however_it_is_imported(analyze) -> None:
     ]
 
 
-def test_a_factory_result_is_identified_as_what_it_returns(analyze) -> None:
+def test_a_factory_result_is_identified_as_what_it_returns(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     """A closure keeps the factory's id, a module function its own, an
     instance its class's with ``()``; a lambda made in a function is that function.
     """
@@ -1267,7 +1293,9 @@ d=Depends(lam("x"))): ...
     ]
 
 
-def test_a_wraps_factory_takes_the_wrapped_functions_parameters(analyze) -> None:
+def test_a_wraps_factory_takes_the_wrapped_functions_parameters(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -1296,7 +1324,9 @@ def test_a_wraps_factory_takes_the_wrapped_functions_parameters(analyze) -> None
     assert a.problems() == []
 
 
-def test_a_partial_is_its_function_without_the_parameters_it_binds(analyze) -> None:
+def test_a_partial_is_its_function_without_the_parameters_it_binds(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     """FastAPI reads a partial's signature: leading positional parameters it
     fills are gone, and keyword values it binds become defaults. Other uses of
     the function keep its own parameters.
@@ -1338,7 +1368,7 @@ def test_a_partial_is_its_function_without_the_parameters_it_binds(analyze) -> N
     assert a.problems() == []
 
 
-def test_a_partial_binding_through_star_arguments_is_reported(analyze) -> None:
+def test_a_partial_binding_through_star_arguments_is_reported(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -1355,7 +1385,9 @@ def test_a_partial_binding_through_star_arguments_is_reported(analyze) -> None:
     assert [p[0] for p in a.problems()] == ["unresolved_dependency"]
 
 
-def test_dataclass_fields_are_the_parameters_and_other_class_decorators_are_reported(analyze) -> None:
+def test_dataclass_fields_are_the_parameters_and_other_class_decorators_are_reported(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -1390,7 +1422,9 @@ def test_dataclass_fields_are_the_parameters_and_other_class_decorators_are_repo
     assert "dependency class Unknown: class decorator @register may change its constructor" in problem[3]
 
 
-def test_a_dataclass_constructor_comes_before_an_inherited_init(analyze) -> None:
+def test_a_dataclass_constructor_comes_before_an_inherited_init(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     # @dataclass generates __init__ unless the class body defines one or init=False; a base's __init__ does not stop it.
     a = analyze(
         {
@@ -1436,7 +1470,7 @@ def test_a_dataclass_constructor_comes_before_an_inherited_init(analyze) -> None
     assert "dependency class Maybe: @dataclass(init=FLAG) may or may not generate __init__" in problem[3]
 
 
-def test_a_decorated_dependency_without_wraps_is_reported(analyze) -> None:
+def test_a_decorated_dependency_without_wraps_is_reported(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     a = analyze(
         {
             "pkg/a.py": """
@@ -1489,7 +1523,9 @@ def make_lambda():
 """
 
 
-def test_a_callable_of_the_package_is_found_by_the_id_the_runtime_reports(analyze) -> None:
+def test_a_callable_of_the_package_is_found_by_the_id_the_runtime_reports(
+    analyze: Callable[[Mapping[str, str]], Analysis],
+) -> None:
     a = analyze({"pkg/things.py": THINGS})
     found = {
         leaf_id: a.resolver.leaf(leaf_id)
@@ -1508,6 +1544,8 @@ def test_a_callable_of_the_package_is_found_by_the_id_the_runtime_reports(analyz
         "pkg.things:Guard().check": "method",
         "pkg.things:Guard.check": "method",
     }
+    assert found["pkg.deps:get_user"]
+    assert found["pkg.things:Guard()"]
     assert ids(a.resolver.sub_deps(found["pkg.deps:get_user"])) == ["pkg.deps:get_db"]
     assert ids(a.resolver.sub_deps(found["pkg.things:Guard()"])) == ["pkg.deps:get_db"]
 
@@ -1526,7 +1564,9 @@ def test_a_callable_of_the_package_is_found_by_the_id_the_runtime_reports(analyz
         "pkg.things:<lambda>@L1",
     ],
 )
-def test_an_id_the_package_cannot_be_matched_to_is_not_found(analyze, leaf_id: str) -> None:
+def test_an_id_the_package_cannot_be_matched_to_is_not_found(
+    analyze: Callable[[Mapping[str, str]], Analysis], leaf_id: str
+) -> None:
     """A name the package lacks, an instance of a class without ``__call__``, and a
     factory whose closure FastAPI identifies by the factory (so the closure's parameters
     are unknown) all stay unresolved.

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import FactsRun
 
 from stack_intel import code_paths, ts_bridge, ts_facts
 from stack_intel.code_paths import RACY_WINDOW_NS, SourceFile
@@ -493,7 +494,7 @@ def test_facts_problems_typescript_syntax_errors_are_worded_consistently() -> No
     assert many[0].message.startswith("TypeScript reported 4 syntax errors in frontend/x.tsx;")
 
 
-def test_helper_facts_lines_columns_snippets_and_encodings(facts_helper) -> None:
+def test_helper_facts_lines_columns_snippets_and_encodings(facts_helper: Callable[..., FactsRun]) -> None:
     """Lines break only at \\r\\n, \\r and \\n, as editors, rg and Python count
     them (U+2028 inside a line does not end it), columns count code points,
     snippets drop the line terminator, and UTF-16 files with a BOM are read.
@@ -526,7 +527,9 @@ def test_helper_facts_lines_columns_snippets_and_encodings(facts_helper) -> None
     assert [(d["name"], d["line"], d["end_line"]) for d in crlf["decls"]] == [("Crlf", 1, 3)]
 
 
-def test_helper_reads_utf16_bom_and_reports_read_failures(typescript_toolchain, tmp_path: Path) -> None:
+def test_helper_reads_utf16_bom_and_reports_read_failures(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     utf16 = tmp_path / "u16.tsx"
     utf16.write_bytes("\ufeffexport const U = () => <Kid />;\n".encode("utf-16-le"))
     missing = tmp_path / "missing.tsx"
@@ -544,7 +547,9 @@ def test_helper_reads_utf16_bom_and_reports_read_failures(typescript_toolchain, 
     assert str(missing) in gone["error"]
 
 
-def test_helper_reads_odd_length_and_lone_surrogate_utf16(typescript_toolchain, tmp_path: Path) -> None:
+def test_helper_reads_odd_length_and_lone_surrogate_utf16(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     """An odd trailing byte is dropped and a lone surrogate replaced, as
     TypeScript 6's reader allowed: neither fails the file or the batch.
     """
@@ -567,7 +572,7 @@ def test_helper_reads_odd_length_and_lone_surrogate_utf16(typescript_toolchain, 
     assert [(e["line"], e["column"]) for e in by_path[str(lone)]["elements"]] == [(2, 24)]
 
 
-def test_helper_parses_nesting_that_overflowed_the_typescript_6_parser(facts_helper) -> None:
+def test_helper_parses_nesting_that_overflowed_the_typescript_6_parser(facts_helper: Callable[..., FactsRun]) -> None:
     """The native parser has no stack limit at this depth (TypeScript 6 threw a
     RangeError), and the extractors walk the tree iteratively.
     """
@@ -618,7 +623,7 @@ facts.run(ts, { files: [process.argv[3], process.argv[4], process.argv[5]] }).th
 
 
 def test_helper_reports_a_parser_crash_as_one_parse_failed_file_and_carries_on(
-    typescript_toolchain, tmp_path: Path
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:
     """The compiler process can die on a file (a Go stack overflow on absurd
     nesting): that file is parse_failed with the first line of the error, the
@@ -653,7 +658,9 @@ openCompiler({ openApi }, { frontendRoot: process.cwd(), tsconfig: null, files: 
 """
 
 
-def test_compiler_closes_the_api_it_opened_when_it_cannot_start(typescript_toolchain, tmp_path: Path) -> None:
+def test_compiler_closes_the_api_it_opened_when_it_cannot_start(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     """An open API keeps the helper process alive until the bridge times out, so
     a compiler that fails while starting closes it before the error propagates.
     """
@@ -661,7 +668,9 @@ def test_compiler_closes_the_api_it_opened_when_it_cannot_start(typescript_toolc
     assert out == {"opened": 2, "closed": 2, "error": "resolver failed"}
 
 
-def test_helper_reports_bytes_that_are_not_utf8_and_keeps_the_facts(typescript_toolchain, tmp_path: Path) -> None:
+def test_helper_reports_bytes_that_are_not_utf8_and_keeps_the_facts(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     latin1 = tmp_path / "latin1.tsx"
     latin1.write_bytes(b"// caf\xe9\nexport const L = () => <Kid />;\n")
     utf8 = tmp_path / "utf8.tsx"
@@ -680,7 +689,9 @@ def test_helper_reports_bytes_that_are_not_utf8_and_keeps_the_facts(typescript_t
     assert (good["status"], [d["name"] for d in good["decls"]]) == ("ok", ["U"])
 
 
-def test_helper_declarations_exported_by_default_and_qualified_namespaces(facts_helper) -> None:
+def test_helper_declarations_exported_by_default_and_qualified_namespaces(
+    facts_helper: Callable[..., FactsRun],
+) -> None:
     run = facts_helper(
         {
             "frontend/default.ts": "const config = { a: 1 };\nexport default config;\n",
@@ -703,7 +714,9 @@ def test_helper_declarations_exported_by_default_and_qualified_namespaces(facts_
     ]
 
 
-def test_helper_class_expression_names_are_local_wherever_the_expression_sits(facts_helper) -> None:
+def test_helper_class_expression_names_are_local_wherever_the_expression_sits(
+    facts_helper: Callable[..., FactsRun],
+) -> None:
     """A class expression's own name binds only inside its body, so it is never a
     module (or exported) name; members keep the class name as their container.
     A named function expression's own name is not indexed at all.
@@ -737,7 +750,7 @@ def test_helper_class_expression_names_are_local_wherever_the_expression_sits(fa
     ]
 
 
-def test_helper_reports_syntax_errors_and_keeps_the_recovered_tree(facts_helper) -> None:
+def test_helper_reports_syntax_errors_and_keeps_the_recovered_tree(facts_helper: Callable[..., FactsRun]) -> None:
     run = facts_helper({"frontend/broken.tsx": "export function Broken() {\n  return <Kid>;\n}\n"})
     broken = run.by_rel["frontend/broken.tsx"]
     assert broken["status"] == "ok"
@@ -747,7 +760,7 @@ def test_helper_reports_syntax_errors_and_keeps_the_recovered_tree(facts_helper)
     assert [e["tag"] for e in broken["elements"]] == ["Kid"]
 
 
-def test_helper_javascript_jsdoc_does_not_change_declarations(facts_helper) -> None:
+def test_helper_javascript_jsdoc_does_not_change_declarations(facts_helper: Callable[..., FactsRun]) -> None:
     """TypeScript 7 reparses JSDoc in JavaScript into nodes of its own (a `@type`
     becomes a return type, `@private` a modifier, `@typedef` a type alias). They
     sit in a comment, so signatures, members and kinds are what the code says.
@@ -778,7 +791,7 @@ def test_helper_javascript_jsdoc_does_not_change_declarations(facts_helper) -> N
     assert (weird["status"], weird["syntax_errors"]) == ("ok", 0)
 
 
-def test_helper_javascript_with_type_annotations_is_not_a_parse_error(facts_helper) -> None:
+def test_helper_javascript_with_type_annotations_is_not_a_parse_error(facts_helper: Callable[..., FactsRun]) -> None:
     """The parser accepts annotations in a `.js` file; "can only be used in
     TypeScript files" is a grammar check of the language service, not a parse error.
     """
@@ -788,7 +801,7 @@ def test_helper_javascript_with_type_annotations_is_not_a_parse_error(facts_help
     assert [d["name"] for d in flow["decls"]] == ["f"]
 
 
-def test_helper_snippet_and_signature_limits_count_code_points(facts_helper) -> None:
+def test_helper_snippet_and_signature_limits_count_code_points(facts_helper: Callable[..., FactsRun]) -> None:
     long_name = "x" * 300
     run = facts_helper(
         {"frontend/long.tsx": f"export const {long_name} = () => <Kid a='{'é' * 600}' />;\n"},
@@ -839,7 +852,9 @@ export const App = () => (
 """
 
 
-def test_helper_attribute_tags_give_string_attributes_and_the_nearest_same_tag_ancestor(facts_helper) -> None:
+def test_helper_attribute_tags_give_string_attributes_and_the_nearest_same_tag_ancestor(
+    facts_helper: Callable[..., FactsRun],
+) -> None:
     """Only configured tags carry the extra fields. A literal attribute is a
     fact whatever its spelling; a dynamic one is not. The ancestor is the
     nearest enclosing element of the same tag: a self-closing element
@@ -866,7 +881,9 @@ def test_helper_attribute_tags_give_string_attributes_and_the_nearest_same_tag_a
     assert routes[1]["ancestor"] == {"line": routes[0]["line"], "column": routes[0]["column"]}
 
 
-def test_helper_without_attribute_tags_adds_nothing_and_rejects_bad_tags(facts_helper, typescript_toolchain) -> None:
+def test_helper_without_attribute_tags_adds_nothing_and_rejects_bad_tags(
+    facts_helper: Callable[..., FactsRun], typescript_toolchain: ts_bridge.Toolchain
+) -> None:
     run = facts_helper({"routes.tsx": _ROUTES_SOURCE})
     assert all("attributes" not in e and "ancestor" not in e for e in run.by_rel["routes.tsx"]["elements"])
     assert typescript_toolchain.typescript_dir is not None

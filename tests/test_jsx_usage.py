@@ -1039,7 +1039,9 @@ def test_find_jsx_usage_relative_and_absolute_roots_agree(jsx_tree: JsxTree) -> 
     assert relative == absolute
 
 
-def test_find_jsx_usage_caps_the_snippet_of_a_long_line(typescript_toolchain, tmp_path: Path) -> None:
+def test_find_jsx_usage_caps_the_snippet_of_a_long_line(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     """20,000 elements on one line: each snippet is the trimmed line capped at
     500 code points, and the line is read once.
     """
@@ -1056,7 +1058,9 @@ def test_find_jsx_usage_caps_the_snippet_of_a_long_line(typescript_toolchain, tm
     assert usages[-1].parent_function == "N"
 
 
-def test_find_jsx_usage_syntax_errors_are_diagnostics_not_fatal(typescript_toolchain, tmp_path: Path) -> None:
+def test_find_jsx_usage_syntax_errors_are_diagnostics_not_fatal(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     tree = _fresh(
         tmp_path,
         typescript_toolchain,
@@ -1072,7 +1076,9 @@ def test_find_jsx_usage_syntax_errors_are_diagnostics_not_fatal(typescript_toolc
 
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="needs POSIX permissions")
-def test_find_jsx_usage_reports_unreadable_files_and_keeps_going(typescript_toolchain, tmp_path: Path) -> None:
+def test_find_jsx_usage_reports_unreadable_files_and_keeps_going(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     tree = _fresh(
         tmp_path,
         typescript_toolchain,
@@ -1135,7 +1141,9 @@ def test_find_jsx_usage_extract_failures_are_diagnostics(tmp_path: Path) -> None
     assert "RangeError: Maximum call stack size exceeded" in problems[0].message
 
 
-def test_find_jsx_usage_sees_jsx_and_js_edits_and_other_roots(typescript_toolchain, tmp_path: Path) -> None:
+def test_find_jsx_usage_sees_jsx_and_js_edits_and_other_roots(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     """A `.jsx` edit, a `.js` edit and a root outside frontend/ all show on
     the next query; only the edited file is re-read.
     """
@@ -1217,7 +1225,7 @@ def _cli_repo(tmp_path: Path, files: dict[str, str], config: str = MINIMAL_CONFI
 
 
 @pytest.mark.usefixtures("module_git")
-def test_jsx_usage_cli_all_json(typescript_toolchain, tmp_path: Path) -> None:
+def test_jsx_usage_cli_all_json(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
     repo = _cli_repo(
         tmp_path,
         {
@@ -1246,7 +1254,9 @@ def test_jsx_usage_cli_all_json(typescript_toolchain, tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("module_git")
-def test_jsx_usage_cli_scans_the_configured_frontend_root(typescript_toolchain, tmp_path: Path) -> None:
+def test_jsx_usage_cli_scans_the_configured_frontend_root(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     git_init(tmp_path)
     config = MINIMAL_CONFIG.replace('root = "frontend"', 'root = "web/app"').replace("frontend/", "web/app/")
     for rel in ("web/app/src/a.tsx", "web/app/coverage/report.tsx", "frontend/b.tsx"):
@@ -1295,7 +1305,9 @@ def test_jsx_usage_cli_reports_a_missing_frontend_root(tmp_path: Path) -> None:
     assert "frontend.root" in found["fix"]
 
 
-def test_generated_output_directly_under_frontend_is_skipped(typescript_toolchain, tmp_path: Path) -> None:
+def test_generated_output_directly_under_frontend_is_skipped(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     tree = _fresh(
         tmp_path,
         typescript_toolchain,

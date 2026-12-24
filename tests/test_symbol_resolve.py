@@ -1330,7 +1330,9 @@ def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> No
     assert (problem.problem, problem.missing, problem.fix) == ("helper_failed", None, ts_bridge.HELPER_FIX)
 
 
-def test_a_checkout_without_frontend_reports_frontend_not_found(typescript_toolchain, tmp_path: Path) -> None:
+def test_a_checkout_without_frontend_reports_frontend_not_found(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     _write_tree(tmp_path / "backend", PY_FIXTURES)
     index = _index(tmp_path, ts_facts.FactsCache(tmp_path, lambda: typescript_toolchain), LAYOUT)
     with pytest.raises(ts_bridge.ToolchainUnavailable) as raised:
@@ -1558,7 +1560,9 @@ def test_resolve_reports_deeply_nested_expressions_as_parse_failures(python_repo
     assert (deep.kind, deep.step) == ("parse_failed", "parse file")
 
 
-def test_resolve_does_not_parse_a_python_file_over_the_parse_limit(python_repo: Repo, monkeypatch) -> None:
+def test_resolve_does_not_parse_a_python_file_over_the_parse_limit(
+    python_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root = python_repo.root / "backend"
     (root / "ok.py").write_text("def target():\n    pass\n", encoding="utf-8")
     big = "def target():\n    pass\n" + "X = 1\n" * 50
@@ -1580,7 +1584,7 @@ def test_a_module_s_imports_are_collected_in_linear_time() -> None:
     )
 
 
-def test_resolve_reports_stat_failures(python_repo: Repo, monkeypatch) -> None:
+def test_resolve_reports_stat_failures(python_repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     root = python_repo.root / "backend"
     (root / "ok.py").write_text("def target():\n    pass\n", encoding="utf-8")
     (root / "locked.py").write_text("def target():\n    pass\n", encoding="utf-8")
@@ -1598,7 +1602,7 @@ def test_resolve_reports_stat_failures(python_repo: Repo, monkeypatch) -> None:
     assert (problem.kind, problem.step) == ("stat_failed", "stat file")
 
 
-def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeypatch) -> None:
+def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unexpected exception while indexing one file names the file and step."""
     real = symbol_resolve.index_python_module
 
@@ -1615,7 +1619,7 @@ def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeyp
 
 
 @pytest.mark.usefixtures("ctime_follows_mtime")
-def test_resolve_caches_per_file_index(tmp_path: Path, monkeypatch) -> None:
+def test_resolve_caches_per_file_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Old stamps are trusted alone; ctime follows mtime so the old mtimes set
     here make them old, as the kernel's ctime of a fresh file would not.
     """
@@ -2174,7 +2178,7 @@ def test_a_store_in_a_comprehension_target_is_still_an_instance_attribute() -> N
     assert py_index._instance_attributes(cls, py_index.loop_receivers(source)) == ("last",)
 
 
-def test_symbol_resolve_cli_dumps(typescript_toolchain, tmp_path: Path) -> None:
+def test_symbol_resolve_cli_dumps(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
     _write_tree(tmp_path / "frontend", {"a.tsx": "export const App = () => <div />;\n"})
     _write_tree(tmp_path / "backend", {"m.py": "class M:\n    X = 1\n"})
     write(tmp_path / ".stack-intel" / "config.toml", MINIMAL_CONFIG)
@@ -2235,7 +2239,9 @@ def test_a_backend_at_the_repository_root_ranks_every_file_at_least_second() -> 
     assert _scored(layout, "scripts/tool.py") == 0.4
 
 
-def test_layout_roots_decide_ranking_and_the_frontend_lookup(typescript_toolchain, tmp_path: Path) -> None:
+def test_layout_roots_decide_ranking_and_the_frontend_lookup(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     _write_tree(tmp_path / "web" / "src", {"lib/util.ts": "export const current = 1;\n"})
     _write_tree(tmp_path / "api", {"core/ctx.py": "def current(): ...\n", "legacy/current.py": "def current(): ...\n"})
     _write_tree(tmp_path / "backend", {"stray.py": "def current(): ...\n"})
@@ -2250,7 +2256,7 @@ def test_layout_roots_decide_ranking_and_the_frontend_lookup(typescript_toolchai
     ]
 
 
-def test_only_git_visible_files_are_indexed(typescript_toolchain, tmp_path: Path) -> None:
+def test_only_git_visible_files_are_indexed(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
     """Tracked and untracked-not-ignored files rank; ignored build output on either side never does."""
     _write_tree(
         tmp_path,
@@ -2303,7 +2309,7 @@ def test_one_resolve_of_both_sides_lists_the_repository_once(symbols: Repo, monk
 
 
 def test_both_sides_in_a_directory_git_cannot_list_raise_the_backend_listings_error(
-    typescript_toolchain, tmp_path: Path
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:
     _write_tree(tmp_path / "backend", {"m.py": "def current(): ...\n"})
     _write_tree(tmp_path / "frontend", {"a.ts": "export const current = 1;\n"})
@@ -2316,7 +2322,9 @@ def test_both_sides_in_a_directory_git_cannot_list_raise_the_backend_listings_er
     assert str(both.value) == str(backend.value)
 
 
-def test_generated_output_directly_under_frontend_is_skipped(typescript_toolchain, tmp_path: Path) -> None:
+def test_generated_output_directly_under_frontend_is_skipped(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     _write_tree(
         tmp_path / "frontend",
         {

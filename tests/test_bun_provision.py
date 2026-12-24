@@ -61,7 +61,9 @@ def _is_real_directory(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
 
-def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp_path: Path, monkeypatch) -> None:
+def test_the_probe_names_bun_and_reads_nothing_from_the_repository(
+    bun: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Probed for a repository full of traps, and from inside it, the answer is still clean JSON."""
     repo = tmp_path / "repo"
     write_bun_traps(repo)

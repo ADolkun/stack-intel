@@ -740,7 +740,7 @@ def test_a_limitation_of_no_file_has_no_location_prefix() -> None:
         ((3, 13), (3, 14), False),
     ],
 )
-def test_runtime_is_compatible_uses_ge(running, minimum, expected) -> None:
+def test_runtime_is_compatible_uses_ge(running, minimum, expected: bool) -> None:
     assert problems.runtime_is_compatible(minimum, running) is expected
 
 

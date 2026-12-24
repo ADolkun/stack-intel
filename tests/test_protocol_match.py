@@ -213,7 +213,9 @@ def test_the_listing_threshold(members: int, need: int) -> None:
     assert listing_threshold(members) == need
 
 
-def test_implementers_come_explicit_then_proven_then_unannotated_and_tests_last(repo) -> None:
+def test_implementers_come_explicit_then_proven_then_unannotated_and_tests_last(
+    repo: symbol_resolve.SymbolIndex,
+) -> None:
     found = answer(repo)
     assert names(found.implementers) == [
         "Explicit",
@@ -233,7 +235,7 @@ def test_implementers_come_explicit_then_proven_then_unannotated_and_tests_last(
     ]
 
 
-def test_near_misses_come_fewest_failed_members_first(repo) -> None:
+def test_near_misses_come_fewest_failed_members_first(repo: symbol_resolve.SymbolIndex) -> None:
     found = answer(repo)
     assert names(found.near_misses) == ["OneWrong", "Partial", "TwoWrong"]
     assert [v.match for v in found.near_misses] == ["mismatch", "partial", "mismatch"]
@@ -244,7 +246,7 @@ def test_near_misses_come_fewest_failed_members_first(repo) -> None:
     assert [c.member for c in found.near_misses[1].missing] == ["name"]
 
 
-def test_a_class_below_the_threshold_is_not_listed(repo) -> None:
+def test_a_class_below_the_threshold_is_not_listed(repo: symbol_resolve.SymbolIndex) -> None:
     found = answer(repo)
     listed = {v.cls.name for v in (*found.implementers, *found.near_misses, *found.undecided, *found.extending)}
     assert "OneName" not in listed, "one of three members is below the threshold of two"
@@ -255,12 +257,12 @@ def test_a_class_below_the_threshold_is_not_listed(repo) -> None:
     assert raw.match == "mismatch"
 
 
-def test_a_one_member_protocol_lists_a_class_defining_it(repo) -> None:
+def test_a_one_member_protocol_lists_a_class_defining_it(repo: symbol_resolve.SymbolIndex) -> None:
     found = answer(repo, "pkg.protocols:Single")
     assert names(found.implementers) == ["Pings"]
 
 
-def test_undecided_classes_carry_a_reason_per_member(repo) -> None:
+def test_undecided_classes_carry_a_reason_per_member(repo: symbol_resolve.SymbolIndex) -> None:
     found = answer(repo)
     [decorated] = found.undecided
     assert decorated.cls.name == "Decorated"
@@ -270,7 +272,7 @@ def test_undecided_classes_carry_a_reason_per_member(repo) -> None:
     assert {c.member: c.outcome for c in decorated.checks}["run"] == "ok"
 
 
-def test_via_names_the_protocol_a_class_reaches_the_protocol_through(repo) -> None:
+def test_via_names_the_protocol_a_class_reaches_the_protocol_through(repo: symbol_resolve.SymbolIndex) -> None:
     found = answer(repo)
     via = {v.cls.name: v.via.name if v.via else None for v in found.implementers if v.match == "explicit"}
     assert via == {"Explicit": None, "ViaStreaming": "Streaming", "ViaDeeper": "Deeper", "Mid": None, "BelowMid": None}
@@ -281,14 +283,16 @@ def test_via_names_the_protocol_a_class_reaches_the_protocol_through(repo) -> No
     }
 
 
-def test_protocols_extending_it_are_listed_apart(repo) -> None:
+def test_protocols_extending_it_are_listed_apart(repo: symbol_resolve.SymbolIndex) -> None:
     found = answer(repo)
     assert names(found.extending) == ["Streaming", "Deeper"]
     assert {v.match for v in found.extending} == {"extending"}
     assert "Streaming" not in names(found.implementers)
 
 
-def test_protocols_for_method_lists_every_listed_verdict_and_none_for_a_protocol(repo) -> None:
+def test_protocols_for_method_lists_every_listed_verdict_and_none_for_a_protocol(
+    repo: symbol_resolve.SymbolIndex,
+) -> None:
     matcher, table, _ = matcher_of(repo)
     assert matcher.protocols_for_method(cls(table, "pkg.protocols:Streaming"), "run") == []
     [proven] = matcher.protocols_for_method(cls(table, "pkg.impls:Proven"), "run")
@@ -354,7 +358,7 @@ def test_a_near_miss_with_a_library_base_is_undecided(tmp_path: Path) -> None:
     assert "somewhere.Base is outside the repository" in verdict.reason
 
 
-def test_the_class_table_is_kept_until_an_entry_changes(repo) -> None:
+def test_the_class_table_is_kept_until_an_entry_changes(repo: symbol_resolve.SymbolIndex) -> None:
     problems: list[Problem] = []
     first = repo.class_table(problems)
     assert repo.class_table(problems) is first
@@ -371,7 +375,9 @@ def test_the_class_table_is_kept_until_an_entry_changes(repo) -> None:
     assert problems == []
 
 
-def test_a_query_reads_only_the_classes_sharing_a_member_name(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_query_reads_only_the_classes_sharing_a_member_name(
+    repo: symbol_resolve.SymbolIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
     read: list[str] = []
     real = repo.class_shape
 

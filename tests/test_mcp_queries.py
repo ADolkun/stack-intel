@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -650,7 +651,7 @@ def test_an_orphan_list_is_confirmed_unless_an_entry_can_leave_it() -> None:
 
 
 @pytest.fixture
-def doc_report(tmp_path):
+def doc_report(tmp_path: Path):
     return doc_lookup_report(tmp_path / "repo")
 
 
@@ -740,7 +741,7 @@ def test_a_route_query_matches_by_path_and_compatible_method(doc_report) -> None
     )
 
 
-def test_a_route_installed_code_defines_names_the_include_and_where_the_library_defines_it(tmp_path) -> None:
+def test_a_route_installed_code_defines_names_the_include_and_where_the_library_defines_it(tmp_path: Path) -> None:
     library = {"dist": "extlib", "version": "1.2.3", "file": "extlib/router.py", "line": 7}
     route = di_route(
         "checkout",
@@ -798,7 +799,7 @@ def test_symbol_queries_say_when_definitions_span_owners_or_files(doc_report) ->
         assert (other.ambiguous, other.owners) == (None, None), other.kind
 
 
-def test_a_dotted_symbol_query_matches_only_its_owner(tmp_path) -> None:
+def test_a_dotted_symbol_query_matches_only_its_owner(tmp_path: Path) -> None:
     report = doc_lookup_two_owner_report(tmp_path / "repo")
     status = doc_queries.doc_refs_lookup(report, symbol="status", limit=None)
     assert status.mentions is not None
@@ -908,7 +909,7 @@ def test_doc_lookup_limits_each_list_and_counts_what_it_omits(doc_report) -> Non
     assert (route.definitions.omitted, route.mentions.omitted) == (1, 3)
 
 
-def test_doc_lookup_analysis_keeps_route_gaps_and_adds_frontend_problems(tmp_path) -> None:
+def test_doc_lookup_analysis_keeps_route_gaps_and_adds_frontend_problems(tmp_path: Path) -> None:
     # The runtime passes only route gaps into the report (tested there).
     report = doc_lookup_report(tmp_path / "repo", route_limitations=[limitation()])
     result = doc_queries.doc_refs_lookup(report, route="/items/{id}/checkout", limit=None)

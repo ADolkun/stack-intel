@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import analysis_runtime, cli, include_model, runner, runtime_check, tool_answers
+from stack_intel import analysis_runtime, cli, include_model, runner, runtime_check, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.backend_model import Unknown
 from stack_intel.config import ConfigError, ConfigFile, load_config
@@ -689,7 +689,7 @@ def test_doc_impact_reports_a_renamed_handler(repo: Path, capsys: pytest.Capture
 
 
 def test_di_deps_and_route_match_answer_for_a_flat_backend(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     config = CONFIG.replace(
         "[docs]",

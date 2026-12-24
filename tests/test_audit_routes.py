@@ -84,7 +84,7 @@ def _method(method):
         "wrapper-proposed",
     ],
 )
-def test_compare(base, head, found, regressed) -> None:
+def test_compare(base, head, found, regressed: bool) -> None:
     comparison = audit.compare(base, head)
     assert comparison.regressed == regressed
     for name in audit.Comparison.__dataclass_fields__:
@@ -133,7 +133,9 @@ def _audit_tree(monkeypatch, tmp_path, sides, tree):
 
 
 @pytest.mark.usefixtures("module_git")
-def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(monkeypatch, tmp_path, two_sides) -> None:
+def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides
+) -> None:
     run = _audit_tree(
         monkeypatch,
         tmp_path,
@@ -155,7 +157,9 @@ def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(mo
 
 
 @pytest.mark.usefixtures("module_git")
-def test_a_repositorys_own_clients_are_the_ones_scanned(monkeypatch, tmp_path, two_sides) -> None:
+def test_a_repositorys_own_clients_are_the_ones_scanned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides
+) -> None:
     run = _audit_tree(
         monkeypatch,
         tmp_path,
@@ -186,7 +190,9 @@ config.load_config = load_config
 
 
 @pytest.mark.usefixtures("module_git")
-def test_a_base_path_no_config_sets_is_unset_on_both_sides(monkeypatch, tmp_path, two_sides) -> None:
+def test_a_base_path_no_config_sets_is_unset_on_both_sides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, two_sides
+) -> None:
     write_tree(
         tmp_path,
         {

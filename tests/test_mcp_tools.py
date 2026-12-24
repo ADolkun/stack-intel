@@ -497,7 +497,9 @@ def test_analysis_failures_return_analysis_failed_with_the_stale_banner(
     assert "di_map failed at step 'build router graph'" in text
 
 
-def test_unexpected_exceptions_are_internal_errors_naming_the_tool(server: SimpleNamespace, monkeypatch) -> None:
+def test_unexpected_exceptions_are_internal_errors_naming_the_tool(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(tool_answers.queries, "di_deps", _raise_unexpected)
     payload = j(mcp_server.di_deps(output_format="json"))
     assert payload["error"] == "internal_error"
@@ -1381,7 +1383,7 @@ def test_a_helper_crash_is_frontend_unavailable_helper_failed_in_every_tool(serv
 
 
 def test_a_real_helper_crash_carries_its_problem_code_on_every_symbol_side(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """A TypeScript directory whose package.json says typescript but holds no
     compiler makes the real helper crash; every side names `helper_failed`.
@@ -1472,7 +1474,9 @@ def test_a_nul_in_root_is_an_invalid_root(server: SimpleNamespace) -> None:
     assert "NUL" in payload["message"]
 
 
-def test_internal_errors_name_the_frame_that_raised(server: SimpleNamespace, monkeypatch, caplog) -> None:
+def test_internal_errors_name_the_frame_that_raised(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setattr(tool_answers.queries, "di_deps", _raise_unexpected)
     with caplog.at_level("ERROR", logger="server"):
         payload = j(mcp_server.di_deps(output_format="json"))
@@ -1598,7 +1602,9 @@ def test_status_does_not_print_a_runtime_for_an_analyzer_that_never_ran(server: 
     assert "  di_map: not_run\n" in text
 
 
-def test_status_counts_report_an_internal_error_per_analyzer(server: SimpleNamespace, monkeypatch) -> None:
+def test_status_counts_report_an_internal_error_per_analyzer(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An exception outside the analyzer steps (not an AnalysisFailed) still
     lands in counts_errors for that analyzer, beside the other's counts.
     """
@@ -1709,7 +1715,7 @@ _CALLS_MISSING = 'import { apiJson } from "./api";\nexport const missing = () =>
 
 
 def test_backend_only_routes_are_not_confirmed_when_a_frontend_call_was_not_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     _orphan_server(tmp_path, monkeypatch, typescript_toolchain, {"items.ts": _CALLS_ITEMS, "fetcher.ts": _UNREAD_CALL})
     data = j(mcp_server.route_unmatched(side="backend", output_format="json"))
@@ -1749,7 +1755,7 @@ def test_backend_only_routes_are_not_confirmed_when_a_frontend_call_was_not_read
 
 
 def test_frontend_only_calls_are_not_confirmed_when_a_backend_file_was_not_parsed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     _orphan_server(
         tmp_path,
@@ -1785,7 +1791,7 @@ def test_frontend_only_calls_are_not_confirmed_when_a_backend_file_was_not_parse
 
 
 def test_a_typescript_syntax_error_leaves_backend_only_routes_unconfirmed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """TypeScript's recovered tree can swallow the rest of a file: the unclosed
     comment hides the `/orders` call, so `/orders` is not a confirmed orphan.
@@ -1834,7 +1840,7 @@ app.add_route("/v22222", page)
 
 
 def test_route_figures_are_not_bounded_when_both_a_call_and_a_route_may_be_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """The truncated URL hides a call and `add_route` a route: a missed caller
     could lower the backend-only count while a missed route raises it, and the
@@ -1931,7 +1937,7 @@ app.include_router(router)
 
 
 def test_a_route_at_an_unresolved_prefix_is_not_a_confirmed_orphan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """With P=/api the route is `/api/items` and has the frontend caller, so
     neither orphan list is confirmed. The placeholder matches no call, not even
@@ -1990,7 +1996,7 @@ app.include_router(router)
 
 
 def test_a_router_class_that_changes_registration_bounds_no_route_figure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """V2Router serves `/v2/items`, so the analyzed match of `/items` is wrong:
     a match, a route or an orphan can be added or taken away.
@@ -2203,7 +2209,9 @@ def test_doc_refs_a_missing_config_is_an_analysis_failure(docs: SimpleNamespace)
     assert ".stack-intel/config.toml" in status
 
 
-def test_doc_refs_internal_errors_name_the_tool_and_frame(docs: SimpleNamespace, monkeypatch, caplog) -> None:
+def test_doc_refs_internal_errors_name_the_tool_and_frame(
+    docs: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setattr(tool_answers.doc_queries, "doc_refs_lookup", _raise_unexpected)
     with caplog.at_level("ERROR", logger="server"):
         payload = j(mcp_server.doc_refs(doc="docs/a.md", output_format="json"))

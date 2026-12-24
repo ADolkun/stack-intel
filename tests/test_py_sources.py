@@ -8,6 +8,7 @@ import ast
 import os
 import sys
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -85,7 +86,9 @@ def test_module_names_follow_the_import_system(tmp_path: Path) -> None:
         ("pkg.m", False, 3, None, None),
     ],
 )
-def test_relative_imports_resolve_against_the_package(module, is_package, level, target, expected) -> None:
+def test_relative_imports_resolve_against_the_package(
+    module: str, is_package: bool, level: int, target: str | None, expected: str | None
+) -> None:
     assert resolve_relative(module, is_package, level, target) == expected
 
 
@@ -290,7 +293,7 @@ def test_an_edit_between_the_read_and_the_cache_is_seen(tmp_path: Path, monkeypa
 
 
 def test_a_same_size_rewrite_with_its_mtime_restored_after_the_window_is_reparsed(
-    tmp_path: Path, rewrite_keeping_mtime
+    tmp_path: Path, rewrite_keeping_mtime: Callable[[Path, str], None]
 ) -> None:
     """A module loaded once it is past the racy window is trusted by stamp
     alone; the stamp's ctime still catches a rewrite that sets mtime back

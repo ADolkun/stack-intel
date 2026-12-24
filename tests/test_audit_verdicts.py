@@ -42,7 +42,7 @@ def _finding(file, line, kind, text, status):
         ("git@github.com:o/r.git", ("git@github.com:o/r.git", None)),
     ],
 )
-def test_corpus_line(line, expected) -> None:
+def test_corpus_line(line: str, expected) -> None:
     assert audit.parse_corpus_line(line) == expected
 
 
@@ -60,7 +60,7 @@ def test_corpus_line_with_three_fields_is_an_error() -> None:
         ("/srv/cache/mirror.git", "cache-mirror"),
     ],
 )
-def test_entry_name(source, name) -> None:
+def test_entry_name(source: str, name: str) -> None:
     assert audit.entry_name(source) == name
 
 
@@ -241,7 +241,7 @@ def test_the_report_and_doc_check_must_agree_on_broken_references() -> None:
     )
 
 
-def test_a_crash_checking_a_repository_is_its_error(monkeypatch, tmp_path) -> None:
+def test_a_crash_checking_a_repository_is_its_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def crash(entry, repos_dir) -> Never:
         raise KeyError("boom")
 
@@ -252,7 +252,9 @@ def test_a_crash_checking_a_repository_is_its_error(monkeypatch, tmp_path) -> No
     assert audit.report([result], SIDES, 1.0)[2] == 2
 
 
-def test_a_crash_of_the_audit_exits_2_with_the_traceback(monkeypatch, tmp_path, capsys) -> None:
+def test_a_crash_of_the_audit_exits_2_with_the_traceback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     def crash(*args) -> Never:
         raise RuntimeError("boom")
 
@@ -292,7 +294,9 @@ def _audit(monkeypatch, tmp_path, run_side):
     return audit.audit_repo(ENTRY, SIDES, tmp_path, tmp_path / "config.toml")
 
 
-def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(monkeypatch, tmp_path) -> None:
+def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     assert _audit(monkeypatch, tmp_path, _clean_run).error is None
 
 
@@ -301,7 +305,9 @@ def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(
     [("a.md", "rewritten\n"), (".gitignore", "other/\n"), ("new.txt", "x\n"), ("cache/x", "x\n")],
     ids=["already-modified", "tracked", "untracked", "ignored"],
 )
-def test_any_file_a_run_writes_in_the_clone_is_an_error(monkeypatch, tmp_path, rel, text) -> None:
+def test_any_file_a_run_writes_in_the_clone_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rel: str, text: str
+) -> None:
     def writes(side, clone, config, cache):
         (clone / rel).parent.mkdir(exist_ok=True)
         (clone / rel).write_text(text)

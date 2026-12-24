@@ -16,6 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from fastapi_fixtures import FastapiRuntime, OracleResults
 
 from stack_intel import di_map, include_model
 from stack_intel.backend_model import BackendModel, Def, Located, Unknown
@@ -97,7 +98,9 @@ def check_case(case_id: str, results: dict, root: Path, inexact: dict[str, froze
 
 
 @pytest.mark.parametrize("case_id", sorted(CASES))
-def test_live_routes_match_the_fastapi_runtime(case_id: str, fastapi_oracle_results, fastapi_runtime) -> None:
+def test_live_routes_match_the_fastapi_runtime(
+    case_id: str, fastapi_oracle_results: OracleResults, fastapi_runtime: FastapiRuntime
+) -> None:
     """Under the installed FastAPI, whose include model picks the table of inexact cases."""
     results = fastapi_oracle_results.results
     assert include_model.for_version(results["fastapi_version"], source=None) == fastapi_runtime.include_model
@@ -105,7 +108,7 @@ def test_live_routes_match_the_fastapi_runtime(case_id: str, fastapi_oracle_resu
     check_case(case_id, results, fastapi_oracle_results.root, inexact)
 
 
-def test_a_decorated_class_has_the_runtime_s_parameter_dependencies_too(fastapi_oracle_results) -> None:
+def test_a_decorated_class_has_the_runtime_s_parameter_dependencies_too(fastapi_oracle_results: OracleResults) -> None:
     """``check_case`` compares route-level dependencies only; a class endpoint's are its constructor's parameters."""
     results, root = fastapi_oracle_results.results, fastapi_oracle_results.root
     case = CASES["g139"]
@@ -135,14 +138,14 @@ def test_every_inexact_case_is_a_case_that_allows_its_limitations() -> None:
         assert kinds <= CASES[case_id].allow, case_id
 
 
-def test_every_route_case_runs_under_the_runtime(fastapi_oracle_results) -> None:
+def test_every_route_case_runs_under_the_runtime(fastapi_oracle_results: OracleResults) -> None:
     """A case whose app fails to import would silently compare nothing."""
     results = fastapi_oracle_results.results["cases"]
     assert set(CASES) <= set(results)
     assert all(results[case_id]["routes"] for case_id in CASES if case_id not in IMPORT_ERRORS_ON_NEWER_FASTAPI)
 
 
-def test_runtime_truths_the_analyzer_relies_on(fastapi_oracle_results) -> None:
+def test_runtime_truths_the_analyzer_relies_on(fastapi_oracle_results: OracleResults) -> None:
     """Pins the runtime findings the analyzer's rules rest on, so a FastAPI upgrade that
     changes them fails loudly instead of quietly moving the expectations.
     """

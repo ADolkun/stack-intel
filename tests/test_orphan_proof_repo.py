@@ -14,7 +14,7 @@ import pytest
 from fixture_repo import git_init, hermetic_git, write
 from test_orphan_proof import CLIENT_TS, CONFIG
 
-from stack_intel import analysis_runtime, tool_answers
+from stack_intel import analysis_runtime, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -75,7 +75,7 @@ def j(text: str) -> Any:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) -> Path:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
     root = git_init(tmp_path / "repo")
     write(root / ".stack-intel" / "config.toml", CONFIG)

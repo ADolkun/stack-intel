@@ -281,7 +281,9 @@ def test_an_npm_failure_summary_is_the_first_line_npm_printed(tmp_path: Path) ->
     assert setup.SetupError("one\ntwo").summary == "one"
 
 
-def test_the_command_needs_no_repository_or_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_the_command_needs_no_repository_or_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.chdir(tmp_path)
     installed = SimpleNamespace(
         typescript_version="7.1.2",
