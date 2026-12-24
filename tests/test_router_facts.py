@@ -590,9 +590,9 @@ def _build_lazy_tests() -> Iterator[Any]:
         names = mark.args[0]
         names = [n.strip() for n in names.split(",")] if isinstance(names, str) else list(names)
         ids = mark.kwargs.get("ids")
-        for k, values in enumerate(mark.args[1]):
-            values = values.values if hasattr(values, "values") else values
-            values = (values,) if len(names) == 1 else values
+        for k, case in enumerate(mark.args[1]):
+            given = case.values if hasattr(case, "values") else case
+            values = (given,) if len(names) == 1 else given
             yield pytest.param(name, dict(zip(names, values, strict=True)), id=f"{name}[{ids[k] if ids else k}]")
 
 

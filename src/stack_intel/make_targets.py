@@ -334,9 +334,9 @@ class _Reader:
             elif self.is_suffix_rule(name):
                 self.unknowable(number, f"an old-style suffix rule {name}")
             else:
-                name = strip_dot_slash(name)
-                self.targets.add(name)
-                self.described[name] = self.described.get(name) or self.description
+                target = strip_dot_slash(name)
+                self.targets.add(target)
+                self.described[target] = self.described.get(target) or self.description
 
     def is_suffix_rule(self, name: str) -> bool:
         match = _SUFFIX_RULE_RE.fullmatch(name)

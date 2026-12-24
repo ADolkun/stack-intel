@@ -2009,7 +2009,8 @@ class _Builder:
         static_mounts = self.static_mounts
         if static_mounts and any(_sets_dispatch_attribute(mod.tree) for mod in self.sources.modules.values()):
             static_mounts = set()
-        for problem in self.problems:
+        for found in self.problems:
+            problem = found
             prefixes = self.include_prefixes.get((problem.kind, problem.file, problem.line, problem.message))
             if prefixes is not None and len(prefixes) == 1 and None not in prefixes:
                 problem = replace(problem, prefix=next(iter(prefixes)))
@@ -3869,7 +3870,8 @@ def _registrations(tree: ast.Module, name: str, is_package: bool) -> Iterator[tu
             isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _REGISTERING_CALLS
         ):
             receivers.append((node.lineno, node.func.value))
-    for line, receiver in receivers:
+    for line, written in receivers:
+        receiver = written
         parts: list[str] = []
         while isinstance(receiver, ast.Attribute):
             parts.append(receiver.attr)

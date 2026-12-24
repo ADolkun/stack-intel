@@ -1128,8 +1128,9 @@ def _with_entries(repo: Path, tree: str, path: str, extra: Sequence[str]) -> str
         meta, name = entry.split("\t", 1)
         if name == head:
             child = _with_entries(repo, meta.split()[2], rest, extra)
-            entry = f"040000 tree {child}\t{name}"
-        rebuilt.append(entry)
+            rebuilt.append(f"040000 tree {child}\t{name}")
+        else:
+            rebuilt.append(entry)
     return _mktree(repo, rebuilt)
 
 

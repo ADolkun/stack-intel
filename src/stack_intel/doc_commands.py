@@ -2794,11 +2794,12 @@ def fence_command_mentions(
     heredocs: list[str] = []
     where = directories.where if directories is not None else None
     clones: list[str] = []
-    for offset, line, breaks in joined:
+    for offset, row, cuts in joined:
         if heredocs:
-            if line.strip() == heredocs[0]:
+            if row.strip() == heredocs[0]:
                 heredocs.pop(0)
             continue
+        line, breaks = row, cuts
         if prompted:
             match = prompt.match(line)
             if match is None:

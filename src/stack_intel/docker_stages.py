@@ -194,7 +194,8 @@ class Image:
             if _names_installer(_flat(words)):
                 self.installs.append(None)
             return
-        for command in commands:
+        for written in commands:
+            command = written
             env = dict(self.env)
             while command and (assigned := ASSIGNMENT.fullmatch(command[0])):
                 env[assigned[1]] = assigned[2]
@@ -284,11 +285,12 @@ class Image:
             return None
         if any(_under(dest, workdir) or _under(workdir, dest) for dest in self.archives):
             return None
-        for repo, at, _ in placed:
+        for source, at, _ in placed:
             if _under(at, workdir):
-                expected = repo_join(project, at[len(workdir.rstrip("/")) + 1 :] if at != workdir else ".")
+                below = at[len(workdir.rstrip("/")) + 1 :] if at != workdir else "."
+                repo, expected = source, repo_join(project, below)
             elif _under(workdir, at):
-                expected, repo = project, repo_join(repo, workdir[len(at.rstrip("/")) + 1 :])
+                repo, expected = repo_join(source, workdir[len(at.rstrip("/")) + 1 :]), project
             else:
                 continue
             if repo != expected:
@@ -692,8 +694,8 @@ def _ignore_rules(text: str) -> Iterator[re.Pattern[str] | None]:
     ``[`` class, a ``\\`` escape, or a ``^``, which patternmatcher leaves unescaped in its regular expression
     (it escapes ``.+()|{}$``).
     """
-    for line in text.removeprefix("\ufeff").split("\n"):
-        line = line.strip() if not line.startswith("#") else ""
+    for written in text.removeprefix("\ufeff").split("\n"):
+        line = written.strip() if not written.startswith("#") else ""
         if not line or line.startswith("!"):
             continue
         pattern = posixpath.normpath(line).lstrip("/")
