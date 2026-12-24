@@ -1,9 +1,55 @@
+min_version: 2.3.3
 output: [failure, execution_out]
+# A missing lefthook fails the hook instead of passing it, and no run writes to the hooks folder, which every work tree
+# of a clone shares.
+assert_lefthook_installed: true
+no_auto_install: true
+
+# The one list of checks: pre-push and CI's `lint` job run it, and no job writes a file.
+check:
+  parallel: true
+  jobs:
+    - name: workflows
+      run: uv run --locked zizmor --quiet .github
+    - name: lint
+      run: uv run --locked ruff check --no-fix
+    - name: format
+      run: uv run --locked ruff format --check
+    - name: types
+      run: uv run --locked pyrefly check --min-severity warn
+    # The file an analyzed app's interpreter runs: no library name newer than its oldest Python.
+    - name: oracle-types
+      run: uv run --locked pyrefly check --min-severity warn --python-version 3.10 src/stack_intel/oracles/fastapi_oracle.py
+    - name: lock
+      run: uv lock --check
+    - name: docs
+      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked stack-intel doc-check
+    # An empty list fails too: this repository has JavaScript, so none means git could not list it.
+    - name: javascript
+      run: |
+        files=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files '*.cjs') && [ -n "$files" ] &&
+        printf '%s\n' "$files" | xargs -n1 node --check
+
 pre-commit:
+  parallel: true
+  # Their staged files were checked on their own branch.
+  skip: [merge, rebase]
   commands:
     stack-intel-doc-impact:
-      run: uv run stack-intel doc-impact --staged --fail-on-broken
+      run: uv run --locked stack-intel doc-impact --staged --fail-on-broken
+    ruff-check:
+      glob: "*.{py,pyi}"
+      run: uv run --locked ruff check --no-fix --force-exclude {staged_files}
+    ruff-format:
+      glob: "*.{py,pyi}"
+      run: uv run --locked ruff format --check --force-exclude {staged_files}
+    javascript:
+      glob: "*.cjs"
+      run: for f in {staged_files}; do node --check "$f" || exit 1; done
+
 pre-push:
   commands:
+    check:
+      run: uv run --locked lefthook run check --no-auto-install
     stack-intel-doc-check:
-      run: out=$(uv run stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
+      run: out=$(uv run --locked stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }

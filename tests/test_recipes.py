@@ -23,7 +23,7 @@ AGENTS_DOC = ROOT / "docs" / "agents.md"
 LEFTHOOK = ROOT / "lefthook.yml"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
-REPO_LAUNCHER = "uv run stack-intel"
+REPO_LAUNCHER = "uv run --locked stack-intel"
 REPO_CI_LAUNCHER = "uv run --no-sync stack-intel"
 
 
@@ -61,9 +61,15 @@ def _commands(hooks: dict[str, Any]) -> dict[str, str]:
     return {
         name: command["run"]
         for hook in hooks.values()
-        if isinstance(hook, dict)
+        if isinstance(hook, dict) and "commands" in hook
         for name, command in hook["commands"].items()
     }
+
+
+def _own_stack_intel_commands() -> dict[str, str]:
+    """This repository's copies of the commands ``init`` owns; its hooks run its own checks beside them."""
+    commands = _commands(yaml.safe_load(LEFTHOOK.read_text()))
+    return {name: run for name, run in commands.items() if name.startswith("stack-intel-")}
 
 
 def test_the_documented_recipes_are_the_templates() -> None:
@@ -95,7 +101,7 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
     template = {
         name: _argv(run, '"$@"') for name, run in _commands(yaml.safe_load(wiring_git.hooks_text(shown))).items()
     }
-    repo = {name: _argv(run, REPO_LAUNCHER) for name, run in _commands(yaml.safe_load(LEFTHOOK.read_text())).items()}
+    repo = {name: _argv(run, REPO_LAUNCHER) for name, run in _own_stack_intel_commands().items()}
     assert repo == template, "this repository's hooks run the template's commands"
     parsed = {argv[0]: cli.build_parser().parse_args(argv) for argv in template.values()}
     assert set(parsed) == {"doc-impact", "doc-check"}
@@ -104,7 +110,7 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
 
 
 def test_the_repository_holds_back_a_clean_doc_check_as_the_template_does() -> None:
-    repo = _commands(yaml.safe_load(LEFTHOOK.read_text()))["stack-intel-doc-check"]
+    repo = _own_stack_intel_commands()["stack-intel-doc-check"]
     template = _commands(yaml.safe_load(wiring_git.hooks_text(Launcher())))["stack-intel-doc-check"]
     assert repo.endswith("doc-check 2>&1) || { printf '%s\\n' \"$out\"; exit 1; }")
     assert '_si_out=$("$@" doc-check 2>&1); _si_rc=$?; ' in template
@@ -126,11 +132,31 @@ def test_ci_lint_job_runs_the_template_steps() -> None:
     assert impact.pop("run") == shown.ci(wiring_git.IMPACT_SUMMARY) + "\n"
     assert own_impact.pop("run") == f"{REPO_CI_LAUNCHER} {wiring_git.IMPACT_SUMMARY}"
     assert own_impact == impact
-    assert _step(actual, "stack-intel doc-check")["run"] == f"{REPO_CI_LAUNCHER} doc-check"
+    assert _step(actual, "lefthook run check")["run"] == "uv run --locked lefthook run check"
+    assert _check_jobs()["docs"].endswith(f" {REPO_LAUNCHER} doc-check")
     assert _step(template, "doc-check")["run"] == shown.ci("doc-check") + "\n"
     for steps in (actual, template):
         checkout = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
         assert [step["with"]["fetch-depth"] for step in checkout] == [0]
+
+
+def _check_jobs() -> dict[str, str]:
+    return {job["name"]: job["run"] for job in yaml.safe_load(LEFTHOOK.read_text())["check"]["jobs"]}
+
+
+def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
+    config = yaml.safe_load(LEFTHOOK.read_text())
+    assert (config["assert_lefthook_installed"], config["no_auto_install"]) == (True, True)
+    assert _commands(config)["check"] == "uv run --locked lefthook run check --no-auto-install"
+    # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
+    assert set(config["check"]) == {"parallel", "jobs"}
+    assert all(set(job) == {"name", "run"} for job in config["check"]["jobs"])
+
+
+def test_no_hook_or_check_can_rewrite_a_stale_lock() -> None:
+    config = yaml.safe_load(LEFTHOOK.read_text())
+    for run in [*_commands(config).values(), *_check_jobs().values()]:
+        assert len(re.findall(r"\buv run\b", run)) == len(re.findall(r"\buv run --locked\b", run)), run
 
 
 def _jobs() -> dict[str, Any]:

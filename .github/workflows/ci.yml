@@ -41,22 +41,14 @@ jobs:
 
       - run: uv sync --locked
 
-      # With a token zizmor adds the online audits (impostor commits, known-vulnerable actions).
-      - name: Audit workflows
+      # The list is the `check` group of lefthook.yml, which the pre-push hook runs too. With a token zizmor adds the
+      # online audits (impostor commits, known-vulnerable actions).
+      - name: Check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --no-sync zizmor --quiet .github
-
-      - run: uv run --no-sync ruff check
-
-      - run: uv run --no-sync ruff format --check
-
-      - run: uv run --no-sync pyrefly check --min-severity warn
-
-      # The file an analyzed app's interpreter runs: no library name newer than its oldest Python.
-      - run: uv run --no-sync pyrefly check --min-severity warn --python-version 3.10 src/stack_intel/oracles/fastapi_oracle.py
-
-      - run: uv run --no-sync stack-intel doc-check
+          # Name every check in the log, not only a failing one.
+          LEFTHOOK_OUTPUT: summary,success,failure,execution_out
+        run: uv run --locked lefthook run check
 
       # Advisory: a failure of the step itself must not block the pull request. It runs after a failed check too,
       # because that is when a pull request most needs the list of what it broke.
@@ -67,10 +59,6 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: uv run --no-sync stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
-
-      # `xargs -r` is GNU-only, which keeps this job on Linux.
-      - name: Syntax-check the JavaScript
-        run: git ls-files '*.cjs' | xargs -r -n1 node --check
 
   test:
     # The main ruleset requires "test (<os>)": the default variant keeps that name, and macOS has it in
