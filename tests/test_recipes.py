@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,8 @@ from typing import Any
 
 import pytest
 import yaml
+from conftest import unavailable
+from fixture_repo import git_init, hermetic_git
 from markdown_it import MarkdownIt
 
 from stack_intel import cli, launcher, wiring_git
@@ -21,6 +24,7 @@ from stack_intel.launcher import Launcher
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS_DOC = ROOT / "docs" / "agents.md"
 LEFTHOOK = ROOT / "lefthook.yml"
+PUSH_SCRIPT = ROOT / ".lefthook" / "pre-push" / "check.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 REPO_LAUNCHER = "uv run --locked stack-intel"
@@ -147,10 +151,45 @@ def _check_jobs() -> dict[str, str]:
 def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
     config = yaml.safe_load(LEFTHOOK.read_text())
     assert (config["assert_lefthook_installed"], config["no_auto_install"]) == (True, True)
-    assert _commands(config)["check"] == "uv run --locked lefthook run check --no-auto-install"
+    assert config["pre-push"]["scripts"] == {PUSH_SCRIPT.name: {"runner": "sh"}}
+    assert PUSH_SCRIPT.read_text().splitlines()[-1] == "exec uv run --locked lefthook run check --no-auto-install"
     # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
     assert set(config["check"]) == {"parallel", "jobs"}
     assert all(set(job) == {"name", "run"} for job in config["check"]["jobs"])
+
+
+def test_the_checks_run_before_a_push_that_only_deletes_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lefthook = shutil.which("lefthook")
+    if lefthook is None:
+        unavailable("lefthook is not on PATH")
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = git_init(tmp_path / "repo")
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+
+    (repo / "lefthook.yml").write_text(LEFTHOOK.read_text())
+    script = repo / PUSH_SCRIPT.relative_to(ROOT)
+    script.parent.mkdir(parents=True)
+    script.write_text("echo the checks ran\nexit 1\n")
+    script.chmod(0o755)
+    (repo / "gone.txt").write_text("gone\n")
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "remote.git")], check=True)
+    for args in (
+        ("add", "."),
+        ("commit", "-qm", "base"),
+        ("remote", "add", "origin", str(tmp_path / "remote.git")),
+        ("push", "-qu", "origin", "HEAD"),
+        ("rm", "-q", "gone.txt"),
+        ("commit", "-qm", "delete"),
+    ):
+        git(*args).check_returncode()
+    subprocess.run([lefthook, "install"], cwd=repo, check=True, capture_output=True)
+
+    push = git("push", "origin", "HEAD")
+
+    assert push.returncode != 0
+    assert "the checks ran" in push.stdout + push.stderr
 
 
 def test_no_hook_or_check_can_rewrite_a_stale_lock() -> None:

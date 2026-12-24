@@ -48,8 +48,10 @@ pre-commit:
       run: for f in {staged_files}; do node --check "$f" || exit 1; done
 
 pre-push:
+  # A script, because lefthook skips every command here when a push only deletes files, and runs scripts.
+  scripts:
+    check.sh:
+      runner: sh
   commands:
-    check:
-      run: uv run --locked lefthook run check --no-auto-install
     stack-intel-doc-check:
       run: out=$(uv run --locked stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
