@@ -24,6 +24,8 @@ from stack_intel import code_paths, code_words, fact_store, markdown_facts, symb
 from stack_intel.code_paths import RACY_WINDOW_NS, bytes_digest
 from stack_intel.fact_store import NO_STORE, CodeIdentity, Fact, FactStore
 
+pytestmark = pytest.mark.os_dependent
+
 DAY = 86_400
 CONTENT = "c" * 64
 
@@ -114,7 +116,6 @@ def test_the_python_identity_is_the_full_version() -> None:
     assert FactStore(None).python == fact_store.python_identity()
 
 
-@pytest.mark.os_dependent
 def test_a_process_running_other_code_than_the_files_on_disk_uses_no_store(tmp_path: Path, path: Path) -> None:
     package = tmp_path / "pkg"
     package.mkdir()
@@ -130,7 +131,6 @@ def test_a_process_running_other_code_than_the_files_on_disk_uses_no_store(tmp_p
     assert "changed while this process was running" in (store.reason or "")
 
 
-@pytest.mark.os_dependent
 def test_a_module_reloaded_after_the_first_read_stops_the_writes(tmp_path: Path, path: Path) -> None:
     package = tmp_path / "pkg"
     package.mkdir()
@@ -472,7 +472,6 @@ def run_script(script: str, *args: object) -> subprocess.Popen:
     )
 
 
-@pytest.mark.os_dependent
 def test_concurrent_writers_leave_every_row_whole(path: Path) -> None:
     writers = [run_script(WRITER + "store.close()\n", path, name, 400) for name in ("a", "b", "c", "d")]
     for proc in writers:
@@ -493,7 +492,6 @@ def test_concurrent_writers_leave_every_row_whole(path: Path) -> None:
     assert store.resets == 0
 
 
-@pytest.mark.os_dependent
 def test_a_writer_killed_mid_batch_keeps_its_earlier_batches(path: Path) -> None:
     proc = run_script(WRITER + "import os\nos._exit(9)\n", path, "a", 130)
     _, err = proc.communicate(timeout=120)
@@ -505,7 +503,6 @@ def test_a_writer_killed_mid_batch_keeps_its_earlier_batches(path: Path) -> None
     assert store.resets == 0
 
 
-@pytest.mark.os_dependent
 def test_a_writer_killed_inside_a_transaction_leaves_no_part_of_it(path: Path) -> None:
     written(path)
     script = """
@@ -1190,7 +1187,6 @@ WORK_CPU_S = fact_store.BUSY_TIMEOUT_S / 5
 HANG_S = 30
 
 
-@pytest.mark.os_dependent
 @pytest.mark.scaling
 def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: Path) -> None:
     """At a cap of 20 MB with 30 MB beyond it, rows the size of the real
@@ -1299,7 +1295,6 @@ db.execute("INSERT INTO facts VALUES ('still written')")
 """
 
 
-@pytest.mark.os_dependent
 def test_an_old_store_file_another_process_holds_is_kept_until_another_day(path: Path) -> None:
     path.parent.mkdir(parents=True)
     old = old_store(path.parent)
@@ -1336,7 +1331,6 @@ print(db.execute("SELECT value FROM facts").fetchall())
 """
 
 
-@pytest.mark.os_dependent
 def test_a_process_that_opened_the_old_file_before_it_was_deleted_cannot_write_it(path: Path) -> None:
     """Between its connect and its first statement the file is deleted: SQLite
     refuses its writes, as the version that used the file turns its store off on
@@ -1367,7 +1361,6 @@ def test_the_store_is_one_file_in_the_cache_directory(tmp_path: Path, monkeypatc
     assert fact_store.default_path() == cache / fact_store.FILE_NAME
 
 
-@pytest.mark.os_dependent
 @pytest.mark.parametrize("suffix", ["", "-wal", "-shm"])
 def test_a_store_file_that_is_a_symlink_is_not_opened(tmp_path: Path, path: Path, suffix: str) -> None:
     written(path)
@@ -1386,7 +1379,6 @@ def test_a_store_file_that_is_a_symlink_is_not_opened(tmp_path: Path, path: Path
     assert linked.is_symlink()
 
 
-@pytest.mark.os_dependent
 def test_a_cache_directory_inside_the_repository_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = tmp_path / "repo"
     (repo / ".cache").mkdir(parents=True)

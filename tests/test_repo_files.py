@@ -13,6 +13,8 @@ from fixture_repo import hermetic_git
 from stack_intel import repo_files
 from stack_intel.repo_files import RepoFilesError, Unfollowed, list_repo_files
 
+pytestmark = pytest.mark.os_dependent
+
 
 @pytest.fixture(autouse=True)
 def _hermetic_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -137,7 +139,6 @@ def symlink_to_outside(repo: Path, name: str, target: Path) -> None:
     (repo / name).symlink_to(target)
 
 
-@pytest.mark.os_dependent
 def test_ignored_gives_the_same_answers_for_symlinked_and_regular_files(repo: Path, tmp_path: Path) -> None:
     files = list_repo_files(repo)
     asked = [".env/", ".env", ".env/x", "docs/guide.md", "docs/missing.md", "debug.log/"]
@@ -151,7 +152,6 @@ def test_ignored_gives_the_same_answers_for_symlinked_and_regular_files(repo: Pa
     assert files.ignored(asked) == as_regular_file
 
 
-@pytest.mark.os_dependent
 def test_ignored_never_asks_git_beyond_a_symlink(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     outside = tmp_path / "outside"
     (outside / "dir").mkdir(parents=True)
@@ -178,7 +178,6 @@ def test_ignored_never_asks_git_beyond_a_symlink(repo: Path, tmp_path: Path, mon
     assert asked_of_git == [b".env\0frontend/.env\0keep.txt\0linkdir\0"]
 
 
-@pytest.mark.os_dependent
 def test_dot_components_cannot_hide_a_symlink(repo: Path, tmp_path: Path) -> None:
     (tmp_path / "env").write_text("X=1\n", encoding="utf-8")
     symlink_to_outside(repo, ".env", tmp_path / "env")
@@ -187,7 +186,6 @@ def test_dot_components_cannot_hide_a_symlink(repo: Path, tmp_path: Path) -> Non
     assert files.ignored(asked) == {"./.env/", ".env/.", "docs/../.env/", ".env/../debug.log"}
 
 
-@pytest.mark.os_dependent
 def test_a_symlink_that_is_not_ignored_is_not_reported_ignored(repo: Path, tmp_path: Path) -> None:
     (tmp_path / "target").mkdir()
     symlink_to_outside(repo, "notes", tmp_path / "target")
@@ -196,7 +194,6 @@ def test_a_symlink_that_is_not_ignored_is_not_reported_ignored(repo: Path, tmp_p
     assert files.ignored(["notes/", "debug.log"]) == {"debug.log"}
 
 
-@pytest.mark.os_dependent
 def test_ignore_rules_are_case_sensitive_whatever_core_ignorecase_says(repo: Path) -> None:
     # macOS checkouts set core.ignorecase=true; CI's Linux checkout does not.
     git(repo, "config", "core.ignorecase", "true")
@@ -543,7 +540,6 @@ def test_named_in_finds_ignored_files_in_any_case_and_its_answer_is_kept(repo: P
     assert not probes.still_hold(list_repo_files(repo))
 
 
-@pytest.mark.os_dependent
 def test_tracked_symlinks_are_listed_with_their_targets(repo: Path) -> None:
     (repo / "alias").symlink_to("backend")
     (repo / "docs/up").symlink_to("../backend/app")
@@ -553,7 +549,6 @@ def test_tracked_symlinks_are_listed_with_their_targets(repo: Path) -> None:
     assert dict(files.symlinks) == {"alias": "backend", "docs/up": "../backend/app"}
 
 
-@pytest.mark.os_dependent
 @pytest.mark.parametrize(
     ("path", "reached"),
     [

@@ -1,16 +1,12 @@
-"""A pull request runs only the ``os_dependent`` tests on macOS, so a test that visibly reaches into the system
-must carry the marker. The check follows a test's names through its module and the helper modules beside it."""
+"""A pull request runs only the ``os_dependent`` tests on macOS. The rule follows nothing: a watched name in a test's
+own body asks for the marker on that test, and one anywhere else in a module asks for it on the whole module."""
 
 from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 TESTS = Path(__file__).resolve().parent
 MARKER = "os_dependent"
@@ -50,23 +46,15 @@ _ATTRIBUTES = frozenset(
 _METHODS = frozenset({"symlink_to", "hardlink_to", "kill", "terminate", "send_signal"})
 _KEYWORDS = frozenset({"start_new_session", "process_group", "preexec_fn"})
 
-# What reaches into the system and still runs on macOS only on ``main``, where the whole suite does.
+# Modules that use a watched name outside their tests and are not marked whole: on a pull request only their marked
+# tests run on macOS, and a new one that only calls a helper is not refused.
 _MAIN_ONLY = {
-    "test_app_routes_capture.py::<module>": "the shared capture interpreter holds one linked package; the tests "
-    "about links are marked",
-    **dict.fromkeys(
-        (
-            "test_fact_cache_equality.py::test_a_server_answers_symbol_resolve_and_doc_refs_as_an_uncached_process",
-            "test_fact_cache_equality.py::test_a_server_gives_odd_files_the_uncached_report_too",
-            "test_fact_cache_equality.py::test_odd_files_give_the_uncached_report_cold_warm_and_after_a_change",
-        ),
-        (
-            "cached against uncached over a tree with links among other odd files; together they take longer than the "
-            "rest of the marked tests"
-        ),
-    ),
+    "test_app_routes_capture.py": "capturing starts an interpreter per test: too slow for the one macOS job",
+    "test_fact_cache_equality.py": "compares whole reports, cached against not: too slow for the one macOS job",
+    "test_git_history.py": "builds a git history per test: too slow for the one macOS job",
+    "test_nav_ts.py": "starts the TypeScript helper in most tests: too slow for the one macOS job",
+    "test_router_facts.py": "builds every corpus case's facts: too slow for the one macOS job",
 }
-_Def = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Assign | ast.AnnAssign
 
 
 def _imports(tree: ast.Module) -> dict[str, str]:
@@ -129,127 +117,70 @@ def _requested(node: ast.AST) -> set[str]:
     }
 
 
-def _names(node: ast.AST) -> set[str]:
-    """What ``node`` refers to by a bare name, the fixtures it asks for included."""
-    used = {child.id for child in ast.walk(node) if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)}
-    used |= {child.arg for child in ast.walk(node) if isinstance(child, ast.arg)}
-    return used | _requested(node)
-
-
-def _bound_by(node: ast.stmt) -> list[str]:
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        # A fixture can be asked for under the name its decorator gives it.
-        renamed = [
-            keyword.value.value
-            for decorator in node.decorator_list
-            if isinstance(decorator, ast.Call) and ast.unparse(decorator.func).endswith("fixture")
-            for keyword in decorator.keywords
-            if keyword.arg == "name"
-            and isinstance(keyword.value, ast.Constant)
-            and isinstance(keyword.value.value, str)
-        ]
-        return [node.name, *renamed]
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-    return [target.id for target in targets if isinstance(target, ast.Name)]
-
-
-def _dependent(tree: ast.Module) -> set[str]:
-    """The module's top-level names that reach into the system, directly or through one another."""
-    bound = _imports(tree)
-    definitions = {name: node for node in tree.body if isinstance(node, _Def) for name in _bound_by(node)}
-    found = {name for name, node in definitions.items() if any(_is_use(n, bound) for n in ast.walk(node))}
-    references = {name: _names(node) for name, node in definitions.items()}
-    while grown := {name for name, used in references.items() if name not in found and used & found}:
-        found |= grown
-    return found
-
-
 def _marked(decorators: list[ast.expr]) -> bool:
     return any(ast.unparse(decorator) == f"pytest.mark.{MARKER}" for decorator in decorators)
 
 
 def _module_marked(tree: ast.Module) -> bool:
-    values = [node.value for node in tree.body if isinstance(node, ast.Assign) and "pytestmark" in _bound_by(node)]
+    values = [
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and "pytestmark" in [ast.unparse(target) for target in node.targets]
+    ]
     return any(f"pytest.mark.{MARKER}" in ast.unparse(value) for value in values)
 
 
-def _autouse(node: ast.stmt) -> bool:
-    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
-        "autouse=True" in ast.unparse(decorator) for decorator in node.decorator_list
-    )
-
-
-def _tests(body: list[ast.stmt]) -> Iterator[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.ClassDef]]]:
-    """Each test with the classes around it, the outermost first."""
-    for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-            yield node, []
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            for test, classes in _tests(node.body):
-                yield test, [node, *classes]
-
-
-def _shared(group: ast.ClassDef) -> list[ast.AST]:
-    """What a class gives all its tests: its decorators, attributes, helpers and fixtures."""
-    own = [
-        member
-        for member in group.body
-        if not (isinstance(member, ast.ClassDef) and member.name.startswith("Test"))
-        and not (isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name.startswith("test_"))
-    ]
-    return [*group.decorator_list, *own]
+def _uses(node: ast.AST, bound: dict[str, str]) -> bool:
+    return any(_is_use(child, bound) for child in ast.walk(node))
 
 
 def unmarked(source: str) -> list[str]:
-    """The tests of ``source`` that reach into the system without the marker; ``<module>`` for code that runs
-    for every test of the module."""
+    """The tests of ``source`` to mark, and ``<module>`` when the whole module is to be marked."""
     tree = ast.parse(source)
     if _module_marked(tree):
         return []
     bound = _imports(tree)
-    dependent = _dependent(tree)
+    tests: list[str] = []
+    elsewhere: list[ast.AST] = []
 
-    def reaches(node: ast.AST) -> bool:
-        return any(_is_use(child, bound) for child in ast.walk(node)) or bool(_names(node) & dependent)
+    def visit(body: list[ast.stmt], *, marked: bool) -> None:
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+                reaches = _uses(node, bound) or any(_resolves(child) for child in ast.walk(node))
+                if reaches and not (marked or _marked(node.decorator_list)):
+                    tests.append(node.name)
+            elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                elsewhere.extend([*node.decorator_list, *node.bases, *node.keywords])
+                visit(node.body, marked=marked or _marked(node.decorator_list))
+            else:
+                elsewhere.append(node)
 
-    everywhere = any(
-        any(_is_use(n, bound) for n in ast.walk(node)) for node in tree.body if not isinstance(node, _Def)
-    ) or any(
-        (_autouse(node) and set(_bound_by(node)) & dependent)
-        or ("pytestmark" in _bound_by(node) and _requested(node) & dependent)
-        for node in tree.body
-    )
-    missing = ["<module>"] if everywhere else []
-    for test, classes in _tests(tree.body):
-        if any(_marked(owner.decorator_list) for owner in (test, *classes)):
-            continue
-        shared = [member for group in classes for member in _shared(group)]
-        if any(map(reaches, [test, *shared])) or any(_resolves(n) for n in ast.walk(test)):
-            missing.append(test.name)
-    return missing
+    visit(tree.body, marked=False)
+    module = ["<module>"] if any(_uses(node, bound) for node in elsewhere) else []
+    return module + tests
 
 
 def test_every_helper_that_reaches_into_the_system_is_listed() -> None:
-    """A test sees what a helper does only through its name: ``_MODULES`` flags its callers, ``_EXEMPT`` does not."""
-    reaching = {
-        path.stem
+    """The rule sees a helper module only by its name: ``_MODULES`` watches its importers, ``_EXEMPT`` does not."""
+    trees = {
+        path.stem: ast.parse(path.read_text(encoding="utf-8"))
         for path in TESTS.glob("*.py")
-        if not path.name.startswith("test_")
-        and path.name != "conftest.py"
-        and _dependent(ast.parse(path.read_text(encoding="utf-8")))
+        if not path.name.startswith("test_") and path.name != "conftest.py"
     }
+    reaching = {stem for stem, tree in trees.items() if _uses(tree, _imports(tree))}
     assert reaching - _MODULES == set(_EXEMPT)
 
 
 def test_every_test_that_reaches_into_the_system_is_marked() -> None:
-    found = {
-        f"{path.name}::{name}"
-        for path in sorted(TESTS.glob("test_*.py"))
-        for name in unmarked(path.read_text(encoding="utf-8"))
-    }
-    stale = sorted(set(_MAIN_ONLY) - found)
+    found = {path.name: unmarked(path.read_text(encoding="utf-8")) for path in sorted(TESTS.glob("test_*.py"))}
+    stale = sorted(name for name in _MAIN_ONLY if "<module>" not in found.get(name, []))
     assert not stale, "\n".join(["take out of _MAIN_ONLY:", *stale])
-    missing = sorted(found - set(_MAIN_ONLY))
+    missing = [
+        f"{name}::{test}"
+        for name, tests in found.items()
+        for test in tests
+        if test != "<module>" or name not in _MAIN_ONLY
+    ]
     assert not missing, "\n".join(
         [f"mark with pytest.mark.{MARKER}, so that a pull request runs these on macOS too:", *missing]
     )
@@ -265,26 +196,13 @@ def test_every_test_that_reaches_into_the_system_is_marked() -> None:
         "import sys\ndef test_a():\n    assert sys.platform\n",
         "def test_a(tmp_path):\n    (tmp_path / 'a').symlink_to(tmp_path)\n",
         "def test_a(tmp_path):\n    print(tmp_path.resolve())\n",
-        "import os\ndef _kill():\n    os.kill(1, 9)\ndef _twice():\n    _kill()\ndef test_a():\n    _twice()\n",
-        "import os, pytest\n@pytest.fixture\ndef child():\n    os.fork()\ndef test_a(child):\n    pass\n",
-        "from processes import alive\ndef test_a():\n    alive(1)\n",
-        "from oracle_group import outlived\ndef test_a():\n    outlived(1)\n",
-        "import signal, pytest\nN = [signal.SIGINT]\n@pytest.mark.parametrize('n', N)\ndef test_a(n):\n    pass\n",
-        "import os\nclass TestA:\n    def test_a(self):\n        os.fork()\n",
-        "import os\nclass TestA:\n    class TestB:\n        def test_a(self):\n            os.fork()\n",
-        "import os\nclass TestA:\n    def _end(self):\n        os.fork()\n    def test_a(self):\n        self._end()\n",
-        (
-            "import os\nclass TestA:\n    def setup_method(self):\n        os.fork()\n"
-            "    def test_a(self):\n        pass\n"
-        ),
-        (
-            "import os, pytest\n@pytest.fixture\ndef c():\n    os.fork()\n@pytest.mark.usefixtures('c')\n"
-            "def test_a():\n    pass\n"
-        ),
-        "import os, pytest\n@pytest.fixture(name='c')\ndef _c():\n    os.fork()\ndef test_a(c):\n    pass\n",
         "def test_a(child):\n    child.send_signal(2)\n",
         "import os\ndef test_a(tmp_path):\n    os.mkfifo(tmp_path / 'pipe')\n",
         "import sys\ndef test_a(monkeypatch):\n    monkeypatch.setattr(sys, 'platform', 'linux')\n",
+        "from processes import alive\ndef test_a():\n    alive(1)\n",
+        "from oracle_group import outlived\ndef test_a():\n    outlived(1)\n",
+        "import sys, pytest\n@pytest.mark.skipif(sys.platform == 'darwin', reason='')\ndef test_a():\n    pass\n",
+        "import os\nclass TestA:\n    class TestB:\n        def test_a(self):\n            os.fork()\n",
     ],
 )
 def test_an_unmarked_test_that_reaches_into_the_system_is_refused(source: str) -> None:
@@ -294,16 +212,25 @@ def test_an_unmarked_test_that_reaches_into_the_system_is_refused(source: str) -
 @pytest.mark.parametrize(
     "source",
     [
+        "import os\ndef _kill():\n    os.kill(1, 9)\ndef test_a():\n    pass\n",
         "import sys\nif sys.platform == 'darwin':\n    pass\ndef test_a():\n    pass\n",
-        "import os, pytest\n@pytest.fixture(autouse=True)\ndef group():\n    os.setsid()\ndef test_a():\n    pass\n",
         (
-            "import os, pytest\n@pytest.fixture\ndef c():\n    os.fork()\npytestmark = pytest.mark.usefixtures('c')\n"
+            "import sys, pytest\npytestmark = pytest.mark.skipif(sys.platform == 'win32', reason='')\n"
             "def test_a():\n    pass\n"
         ),
+        (
+            "import os\nclass Base:\n    def end(self):\n        os.fork()\nclass TestA(Base):\n"
+            "    def test_a(self):\n        pass\n"
+        ),
+        (
+            "import os\nclass TestA:\n    def setup_method(self):\n        os.fork()\n"
+            "    def test_a(self):\n        pass\n"
+        ),
+        "import signal, pytest\nN = [signal.SIGINT]\n@pytest.mark.parametrize('n', N)\ndef test_a(n):\n    pass\n",
     ],
 )
-def test_code_that_runs_for_every_test_needs_the_module_marked(source: str) -> None:
-    assert unmarked(source)[0] == "<module>"
+def test_a_watched_name_outside_the_tests_asks_for_the_whole_module(source: str) -> None:
+    assert unmarked(source) == ["<module>"]
     assert unmarked(f"import pytest\npytestmark = pytest.mark.{MARKER}\n{source}") == []
 
 
@@ -315,6 +242,7 @@ def test_code_that_runs_for_every_test_needs_the_module_marked(source: str) -> N
         "def test_a():\n    assert 'os.killpg(1, 9) and sys.platform'\n",
         "from pathlib import Path\nROOT = Path(__file__).resolve().parent\ndef test_a():\n    print(ROOT)\n",
         "def signal():\n    pass\ndef test_a():\n    signal()\n",
+        "import signal\ndef test_a():\n    pass\n",
         "def build(root):\n    return root.resolve()\ndef test_a(tmp_path):\n    build(tmp_path)\n",
     ],
 )
