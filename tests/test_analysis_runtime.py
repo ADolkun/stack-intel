@@ -1040,7 +1040,8 @@ def test_scaling_check_times_with_the_collector_paused() -> None:
     seen: list[bool] = []
     assert gc.isenabled()
     scaling_check.best_time(lambda _: seen.append(gc.isenabled()), None, repeats=2)
-    assert seen and not any(seen), "no measurement may run with the collector on"
+    assert seen, "no measurement may run with the collector on"
+    assert not any(seen), "no measurement may run with the collector on"
     assert gc.isenabled(), "the previous state is restored"
 
     gc.disable()

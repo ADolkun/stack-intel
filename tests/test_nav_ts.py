@@ -1433,7 +1433,8 @@ def test_a_name_two_scripts_declare_at_top_level_is_proven_nowhere(
     ask = asker(fresh(files))
     assert ask("init", file_hint="page").status == "ambiguous"
     answer = ask("init", at=f"src/page-a{suffix}:1")
-    assert answer.status == "proven" and answer.sites == (), (kind, answer.engine, answer.cause, answer.detail)
+    assert answer.status == "proven", (kind, answer.engine, answer.cause, answer.detail)
+    assert answer.sites == (), (kind, answer.engine, answer.cause, answer.detail)
     assert answer.target is not None
     assert (answer.target.file, answer.target.line) == (f"src/page-a{suffix}", 1)
     # Every other site of the global, in the scripts and in a module that reads it, may be either.
@@ -1480,7 +1481,8 @@ def test_a_var_and_a_function_of_one_name_in_one_scope_are_one_binding(fresh: Ca
         ("Q", "src/inner.js:2", [("src/inner.js", 3, 12), ("src/inner.js", 4, 10)]),
     ):
         answer = ask(name, at=at)
-        assert answer.sites == () and residual(answer, "not_proven", "several_definitions") == several, name
+        assert answer.sites == (), name
+        assert residual(answer, "not_proven", "several_definitions") == several, name
         assert residual(answer, "other_definition", "another_definition") == []
         assert nav.counts_add_up(answer)
 

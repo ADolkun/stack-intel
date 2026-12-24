@@ -911,7 +911,8 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
                 env=env,
             )
             runs.append((event, done.returncode, done.stdout.decode(), done.stderr.decode()))
-        assert [run[1] for run in runs] == [0, 0, 0] and '"decision": "block"' in runs[-1][2], runs
+        assert [run[1] for run in runs] == [0, 0, 0], runs
+        assert '"decision": "block"' in runs[-1][2], runs
         status = subprocess.run(
             ["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True, check=False
         )

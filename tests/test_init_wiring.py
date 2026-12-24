@@ -169,7 +169,8 @@ def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
     out = set_up_twice(repo, capsys)
     assert data(repo, ".mcp.json") == servers(L)
     assert read(repo, ".github/mcp.json") == "{}\n", "Copilot CLI ignores it here"
-    assert IGNORED in flat(out) and MOVE_STEP not in flat(out), "no server to keep"
+    assert IGNORED in flat(out), "no server to keep"
+    assert MOVE_STEP not in flat(out), "no server to keep"
     assert "starts the stack-intel MCP server." in flat(out)
     assert "claude mcp add-json" not in flat(out)
     assert read(repo, ".vscode/mcp.json").startswith('{\n\t"servers": {\n\t\t"stack-intel": {\n\t\t\t"type": "stdio",')

@@ -157,7 +157,8 @@ def test_a_generated_region_is_fresh_then_stale_after_a_code_change_and_doc_sync
 ) -> None:
     root = make_repo(tmp_path)
     code, out, err = sync(root)
-    assert code == 0 and err.count("not generated") == 0, err
+    assert code == 0, err
+    assert err.count("not generated") == 0, err
     assert "docs/api.md: updated" in out
     assert region_text(root, kind).strip()
     assert check(root)[:1] == (0,)
@@ -761,7 +762,10 @@ def test_a_react_router_route_with_a_computed_path_means_the_pages_are_not_gener
 ) -> None:
     root = router_repo(tmp_path, monkeypatch, typescript_toolchain)
     code, out, err = sync(root, "docs/api.md")
-    assert code == 0 and "docs/api.md" in err and "routes region not generated" in err and "App.tsx" in err, err
+    assert code == 0, err
+    assert "docs/api.md" in err, err
+    assert "routes region not generated" in err, err
+    assert "App.tsx" in err, err
     assert region_text_of(root, "routes side=frontend") == "\n"
     assert "updated" not in out
     assert sync(root, "docs/api.md", strict=True)[0] == 3

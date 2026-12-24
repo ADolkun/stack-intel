@@ -501,14 +501,16 @@ def judged(chosen: Sequence[Cell], toolchain: ts_bridge.Toolchain, source: Path,
         repo = trees.write(numbers, "run")
         ran = run_cases(root, repo, trees.table, toolchain)
         scanned = trees.scan(source, numbers, "scan")
-        assert not scanned.crashed and not scanned.together, (scanned.crashed, scanned.together)
+        assert not scanned.crashed, (scanned.crashed, scanned.together)
+        assert not scanned.together, (scanned.crashed, scanned.together)
         for number, program in enumerate(rendered):
             name = f"c{number}"
             truth = [(method, url) for method, url in ran["requests"].get(name, [])]
             shown = "".join(
                 [program.case.files["use.js"], *(text for path, text in program.files.items() if path not in MODULES)]
             )
-            assert name not in ran["errors"] and len(truth) == 1, (ran["errors"].get(name), truth, shown)
+            assert name not in ran["errors"], (ran["errors"].get(name), truth, shown)
+            assert len(truth) == 1, (ran["errors"].get(name), truth, shown)
             rows = [
                 Row((call["file"], call["line"]), call["method"], tuple(url["parts"]))
                 for call in scanned.calls

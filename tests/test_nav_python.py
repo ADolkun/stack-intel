@@ -1223,7 +1223,9 @@ def test_the_command_exits_0_for_an_answer_1_without_one_and_2_for_a_usage_error
     assert code == 0
     assert json.loads(out)["caller_count"] == 2
     code, out = refs("total_price", "--limit", "all", "--at", "shop/reexport_use.py:5")
-    assert code == 0 and "more file" not in out and "9 references" in out, out
+    assert code == 0, out
+    assert "more file" not in out, out
+    assert "9 references" in out, out
     assert refs("total")[0] == 1
     assert refs("no_such_name")[0] == 1
     assert refs("total_price", "--at", "nowhere")[0] == 2

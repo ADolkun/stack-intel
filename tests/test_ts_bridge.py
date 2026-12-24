@@ -1057,7 +1057,8 @@ def test_a_pin_in_the_frontend_directory_alone_is_the_one_the_probe_sees(
     assert from_root.problem is not None
     assert f"run in {repo}: it exited with code 1" in from_root.problem.message
     gone = ts_bridge.find_toolchain(repo, frontend_root="web", env=env, which=on_path)
-    assert gone.problem is not None and f"run in {repo}:" in gone.problem.message, "a missing root falls back"
+    assert gone.problem is not None, "a missing root falls back"
+    assert f"run in {repo}:" in gone.problem.message, "a missing root falls back"
 
 
 def test_a_runtime_that_works_in_the_filesystem_root_is_never_run_in_the_repository(
@@ -1075,7 +1076,8 @@ def test_a_runtime_that_works_in_the_filesystem_root_is_never_run_in_the_reposit
     repo = _fake_repo(tmp_path, ts_version=None)
     env = {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)}
     tc = ts_bridge.find_toolchain(repo, frontend_root="frontend", env=env, which=_on_path(**{kind: str(shim)}))
-    assert tc.available and tc.runtime == str(shim), "it works where the helper runs, so it runs as found"
+    assert tc.available, "it works where the helper runs, so it runs as found"
+    assert tc.runtime == str(shim), "it works where the helper runs, so it runs as found"
     source = _write(repo / "frontend" / "x.tsx", "export const A = () => <b />;\n")
     ts_bridge.run_helper(tc, "facts", {"files": [str(source)]}, timeout_s=ts_bridge.FACTS_TIMEOUT_S)
     assert set(log.read_text().splitlines()) == {str(ts_bridge.NEUTRAL_DIR)}
@@ -1266,7 +1268,8 @@ class TestRuntimeDiscovery:
             ("/opt/bun/bin/bun", str(ts_bridge.NEUTRAL_DIR)),
         ]
         nothing = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=both, run=_ShimRun(works_in=set()))
-        assert nothing.problem is not None and nothing.problem.missing == "/shims/node", "the first one's failure"
+        assert nothing.problem is not None, "the first one's failure"
+        assert nothing.problem.missing == "/shims/node", "the first one's failure"
         assert f'"/shims/node --print …" run in {repo}: it exited with code 1' in nothing.problem.message
 
     def test_stack_intel_node_is_probed_only_in_the_filesystem_root(self, tmp_path: Path) -> None:

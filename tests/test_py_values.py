@@ -298,8 +298,10 @@ def test_a_type_alias_is_its_own_value_locally_and_across_imports(tmp_path: Path
         ("pkg.main", "Alias", "Outer"),
     ):
         [target] = ev.resolve_expr(expr(ev, module, name))
-        assert isinstance(target, Value) and target.loc.module == "pkg.types", (module, name)
-        assert isinstance(target.loc.node, ast.TypeAlias) and target.loc.node.name.id == alias, (module, name)
+        assert isinstance(target, Value), (module, name)
+        assert target.loc.module == "pkg.types", (module, name)
+        assert isinstance(target.loc.node, ast.TypeAlias), (module, name)
+        assert target.loc.node.name.id == alias, (module, name)
     # The aliased value is never read as the alias's own value.
     assert isinstance(ev.string(expr(ev, "pkg.main", "Inner")), Unknown)
 

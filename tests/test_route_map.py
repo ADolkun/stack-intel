@@ -2490,7 +2490,8 @@ def test_only_what_a_client_sends_to_its_url_is_its_own(scan_tree: Callable[...,
     scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
     assert sorted(render(u) for c in scan.calls for u in c["urls"]) == sorted(["/a", *rows])
     said = [p.message for p in scan.problems if p.is_diagnostic]
-    assert len(said) == len(reasons) and all(f"({r})" in m for r, m in zip(reasons, said, strict=True)), said
+    assert len(said) == len(reasons), said
+    assert all(f"({r})" in m for r, m in zip(reasons, said, strict=True)), said
 
 
 # Each helper calls the next one twice with what it was given.
@@ -6669,7 +6670,8 @@ def assert_client_refused(
     assert set(method_wrappers(changed)) == set(proven)
     assert len(changed.wrappers) == len(proven)
     [refusal] = changed.refused_wrappers
-    assert refusal.name == name and why in refusal.why, refusal
+    assert refusal.name == name, refusal
+    assert why in refusal.why, refusal
     return refusal
 
 
@@ -6990,9 +6992,9 @@ def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the
         ("private async request(url: string, init?: RequestInit)", "private async request(url: string, body: unknown)"),
         (CLIENT_CALL, '    return this.fetchImpl.call(globalThis, `${this.base}${url}`, { method: "POST", body });'),
     )
-    assert not posting.hand and posting.entry is None and posting.why == why, (
-        "a hand entry would read body as the init, and the calls as GET"
-    )
+    assert not posting.hand, "a hand entry would read body as the init, and the calls as GET"
+    assert posting.entry is None, "a hand entry would read body as the init, and the calls as GET"
+    assert posting.why == why, "a hand entry would read body as the init, and the calls as GET"
     defaulted = assert_client_refused(
         propose_tree,
         why,
@@ -7000,16 +7002,18 @@ def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the
         ("init?: RequestInit)", 'init: RequestInit = { method: "POST" })'),
         (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
     )
-    assert not defaulted.hand and defaulted.entry is None and defaulted.why == why, (
-        "the default of the init may set the method"
-    )
+    assert not defaulted.hand, "the default of the init may set the method"
+    assert defaulted.entry is None, "the default of the init may set the method"
+    assert defaulted.why == why, "the default of the init may set the method"
     literal = assert_client_refused(
         propose_tree,
         why,
         base,
         (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}/items`, init);"),
     )
-    assert not literal.hand and literal.entry is None and literal.why == why, "no parameter of request(url) is the URL"
+    assert not literal.hand, "no parameter of request(url) is the URL"
+    assert literal.entry is None, "no parameter of request(url) is the URL"
+    assert literal.why == why, "no parameter of request(url) is the URL"
 
 
 CLIENT_BASE = """\
@@ -10976,7 +10980,8 @@ def test_a_client_that_changes_its_init_names_the_client_and_the_change(scan_tre
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"))))
     why = 'the init is changed inside requestJson, `method: "PUT"` at frontend/lib/requestJson.js:2'
     said = [p.message for p in scan.kinds("unresolved_http_method")]
-    assert len(said) == 2 and all(why in message for message in said), said
+    assert len(said) == 2, said
+    assert all(why in message for message in said), said
 
 
 @pytest.mark.parametrize(
@@ -11350,7 +11355,8 @@ def test_init_proposes_a_wrapper_over_a_client_only_where_routes_reads_its_calls
         for file, row in rows.items()
         if row != sends[file] and not (row[0] in hand and row[1] == "UNKNOWN")
     }
-    assert rows.keys() == {f for f, (w, _) in sends.items() if w in proposed | hand} and not wrong, wrong
+    assert rows.keys() == {f for f, (w, _) in sends.items() if w in proposed | hand}, wrong
+    assert not wrong, wrong
 
 
 def test_a_written_init_object_is_unknown_in_a_typescript_file_too(scan_tree: Callable[..., Scan]) -> None:
@@ -13079,7 +13085,8 @@ def test_a_rewritten_member_of_an_instance_is_no_row(scan_tree: Callable[..., Sc
     scan = _instance_scan(scan_tree, "api", {"lib/http.js": module}, 'api.get("/a");\n')
     assert not [c for c in scan.calls if c["file"] == "frontend/app/use.js"]
     said = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
-    assert len(said) == 1 and "(client_not_resolved)" in said[0], scan.problems
+    assert len(said) == 1, scan.problems
+    assert "(client_not_resolved)" in said[0], scan.problems
 
 
 # A request member taken apart from `require()` of a package instance, and what takes none. (use, how often it is said)
@@ -13102,7 +13109,8 @@ def test_a_request_member_taken_from_a_required_instance_is_reported(
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
     assert not scan.calls
     messages = [p.message for p in scan.problems]
-    assert len(messages) == said and all(f"({NOT_CALLED})" in m for m in messages), scan.problems
+    assert len(messages) == said, scan.problems
+    assert all(f"({NOT_CALLED})" in m for m in messages), scan.problems
 
 
 _SEND = "export const api = (u) => fetch(u);\n"

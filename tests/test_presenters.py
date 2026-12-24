@@ -921,7 +921,8 @@ def test_the_doc_check_body_text_is_its_finding_lines_only(tmp_path: Path) -> No
     result = doc_queries.doc_check(report)
     body = doc_presenters.doc_check(result)
     findings, notes = doc_presenters.doc_check_lines(result)
-    assert findings and notes, "the fixture has findings and a limitation"
+    assert findings, "the fixture has findings and a limitation"
+    assert notes, "the fixture has findings and a limitation"
     assert body.text.splitlines() == findings
     assert body.payload["finding_count"] == len(result.findings)
 

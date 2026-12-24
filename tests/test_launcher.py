@@ -440,7 +440,8 @@ def test_every_line_starts_when_path_holds_only_an_older_python(tmp_path: Path) 
     }
     for name, line in lines.items():
         out = sh(line, bin_dir, tmp_path)
-        assert out.stdout.startswith("ran ") and "-p 3.14" in out.stdout, (name, out)
+        assert out.stdout.startswith("ran "), (name, out)
+        assert "-p 3.14" in out.stdout, (name, out)
         assert "requires Python" not in out.stderr, name
     old = sh(Launcher(None).ci("doc-check"), bin_dir, tmp_path)
     assert old.returncode != 0
@@ -1397,7 +1398,8 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
         "MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
     ) in flat(out)
     assert ".stack-intel/requirements.txt: a requirements file that pins stack-intel" in flat(out)
-    assert not (repo / ".mcp.json").exists() and not (tmp_path / "uvx.log").exists(), "nothing proved"
+    assert not (repo / ".mcp.json").exists(), "nothing proved"
+    assert not (tmp_path / "uvx.log").exists(), "nothing proved"
     assert recorded(repo) == "1.0.0"
     assert (repo / "AGENTS.md").exists()
     assert (
