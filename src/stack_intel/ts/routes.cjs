@@ -4596,7 +4596,7 @@ class RoutesAnalyzer {
       return found.size > 0;
     }
     for (const { owner, decl, params } of owners) {
-      const sent = await this.ownUrlParam(url, this.madeClients.get(decl)?.args);
+      const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args);
       if (!sent) continue;
       const { param, path, prefix } = sent;
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
@@ -4655,22 +4655,24 @@ class RoutesAnalyzer {
     return true;
   }
 
-  // { param, path, prefix } where `url`, as requestUrl gives it, is a parameter or a property of one after the text
-  // `prefix`, the client's maker having been given `made`; else null.
-  async ownUrlParam(url, made = new Map()) {
+  // { param, path, prefix } where `url`, as requestUrl gives it, is in every value a parameter or a property of one
+  // after the text `prefix`, with at most a query added, the client's maker having been given `made`; else null.
+  // `params`: the client's URL parameters.
+  async ownUrlParam(url, params, made = new Map()) {
     const ts = this.ts;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
-    const variants = (await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0)).map((v) => compress(v.parts));
-    if (variants.length !== 1) return null;
-    const parts = variants[0];
-    let prefix = "";
-    let hole = parts[0];
-    if (parts.length === 2 && parts[0].text !== undefined) {
-      prefix = parts[0].text;
-      hole = parts[1];
-    } else if (parts.length !== 1) return null;
-    if (!hole || hole.hole === undefined || !hole.param) return null;
+    ctx.ownUrl = params;
+    const read = (await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0)).map((v) => {
+      const parts = compress(v.parts);
+      const at = parts.length > 1 && parts[0].text !== undefined ? 1 : 0;
+      const hole = parts[at];
+      if (!hole || hole.hole === undefined || !hole.param || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return null;
+      return { hole, prefix: at ? parts[0].text : "" };
+    });
+    const named = ({ hole, prefix }) => JSON.stringify([hole.param.pos, hole.propPath || [], prefix]);
+    if (read.length === 0 || read.some((r) => !r || named(r) !== named(read[0]))) return null;
+    let [{ hole, prefix }] = read;
     const param = hole.param;
     const path = (hole.propPath || []).join(".");
     // A URL parameter the client reassigns may hold another URL by the time of the call.
@@ -5742,8 +5744,9 @@ class RoutesAnalyzer {
     if (!url) return false;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
-    const variants = await this.evalExpr(url.expr, url.env, ctx, 0);
     const param = spec.kind === "call" || spec.kind === "method" ? k.parent.parameters[spec.urlArg] : k;
+    ctx.ownUrl = new Set([param]);
+    const variants = await this.evalExpr(url.expr, url.env, ctx, 0);
     const own = (variant) => {
       const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param && part.param === param && (part.propPath || []).join(".") === this.urlPath(spec, param));
@@ -10282,7 +10285,45 @@ class RoutesAnalyzer {
       return await this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", id);
     }
     if (ts.isEnumMember(decl) && decl.initializer) return await this.evalDeclValue(decl, decl.initializer, new Map(), ctx, depth, "const", id);
+    if (ctx.ownUrl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && ts.isVariableStatement(decl.parent.parent)) {
+      return await this.evalHeldUrl(decl, id, env, ctx, depth);
+    }
     return this.hole(id);
+  }
+
+  // Every value a `let` or `var` may hold, for whether a client still requests its own URL (ctx.ownUrl, its URL
+  // parameters): all writes count, in any order and under any test. A hole unless one of the values holds such a
+  // parameter or all of them add no path, so that a variable that only comes before the URL stays unread.
+  async evalHeldUrl(decl, id, env, ctx, depth) {
+    const ts = this.ts;
+    if (ctx.stack.has(decl)) return this.hole(id);
+    ctx.stack.add(decl);
+    try {
+      let values = decl.initializer ? await this.evalExpr(decl.initializer, env, ctx, depth + 1) : [];
+      for (const { write } of await this.writesReaching(decl.name, id)) {
+        if (write === decl.name) continue;
+        const at = write.parent;
+        const ways = await this.builtAround(write, decl.name.text, null, env);
+        let added;
+        if (ways) {
+          const lists = [];
+          for (const way of ways) {
+            const before = await this.itemsValue(way.before, env, ctx, depth);
+            const after = await this.itemsValue(way.after, env, ctx, depth);
+            for (const old of values) lists.push(this.product([before, [old], after], ctx));
+          }
+          added = this.union(lists, ctx);
+        } else if (ts.isBinaryExpression(at) && at.left === write && at.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+          added = await this.evalExpr(at.right, env, ctx, depth + 1);
+        } else added = this.hole(id);
+        values = distinct(this.union([values, added], ctx));
+      }
+      const holdsUrl = (v) => v.parts.some((part) => part.param && ctx.ownUrl.has(part.param));
+      const addsNoMore = (v) => compress(v.parts).length === 0 || addsNoPath(compress(v.parts)[0]);
+      return values.some(holdsUrl) || (values.length > 0 && values.every(addsNoMore)) ? values : this.hole(id);
+    } finally {
+      ctx.stack.delete(decl);
+    }
   }
 
   // A parameter, optionally followed by property names (`p.a.b` or a

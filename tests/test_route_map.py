@@ -4391,7 +4391,40 @@ QUERY_ADDED = {
         ("UNKNOWN", "POST"),
     ),
     "a-head-beside": ("fetch(url + '?v=1', { method: 'HEAD' }); return fetch(url, init);", _GIVEN),
+    "a-variable-added-to": ("let u = url; u += '?v=1'; return fetch(u, { method: 'PUT' });", _CHANGED),
+    "a-variable-added-to-under-a-test": (
+        "let u = url; if (init.q) u += '?' + init.q; return fetch(u, { method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-variable-assigned-under-a-test": (
+        "let u = url; if (init.q) u = `${url}?${init.q}`; return fetch(u, { method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-variable-added-to-itself": (
+        "let u = url; if (init.q) u = u + '?v=1'; u = `${u}&w=2`; return fetch(u, { method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-variable-added-to-by-a-closure": (
+        "var u = url; const add = () => { u += '?v=1'; }; add(); return fetch(u, { method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-variable-given-in-each-branch": (
+        "let u; if (init.q) u = url + '?v=1'; else u = url; return fetch(u, { method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-query-kept-in-a-variable": (
+        "let q = ''; if (init.q) q += `?v=${init.q}`; return fetch(url + q, { method: 'PUT' });",
+        _CHANGED,
+    ),
     # Another path, or one that may be: not the client's URL.
+    "a-variable-given-another-path": (
+        "let u = url; if (init.q) u = '/log'; fetch(u, { method: 'PUT' }); return fetch(url, init);",
+        _GIVEN,
+    ),
+    "a-variable-added-another-segment": (
+        "let u = url; if (init.q) u += '/log'; fetch(u, { method: 'PUT' }); return fetch(url, init);",
+        _GIVEN,
+    ),
     "a-segment": ("fetch(url + '/log', { method: 'PUT' }); return fetch(url, init);", _GIVEN),
     "a-suffix-nobody-reads": ("fetch(url + window.suffix, { method: 'PUT' }); return fetch(url, init);", _GIVEN),
     "a-choice-of-another-path": ("fetch(init.q ? url : '/log', { method: 'PUT' }); return fetch(url, init);", _GIVEN),
@@ -4407,6 +4440,29 @@ def test_a_request_with_an_added_query_is_the_clients_own(
     tree = {"lib/api.js": f"export function api(url, init = {{}}) {{ {body} }}\n", "app/use.js": use}
     found = _methods_by_path(scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))))
     assert (found["/a"], found["/b"]) == methods
+
+
+# The same request made with an axios instance, which a config names a client of its own: the call is the client's, so
+# it is neither a row nor an `url_not_static` diagnostic.
+@pytest.mark.parametrize(
+    "send",
+    [
+        "return axios.post(u, init);",
+        "return axios.post(url + '?v=1', init);",
+        "return axios.request({ ...init, url: u, method: 'PUT' });",
+    ],
+    ids=["a-variable", "in-place", "a-config-object"],
+)
+def test_an_axios_request_with_an_added_query_is_the_clients_own(scan_tree: Callable[..., Scan], send: str) -> None:
+    head = "import axios from 'axios';\nexport function api(url, init = {}) {"
+    wrapper = f"{head} let u = url; if (init.q) u += '?' + init.q; {send} }}\n"
+    use = "import { api } from '../lib/api.js';\napi('/a');\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    clients = (client, ClientSpec(kind="instance", package="axios", export="default"))
+    tree = {"lib/api.js": wrapper, "app/use.js": use, "package.json": '{"dependencies":{"axios":"1"}}\n'}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert _methods_by_path(scan) == {"/a": "UNKNOWN"}
+    assert [p.message for p in scan.problems if p.is_diagnostic] == []
 
 
 # Wrappers as people write them, each a module that exports its client. A string is the body of `api(url, init = {})`,
