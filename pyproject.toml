@@ -58,6 +58,7 @@ dev = [
     "deptry>=0.25.1",
     "ast-grep-cli>=0.51",
     "typing-extensions>=4.16.0",
+    "rich>=15.0.0",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).
@@ -277,10 +278,24 @@ type = "protected"
 protected_modules = ["stack_intel.server", "stack_intel.tool_commands", "stack_intel.hooks"]
 allowed_importers = ["stack_intel.cli"]
 
+[[tool.importlinter.contracts]]
+name = "queries reads no cache: it works on data it is handed"
+type = "forbidden"
+# Direct imports only: the matching it shares with the analyzers reaches the caches indirectly.
+allow_indirect_imports = true
+source_modules = ["stack_intel.queries"]
+forbidden_modules = ["stack_intel.analysis_runtime", "stack_intel.fact_store", "stack_intel.ts_bridge"]
+
+[[tool.importlinter.contracts]]
+name = "init_text is a leaf: it imports nothing of stack_intel"
+type = "forbidden"
+source_modules = ["stack_intel.init_text"]
+forbidden_modules = ["stack_intel"]
+
 [tool.deptry]
 # `combinations` is the test helper that scripts/combine-wrappers.py puts on its path.
 known_first_party = ["stack_intel", "combinations"]
 # The oracle runs in the analyzed app's interpreter and imports that app's FastAPI and Starlette, not the tool's.
-# readme-demo.py declares its own dependencies in its header, which deptry does not read.
+# readme-demo.py imports rich, a tool of the dev group.
 # tests/ stays out by deptry's default: it would report every test tool of the dev group as misplaced.
 extend_exclude = ["src/stack_intel/oracles/fastapi_oracle\\.py", "scripts/readme-demo\\.py", "\\.standards/"]

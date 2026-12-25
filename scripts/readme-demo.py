@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.14"
-# dependencies = ["rich>=14"]
-# ///
 """Rebuild the terminal demo of the README, docs/assets/doc-check-demo.svg.
 
 Builds a small repository in a temporary directory whose docs drifted from its code, runs this
@@ -9,7 +5,7 @@ checkout's `stack-intel doc-check` on it and renders the captured output as an S
 The text is the command's own; the renderer only colors it, puts each `Fix:` on its own line and
 leaves out the informational limitation lines (they name the config tables the demo leaves out).
 
-    uv run scripts/readme-demo.py
+    uv run --locked python scripts/readme-demo.py
 
 Exit status 1 when the output is not the five kinds of stale reference the demo is meant to show.
 """
@@ -137,11 +133,10 @@ def build_repo(repo: Path) -> None:
 
 def run_doc_check(repo: Path) -> list[str]:
     result = subprocess.run(
-        ["uv", "run", "--project", str(ROOT), "stack-intel", "doc-check", "--repo-root", str(repo)],
+        [sys.executable, "-m", "stack_intel.cli", "doc-check", "--repo-root", str(repo)],
         capture_output=True,
         text=True,
         check=False,
-        env={key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"},
     )
     if result.returncode != 1:
         sys.exit(f"doc-check exited {result.returncode}, expected 1:\n{result.stdout}{result.stderr}")

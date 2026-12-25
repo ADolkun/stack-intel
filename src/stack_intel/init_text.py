@@ -1,5 +1,5 @@
-"""The structured notes and steps ``init`` prints, and the link to a page of the docs. A leaf module: it imports
-nothing from ``stack_intel``, so ``launcher`` and ``wiring_plan`` can both use it.
+"""The structured notes and steps ``init`` prints, and the link to a page of the docs. ``launcher`` and ``wiring_plan``
+both use it.
 """
 
 from __future__ import annotations
