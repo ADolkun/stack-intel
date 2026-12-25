@@ -2,7 +2,7 @@
 
 Each function takes analyzer output (DI JSON v3, routes JSON v3, JSX usages or a
 symbol result) plus the tool's arguments and returns a typed result. Nothing here
-reads a cache, touches the filesystem or formats text. Rows pass through from the
+touches the filesystem or formats text. Rows pass through from the
 analyzers unchanged apart from the display labels added here.
 
 Name matching is exact. The only fuzzy output is the close-name

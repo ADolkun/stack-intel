@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.14"
-# dependencies = ["rich>=14"]
-# ///
 """Rebuild the terminal demo of the README, docs/assets/doc-check-demo.svg.
 
 Builds a small repository in a temporary directory whose docs drifted from its code, runs this
@@ -9,7 +5,7 @@ checkout's `stack-intel doc-check` on it and renders the captured output as an S
 The text is the command's own; the renderer only colors it, puts each `Fix:` on its own line and
 leaves out the informational limitation lines (they name the config tables the demo leaves out).
 
-    uv run scripts/readme-demo.py
+    uv run --locked python scripts/readme-demo.py
 
 Exit status 1 when the output is not the five kinds of stale reference the demo is meant to show.
 """
@@ -98,25 +94,29 @@ class="{unique_id}-matrix">{matrix}</g></g>
 """
 
 
+def isolated_env() -> dict[str, str]:
+    """An environment with no git setting of the user's: each could move the commit ids or which files are committed."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return env | {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "XDG_CONFIG_HOME": os.devnull,
+        "GIT_AUTHOR_NAME": "demo",
+        "GIT_AUTHOR_EMAIL": "demo@example.com",
+        "GIT_AUTHOR_DATE": COMMIT_DATE,
+        "GIT_COMMITTER_NAME": "demo",
+        "GIT_COMMITTER_EMAIL": "demo@example.com",
+        "GIT_COMMITTER_DATE": COMMIT_DATE,
+    }
+
+
 def git(repo: Path, *args: str) -> None:
-    command = [
-        "git",
-        "-c",
-        "user.name=demo",
-        "-c",
-        "user.email=demo@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-        *args,
-    ]
-    env = {**os.environ, "GIT_AUTHOR_DATE": COMMIT_DATE, "GIT_COMMITTER_DATE": COMMIT_DATE}
-    subprocess.run(command, cwd=repo, check=True, capture_output=True, env=env)
+    command = ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args]
+    subprocess.run(command, cwd=repo, check=True, capture_output=True, env=isolated_env())
 
 
 def build_repo(repo: Path) -> None:
-    git(repo, "init", "-q")
+    git(repo, "init", "-q", "--object-format=sha1")
     for name, text in FILES.items():
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,11 +137,11 @@ def build_repo(repo: Path) -> None:
 
 def run_doc_check(repo: Path) -> list[str]:
     result = subprocess.run(
-        ["uv", "run", "--project", str(ROOT), "stack-intel", "doc-check", "--repo-root", str(repo)],
+        [sys.executable, "-m", "stack_intel.cli", "doc-check", "--repo-root", str(repo)],
         capture_output=True,
         text=True,
         check=False,
-        env={key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"},
+        env=isolated_env(),
     )
     if result.returncode != 1:
         sys.exit(f"doc-check exited {result.returncode}, expected 1:\n{result.stdout}{result.stderr}")

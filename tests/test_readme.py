@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 from collections.abc import Iterator
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import override
 
+import pytest
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
@@ -65,3 +67,20 @@ def test_readme_html_links_are_absolute_or_same_page_anchors() -> None:
     parser.close()
     assert parser.targets, "no href, src or srcset found: the parser no longer sees the README's HTML"
     assert [t for t in parser.targets if not t.startswith(("https://", "http://", "#"))] == []
+
+
+@pytest.mark.os_dependent
+def test_the_demo_picture_is_what_the_script_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STACK_INTEL_CACHE_DIR", str(tmp_path / "cache"))
+    script = README.parent / "scripts" / "readme-demo.py"
+    spec = importlib.util.spec_from_file_location("readme_demo", script)
+    assert spec is not None
+    assert spec.loader is not None
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    demo.build_repo(repo)
+    assert demo.render(demo.run_doc_check(repo)) == demo.OUTPUT.read_text(encoding="utf-8"), (
+        "rewrite it with: uv run --locked python scripts/readme-demo.py"
+    )

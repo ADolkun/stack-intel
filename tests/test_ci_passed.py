@@ -125,6 +125,21 @@ def test_the_macos_jobs_asked_for_are_the_ones_ci_yml_runs() -> None:
     assert (*suite, jobs["mac"]["name"]) == ci_passed.MACOS_JOBS
 
 
+def test_ci_yml_builds_the_wheel_with_the_uv_release_yml_releases_with() -> None:
+    workflows = ROOT / ".github" / "workflows"
+    release = yaml.safe_load((workflows / "release.yml").read_text(encoding="utf-8"))["jobs"]
+    wheel = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))["jobs"]["wheel"]
+    pins = [
+        step.get("with", {}).get("version")
+        for job in (*release.values(), wheel)
+        for step in job["steps"]
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    ]
+    assert len(pins) == 3
+    assert len(set(pins)) == 1, pins
+    assert pins[0], pins
+
+
 def test_release_yml_asks_before_it_builds_a_tag() -> None:
     workflows = ROOT / ".github" / "workflows"
     assert (workflows / ci_passed.WORKFLOW).is_file()

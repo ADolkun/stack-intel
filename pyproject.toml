@@ -58,6 +58,9 @@ dev = [
     "deptry>=0.25.1",
     "ast-grep-cli>=0.51",
     "typing-extensions>=4.16.0",
+    "rich>=15.0.0",
+    "shellcheck-py>=0.12.0.1",
+    "shfmt-py>=4.3.0",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).
@@ -126,45 +129,53 @@ ignore = [
 external = ["C90", "PLR09"]
 
 [tool.ruff.lint.per-file-ignores]
-# Wherever an entry holds PLC0415, the imports inside that file's functions stay for start-up time, a cycle, or a
-# package that may be missing: .standards.toml says which for each file, and what each costs.
+# PLC0415, the imports inside a file's functions, is left off for the reason beside or above it. A time is start-up: what
+# those imports would add to loading the file (CPU, median of 21), which every command, hook or server that loads it would
+# pay. "cycle": such an import, at the top, would close one. nav_python's may fail: `engine_command` answers a missing ty
+# with how to install it.
 # An assert in the package states what the type checker cannot see.
 "src/**" = ["S101"]
-# The oracle's stand-ins pass FastAPI's arguments through unchanged, and an app may read their hints at run time.
+# The oracle's stand-ins pass FastAPI's arguments through unchanged, and an app may read their hints at run time. The
+# analyzed app's interpreter runs it: FastAPI and Starlette are the app's, and the standard-library imports inside its
+# functions would add 17 ms before the app is imported. `os.path` keeps the symlinks and the string results that `pathlib`
+# would change in what is recorded. It prints what it records.
 "src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "PLC0415", "PTH", "S101", "T201"]
 # pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers, printed measurements.
+# Helpers take `Any`, and some imports follow a monkeypatch on purpose. A test's name says what a docstring would, a
+# parametrized case passes booleans, `tests/` is no package, random inputs guard nothing, and git is the user's own.
 "**/tests/**" = [
     "ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001", "T201",
 ]
 # Command-line tools print, run outside the package, and take git and uv from the user's PATH.
 "**/scripts/**" = ["INP001", "S607", "T201"]
 # git and sh are the ones on the user's PATH, as their own shell finds them; scripts/ runs uv the same way.
-"src/stack_intel/analysis_runtime.py" = ["PLC0415", "S607"]
-"src/stack_intel/cli.py" = ["PLC0415", "S607", "T201"]
-"src/stack_intel/git_history.py" = ["PLC0415", "S607"]
-"src/stack_intel/launcher.py" = ["PLC0415", "S607"]
-"src/stack_intel/verify.py" = ["PLC0415", "S607", "T201"]
+# Where one of these leaves off T201, it is a command, and a command prints.
+"src/stack_intel/analysis_runtime.py" = ["PLC0415", "S607"]  # 119 ms
+"src/stack_intel/cli.py" = ["PLC0415", "S607", "T201"]  # 89 ms
+"src/stack_intel/git_history.py" = ["PLC0415", "S607"]  # 12 ms
+"src/stack_intel/launcher.py" = ["PLC0415", "S607"]  # cycle
+"src/stack_intel/verify.py" = ["PLC0415", "S607", "T201"]  # 85 ms
 # A `raise` inside a `try` that its own `except` answers: that `try`'s handlers answer the block's failures, raised
 # there or by a call, and a raise moved into a helper would only hide where it comes from.
 "scripts/audit-verdicts.py" = ["TRY301"]
-"src/stack_intel/doc_sync.py" = ["PLC0415", "TRY301"]
+"src/stack_intel/doc_sync.py" = ["PLC0415", "TRY301"]  # 21 ms
 "src/stack_intel/doc_universe.py" = ["TRY301"]
 "src/stack_intel/lsp_session.py" = ["TRY301"]
-"src/stack_intel/nav_python.py" = ["PLC0415", "TRY301"]
+"src/stack_intel/nav_python.py" = ["PLC0415", "TRY301"]  # an import that may fail
 "src/stack_intel/nav_ts.py" = ["TRY301"]
 # A command prints.
-"src/stack_intel/capture.py" = ["PLC0415", "T201"]
-"src/stack_intel/di_map.py" = ["PLC0415", "T201"]
-"src/stack_intel/doc_impact.py" = ["PLC0415", "T201"]
+"src/stack_intel/capture.py" = ["PLC0415", "T201"]  # 53 ms
+"src/stack_intel/di_map.py" = ["PLC0415", "T201"]  # 78 ms
+"src/stack_intel/doc_impact.py" = ["PLC0415", "T201"]  # 105 ms
 "src/stack_intel/jsx_usage.py" = ["T201"]
-"src/stack_intel/nav.py" = ["PLC0415", "T201"]
+"src/stack_intel/nav.py" = ["PLC0415", "T201"]  # 93 ms
 "src/stack_intel/oracles/compare_facts.py" = ["T201"]
-"src/stack_intel/repo_init.py" = ["PLC0415", "T201"]
-"src/stack_intel/route_map.py" = ["PLC0415", "T201"]
-"src/stack_intel/runtime_check.py" = ["PLC0415", "T201"]
+"src/stack_intel/repo_init.py" = ["PLC0415", "T201"]  # 17 ms
+"src/stack_intel/route_map.py" = ["PLC0415", "T201"]  # 15 ms
+"src/stack_intel/runtime_check.py" = ["PLC0415", "T201"]  # 54 ms
 "src/stack_intel/setup.py" = ["T201"]
 "src/stack_intel/summary.py" = ["T201"]
-"src/stack_intel/symbol_resolve.py" = ["PLC0415", "T201"]
+"src/stack_intel/symbol_resolve.py" = ["PLC0415", "T201"]  # 26 ms
 "src/stack_intel/terminal.py" = ["T201"]
 "src/stack_intel/tool_commands.py" = ["T201"]
 # Its classes work on each other's private state: one module's design.
@@ -177,22 +188,22 @@ external = ["C90", "PLR09"]
 "src/stack_intel/file_reads.py" = ["PTH1"]
 "src/stack_intel/loaded_code.py" = ["PTH1"]
 "src/stack_intel/repo_files.py" = ["PTH1", "PTH208"]
-# Only the imports inside their functions (see the top of this table).
-"src/stack_intel/agent_card.py" = ["PLC0415"]
-"src/stack_intel/app_routes.py" = ["PLC0415"]
-"src/stack_intel/doc_check.py" = ["PLC0415"]
-"src/stack_intel/doc_impact_facts.py" = ["PLC0415"]
-"src/stack_intel/doc_queries.py" = ["PLC0415"]
-"src/stack_intel/hooks.py" = ["PLC0415"]
-"src/stack_intel/init_output.py" = ["PLC0415"]
-"src/stack_intel/newest_release.py" = ["PLC0415"]
-"src/stack_intel/queries.py" = ["PLC0415"]
-"src/stack_intel/shape_backend.py" = ["PLC0415"]
-"src/stack_intel/ts_facts.py" = ["PLC0415"]
-"src/stack_intel/definition_files.py" = ["PLC0415"]
-"src/stack_intel/doc_rules.py" = ["PLC0415"]
-"src/stack_intel/py_sources.py" = ["PLC0415"]
-"src/stack_intel/shape_frontend.py" = ["PLC0415"]
+# Only the imports inside their functions.
+"src/stack_intel/agent_card.py" = ["PLC0415"]  # 87 ms
+"src/stack_intel/app_routes.py" = ["PLC0415"]  # 9 ms
+"src/stack_intel/doc_check.py" = ["PLC0415"]  # 5.3 ms
+"src/stack_intel/doc_impact_facts.py" = ["PLC0415"]  # 67 ms
+"src/stack_intel/doc_queries.py" = ["PLC0415"]  # 19 ms
+"src/stack_intel/hooks.py" = ["PLC0415"]  # 224 ms
+"src/stack_intel/init_output.py" = ["PLC0415"]  # 18 ms
+"src/stack_intel/newest_release.py" = ["PLC0415"]  # 8 ms
+"src/stack_intel/queries.py" = ["PLC0415"]  # 9 ms
+"src/stack_intel/shape_backend.py" = ["PLC0415"]  # 119 ms
+"src/stack_intel/ts_facts.py" = ["PLC0415"]  # 24 ms
+"src/stack_intel/definition_files.py" = ["PLC0415"]  # cycle
+"src/stack_intel/doc_rules.py" = ["PLC0415"]  # cycle
+"src/stack_intel/py_sources.py" = ["PLC0415"]  # cycle
+"src/stack_intel/shape_frontend.py" = ["PLC0415"]  # cycle
 
 # The convention the shared rules use.
 [tool.ruff.lint.pydocstyle]
@@ -277,10 +288,24 @@ type = "protected"
 protected_modules = ["stack_intel.server", "stack_intel.tool_commands", "stack_intel.hooks"]
 allowed_importers = ["stack_intel.cli"]
 
+[[tool.importlinter.contracts]]
+name = "queries reads no cache: it works on data it is handed"
+type = "forbidden"
+# Direct imports only: the matching it shares with the analyzers reaches the caches indirectly.
+allow_indirect_imports = true
+source_modules = ["stack_intel.queries"]
+forbidden_modules = ["stack_intel.analysis_runtime", "stack_intel.fact_store", "stack_intel.ts_bridge"]
+
+[[tool.importlinter.contracts]]
+name = "init_text is a leaf: it imports nothing of stack_intel"
+type = "forbidden"
+source_modules = ["stack_intel.init_text"]
+forbidden_modules = ["stack_intel"]
+
 [tool.deptry]
 # `combinations` is the test helper that scripts/combine-wrappers.py puts on its path.
 known_first_party = ["stack_intel", "combinations"]
 # The oracle runs in the analyzed app's interpreter and imports that app's FastAPI and Starlette, not the tool's.
-# readme-demo.py declares its own dependencies in its header, which deptry does not read.
+# readme-demo.py imports rich, a tool of the dev group.
 # tests/ stays out by deptry's default: it would report every test tool of the dev group as misplaced.
 extend_exclude = ["src/stack_intel/oracles/fastapi_oracle\\.py", "scripts/readme-demo\\.py", "\\.standards/"]
