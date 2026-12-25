@@ -1039,12 +1039,14 @@ class PathResolver:
         *,
         command: bool = True,
         doubt: str | None = None,
+        payload: Sequence[range] = (),
     ) -> list[Draft]:
         """The paths in ``text``: a code ``span`` (its prose is read for a cue
         that the path is another repository's, an example, conditional, generated
         or removed) or one line of a fence. ``command``: ``text``'s first word is a
         command that runs where the doc's reader is (``command_lines``). ``doubt``:
         why the fence may show another project's file rather than this one's.
+        ``payload``: the columns of ``text`` that are data (``json_payloads``).
         """
         if span is not None and doc in self.ctx.config.agent_files and _COMMENT_SPAN.match(text):
             return []
@@ -1074,7 +1076,12 @@ class PathResolver:
                     if draft is None:
                         continue
                     name, draft = self._literal_alone(draft, token, word, form, cwd)
-                    if draft.status in BROKEN_STATUSES and offset + start in written:
+                    if draft.status in BROKEN_STATUSES and any(
+                        offset + start + max(word.find(token), 0) in r for r in payload
+                    ):
+                        draft.pending = ()
+                        draft.set("not_checked", "a value in a quoted JSON payload", checked=False)
+                    elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
                     elif draft.status in BROKEN_STATUSES:
                         imported = doubt is None and span is not None and relatively_imported(name, span.sentence)

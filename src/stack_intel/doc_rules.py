@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import posixpath
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Protocol
@@ -1073,6 +1076,64 @@ def run_on_literal(token: str, word: str) -> str | None:
     """
     match = _RUN_ON_LITERAL.match(token)
     return match[1] if match and f"{match[2]}{match[1]}{match[2]}" in word else None
+
+
+# A shell word that opens a single-quoted `{` or `[`, with the pieces a payload splices in: `'{"id": "'$ID'"}'`.
+_JSON_WORD = re.compile(
+    r"""(?:(?<![^\s=(\[,])|(?<=\s-[A-Za-z]))\$?(?='\s*[\[{])"""
+    r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\$\{\w+\}|\$\([^()'"]*\)|\$\w+)+"""
+)
+_SHELL_PIECE = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\$\{\w+\}|\$\([^()'"]*\)|\$\w+)""")
+_EXPANSION = re.compile(r"\$\{\w+\}|\$\([^()]*\)|\$\w+|\\(.)")
+
+
+def json_payloads(lines: Sequence[str]) -> list[list[range]]:
+    """For each of ``lines``, the columns that a quoted JSON object or list covers, over several lines as
+    ``curl -d '{`` writes one.
+    """
+    covered: list[list[range]] = [[] for _ in lines]
+    starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
+    for match in _JSON_WORD.finditer("\n".join(lines)):
+        if not _is_json("".join(_piece_value(piece) for piece in _SHELL_PIECE.finditer(match[0]))):
+            continue
+        for begin, end in _data_spans(match[0]):
+            first, last = match.start() + begin, match.start() + end
+            for index in range(bisect_right(starts, first) - 1, bisect_right(starts, last - 1)):
+                covered[index].append(range(first - starts[index], last - starts[index]))
+    return covered
+
+
+def _data_spans(word: str) -> Iterator[tuple[int, int]]:
+    """The parts of a payload's shell word that are data: all but the command substitutions, whose paths the shell
+    uses.
+    """
+    start = 0
+    for piece in _SHELL_PIECE.finditer(word):
+        spliced = piece[2] if piece[2] is not None else piece[4]
+        if spliced is not None and ("$(" in spliced or "`" in spliced):
+            if piece.start() > start:
+                yield start, piece.start()
+            start = piece.end()
+    if len(word) > start:
+        yield start, len(word)
+
+
+def _piece_value(piece: re.Match[str]) -> str:
+    """What the shell passes for one quoted or unquoted piece, with ``0`` for a value only a run would tell."""
+    single, double, escaped, expansion = piece.groups()
+    if expansion is not None:
+        return "0"
+    if double is not None:
+        return _EXPANSION.sub(lambda found: found[1] or "0", double)
+    return single if single is not None else escaped
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError, RecursionError:
+        return False
+    return True
 
 
 def shell_words(text: str) -> list[tuple[int, str]]:
