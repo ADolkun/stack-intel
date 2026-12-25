@@ -1078,22 +1078,37 @@ def run_on_literal(token: str, word: str) -> str | None:
     return match[1] if match and f"{match[2]}{match[1]}{match[2]}" in word else None
 
 
-# A single-quoted shell word opens at the start of a line, after a space or after `=`.
-_SINGLE_QUOTED_JSON = re.compile(r"(?<![^\s=])'([\[{][^']*)'")
+# A shell word that opens a single-quoted `{` or `[`, with the pieces a payload splices in: `'{"id": "'$ID'"}'`.
+_JSON_WORD = re.compile(
+    r"""(?:(?<![^\s=(])|(?<=\s-[A-Za-z]))\$?(?='\s*[\[{])"""
+    r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\$\{\w+\}|\$\([^()'"]*\)|\$\w+)+"""
+)
+_SHELL_PIECE = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\$\{\w+\}|\$\([^()'"]*\)|\$\w+)""")
+_EXPANSION = re.compile(r"\$\{\w+\}|\$\([^()]*\)|\$\w+|\\(.)")
 
 
 def json_payloads(lines: Sequence[str]) -> list[list[range]]:
-    """For each of ``lines``, the columns that a single-quoted JSON object or list covers, over several lines as
+    """For each of ``lines``, the columns that a quoted JSON object or list covers, over several lines as
     ``curl -d '{`` writes one.
     """
     covered: list[list[range]] = [[] for _ in lines]
     starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
-    for match in _SINGLE_QUOTED_JSON.finditer("\n".join(lines)):
-        if not _is_json(match[1]):
+    for match in _JSON_WORD.finditer("\n".join(lines)):
+        if not _is_json("".join(_piece_value(piece) for piece in _SHELL_PIECE.finditer(match[0]))):
             continue
         for index in range(bisect_right(starts, match.start()) - 1, bisect_right(starts, match.end() - 1)):
             covered[index].append(range(match.start() - starts[index], match.end() - starts[index]))
     return covered
+
+
+def _piece_value(piece: re.Match[str]) -> str:
+    """What the shell passes for one quoted or unquoted piece, with ``0`` for a value only a run would tell."""
+    single, double, escaped, expansion = piece.groups()
+    if expansion is not None:
+        return "0"
+    if double is not None:
+        return _EXPANSION.sub(lambda found: found[1] or "0", double)
+    return single if single is not None else escaped
 
 
 def _is_json(text: str) -> bool:

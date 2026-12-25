@@ -636,6 +636,15 @@ def test_quoted_data_and_call_arguments_are_no_stale_paths(tmp_path: Path, markd
         """```sh\ncurl -d '["tools/list"]' http://127.0.0.1:8088/mcp\n```""",
         """```sh\ncurl --data='["tools/list"]' http://127.0.0.1:8088/mcp\n```""",
         """```sh\ncurl -d '{\n  "method": "tools/list",\n  "also": ["tools/list"]\n}' http://127.0.0.1\n```""",
+        '```sh\ncurl x -d \'{"id": "\'$ID\'", "method": "tools/list"}\'\n```',
+        '```sh\ncurl x -d \'{"id": "\'"$ID"\'", "method": "tools/list"}\'\n```',
+        '```sh\ncurl x -d \'{"id": \'${ID}\', "method": "tools/list"}\'\n```',
+        '```sh\ncurl x -d \'{"id": \'$(date +%s)\', "method": "tools/list"}\'\n```',
+        '```sh\ncurl -d \'{"q": "it\'\\\'\'s", "method": "tools/list"}\' x\n```',
+        '```sh\ncurl -d\'{"method": "tools/list"}\' x\n```',
+        '```sh\ncurl -d $\'{"method": "tools/list"}\' x\n```',
+        '```sh\ncurl -d \' {"method": "tools/list"} \' x\n```',
+        "```sh\npython -c 'x' && node -e json.loads('{\"method\": \"tools/list\"}')\n```",
     ],
 )
 def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
@@ -653,6 +662,7 @@ def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, ma
         """python -c '{"a": open("tools/gone.py")}'""",
         """CMD ["python", "tools/gone.py"]""",
         """echo "it's {here}" tools/gone.py '{}'""",
+        """curl -d '{"a": "'$X'"}' tools/gone.py""",
     ],
 )
 def test_a_path_beside_or_outside_a_json_payload_stays_stale(tmp_path: Path, line: str) -> None:

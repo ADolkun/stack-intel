@@ -1076,7 +1076,9 @@ class PathResolver:
                     if draft is None:
                         continue
                     name, draft = self._literal_alone(draft, token, word, form, cwd)
-                    if draft.status in BROKEN_STATUSES and any(offset + start + word.find(token) in r for r in payload):
+                    if draft.status in BROKEN_STATUSES and any(
+                        offset + start + max(word.find(token), 0) in r for r in payload
+                    ):
                         draft.pending = ()
                         draft.set("not_checked", "a value in a quoted JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
