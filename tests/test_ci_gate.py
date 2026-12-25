@@ -15,6 +15,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 JOBS: dict[str, Any] = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
 GATES = ("test-macos-gate", "wheel-macos-gate")
+# A pull request's gate runs whatever happened, since GitHub counts a skipped required check as passed. A push's stops
+# with its run, so that the gate that cancels it does not go on and end red.
+ALWAYS = "always() && (github.event_name != 'push' || !cancelled())"
 
 # Event, pull request author, head repository, and whether GitHub gives it a Mac.
 RUNS = {
@@ -68,7 +71,7 @@ def test_a_gate_passes_only_on_success_or_a_mac_left_out_on_purpose(gate: str, r
 
 def test_the_gates_run_always_and_read_the_condition_of_the_job() -> None:
     for gate in GATES:
-        assert JOBS[gate]["if"] == "${{ always() }}"
+        assert JOBS[gate]["if"] == f"${{{{ {ALWAYS} }}}}"
         assert JOBS[gate]["env"]["WANTED"] == JOBS["mac"]["if"]
     assert JOBS["wheel-macos-gate"]["env"]["RESULT"] == "${{ needs.mac.result }}"
     assert JOBS["test-macos-gate"]["env"]["RESULT"] == (
@@ -98,7 +101,7 @@ def test_macos_tests_reads_every_job_on_a_github_mac_and_runs_only_where_one_is_
 
     # pr_land.py looks for this name.
     assert job["name"] == "macOS tests"
-    assert job["if"] == f"${{{{ always() && ({condition}) }}}}"
+    assert job["if"] == f"${{{{ {ALWAYS} && ({condition}) }}}}"
     assert job["env"] == {
         "SUITE": "${{ github.event_name == 'pull_request' && 'not-run' || needs.test-macos.result }}",
         "MAC": "${{ needs.mac.result }}",
@@ -113,7 +116,7 @@ def test_every_gate_waits_for_every_other_job_before_it_may_cancel_the_run() -> 
         assert job["permissions"] == {"actions": "write"}
         assert job["steps"][0] == JOBS["test-macos-gate"]["steps"][0]
     assert JOBS["test-macos-gate"]["steps"][0]["if"] == (
-        "github.event_name != 'pull_request' && contains(needs.*.result, 'abandoned')"
+        "github.event_name == 'push' && contains(needs.*.result, 'abandoned')"
     )
 
 

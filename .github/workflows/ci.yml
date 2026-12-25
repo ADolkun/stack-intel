@@ -309,12 +309,13 @@ jobs:
   # GitHub counts a skipped required check as passed. They pass when every one of those did, or when `mac` was skipped
   # because no GitHub Mac was wanted (tests/test_ci_gate.py).
   #
-  # Off a pull request a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
-  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs.
+  # On a push to main a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
+  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs, and on a push it
+  # must stop when the run is cancelled: under `always()` alone it would go on and end red.
   test-macos-gate:
     name: test (macos-latest)
     needs: &gate-needs [lint, test, test-macos, wheel, mac]
-    if: ${{ always() }}
+    if: &gate-if ${{ always() && (github.event_name != 'push' || !cancelled()) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: &gate-permissions
@@ -325,7 +326,7 @@ jobs:
     steps: &gate-steps
       - &never-came
         name: A Mac that never came cancels the run
-        if: github.event_name != 'pull_request' && contains(needs.*.result, 'abandoned')
+        if: github.event_name == 'push' && contains(needs.*.result, 'abandoned')
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           GH_TOKEN: ${{ github.token }}
@@ -361,7 +362,7 @@ jobs:
   wheel-macos-gate:
     name: wheel (macos-latest)
     needs: *gate-needs
-    if: ${{ always() }}
+    if: *gate-if
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: *gate-permissions
@@ -377,7 +378,7 @@ jobs:
     name: macOS tests
     needs: *gate-needs
     if: >-
-      ${{ always() && (github.event_name != 'pull_request'
+      ${{ always() && (github.event_name != 'push' || !cancelled()) && (github.event_name != 'pull_request'
       || github.event.pull_request.user.login != github.repository_owner
       || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
