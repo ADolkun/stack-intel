@@ -149,8 +149,10 @@ def text_of(repository: Repository, scan: dict[str, Any], docs: dict[str, Any]) 
         ],
         "route diagnostics": [_diagnostic(*found) for found in scan["diagnostics"]],
         "proposed wrappers": list(scan["wrappers"]),
+        # Without the advice: its history search stops after a time, so it can differ between machines.
         "docs findings": [
-            _line(_place(f["file"], f["line"]), f["kind"], f["status"], f["text"]) for f in check["findings"]
+            _line(_place(f["file"], f["line"]), f["kind"], f["status"], f["text"], f["message"])
+            for f in check["findings"]
         ],
         "docs diagnostics": [_docs_diagnostic(d) for d in check.get("diagnostics", [])],
         # A reader that stops reading moves no finding: its references turn `not_checked` or are not found at all.
@@ -159,7 +161,8 @@ def text_of(repository: Repository, scan: dict[str, Any], docs: dict[str, Any]) 
             for kind, statuses in check.get("reference_counts", {}).items()
             for status, count in statuses.items()
         ]
-        + [_line("agent files", name, count) for name, count in check.get("agent_files", {}).items()],
+        + [_line("agent files", name, count) for name, count in check.get("agent_files", {}).items()]
+        + [_line(name, check[name]) for name in ("doc_count", "rule_docs", "home_outside")],
     }
     lines = [f"# {repository.url} at {repository.commit}"]
     for title, items in sections.items():
@@ -216,8 +219,17 @@ def _run(argv: Sequence[str] | None) -> int:
     if args.base is not None and not judged_changes(args.base, Path.cwd()):
         print(f"corpus: nothing to judge, no change since {args.base} to what the analysis reads or decides")
         return 0
-    # The user's git settings would change what the analysis reads of a clone.
-    os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    # The user's git settings would change what the analysis reads of a clone. git reads its default ignore and
+    # attributes files even without a config file, so both are named.
+    os.environ.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_COUNT="2",
+        GIT_CONFIG_KEY_0="core.excludesFile",
+        GIT_CONFIG_VALUE_0=os.devnull,
+        GIT_CONFIG_KEY_1="core.attributesFile",
+        GIT_CONFIG_VALUE_1=os.devnull,
+    )
     listed = repositories(args.corpus)
     work = args.work.expanduser().resolve()
     (work / "repos").mkdir(parents=True, exist_ok=True)

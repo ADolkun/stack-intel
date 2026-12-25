@@ -37,46 +37,48 @@ satori-web/scripts/smoke.mjs:75 unresolved_frontend_path fetch call not matched:
 satori-web/public/app.js api (url_arg 0, init_arg 1, default GET)
 
 [docs findings: 32]
-.agents/skills/satori/SKILL.md:15 link missing ./references/SOUL.md
-.agents/skills/satori/SKILL.md:15 link missing ./references/clinical-spine.md
-.agents/skills/satori/SKILL.md:16 link missing ./references/traditions-african-sufi.md
-.agents/skills/satori/SKILL.md:16 link missing ./references/traditions-eastern.md
-.agents/skills/satori/SKILL.md:16 link missing ./references/traditions-quickref.md
-.agents/skills/satori/SKILL.md:16 link missing ./references/traditions-stoic.md
-.agents/skills/satori/SKILL.md:17 link missing ./references/toolkit-inquiry.md
-.agents/skills/satori/SKILL.md:17 link missing ./references/toolkit-somatic.md
-.agents/skills/satori/SKILL.md:18 link missing ./references/darknight-protocol.md
-.agents/skills/satori/SKILL.md:18 link missing ./references/grief-protocol.md
-.agents/skills/satori/SKILL.md:18 link missing ./references/memory-system.md
-.agents/skills/satori/SKILL.md:18 link missing ./references/onboarding.md
-.agents/skills/satori/SKILL.md:18 link missing ./references/relationship-protocol.md
-.agents/skills/satori/SKILL.md:18 link missing ./references/shadow-work-protocol.md
-.agents/skills/satori/SKILL.md:18 link missing ./references/tone-and-voice.md
-.agents/skills/satori/SKILL.md:19 link missing ./references/core-compact.md
-.agents/skills/satori/SKILL.md:19 link missing ./references/model-calibration.md
-.github/mcp.json:1 agent invalid .github/mcp.json
-README.md:289 symbol missing acquire()
-README.md:289 symbol missing asyncio.CancelledError
-docs/adr/0003-unified-eval-runner-and-detector-registry.md:7 path missing scripts/run_glm53_evals.py
-docs/adr/0005-repo-contract-and-composable-validator.md:20 path missing docs/sitemap.xml
-docs/adr/0005-repo-contract-and-composable-validator.md:21 path missing docs/sitemap.xml
-docs/designs/satori-v6.6.0-overhaul.md:128 link anchor_missing #compact-install
-docs/designs/satori-v6.6.0-overhaul.md:171 symbol missing SecurityError
-docs/designs/satori-v6.6.0-overhaul.md:239 symbol missing FAQPage
-docs/designs/satori-v6.6.0-overhaul.md:393 symbol missing FAQPage
-docs/designs/satori-v6.6.0-overhaul.md:579 symbol missing _call_stage2_llm_judge_single
-docs/designs/satori-v6.6.0-overhaul.md:588 path missing docs/sitemap.xml
-docs/designs/satori-v6.6.0-overhaul.md:643 link missing ../sitemap.xml
-docs/designs/satori-v6.6.0-overhaul.md:643 path missing docs/sitemap.xml
-docs/designs/satori-v6.6.0-overhaul.md:70 path missing docs/css
+.agents/skills/satori/SKILL.md:15 link missing ./references/SOUL.md broken link: ./references/SOUL.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/SOUL.md)
+.agents/skills/satori/SKILL.md:15 link missing ./references/clinical-spine.md broken link: ./references/clinical-spine.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/clinical-spine.md)
+.agents/skills/satori/SKILL.md:16 link missing ./references/traditions-african-sufi.md broken link: ./references/traditions-african-sufi.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/traditions-african-sufi.md)
+.agents/skills/satori/SKILL.md:16 link missing ./references/traditions-eastern.md broken link: ./references/traditions-eastern.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/traditions-eastern.md)
+.agents/skills/satori/SKILL.md:16 link missing ./references/traditions-quickref.md broken link: ./references/traditions-quickref.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/traditions-quickref.md)
+.agents/skills/satori/SKILL.md:16 link missing ./references/traditions-stoic.md broken link: ./references/traditions-stoic.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/traditions-stoic.md)
+.agents/skills/satori/SKILL.md:17 link missing ./references/toolkit-inquiry.md broken link: ./references/toolkit-inquiry.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/toolkit-inquiry.md)
+.agents/skills/satori/SKILL.md:17 link missing ./references/toolkit-somatic.md broken link: ./references/toolkit-somatic.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/toolkit-somatic.md)
+.agents/skills/satori/SKILL.md:18 link missing ./references/darknight-protocol.md broken link: ./references/darknight-protocol.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/darknight-protocol.md)
+.agents/skills/satori/SKILL.md:18 link missing ./references/grief-protocol.md broken link: ./references/grief-protocol.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/grief-protocol.md)
+.agents/skills/satori/SKILL.md:18 link missing ./references/memory-system.md broken link: ./references/memory-system.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/memory-system.md)
+.agents/skills/satori/SKILL.md:18 link missing ./references/onboarding.md broken link: ./references/onboarding.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/onboarding.md)
+.agents/skills/satori/SKILL.md:18 link missing ./references/relationship-protocol.md broken link: ./references/relationship-protocol.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/relationship-protocol.md)
+.agents/skills/satori/SKILL.md:18 link missing ./references/shadow-work-protocol.md broken link: ./references/shadow-work-protocol.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/shadow-work-protocol.md)
+.agents/skills/satori/SKILL.md:18 link missing ./references/tone-and-voice.md broken link: ./references/tone-and-voice.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/tone-and-voice.md)
+.agents/skills/satori/SKILL.md:19 link missing ./references/core-compact.md broken link: ./references/core-compact.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/core-compact.md)
+.agents/skills/satori/SKILL.md:19 link missing ./references/model-calibration.md broken link: ./references/model-calibration.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/model-calibration.md)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+README.md:289 symbol missing acquire() symbol not found: acquire() (no definition in the symbol index and no use in tracked code)
+README.md:289 symbol missing asyncio.CancelledError symbol not found: asyncio.CancelledError (no definition in the symbol index and no use in tracked code)
+docs/adr/0003-unified-eval-runner-and-detector-registry.md:7 path missing scripts/run_glm53_evals.py stale path: scripts/run_glm53_evals.py (not found under the repository root)
+docs/adr/0005-repo-contract-and-composable-validator.md:20 path missing docs/sitemap.xml stale path: docs/sitemap.xml (not found under the repository root)
+docs/adr/0005-repo-contract-and-composable-validator.md:21 path missing docs/sitemap.xml stale path: docs/sitemap.xml (not found under the repository root)
+docs/designs/satori-v6.6.0-overhaul.md:128 link anchor_missing #compact-install broken anchor: #compact-install (no heading or id in docs/designs/satori-v6.6.0-overhaul.md)
+docs/designs/satori-v6.6.0-overhaul.md:171 symbol missing SecurityError symbol not found: SecurityError (no definition in the symbol index and no use in tracked code)
+docs/designs/satori-v6.6.0-overhaul.md:239 symbol missing FAQPage symbol not found: FAQPage (no definition in the symbol index and no use in tracked code)
+docs/designs/satori-v6.6.0-overhaul.md:393 symbol missing FAQPage symbol not found: FAQPage (no definition in the symbol index and no use in tracked code)
+docs/designs/satori-v6.6.0-overhaul.md:579 symbol missing _call_stage2_llm_judge_single symbol not found: _call_stage2_llm_judge_single (no definition in the symbol index and no use in tracked code)
+docs/designs/satori-v6.6.0-overhaul.md:588 path missing docs/sitemap.xml stale path: docs/sitemap.xml (not found under the repository root)
+docs/designs/satori-v6.6.0-overhaul.md:643 link missing ../sitemap.xml broken link: ../sitemap.xml (docs/sitemap.xml does not exist)
+docs/designs/satori-v6.6.0-overhaul.md:643 path missing docs/sitemap.xml stale path: docs/sitemap.xml (not found under the repository root)
+docs/designs/satori-v6.6.0-overhaul.md:70 path missing docs/css stale path: docs/css (not found under the repository root)
 
 [docs diagnostics: 0]
 
-[docs references: 20]
+[docs references: 23]
 agent files files 5
 agent files findings 18
 agent files references 63
+doc_count 16
 file_claim not_checked 5
+home_outside 11
 link anchor_missing 1
 link local_only 1
 link missing 18
@@ -88,6 +90,7 @@ path not_checked 2
 path ok 428
 route not_checked 10
 route skipped 23
+rule_docs []
 symbol historical 5
 symbol missing 6
 symbol ok 323
