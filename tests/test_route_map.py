@@ -4497,6 +4497,34 @@ HELPER_REQUESTS = {
         _PASS,
         ("UNKNOWN", "DELETE"),
     ),
+    "a-preflight-beside": (
+        "async function send(url, o) { await fetch(url, { method: 'HEAD' }); return fetch(url, o); }",
+        _PASS,
+        _SENT,
+    ),
+    "a-side-request-with-the-url-in-its-body": (
+        (
+            "const report = (u) => fetch('/log', { method: 'POST', body: u });\n"
+            "const send = (url, o) => { report(url); return fetch(url, { ...o, headers: {} }); };"
+        ),
+        _PASS,
+        _SENT,
+    ),
+    "a-request-object-handed-to-a-helper": (
+        "const send = (request) => fetch(request);",
+        "return send(new Request(url, init));",
+        _SENT,
+    ),
+    "a-method-taken-apart-with-a-default": (
+        "const send = (url, { method = 'GET', body }) => fetch(url, { method, body });",
+        _PASS,
+        _SENT,
+    ),
+    "all-arguments-written-over": (
+        "const send = (...args) => fetch(args[0], { ...args[1], method: 'PUT' });",
+        _PASS,
+        _CHANGED,
+    ),
     "a-helper-that-requests-another-url": (
         "const log = (u) => fetch('/log?from=' + u, { method: 'PUT' });\n" + _AS_GIVEN,
         "log(url); return send(url, init);",
@@ -4925,17 +4953,17 @@ HELPER_SENDS = {
             "return r; }\n"
         ),
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
     "a-request-under-a-condition": (
         "async function send(url, options) { if (options.method) { await fetch(url, options); } }\n",
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
     "a-request-in-a-callback": (
         "const send = (url, options) => retry(() => fetch(url, options));\n",
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
     "an-awaiting-helper-that-assigns-its-options": (
         (
@@ -4943,9 +4971,8 @@ HELPER_SENDS = {
             "return r; }\n"
         ),
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
-    # Not followed, so the caller's method is stated: a helper that does more, or takes them in another order.
     "a-helper-that-calls-itself": (
         "const send = (url, options) => send(url, options);\n",
         "return send(url, { method: 'PUT' });",
@@ -4954,12 +4981,12 @@ HELPER_SENDS = {
     "another-order": (
         "const swapped = (options, url) => fetch(url, options);\n",
         "return swapped({ method: 'PUT' }, url);",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
     "a-helper-that-adds-to-the-init": (
         "const send = (url, options) => fetch(url, { ...options, keepalive: true });\n",
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
 }
 
