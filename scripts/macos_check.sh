@@ -12,8 +12,12 @@ uv sync --locked --no-default-groups --group dev --group fastapi-live
 uv run --no-sync stack-intel setup
 
 failed=0
-uv run --no-sync pytest -q -n auto --dist worksteal -m "os_dependent and not scaling" \
-  --ignore=tests/test_launch_lines.py --durations=20 || failed=1
+if [ -n "${AT_PUSH:-}" ]; then
+  echo "at a push: the os_dependent tests, other than the scaling ones, did not run; landing runs them"
+else
+  uv run --no-sync pytest -q -n 3 --dist worksteal -m "os_dependent and not scaling" \
+    --ignore=tests/test_launch_lines.py --durations=20 || failed=1
+fi
 # Alone: parallel workers inflate the timing ratios.
 uv run --no-sync pytest -q -m "os_dependent and scaling" || failed=1
 [ "$failed" -eq 0 ]
