@@ -4452,6 +4452,13 @@ QUERY_ADDED = {
         ),
         _GIVEN,
     ),
+    "a-helper-variable-given-a-query-and-a-segment": (
+        (
+            "const join = (base, tail) => { let u = base; u += tail; return u; }; "
+            "fetch(init.q ? join(url, '?v=1') : join(url, '/log'), { method: 'PUT' }); return fetch(url, init);"
+        ),
+        _GIVEN,
+    ),
     "a-variable-given-another-path": (
         "let u = url; if (init.q) u = '/log'; fetch(u, { method: 'PUT' }); return fetch(url, init);",
         _GIVEN,

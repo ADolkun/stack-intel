@@ -4671,7 +4671,7 @@ class RoutesAnalyzer {
       return { hole, prefix: at ? parts[0].text : "" };
     });
     const named = ({ hole, prefix }) => JSON.stringify([hole.param.pos, hole.propPath || [], prefix]);
-    if (read.length === 0 || read.some((r) => !r || named(r) !== named(read[0]))) return null;
+    if (ctx.truncated || read.length === 0 || read.some((r) => !r || named(r) !== named(read[0]))) return null;
     let [{ hole, prefix }] = read;
     const param = hole.param;
     const path = (hole.propPath || []).join(".");
@@ -10297,7 +10297,9 @@ class RoutesAnalyzer {
   // add one.
   async evalHeldUrl(decl, id, env, ctx, depth) {
     ctx.held ||= new Map();
-    const known = ctx.held.get(decl);
+    let held = ctx.held.get(env);
+    if (!held) ctx.held.set(env, (held = new Map()));
+    const known = held.get(decl);
     if (known) return known;
     if (ctx.stack.has(decl)) return this.hole(id);
     ctx.stack.add(decl);
@@ -10317,7 +10319,7 @@ class RoutesAnalyzer {
       }
       const values = this.union([[...kinds.values()]], ctx);
       const addsNoMore = (v) => compress(v.parts).length === 0 || addsNoPath(compress(v.parts)[0]);
-      let lost = unread || ctx.truncated;
+      let lost = unread;
       // Whatever is added after a `?` is part of the query.
       if (!values.every((v) => compress(v.parts).some((part) => part.text?.includes("?")))) {
         for (const pieces of added) {
@@ -10326,11 +10328,13 @@ class RoutesAnalyzer {
           lost ||= !this.product(lists, ctx).every(addsNoMore);
         }
       }
+      // A value that max_url_variants left out may be another path.
+      lost ||= ctx.truncated;
       ctx.truncated ||= truncated;
       const holdsUrl = (v) => v.parts.some((part) => part.param && ctx.ownUrl.has(part.param));
       const follows = !lost && values.length > 0 && (values.some(holdsUrl) || values.every(addsNoMore));
       const out = follows ? values : this.hole(id);
-      ctx.held.set(decl, out);
+      held.set(decl, out);
       return out;
     } finally {
       ctx.stack.delete(decl);
