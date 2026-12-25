@@ -43,6 +43,11 @@ jobs:
 
       - run: uv sync --locked
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/stack-intel-corpus/repos
+          key: corpus-${{ hashFiles('tests/corpus/corpus.toml') }}
+
       # The list is the `check` group of lefthook.yml, which the pre-push hook runs too; it holds `stack-intel doc-check`.
       # With a token zizmor adds the online audits (impostor commits, known-vulnerable actions).
       - name: Check
@@ -53,6 +58,14 @@ jobs:
         run: |
           unset LEFTHOOK LEFTHOOK_EXCLUDE LEFTHOOK_CONFIG
           uv run --locked lefthook run check
+
+      # Pinned public repositories. `--base` is left out off a pull request, where everything is judged.
+      - name: Corpus
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run --locked python scripts/corpus.py ${BASE_REF:+--base "origin/$BASE_REF"}
 
       # Advisory: a failure of the step itself must not block the pull request. It runs after a failed check too,
       # because that is when a pull request most needs the list of what it broke.

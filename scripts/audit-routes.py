@@ -69,7 +69,8 @@ UNSET = {f.name: f.default for f in dataclasses.fields(ClientSpec)}["base_path"]
 
 repo, given = Path(sys.argv[1]), json.loads(sys.argv[2])
 config = load_config(repo).frontend if (repo / ".stack-intel/config.toml").is_file() else None
-frontend = config or parse_config('[frontend]\\nroot = "."\\n').require_frontend()
+default = sys.argv[3] if len(sys.argv) > 3 else '[frontend]\\nroot = "."\\n'
+frontend = config or parse_config(default).require_frontend()
 toolchain = provision.find_toolchain(repo, frontend_root=frontend.root)
 
 
@@ -257,10 +258,13 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
     return payload, "\n".join(lines), status
 
 
-def run_side(side: _Side, clone: Path, clients: list[dict[str, Any]] | None) -> dict[str, Any]:
+def run_side(
+    side: _Side, clone: Path, clients: list[dict[str, Any]] | None, default: str | None = None
+) -> dict[str, Any]:
+    """``default``: the config of a repository that has none, when ``[frontend] root = "."`` will not do."""
     # -I keeps the clone (the working directory) off sys.path.
-    argv = [side.python, "-I", "-c", DRIVER, clone, json.dumps(clients)]
-    return json.loads(verdicts._run(argv, cwd=clone))  # noqa: SLF001 -- the audit script this one extends
+    argv = [side.python, "-I", "-c", DRIVER, clone, json.dumps(clients), *([default] if default else [])]
+    return json.loads(verdicts.run_command(argv, cwd=clone))
 
 
 def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
@@ -325,7 +329,7 @@ def _audit(argv: Sequence[str] | None) -> int:
             results = list(pool.map(audit, entries))
     finally:
         for side in made.values():
-            if not verdicts._run_ok(  # noqa: SLF001 -- the audit script this one extends
+            if not verdicts.command_succeeds(
                 ["git", "-C", verdicts.SCRIPT_REPO, "worktree", "remove", "--force", side.checkout]
             ):
                 print(f"audit-routes: could not remove the worktree {side.checkout}", file=sys.stderr)

@@ -1,0 +1,61 @@
+# https://github.com/vitejs/vite at f6409546af8c321e4c70bd8dbe2fa5391a529981
+
+[route rows: 0]
+
+[route diagnostics: 6]
+packages/vite/src/client/overlay.ts:281 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch( new URL( `${base}__open-in-editor?file=${encodeURIComponent(file)}`, import.meta.url, ), )
+packages/vite/src/node/plugins/wasm.ts:67 unparsed_frontend_callsite compileWasm call not matched: the client is referenced without being called (client_reference_not_called): compileWasm
+packages/vite/src/node/plugins/wasm.ts:70 unresolved_frontend_path compileWasm call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): compileWasm(url)
+packages/vite/src/node/plugins/wasm.ts:94 unparsed_frontend_callsite compileFromUrl call not matched: the client is referenced without being called (client_reference_not_called): compileFromUrl
+packages/vite/src/node/ssr/__tests__/fixtures/errors/syntax-error.js:0 typescript_syntax_error TypeScript reported 1 syntax error in packages/vite/src/node/ssr/__tests__/fixtures/errors/syntax-error.js; first at 1:1: Unexpected keyword or identifier.; results come from TypeScript's recovered tree
+packages/vite/src/node/ssr/__tests__/fixtures/errors/syntax-error.ts:0 typescript_syntax_error TypeScript reported 1 syntax error in packages/vite/src/node/ssr/__tests__/fixtures/errors/syntax-error.ts; first at 1:1: Unexpected keyword or identifier.; results come from TypeScript's recovered tree
+
+[proposed wrappers: 2]
+packages/vite/src/node/plugins/wasm.ts compileFromUrl (url_arg 0, init_arg 1, default GET)
+packages/vite/src/node/plugins/wasm.ts compileWasm (url_arg 0, init_arg 1, default GET)
+
+[docs findings: 18]
+docs/blog/announcing-vite5.md:42 link anchor_missing /guide/migration#deprecate-cjs-node-api broken anchor: /guide/migration#deprecate-cjs-node-api (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:83 link anchor_missing /guide/migration#rollup-4 broken anchor: /guide/migration#rollup-4 (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:84 link anchor_missing /guide/migration#deprecate-cjs-node-api broken anchor: /guide/migration#deprecate-cjs-node-api (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:85 link anchor_missing /guide/migration#rework-define-and-import-meta-env-replacement-strategy broken anchor: /guide/migration#rework-define-and-import-meta-env-replacement-strategy (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:86 link anchor_missing /guide/migration#ssr-externalized-modules-value-now-matches-production broken anchor: /guide/migration#ssr-externalized-modules-value-now-matches-production (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:87 link anchor_missing /guide/migration#worker-plugins-is-now-a-function broken anchor: /guide/migration#worker-plugins-is-now-a-function (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:88 link anchor_missing /guide/migration#allow-path-containing-to-fallback-to-index-html broken anchor: /guide/migration#allow-path-containing-to-fallback-to-index-html (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:90 link anchor_missing /guide/migration#manifest-files-are-now-generated-in-vite-directory-by-default broken anchor: /guide/migration#manifest-files-are-now-generated-in-vite-directory-by-default (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:91 link anchor_missing /guide/migration#cli-shortcuts-require-an-additional-enter-press broken anchor: /guide/migration#cli-shortcuts-require-an-additional-enter-press (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:93 link anchor_missing /guide/migration#remove-https-flag-and-https-true broken anchor: /guide/migration#remove-https-flag-and-https-true (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:94 link anchor_missing /guide/migration#remove-resolvepackageentry-and-resolvepackagedata-apis broken anchor: /guide/migration#remove-resolvepackageentry-and-resolvepackagedata-apis (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite5.md:95 link anchor_missing /guide/migration#removed-deprecated-apis broken anchor: /guide/migration#removed-deprecated-apis (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite6.md:100 link anchor_missing /guide/migration#postcss-load-config broken anchor: /guide/migration#postcss-load-config (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite6.md:101 link anchor_missing /guide/migration#sass-now-uses-modern-api-by-default broken anchor: /guide/migration#sass-now-uses-modern-api-by-default (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite6.md:102 link anchor_missing /guide/migration#customize-css-output-file-name-in-library-mode broken anchor: /guide/migration#customize-css-output-file-name-in-library-mode (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite6.md:97 link anchor_missing /guide/migration#default-value-for-resolve-conditions broken anchor: /guide/migration#default-value-for-resolve-conditions (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite6.md:98 link anchor_missing /guide/migration#json-stringify broken anchor: /guide/migration#json-stringify (no heading or id in docs/guide/migration.md)
+docs/blog/announcing-vite6.md:99 link anchor_missing /guide/migration#extended-support-of-asset-references-in-html-elements broken anchor: /guide/migration#extended-support-of-asset-references-in-html-elements (no heading or id in docs/guide/migration.md)
+
+[docs diagnostics: 0]
+
+[docs references: 22]
+agent files files 1
+agent files findings 0
+agent files references 12
+command not_checked 5
+command ok 12
+doc_count 60
+file_claim not_checked 4
+home_outside 1
+link anchor_missing 18
+link ok 460
+link skipped 1088
+path local_only 1
+path not_checked 13
+path ok 16
+path skipped 18
+route skipped 25
+rule_docs [{'checks': ['links'], 'default': True, 'doc': 'docs/releases.md', 'reason': 'a changelog describes past releases; the names in it need not exist now'}]
+symbol historical 40
+symbol not_checked 2
+symbol ok 1526
+symbol skipped 1
+symbol unresolved 71

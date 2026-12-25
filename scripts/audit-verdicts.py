@@ -242,7 +242,7 @@ def _clean_env(**extra: str) -> dict[str, str]:
     return {**env, **extra}
 
 
-def _run(argv: Sequence[str | Path], *, cwd: Path | None = None, env: Mapping[str, str] | None = None) -> str:
+def run_command(argv: Sequence[str | Path], *, cwd: Path | None = None, env: Mapping[str, str] | None = None) -> str:
     proc = subprocess.run(
         [str(a) for a in argv], cwd=cwd, env=env or _clean_env(), capture_output=True, text=True, check=False
     )
@@ -252,8 +252,8 @@ def _run(argv: Sequence[str | Path], *, cwd: Path | None = None, env: Mapping[st
     return proc.stdout
 
 
-def _git(repo: Path, *args: str) -> str:
-    return _run(["git", "-C", repo, *args]).strip()
+def run_git(repo: Path, *args: str) -> str:
+    return run_command(["git", "-C", repo, *args]).strip()
 
 
 def prepare_side(label: str, spec: str, revisions_dir: Path, made: dict[str, Side]) -> Side:
@@ -261,21 +261,21 @@ def prepare_side(label: str, spec: str, revisions_dir: Path, made: dict[str, Sid
     if Path(spec).expanduser().is_dir():
         side = Side(label, spec, Path(spec).expanduser().resolve())
     else:
-        sha = _git(SCRIPT_REPO, "rev-parse", "--verify", f"{spec}^{{commit}}")
+        sha = run_git(SCRIPT_REPO, "rev-parse", "--verify", f"{spec}^{{commit}}")
         if sha in made:
             reused = made[sha]
             return Side(label, spec, reused.checkout, reused.python, sha)
         path = Path(tempfile.mkdtemp(prefix=f"{label}-", dir=revisions_dir))
-        _git(SCRIPT_REPO, "worktree", "add", "--detach", str(path), sha)
+        run_git(SCRIPT_REPO, "worktree", "add", "--detach", str(path), sha)
         side = Side(label, spec, path, sha=sha, worktree=True)
         made[sha] = side
-        _run(["uv", "sync", "--frozen", "--project", path])
-    out = _run(
+        run_command(["uv", "sync", "--frozen", "--project", path])
+    out = run_command(
         ["uv", "run", "--frozen", "--project", side.checkout, "python", "-c", "import sys; print(sys.executable)"]
     )
     side.python = out.strip()
     if side.sha is None:
-        side.sha = _git(side.checkout, "rev-parse", "HEAD")
+        side.sha = run_git(side.checkout, "rev-parse", "HEAD")
     return side
 
 
@@ -283,14 +283,16 @@ def prepare_clone(entry: CorpusEntry, repos_dir: Path) -> tuple[Path, str]:
     """The clone at the pinned commit, or at the default branch's head; returns it and the commit."""
     clone = repos_dir / entry.name
     if not (clone / ".git").exists():
-        _run(["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", entry.source, clone])
-    elif entry.commit is None or not _run_ok(["git", "-C", clone, "cat-file", "-e", f"{entry.commit}^{{commit}}"]):
-        _git(clone, "fetch", "--quiet", "--filter=blob:none", "origin")
+        run_command(["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", entry.source, clone])
+    elif entry.commit is None or not command_succeeds(
+        ["git", "-C", clone, "cat-file", "-e", f"{entry.commit}^{{commit}}"]
+    ):
+        run_git(clone, "fetch", "--quiet", "--filter=blob:none", "origin")
         if entry.commit is None:
-            _git(clone, "remote", "set-head", "origin", "--auto")
+            run_git(clone, "remote", "set-head", "origin", "--auto")
     target = entry.commit or "origin/HEAD"
-    commit = _git(clone, "rev-parse", "--verify", f"{target}^{{commit}}")
-    _git(clone, "-c", "advice.detachedHead=false", "switch", "--quiet", "--detach", commit)
+    commit = run_git(clone, "rev-parse", "--verify", f"{target}^{{commit}}")
+    run_git(clone, "-c", "advice.detachedHead=false", "switch", "--quiet", "--detach", commit)
     return clone, commit
 
 
@@ -326,7 +328,7 @@ def changed_paths(before: Mapping[str, str], after: Mapping[str, str]) -> list[s
     return sorted(rel for rel in before.keys() | after.keys() if before.get(rel, "clean") != after.get(rel, "clean"))
 
 
-def _run_ok(argv: Sequence[str | Path]) -> bool:
+def command_succeeds(argv: Sequence[str | Path]) -> bool:
     return subprocess.run([str(a) for a in argv], capture_output=True, check=False).returncode == 0
 
 
@@ -334,7 +336,7 @@ def run_side(side: Side, clone: Path, config: Path | None, cache: Path) -> dict[
     env = _clean_env(STACK_INTEL_CACHE_DIR=str(cache))
     started = time.monotonic()
     # -I keeps the clone (the working directory) off sys.path.
-    out = _run([side.python, "-I", "-c", DRIVER, clone, config or ""], cwd=clone, env=env)
+    out = run_command([side.python, "-I", "-c", DRIVER, clone, config or ""], cwd=clone, env=env)
     result = json.loads(out)
     result["seconds"] = round(time.monotonic() - started, 1)
     return result
@@ -547,7 +549,7 @@ def _audit(argv: Sequence[str] | None) -> int:
             results = list(pool.map(audit, entries))
     finally:
         for side in made.values():
-            if not _run_ok(["git", "-C", SCRIPT_REPO, "worktree", "remove", "--force", side.checkout]):
+            if not command_succeeds(["git", "-C", SCRIPT_REPO, "worktree", "remove", "--force", side.checkout]):
                 print(f"audit-verdicts: could not remove the worktree {side.checkout}", file=sys.stderr)
 
     payload, text, status = report(results, sides, time.monotonic() - started)

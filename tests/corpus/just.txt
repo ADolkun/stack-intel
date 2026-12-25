@@ -1,0 +1,31 @@
+# https://github.com/casey/just at ef763dab5ee905a8dca8873239a91831fbbdf43d
+
+[route rows: 0]
+
+[route diagnostics: 0]
+
+[proposed wrappers: 0]
+
+[docs findings: 0]
+
+[docs diagnostics: 0]
+
+[docs references: 18]
+agent files files 0
+agent files findings 0
+agent files references 0
+command not_checked 73
+command ok 16
+command skipped 6
+doc_count 1
+file_claim not_checked 1
+home_outside 12
+link ok 27
+link skipped 200
+path not_checked 6
+path ok 1
+path skipped 4
+route skipped 24
+rule_docs []
+symbol ok 829
+symbol unresolved 57

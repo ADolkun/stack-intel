@@ -1,0 +1,60 @@
+# https://github.com/gracefullight/stock-checker at faa15d57d4fd1d5c386df61eaddd73d7f361160a
+
+[route rows: 0]
+
+[route diagnostics: 6]
+docs/validation/sp500-research-2026-11-27/fetch-tiingo.mjs:55 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(url, { headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' }, })
+packages/core/src/services/analyst-targets.ts:302 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(url, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS), redirect: 'error', })
+packages/core/src/services/data-fetcher.ts:37 unparsed_frontend_callsite axiosInstance (packages/core/src/services/data-fetcher.ts) call not matched: the options argument is not an object literal with a url property (options_not_object): axiosInstance(config)
+packages/core/src/services/yahoo-industry.ts:32 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(url, { signal, headers: { cookie: await yahooCookieJar.getCookieString(url.href) }, })
+packages/core/src/utils/slack.ts:62 unparsed_frontend_callsite axios call not matched: the client is referenced without being called (client_reference_not_called): axios
+packages/core/src/utils/whatsapp.ts:316 unparsed_frontend_callsite fetch call not matched: what is called may be `fetch` or something else, so whether this is its request is unknown (fetch_uncertain): fetch(configured.endpoint, { method: 'POST', headers: { Authorization: `Bearer ${configured.token}`, 'Content-Type': 'application/json', }, body, signal: controller.signal, redirect: 'error', })
+
+[proposed wrappers: 0]
+
+[docs findings: 15]
+.claude/agents/architecture-reviewer.md:22 path missing docs/decisions/index.md stale path: docs/decisions/index.md (not found under the repository root)
+.claude/rules/i18n-arb.md:14 command missing mise i18n:build command not found: mise i18n:build (no task 'i18n:build' in mise.toml)
+.claude/rules/i18n-arb.md:4 agent invalid **/*.arb paths glob '**/*.arb' matches no git-visible file
+.github/agents/architecture-reviewer.md:18 path missing docs/decisions/index.md stale path: docs/decisions/index.md (not found under the repository root)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+.github/skills/ultrawork/SKILL.md:143 link missing ultrawork/resources/phase-gates.md#impl_gate broken link: ultrawork/resources/phase-gates.md#impl_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)
+.github/skills/ultrawork/SKILL.md:203 link missing ultrawork/resources/phase-gates.md#verify_gate broken link: ultrawork/resources/phase-gates.md#verify_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)
+.github/skills/ultrawork/SKILL.md:288 link missing ultrawork/resources/phase-gates.md#refine_gate broken link: ultrawork/resources/phase-gates.md#refine_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)
+.github/skills/ultrawork/SKILL.md:293 link missing ultrawork/resources/phase-gates.md#refine_gate broken link: ultrawork/resources/phase-gates.md#refine_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)
+.github/skills/ultrawork/SKILL.md:367 link missing ultrawork/resources/phase-gates.md#ship_gate broken link: ultrawork/resources/phase-gates.md#ship_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)
+.github/skills/ultrawork/SKILL.md:83 link missing ultrawork/resources/phase-gates.md#plan_gate broken link: ultrawork/resources/phase-gates.md#plan_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)
+AGENTS.md:21 command missing mise run //apps/web:typecheck command not found: mise run //apps/web:typecheck (no task 'typecheck' in apps/web)
+README.md:336 command missing mise run //apps/web:typecheck command not found: mise run //apps/web:typecheck (no task 'typecheck' in apps/web)
+docs/decisions/pipeline-v3-institutional-design.md:185 path missing src/optimization/backtester.ts stale path: src/optimization/backtester.ts (no repository file path ends with src/optimization/backtester.ts)
+docs/decisions/pipeline-v3-institutional-design.md:186 path missing src/optimization/optimizer.ts stale path: src/optimization/optimizer.ts (no repository file path ends with src/optimization/optimizer.ts)
+
+[docs diagnostics: 0]
+
+[docs references: 26]
+agent files files 414
+agent files findings 12
+agent files references 8986
+command missing 3
+command not_checked 274
+command ok 80
+command skipped 1
+doc_count 419
+file_claim not_checked 26
+home_outside 42
+link missing 6
+link ok 130
+link skipped 288
+path local_only 76
+path missing 4
+path not_checked 196
+path ok 2135
+path skipped 261
+path unresolved 36
+route not_checked 107
+route skipped 57
+rule_docs []
+symbol not_checked 5
+symbol ok 2966
+symbol skipped 5
+symbol unresolved 2629
