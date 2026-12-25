@@ -81,7 +81,7 @@ def snapshot(root: Path) -> dict[str, bytes | None]:
 
 def write_template_snapshot(directory: Path, version: str, entries: Mapping[str, object] | None = None) -> Path:
     """The snapshot of release ``version`` under ``directory``: ``entries``, written as given, over the current
-    ones, and the current workflow.
+    ones, the current workflow and the current lefthook files.
     """
     at = Launcher()
     current = {kind: template(at) for kind, template in wiring_json.TEMPLATES.items()}
@@ -92,6 +92,8 @@ def write_template_snapshot(directory: Path, version: str, entries: Mapping[str,
         snapshot_dir / template_snapshots.WORKFLOW,
         wiring_git.workflow_text(at, template_snapshots.WORKFLOW_BRANCH),
     )
+    write(snapshot_dir / template_snapshots.LEFTHOOK, wiring_git.hooks_text(at))
+    write(snapshot_dir / template_snapshots.SCRIPT, wiring_git.script_text(at))
     return snapshot_dir
 
 

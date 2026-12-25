@@ -317,6 +317,9 @@ class BaseBlobs:
             return None
         return self.at(change.old_path or change.path)
 
+    def is_link(self, path: str) -> bool:
+        return git_history.is_link(self._repo_root, self._base, path)
+
     def at(self, path: str) -> bytes | None:
         if path not in self._blobs:
             self._blobs[path] = git_history.show(self._repo_root, self._base, path)
@@ -373,7 +376,7 @@ def code_delta(
     _settle_removed(delta, source)
     delta.fragments = _removed_fragments(repo_root, blobs, python, [c for c in source if not is_test_path(c.path)])
     delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
-    delta.commands += touched_commands(repo_root, blobs, changes)
+    delta.commands += touched_commands(repo_root, blobs, changes, delta.limitations)
     return delta
 
 
@@ -478,10 +481,10 @@ def _removed_fragments(
     return {fragment: first[fragment] for fragment in (before - after)}
 
 
-def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]], bool] | None:
+def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]], bool] | Unreadable | None:
     """``(names, complete)`` a command definition file defines, each name with its runner (``script``,
-    ``make`` or ``mise``), None for any other file. ``complete`` is False when the file may define more
-    than the reader sees.
+    ``make`` or ``mise``); ``Unreadable`` for one this reads and cannot parse; None for any other file.
+    ``complete`` is False when the file may define more than the reader sees.
     """
     from stack_intel.make_targets import MAKEFILE_NAMES, make_targets_from_bytes
     from stack_intel.mise_tasks import config_file, mise_file_from_bytes
@@ -493,13 +496,13 @@ def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]
     base = posixpath.basename(name)
     if base == "package.json":
         scripts = package_scripts_from_bytes(name, data)
-        return None if isinstance(scripts, Unreadable) else (of("script", scripts), True)
+        return scripts if isinstance(scripts, Unreadable) else (of("script", scripts), True)
     if base in MAKEFILE_NAMES:
         targets = make_targets_from_bytes(data)
         return of("make", targets.targets), targets.opaque is None
     if config_file(name) is not None:
         mise = mise_file_from_bytes(name, data)
-        return None if isinstance(mise, Unreadable) else (of("mise", mise.tasks), mise.opaque is None)
+        return mise if isinstance(mise, Unreadable) else (of("mise", mise.tasks), mise.opaque is None)
     return None
 
 
@@ -642,7 +645,9 @@ class _CargoTouched:
         return names
 
 
-def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange]) -> list[RemovedCommand]:
+def touched_commands(
+    repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange], limitations: list[dict[str, Any]]
+) -> list[RemovedCommand]:
     """What a cargo or go command may run differently after the change, as ``RemovedCommand`` rows:
     ``cargo`` with each package, target or alias name whose declaration changed (a target added,
     removed, renamed or moved to another ``path``, a package renamed, a ``members``, ``exclude`` or
@@ -672,12 +677,16 @@ def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileCh
             elif path.endswith(".go"):
                 if path in gone or path in added:
                     out.setdefault(("go", posixpath.dirname(path)), path)
-                elif _go_main(blobs.of(change)) != _go_main(_read_or_none(repo_root / path)):
+                elif (now := _read_changed(repo_root, path, limitations)) is not None and _go_main(
+                    blobs.of(change)
+                ) != _go_main(now):
                     out.setdefault(("go main", posixpath.dirname(path)), path)
             elif is_cargo_file(path):
                 before = blobs.of(change) if path == old_path and change.status != "A" else None
-                after = None if path in gone else _read_or_none(repo_root / path)
-                cargo.manifest(path, before, after)
+                if path in gone:
+                    cargo.manifest(path, before, None)
+                elif (now := _read_changed(repo_root, path, limitations)) is not None:
+                    cargo.manifest(path, before, now)
             elif path.endswith(".rs") and (path in gone or path in added):
                 cargo.target_file(path)
             elif is_just_file(path) or is_task_file(path):
@@ -747,6 +756,19 @@ def _read_or_none(path: Path) -> bytes | None:
         return None
 
 
+def _read_changed(repo_root: Path, path: str, limitations: list[dict[str, Any]]) -> bytes | None:
+    """The work tree's ``path``; None, with a limitation, when it cannot be read."""
+    try:
+        return read_file_bytes(repo_root / path)
+    except OSError as exc:
+        limitations.append(limit("definitions_not_read", f"{path} could not be read ({exc})", path))
+        return None
+
+
+def _unparsed(where: str, found: Unreadable, path: str) -> dict[str, Any]:
+    return limit("definitions_not_read", f"{where} could not be parsed ({found.error})", path)
+
+
 def removed_commands(
     repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileChange], limitations: list[dict[str, Any]]
 ) -> list[RemovedCommand]:
@@ -758,25 +780,30 @@ def removed_commands(
     for change in changes:
         if not is_definition_file(change.path):
             continue
+        old_path = change.old_path or change.path
         old = blobs.of(change)
-        if old is None:
-            continue
-        before = _definition_names(change.old_path or change.path, old)
-        if before is None:
-            continue
-        now: frozenset[tuple[str, str]] = frozenset()
+        before = None if old is None else _definition_names(old_path, old)
+        if isinstance(before, Unreadable) and blobs.is_link(old_path):
+            before = None
+        after = None
         if change.status != "D":
-            try:
-                data = read_file_bytes(repo_root / change.path)
-            except OSError as exc:
-                limitations.append(
-                    limit("definitions_not_read", f"{change.path} could not be read ({exc})", change.path)
-                )
+            # A file with nothing to lose at the base is read only to say that it cannot be parsed.
+            unread: list[dict[str, Any]] = []
+            data = _read_changed(repo_root, change.path, unread)
+            if data is None:
+                if before is not None:
+                    limitations.extend(unread)
                 continue
             after = _definition_names(change.path, data)
-            if after is None or not after[1]:
-                continue
-            now = after[0]
+        if isinstance(after, Unreadable):
+            limitations.append(_unparsed(change.path, after, change.path))
+            continue
+        if isinstance(before, Unreadable):
+            limitations.append(_unparsed(f"{old_path} at the base", before, change.path))
+            continue
+        if before is None or (change.status != "D" and (after is None or not after[1])):
+            continue
+        now: frozenset[tuple[str, str]] = frozenset() if after is None else after[0]
         out.extend(RemovedCommand(runner, name, change.path) for runner, name in sorted(before[0] - now))
     return out
 

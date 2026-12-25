@@ -31,6 +31,7 @@ class Change:
     rel: str
     text: str
     what: str = ""
+    executable: bool = False
 
 
 @dataclass
