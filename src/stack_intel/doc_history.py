@@ -143,7 +143,7 @@ def _plain(heading: str) -> str:
     return " ".join(heading.strip(_HEADING_EDGES).lower().split())
 
 
-def heading_role(heading: str, adr: bool) -> Role | None:
+def heading_role(heading: str, *, adr: bool) -> Role | None:
     """The role one heading gives its section, None when it gives none."""
     plain = _plain(heading)
     if adr and plain in _ADR_HISTORY_HEADINGS:
@@ -155,12 +155,12 @@ def heading_role(heading: str, adr: bool) -> Role | None:
     return None
 
 
-def section_role(headings: Sequence[str], is_adr: bool) -> Role:
+def section_role(headings: Sequence[str], *, is_adr: bool) -> Role:
     """The role of a section by its heading path (outermost first): the
     innermost heading that gives one decides, else the section is current.
     """
     for heading in reversed(headings):
-        role = heading_role(heading, is_adr)
+        role = heading_role(heading, adr=is_adr)
         if role is not None:
             return role
     return "current"
@@ -183,7 +183,7 @@ def history_context(rel: str, facts: DocFacts, line: int) -> HistoryContext | No
     if index < 0:
         return None
     headings = facts.sections[index].headings
-    role = section_role(headings, adr)
+    role = section_role(headings, is_adr=adr)
     if role == "current":
         return None
     if role == "proposal":

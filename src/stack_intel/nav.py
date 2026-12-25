@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from stack_intel.code_paths import is_test_path
+from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
@@ -324,7 +325,6 @@ def run(args: argparse.Namespace, context: Context) -> int:
     from stack_intel import presenters, provision, queries
     from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime
     from stack_intel.config import ConfigFile
-    from stack_intel.terminal import printable
 
     if args.at is not None and parse_at(args.at) is None:
         print(printable(f"stack-intel: refs: --at {args.at!r} is not PATH:LINE"), file=sys.stderr)

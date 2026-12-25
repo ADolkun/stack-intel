@@ -286,7 +286,7 @@ def _module_name_uses(tree: ast.Module) -> Iterator[tuple[ast.Name, bool]]:
     while todo:
         node, shadowed, deferred = todo.pop()
         if isinstance(node, FunctionNode):
-            todo.extend(_function_parts(node, shadowed, deferred))
+            todo.extend(_function_parts(node, shadowed, deferred=deferred))
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in shadowed:
             yield node, deferred
@@ -294,7 +294,7 @@ def _module_name_uses(tree: ast.Module) -> Iterator[tuple[ast.Name, bool]]:
 
 
 def _function_parts(
-    node: FunctionNode, shadowed: frozenset[str], deferred: bool
+    node: FunctionNode, shadowed: frozenset[str], *, deferred: bool
 ) -> list[tuple[ast.AST, frozenset[str], bool]]:
     """Decorators and defaults run where the ``def`` is; the body later, with
     the function's own names hiding the module's.

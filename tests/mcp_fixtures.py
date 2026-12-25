@@ -860,8 +860,8 @@ def doc_lookup_two_owner_report(root: Path) -> Any:
         [],
         [],
         [*DOC_LOOKUP_SYMBOLS, DOC_LOOKUP_OTHER_STATUS],
-        True,
-        doc_config_of(root),
+        frontend_available=True,
+        config=doc_config_of(root),
     )
 
 
@@ -882,7 +882,7 @@ def doc_lookup_report(
         [],
         list(route_limitations),
         DOC_LOOKUP_SYMBOLS,
-        True,
-        doc_config_of(root),
-        extra_problems,
+        frontend_available=True,
+        config=doc_config_of(root),
+        extra_problems=extra_problems,
     )

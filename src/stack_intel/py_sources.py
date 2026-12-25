@@ -280,7 +280,7 @@ def module_name_for(path: Path, import_root: Path) -> str | None:
     return ".".join(parts)
 
 
-def resolve_relative(module: str, is_package: bool, level: int, target: str | None) -> str | None:
+def resolve_relative(module: str, *, is_package: bool, level: int, target: str | None) -> str | None:
     """Absolute module for ``from <level dots><target> import ...`` written in ``module``.
 
     Returns None when the dots climb above the top-level package, as Python
@@ -816,16 +816,16 @@ class ModuleScope:
         for exec_stmt in self._stmts:
             stmt = exec_stmt.node
             if isinstance(stmt, ast.Import):
-                self._import_runs(exec_stmt, stmt, lazy_modules, out)
+                self._import_runs(exec_stmt, stmt, lazy_modules=lazy_modules, out=out)
             elif isinstance(stmt, ast.ImportFrom):
-                self._from_import_runs(exec_stmt, stmt, lazy_modules, out)
+                self._from_import_runs(exec_stmt, stmt, lazy_modules=lazy_modules, out=out)
         return out
 
-    def _import_runs(self, exec_stmt: _ExecStmt, stmt: ast.Import, lazy_modules: bool, out: list[ImportRun]) -> None:
+    def _import_runs(self, exec_stmt: _ExecStmt, stmt: ast.Import, *, lazy_modules: bool, out: list[ImportRun]) -> None:
         eager: list[str] = []
         for alias in stmt.names:
             chain = _module_and_parents(alias.name)
-            how = self._lazy_how(exec_stmt, alias.name, lazy_modules)
+            how = self._lazy_how(exec_stmt, alias.name, lazy_modules=lazy_modules)
             if how is None:
                 eager += chain
             elif alias.asname:
@@ -843,14 +843,14 @@ class ModuleScope:
             )
 
     def _from_import_runs(
-        self, exec_stmt: _ExecStmt, stmt: ast.ImportFrom, lazy_modules: bool, out: list[ImportRun]
+        self, exec_stmt: _ExecStmt, stmt: ast.ImportFrom, *, lazy_modules: bool, out: list[ImportRun]
     ) -> None:
         source = self._resolve_import(stmt.level or 0, stmt.module)
         if source is None:
             return
         chain = tuple(_module_and_parents(source))
         names = [alias for alias in stmt.names if alias.name != "*"]
-        how = self._lazy_how(exec_stmt, source, lazy_modules) if len(names) == len(stmt.names) else None
+        how = self._lazy_how(exec_stmt, source, lazy_modules=lazy_modules) if len(names) == len(stmt.names) else None
         if how is None:
             submodules = tuple(f"{source}.{alias.name}" for alias in names)
             out.append(
@@ -869,7 +869,7 @@ class ModuleScope:
             run = self._lazy_run(exec_stmt, how, alias.asname or alias.name, (), (*chain, f"{source}.{alias.name}"))
             out.append(replace(run, source=source, names=(alias.name,)))
 
-    def _lazy_how(self, exec_stmt: _ExecStmt, module: str, lazy_modules: bool) -> LazyHow | None:
+    def _lazy_how(self, exec_stmt: _ExecStmt, module: str, *, lazy_modules: bool) -> LazyHow | None:
         """How an import of ``module`` is lazy, or None when it runs where it stands."""
         stmt = exec_stmt.node
         if getattr(stmt, "is_lazy", 0):
@@ -949,7 +949,7 @@ class ModuleScope:
         binds = name if not attrs else None
         line = stmt.lineno
         if first is None:
-            return ImportRun(None, modules, True, line, how, binds=binds)
+            return ImportRun(None, modules, conditional=True, line=line, lazy=how, binds=binds)
         pos = _run_position(first.stmt, first.at)
         return ImportRun(first.stmt.index, modules, conditional, line, how, first.name.lineno, pos, binds=binds)
 
@@ -1267,7 +1267,7 @@ def _import_time_roots(
             pattern = case.pattern
             always = k == 0 and isinstance(pattern, (ast.MatchValue, ast.MatchClass))
             first = pattern.value if isinstance(pattern, ast.MatchValue) else getattr(pattern, "cls", None)
-            later = ExprCtx(True, ctx.lazy, ctx.shadow)
+            later = ExprCtx(conditional=True, lazy=ctx.lazy, shadow=ctx.shadow)
             for node in ast.walk(pattern):
                 if isinstance(node, ast.MatchValue):
                     out.append((node.value, ctx if always and node.value is first else later, maybe, at))
@@ -1280,7 +1280,9 @@ def _import_time_roots(
     elif isinstance(stmt, ast.ClassDef):
         bound: set[str] = set()
         maybe_bound: set[str] = set()
-        for child, conditional, nested, child_loop in _class_statements(stmt.body, ctx.conditional, loop_at):
+        for child, conditional, nested, child_loop in _class_statements(
+            stmt.body, conditional=ctx.conditional, loop_at=loop_at
+        ):
             child_ctx = ExprCtx(conditional, ctx.lazy, ctx.shadow | bound)
             out += _import_time_roots(child, child_ctx, maybe | frozenset(maybe_bound - bound), child_loop)
             names = _class_names([child])
@@ -1290,7 +1292,7 @@ def _import_time_roots(
 
 
 def _class_statements(
-    body: list[ast.stmt], conditional: bool, loop_at: tuple[int, int] | None, *, nested: bool = False
+    body: list[ast.stmt], *, conditional: bool, loop_at: tuple[int, int] | None, nested: bool = False
 ) -> Iterator[tuple[ast.stmt, bool, bool, tuple[int, int] | None]]:
     """The statements of a class body in the order they run, each with whether it
     may be skipped, whether it sits in a block of another statement, and the start
@@ -1300,7 +1302,7 @@ def _class_statements(
         yield stmt, conditional, nested, loop_at
         for label, block, may_skip in _child_blocks(stmt):
             in_loop = loop_at or (_stmt_start(stmt) if isinstance(stmt, _LOOPS) and label == "body" else None)
-            yield from _class_statements(block, conditional or may_skip, in_loop, nested=True)
+            yield from _class_statements(block, conditional=conditional or may_skip, loop_at=in_loop, nested=True)
 
 
 def _class_names(body: list[ast.stmt]) -> frozenset[str]:
@@ -1569,7 +1571,7 @@ def _changes_in(
     while todo:
         node, shadowed, deferred = todo.pop()
         if isinstance(node, FunctionNode):
-            todo.extend(_function_parts(node, shadowed, deferred, rebound))
+            todo.extend(_function_parts(node, shadowed, deferred=deferred, rebound=rebound))
             continue
         found_receivers = [_receiver(target) for target in _changed(node)]
         found_receivers.append(_set_attribute(node, shadowed))
@@ -1583,7 +1585,7 @@ def _changes_in(
 
 
 def _function_parts(
-    node: FunctionNode, shadowed: frozenset[str], deferred: bool, rebound: set[str]
+    node: FunctionNode, shadowed: frozenset[str], *, deferred: bool, rebound: set[str]
 ) -> list[tuple[ast.AST, frozenset[str], bool]]:
     """The parts of a function to scan, with the names local there: decorators
     and defaults run where the ``def`` is, the body later. Names the body
@@ -1605,7 +1607,7 @@ def _function_parts(
 class SharedModules(Protocol):
     """Modules kept by content across loads (``router_facts.ModuleCache``)."""
 
-    def module(self, file: SourceFile, name: str, is_package: bool, text: str, digest: str) -> PyModule:
+    def module(self, file: SourceFile, name: str, *, is_package: bool, text: str, digest: str) -> PyModule:
         """The module of ``text`` (whose bytes have SHA-256 ``digest``) at ``file``; raises
         one of ``code_paths.PARSE_ERRORS`` when it must be parsed now and does not parse.
         """
@@ -1776,7 +1778,7 @@ class PySources:
         try:
             if self._shared is not None:
                 assert digest is not None
-                module = self._shared.module(file, name, is_package, text, digest)
+                module = self._shared.module(file, name, is_package=is_package, text=text, digest=digest)
             else:
                 module = PyModule(
                     name=name,
@@ -1839,7 +1841,7 @@ class PySources:
         """Absolute module that ``from <level dots><target> import ...`` in ``module`` reads."""
         mod = self.modules.get(module)
         is_package = mod.is_package if mod is not None else False
-        return resolve_relative(module, is_package, level, target)
+        return resolve_relative(module, is_package=is_package, level=level, target=target)
 
     def scope(self, name: str) -> ModuleScope:
         mod = self.modules[name]

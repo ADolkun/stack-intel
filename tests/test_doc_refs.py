@@ -202,8 +202,8 @@ def build(
         UNMOUNTED,
         route_limitations or [],
         [*SYMBOLS, *TS_SYMBOLS] if symbols is None else symbols,
-        frontend_available,
-        cfg or doc_config(),
+        frontend_available=frontend_available,
+        config=cfg or doc_config(),
         pages=pages,
     )
 
@@ -475,7 +475,7 @@ def test_gitignored_paths_are_local_only(tmp_path: Path) -> None:
 def test_ignored_paths_are_asked_in_one_batch(tmp_path: Path) -> None:
     files = {**BASE_FILES, "docs/a.md": "`backend/a.py` `backend/b.py`\n\n[x](gone.md)\n"}
     repo = make_repo(tmp_path / "repo", files)
-    DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
     assert repo.asked == [
         {"backend/a.py", "backend/a.py/", "backend/b.py", "backend/b.py/", "docs/gone.md", "docs/gone.md/"}
     ]
@@ -507,7 +507,7 @@ def test_real_git_repository_marks_ignored_paths_local_only(tmp_path: Path, monk
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     subprocess.run(["git", "add", "."], cwd=root, check=True)
     repo = list_repo_files(root)
-    report = DocIndex(root).report(repo, [], [], [], [], True, doc_config())
+    report = DocIndex(root).report(repo, [], [], [], [], frontend_available=True, config=doc_config())
     assert [(r.text, r.status) for r in refs(report, "docs/README.md", "path")] == [
         ("docs/.env", "local_only"),
         ("docs/build/out.py", "local_only"),
@@ -1276,7 +1276,9 @@ def test_a_link_to_the_repositorys_own_remote_does_not_take_the_symbol_elsewhere
     run = subprocess.run
     run(["git", "init", "-q", str(repo.repo_root)], check=True)
     run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/acme/shop"], check=True)
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], frontend_available=True, config=doc_config()
+    )
     assert _symbol_results(report) == [("GoneWidget", "missing", NO_DEFINITION)]
 
 
@@ -1306,7 +1308,9 @@ def test_javascript_platform_names_are_never_missing(tmp_path: Path, span: str, 
 
 def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo", {"backend/app.py": APP_PY, "docs/a.md": "`BigInt`\n"})
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert _symbol_results(report) == [("BigInt", "missing", NO_DEFINITION)]
 
 
@@ -1342,7 +1346,9 @@ def test_a_sentence_that_gives_a_name_to_another_project_keeps_the_normal_verdic
         {"name": "TaskRunner", "kind": "class", "container": None, "file": "backend/runner.py", "line": 1},
         {"name": "HandlerFactory", "kind": "class", "container": None, "file": "backend/runner.py", "line": 4},
     ]
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *defined], True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *defined], frontend_available=True, config=doc_config()
+    )
     assert {(name, status) for name, status, _ in _symbol_results(report)} == {
         ("TaskRunnr", "missing"),
         ("HandlerFactry", "missing"),
@@ -1404,7 +1410,9 @@ def test_a_name_the_linked_section_shows_only_in_another_repositorys_code_block_
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/a.md": doc})
     subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
     subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/me/b"], check=True)
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert [(r.text, r.status) for r in refs(report, kind="symbol")] == expected
 
 
@@ -1454,7 +1462,9 @@ def test_a_block_labelled_with_this_repositorys_own_name_excuses_nothing(
     subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
     if remote is not None:
         subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", remote], check=True)
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("execaSnyc()", status)]
 
 
@@ -1477,7 +1487,9 @@ def test_a_block_labelled_with_a_name_the_page_links_to_no_repository_under_excu
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/a.md": doc})
     subprocess.run(["git", "init", "-q", str(repo.repo_root)], check=True)
     subprocess.run(["git", "-C", str(repo.repo_root), "remote", "add", "origin", "https://github.com/me/b"], check=True)
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert [(r.text, r.status) for r in refs(report, kind="symbol")] == [("question()", "missing")]
 
 
@@ -1969,7 +1981,9 @@ def test_a_block_titled_with_a_file_git_once_had_stays_checked(tmp_path: Path, m
     markdown = "```sh [tools/old/setup.sh]\nnpm run setp\n```\n"
     files = {**BASE_FILES, **FRONTEND_MANIFEST, "docs/a.md": markdown}
     repo = make_repo(root, files)
-    report = DocIndex(root).report(repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], True, doc_config())
+    report = DocIndex(root).report(
+        repo, ROUTES, UNMOUNTED, [], [*SYMBOLS, *TS_SYMBOLS], frontend_available=True, config=doc_config()
+    )
     assert [(r.text, r.status) for r in refs(report, kind="command")] == [("npm run setp", "missing")]
 
 
@@ -2188,7 +2202,9 @@ def test_a_package_json_edit_is_seen_by_the_next_report(tmp_path: Path) -> None:
     index = DocIndex(repo.repo_root)
 
     def run() -> list[str]:
-        report = index.report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config(), pages=PAGES)
+        report = index.report(
+            repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config(), pages=PAGES
+        )
         return [r.status for r in refs(report, kind="command")]
 
     assert run() == ["missing"]
@@ -2623,7 +2639,9 @@ def test_a_makefile_edit_is_seen_by_the_next_report(tmp_path: Path) -> None:
     index = DocIndex(repo.repo_root)
 
     def run() -> list[str]:
-        report = index.report(repo, ROUTES, UNMOUNTED, [], SYMBOLS, True, doc_config(), pages=PAGES)
+        report = index.report(
+            repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config(), pages=PAGES
+        )
         return [r.status for r in refs(report, kind="command")]
 
     assert run() == ["missing"]
@@ -3235,7 +3253,9 @@ def test_reference_counts_and_complete(tmp_path: Path) -> None:
 def test_undecodable_doc_is_a_diagnostic(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/bad.md": ""})
     (repo.repo_root / "docs/bad.md").write_bytes(b"\xff\xfe bad")
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert not report.complete
     assert [(p.kind, p.file) for p in report.diagnostics] == [("decode_failed", "docs/bad.md")]
     assert report.docs["docs/bad.md"].references == ()
@@ -3247,7 +3267,7 @@ def test_a_code_file_that_does_not_parse_is_one_limitation_on_every_report(tmp_p
     repo = make_repo(tmp_path / "repo", files)
     index = DocIndex(repo.repo_root, clock=lambda: 2**62)
     for _ in range(2):
-        report = index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+        report = index.report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
         assert report.complete
         assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "backend/broken.py")]
 
@@ -3269,7 +3289,9 @@ def _broken_report(
     **kw: Any,
 ) -> doc_refs.DocReport:
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, **files, "docs/a.md": doc})
-    return DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, cfg or doc_config(), extra, **kw)
+    return DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=cfg or doc_config(), extra_problems=extra, **kw
+    )
 
 
 def _statuses(report: doc_refs.DocReport) -> dict[str, tuple[str, str | None]]:
@@ -3326,9 +3348,13 @@ def test_a_backend_file_over_the_parse_limit_leaves_a_route_it_could_serve_not_c
         "oversized_code_file", stage="load backend sources", file="backend/big_pb2.py", line=None, message="too big"
     ).as_dict()
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/a.md": "`GET /nowhere`\n"})
-    without = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    without = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert [(r.text, r.status) for r in refs(without, kind="route")] == [("GET /nowhere", "missing")]
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [gap], SYMBOLS, True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [gap], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert report.complete
     [ref] = refs(report, kind="route")
     assert (ref.status, ref.detail) == (
@@ -3372,7 +3398,9 @@ def test_a_name_a_parsed_file_also_uses_stays_ok(tmp_path: Path) -> None:
 def test_a_code_file_that_does_not_decode_is_read_lossily_and_stays_complete(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, "tests/latin.py": "", "docs/a.md": "`latin_helper()`\n"})
     (repo.repo_root / "tests/latin.py").write_bytes(b"def latin_helper():\n    return '\xe9t\xe9'\n")
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert report.complete
     assert [(p.kind, p.file) for p in report.limitations] == [("undecodable_code_file", "tests/latin.py")]
     assert _statuses(report) == {
@@ -3477,7 +3505,9 @@ def test_a_qualifier_an_unparsable_file_binds_over_several_lines_may_have_the_at
 ) -> None:
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, "t.py": "", "docs/a.md": f"`{name}.OtherThing`\n"})
     (repo.repo_root / "t.py").write_bytes(text.encode())
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config(layout=""))
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config(layout="")
+    )
     assert _statuses(report) == {
         f"{name}.OtherThing": ("not_checked", f"t.py could not be parsed, so whether it defines {name} is not known")
     }
@@ -3529,7 +3559,9 @@ def test_a_code_file_that_cannot_be_read_still_makes_the_report_incomplete(
         return real(path)
 
     monkeypatch.setattr(code_paths, "read_file_bytes", read)
-    report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
     assert not report.complete
     assert [(p.kind, p.file) for p in report.diagnostics] == [("read_failed", "backend/util.py")]
 
@@ -3551,7 +3583,9 @@ def _checkout_report(
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     subprocess.run(["git", "add", "."], cwd=root, check=True)
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []}, layout=layout)
-    return DocIndex(root).report(list_repo_files(root), [], [], [], symbols or [], True, config)
+    return DocIndex(root).report(
+        list_repo_files(root), [], [], [], symbols or [], frontend_available=True, config=config
+    )
 
 
 _QUALIFIED_FILES = {
@@ -3874,15 +3908,15 @@ def test_doc_facts_and_words_are_cached_until_a_file_changes(tmp_path: Path, mon
     repo = make_repo(tmp_path / "repo", files)
     # A clock far past every stamp: no entry is racy.
     index = DocIndex(repo.repo_root, clock=lambda: 2**62)
-    index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    index.report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
     first_docs, first_words = len(doc_calls), len(word_calls)
     assert "docs/a.md" in doc_calls
     assert "backend/app.py" in word_calls
-    index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    index.report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
     assert (len(doc_calls), len(word_calls)) == (first_docs, first_words)
     (repo.repo_root / "docs/a.md").write_text("`_used_private()` and more\n", encoding="utf-8")
     (repo.repo_root / "backend/util.py").write_text("y = 2  # longer\n", encoding="utf-8")
-    report = index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    report = index.report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
     assert doc_calls[first_docs:] == ["docs/a.md"]
     assert word_calls[first_words:] == ["backend/util.py"]
     assert one(report, "symbol").status == "ok"
@@ -3906,12 +3940,18 @@ def test_package_bindings_are_cached_until_the_init_changes(tmp_path: Path, monk
     }
     repo = make_repo(tmp_path / "repo", files)
     index = DocIndex(repo.repo_root, clock=lambda: 2**62)
-    assert one(index.report(repo, ROUTES, [], [], rows, True, doc_config()), "symbol").status == "missing"
+    assert (
+        one(index.report(repo, ROUTES, [], [], rows, frontend_available=True, config=doc_config()), "symbol").status
+        == "missing"
+    )
     assert calls == ["backend/pkg/__init__.py"]
-    index.report(repo, ROUTES, [], [], rows, True, doc_config())
+    index.report(repo, ROUTES, [], [], rows, frontend_available=True, config=doc_config())
     assert calls == ["backend/pkg/__init__.py"], "an unchanged __init__.py is not read again"
     (repo.repo_root / "backend/pkg/__init__.py").write_text("from .mod import PkgThing\n", encoding="utf-8")
-    assert one(index.report(repo, ROUTES, [], [], rows, True, doc_config()), "symbol").status == "ok"
+    assert (
+        one(index.report(repo, ROUTES, [], [], rows, frontend_available=True, config=doc_config()), "symbol").status
+        == "ok"
+    )
     assert calls == ["backend/pkg/__init__.py"] * 2
 
 
@@ -3928,10 +3968,10 @@ def test_read_failures_are_never_cached(tmp_path: Path, monkeypatch: pytest.Monk
 
     monkeypatch.setattr(code_paths, "read_file_bytes", read)
     index = DocIndex(repo.repo_root, clock=lambda: 2**62)
-    report = index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    report = index.report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
     assert [(p.kind, p.file) for p in report.diagnostics] == [("read_failed", "docs/a.md")]
     failing.clear()
-    report = index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
+    report = index.report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
     assert report.complete
 
 

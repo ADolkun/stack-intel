@@ -34,7 +34,9 @@ def _write(tmp_path: Path, files: Mapping[str, str | bytes]) -> None:
 
 def _commands(tmp_path: Path, files: Mapping[str, str | bytes]) -> list[tuple[str, str, str, str]]:
     _write(tmp_path, files)
-    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(
+        repo_files_on_disk(tmp_path), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS)
+    )
     assert report.complete
     assert report.diagnostics == []
     return sorted(
@@ -1029,7 +1031,9 @@ def test_node_run(
     tmp_path: Path, text: str, files: Mapping[str, str], doc: str, expected: list[tuple[str, str]]
 ) -> None:
     _write(tmp_path, {**files, doc: text + "\n"})
-    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(
+        repo_files_on_disk(tmp_path), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS)
+    )
     rows = [(r.status, r.detail or "") for r in report.docs[doc].references if r.kind == "command"]
     assert rows == expected
 
@@ -1050,7 +1054,9 @@ def _may_be_created(name: str, runtime: str) -> str:
 
 def _file_run(tmp_path: Path, files: Mapping[str, str], text: str, doc: str = "README.md") -> list[tuple[str, str]]:
     _write(tmp_path, {**files, doc: text + "\n"})
-    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(
+        repo_files_on_disk(tmp_path), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS)
+    )
     return [(r.status, r.detail or "") for r in report.docs[doc].references if r.kind == "command"]
 
 
@@ -1201,7 +1207,9 @@ def _command_statuses(
     tmp_path: Path, files: Mapping[str, str], text: str, kinds: tuple[str, ...] = ("command",)
 ) -> list[tuple[str, str]]:
     _write(tmp_path, {**files, "README.md": text + "\n"})
-    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(
+        repo_files_on_disk(tmp_path), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS)
+    )
     return [(r.text, r.status) for r in report.docs["README.md"].references if r.kind in kinds]
 
 
@@ -1521,7 +1529,7 @@ def test_a_file_a_runner_runs_that_git_ignores_is_local_only(tmp_path: Path) -> 
     }
     _write(tmp_path, files)
     repo = dataclasses.replace(repo_files_on_disk(tmp_path), ignored_paths=frozenset({"server.js"}))
-    report = build_report(repo, [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(repo, [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS))
     rows = [(r.text, r.status) for r in report.docs["README.md"].references if r.kind == "command"]
     assert rows == [("npm run start", "ok"), ("node server.js", "local_only"), ("node other.js", "not_checked")]
 

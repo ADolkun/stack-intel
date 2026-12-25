@@ -157,9 +157,9 @@ def doc_check(
             {},
             0,
             0,
-            True,
-            [],
-            [_docs_not_configured(config_path)],
+            complete=True,
+            diagnostics=[],
+            limitations=[_docs_not_configured(config_path)],
             docs_configured=False,
             agent_files=agents,
         )

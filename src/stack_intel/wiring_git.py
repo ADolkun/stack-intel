@@ -510,7 +510,7 @@ def hooks_installed(setup: Setup) -> bool:
     return all(_installed(setup.root, hook, marks) for hook in _HOOK_TYPES)
 
 
-def _install_step(setup: Setup, data: dict[object, object], changed: bool) -> None:
+def _install_step(setup: Setup, data: dict[object, object], *, changed: bool) -> None:
     """pre-commit installs the hook types ``default_install_hook_types`` names (only ``pre-commit`` by default);
     the entry needs both its pre-commit and its pre-push hook, in each clone. Only this clone's can be seen, so
     teammates are named when the run changes the file. A run that writes nothing adds no step for a change it
@@ -547,7 +547,7 @@ def _by_hand(setup: Setup, why: str, data: dict[object, object] | None) -> list[
             after=f"init leaves the file to you because {why}.",
         )
     )
-    _install_step(setup, data or {}, True)
+    _install_step(setup, data or {}, changed=True)
     return []
 
 
@@ -585,7 +585,7 @@ def _pre_commit_plan(setup: Setup) -> list[Change]:
     new = _spliced(text, data, at, None)
     if new is None:
         return _by_hand(setup, "init adds to a block-style repos list with no anchor, alias or tag only", data)
-    _install_step(setup, data, True)
+    _install_step(setup, data, changed=True)
     return [Change(PRE_COMMIT_REL, new, "stack-intel's git hooks added")]
 
 
@@ -610,7 +610,7 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
                 )
             )
         changes = [Change(PRE_COMMIT_REL, moved, "stack-intel command updated")]
-    _install_step(setup, data, bool(changes))
+    _install_step(setup, data, changed=bool(changes))
     return changes
 
 

@@ -324,7 +324,7 @@ def _command_statuses(root: Path, files: dict[str, str]) -> list[tuple[str, str]
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(content, encoding="utf-8")
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []})
-    report = build_report(repo_files_on_disk(root), [], [], [], [], True, config)
+    report = build_report(repo_files_on_disk(root), [], [], [], [], frontend_available=True, config=config)
     return [(r.text, r.status) for entry in report.docs.values() for r in entry.references if r.kind == "command"]
 
 
@@ -727,11 +727,13 @@ def test_a_report_focused_on_one_line_spends_the_carry_budget_of_the_lines_befor
         (root / rel).write_text(content, encoding="utf-8")
     repo = repo_files_on_disk(root)
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []})
-    whole = build_report(repo, [], [], [], [], True, config)
+    whole = build_report(repo, [], [], [], [], frontend_available=True, config=config)
     last = whole.docs["README.md"].references[-1]
     assert (last.text, last.status) == ("npm run gone99", "not_checked")
     lines = {"README.md": (range(last.line, last.line + 1),)}
-    focused = DocIndex(root).report(repo, [], [], [], [], True, config, only=["README.md"], lines=lines)
+    focused = DocIndex(root).report(
+        repo, [], [], [], [], frontend_available=True, config=config, only=["README.md"], lines=lines
+    )
     (held,) = [ref for ref in focused.docs["README.md"].references if ref.kind == "command"]
     assert held == last
 
@@ -745,7 +747,9 @@ def test_failures_after_many_fences_that_moved_cost_like_failures_after_fences_t
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []})
     moved = repo_files_on_disk(_many_moves(tmp_path / "moved", 300))
     back = repo_files_on_disk(_many_moves(tmp_path / "back", 300, back=True))
-    scaling_check.assert_costs_like(moved, back, lambda repo: build_report(repo, [], [], [], [], True, config), 2.0)
+    scaling_check.assert_costs_like(
+        moved, back, lambda repo: build_report(repo, [], [], [], [], frontend_available=True, config=config), 2.0
+    )
 
 
 @pytest.mark.parametrize(

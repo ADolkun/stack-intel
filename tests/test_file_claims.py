@@ -65,7 +65,7 @@ def report(
         skill_roots=skill_roots,
     )
     repo = dataclasses.replace(repo_files_on_disk(tmp_path, untracked=untracked), ignored_paths=frozenset(ignored))
-    result = build_report(repo, [], [], [], list(symbols), True, config)
+    result = build_report(repo, [], [], [], list(symbols), frontend_available=True, config=config)
     assert result.complete
     assert result.diagnostics == []
     return result
@@ -858,7 +858,7 @@ def test_a_doc_whose_rule_checks_no_symbols_gets_no_claims(tmp_path: Path) -> No
     for rel, content in {"docs/a.md": "`resolve_workspace` lives in `app/api/accounts.py`.\n", **SOURCES}.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(content, encoding="utf-8")
-    result = build_report(repo_files_on_disk(tmp_path), [], [], [], SYMBOLS, True, config)
+    result = build_report(repo_files_on_disk(tmp_path), [], [], [], SYMBOLS, frontend_available=True, config=config)
     assert [r for r in result.docs["docs/a.md"].references if r.kind == "file_claim"] == []
 
 

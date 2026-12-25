@@ -95,7 +95,7 @@ class Verdict:
     finding: bool
 
 
-ABSENT_VERDICT = Verdict(ABSENT, False)
+ABSENT_VERDICT = Verdict(ABSENT, finding=False)
 
 # doc, line, kind, text, and the occurrence among rows sharing those four.
 Key = tuple[str, int, str, str, int]
@@ -198,7 +198,7 @@ def verdict_rows(references: Iterable[Sequence[Any]], findings: Iterable[Mapping
         if failing[key]:
             failing[key] -= 1
         else:
-            rows.append((*key, Verdict(f["status"], True)))
+            rows.append((*key, Verdict(f["status"], finding=True)))
     keyed: dict[Key, Verdict] = {}
     occurrences: Counter[tuple[str, int, str, str]] = Counter()
     for doc, line, kind, text, verdict in sorted(rows, key=lambda r: (*r[:4], r[4].status)):

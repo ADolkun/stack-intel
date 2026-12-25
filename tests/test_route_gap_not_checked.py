@@ -75,8 +75,8 @@ def verdict(
         UNMOUNTED,
         list(gaps),
         SYMBOLS,
-        True,
-        cfg or doc_config(),
+        frontend_available=True,
+        config=cfg or doc_config(),
         pages=PAGES,
         route_diagnostics=diagnostics,
     )

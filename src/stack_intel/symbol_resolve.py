@@ -337,7 +337,7 @@ def python_signatures(text: str, symbols: Iterable[PySymbol]) -> dict[tuple[int,
     return found
 
 
-def _resolve_base(path: str, module: str, is_package: bool, entry: _PyEntry) -> BaseRef:
+def _resolve_base(path: str, module: str, *, is_package: bool, entry: _PyEntry) -> BaseRef:
     """What a base written as ``path`` in ``module`` names, from the file's own definitions and imports."""
     head, *rest = path.split(".")
     imported = entry.imports.get(head)
@@ -347,7 +347,9 @@ def _resolve_base(path: str, module: str, is_package: bool, entry: _PyEntry) -> 
         # A name the file neither defines nor imports is a builtin; one it binds some other way is unknown.
         return BaseRef(path, external=head not in entry.by_name)
     source_module = (
-        resolve_relative(module, is_package, imported.level, imported.module) if imported.level else imported.module
+        resolve_relative(module, is_package=is_package, level=imported.level, target=imported.module)
+        if imported.level
+        else imported.module
     )
     if source_module is None:
         return BaseRef(path)
@@ -725,7 +727,7 @@ class SymbolIndex:
                 own = dict(members.get(id(symbol), {}))
                 for attr in symbol.instance_attrs:
                     own.setdefault(attr, MemberRec(symbol.line, "variable", instance=True))
-                bases = tuple(_resolve_base(path, module, is_package, entry) for path in symbol.bases)
+                bases = tuple(_resolve_base(path, module, is_package=is_package, entry=entry) for path in symbol.bases)
                 records.append(
                     ClassRec(
                         symbol.name,
@@ -760,7 +762,9 @@ class SymbolIndex:
                     defined[name] = kinds[-1] if once else "ambiguous"
             for local, imported_from in entry.imports.items():
                 module = (
-                    resolve_relative(entry.module, is_package, imported_from.level, imported_from.module)
+                    resolve_relative(
+                        entry.module, is_package=is_package, level=imported_from.level, target=imported_from.module
+                    )
                     if imported_from.level
                     else imported_from.module
                 )

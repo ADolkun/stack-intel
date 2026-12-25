@@ -73,7 +73,7 @@ class ModuleSummary:
     attribute_reads: tuple[AttributeRead, ...]
     exports: tuple[str, ...] | None
 
-    def import_runs(self, lazy_modules: bool) -> tuple[ImportRun, ...]:
+    def import_runs(self, *, lazy_modules: bool) -> tuple[ImportRun, ...]:
         return self.runs_lazy if lazy_modules else self.runs_eager
 
 
@@ -89,7 +89,7 @@ def summarize(mod: PyModule, scope: ModuleScope) -> ModuleSummary:
     )
 
 
-def extractor(reader: str, name: str, is_package: bool) -> str:
+def extractor(reader: str, name: str, *, is_package: bool) -> str:
     return f"{reader} {name} {int(is_package)}"
 
 
@@ -141,7 +141,10 @@ class ModuleRecord:
         with self._lock:
             if self._scope is None:
                 name, is_package = self.name, self.is_package
-                self._scope = ModuleScope(self, lambda level, target: resolve_relative(name, is_package, level, target))
+                self._scope = ModuleScope(
+                    self,
+                    lambda level, target: resolve_relative(name, is_package=is_package, level=level, target=target),
+                )
             return self._scope
 
     def summary(self, mod: CachedModule) -> ModuleSummary | None:
@@ -220,7 +223,7 @@ class ModuleCache:
     def usable(self) -> bool:
         return self.store.state != "off"
 
-    def module(self, file: SourceFile, name: str, is_package: bool, text: str, digest: str) -> PyModule:
+    def module(self, file: SourceFile, name: str, *, is_package: bool, text: str, digest: str) -> PyModule:
         key = (name, is_package, digest)
         record = self._by_key.get(key)
         if record is None:
@@ -275,7 +278,7 @@ class ModuleCache:
 
     def _load_summary(self, key: _Key) -> ModuleSummary | None:
         name, is_package, digest = key
-        data = self.store.get(extractor(SUMMARY, name, is_package), digest)
+        data = self.store.get(extractor(SUMMARY, name, is_package=is_package), digest)
         if data is None:
             return None
         try:
@@ -290,10 +293,10 @@ class ModuleCache:
             data = _encode(ModuleSummary, summary, _Nodes(None))
         except _ENCODE_ERRORS:
             return
-        self.store.put(extractor(SUMMARY, record.name, record.is_package), record.digest, data)
+        self.store.put(extractor(SUMMARY, record.name, is_package=record.is_package), record.digest, data)
 
     def _load_analysis(self, record: ModuleRecord) -> ModuleAnalysis | None:
-        data = self.store.get(extractor(ANALYSIS, record.name, record.is_package), record.digest)
+        data = self.store.get(extractor(ANALYSIS, record.name, is_package=record.is_package), record.digest)
         if data is None:
             return None
         try:
@@ -314,7 +317,7 @@ class ModuleCache:
             data = _encode(_ANALYSIS, (analysis.facts, analysis.escape_args, analysis.scopes), _Nodes(record.tree))
         except _ENCODE_ERRORS:
             return
-        self.store.put(extractor(ANALYSIS, record.name, record.is_package), record.digest, data)
+        self.store.put(extractor(ANALYSIS, record.name, is_package=record.is_package), record.digest, data)
 
 
 class Unstorable(Exception):

@@ -144,7 +144,7 @@ def _cargo_go(base: Path, config: Any, env: Mapping[str, str], failures: list[st
     analysed, ran = base / "analysed", base / "ran"
     _write(analysed, files)
     _write(ran, files)
-    report = build_report(repo_files_on_disk(analysed), [], [], [], [], True, config)
+    report = build_report(repo_files_on_disk(analysed), [], [], [], [], frontend_available=True, config=config)
     checked = 0
     for doc, entry in sorted(report.docs.items()):
         for ref in entry.references:
@@ -181,7 +181,7 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
     analysed, ran = base / "analysed", base / "ran"
     _write(analysed, files)
     _write(ran, files)
-    report = build_report(repo_files_on_disk(analysed), [], [], [], [], True, config)
+    report = build_report(repo_files_on_disk(analysed), [], [], [], [], frontend_available=True, config=config)
     checked = 0
     for doc, entry in sorted(report.docs.items()):
         for ref in entry.references:
@@ -221,7 +221,7 @@ def _layouts(base: Path, layouts: tuple[Layout, ...], config: Any, env: Mapping[
     ran = 0
     for index, layout in enumerate(layouts):
         root = write_layout(base / str(index), layout)
-        report = build_report(list_repo_files(root), [], [], [], [], True, config)
+        report = build_report(list_repo_files(root), [], [], [], [], frontend_available=True, config=config)
         verdicts = sorted(
             (ref.text, ref.status) for ref in report.docs["README.md"].references if ref.kind == "command"
         )

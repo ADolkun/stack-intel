@@ -428,9 +428,9 @@ def report_of(
         [],
         list(gaps),
         [],
-        True,
-        doc_config(),
-        list(extra),
+        frontend_available=True,
+        config=doc_config(),
+        extra_problems=list(extra),
         pages=NoPages(),
         route_diagnostics=diagnostics,
     )

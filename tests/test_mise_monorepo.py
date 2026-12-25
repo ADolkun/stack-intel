@@ -208,7 +208,9 @@ def _verdicts(tmp_path: Path, files: Mapping[str, str], cases: list[tuple[str, s
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(
+        repo_files_on_disk(tmp_path), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS)
+    )
     by_line = {r.line: r.status for r in report.docs["README.md"].references if r.kind == "command"}
     return {case: by_line[2 * index + 1] for index, case in enumerate(cases)}
 

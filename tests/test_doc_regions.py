@@ -275,7 +275,7 @@ def report_for(root: Path, files: dict[str, str], *, generated: Generated | None
     if generated is not None:
         cfg = dataclasses.replace(cfg, generated=generated)
     repo = repo_files_on_disk(root)
-    return DocIndex(root).report(repo, [], [], [], [], True, cfg, pages=NoPages())
+    return DocIndex(root).report(repo, [], [], [], [], frontend_available=True, config=cfg, pages=NoPages())
 
 
 def region_refs(report: DocReport, doc: str = "AGENTS.md") -> list[Reference]:

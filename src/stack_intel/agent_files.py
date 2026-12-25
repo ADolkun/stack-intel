@@ -211,7 +211,7 @@ def _check_globs(
 
 
 def _check_rule(
-    rel: str, text: str, checkout: _Checkout, strict: bool, findings: list[Finding]
+    rel: str, text: str, checkout: _Checkout, *, strict: bool, findings: list[Finding]
 ) -> tuple[str, ...] | None:
     """The rule's globs for the instruction map: None when they cannot be read."""
     read = parse_frontmatter(text, claude=True)
@@ -340,7 +340,9 @@ def _check_paths_as_text(
     return None
 
 
-def _check_subagent(rel: str, text: str, first_by_name: dict[str, str], strict: bool, findings: list[Finding]) -> None:
+def _check_subagent(
+    rel: str, text: str, first_by_name: dict[str, str], *, strict: bool, findings: list[Finding]
+) -> None:
     read = parse_frontmatter(text, claude=True)
     if read.error is not None:
         # Without a `name:` line the file is documentation, which Claude Code never loads as a subagent.
@@ -383,7 +385,7 @@ def _check_subagent(rel: str, text: str, first_by_name: dict[str, str], strict: 
         first_by_name[name] = rel
 
 
-def _check_instructions(rel: str, text: str, checkout: _Checkout, strict: bool, findings: list[Finding]) -> None:
+def _check_instructions(rel: str, text: str, checkout: _Checkout, *, strict: bool, findings: list[Finding]) -> None:
     meta = parse_frontmatter(text, claude=False).meta
     if meta is None:
         return
@@ -503,13 +505,15 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
         read.append(file)
         text = read_text(repo_root, rel, findings)
         stem = rel[len(RULES_DIR) + 1 : -len(".md")]
-        rule_paths[stem] = None if text is None else _check_rule(rel, text, checkout, agents.strict, findings)
+        rule_paths[stem] = (
+            None if text is None else _check_rule(rel, text, checkout, strict=agents.strict, findings=findings)
+        )
 
     first_by_name: dict[str, str] = {}
     for rel in _files_under(AGENTS_DIR, visible, ".md"):
         read.append(rel)
         if (text := read_text(repo_root, rel, findings)) is not None:
-            _check_subagent(rel, text, first_by_name, agents.strict, findings)
+            _check_subagent(rel, text, first_by_name, strict=agents.strict, findings=findings)
 
     strict = agents.strict
     read += agent_skills.check_root(
@@ -523,7 +527,7 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
     for rel in _files_under(INSTRUCTIONS_DIR, visible, INSTRUCTIONS_SUFFIX):
         read.append(rel)
         if (text := read_text(repo_root, rel, findings)) is not None:
-            _check_instructions(rel, text, checkout, agents.strict, findings)
+            _check_instructions(rel, text, checkout, strict=agents.strict, findings=findings)
     for rel in _files_under(COPILOT_AGENTS_DIR, visible, ".md"):
         read.append(rel)
         if (text := read_text(repo_root, rel, findings)) is not None:
@@ -536,7 +540,8 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
             functools.partial(
                 agent_json.check_copilot_mcp,
                 hidden=agent_json.hides_copilot_mcp(
-                    repo_root, agent_json.CLAUDE_MCP in visible or agent_json.CLAUDE_MCP in files.dirs
+                    repo_root,
+                    claude_mcp_visible=agent_json.CLAUDE_MCP in visible or agent_json.CLAUDE_MCP in files.dirs,
                 ),
             ),
         ),

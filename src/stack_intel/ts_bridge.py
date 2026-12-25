@@ -439,7 +439,7 @@ def _runtime_probe_key(runtime: str, directory: Path) -> ProbeKey | None:
 
 
 def _probe_runtime(
-    runtime: str, where: str, env_chosen: bool, run: Callable[..., Any], directory: Path
+    runtime: str, where: str, *, env_chosen: bool, run: Callable[..., Any], directory: Path
 ) -> tuple[RuntimeProbe | None, ToolchainProblem | None]:
     """(probe, problem) for ``runtime`` run in ``directory``; ``where`` is how a problem names it."""
     # Only the real subprocess.run is cached, so injected fakes stay deterministic.
@@ -453,7 +453,7 @@ def _probe_runtime(
             return cached[0], None
         if failed is not None and time.monotonic() - failed[0] < FAILED_PROBE_TTL_S:
             return failed[1], failed[2]
-    probe, problem = _run_runtime_probe(runtime, where, env_chosen, directory, run)
+    probe, problem = _run_runtime_probe(runtime, where, env_chosen=env_chosen, directory=directory, run=run)
     if key is not None:
         with _runtime_probes_lock:
             if problem is None and probe is not None:
@@ -465,6 +465,7 @@ def _probe_runtime(
 
 def _choose_runtime(
     candidates: list[str],
+    *,
     env_chosen: bool,
     raw: str,
     run: Callable[..., Any],
@@ -481,11 +482,11 @@ def _choose_runtime(
     first: tuple[str, RuntimeProbe | None, ToolchainProblem | None] | None = None
     for found in candidates:
         where = _env_label(NODE_ENV, raw, found) if env_chosen else found
-        probe, problem = _probe_runtime(found, where, env_chosen, run, NEUTRAL_DIR)
+        probe, problem = _probe_runtime(found, where, env_chosen=env_chosen, run=run, directory=NEUTRAL_DIR)
         if problem is None:
             return found, found, probe, None
         if not env_chosen and directory != NEUTRAL_DIR:
-            probe, problem = _probe_runtime(found, where, env_chosen, run, directory)
+            probe, problem = _probe_runtime(found, where, env_chosen=env_chosen, run=run, directory=directory)
             if problem is None:
                 return found, _executable(found, probe), probe, None
         if first is None:
@@ -509,7 +510,7 @@ def _probe_environment() -> dict[str, str]:
 
 
 def _run_runtime_probe(
-    runtime: str, where: str, env_chosen: bool, directory: Path, run: Callable[..., Any]
+    runtime: str, where: str, *, env_chosen: bool, directory: Path, run: Callable[..., Any]
 ) -> tuple[RuntimeProbe | None, ToolchainProblem | None]:
     """Ask the binary which runtime and version it is, and check the minimum.
 
@@ -681,7 +682,11 @@ def find_toolchain(
     """
     candidates, runtime_source, runtime_problem = _find_runtime(env, which, repo_root)
     found, runtime, probe, probe_problem = _choose_runtime(
-        candidates, runtime_source == "env", env.get(NODE_ENV, ""), run, probe_directory(repo_root, frontend_root)
+        candidates,
+        env_chosen=runtime_source == "env",
+        raw=env.get(NODE_ENV, ""),
+        run=run,
+        directory=probe_directory(repo_root, frontend_root),
     )
     ts_dir, source, raw = _typescript_dir(env, repo_root)
     if source == "helper" and inside_repository(ts_dir, repo_root):

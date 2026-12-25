@@ -64,7 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, override
 
-from stack_intel import fact_store, problems, toolchain_pins
+from stack_intel import fact_store, library_capture, problems, toolchain_pins
 from stack_intel.backend_model import (
     NO_INCLUDE_MODEL,
     CapturedEndpoint,
@@ -282,8 +282,6 @@ def recorded_inputs(repo_root: Path, backend: BackendConfig) -> Recorded:
 
 @functools.lru_cache(maxsize=8)
 def _recorded_inputs(path: Path, repo_root: Path, _mtime_ns: int, _size: int) -> Recorded:
-    from stack_intel import library_capture
-
     try:
         data = library_capture.read(path, repo_root)
     except OSError, UnicodeDecodeError, CaptureFormatError:
@@ -1045,7 +1043,13 @@ def stale_limitation(reason: str, fix: str = FIX) -> Problem:
 
 
 def stale(backend: BackendConfig, reason: str, fix: str = FIX) -> CapturedApp:
-    return CapturedApp(backend.app, True, (), (stale_limitation(reason, fix),), stale=f"{reason}: {fix}")
+    return CapturedApp(
+        backend.app,
+        redirect_slashes=True,
+        routes=(),
+        limitations=(stale_limitation(reason, fix),),
+        stale=f"{reason}: {fix}",
+    )
 
 
 def _library(route: AppRoute, versions: dict[str, str]) -> Library:
@@ -1116,8 +1120,6 @@ class NoTable:
 
 def read_capture(repo_root: Path, capture: CaptureConfig) -> LibraryCapture | NoTable:
     """The capture file, or why there is no table to read."""
-    from stack_intel import library_capture
-
     try:
         data = library_capture.read(repo_root / capture.file, repo_root)
     except FileNotFoundError:

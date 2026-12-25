@@ -149,7 +149,7 @@ def _report(tmp_path: Path, files: Mapping[str, str], links: Mapping[str, str] |
     repo = repo_files_on_disk(tmp_path)
     linked = frozenset(links or ())
     repo = dataclasses.replace(repo, files=repo.files | linked, tracked=repo.tracked | linked)
-    report = build_report(repo, [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(repo, [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS))
     assert report.diagnostics == []
     return report
 
@@ -392,7 +392,7 @@ def test_what_the_listing_does_not_show_is_never_missing(
     """Each layout's commands succeed with the real tools (``tests/command_oracle.py``)."""
     hermetic_git(monkeypatch, tmp_path / "home")
     root = write_layout(tmp_path, layout)
-    report = build_report(list_repo_files(root), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(list_repo_files(root), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS))
     assert report.diagnostics == []
     assert sorted(_verdicts(report, "README.md")) == sorted(layout.verdicts)
 
@@ -469,7 +469,7 @@ def test_an_absent_target_git_ignores_is_local_only(tmp_path: Path) -> None:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf-8")
     repo = dataclasses.replace(repo_files_on_disk(tmp_path), ignored_paths=frozenset({"src/bin/schema.rs"}))
-    report = build_report(repo, [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(repo, [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS))
     assert sorted(_verdicts(report, "README.md")) == [
         ("cargo run --bin schema", "local_only"),
         ("cargo run --example gone", "unresolved"),

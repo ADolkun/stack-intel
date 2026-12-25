@@ -139,7 +139,7 @@ class RepoModules:
                 file = _File(found.module, found.source, found.source.path.name == "__init__.py", found.words)
                 by_name.setdefault(found.module, []).append(file)
             elif found.words is not None:
-                loose.append(_File("", found.source, False, found.words))
+                loose.append(_File("", found.source, is_package=False, words=found.words))
         self._files = {name: files[0] for name, files in by_name.items() if len(files) == 1}
         self._shared = {name: tuple(files) for name, files in by_name.items() if len(files) > 1}
         known: set[str] = set()
@@ -244,7 +244,10 @@ class RepoModules:
         held = self._scopes.get(file.key)
         if held is not None and held[0] is module:
             return held[1]
-        scope = ModuleScope(module, lambda level, target: resolve_relative(file.name, file.is_package, level, target))
+        scope = ModuleScope(
+            module,
+            lambda level, target: resolve_relative(file.name, is_package=file.is_package, level=level, target=target),
+        )
         self._scopes[file.key] = (module, scope)
         return scope
 
@@ -277,7 +280,9 @@ class RepoModules:
     def resolve_import(self, module: str, level: int, target: str | None) -> str | None:
         """Absolute module that ``from <level dots><target> import ...`` in ``module`` reads."""
         file = self._files.get(module)
-        return resolve_relative(module, file.is_package if file is not None else False, level, target)
+        return resolve_relative(
+            module, is_package=file.is_package if file is not None else False, level=level, target=target
+        )
 
     def scope(self, name: str) -> ModuleScope:
         file = self._files[name]

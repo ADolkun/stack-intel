@@ -47,9 +47,14 @@ severity: error
 message: 'Section banner. Delete it; if the file needs sections, split the module.'
 rule:
   kind: comment
-  regex: '^(//|/\*+)\s*([-=─━═*~_]{3,}|/{4,}|.*[-=─━═*~_]{4,}\s*(\*+/)?$)'
+  # A box-drawing line or `--` needs only two signs before a title; other pairs open prose (`// == is loose`).
+  # One space at most before `--`: further in, it marks an item of a list.
+  regex: '^(//|/\*+)(\s*([-=─━═*~_]{3,}|/{4,}|[─━═]{2,}(\s|\*+/|$)|.*[-=─━═*~_]{4,}\s*(\*+/)?$)| ?--\s+[^-\s*])'
   not:
-    regex: '^//\s*[-=]+(\s+[-=]+)+\s*$'
+    any:
+      - regex: '^//\s*[-=]+(\s+[-=]+)+\s*$'
+      # A sentence that wraps before `--`.
+      - regex: '^(//|/\*+) ?--\s.*[.!?]["''`)\]]*\s*(\*+/)?$'
 ---
 id: change-marker-js
 language: tsx

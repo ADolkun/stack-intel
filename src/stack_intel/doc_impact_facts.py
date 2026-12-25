@@ -40,7 +40,7 @@ from stack_intel.code_paths import (
     read_file_bytes,
     split_source_lines,
 )
-from stack_intel.definition_files import is_definition_file
+from stack_intel.definition_files import Unreadable, is_definition_file, toml_from_bytes
 from stack_intel.git_history import FileChange
 
 if TYPE_CHECKING:
@@ -483,7 +483,6 @@ def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]
     ``make`` or ``mise``), None for any other file. ``complete`` is False when the file may define more
     than the reader sees.
     """
-    from stack_intel.definition_files import Unreadable
     from stack_intel.make_targets import MAKEFILE_NAMES, make_targets_from_bytes
     from stack_intel.mise_tasks import config_file, mise_file_from_bytes
     from stack_intel.package_manifest import package_scripts_from_bytes
@@ -518,8 +517,6 @@ def touches_cargo_or_go(path: str) -> bool:
 
 
 def _toml(rel: str, data: bytes | None) -> dict[str, Any]:
-    from stack_intel.definition_files import toml_from_bytes
-
     parsed = toml_from_bytes(rel, data) if data is not None else None
     return parsed if isinstance(parsed, dict) else {}
 
@@ -716,7 +713,6 @@ def _changed_declarations(rel: str, before: bytes | None, after: bytes | None) -
 
 def _runner_declarations(rel: str, data: bytes | None) -> dict[str, object] | None:
     """The names a justfile or Taskfile declares, {} for no file, None for one the reader cannot read."""
-    from stack_intel.definition_files import Unreadable
     from stack_intel.just_recipes import is_just_file, just_file_from_bytes
     from stack_intel.task_tasks import task_file_from_bytes
 

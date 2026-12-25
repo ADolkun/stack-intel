@@ -344,23 +344,23 @@ def _shape(response: Mapping[str, Any]) -> None:
     that valid JSON of another shape is a failed engine and no error of this module.
     """
 
-    def need(ok: bool, what: str, value: object) -> None:
+    def need(*, ok: bool, what: str, value: object) -> None:
         if not ok:
             detail = f"the helper's answer is not one this version reads: {what} is {value!r:.60}"
             raise EngineProblem("engine_failed", detail, FIX_NONE)
 
     def text(value: object, what: str, *, optional: bool = True) -> None:
-        need(isinstance(value, str) or (optional and value is None), what, value)
+        need(ok=isinstance(value, str) or (optional and value is None), what=what, value=value)
 
     def whole(value: object, what: str, least: int = 0) -> None:
-        need(type(value) is int and value >= least, what, value)
+        need(ok=type(value) is int and value >= least, what=what, value=value)
 
     def listed(value: object, what: str) -> list[Any]:
-        need(isinstance(value, list), what, value)
+        need(ok=isinstance(value, list), what=what, value=value)
         return cast("list[Any]", value)
 
     def mapping(value: object, what: str) -> Mapping[str, Any]:
-        need(isinstance(value, Mapping), what, value)
+        need(ok=isinstance(value, Mapping), what=what, value=value)
         return cast("Mapping[str, Any]", value)
 
     def definition(value: object, what: str) -> None:
@@ -381,7 +381,7 @@ def _shape(response: Mapping[str, Any]) -> None:
         for group in listed(response.get("groups"), "groups"):
             found = mapping(group, "a group")
             for index in listed(found.get("candidates"), "a group's candidates"):
-                need(index is None or type(index) is int, "a group's candidate", index)
+                need(ok=index is None or type(index) is int, what="a group's candidate", value=index)
             definition(found.get("definition"), "a group's definition")
     if status != "ok":
         return
@@ -402,17 +402,19 @@ def _shape(response: Mapping[str, Any]) -> None:
                     and row[2] in _ROW_VERDICTS
                     and (key != "others" or (isinstance(row[6], str) and row[6] != ""))
                 )
-                need(ok, "a site", row)
+                need(ok=ok, what="a site", value=row)
         for alias in listed(entry.get("aliases"), "a file's aliases"):
             ok = isinstance(alias, list) and len(alias) == 2 and isinstance(alias[0], str) and type(alias[1]) is int
-            need(ok and alias[1] >= 0, "an alias", alias)
+            need(ok=ok and alias[1] >= 0, what="an alias", value=alias)
         whole(entry.get("comments"), "a file's comments")
         whole(entry.get("foreign"), "a file's foreign")
     for owner in listed(response.get("owners"), "owners"):
         found = mapping(owner, "an owner")
         text(found.get("file"), "an owner's file")
         text(found.get("container"), "an owner's container")
-        need(found.get("line") is None or type(found["line"]) is int, "an owner's line", found.get("line"))
+        need(
+            ok=found.get("line") is None or type(found["line"]) is int, what="an owner's line", value=found.get("line")
+        )
     for caller in listed(response.get("callers"), "callers"):
         found = mapping(caller, "a caller")
         text(found.get("name"), "a caller's name", optional=False)
@@ -430,7 +432,7 @@ def _shape(response: Mapping[str, Any]) -> None:
             and isinstance(row[3], str)
             and isinstance(row[4], bool)
         )
-        need(ok, "a reference", row)
+        need(ok=ok, what="a reference", value=row)
     for key in ("outside", "symbol_batches", "package_files"):
         whole(response.get(key), key)
 
@@ -459,7 +461,7 @@ class _Reply:
         path = str(file).replace(os.sep, "/")
         return path[len(self.prefix) :] if path.startswith(self.prefix) else None
 
-    def owner(self, index: int, related: bool) -> str:
+    def owner(self, index: int, *, related: bool) -> str:
         owners = self.response["owners"]
         found = owners[index] if 0 <= index < len(owners) else {}
         file = self.rel(found.get("file")) if found.get("file") else None
@@ -745,7 +747,9 @@ def _conclude(
             raise EngineProblem("engine_failed", str(response.get("detail")), fix)
         if status != "ok" or target is None:
             raise EngineProblem("engine_failed", f"the helper answered with status {status!r}", FIX_NONE)
-        proven, unspelled = _prove(reply, target, view, deadline, _declares_packages(root, frontend_root))
+        proven, unspelled = _prove(
+            reply, target, view, deadline, declares_packages=_declares_packages(root, frontend_root)
+        )
     except LspTimeout:
         problem = EngineProblem(
             "engine_timeout", f"the helper was stopped at the {deadline_s:g} s deadline", FIX_TIMEOUT
@@ -913,7 +917,7 @@ def _ambiguous(reply: _Reply, options: Sequence[nav.Candidate]) -> tuple[nav.Can
 
 
 def _prove(
-    reply: _Reply, target: nav.Target, view: nav.View, deadline: _Deadline, declares_packages: bool
+    reply: _Reply, target: nav.Target, view: nav.View, deadline: _Deadline, *, declares_packages: bool
 ) -> tuple[dict[str, Any], tuple[nav.Site, ...]]:
     """(the fields of a proven answer, the compiler's references where the helper named no site).
     Raises ``EngineProblem`` for a site that is no whole word where the file is read here and for a
@@ -963,7 +967,7 @@ def _prove(
             key = _VERDICTS[verdict]
         groups.setdefault(key, []).append(site)
         if key[1] in owners:
-            owners[key[1]][reply.owner(owner, bool(flags & FLAG_LISTED) and verdict == "override")] += 1
+            owners[key[1]][reply.owner(owner, related=bool(flags & FLAG_LISTED) and verdict == "override")] += 1
 
     def check(rel: str, entry: _File, position: Position, written: Collection[Position], word: str) -> None:
         line, column = position

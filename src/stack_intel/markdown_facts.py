@@ -972,7 +972,9 @@ class _Collector:
             if run and "".join(run).strip():
                 text = "".join(run)
                 self.text_runs.append(TextRun(text, run_line, context))
-                self.host_cues.extend((run_line, HostCue(host, False)) for host in prose_hosts_before_method(text))
+                self.host_cues.extend(
+                    (run_line, HostCue(host, whole_top_section=False)) for host in prose_hosts_before_method(text)
+                )
             run.clear()
 
         for index, (child, line) in enumerate(zip(children, lines, strict=True)):
@@ -1012,7 +1014,8 @@ class _Collector:
                     )
                 )
                 self.host_cues.extend(
-                    (line, HostCue(host, False)) for host in span_host_before_method(around.lead, child.content)
+                    (line, HostCue(host, whole_top_section=False))
+                    for host in span_host_before_method(around.lead, child.content)
                 )
             elif kind == "image":
                 self.links.append(Link(str(child.attrGet("src") or ""), "image", line, context))

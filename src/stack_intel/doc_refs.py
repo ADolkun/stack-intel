@@ -36,7 +36,16 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
-from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, generated_record, git_history, timings
+from stack_intel import (
+    agent_json,
+    app_routes,
+    doc_generate,
+    doc_regions,
+    doc_universe,
+    generated_record,
+    git_history,
+    timings,
+)
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.bun_declared import BunDeclaration, bun_declarations_from_bytes
 from stack_intel.cargo_manifest import CargoFile, cargo_file_from_bytes
@@ -195,7 +204,7 @@ class Loaded(NamedTuple):
     symbols: bool
 
 
-EVERYTHING = Loaded(True, True)
+EVERYTHING = Loaded(routes=True, symbols=True)
 
 
 class NotLoaded(Exception):
@@ -561,11 +570,11 @@ class DocIndex:
         with self._lock:
             entry = self._words.get(rel)
             if entry is None or entry.stamp != stamp:
-                self._words[rel] = _Entry(stamp, False, None, words, ())
+                self._words[rel] = _Entry(stamp, racy=False, digest=None, value=words, problems=())
             if words.top is not None and posixpath.basename(rel) == "__init__.py":
                 bound = self._bindings.get(rel)
                 if bound is None or bound.stamp != stamp:
-                    self._bindings[rel] = _Entry(stamp, False, None, words.top.names, ())
+                    self._bindings[rel] = _Entry(stamp, racy=False, digest=None, value=words.top.names, problems=())
 
     def _prefetch(self, docs: Iterable[str], code: Iterable[str]) -> None:
         """Loads a report's docs and code words ahead of its walk. The walk
@@ -662,6 +671,7 @@ class DocIndex:
         unmounted_routes: Iterable[Mapping[str, Any]],
         route_limitations: Iterable[Mapping[str, Any]],
         symbols: Iterable[Any],
+        *,
         frontend_available: bool,
         config: DocRefsConfig,
         extra_problems: Sequence[Problem] = (),
@@ -669,7 +679,6 @@ class DocIndex:
         only: Collection[str] | None = None,
         route_diagnostics: Iterable[Mapping[str, Any]] = (),
         routes_error: str | None = None,
-        *,
         lines: Mapping[str, Sequence[range]] | None = None,
         loaded: Loaded = EVERYTHING,
         hints: bool = True,
@@ -719,9 +728,9 @@ class DocIndex:
                 routes_error,
                 lines,
                 loaded,
-                prose_commands,
-                untracked_pages,
-                route_refs,
+                prose_commands=prose_commands,
+                untracked_pages=untracked_pages,
+                route_refs=route_refs,
             )
             self._report_words.clear()
             try:
@@ -729,11 +738,11 @@ class DocIndex:
                     self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
                 report = run.build(
                     tuple(route_limitations),
-                    frontend_available,
-                    [*extra_problems, *page_set.problems],
-                    hints,
-                    index_problems,
-                    frontend_cause,
+                    frontend_available=frontend_available,
+                    extra_problems=[*extra_problems, *page_set.problems],
+                    hints=hints,
+                    index_problems=index_problems,
+                    frontend_cause=frontend_cause,
                 )
             finally:
                 self._report_words.clear()
@@ -1124,6 +1133,7 @@ class _Run:
         routes_error: str | None = None,
         lines: Mapping[str, Sequence[range]] | None = None,
         loaded: Loaded = EVERYTHING,
+        *,
         prose_commands: bool = False,
         untracked_pages: Sequence[FrontendPage] = (),
         route_refs: bool = True,
@@ -1487,8 +1497,6 @@ class _Run:
         mount's may hide a dynamic part. A StaticFiles mount is left out because it adds no route and an
         SPA served from `/` would otherwise take every path and method; `_static_files_mounts` has it.
         """
-        from stack_intel import app_routes
-
         return tuple(
             str(lim["prefix"])
             for lim in route_limitations
@@ -1503,8 +1511,6 @@ class _Run:
         refuses to list through. A captured app's are left to `_captured_mounts` and the stale-capture
         verdict.
         """
-        from stack_intel import app_routes
-
         return tuple(
             gap
             for gap in (*route_limitations, *self.route_diagnostics)
@@ -1528,6 +1534,7 @@ class _Run:
     def build(
         self,
         route_limitations: tuple[Mapping[str, Any], ...],
+        *,
         frontend_available: bool,
         extra_problems: Sequence[Problem],
         hints: bool = True,
@@ -2096,7 +2103,7 @@ class _Run:
                     continue
                 draft = self.commands.command(doc, mentions[0], line, "allow")
                 if draft is not None:
-                    out.append(self._allowed(draft, mentions[0], prefix))
+                    out.append(self._allowed(draft, mentions[0], prefix=prefix))
         return out
 
     def _unproven_in_skill(self, doc: str, drafts: Sequence[Draft]) -> None:
@@ -2112,7 +2119,7 @@ class _Run:
             draft.pending = ()
             draft.set("not_checked", "a skill may describe another project", checked=False)
 
-    def _allowed(self, draft: Draft, mention: CommandMention, prefix: bool) -> Draft:
+    def _allowed(self, draft: Draft, mention: CommandMention, *, prefix: bool) -> Draft:
         """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that
         starts a defined name is not proven. A namespaced name counts: ``task db:*`` allows
         ``db:migrate``.
@@ -2317,6 +2324,7 @@ def build_report(
     unmounted_routes: Iterable[Mapping[str, Any]],
     route_limitations: Iterable[Mapping[str, Any]],
     symbols: Iterable[Any],
+    *,
     frontend_available: bool,
     config: DocRefsConfig,
     extra_problems: Sequence[Problem] = (),
@@ -2324,7 +2332,15 @@ def build_report(
 ) -> DocReport:
     """One report with a throwaway cache (tests and one-shot callers)."""
     return DocIndex(repo.repo_root).report(
-        repo, routes, unmounted_routes, route_limitations, symbols, frontend_available, config, extra_problems, pages
+        repo,
+        routes,
+        unmounted_routes,
+        route_limitations,
+        symbols,
+        frontend_available=frontend_available,
+        config=config,
+        extra_problems=extra_problems,
+        pages=pages,
     )
 
 

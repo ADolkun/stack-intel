@@ -476,7 +476,7 @@ def _imported_by_call(node: ast.Call, imports: Mapping[str, Import]) -> str | No
     if dotted.endswith("__import__") or len(literals) < 2 or literals[1] is None:
         return None
     rest = named.lstrip(".")
-    return resolve_relative(literals[1], True, len(named) - len(rest), rest or None)
+    return resolve_relative(literals[1], is_package=True, level=len(named) - len(rest), target=rest or None)
 
 
 @dataclass(frozen=True)

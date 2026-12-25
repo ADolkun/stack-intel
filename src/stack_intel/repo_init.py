@@ -231,14 +231,14 @@ def _resolve(repo_root: Path | None) -> tuple[Path, Config | None]:
     return root, existing
 
 
-def _detected(state: _Run, verbose: bool) -> list[init_output.Table]:
+def _detected(state: _Run, *, verbose: bool) -> list[init_output.Table]:
     return init_output.detected_tables(state.rows, state.base, verbose=verbose)
 
 
-def _tables_block(state: _Run, verbose: bool) -> list[str]:
+def _tables_block(state: _Run, *, verbose: bool) -> list[str]:
     """``Detected`` for a fresh run, ``Using`` the kept config, with what detection found that it lacks."""
     if state.existing is None:
-        return init_output.tables_block("Detected", _detected(state, verbose))
+        return init_output.tables_block("Detected", _detected(state, verbose=verbose))
     tables, state.suggested = init_output.kept_tables(state.rows, state.existing, state.base, verbose=verbose)
     return init_output.tables_block(f"Using {state.existing.display}", tables)
 
@@ -268,7 +268,7 @@ def _confirm() -> bool:
     return _input("Write these files? [Y/n] ").lower() in ("", "y", "yes")
 
 
-def _questions(state: _Run, verbose: bool) -> None:
+def _questions(state: _Run, *, verbose: bool) -> None:
     """A question for each left-out row with candidates, detector by detector. A pick is proven from then on, and
     the detectors after its own run again against it, so what they prove only beside it (a frontend client
     beside the backend) is in the same run. Each pick is followed by the row it made and the later rows it
@@ -277,7 +277,7 @@ def _questions(state: _Run, verbose: bool) -> None:
     stage = 0
     while stage < len(state.stages):
         rows = list(state.stages[stage])
-        before = _detected(state, verbose)
+        before = _detected(state, verbose=verbose)
         picked = False
         for index, row in enumerate(rows):
             finding = row.finding
@@ -293,7 +293,7 @@ def _questions(state: _Run, verbose: bool) -> None:
         elif picked:
             state.stages = (*state.stages[:stage], tuple(rows))
         if picked:
-            changed = [table for table in _detected(state, verbose) if table not in before]
+            changed = [table for table in _detected(state, verbose=verbose) if table not in before]
             _emit(init_output.tables_block("With your choice", changed))
         stage += 1
 
@@ -341,7 +341,7 @@ def _watch(state: _Run, setup: repo_wiring.Setup, piece: repo_wiring.Piece) -> G
         state.unsettled.add(piece.name)
 
 
-def _plan(state: _Run, skip: set[str], add: set[str], writing: bool) -> repo_wiring.Setup:
+def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_wiring.Setup:
     """The version record and the config file, then every piece this run sets up or brings up to date."""
     existing = state.existing
     config = existing or repo_shape.proposal(state.rows, state.base)
@@ -392,7 +392,7 @@ def _plan(state: _Run, skip: set[str], add: set[str], writing: bool) -> repo_wir
         # Nothing was detected and no piece wrote: a record alone would set nothing up.
         setup.pending.clear()
     if CONFIG_REL in setup.pending and existing is None:
-        state.left_out = [_left_out_step(state, row, writing) for row in state.rows if _has_candidates(row)]
+        state.left_out = [_left_out_step(state, row, written=writing) for row in state.rows if _has_candidates(row)]
     if writing and (step := wiring_json.copilot_step(setup)) is not None:
         setup.next_steps.append(step)
     return setup
@@ -402,7 +402,7 @@ def _has_candidates(row: Row[Any]) -> bool:
     return isinstance(row.finding, LeftOut) and bool(row.finding.candidates)
 
 
-def _left_out_step(state: _Run, row: Row[Any], written: bool) -> Item:
+def _left_out_step(state: _Run, row: Row[Any], *, written: bool) -> Item:
     """What a table left out of the config costs and how it comes back: the config holds its candidates as
     comments, and a later run proves what depends on it against the config's table.
     """
@@ -443,7 +443,7 @@ def _writes(setup: repo_wiring.Setup) -> list[doc_sync.Plan]:
 
 
 def _files(
-    state: _Run, setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan], heading: str, verbose: bool
+    state: _Run, setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan], heading: str, *, verbose: bool
 ) -> list[str]:
     """The files the run writes, or what it says when there are none."""
     if not plans:
@@ -557,7 +557,7 @@ def _check_written(root: Path) -> _Check:
     return _Check(_first_check(root, file), _launcher(config), missing=missing)
 
 
-def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, wrote: bool) -> list[Item]:
+def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool) -> list[Item]:
     """The left-out tables, fixing the problems and committing, when they apply, then the steps the pieces added."""
     from stack_intel import doc_check
 
@@ -596,7 +596,7 @@ def _report(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool
         if isinstance(check.checked, doc_check.Checked):
             notes = [Item(note) for note in check.checked.result.notes]
     lines += init_output.worth_a_look([*setup.notes, *init_output.row_notes(state.rows), *notes, *check.missing])
-    lines += init_output.next_steps(_steps(state, setup, check, wrote))
+    lines += init_output.next_steps(_steps(state, setup, check, wrote=wrote))
     _emit(lines)
 
 
@@ -632,7 +632,7 @@ def _write(plans: Sequence[doc_sync.Plan], written: _Written) -> None:
         written.rels.append(plan.rel)
 
 
-def _header(root: Path, dry_run: bool) -> str:
+def _header(root: Path, *, dry_run: bool) -> str:
     home = Path.home().resolve()
     shown = (
         "~" if root == home else f"~/{root.relative_to(home).as_posix()}" if root.is_relative_to(home) else str(root)
@@ -647,7 +647,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     root, existing = _resolve(args.repo_root)
     version, recorded = _running_version(), repo_wiring.recorded_version(root)
     _only_upward(recorded, version)
-    _say(_header(root, args.dry_run))
+    _say(_header(root, dry_run=args.dry_run))
     sys.stdout.flush()
     with timings.span("list files"):
         files = list_repo_files(root)
@@ -656,30 +656,30 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     state = _Run(root, files, stages, existing, version, recorded)
     asking = not args.yes and not args.dry_run and _interactive()
     if asking:
-        _emit(_tables_block(state, args.verbose))
+        _emit(_tables_block(state, verbose=args.verbose))
         if existing is None:
-            _questions(state, args.verbose)
+            _questions(state, verbose=args.verbose)
     with timings.span("plan"):
         setup = _plan(state, skip, add, writing=(args.yes and not args.dry_run) or asking)
         plans = _writes(setup)
         setup.changed = frozenset(plan.rel for plan in plans)
     if not asking:
-        _emit(_tables_block(state, args.verbose))
+        _emit(_tables_block(state, verbose=args.verbose))
     _emit(init_output.not_set_up(state.not_set_up))
     _emit(init_output.left_as_is(state.left_as_is))
     if args.dry_run:
-        _emit(_files(state, setup, plans, "Would write", args.verbose))
+        _emit(_files(state, setup, plans, "Would write", verbose=args.verbose))
         _emit(_runs(setup, "Would"))
         _report(state, setup, _preview_check(setup, plans), wrote=False, verbose=args.verbose)
         return EXIT_OK
     if not plans:
         done = _finish(state, setup)
-        _emit(_files(state, setup, plans, "", args.verbose))
+        _emit(_files(state, setup, plans, "", verbose=args.verbose))
         _emit(done)
         _report(state, setup, _check_written(root), wrote=False, verbose=args.verbose)
         return EXIT_OK
     if not args.yes:
-        _emit(_files(state, setup, plans, "Will write" if asking else "Would write", args.verbose))
+        _emit(_files(state, setup, plans, "Will write" if asking else "Would write", verbose=args.verbose))
         _emit(_runs(setup, "Will" if asking else "Would"))
         if not asking:
             _report(state, setup, _Check(), wrote=False, verbose=args.verbose)
@@ -691,7 +691,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     with timings.span("write"):
         _write(plans, written)
     if args.yes:
-        _emit(_files(state, setup, plans, "Wrote", args.verbose))
+        _emit(_files(state, setup, plans, "Wrote", verbose=args.verbose))
     else:
         _emit(["", f"Wrote {init_output.plural(len(plans), 'file')}."])
     _emit(_finish(state, setup))

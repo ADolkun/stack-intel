@@ -433,7 +433,9 @@ class FactsCache:
             for source in misses:
                 facts = stored.get(source.rel)
                 if facts is not None and not is_racy(source.stamp, before):
-                    self._entries[cache_key(source.path)] = _Entry(source.stamp, False, None, facts)
+                    self._entries[cache_key(source.path)] = _Entry(
+                        source.stamp, racy=False, content_hash=None, facts=facts
+                    )
         misses = [source for source in misses if source.rel not in stored]
         if not misses:
             return stored

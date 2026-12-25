@@ -28,6 +28,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import ty
+
 from stack_intel import nav_python
 from stack_intel.oracles import case_package
 from stack_intel.oracles.protocol_cases import (
@@ -137,8 +139,6 @@ def write(root: Path, cases: Mapping[str, ProtocolCase]) -> dict[int, str]:
 
 
 def check(root: Path) -> str:
-    import ty
-
     config_home = root / ".ty-config-home"
     config_home.mkdir(exist_ok=True)
     command = [ty.find_ty_bin(), "check", "--output-format", "full", "--color", "never", "--no-progress"]
@@ -184,7 +184,9 @@ def run(root: Path, cases: Mapping[str, ProtocolCase] = PROTOCOL_CASES) -> Oracl
     for case_id in cases:
         found = rejected.get(case_id)
         result.verdicts[case_id] = (
-            TyVerdict(False, found.member, found.failure, found.text) if found else TyVerdict(True)
+            TyVerdict(accepts=False, member=found.member, failure=found.failure, explanation=found.text)
+            if found
+            else TyVerdict(accepts=True)
         )
     return result
 

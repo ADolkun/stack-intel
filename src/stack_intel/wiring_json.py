@@ -344,7 +344,9 @@ def _one_file(setup: Setup) -> bool:
 def _beside(setup: Setup) -> bool:
     """Whether Copilot CLI ignores ``.github/mcp.json`` because of the root's ``.mcp.json``, in any clone."""
     rel = agent_json.CLAUDE_MCP
-    return agent_json.hides_copilot_mcp(setup.root, rel in setup.files.files or rel in setup.files.dirs)
+    return agent_json.hides_copilot_mcp(
+        setup.root, claude_mcp_visible=rel in setup.files.files or rel in setup.files.dirs
+    )
 
 
 def _dangling(setup: Setup) -> bool:
@@ -392,7 +394,7 @@ def _add_line(at: Launcher, file: _McpFile, text: str | None) -> str:
     )
 
 
-def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bool, unread: bool) -> Item:
+def _claude_step(setup: Setup, at: Launcher, copilot: str | None, *, in_copilot: bool, unread: bool) -> Item:
     """How each person gives Claude Code, which reads only ``.mcp.json``, the server when that file does not
     hold it beside a ``.github/mcp.json`` (``copilot``, as the run leaves it): their own entry, or one
     ``.mcp.json`` both read. ``in_copilot``: Copilot CLI reads a stack-intel server in ``.github/mcp.json``;
@@ -514,7 +516,7 @@ def _beside_servers_key(data: object) -> bool:
     )
 
 
-def _beside_servers(setup: Setup, rel: str, plain: bool) -> None:
+def _beside_servers(setup: Setup, rel: str, *, plain: bool) -> None:
     """The way back for a ``.github/mcp.json`` Copilot CLI reads as a bare map beside a ``servers`` key, as an
     earlier ``init`` left it: Copilot CLI loads the servers at its top level, stack-intel among them, and skips
     those under ``servers``. Once the key is renamed it loads only ``mcpServers``. ``plain``: the file is plain
@@ -554,7 +556,7 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
         )
 
 
-def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
+def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> list[Change]:
     before = setup.text(file.rel)
     data = _parsed(before)
     if file is _COPILOT and before is not None and _beside(setup):
@@ -628,7 +630,7 @@ class McpPiece:
         if at is None:
             return []
         adding = setup.first_run or self.name in setup.added or not self.present(setup)
-        changes = [change for file in MCP_FILES for change in _plan_mcp(setup, at, file, adding)]
+        changes = [change for file in MCP_FILES for change in _plan_mcp(setup, at, file, adding=adding)]
         planned = {change.rel: change.text for change in changes}
 
         def holds(file: _McpFile) -> bool:
@@ -643,7 +645,9 @@ class McpPiece:
         unread = claude is None and _servers_unloaded(_parsed(copilot))
         if (adding or unread) and copilot is not None and not holds(MCP_FILES[0]):
             in_copilot = not unread and holds(_COPILOT)
-            setup.next_steps.append(_claude_step(setup, at, None if unread else copilot, in_copilot, unread))
+            setup.next_steps.append(
+                _claude_step(setup, at, None if unread else copilot, in_copilot=in_copilot, unread=unread)
+            )
         return changes
 
     def finish(self, setup: Setup) -> Sequence[str]:

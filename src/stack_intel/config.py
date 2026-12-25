@@ -450,7 +450,7 @@ class _Table:
             raise self._bad(key, "a non-negative integer")
         return value
 
-    def boolean(self, key: str, default: bool) -> bool:
+    def boolean(self, key: str, *, default: bool) -> bool:
         value = self._data.pop(key, default)
         if not isinstance(value, bool):
             raise self._bad(key, "true or false")
@@ -634,7 +634,7 @@ def _parse_client(table: _Table) -> ClientSpec:
                 name=table.text("name"),
                 url_arg=table.integer("url_arg", 0),
                 init_arg=table.integer("init_arg", 1),
-                same_origin_only=table.boolean("same_origin_only", False),
+                same_origin_only=table.boolean("same_origin_only", default=False),
                 default_method=method,
             )
     table.done()
@@ -757,7 +757,7 @@ def _parse_agents(table: _Table) -> AgentsConfig:
         raise table.fail(
             f"'skill_dirs' in {table.where}: {conventional[0]} is checked automatically; remove it from the list"
         )
-    strict = table.boolean("strict", False)
+    strict = table.boolean("strict", default=False)
     given = table.opt_text("launcher")
     launcher = DEFAULT_LAUNCHER if given is None else given
     if launcher != launcher.strip() or not launcher.isprintable() or "`" in launcher:

@@ -487,7 +487,15 @@ def walk_app(
                 is_ws = isinstance(original, routing.APIWebSocketRoute)
                 routes.extend(
                     _api_route_rows(
-                        route, is_ws, prefix, n_app, app_id, repo_root, len(routes), installed, dependencies
+                        route,
+                        is_ws=is_ws,
+                        prefix=prefix,
+                        n_app=n_app,
+                        app_id=app_id,
+                        repo_root=repo_root,
+                        order=len(routes),
+                        installed=installed,
+                        dependencies=dependencies,
                     )
                 )
             elif isinstance(route, Mount):
@@ -542,6 +550,7 @@ def _keeps_static_files_dispatch(app: object) -> bool:
 
 def _api_route_rows(
     route: _ServedRoute,
+    *,
     is_ws: bool,
     prefix: str,
     n_app: int,
@@ -565,7 +574,7 @@ def _api_route_rows(
         "app": app_id,
     }
     if dependencies:
-        route_deps, param_deps = _route_dependencies(route, endpoint, n_app, is_ws)
+        route_deps, param_deps = _route_dependencies(route, endpoint, n_app, is_ws=is_ws)
         row.update(route_deps=route_deps, param_deps=param_deps, closure=_closure([*route_deps, *param_deps]))
     methods = ["WS"] if is_ws else sorted(route.methods or ())
     return [{"method": method, "order": order + k, **row} for k, method in enumerate(methods)]
@@ -585,7 +594,8 @@ def _layered_dependants(
     route: _ServedRoute,
     endpoint: Callable[..., object],
     n_app: int,
-    is_ws: bool,  # noqa: FBT001 -- its callers pass it by position
+    *,
+    is_ws: bool,
 ) -> list[tuple[Dependant, str]]:
     """The route's dependants with the layer each comes from: ``app``, ``router``,
     ``route decorator`` (``unknown`` when stacked decorators leave it ambiguous)
@@ -615,14 +625,15 @@ def _route_dependencies(
     route: _ServedRoute,
     endpoint: Callable[..., object],
     n_app: int,
-    is_ws: bool,  # noqa: FBT001 -- its callers pass it by position
+    *,
+    is_ws: bool,
 ) -> tuple[list[_DepTree], list[_DepTree]]:
     """The route's dependency layers (app, router, decorator) and its parameters'
     dependencies, each a tree, in FastAPI's order.
     """
     route_deps: list[_DepTree] = []
     param_deps: list[_DepTree] = []
-    for dependant, layer in _layered_dependants(route, endpoint, n_app, is_ws):
+    for dependant, layer in _layered_dependants(route, endpoint, n_app, is_ws=is_ws):
         tree = _dep_tree(dependant)
         if layer == "direct":
             param_deps.append({**tree, "how": _param_kind(endpoint, dependant.name)})
@@ -857,7 +868,7 @@ class _Recording:
             location = self.installed.location(endpoint)
             route_deps: list[_CapturedNode] = []
             param_deps: list[_CapturedNode] = []
-            for dependant, layer in _layered_dependants(route, endpoint, 0, is_ws):
+            for dependant, layer in _layered_dependants(route, endpoint, 0, is_ws=is_ws):
                 if layer == "direct":
                     param_deps.append(self.node(dependant))
                 elif layer == "unknown":

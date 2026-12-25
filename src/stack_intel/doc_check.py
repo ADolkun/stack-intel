@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, cast
 
-from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files, timings
+from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, problems, repo_files, timings
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured
 from stack_intel.terminal import printable
@@ -177,7 +177,7 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
     and the hooks run on uncommitted work, and a stale table stays a limitation because
     ``capture --check`` gates it in CI.
     """
-    from stack_intel import app_routes, problems
+    from stack_intel import app_routes
 
     backend = runtime.config().backend
     if backend is None or backend.source != "capture" or backend.capture is None:

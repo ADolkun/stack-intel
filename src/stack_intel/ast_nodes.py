@@ -58,16 +58,16 @@ def evaluated_children(node: ast.AST, ctx: ExprCtx) -> list[tuple[ast.AST, ExprC
     """The evaluated sub-expressions of ``node``, each with its context."""
     if isinstance(node, ast.Lambda):
         defaults = [*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)]
-        body_ctx = ExprCtx(ctx.conditional, True, ctx.shadow | _lambda_params(node))
+        body_ctx = ExprCtx(ctx.conditional, lazy=True, shadow=ctx.shadow | _lambda_params(node))
         return [*((d, ctx) for d in defaults), (node.body, body_ctx)]
     if isinstance(node, ast.IfExp):
-        branch = ExprCtx(True, ctx.lazy, ctx.shadow)
+        branch = ExprCtx(conditional=True, lazy=ctx.lazy, shadow=ctx.shadow)
         return [(node.test, ctx), (node.body, branch), (node.orelse, branch)]
     if isinstance(node, ast.BoolOp):
-        later = ExprCtx(True, ctx.lazy, ctx.shadow)
+        later = ExprCtx(conditional=True, lazy=ctx.lazy, shadow=ctx.shadow)
         return [(node.values[0], ctx), *((v, later) for v in node.values[1:])]
     if isinstance(node, ast.Compare):
-        later = ExprCtx(True, ctx.lazy, ctx.shadow)
+        later = ExprCtx(conditional=True, lazy=ctx.lazy, shadow=ctx.shadow)
         first = node.comparators[:1]
         return [(node.left, ctx), *((c, ctx) for c in first), *((c, later) for c in node.comparators[1:])]
     if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):

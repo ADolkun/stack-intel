@@ -56,7 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from stack_intel import app_routes, library_capture, library_view, problems, runner, toolchain_pins
+from stack_intel import app_routes, fact_store, library_capture, library_view, problems, runner, toolchain_pins
 from stack_intel.config import LOCK_FIX, BackendConfig, CaptureConfig
 from stack_intel.file_reads import read_regular_text
 from stack_intel.library_capture import CaptureFormatError, LibraryCapture
@@ -111,7 +111,7 @@ def _visible(repo_root: Path) -> AbstractSet[str]:
 def _analyze(
     repo_root: Path, backend: BackendConfig, library: LibraryView | None, visible: AbstractSet[str] | None = None
 ) -> tuple[BackendModel, DiResult]:
-    from stack_intel import di_map, fact_store, router_graph
+    from stack_intel import di_map, router_graph
 
     model = router_graph.build_backend_model(
         repo_root / backend.root,
@@ -260,7 +260,7 @@ def _keep_route_rows(
     ``doc-impact`` finds them instead of building the model again. Not while a stamp is
     racy, and only when the inputs are the same after the build as before it.
     """
-    from stack_intel import analysis_runtime, fact_store
+    from stack_intel import analysis_runtime
 
     rows, storable = analysis_runtime.doc_di_rows(repo_root, di)
     if not storable or before.digest is None or before.racy:

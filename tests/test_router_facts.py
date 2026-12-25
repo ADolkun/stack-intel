@@ -1137,7 +1137,7 @@ def test_a_store_inside_the_repository_never_reaches_the_base_build(
     store = fact_store.FactStore(planted)
     BACKEND.builder(trivial, store).build()
     store.close()
-    extractor = router_facts.extractor(router_facts.ANALYSIS, "service_backend.api.extra", False)
+    extractor = router_facts.extractor(router_facts.ANALYSIS, "service_backend.api.extra", is_package=False)
     value = fact_store.FactStore(planted).get(extractor, code_paths.bytes_digest(PLANTED.encode()))
     assert value is not None
     store = fact_store.FactStore(planted)

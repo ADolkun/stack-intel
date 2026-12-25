@@ -172,7 +172,7 @@ class _Variables:
         self.assignments = assignments
         self.budget = _MAX_EXPANSION
 
-    def assign(self, name: str, op: str, value: str, conditional: bool) -> None:
+    def assign(self, name: str, op: str, value: str, *, conditional: bool) -> None:
         if conditional or op in ("+=", "!=") or name in self.values or self.assignments.get(name, 0) > 1:
             self.values[name] = None
         elif op in ("=", "?="):
@@ -309,7 +309,7 @@ class _Reader:
             return
         if name == "VPATH":
             self.unknowable(number, "VPATH")
-        self.variables.assign(name, split.op, split.rest.strip(), self.depth > 0)
+        self.variables.assign(name, split.op, split.rest.strip(), conditional=self.depth > 0)
 
     def rule(self, number: int, head: str, rest: str) -> None:
         names = self.expand(number, head)

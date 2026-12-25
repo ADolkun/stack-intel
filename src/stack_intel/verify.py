@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import quote, unquote
 
-from stack_intel import code_paths, doc_regions, problems, py_index
+from stack_intel import code_paths, code_words, doc_regions, problems, py_index
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot, NotAnalysed
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.doc_commands import continues
@@ -997,8 +997,6 @@ def check_docs_routes_are_live(s: Subject) -> Verdict:
 
 def absent_code_words(symbols: Iterable[Any], read: Callable[[str], bytes]) -> list[str]:
     """Python definitions the symbol index holds that are not identifier words of their file."""
-    from stack_intel import code_words
-
     by_file: dict[str, set[str]] = {}
     for row in symbols:
         if row.language == "python":

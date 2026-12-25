@@ -32,6 +32,8 @@ from stack_intel import (
     doc_rules,
     limitation_sites,
     nav,
+    nav_python,
+    nav_ts,
     presenters,
     problems,
     queries,
@@ -334,7 +336,7 @@ def di_deps(
 def di_reverse(
     dep_function: Name,
     limit: Limit = DEFAULT_LIMITS["di_reverse"],
-    detail: bool = False,
+    detail: bool = False,  # noqa: FBT001, FBT002 -- a tool's parameters are public
     output_format: OutputFormat = "text",
 ) -> str:
     """Which routes does a FastAPI dependency guard? The blast radius: every
@@ -380,7 +382,7 @@ def route_match(
     frontend_func: str | None = None,
     match: MatchMode = "exact",
     limit: Limit = DEFAULT_LIMITS["route_match"],
-    consumers: bool = False,
+    consumers: bool = False,  # noqa: FBT001, FBT002 -- a tool's parameters are public
     output_format: OutputFormat = "text",
 ) -> str:
     """Which backend handler does a frontend API call hit, and which frontend
@@ -445,8 +447,6 @@ def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any], budget
     plan = dataclasses.replace(plan, fits=fits)
     if not wanted:
         return plan
-    from stack_intel import nav_ts
-
     answers = current_runtime().consumers([nav_ts.Definition(w.function, w.file, w.line) for w in wanted])
     if isinstance(answers, FrontendProblem):
         why = f"{answers.message}. Fix: {answers.fix}"
@@ -471,8 +471,6 @@ def _model(get: Callable[[], Mapping[str, Any]]) -> queries.Model:
 
 def _framework(answer: nav.NavAnswer) -> queries.Framework | None:
     """The framework lines of a proven answer, from the DI and routes models the runtime caches."""
-    from stack_intel import nav_python
-
     target = answer.target
     if answer.status != "proven" or target is None:
         return None
@@ -534,8 +532,8 @@ def jsx_usage(
     component_name: Name,
     root: str | None = None,
     limit: Limit = DEFAULT_LIMITS["jsx_usage"],
-    include_self_close: bool = True,
-    include_tests: bool = False,
+    include_self_close: bool = True,  # noqa: FBT001, FBT002 -- a tool's parameters are public
+    include_tests: bool = False,  # noqa: FBT001, FBT002 -- a tool's parameters are public
     output_format: OutputFormat = "text",
 ) -> str:
     """Where is a React component rendered? Every JSX render site of a component

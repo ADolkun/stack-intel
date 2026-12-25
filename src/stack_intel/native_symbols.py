@@ -114,7 +114,7 @@ def _block_end(text: str, start: int) -> int:
     return pos
 
 
-def _lex(text: str, rust: bool) -> Lexed:
+def _lex(text: str, *, rust: bool) -> Lexed:
     """One pass of ``finditer``, restarted after each Rust block comment or raw string, whose
     end no regular expression finds.
     """
@@ -189,7 +189,7 @@ def lex(rel: str, text: str) -> Lexed | None:
     if not is_native_file(rel):
         return None
     try:
-        return _lex(text, rel.endswith(RUST_SUFFIX))
+        return _lex(text, rust=rel.endswith(RUST_SUFFIX))
     except _LexError:
         return None
 
@@ -479,7 +479,7 @@ class _GoWalk:
         scope = "class" if container is not None else "module"
         self.definitions.append(NativeDefinition(token.text, kind, container, self.lexed.line(token), scope))
 
-    def _bracket(self, index: int, opening: bool) -> bool:
+    def _bracket(self, index: int, *, opening: bool) -> bool:
         token = self.tokens[index]
         return token.kind == "punct" and token.text in ("([{" if opening else ")]}")
 

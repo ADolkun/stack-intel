@@ -329,7 +329,7 @@ def check_claude_mcp(text: str, findings: list[Finding]) -> None:
     _check_servers(source, servers, "mcpServers", findings, "Claude Code reads it as a stdio server and skips it")
 
 
-def hides_copilot_mcp(repo_root: Path, claude_mcp_visible: bool) -> bool:
+def hides_copilot_mcp(repo_root: Path, *, claude_mcp_visible: bool) -> bool:
     """Whether Copilot CLI ignores the root's ``.github/mcp.json`` in any clone: a git-visible ``.mcp.json``
     (a directory too) exists there after links are followed, inside the checkout, and is not
     ``.github/mcp.json`` itself. Copilot CLI 1.0.129 reads ``.github/mcp.json`` beside a dangling link, and

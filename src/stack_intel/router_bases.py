@@ -646,7 +646,7 @@ class RouterBases:
                 s = self._module
                 continue
             if name in s.locals:
-                return self._local_verdict(s, name, now, crossed)
+                return self._local_verdict(s, name, now=now, crossed=crossed)
             if s.kind == "function":
                 now = False  # Enclosing scopes run before the function does.
                 crossed = s
@@ -655,7 +655,7 @@ class RouterBases:
                 s = s.parent  # A class body is not visible to nested scopes.
         return _UNRESOLVED if self._star_import else _OTHER
 
-    def _local_verdict(self, s: _Scope, name: str, now: bool, crossed: _Scope | None) -> _Verdict:
+    def _local_verdict(self, s: _Scope, name: str, *, now: bool, crossed: _Scope | None) -> _Verdict:
         """``name`` bound in scope ``s``: its value now when ``s`` is running,
         else what it can hold when the function ``crossed`` runs.
         """
@@ -856,6 +856,7 @@ class RouterBases:
         attr: str,
         path: ast.expr | None,
         endpoint: Located | Unknown,
+        *,
         decorator: bool,
         scope: _Scope,
         ctx: ExecContext,
@@ -907,7 +908,16 @@ class RouterBases:
                 if handler is not None
                 else Unknown("missing endpoint", source_text(self.module, call, 60))
             )
-            self._route_reg(base, func, func.func.attr, call_argument(func, 0, "path"), endpoint, False, scope, ctx)
+            self._route_reg(
+                base,
+                func,
+                func.func.attr,
+                call_argument(func, 0, "path"),
+                endpoint,
+                decorator=False,
+                scope=scope,
+                ctx=ctx,
+            )
         if isinstance(func, ast.Name) and func.id in SAFE_ARGUMENT_CALLS:
             return
         if isinstance(func, ast.Attribute) and func.attr == "cast":
@@ -942,7 +952,9 @@ class RouterBases:
                 if endpoint_expr is not None
                 else Unknown("missing endpoint", source_text(self.module, call, 60))
             )
-            self._route_reg(base, call, attr, call_argument(call, 0, "path"), endpoint, False, scope, ctx)
+            self._route_reg(
+                base, call, attr, call_argument(call, 0, "path"), endpoint, decorator=False, scope=scope, ctx=ctx
+            )
         elif attr == MOUNT and routerish:
             self._on_mount(call, base, scope, shadow, ctx, skip)
         elif attr in STARLETTE_REGISTRATIONS and routerish:
@@ -1048,9 +1060,9 @@ class RouterBases:
                 dec.func.attr,
                 call_argument(dec, 0, "path"),
                 endpoint,
-                True,
-                scope,
-                self._context(scope),
+                decorator=True,
+                scope=scope,
+                ctx=self._context(scope),
             )
 
     def _run_block(self, body: list[ast.stmt], scope: _Scope) -> None:
@@ -1363,7 +1375,9 @@ class RouterBases:
                     top = alias.name.split(".")[0]
                     self._bind(top, ("module", top), scope)
             return
-        source = resolve_relative(self.module.name, self.module.is_package, stmt.level or 0, stmt.module)
+        source = resolve_relative(
+            self.module.name, is_package=self.module.is_package, level=stmt.level or 0, target=stmt.module
+        )
         for alias in stmt.names:
             if alias.name == "*":
                 self._star_rebinds(source, scope)
@@ -1508,7 +1522,7 @@ def prefilter_facts(mod: PyModule) -> PrefilterFacts:
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             direct = any(_decorator_attr(d) in _TOUCH_DECORATORS for d in node.decorator_list)
         elif isinstance(node, ast.ImportFrom):
-            source = resolve_relative(mod.name, mod.is_package, node.level or 0, node.module)
+            source = resolve_relative(mod.name, is_package=mod.is_package, level=node.level or 0, target=node.module)
             for alias in node.names:
                 if alias.name in ROUTER_CLASSES:
                     direct = True

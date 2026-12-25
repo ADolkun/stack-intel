@@ -173,7 +173,7 @@ class GlobMatcher:
     however many paths a glob meets.
     """
 
-    def __init__(self, tokens: list[_Token], engine: _Engine, fold_case: bool) -> None:
+    def __init__(self, tokens: list[_Token], engine: _Engine, *, fold_case: bool) -> None:
         self.tokens = tokens
         flags = re.DOTALL | (re.IGNORECASE if fold_case else 0)
         wildcards = sum(kind in _WILDCARDS for kind, _ in tokens)
@@ -231,7 +231,7 @@ class GlobMatcher:
 
 
 @functools.lru_cache(maxsize=4096)
-def _matcher(pattern: str, classes: bool, engine: _Engine = "auto", fold_case: bool = True) -> GlobMatcher:
+def _matcher(pattern: str, *, classes: bool, engine: _Engine = "auto", fold_case: bool = True) -> GlobMatcher:
     """Raises ``re.error`` for a class that cannot compile (``[z-a]``).
     ``engine`` forces one engine, for testing them against each other.
     """
@@ -256,7 +256,7 @@ def _matcher(pattern: str, classes: bool, engine: _Engine = "auto", fold_case: b
         else:
             tokens.append(("one", re.escape(pattern[i])))
             i += 1
-    return GlobMatcher(tokens, engine, fold_case)
+    return GlobMatcher(tokens, engine, fold_case=fold_case)
 
 
 def path_glob(pattern: str, *, classes: bool = False) -> GlobMatcher:
@@ -264,7 +264,7 @@ def path_glob(pattern: str, *, classes: bool = False) -> GlobMatcher:
     a segment, ``**`` across segments (``a/**/b`` also matches ``a/b``), ``?``
     one character, braces literal, and brackets a character class with ``classes``, else literal.
     """
-    return _matcher(pattern, classes, "auto", False)
+    return _matcher(pattern, classes=classes, engine="auto", fold_case=False)
 
 
 def _readings(alternative: str) -> list[str]:
@@ -293,7 +293,7 @@ def glob_verdict(glob: str, paths: Collection[str]) -> Verdict:
     for form in dict.fromkeys(reading for alternative in expanded for reading in _readings(alternative)):
         for classes in (True, False):
             try:
-                matchers.append(_matcher(form, classes))
+                matchers.append(_matcher(form, classes=classes))
             except re.error:
                 continue
     return "matches" if any(matcher.matches(rel) for matcher in matchers for rel in paths) else "no_match"

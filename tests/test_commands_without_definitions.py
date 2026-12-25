@@ -36,7 +36,7 @@ def report(
         path.write_text(textwrap.dedent(content), encoding="utf-8")
     config = dataclasses.replace(doc_config(SCOPE), agent_files=frozenset(agents))
     repo = dataclasses.replace(repo_files_on_disk(tmp_path, untracked=untracked), ignored_paths=frozenset(ignored))
-    result = build_report(repo, [], [], [], [], True, config)
+    result = build_report(repo, [], [], [], [], frontend_available=True, config=config)
     assert result.complete
     assert result.diagnostics == []
     return result

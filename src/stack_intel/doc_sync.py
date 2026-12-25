@@ -58,7 +58,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
 from stack_intel import agent_card, agent_files, doc_generate, generated_record, markdown_facts
-from stack_intel.config import AgentsConfig, Config
+from stack_intel.config import AgentsConfig, Config, ConfigError, ConfigFile, NotConfigured
 from stack_intel.doc_regions import (
     DEFAULT_STALE_FIX,
     MARKER_PREFIX,
@@ -393,7 +393,6 @@ def holds_markers(root: Path, rel: str) -> bool:
 def _generated_bodies(root: Path, config_path: Path | None, docs: Sequence[str]) -> Bodies:
     """The text of the regions of ``docs`` that ``doc_generate`` writes, from the doc report ``doc-check`` builds."""
     from stack_intel.analysis_runtime import AnalysisRuntime
-    from stack_intel.config import ConfigFile
 
     runtime = AnalysisRuntime(root, ConfigFile.locate(root, config_path), [])
     return runtime.get_doc_report(docs, keep_going=True, hints=False).report.region_bodies
@@ -541,7 +540,7 @@ def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
     return out
 
 
-def budget_warnings(config: Config, python: bool | None) -> list[str]:
+def budget_warnings(config: Config, *, python: bool | None) -> list[str]:
     cards = agent_card.generated(config, python=python).files
     out: list[str] = []
     for rel, text in cards:
@@ -608,7 +607,7 @@ def sync(
             print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
         if planned.ignored is not None:
             print(planned.ignored, file=err)
-        for warning in budget_warnings(config, python):
+        for warning in budget_warnings(config, python=python):
             print(f"{PROG}: {warning}", file=err)
         if plans and not docs and not check and not planned.has_agents_region and not refused:
             root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)
@@ -628,7 +627,6 @@ def sync(
 
 def _is_analysis_failure(exc: Exception) -> bool:
     from stack_intel.analysis_runtime import AnalysisFailed
-    from stack_intel.config import ConfigError, NotConfigured
 
     return isinstance(exc, AnalysisFailed | ConfigError | NotConfigured)
 

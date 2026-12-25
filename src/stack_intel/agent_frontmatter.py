@@ -297,7 +297,7 @@ def parse_frontmatter(text: str, *, claude: bool, retry: bool | None = None) -> 
         if _KEY_LINE.search(rest) is None:
             return FrontmatterRead(present=False)
         error = FrontmatterError(1, "YAML frontmatter is not closed by a --- line")
-        return FrontmatterRead(True, error=error, has_name=_NAME_LINE.search(rest) is not None)
+        return FrontmatterRead(present=True, error=error, has_name=_NAME_LINE.search(rest) is not None)
     body, mid_line = found
     has_name = _NAME_LINE.search(body) is not None
     cut = None
@@ -306,22 +306,22 @@ def parse_frontmatter(text: str, *, claude: bool, retry: bool | None = None) -> 
         key = _KEY_PREFIX.match(last)
         cut = (body.count("\n") + 2, key.group(1) if key else "")
     try:
-        return FrontmatterRead(True, meta=_parse(body), has_name=has_name, cut=cut)
+        return FrontmatterRead(present=True, meta=_parse(body), has_name=has_name, cut=cut)
     except _Unreadable as exc:
-        return FrontmatterRead(True, unreadable=str(exc), has_name=has_name, cut=cut)
+        return FrontmatterRead(present=True, unreadable=str(exc), has_name=has_name, cut=cut)
     except yaml.YAMLError as exc:
         error = _error(exc)
     if not retry:
-        return FrontmatterRead(True, error=error, has_name=has_name, cut=cut)
+        return FrontmatterRead(present=True, error=error, has_name=has_name, cut=cut)
     retried, as_text = _retry_body(body)
     try:
         meta = _parse(retried)
     except _Unreadable as exc:
-        return FrontmatterRead(True, unreadable=str(exc), has_name=has_name, cut=cut)
+        return FrontmatterRead(present=True, unreadable=str(exc), has_name=has_name, cut=cut)
     except yaml.YAMLError:
-        return FrontmatterRead(True, error=error, has_name=has_name, cut=cut)
+        return FrontmatterRead(present=True, error=error, has_name=has_name, cut=cut)
     return FrontmatterRead(
-        True,
+        present=True,
         meta=meta,
         recovered=error,
         as_text=as_text,

@@ -176,7 +176,7 @@ def _agents(agents: AgentsConfig) -> Iterator[str]:
     if agents.skill_dirs:
         yield _line("skill_dirs", agents.skill_dirs)
     if agents.strict:
-        yield _line("strict", True)
+        yield _line("strict", value=True)
     if agents.launcher != DEFAULT_LAUNCHER:
         yield _line("launcher", agents.launcher)
     if agents.tools != "mcp":
