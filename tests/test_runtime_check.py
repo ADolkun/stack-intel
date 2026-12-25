@@ -623,7 +623,8 @@ def alive() -> str:
 """
 IN_A_LOOP = 'for path in ("/a", "/b"):\n    sub.add_api_route(path, alive)\n'
 ON_THE_APP = 'for path in ("/a", "/b"):\n    app.add_api_route(path, alive)\n'
-# Each app has one real difference beside a loop or a branch.
+# Each app has one real difference beside a loop or a branch. The two router models count it differently
+# (FastAPI up to 0.136 copies the routes of an include, so more of them move or go), so each names a row.
 REAL_DIFFERENCES = {
     "one of two includes lost": (
         IN_A_LOOP + 'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n'
@@ -665,7 +666,7 @@ REAL_DIFFERENCES = {
 
 
 EXPECTED = {
-    "one of two includes lost": "/v2",
+    "one of two includes lost": "then taken out of its router",
     "one route of the loop lost": "then taken out of its router",
     "an include the analysis missed": "! GET /admin/a",
     "a second include at the same path": "! GET /a #2",
@@ -675,8 +676,8 @@ EXPECTED = {
     "the tracer put aside while a branch registers": "then taken out of its router",
     "a mount before the loop on the router": "! GET /hidden",
     "a call through a helper a branch also uses": "! GET /secret",
-    "a catch-all moved behind another loop": "order_mismatch: 1",
-    "two uses of a helper swapped": "order_mismatch: 1",
+    "a catch-all moved behind another loop": "GET /b: not served in the order",
+    "two uses of a helper swapped": "GET /c: not served in the order",
     "an unseen include of one of two routers of a helper": "! GET /health #2",
     "a method taken off one route of a loop": "registers POST",
 }
@@ -719,7 +720,7 @@ def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, name: str) ->
     append_to_main(repo, "import os\n" + LOOPED + REAL_DIFFERENCES[name])
     code, out, err = run_cli(repo)
     assert code == 1, out + err
-    assert EXPECTED[name] in out
+    assert any(line.startswith("  ! ") and EXPECTED[name] in line for line in out.splitlines()), out
 
 
 @pytest.mark.parametrize(
