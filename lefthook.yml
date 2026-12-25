@@ -102,6 +102,17 @@ pre-commit:
         npm ci --prefix tools/oxlint --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error &&
         tools/oxlint/node_modules/.bin/oxlint --deny-warnings {staged_files}
 
+# A machine may name its own check of the message; without the key nothing runs.
+commit-msg:
+  jobs:
+    - name: commit-message
+      run: |
+        check=$(git config --global --includes --type=path --get standards.commit-msg-check)
+        case $? in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac
+        [ -x "$check" ] || { echo "standards.commit-msg-check names no executable file: $check"; exit 1; }
+        "$check" --commit-msg "{1}"
+      fail_text: "Reword the message as named above, or fix the git config key standards.commit-msg-check."
+
 pre-push:
   # A script, because lefthook skips a `run:` command here, but not a script, when the push only deletes files, or when
   # the current branch equals its upstream and another branch or a tag is being pushed.

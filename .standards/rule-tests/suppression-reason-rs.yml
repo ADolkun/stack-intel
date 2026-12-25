@@ -1,0 +1,26 @@
+id: suppression-reason-rs
+valid:
+  - '#[expect(clippy::too_many_arguments, reason = "one per column")] fn f() {}'
+  - '#[allow(dead_code, reason = "read by the macro")] fn f() {}'
+  - "#[expect(\n    dead_code,\n    reason = \"read by the macro\"\n)]\nfn f() {}"
+  - '#[derive(Debug)] struct S;'
+  - '#[should_panic(expected = "boom")] fn f() {}'
+  - "#[expect(\n    dead_code, // kept for the API\n    /* and */ reason = \"read by the macro\"\n)]\nfn f() {}"
+  - "// #[allow(dead_code)]\nfn f() {}"
+  - '#[error("the policy does not allow (x)")] struct E;'
+  - '#[arg(help = "Paths to allow (repeatable)")] struct A;'
+  - '#[doc = "we expect (in order)"] fn f() {}'
+  - '#[allow(dead_code, reason = r"used by the macro")] fn f() {}'
+  - '#[allow(dead_code, reason = r#"used by the macro"#)] fn f() {}'
+  - 'macro_rules! m { () => { let v = vec![expect(1)]; q.expect("x"); }; }'
+  - 'macro_rules! m { () => { #[expect(dead_code, reason = "read by the macro")] fn f() {} }; }'
+invalid:
+  - '#[allow(dead_code)] fn f() {}'
+  - '#[expect(clippy::unwrap_used)] fn f() {}'
+  - '#[allow(dead_code, reason = "needed")] fn f() {}'
+  - '#[cfg_attr(test, allow(dead_code))] fn f() {}'
+  - '#[allow(dead_code /* reason = "read by the macro" */)] fn f() {}'
+  - "#[allow(\n    dead_code, // reason = \"read by the macro\"\n)]\nfn f() {}"
+  - 'macro_rules! m { () => { #[allow(dead_code)] fn f() {} }; }'
+  - 'bitflags! { #[allow(dead_code)] struct F: u8 {} }'
+  - 'cfg_rt! { #[cfg_attr(test, expect(dead_code))] fn f() {} }'
