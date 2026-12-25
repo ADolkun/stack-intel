@@ -52,7 +52,7 @@ Some differences are known blind spots of a static analysis; they are listed as 
 
 What the capture fills is compared like everything else: an installed handler's location compares as (distribution, file inside it, line) against the route's `library`, and an external binding the capture filled stands for the id FastAPI reports for it (`runtime_id`; several bindings can share one, as `current_user(active=True)` and `current_user(superuser=True)` do).
 
-Everything else is **unexplained**: an extra route, a changed handler or location, a different order, a dependency that differs where the analysis can see. Exit code: 0 when nothing is unexplained, 1 otherwise, 2 when the check could not run (no usable interpreter, the app did not import — the error is shown —, the analysis is incomplete, or the app is captured).
+Everything else is **unexplained**: an extra route, a changed handler or location, a different order, a dependency that differs where the analysis can see. Exit code: 0 when nothing is unexplained, 1 otherwise, 2 when the check could not run (no usable interpreter, the app did not import — the error is shown —, the analysis is incomplete, or the app is captured). An analysis with a diagnostic, such as `unresolved_app` for an [app factory](analysis.md), is incomplete: the check prints each diagnostic, with its fix when it has one, and exits without importing the app or comparing.
 
 ## Captured route table
 

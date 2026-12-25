@@ -378,6 +378,7 @@ def test_ci_job_names_are_the_required_checks() -> None:
         "lint",
         *SUITES,
         *(gate for gate, _ in SUITES.values()),
+        "macos-group",
         "test-macos",
         "test-macos-gate",
         "wheel",

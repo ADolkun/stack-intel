@@ -1147,7 +1147,7 @@ class Matcher:
             parts = self._value(wanted, protocol_side, ancestry, owner, shape, member, class_side, self_id)
         check = _check_from(name, member.line, parts, where)
         if check.outcome == "mismatch" and all(m.name in _OBJECT_MEMBERS for m in spec.members):
-            # ty 1.2.0 accepts any class against a Protocol of only such members, a ``__str__`` returning int too.
+            # The pinned ty accepts any class against a Protocol of only such members, a ``__str__`` returning int too.
             return replace(
                 check,
                 outcome="undecided",

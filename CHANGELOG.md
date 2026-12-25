@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Changed
+
+- ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
+- The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
+
+### Fixed
+
+- A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
+  path: a path that does not resolve there is `not_checked` (#289).
+- `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
+
 ## 0.3.0rc11 - 2026-12-25
 
 0.3.0rc11 follows 0.3.0rc10. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged. The fact store moved to `facts-v3.sqlite`, about a quarter of the size, so the first run after the upgrade parses every file again.
