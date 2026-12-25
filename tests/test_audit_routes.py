@@ -33,7 +33,7 @@ SIDES = [
 
 GET = ["a.js", 1, "fetch", "GET", "/a"]
 NOT_STATIC = ["a.js", 2, "unresolved_frontend_path", "the URL does not evaluate"]
-CRASH = ["a.js", 0, "analysis_failed", "RangeError"]
+FAILED_FILE = ["a.js", 0, "analysis_failed", "RangeError"]
 WRAPPER = "lib/api.js api (url_arg 0, init_arg 1, default GET)"
 
 
@@ -73,8 +73,8 @@ def _method(method: str) -> list[int | str]:
         (_run(), _run(diagnostics=(["a.js", 3, *NOT_STATIC[2:]],)), {"new": 1, "gone": 1}, True),
         (_run(), _run(wrappers=()), {"unproposed": [WRAPPER]}, False),
         (_run(wrappers=()), _run(), {}, False),
-        (_run(diagnostics=()), _run(diagnostics=(CRASH,)), {"new": 1, "crashed": 1}, True),
-        (_run(diagnostics=(CRASH,)), _run(diagnostics=(CRASH,)), {}, False),
+        (_run(diagnostics=()), _run(diagnostics=(FAILED_FILE,)), {"new": 1, "crashed": 1}, True),
+        (_run(diagnostics=(FAILED_FILE,)), _run(diagnostics=(FAILED_FILE,)), {}, False),
         (_run(rows=(_method("UNKNOWN"),)), _run(rows=(_method("POST"),)), {"changed": 1, "known": 1}, False),
     ],
     ids=[
@@ -136,12 +136,12 @@ def _result(base: dict[str, object], head: dict[str, object]) -> object:
 @pytest.mark.parametrize(
     ("base", "head", "status", "said"),
     [
-        (_run(diagnostics=()), _run(diagnostics=(CRASH,)), 3, "FAIL: analysis newly failed: 1"),
+        (_run(diagnostics=()), _run(diagnostics=(FAILED_FILE,)), 3, "FAIL: analysis newly failed: 1"),
         (_run(cpu=2.0), _run(cpu=3.0), 4, "FAIL: slower: o-r@abc 2.0 -> 3.0"),
         (_run(cpu=0.1), _run(cpu=0.3), 0, "verdict: ok"),
         (_run(cpu=20.0), _run(cpu=21.0), 0, "verdict: ok"),
         (_run(diagnostics=(), cpu=2.0), _run(cpu=3.0), 4, "FAIL: 1 lost, UNKNOWN or newly diagnosed"),
-        (_run(diagnostics=(), cpu=2.0), _run(diagnostics=(CRASH,), cpu=3.0), 3, "FAIL: slower"),
+        (_run(diagnostics=(), cpu=2.0), _run(diagnostics=(FAILED_FILE,), cpu=3.0), 3, "FAIL: slower"),
     ],
     ids=["crash", "slower", "under-the-floor", "under-the-ratio", "slower-with-new", "crash-and-slower"],
 )
