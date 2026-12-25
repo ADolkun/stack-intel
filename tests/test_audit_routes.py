@@ -1,6 +1,4 @@
 import importlib.util
-import os
-import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -43,13 +41,13 @@ def _run(
     rows: tuple[list[int | str], ...] = (GET,),
     diagnostics: tuple[list[int | str], ...] = (NOT_STATIC,),
     wrappers: tuple[str, ...] = (WRAPPER,),
-    cpu: float = 0.5,
+    cpu: tuple[float, ...] = (0.5, 0.5),
 ) -> dict[str, object]:
     return {
         "rows": [list(row) for row in rows],
         "diagnostics": [list(d) for d in diagnostics],
         "wrappers": list(wrappers),
-        "cpu_seconds": cpu,
+        "cpu_seconds": list(cpu),
     }
 
 
@@ -117,7 +115,7 @@ def test_report_exit_status_and_listing() -> None:
     payload, text, status = audit.report([same], SIDES, 1.0)
     assert status == 0
     assert "rows lost: 0" in text
-    assert "o-r@abc  0.5 -> 0.5" in text
+    assert "o-r@abc  0.5, 0.5 -> 0.5, 0.5" in text
     assert payload["repos"][0]["lost"] == []
 
     payload, text, status = audit.report([worse, failed], SIDES, 1.0)
@@ -135,68 +133,79 @@ def _result(base: dict[str, object], head: dict[str, object]) -> object:
     return audit.RepoResult(ENTRY, "abc", runs={"base": base, "head": head})
 
 
+def _timed(*cpu: float, diagnostics: tuple[list[int | str], ...] = (NOT_STATIC,)) -> dict[str, object]:
+    return _run(diagnostics=diagnostics, cpu=cpu)
+
+
 @pytest.mark.parametrize(
     ("base", "head", "status", "said"),
     [
         (_run(diagnostics=()), _run(diagnostics=(FAILED_FILE,)), 3, "FAIL: analysis newly failed: 1"),
-        (_run(cpu=2.0), _run(cpu=3.0), 4, "FAIL: slower: o-r@abc 2.0 -> 3.0"),
-        (_run(cpu=0.1), _run(cpu=0.3), 0, "verdict: ok"),
-        (_run(cpu=20.0), _run(cpu=21.0), 0, "verdict: ok"),
-        (_run(diagnostics=(), cpu=2.0), _run(cpu=3.0), 4, "FAIL: 1 lost, UNKNOWN or newly diagnosed"),
-        (_run(diagnostics=(), cpu=2.0), _run(diagnostics=(FAILED_FILE,), cpu=3.0), 3, "FAIL: slower"),
+        (_timed(2.0, 2.2), _timed(3.0, 2.9), 4, "FAIL: slower: o-r@abc 2.0, 2.2 -> 3.0, 2.9"),
+        (_timed(2.0, 2.3), _timed(2.3, 2.2), 0, "verdict: ok"),
+        (_timed(0.1, 0.1), _timed(0.3, 0.3), 0, "verdict: ok"),
+        (_timed(20.0, 20.0), _timed(21.0, 21.0), 0, "verdict: ok"),
+        # A busy spell over one of base's scans, which hides what head's may have lost.
+        (_timed(8.7, 6.0), _timed(8.4, 8.5), 2, "FAIL: CPU time not settled, scan again on an idle machine: o-r@abc"),
+        (_timed(2.7, 2.7), _timed(3.8, 2.7), 2, "FAIL: CPU time not settled"),
+        (_timed(2.0), _timed(2.0), 2, "FAIL: CPU time not settled"),
+        (_timed(2.0, 2.0, diagnostics=()), _timed(3.0, 3.0), 4, "FAIL: 1 lost, UNKNOWN or newly diagnosed"),
+        (_timed(2.0, 2.0, diagnostics=()), _timed(3.0, 3.0, diagnostics=(FAILED_FILE,)), 3, "FAIL: slower"),
     ],
-    ids=["crash", "slower", "under-the-floor", "under-the-ratio", "slower-with-new", "crash-and-slower"],
+    ids=[
+        "crash",
+        "slower",
+        "one-slow-scan-of-each",
+        "under-the-floor",
+        "under-the-ratio",
+        "base-scan-inflated",
+        "head-scan-inflated",
+        "timed-once",
+        "slower-with-new",
+        "crash-and-slower",
+    ],
 )
 def test_crashes_and_slowdowns_outrank_other_changes(
     base: dict[str, object], head: dict[str, object], status: int, said: str
 ) -> None:
     _, text, got = audit.report([_result(base, head)], SIDES, 1.0)
-    assert got == status
+    assert got == status, text
     assert said in text
 
 
-@pytest.mark.parametrize(
-    ("times", "kept", "scans"),
-    [
-        ([1.0, 1.1], (1.0, 1.1), 2),
-        ([1.0, 1.5, 1.05, 1.0], (1.0, 1.05), 4),
-        ([1.0, 1.5, 1.6, 1.0, 1.55, 1.05], (1.0, 1.5), 6),
-    ],
-    ids=["within-the-threshold", "slow-once", "slow-every-time"],
-)
-def test_a_slow_repository_is_timed_again_and_its_fastest_scans_kept(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, times: list[float], kept: tuple[float, float], scans: int
-) -> None:
+def _fake_scans(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, times: list[float]) -> list[str]:
+    """``audit_repo`` over scans that take ``times`` in turn and fail after the last; the sides in the order run."""
     left = iter(times)
+    ran: list[str] = []
+
+    def run_side(side: Any, *_: object) -> dict[str, object]:
+        seconds = next(left, None)
+        if seconds is None:
+            raise audit.verdicts.AuditError("timed out")
+        ran.append(side.label)
+        return _run() | {"cpu_seconds": seconds, "clients": []}
+
     monkeypatch.setattr(audit.verdicts, "prepare_clone", lambda entry, repos_dir: (tmp_path, "abc"))
-    monkeypatch.setattr(audit, "run_side", lambda *args: _run(cpu=next(left)) | {"clients": []})
+    monkeypatch.setattr(audit, "run_side", run_side)
+    return ran
+
+
+def test_each_side_is_timed_twice_and_every_time_is_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ran = _fake_scans(monkeypatch, tmp_path, [1.0, 1.5, 1.6, 1.1])
     result = audit.audit_repo(ENTRY, SIDES, tmp_path)
     assert result.error is None, result.error
-    assert (result.runs["base"]["cpu_seconds"], result.runs["head"]["cpu_seconds"]) == kept
-    assert len(times) - len(list(left)) == scans
+    assert ran == ["base", "head", "head", "base"]
+    assert [result.runs[side]["cpu_seconds"] for side in ("base", "head")] == [[1.0, 1.1], [1.5, 1.6]]
 
 
-# Ends as the helper does: it kills the compiler it started and exits at once.
-KILLS_ITS_COMPILER = """\
-const burn = "const until = Date.now() + 1000; while (Date.now() < until); console.log(); setInterval(() => {}, 1000);";
-const child = require("child_process").spawn(process.execPath, ["-e", burn]);
-child.stdout.once("data", () => {
-  child.kill("SIGKILL");
-  process.exit(0);
-});
-"""
-
-
-def test_a_compiler_the_helper_kills_is_in_the_cpu_time(
-    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
-) -> None:
-    (tmp_path / "helper.cjs").write_text(KILLS_ITS_COMPILER, encoding="utf-8")
-    (tmp_path / "reap.cjs").write_text(audit.REAP, encoding="utf-8")
-    before = os.times()
-    argv = [*typescript_toolchain.runtime_argv(), "-r", str(tmp_path / "reap.cjs"), str(tmp_path / "helper.cjs")]
-    subprocess.run(argv, check=True, timeout=60)
-    after = os.times()
-    assert after.children_user + after.children_system - before.children_user - before.children_system > 0.6
+def test_a_second_timing_that_fails_keeps_the_comparison(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _fake_scans(monkeypatch, tmp_path, [1.0, 2.0])
+    result = audit.audit_repo(ENTRY, SIDES, tmp_path)
+    assert result.error is None, result.error
+    _, text, status = audit.report([result], SIDES, 1.0)
+    assert status == 2
+    assert "rows lost: 0" in text
+    assert "not settled" in text
 
 
 def test_a_head_that_cannot_scan_what_base_scanned_fails_as_a_crash() -> None:
@@ -204,22 +213,6 @@ def test_a_head_that_cannot_scan_what_base_scanned_fails_as_a_crash() -> None:
     _, text, status = audit.report([_result(_run(), _run()), broke], SIDES, 1.0)
     assert status == 3
     assert "FAIL: head could not scan what base scanned: o-r" in text
-
-
-def test_a_rescan_that_fails_keeps_the_first_scans(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    left = iter([1.0, 2.0])
-
-    def run_side(*_: object) -> dict[str, object]:
-        seconds = next(left, None)
-        if seconds is None:
-            raise audit.verdicts.AuditError("timed out")
-        return _run(cpu=seconds) | {"clients": []}
-
-    monkeypatch.setattr(audit.verdicts, "prepare_clone", lambda entry, repos_dir: (tmp_path, "abc"))
-    monkeypatch.setattr(audit, "run_side", run_side)
-    result = audit.audit_repo(ENTRY, SIDES, tmp_path)
-    assert result.error is None, result.error
-    assert audit.report([result], SIDES, 1.0)[2] == 4
 
 
 def test_report_ends_with_the_gain() -> None:
@@ -251,7 +244,7 @@ def _audit_tree(
     assert result.error is None, result.error
     comparison = audit.compare(result.runs["base"], result.runs["head"])
     assert comparison == audit.Comparison()
-    assert all(run["cpu_seconds"] > 0 for run in result.runs.values())
+    assert all(min(run["cpu_seconds"]) > 0 for run in result.runs.values())
     return result.runs["base"]
 
 

@@ -12,10 +12,14 @@ finds. The corpus, the revisions and the clones are those of ``audit-verdicts.py
 A scan's CPU time is the fastest of two, and a repository whose head then looks slower is scanned twice more. The
 pass that proposes wrappers is not timed.
 
+Each revision scans a repository twice, in the order base, head, head, base, and every CPU time is kept: one time
+has measured half again over the next on the same code. A repository is slower when each of head's times is over each
+of base's by more than 1.2 times and 0.3 s, not slower when none is, and its time is not settled otherwise. The pass
+that proposes wrappers is not timed.
+
 Exit status, the first that applies: 3 when a file's analysis newly fails (``analysis_failed``) or head cannot scan
-a repository base scanned; 4 when the head's
-scan of a repository takes over 1.2 times the base's CPU time and at least 0.3 s more; 1 when a row was lost, a
-method became ``UNKNOWN`` or a diagnostic is new; 2 when a repository could not be scanned or the audit itself failed;
+a repository base scanned; 4 when a repository is slower; 1 when a row was lost, a method became ``UNKNOWN`` or a
+diagnostic is new; 2 when a repository could not be scanned, its time is not settled or the audit itself failed;
 0 otherwise.
 """
 
@@ -54,12 +58,20 @@ verdicts = _load_verdicts()
 
 SLOWER_RATIO = 1.2
 SLOWER_SECONDS = 0.3  # under this a ratio measures the interpreter's noise
-# The same code has measured 40% apart in two scans of one repository, so a slow one is timed this often in all.
-TIMINGS = 3
+TIMINGS = 2  # of each side
 
 
-def slower(before: float, after: float) -> bool:
+def over(before: float, after: float) -> bool:
     return after > before * SLOWER_RATIO and after - before >= SLOWER_SECONDS
+
+
+def slower(before: Sequence[float], after: Sequence[float]) -> bool | None:
+    """Whether head's CPU times are over base's; None where the times do not say."""
+    if min(len(before), len(after)) < TIMINGS:
+        return None
+    if over(max(before), min(after)):
+        return True
+    return None if over(min(before), max(after)) else False
 
 
 class _Side(Protocol):
@@ -161,11 +173,9 @@ def cpu():
     return times.user + times.system + times.children_user + times.children_system
 
 
-timed = []
-for _ in range(2):  # the fastest of two: one scan has measured half again over the next
-    started = cpu()
-    result = scan(clients)
-    timed.append(cpu() - started)
+started = cpu()
+result = scan(clients)
+seconds = cpu() - started
 
 
 def url(variant):
@@ -173,7 +183,7 @@ def url(variant):
 
 
 json.dump({
-    "cpu_seconds": round(min(timed), 2),
+    "cpu_seconds": round(seconds, 2),
     "clients": [
         dataclasses.asdict(client) | ({"base_path": None} if client.base_path == UNSET else {}) for client in clients
     ],
@@ -298,9 +308,12 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
     for title, name in SECTIONS:
         found = [(r, item) for r, comparison in scanned for item in getattr(comparison, name)]
         lines += ["", f"{title}: {len(found)}", *(f"  {where(r)}  {item}" for r, item in found)]
-    cpu = [(where(r), r.runs["base"]["cpu_seconds"], r.runs["head"]["cpu_seconds"]) for r, _ in scanned]
+
+    def times(r: RepoResult) -> str:
+        return " -> ".join(", ".join(map(str, r.runs[side]["cpu_seconds"])) for side in ("base", "head"))
+
     lines += ["", "scan CPU seconds, base -> head:"]
-    lines += (f"  {name}  {before} -> {after}" for name, before, after in cpu)
+    lines += (f"  {where(r)}  {times(r)}" for r, _ in scanned)
     if failed:
         lines += ["", "could not scan:", *(f"  {r.entry.name}: {r.error}" for r in failed)]
 
@@ -315,16 +328,19 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
         ],
     }
     crashed = sum(len(c.crashed) for _, c in scanned)
-    slow = [f"{name} {before} -> {after}" for name, before, after in cpu if slower(before, after)]
+    judged = [(r, slower(r.runs["base"]["cpu_seconds"], r.runs["head"]["cpu_seconds"])) for r, _ in scanned]
+    slow = [f"{where(r)} {times(r)}" for r, verdict in judged if verdict]
+    unsettled = [where(r) for r, verdict in judged if verdict is None]
     changed = sum(len(c.lost) + len(c.unknown) + len(c.new) for _, c in scanned)
     unscanned = len(failed) if results else 1
     broke = [r.entry.name for r in failed if "base" in r.runs]
     found = [
         (3, broke, f"head could not scan what base scanned: {', '.join(broke)}"),
         (3, crashed, f"analysis newly failed: {crashed}"),
-        (4, slow, f"slower: {', '.join(slow)}"),
+        (4, slow, f"slower: {'; '.join(slow)}"),
         (1, changed, f"{changed} lost, UNKNOWN or newly diagnosed"),
         (2, unscanned, f"{len(failed)} of {len(results)} repositories not scanned"),
+        (2, unsettled, f"CPU time not settled, scan again on an idle machine: {', '.join(unsettled)}"),
     ]
     failures = [(code, said) for code, count, said in found if count]
     status = failures[0][0] if failures else 0
@@ -355,18 +371,13 @@ def run_side(
 
 
 def _time_again(result: RepoResult, base: _Side, head: _Side, clone: Path) -> None:
-    """Keeps each side's fastest CPU time of a repository whose head looks slower."""
-    times = {name: result.runs[name]["cpu_seconds"] for name in ("base", "head")}
+    """The second time of each side, head's first, so that neither side always runs after the other."""
+    clients = result.runs["base"]["clients"]
     try:
-        for _ in range(TIMINGS - 1):
-            if not slower(times["base"], times["head"]):
-                break
-            for name, side, clients in (("head", head, result.runs["base"]["clients"]), ("base", base, None)):
-                times[name] = min(times[name], run_side(side, clone, clients)["cpu_seconds"])
+        for name, side in (("head", head), ("base", base)):
+            result.runs[name]["cpu_seconds"].append(run_side(side, clone, clients)["cpu_seconds"])
     except verdicts.AuditError as exc:
         print(f"audit-routes: {result.entry.name} was not timed again: {exc}", file=sys.stderr)
-    for name, seconds in times.items():
-        result.runs[name]["cpu_seconds"] = seconds
 
 
 def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
@@ -374,8 +385,9 @@ def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
     try:
         clone, result.commit = verdicts.prepare_clone(entry, work / "repos")
         base, head = sides
-        result.runs["base"] = run_side(base, clone, None)
-        result.runs["head"] = run_side(head, clone, result.runs["base"]["clients"])
+        for name, side in (("base", base), ("head", head)):
+            run = run_side(side, clone, result.runs["base"]["clients"] if name == "head" else None)
+            result.runs[name] = run | {"cpu_seconds": [run["cpu_seconds"]]}
         _time_again(result, base, head, clone)
     except verdicts.AuditError as exc:
         result.error = str(exc)
