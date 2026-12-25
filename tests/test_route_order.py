@@ -192,8 +192,8 @@ def test_the_reply_does_not_depend_on_the_order_of_the_files(
         return _reply(route_map.scan_frontend(repo, frontend, typescript_toolchain, order, propose_wrappers=True))
 
     orders = (listed, listed[::-1], random.Random(0).sample(listed, len(listed)))
-    # A scan mostly waits for its own Node helper, so the three run at once.
-    with ThreadPoolExecutor(len(orders)) as pool:
+    # A scan mostly waits for its own Node helper, and this many may run at once.
+    with ThreadPoolExecutor(ts_bridge.MAX_HELPERS) as pool:
         first, *others = pool.map(scan, orders)
     assert first
     for label, other in zip(("reversed", "shuffled"), others, strict=True):
