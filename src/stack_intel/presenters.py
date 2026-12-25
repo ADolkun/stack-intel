@@ -1707,6 +1707,7 @@ def _nav_payload(result: queries.NavResult) -> dict[str, Any]:
             "unlisted": answer.unlisted,
             "unlisted_callers": answer.unlisted_callers,
             "handed_to": list(answer.handed_to),
+            "imported_as": list(answer.imported_as),
             "engine_added": answer.engine_added,
         },
         "unread": list(answer.unread),
@@ -1885,7 +1886,10 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
             after.append(f'{references}, {answer.not_calls} of them not calls (view="references" lists them)')
             if answer.handed_to:
                 named = ", ".join(f"@{name}" for name in answer.handed_to)
-                after.append(f"{named} receives the function and may call it")
+                after.append(f"{named} receives it and may call it")
+            if answer.imported_as:
+                named = ", ".join(f"`{name}`" for name in answer.imported_as)
+                after.append(f"imported as {named}; uses of that name other than calls are not followed")
             if answer.unlisted_callers:
                 after.append(
                     f"{_plural(answer.unlisted_callers, 'more caller')} not named: the call is not a proven "
@@ -1934,14 +1938,20 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
 
 
 def _may_be_called(answer: nav.NavAnswer) -> bool:
-    """Whether a callers answer with no caller leaves room for one: a site that is not proven, the
-    function used as a value, or a decorator that received it.
+    """Whether a callers answer with no caller leaves room for one: anything not read or not proven, a
+    string or a use as a value, a decorator or a renaming import that passes the function on, or a
+    special method, which syntax calls.
     """
+    name = answer.target.name.rpartition(".")[2] if answer.target is not None else ""
     return bool(
-        answer.unlisted_callers
+        (name.startswith("__") and name.endswith("__"))
+        or answer.unlisted_callers
         or answer.handed_to
+        or answer.imported_as
+        or answer.unread
+        or answer.unchecked
         or any(site.role != "imports" for site in answer.sites)
-        or any(r.status != "other_definition" and r.reason != "string" for r in answer.residuals)
+        or any(residual.reason != "another_definition" for residual in answer.residuals)
     )
 
 

@@ -645,8 +645,9 @@ def _decorated(
 
 # Decorators that leave every call of the function written under its name.
 _CALLED_BY_NAME = frozenset(
-    "abstractmethod asynccontextmanager cache cached_property classmethod contextmanager deprecated final "
-    "getter deleter lru_cache overload override property setter staticmethod wraps".split()
+    "abstractmethod asynccontextmanager cache cached_property classmethod contextmanager dataclass deleter "
+    "deprecated final getter lru_cache overload override property runtime_checkable setter staticmethod "
+    "total_ordering wraps".split()
 )
 
 
@@ -921,6 +922,8 @@ def _target_at_use(
         members = _group(scans, leaf, first.file, first.position[0]).values()
         if all(place in members for place in definitions):
             definitions = [first]
+    if len(definitions) > 1 and leaf != "__call__":
+        definitions = [place for place in definitions if not engine.is_call_method(place)] or definitions
     if len(definitions) != 1 or definitions[0].file is None:
         inside = sum(1 for place in definitions if place.file is not None)
         return not_found(
@@ -1018,7 +1021,9 @@ def _prove(
     for site, definitions in zip(asked, engine.definitions(asked), strict=True):
         tick()
         named = any(place in group for place in definitions or ())
-        of_target = named and all(place in group or engine.is_call_method(place) for place in definitions or ())
+        of_target = named and all(
+            place in group or (leaf != "__call__" and engine.is_call_method(place)) for place in definitions or ()
+        )
         if site in listed_strings:
             if of_target:
                 proven_strings.add(site)
@@ -1082,12 +1087,13 @@ def _prove(
 
         calls = _callers(engine, [at_target, *stubs], references, unproven, visible, {*broken, *unchecked})
         # ty files no call under a variable, such as `cached = functools.cache(load)`.
-        unread = {site for site in references - calls.pop("call_sites") if _written_as_call(scans, leaf, site)}
+        unread = _written_as_calls(scans, references - calls.pop("call_sites"))
         groups["calls_unread"] |= unread
         references -= unread
         calls["not_calls"] -= len(unread)
         if not calls["callers"]:
             calls["handed_to"] = _receiving_decorators("".join(scans[target.file].lines), target.line)
+            calls["imported_as"] = _other_names(scans, leaf, references)
 
     mentions = tuple(
         _site(scans, rel, position, in_string=True)
@@ -1166,11 +1172,44 @@ def _callers(
     }
 
 
-def _written_as_call(scans: Mapping[str, _FileScan], leaf: str, site: SitePosition) -> bool:
-    rel, (line, column) = site
-    text = scans[rel].lines[line - 1]
-    opens = text[column + len(leaf) :].lstrip().startswith("(")
-    return opens and not text[:column].rstrip().endswith(("def", "class"))
+def _written_as_calls(scans: Mapping[str, _FileScan], sites: Collection[SitePosition]) -> set[SitePosition]:
+    """The sites that name what a call expression calls."""
+    by_file = {rel: _callee_names(scans[rel].lines) for rel in {rel for rel, _ in sites}}
+    return {(rel, position) for rel, position in sites if position in by_file[rel]}
+
+
+def _callee_names(lines: Sequence[str]) -> set[Position]:
+    try:
+        tree = parse_python("".join(lines))
+    except SyntaxError, ValueError:
+        return set()
+    found: set[Position] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            line, offset = func.lineno, func.col_offset
+        elif isinstance(func, ast.Attribute) and func.end_lineno is not None and func.end_col_offset is not None:
+            line, offset = func.end_lineno, func.end_col_offset - len(func.attr.encode())
+        else:
+            continue
+        found.add((line, len(lines[line - 1].encode()[:offset].decode(errors="ignore"))))
+    return found
+
+
+_AS_NAME = re.compile(r"\s+as\s+(\w+)")
+
+
+def _other_names(scans: Mapping[str, _FileScan], leaf: str, sites: Collection[SitePosition]) -> tuple[str, ...]:
+    """The names ``import … as`` gives the sites, whose uses are not sites of this name."""
+    found: set[str] = set()
+    for rel, (line, column) in sites:
+        if line in scans[rel].import_lines:
+            renamed = _AS_NAME.match(scans[rel].lines[line - 1], column + len(leaf))
+            if renamed is not None and renamed[1] != leaf:
+                found.add(renamed[1])
+    return tuple(sorted(found))
 
 
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

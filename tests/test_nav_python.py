@@ -1286,6 +1286,46 @@ def loaded(kind):
 public = functools.cache(loaded)
 
 
+def alone():
+    return 1
+
+
+def mentioned():
+    return 1
+
+
+NAMES = ["mentioned"]
+
+
+class Base:
+    def run(self):
+        return 1
+
+
+class Child(Base):
+    def run(self):
+        return 2
+
+
+def through_base(item: Base):
+    item.run()
+
+
+class Entered:
+    def __enter__(self):
+        return self
+
+
+class Matched:
+    pass
+
+
+def match(value):
+    match value:
+        case Matched():
+            return 1
+
+
 def use():
     cached(1)
     dispatched(1)
@@ -1294,10 +1334,19 @@ def use():
 """
 
 
+RENAMED = """\
+from wrapped import mentioned as other
+from wrapped import cached as again
+
+TABLE = [other]
+again(2)
+"""
+
+
 @pytest.fixture
 def wrapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., nav.NavAnswer]:
     hermetic_git(monkeypatch, tmp_path / "home")
-    return asker(nav_fixture.build(tmp_path / "wrapped", {"wrapped.py": WRAPPED}).resolve())
+    return asker(nav_fixture.build(tmp_path / "wrapped", {"wrapped.py": WRAPPED, "renamed.py": RENAMED}).resolve())
 
 
 @pytest.mark.parametrize("name", ["cached", "dispatched", "registered"])
@@ -1305,11 +1354,11 @@ def test_a_call_through_the_object_a_decorator_returns_is_a_call(
     wrapped: Callable[..., nav.NavAnswer], name: str
 ) -> None:
     answer = wrapped(name, "callers")
-    assert [caller.name for caller in answer.callers] == ["use"]
+    assert "use" in [caller.name for caller in answer.callers]
     assert answer.residuals == ()
 
 
-@pytest.mark.parametrize("name", ["unreferenced", "loaded", "public"])
+@pytest.mark.parametrize("name", ["unreferenced", "loaded", "public", "mentioned", "Child.run", "Entered.__enter__"])
 def test_a_function_that_may_be_called_elsewise_does_not_read_as_uncalled(
     wrapped: Callable[..., nav.NavAnswer], name: str
 ) -> None:
@@ -1318,4 +1367,22 @@ def test_a_function_that_may_be_called_elsewise_does_not_read_as_uncalled(
     text = text_of(answer)
     assert "no proven caller" in text
     assert "0 callers" not in text
-    assert ("@command receives the function" in text) == (name == "unreferenced")
+    assert ("@command receives it" in text) == (name == "unreferenced")
+
+
+@pytest.mark.parametrize("name", ["alone", "Matched"])
+def test_what_nothing_can_call_reads_as_uncalled(wrapped: Callable[..., nav.NavAnswer], name: str) -> None:
+    text = text_of(wrapped(name, "callers"))
+    assert "0 callers, 0 call sites" in text or name == "Matched"
+    assert "may be a call" not in text
+
+
+def test_a_use_of_a_decorated_function_picks_it(wrapped: Callable[..., nav.NavAnswer]) -> None:
+    line = WRAPPED.splitlines().index("    cached(1)") + 1
+    answer = wrapped("cached", "callers", at=f"wrapped.py:{line}")
+    assert answer.status == "proven"
+    assert answer.callers
+
+
+def test_an_import_under_another_name_is_named(wrapped: Callable[..., nav.NavAnswer]) -> None:
+    assert "imported as `other`" in text_of(wrapped("mentioned", "callers"))
