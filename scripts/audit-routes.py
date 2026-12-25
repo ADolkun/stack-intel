@@ -9,8 +9,10 @@ diagnostics and the wrappers ``init`` would propose. Both sides read the same cl
 ``[[frontend.clients]]``, else ``fetch``, an ``axios`` instance, and the clients and wrappers that base's ``init``
 finds. The corpus, the revisions and the clones are those of ``audit-verdicts.py``, beside this script.
 
-Exit status: 1 when a row was lost, a method became ``UNKNOWN`` or a diagnostic is new, 2 when a repository could
-not be scanned or the audit itself failed, 0 otherwise.
+Exit status, the first that applies: 3 when a file's analysis newly fails (``analysis_failed``); 4 when the head's
+scan of a repository takes over 1.2 times the base's CPU time and at least 0.3 s more; 1 when a row was lost, a
+method became ``UNKNOWN`` or a diagnostic is new; 2 when a repository could not be scanned or the audit itself failed;
+0 otherwise.
 """
 
 from __future__ import annotations
@@ -46,6 +48,9 @@ def _load_verdicts() -> ModuleType:
 
 verdicts = _load_verdicts()
 
+SLOWER_RATIO = 1.2
+SLOWER_SECONDS = 0.3  # under this a ratio measures the interpreter's noise
+
 
 class _Side(Protocol):
     """What this script reads of ``audit-verdicts.py``'s ``Side``, which no import statement can name."""
@@ -56,7 +61,7 @@ class _Side(Protocol):
 # Runs inside a revision's environment. The second argument is the clients to scan with, or null for base, which
 # chooses them for both sides.
 DRIVER = """\
-import dataclasses, json, sys, time
+import dataclasses, json, os, sys
 from pathlib import Path
 from stack_intel import provision, route_map, shape_frontend
 from stack_intel.config import ClientSpec, load_config, parse_config
@@ -110,9 +115,17 @@ else:
         )
         for w in wrappers
     ]))
-started = time.monotonic()
+
+
+def cpu():
+    # The children are the Node helper, which does most of a scan and has been waited for when the scan returns.
+    times = os.times()
+    return times.user + times.system + times.children_user + times.children_system
+
+
+started = cpu()
 result = scan(clients)
-seconds = time.monotonic() - started
+seconds = cpu() - started
 
 
 def url(variant):
@@ -120,7 +133,7 @@ def url(variant):
 
 
 json.dump({
-    "seconds": round(seconds, 2),
+    "cpu_seconds": round(seconds, 2),
     "clients": [
         dataclasses.asdict(client) | ({"base_path": None} if client.base_path == UNSET else {}) for client in clients
     ],
@@ -157,6 +170,8 @@ class Comparison:
     gone: list[str] = field(default_factory=list)
     reworded: list[str] = field(default_factory=list)
     unproposed: list[str] = field(default_factory=list)
+    crashed: list[str] = field(default_factory=list)  # the new diagnostics that are analysis_failed
+    known: list[str] = field(default_factory=list)  # the changed methods that were UNKNOWN
 
     @property
     def regressed(self) -> bool:
@@ -204,8 +219,11 @@ def compare(base: dict[str, Any], head: dict[str, Any]) -> Comparison:
         out.changed.append(text)
         if after == "UNKNOWN":
             out.unknown.append(text)
+        if before == "UNKNOWN":
+            out.known.append(text)
     reworded, gone, new = _paired(diagnostics(base), diagnostics(head))
     out.new = [said(*item) for item in new]
+    out.crashed = [said(site, message) for site, message in new if site[2] == "analysis_failed"]
     out.gone = [said(*item) for item in gone]
     out.reworded = [f"{said(site, before)}\n      -> {after}" for site, before, after in reworded]
     out.unproposed = sorted((Counter(base["wrappers"]) - Counter(head["wrappers"])).elements())
@@ -216,6 +234,7 @@ SECTIONS = (
     ("rows lost", "lost"),
     ("rows gained", "gained"),
     ("methods changed", "changed"),
+    ("files newly failing analysis", "crashed"),
     ("new diagnostics", "new"),
     ("gone diagnostics", "gone"),
     ("reworded diagnostics", "reworded"),
@@ -239,8 +258,9 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
     for title, name in SECTIONS:
         found = [(r, item) for r, comparison in scanned for item in getattr(comparison, name)]
         lines += ["", f"{title}: {len(found)}", *(f"  {where(r)}  {item}" for r, item in found)]
-    lines += ["", "scan seconds, base -> head:"]
-    lines += (f"  {where(r)}  {r.runs['base']['seconds']} -> {r.runs['head']['seconds']}" for r, _ in scanned)
+    cpu = [(where(r), r.runs["base"]["cpu_seconds"], r.runs["head"]["cpu_seconds"]) for r, _ in scanned]
+    lines += ["", "scan CPU seconds, base -> head:"]
+    lines += (f"  {name}  {before} -> {after}" for name, before, after in cpu)
     if failed:
         lines += ["", "could not scan:", *(f"  {r.entry.name}: {r.error}" for r in failed)]
 
@@ -254,7 +274,28 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
             for r, comparison in [*scanned, *((r, None) for r in failed)]
         ],
     }
-    status = 1 if any(c.regressed for _, c in scanned) else 2 if failed or not scanned else 0
+    crashed = sum(len(c.crashed) for _, c in scanned)
+    slower = [
+        f"{name} {before} -> {after}"
+        for name, before, after in cpu
+        if after > before * SLOWER_RATIO and after - before >= SLOWER_SECONDS
+    ]
+    changed = sum(len(c.lost) + len(c.unknown) + len(c.new) for _, c in scanned)
+    unscanned = len(failed) if results else 1
+    found = [
+        (3, crashed, f"analysis newly failed: {crashed}"),
+        (4, slower, f"slower: {', '.join(slower)}"),
+        (1, changed, f"{changed} lost, UNKNOWN or newly diagnosed"),
+        (2, unscanned, f"{len(failed)} of {len(results)} repositories not scanned"),
+    ]
+    failures = [(code, said) for code, count, said in found if count]
+    status = failures[0][0] if failures else 0
+    lines += ["", *([f"FAIL: {said}" for _, said in failures] or ["verdict: ok"])]
+    gains = [(len(c.gained), len(c.known)) for _, c in scanned]
+    lines.append(
+        f"gain: {sum(rows_ for rows_, _ in gains)} rows gained, {sum(known for _, known in gains)} methods became known, "
+        f"in {sum(any(gain) for gain in gains)} of {len(scanned)} repositories"
+    )
     return payload, "\n".join(lines), status
 
 
@@ -297,7 +338,7 @@ def _audit(argv: Sequence[str] | None) -> int:
     parser.add_argument(
         "--work", type=Path, default=verdicts.DEFAULT_WORK, help=f"clones (default: {verdicts.DEFAULT_WORK})"
     )
-    parser.add_argument("--jobs", type=int, default=4, help="repositories scanned at once (default: 4)")
+    parser.add_argument("--jobs", type=int, default=1, help="repositories scanned at once (default: 1)")
     parser.add_argument("--json", type=Path, help="write the full comparison here")
     args = parser.parse_args(argv)
 

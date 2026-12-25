@@ -33,6 +33,7 @@ SIDES = [
 
 GET = ["a.js", 1, "fetch", "GET", "/a"]
 NOT_STATIC = ["a.js", 2, "unresolved_frontend_path", "the URL does not evaluate"]
+CRASH = ["a.js", 0, "analysis_failed", "RangeError"]
 WRAPPER = "lib/api.js api (url_arg 0, init_arg 1, default GET)"
 
 
@@ -40,12 +41,13 @@ def _run(
     rows: tuple[list[int | str], ...] = (GET,),
     diagnostics: tuple[list[int | str], ...] = (NOT_STATIC,),
     wrappers: tuple[str, ...] = (WRAPPER,),
+    cpu: float = 0.5,
 ) -> dict[str, object]:
     return {
         "rows": [list(row) for row in rows],
         "diagnostics": [list(d) for d in diagnostics],
         "wrappers": list(wrappers),
-        "seconds": 0.5,
+        "cpu_seconds": cpu,
     }
 
 
@@ -63,7 +65,7 @@ def _method(method: str) -> list[int | str]:
         (_run(), _run(rows=([*GET[:4], "/b"],)), {"lost": ["a.js:1  GET /a  (fetch)"], "gained": 1}, True),
         (_run(), _run(rows=(_method("UNKNOWN"),)), {"changed": 1, "unknown": 1}, True),
         (_run(), _run(rows=(_method("POST"),)), {"changed": ["a.js:1  /a  (fetch)  GET -> POST"]}, False),
-        (_run(rows=(_method("UNKNOWN"),)), _run(), {"changed": 1}, False),
+        (_run(rows=(_method("UNKNOWN"),)), _run(), {"changed": 1, "known": 1}, False),
         (_run(diagnostics=()), _run(), {"new": ["unresolved_frontend_path  the URL does not evaluate"]}, True),
         (_run(), _run(diagnostics=(NOT_STATIC, NOT_STATIC)), {"new": 1}, True),
         (_run(), _run(diagnostics=()), {"gone": 1}, False),
@@ -71,6 +73,9 @@ def _method(method: str) -> list[int | str]:
         (_run(), _run(diagnostics=(["a.js", 3, *NOT_STATIC[2:]],)), {"new": 1, "gone": 1}, True),
         (_run(), _run(wrappers=()), {"unproposed": [WRAPPER]}, False),
         (_run(wrappers=()), _run(), {}, False),
+        (_run(diagnostics=()), _run(diagnostics=(CRASH,)), {"new": 1, "crashed": 1}, True),
+        (_run(diagnostics=(CRASH,)), _run(diagnostics=(CRASH,)), {}, False),
+        (_run(rows=(_method("UNKNOWN"),)), _run(rows=(_method("POST"),)), {"changed": 1, "known": 1}, False),
     ],
     ids=[
         "identical",
@@ -88,6 +93,9 @@ def _method(method: str) -> list[int | str]:
         "diagnostic-moved",
         "wrapper-unproposed",
         "wrapper-proposed",
+        "analysis-newly-failed",
+        "analysis-failed-on-both",
+        "method-became-post",
     ],
 )
 def test_compare(base: dict[str, object], head: dict[str, object], found: dict[str, object], regressed: bool) -> None:
@@ -121,6 +129,43 @@ def test_report_exit_status_and_listing() -> None:
     assert audit.report([], SIDES, 1.0)[2] == 2
 
 
+def _result(base: dict[str, object], head: dict[str, object]) -> object:
+    return audit.RepoResult(ENTRY, "abc", runs={"base": base, "head": head})
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "status", "said"),
+    [
+        (_run(diagnostics=()), _run(diagnostics=(CRASH,)), 3, "FAIL: analysis newly failed: 1"),
+        (_run(cpu=2.0), _run(cpu=3.0), 4, "FAIL: slower: o-r@abc 2.0 -> 3.0"),
+        (_run(cpu=0.1), _run(cpu=0.3), 0, "verdict: ok"),
+        (_run(cpu=20.0), _run(cpu=21.0), 0, "verdict: ok"),
+        (_run(diagnostics=(), cpu=2.0), _run(cpu=3.0), 4, "FAIL: 1 lost, UNKNOWN or newly diagnosed"),
+        (_run(diagnostics=(), cpu=2.0), _run(diagnostics=(CRASH,), cpu=3.0), 3, "FAIL: slower"),
+    ],
+    ids=["crash", "slower", "under-the-floor", "under-the-ratio", "slower-with-new", "crash-and-slower"],
+)
+def test_crashes_and_slowdowns_outrank_other_changes(
+    base: dict[str, object], head: dict[str, object], status: int, said: str
+) -> None:
+    _, text, got = audit.report([_result(base, head)], SIDES, 1.0)
+    assert got == status
+    assert said in text
+
+
+def test_report_ends_with_the_gain() -> None:
+    base = _run(rows=(_method("UNKNOWN"),))
+    head = _run(rows=(_method("POST"), ["b.js", 1, "fetch", "GET", "/b"]))
+    _, text, _ = audit.report([_result(base, head), _result(_run(), _run())], SIDES, 1.0)
+    assert text.endswith("gain: 1 rows gained, 1 methods became known, in 1 of 2 repositories")
+
+
+def test_repositories_are_scanned_one_at_a_time_unless_asked(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        audit.main(["--help"])
+    assert "scanned at once (default: 1)" in " ".join(capsys.readouterr().out.split())
+
+
 @pytest.fixture
 def two_sides(typescript_toolchain: ts_bridge.Toolchain) -> list[object]:
     """Both sides run this checkout."""
@@ -137,6 +182,7 @@ def _audit_tree(
     assert result.error is None, result.error
     comparison = audit.compare(result.runs["base"], result.runs["head"])
     assert comparison == audit.Comparison()
+    assert all(run["cpu_seconds"] > 0 for run in result.runs.values())
     return result.runs["base"]
 
 
