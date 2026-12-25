@@ -56,13 +56,18 @@ def test_a_gate_passes_only_on_success_or_a_mac_left_out_on_purpose(gate: str, r
     script = JOBS[gate]["steps"][0]["run"]
     env = {"RESULT": result, "WANTED": str(wanted(run)).lower()}
 
-    done = subprocess.run(["/bin/sh", "-ec", script], env=env, capture_output=True, check=False)
+    done = subprocess.run(["/bin/sh", "-ec", script], env=env, capture_output=True, text=True, check=False)
 
     passes = result == "success" or (result == "skipped" and not RUNS[run][3])
     assert (done.returncode == 0) is passes
+    # ci_wait.py, outside this repository, matches this sentence to re-run a job that got no runner.
+    lost = "::error::A macOS job was cancelled or got no runner; the gate failed only because of that."
+    assert (lost in done.stdout) is (result in {"cancelled", "abandoned"})
 
 
 def test_the_gates_run_always_and_read_the_condition_of_the_job() -> None:
+    assert JOBS["test-macos-gate"]["needs"] == ["test-macos", "mac"]
+    assert JOBS["wheel-macos-gate"]["needs"] == "mac"
     for gate in GATES:
         assert JOBS[gate]["if"] == "${{ always() }}"
         assert JOBS[gate]["env"]["WANTED"] == JOBS["mac"]["if"]

@@ -5,7 +5,7 @@ set -eu
 # The one `uv run --with` made to hold the pinned uv; the project has its own.
 unset VIRTUAL_ENV
 
-export STACK_INTEL_REQUIRE_TOOLCHAIN=1 UV_PYTHON=3.14
+export STACK_INTEL_REQUIRE_TOOLCHAIN=1 UV_PYTHON=3.14 UV_LINK_MODE=copy
 # Its own environment: syncing the shared one would change it under the jobs that run beside this one.
 export UV_PROJECT_ENVIRONMENT="$PWD/.venv-macos"
 uv sync --locked --no-default-groups --group dev --group fastapi-live

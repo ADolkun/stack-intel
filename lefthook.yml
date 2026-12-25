@@ -82,7 +82,7 @@ check:
           echo "not macOS: the macOS tests and wheel steps did not run"
           exit 0
         fi
-        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --no-project --with uv==0.13.11 sh scripts/macos_check.sh
+        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked --with uv==0.13.11 sh scripts/macos_check.sh
       fail_text: "Fix what the failing test or step names; only a Mac runs it."
 
 pre-commit:
