@@ -4499,7 +4499,7 @@ class RoutesAnalyzer {
       if (!known || known.spec === UNRESOLVED) known = await this.packageRequest(call);
       // Of `...args`, only all of them handed on say which is the URL and which the init.
       if (url.dotDotDotToken) {
-        await this.restShape(call, known, fn, basePath, read, shape);
+        await this.restShape(call, known, fn, url, basePath, read, shape);
         continue;
       }
       if (known) {
@@ -4540,9 +4540,8 @@ class RoutesAnalyzer {
     return false;
   }
 
-  // What `call`, in a helper `fn` of `...args`, adds to helperShape's `shape`.
-  async restShape(call, known, fn, basePath, read, shape) {
-    const rest = fn.parameters[0];
+  // What `call`, in a helper `fn` of the parameter `...rest`, adds to helperShape's `shape`.
+  async restShape(call, known, fn, rest, basePath, read, shape) {
     const whole = await this.forwardsRest(call, fn);
     const mentions = async (node) => (await this.mentionedParams(node, new Set([rest]), new Set(), new Set(), true)).size > 0;
     if (known) {
@@ -4585,9 +4584,9 @@ class RoutesAnalyzer {
 
   // The expression that stands for the URL in `expr`: the first argument of `new URL`, `new Request`, `String` or
   // `encodeURI`, what `.toString()` or `.href` is taken of, and the `url` of an object, else what it spreads.
-  urlOperand(expr) {
+  async urlOperand(expr) {
     const ts = this.ts;
-    let e = unwrap(ts, expr);
+    let e = await this.constValue(expr);
     for (;;) {
       let next = null;
       if ((ts.isNewExpression(e) || ts.isCallExpression(e)) && ts.isIdentifier(e.expression) && URL_WRAPPERS.has(e.expression.text)) next = e.arguments?.[0];
@@ -4599,7 +4598,7 @@ class RoutesAnalyzer {
         else next = e.properties.find((p) => ts.isSpreadAssignment(p))?.expression;
       }
       if (!next) return e;
-      e = unwrap(ts, next);
+      e = await this.constValue(next);
     }
   }
 
@@ -4608,7 +4607,7 @@ class RoutesAnalyzer {
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     ctx.ownUrl = new Set([param]);
-    return (await this.evalExpr(this.urlOperand(expr), env, ctx, 0)).some((variant) => {
+    return (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).some((variant) => {
       const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param === param);
       if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;

@@ -4557,6 +4557,21 @@ HELPER_REQUESTS = {
         "return send({ url, init: { ...init, method: 'PUT' } });",
         _CHANGED,
     ),
+    "all-arguments-after-another-parameter": (
+        "const send = (times, ...args) => retry(times, () => fetch(...args));",
+        "return send(3, url, { ...init, method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-config-object-held-in-a-constant": (
+        "const send = (c) => fetch(c.url, { method: c.method });",
+        "const config = { url, ...init, method: 'PUT' }; return send(config);",
+        _CHANGED,
+    ),
+    "a-url-object-held-by-the-client": (
+        "const send = (url, o) => fetch(url, o);\nconst log = (u, o) => fetch(u, { ...o, keepalive: true });",
+        "const u = new URL(url, location.origin); return log(u, { ...init, method: 'PUT' });",
+        _CHANGED,
+    ),
     "a-config-object": (
         "const send = (c) => fetch(c.url, { method: c.method, credentials: 'include' });",
         "return send({ url, ...init, method: 'PUT' });",
