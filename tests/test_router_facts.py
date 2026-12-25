@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -623,7 +624,7 @@ def test_rows_are_keyed_by_reader_module_and_flag_and_hold_no_path(tmp_path: Pat
     assert (f"{router_facts.ANALYSIS} service_backend.api.items 0", digest) in rows
     assert (f"{router_facts.SUMMARY} service_backend.api 1", code_paths.bytes_digest(b"")) in rows
     db = sqlite3.connect(fact_store.default_path())
-    values = [value for (value,) in db.execute("SELECT value FROM facts")]
+    values = [zlib.decompress(value).decode() for (value,) in db.execute("SELECT value FROM facts")]
     db.close()
     assert values
     assert not any(str(tmp_path) in value or "backend/" in value for value in values)
