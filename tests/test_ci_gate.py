@@ -127,13 +127,13 @@ def test_every_gate_waits_for_every_other_job_before_it_may_cancel_the_run() -> 
 PASSED = ("success", "GitHub Actions 1")
 NEVER_CAME = ("cancelled", "")
 RUNNING = (None, "GitHub Actions 2")
-SKIPPED = ("skipped", "")
+LEFT_OUT = ("skipped", "")
 
 
 @pytest.mark.parametrize(
     ("results", "jobs", "cancels"),
     [
-        ("success success abandoned success success", [PASSED, NEVER_CAME, RUNNING, SKIPPED], True),
+        ("success success abandoned success success", [PASSED, NEVER_CAME, RUNNING, LEFT_OUT], True),
         ("success success success success abandoned", [PASSED, NEVER_CAME, ("cancelled", None)], True),
         # A real fault beside the missing Mac stays red.
         ("success failure abandoned success success", [("failure", "GitHub Actions 3"), NEVER_CAME], False),
