@@ -717,23 +717,22 @@ def _lists_lefthook(requirements: object) -> bool:
 
 
 def _uv_lefthook(setup: Setup) -> str | None:
-    """``uv run`` with the group or extra of ``pyproject.toml`` that lists lefthook, in a project uv locks."""
+    """``uv run`` where ``uv sync`` keeps lefthook installed: a dependency, or one of a default group of a project
+    uv locks. One from another group or an extra is gone at the next sync, and the hook then checks nothing.
+    """
     if (text := setup.text("pyproject.toml")) is None or not _exists(setup, "uv.lock"):
         return None
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         return None
-    project = data.get("project")
-    project = project if isinstance(project, dict) else {}
-    if _lists_lefthook(project.get("dependencies")):
-        return "uv run lefthook install"
-    for flag, table in (("--group", data.get("dependency-groups")), ("--extra", project.get("optional-dependencies"))):
-        for name, requirements in table.items() if isinstance(table, dict) else ():
-            if _lists_lefthook(requirements):
-                option = "" if (flag, name) == ("--group", "dev") else f" {flag} {name}"
-                return f"uv run{option} lefthook install"
-    return None
+    project, groups, tool = (data.get(key) for key in ("project", "dependency-groups", "tool"))
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    defaults = uv.get("default-groups", ["dev"]) if isinstance(uv, dict) else ["dev"]
+    kept = [project.get("dependencies")] if isinstance(project, dict) else []
+    if isinstance(groups, dict):
+        kept += [value for name, value in groups.items() if defaults == "all" or name in defaults]
+    return "uv run lefthook install" if any(map(_lists_lefthook, kept)) else None
 
 
 def _node_lefthook(setup: Setup) -> str | None:
@@ -814,17 +813,25 @@ def _command_by_name(setup: Setup, hook: str, name: str) -> tuple[str, object] |
     return main, commands[name]
 
 
+def _placeholder_run(rel: str) -> str:
+    if rel.endswith(".toml"):
+        return 'run = "exit 0"'
+    if rel.endswith((".json", ".jsonc")):
+        return '"run": "exit 0"'
+    return "run: exit 0"
+
+
 def _impact_settings_note(setup: Setup) -> None:
     """``lefthook validate`` reads the main config alone, so settings there for the command need a ``run:``."""
     if (found := _command_by_name(setup, "pre-commit", _IMPACT_NAME)) is None:
         return
     main, settings = found
-    if isinstance(settings, dict) and not settings.keys() & {"run", "script"}:
+    if settings is None or (isinstance(settings, dict) and not settings.keys() & {"run", "script"}):
         setup.notes.append(
             Item(
-                f"lefthook validate fails on {main}: its pre-commit: commands: {_IMPACT_NAME} has no run:. The hook "
-                f"itself runs. Add this line there; the run: in {LEFTHOOK_REL} replaces it:",
-                block=("run: exit 0",),
+                f"lefthook validate fails on {main}: its pre-commit command {_IMPACT_NAME} has no run. Add this line "
+                f"there; the run in {LEFTHOOK_REL} replaces it:",
+                block=(_placeholder_run(main),),
             )
         )
 

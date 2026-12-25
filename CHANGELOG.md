@@ -10,8 +10,8 @@ No check can fail where it passed before.
 
 ### Fixed
 
-- The commands `init` prints keep what `--skip` left out: a plain `init` afterwards set up git hooks again where the lefthook config already named a stack-intel entry.
-- Where `lefthook` is not on `PATH` and the repository depends on it (`pyproject.toml` with `uv.lock`, or `package.json`), `init` prints its own `lefthook install`, not `uv tool install lefthook`.
+- The commands and "run init again" lines `init` prints keep what `--skip` left out: a plain `init` afterwards set up git hooks again where the lefthook config already named a stack-intel entry.
+- Where `lefthook` is not on `PATH` and the repository depends on it (a `uv sync` keeps it from `pyproject.toml` with `uv.lock`, or `package.json` names it), `init` prints its own `lefthook install`, not `uv tool install lefthook`.
 - `init` says when settings for `stack-intel-doc-impact` in the main lefthook config have no `run:`, which `lefthook validate` fails on, and which line to add.
 
 ## 0.3.0rc11 - 2026-12-25

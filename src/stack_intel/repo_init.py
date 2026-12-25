@@ -83,7 +83,7 @@ from stack_intel.config import (
 )
 from stack_intel.config_paths import missing_paths
 from stack_intel.doc_rules import is_markdown, matches_any
-from stack_intel.init_text import Item
+from stack_intel.init_text import SKIPPED_PIECES, Item, keeping
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
 from stack_intel.repo_shape import LeftOut, Proven, Row
 from stack_intel.repo_wiring import Stop
@@ -174,21 +174,6 @@ class _Run:
     unsettled: set[str] = field(default_factory=set)
     left_out: list[Item] = field(default_factory=list)
     suggested: bool = False
-    # The pieces --skip names, which every init command this run prints keeps.
-    skip_option: tuple[str, ...] = ()
-
-    def keeping(self, item: Item) -> Item:
-        if not self.skip_option:
-            return item
-        kept = f"{INIT_COMMAND} --skip {','.join(self.skip_option)}"
-        return replace(
-            item,
-            text=item.text.replace(INIT_COMMAND, kept).replace(
-                "run init again.", f"run init again with --skip {','.join(self.skip_option)}."
-            ),
-            block=tuple(line.replace(INIT_COMMAND, kept) for line in item.block),
-            after=item.after.replace(INIT_COMMAND, kept),
-        )
 
     @property
     def rows(self) -> tuple[Row[Any], ...]:
@@ -391,7 +376,7 @@ def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_
         if reason is not None and piece.present(setup):
             state.left_as_is.append((piece.name, reason))
         else:
-            state.not_set_up.append((piece.name, state.keeping(adding if reason is None else reason)))
+            state.not_set_up.append((piece.name, adding if reason is None else reason))
     # A launcher that did not start: why is said under each piece left out for it, else in the notes.
     shown = [reason for _, reason in (*state.not_set_up, *state.left_as_is)]
     if setup.no_launcher is not None and setup.no_launcher not in shown:
@@ -595,7 +580,7 @@ def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool)
             )
     if wrote:
         steps.append(Item("Review and commit what init wrote:", block=("git status",)))
-    return [state.keeping(step) for step in (*steps, *setup.next_steps)]
+    return [*steps, *setup.next_steps]
 
 
 def _report(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool, verbose: bool) -> None:
@@ -659,6 +644,7 @@ def _header(root: Path, *, dry_run: bool) -> str:
 def _init(args: argparse.Namespace, written: _Written) -> int:
     known = [piece.name for piece in repo_wiring.PIECES]
     skip, add = _pieces(args.skip, known), _pieces(args.add, known)
+    SKIPPED_PIECES.set(",".join(name for name in known if name in skip))
     root, existing = _resolve(args.repo_root)
     version, recorded = _running_version(), repo_wiring.recorded_version(root)
     _only_upward(recorded, version)
@@ -669,7 +655,6 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     with timings.span("detect"):
         stages = repo_shape.detect_stages(root, files, existing)
     state = _Run(root, files, stages, existing, version, recorded)
-    state.skip_option = tuple(name for name in known if name in skip)
     asking = not args.yes and not args.dry_run and _interactive()
     if asking:
         _emit(_tables_block(state, verbose=args.verbose))
@@ -727,12 +712,15 @@ def run(args: argparse.Namespace, _context: Context | None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     written = _Written()
+    skipped = SKIPPED_PIECES.set("")
     try:
         return _init(args, written)
     except (Stop, RepoFilesError) as exc:
-        _stderr(printable(f"{PROG}: {exc}"))
+        _stderr(printable(f"{PROG}: {keeping(str(exc))}"))
         _stderr(f"{PROG}: {written.report()}")
         return EXIT_CANNOT
     except _Interrupted:
         _stderr(f"\n{PROG}: interrupted; nothing was written")
         return EXIT_INTERRUPTED
+    finally:
+        SKIPPED_PIECES.reset(skipped)
