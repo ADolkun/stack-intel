@@ -163,7 +163,8 @@ def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
     assert config["lefthook"] == "uv run --locked lefthook"
     # lefthook looks for a job's script under `.lefthook/pre-push/` and `.lefthook-local/pre-push/`, so a `../../`
     # path is found from both and runs twice.
-    job = {"name": "check", "script": PUSH_LINK.name, "runner": "sh", "use_stdin": True}
+    # AT_PUSH tells the `macos` job to leave its long tests to landing.
+    job = {"name": "check", "env": {"AT_PUSH": "1"}, "script": PUSH_LINK.name, "runner": "sh", "use_stdin": True}
     assert config["pre-push"]["jobs"] == [job]
     assert PUSH_LINK.resolve() == PUSH_SCRIPT
     # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
