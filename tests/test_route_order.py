@@ -11,6 +11,7 @@ import json
 import random
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -190,10 +191,12 @@ def test_the_reply_does_not_depend_on_the_order_of_the_files(
     def scan(order: list[SourceFile]) -> Counter[str]:
         return _reply(route_map.scan_frontend(repo, frontend, typescript_toolchain, order, propose_wrappers=True))
 
-    first = scan(listed)
+    orders = (listed, listed[::-1], random.Random(0).sample(listed, len(listed)))
+    # A scan mostly waits for its own Node helper, so the three run at once.
+    with ThreadPoolExecutor(len(orders)) as pool:
+        first, *others = pool.map(scan, orders)
     assert first
-    for label, order in (("reversed", listed[::-1]), ("shuffled", random.Random(0).sample(listed, len(listed)))):
-        other = scan(order)
+    for label, other in zip(("reversed", "shuffled"), others, strict=True):
         gone, new = sorted(first - other), sorted(other - first)
         assert not gone, "\n".join(
             [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
