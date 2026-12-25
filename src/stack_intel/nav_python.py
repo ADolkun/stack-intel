@@ -56,7 +56,7 @@ from stack_intel.symbol_resolve import file_hint_matches
 
 ENGINE = "ty"
 # The one ty version the answers are tested against; `pyproject.toml` pins the same.
-TESTED_TY = "1.2.0"
+TESTED_TY = "1.5.0"
 DEADLINE_S = 10.0
 # Identifiers asked one by one; a name written more often than this is narrowed with `at`.
 MAX_RESIDUAL = 5_000
