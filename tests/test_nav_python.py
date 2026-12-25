@@ -1373,7 +1373,7 @@ def test_a_function_that_may_be_called_elsewise_does_not_read_as_uncalled(
 @pytest.mark.parametrize("name", ["alone", "Matched"])
 def test_what_nothing_can_call_reads_as_uncalled(wrapped: Callable[..., nav.NavAnswer], name: str) -> None:
     text = text_of(wrapped(name, "callers"))
-    assert "0 callers, 0 call sites" in text or name == "Matched"
+    assert ("0 callers, 0 call sites" if name == "alone" else "no proven caller") in text
     assert "may be a call" not in text
 
 
@@ -1386,3 +1386,43 @@ def test_a_use_of_a_decorated_function_picks_it(wrapped: Callable[..., nav.NavAn
 
 def test_an_import_under_another_name_is_named(wrapped: Callable[..., nav.NavAnswer]) -> None:
     assert "imported as `other`" in text_of(wrapped("mentioned", "callers"))
+
+
+@pytest.mark.parametrize(
+    ("source", "called"),
+    [
+        ("name()\n", True),
+        ("module.name()\n", True),
+        ("module.name\\\n    ()\n", True),
+        ("(module\n .name)()\n", True),
+        ('f"é {name()}"\n', True),
+        ("é = 1; name()\n", True),
+        ("case = name\n", False),
+        ("def name(): pass\n", False),
+        ("class name(Base): pass\n", False),
+        ("match v:\n    case name():\n        pass\n", False),
+        ("other(name)\n", False),
+    ],
+)
+def test_a_site_is_a_call_where_the_syntax_calls_it(source: str, called: bool) -> None:
+    lines = source.splitlines(keepends=True)
+    found = next(
+        (number, match.start()) for number, text in enumerate(lines, 1) if (match := re.search(r"\bname\b", text))
+    )
+    assert (found in nav_python._callee_names(lines)) == called
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from m import name as other\n",
+        "from m import (\n    name as other,\n)\n",
+        "from m import (\n    name\n    as other,\n)\n",
+        "from m import name \\\n    as other\n",
+    ],
+)
+def test_an_import_under_another_name_is_read_in_every_layout(source: str) -> None:
+    lines = source.splitlines(keepends=True)
+    line, column = next((number, text.index("name")) for number, text in enumerate(lines, 1) if "name" in text)
+    scanned = nav_python._FileScan(lines, import_lines={line})
+    assert nav_python._other_names({"m.py": scanned}, "name", [("m.py", (line, column))]) == ("other",)

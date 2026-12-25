@@ -1087,7 +1087,7 @@ def _prove(
 
         calls = _callers(engine, [at_target, *stubs], references, unproven, visible, {*broken, *unchecked})
         # ty files no call under a variable, such as `cached = functools.cache(load)`.
-        unread = _written_as_calls(scans, references - calls.pop("call_sites"))
+        unread = _written_as_calls(scans, references - calls.pop("call_sites"), deadline)
         groups["calls_unread"] |= unread
         references -= unread
         calls["not_calls"] -= len(unread)
@@ -1172,10 +1172,22 @@ def _callers(
     }
 
 
-def _written_as_calls(scans: Mapping[str, _FileScan], sites: Collection[SitePosition]) -> set[SitePosition]:
-    """The sites that name what a call expression calls."""
-    by_file = {rel: _callee_names(scans[rel].lines) for rel in {rel for rel, _ in sites}}
-    return {(rel, position) for rel, position in sites if position in by_file[rel]}
+def _written_as_calls(
+    scans: Mapping[str, _FileScan], sites: Collection[SitePosition], deadline: _Deadline
+) -> set[SitePosition]:
+    """The sites that name what a call expression calls. An import is none, so a file that only imports
+    the name is not parsed.
+    """
+    by_file: dict[str, list[Position]] = {}
+    for rel, position in sites:
+        if position[0] not in scans[rel].import_lines:
+            by_file.setdefault(rel, []).append(position)
+    found: set[SitePosition] = set()
+    for rel, positions in by_file.items():
+        deadline.check()
+        callees = _callee_names(scans[rel].lines)
+        found.update((rel, position) for position in positions if position in callees)
+    return found
 
 
 def _callee_names(lines: Sequence[str]) -> set[Position]:
@@ -1206,7 +1218,9 @@ def _other_names(scans: Mapping[str, _FileScan], leaf: str, sites: Collection[Si
     found: set[str] = set()
     for rel, (line, column) in sites:
         if line in scans[rel].import_lines:
-            renamed = _AS_NAME.match(scans[rel].lines[line - 1], column + len(leaf))
+            # `as` may stand on the next line, inside parentheses or after a backslash.
+            text = "".join(scans[rel].lines[line - 1 : line + 1]).replace("\\\n", "  ")
+            renamed = _AS_NAME.match(text, column + len(leaf))
             if renamed is not None and renamed[1] != leaf:
                 found.add(renamed[1])
     return tuple(sorted(found))
