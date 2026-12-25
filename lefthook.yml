@@ -56,6 +56,7 @@ check:
         npm ci --prefix tools/oxlint --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error &&
         files=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files '*.cjs') && [ -n "$files" ] &&
         printf '%s\n' "$files" | xargs -n1 node --check &&
+        files=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files '*.cjs' '*.ts' '*.cts' '*.mts') &&
         printf '%s\n' "$files" | xargs tools/oxlint/node_modules/.bin/oxlint --deny-warnings
       fail_text: "Fix each line it names; after a change to tools/oxlint/package.json, update its lock."
     # The templates are the exact bytes each release's `init` wrote, so neither shell tool judges them.
@@ -96,9 +97,9 @@ pre-commit:
       run: uv run --locked shellcheck {staged_files} && uv run --locked shfmt -d -i 2 -ci {staged_files}
     javascript:
       fail_text: "Fix each line it names."
-      glob: "*.cjs"
+      glob: "*.{cjs,ts,cts,mts}"
       run: >-
-        for f in {staged_files}; do node --check "$f" || exit 1; done &&
+        for f in {staged_files}; do case $f in *.cjs) node --check "$f" || exit 1 ;; esac; done &&
         npm ci --prefix tools/oxlint --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error &&
         tools/oxlint/node_modules/.bin/oxlint --deny-warnings {staged_files}
 
