@@ -96,6 +96,3 @@ pre-push:
       script: ../../.standards/pre-push.sh
       runner: sh
       use_stdin: true
-  commands:
-    stack-intel-doc-check:
-      run: out=$(uv run --locked stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }

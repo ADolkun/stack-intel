@@ -32,6 +32,7 @@ pytestmark = pytest.mark.os_dependent
 L = Launcher()
 NEW = Launcher("3.15")
 OURS = wiring_git.LEFTHOOK_REL
+SCRIPT = ".lefthook/pre-push/stack-intel-doc-check"
 WORKFLOW = wiring_git.WORKFLOW_REL
 EXTENDS = f"extends:\n  - {OURS}\n"
 REAL_PATH = os.environ.get("PATH", "")
@@ -115,9 +116,11 @@ def test_without_a_hook_manager_both_files_are_created_and_the_hooks_turned_on(
     assert init(repo, "--verbose") == 0
     assert read(repo, "lefthook.yml") == f"{EXTENDS}output: [failure, execution_out]\n"
     assert read(repo, OURS) == wiring_git.hooks_text(L)
+    assert read(repo, SCRIPT) == wiring_git.script_text(L)
+    assert os.access(repo / SCRIPT, os.X_OK)
     assert machine.installs() == [f"{repo.resolve()} install"]
     out = capsys.readouterr().out
-    assert ".stack-intel/lefthook.yml new lefthook.yml new" in flat(out)
+    assert f".stack-intel/lefthook.yml new {SCRIPT} new lefthook.yml new" in flat(out)
     assert "\nThe git hooks are on in this clone (init ran lefthook install).\n" in out
     after = snapshot(repo)
     assert init(repo) == 0
@@ -155,7 +158,7 @@ def test_a_yaml_config_with_its_own_output_gets_only_the_extends_lines(
     dumped = yaml.safe_load(dump.stdout)
     assert dumped["output"] == ["summary"]
     assert set(dumped["pre-commit"]["commands"]) == {"lint", "stack-intel-doc-impact"}
-    assert set(dumped["pre-push"]["commands"]) == {"stack-intel-doc-check"}
+    assert set(dumped["pre-push"]["scripts"]) == {"stack-intel-doc-check"}
 
 
 @pytest.mark.parametrize("rel", [".config/lefthook.yml", ".lefthook.yaml"])
@@ -916,13 +919,22 @@ def unextended(path: Path) -> None:
 BOTH_HOOKS = ("pre-commit", "pre-push")
 
 
+def as_released(version: str) -> str:
+    """``.stack-intel/lefthook.yml`` as ``version`` wrote it."""
+    return (template_snapshots.DIRECTORY / version / template_snapshots.LEFTHOOK).read_text(encoding="utf-8")
+
+
+def as_rc10_wrote_it(path: Path) -> None:
+    path.write_text(as_released("0.3.0rc10"))
+
+
 @pytest.mark.parametrize(
     ("hooks", "change", "ran"),
     [
         (BOTH_HOOKS, None, False),
         (BOTH_HOOKS, (OURS, crlf), False),
         (BOTH_HOOKS, ("AGENTS.md", Path.unlink), False),
-        (BOTH_HOOKS, (OURS, drop_staged), True),
+        (BOTH_HOOKS, (OURS, as_rc10_wrote_it), True),
         (BOTH_HOOKS, (OURS, Path.unlink), True),
         (BOTH_HOOKS, ("lefthook.yml", unextended), True),
         ((), None, True),
@@ -996,7 +1008,8 @@ def test_the_real_lefthook_runs_the_hook_and_passes_with_the_note(machine: Machi
 
 def hook_lines() -> dict[str, str]:
     data = yaml.safe_load(wiring_git.hooks_text(L))
-    return {hook: next(iter(data[hook]["commands"].values()))["run"] for hook in ("pre-commit", "pre-push")}
+    before_push = wiring_git.script_text(L).splitlines()[-1]
+    return {"pre-commit": next(iter(data["pre-commit"]["commands"].values()))["run"], "pre-push": before_push}
 
 
 def run_line(line: str, bin_dir: Path, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
@@ -1304,22 +1317,21 @@ def test_an_edited_earlier_workflow_keeps_its_text_and_gets_no_concurrency_group
 
 
 def test_the_headers_say_what_init_does_with_an_edited_file() -> None:
-    assert wiring_git.hooks_text(L).splitlines()[0] == (
-        "# Written by stack-intel init, which rewrites it on every run, so edits here are lost: "
-        "run uvx stack-intel@latest init to update it."
-    )
-    assert wiring_git.workflow_text(L, "main").splitlines()[0] == (
+    header = (
         "# Written by stack-intel init: run uvx stack-intel@latest init to update it. "
         "Once edited, init keeps your edits and updates only its stack-intel commands."
     )
+    assert wiring_git.hooks_text(L).splitlines()[0] == header
+    assert wiring_git.script_text(L).splitlines()[:2] == ["#!/bin/sh", header]
+    assert wiring_git.workflow_text(L, "main").splitlines()[0] == header
 
 
-def test_init_rewrites_an_edited_lefthook_file_on_every_run(machine: Machine, tmp_path: Path) -> None:
+def test_init_keeps_a_lefthook_file_someone_added_a_comment_to(machine: Machine, tmp_path: Path) -> None:
     repo = repo_with(tmp_path)
     assert init(repo) == 0
     write(repo / OURS, read(repo, OURS) + "# mine\n")
     assert init(repo) == 0
-    assert read(repo, OURS) == wiring_git.hooks_text(L)
+    assert read(repo, OURS) == wiring_git.hooks_text(L) + "# mine\n"
 
 
 @pytest.mark.parametrize("branch", ["c++", "!x"])
@@ -1475,3 +1487,227 @@ def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
     assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, "main")
     assert read(repo, OURS) == wiring_git.hooks_text(L)
     assert f"-p {launcher.BASE} " in read(repo, rel)
+
+
+@pytest.mark.parametrize("version", ["0.3.0rc6", "0.3.0rc7", "0.3.0rc9", "0.3.0rc10"])
+def test_a_hook_file_an_earlier_release_wrote_moves_to_the_script(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
+) -> None:
+    repo = repo_with(tmp_path, {OURS: as_released(version), "lefthook.yml": EXTENDS})
+    assert init(repo) == 0
+    assert read(repo, OURS) == wiring_git.hooks_text(L)
+    assert read(repo, SCRIPT) == wiring_git.script_text(L)
+    out = flat(capsys.readouterr().out)
+    assert "lefthook.yml (updated to the current template)" in out
+    assert "was edited" not in out
+
+
+def test_an_edited_hook_file_keeps_its_run_command_and_the_note_says_what_to_change(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edited = as_released("0.3.0rc10").replace("pre-push:\n", "pre-push:\n  parallel: true\n")
+    repo = repo_with(tmp_path, {OURS: edited, "lefthook.yml": EXTENDS})
+    machine.python = "3.15"
+    assert init(repo) == 0
+    assert read(repo, OURS) == launcher.move(edited, NEW)
+    assert read(repo, SCRIPT) == wiring_git.script_text(NEW)
+    out = flat(capsys.readouterr().out)
+    assert f"{OURS} was edited, so init keeps it as it is" in out
+    assert "lefthook skips its pre-push run: when another branch or a tag is pushed" in out
+    assert "scripts: stack-intel-doc-check: runner: sh" in out
+    assert "run: exit 0" in out
+
+
+def test_an_edited_hook_file_with_the_script_gets_no_advice_about_run(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    edited = read(repo, OURS).replace("pre-push:\n", "pre-push:\n  parallel: true\n")
+    write(repo / OURS, edited)
+    capsys.readouterr()
+    assert init(repo) == 0
+    assert read(repo, OURS) == edited
+    out = flat(capsys.readouterr().out)
+    assert f"{OURS} was edited, so init keeps it as it is" in out
+    assert "lefthook skips" not in out
+
+
+def test_an_edited_script_is_kept_and_its_launchers_move(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    edited = read(repo, SCRIPT).replace("command -v uvx", "export X=1; command -v uvx")
+    write(repo / SCRIPT, edited)
+    machine.python = "3.15"
+    capsys.readouterr()
+    assert init(repo) == 0
+    assert read(repo, SCRIPT) == launcher.move(edited, NEW)
+    assert L.text not in read(repo, SCRIPT)
+    assert f"{SCRIPT} was edited, so init keeps it as it is" in flat(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "commands:\n    docs:\n      run: uv run stack-intel doc-check\n",
+        "jobs:\n    - group:\n        jobs:\n          - run: uv run stack-intel doc-check\n",
+    ],
+    ids=["command", "nested-job"],
+)
+def test_a_config_that_runs_doc_check_itself_hears_that_a_run_is_skipped(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    text = (
+        "pre-commit:\n  commands:\n    docs:\n      run: uv run stack-intel doc-impact --staged\n"
+        f"pre-push:\n  {command}"
+    )
+    repo = repo_with(tmp_path, {"lefthook.yml": text})
+    assert init(repo) == 0
+    assert read(repo, "lefthook.yml") == text
+    out = flat(capsys.readouterr().out)
+    assert "lefthook skips its pre-push run: when another branch or a tag is pushed" in out
+
+
+def test_the_script_goes_where_the_configs_source_dir_says(machine: Machine, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path, {"lefthook.yml": "source_dir: tools/hooks/\n"})
+    assert init(repo) == 0
+    assert read(repo, "tools/hooks/pre-push/stack-intel-doc-check") == wiring_git.script_text(L)
+    assert not (repo / SCRIPT).exists()
+
+
+def test_an_ignored_script_is_said(machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = repo_with(tmp_path, {".gitignore": ".lefthook/\n"})
+    assert init(repo) == 0
+    assert f"git ignores {SCRIPT}" in flat(capsys.readouterr().out)
+
+
+FAILING_CHECK = """case "$*" in *doc-check*) echo "DOC CHECK RAN"; exit 1;; esac
+exit 0
+"""
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        'pre-push:\n  exclude:\n    - "*.yml"\n    - ".*/**"\n',
+        'pre-push:\n  exclude:\n    - "**/.*"\n    - "**/.*/**"\n    - "doc*"\n',
+        'pre-push:\n  exclude:\n    - "**"\n',
+        "source_dir: tools/hooks\n",
+    ],
+    ids=["plain", "exclude-yml-and-dot-dirs", "exclude-dot-files", "exclude-everything", "own-source-dir"],
+)
+def test_the_docs_check_runs_for_a_push_of_something_else(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: str
+) -> None:
+    machine.with_real_lefthook()
+    fake(machine.bin / "uvx", FAILING_CHECK)
+    monkeypatch.setenv("STACK_INTEL_CACHE_DIR", str(tmp_path / "record"))
+    write(tmp_path / "record" / f"latest-{launcher.BASE}", "1.0.0 locked\n")
+    repo = committed_repo(tmp_path / "repo", {"README.md": "# Shop\n", "lefthook.yml": extra})
+    assert init(repo) == 0
+    git(tmp_path, "init", "-q", "--bare", "origin.git")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "set up", "--no-verify")
+    git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    git(repo, "push", "-qu", "origin", "HEAD", "--no-verify")
+    git(repo, "branch", "other")
+    git(repo, "switch", "-q", "other")
+    git(repo, "commit", "-qm", "more", "--allow-empty", "--no-verify")
+    git(repo, "tag", "v1")
+    git(repo, "switch", "-q", "-")
+
+    for ref in ("other", "v1", "HEAD:refs/heads/new"):
+        push = subprocess.run(["git", "push", "origin", ref], cwd=repo, capture_output=True, text=True, check=False)
+        said = push.stdout + push.stderr
+        assert push.returncode != 0, f"{ref}: {said}"
+        assert said.count("DOC CHECK RAN") == 1, f"{ref}: {said}"
+
+
+# A setting of someone's own under the name of the command that releases before the script wrote.
+BY_NAME = {
+    "skip": "      skip: true\n",
+    "own-run": "      run: echo ran >> {own}\n",
+    "fail-text-and-env": "      fail_text: mine\n      env:\n        MINE: '1'\n",
+}
+
+
+def by_name(setting: str, own: Path) -> str:
+    return f"pre-push:\n  commands:\n    stack-intel-doc-check:\n{BY_NAME[setting].format(own=own)}"
+
+
+def placed(place: str, setting: str) -> dict[str, str]:
+    """The files of a repository with ``setting`` in the main config, a file it extends or a local config."""
+    if place == "main":
+        return {"lefthook.yml": EXTENDS + setting}
+    if place == "extended":
+        return {"lefthook.yml": f"{EXTENDS}  - base.yml\n", "base.yml": setting}
+    return {"lefthook.yml": EXTENDS, "lefthook-local.yml": setting}
+
+
+@pytest.mark.parametrize("place", ["main", "extended", "local"])
+@pytest.mark.parametrize("setting", BY_NAME)
+def test_a_setting_by_the_old_commands_name_leaves_the_push_and_the_check_working(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str, place: str
+) -> None:
+    checked, own = tmp_path / "checked", tmp_path / "own"
+    machine.with_real_lefthook()
+    fake(machine.bin / "uvx", f'case "$*" in *doc-check*) echo ran >> {checked};; esac\n')
+    monkeypatch.setenv("STACK_INTEL_CACHE_DIR", str(tmp_path / "record"))
+    write(tmp_path / "record" / f"latest-{launcher.BASE}", "1.0.0 locked\n")
+    repo = committed_repo(tmp_path / "repo", placed(place, by_name(setting, own)))
+    assert init(repo) == 0
+    git(tmp_path, "init", "-q", "--bare", "origin.git")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "set up", "--no-verify")
+    git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    git(repo, "push", "-qu", "origin", "HEAD:refs/heads/topic", "--no-verify")
+    git(repo, "branch", "-q", "--set-upstream-to", "origin/topic")
+    write(repo / "new.txt", "x\n")
+    git(repo, "add", "new.txt")
+    git(repo, "commit", "-qm", "more", "--no-verify")
+
+    argv = ["git", "push", "origin", "HEAD:refs/heads/topic"]
+    done = subprocess.run(argv, cwd=repo, capture_output=True, text=True, check=False)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert checked.read_text() == "ran\n"
+    # lefthook merges an extended file over the main config, so init's command replaces a run: there, as the one
+    # earlier releases wrote did.
+    assert own.exists() == (setting == "own-run" and place != "main")
+
+
+def test_a_setting_by_the_old_commands_name_in_the_main_config_gets_one_hint(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    own = EXTENDS + by_name("skip", tmp_path / "own")
+    repo = repo_with(tmp_path, {OURS: as_released("0.3.0rc10"), "lefthook.yml": own})
+    assert init(repo) == 0
+    assert read(repo, OURS) == wiring_git.hooks_text(L)
+    assert read(repo, SCRIPT) == wiring_git.script_text(L)
+    out = flat(capsys.readouterr().out)
+    assert out.count("the doc check is a script now") == 1
+    assert "lefthook.yml has settings under pre-push: commands: stack-intel-doc-check" in out
+    assert "they belong under pre-push: scripts: stack-intel-doc-check" in out
+
+
+@pytest.mark.parametrize(
+    ("files", "script"),
+    [
+        (
+            {"lefthook.yml": "extends:\n  - base.yml\n", "base.yml": "source_dir: tools/hooks\n"},
+            "tools/hooks/pre-push/stack-intel-doc-check",
+        ),
+        ({"lefthook.yml": 'source_dir: ""\n'}, "pre-push/stack-intel-doc-check"),
+    ],
+    ids=["extended", "empty"],
+)
+def test_the_script_goes_where_lefthook_reads_source_dir_from(
+    machine: Machine, tmp_path: Path, files: dict[str, str], script: str
+) -> None:
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    assert read(repo, script) == wiring_git.script_text(L)
+    assert not (repo / SCRIPT).exists()

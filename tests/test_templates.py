@@ -1,4 +1,4 @@
-"""The entries and the workflow ``init`` wrote in each release, shipped under ``src/stack_intel/templates/<version>/``.
+"""The entries, workflow and lefthook files ``init`` wrote in each release, shipped under ``templates/<version>/``.
 
 ``init`` replaces an entry or a workflow that equals one of them, and keeps the shape of one that matches none,
 as someone's edit. So the newest snapshot must be what ``init`` writes now: when a template changes, write the
@@ -43,17 +43,22 @@ def test_the_newest_snapshot_is_what_init_writes_now(tmp_path: Path) -> None:
         f"a template differs from templates/{newest}: write the snapshot of the release that ships the change: "
         "uv run python tests/test_templates.py <version>"
     )
-    for name in (template_snapshots.ENTRIES, template_snapshots.WORKFLOW):
+    for name in (
+        template_snapshots.ENTRIES,
+        template_snapshots.WORKFLOW,
+        template_snapshots.LEFTHOOK,
+        template_snapshots.SCRIPT,
+    ):
         assert (template_snapshots.DIRECTORY / newest / name).read_text(encoding="utf-8") == (written / name).read_text(
             encoding="utf-8"
         ), fix
 
 
-def test_every_snapshot_directory_is_a_release_with_both_files() -> None:
+def test_every_snapshot_directory_is_a_release_with_its_files() -> None:
     for path in template_snapshots.DIRECTORY.iterdir():
         assert path.is_dir(), f"{path.name}: not a release directory"
         Version(path.name)
-        for name in (template_snapshots.ENTRIES, template_snapshots.WORKFLOW):
+        for name in (template_snapshots.ENTRIES, template_snapshots.WORKFLOW, template_snapshots.LEFTHOOK):
             assert (path / name).is_file(), f"{path.name}/{name} is missing"
 
 
