@@ -4473,7 +4473,7 @@ class RoutesAnalyzer {
     if (read.has(url)) return read.get(url);
     read.set(url, null);
     const shape = { inits: new Set(), methods: new Set(), unread: false, forwards: false };
-    const takes = async (init, call) => {
+    const sendsInit = async (init, call) => {
       const absent = !init || isUndefinedValue(ts, unwrap(ts, init));
       const literal = !absent && unwrap(ts, init);
       const named = literal && (await this.literalMethod(literal, "method"));
@@ -4510,7 +4510,7 @@ class RoutesAnalyzer {
         // A request with a parameter's init counts under whatever the helper has made of the URL.
         const ofInit = async () => !(await this.requestsFixedUrl(known.call, known.spec, known.verb)) && (await this.copiesParameter(init, fn));
         if (!(await this.carriesUrl(sent.expr, sent.env, url, basePath)) && !(await ofInit())) continue;
-        if (!verb) await takes(init, call);
+        if (!verb) await sendsInit(init, call);
         else if (!PROBE_METHODS.has(verb) || (await this.isReturned(call))) shape.methods.add(verb);
         continue;
       }
@@ -4526,8 +4526,8 @@ class RoutesAnalyzer {
         if (!through) continue;
         shape.unread ||= through.unread;
         for (const method of through.methods) shape.methods.add(method);
-        for (const each of through.inits) await takes(call.arguments[each], call);
-        if (through.forwards) await takes(call.arguments[1], call);
+        for (const each of through.inits) await sendsInit(call.arguments[each], call);
+        if (through.forwards) await sendsInit(call.arguments[1], call);
       }
     }
     read.set(url, shape.unread || shape.forwards || shape.inits.size || shape.methods.size ? shape : null);
