@@ -378,7 +378,7 @@ def run_regressed(runs: Mapping[str, Mapping[str, Any]]) -> bool:
     return (base["complete"] and not head["complete"]) or head["exit"] > base["exit"]
 
 
-def diagnostic_text(diagnostic: Mapping[str, Any]) -> str:
+def _diagnostic_text(diagnostic: Mapping[str, Any]) -> str:
     where = f"{diagnostic['file']}:{diagnostic['line']}: " if diagnostic.get("file") else ""
     return f"{where}{diagnostic.get('message', diagnostic.get('kind', ''))}"
 
@@ -441,7 +441,7 @@ def report(results: Sequence[RepoResult], sides: Sequence[Side], seconds: float)
             f"  {r.entry.name}@{r.commit[:12]}  doc-check exited {base['exit']} -> {head['exit']}"
             f"{'' if head['complete'] else ', head incomplete'}"
         )
-        lines += [f"    {diagnostic_text(d)}" for d in head["diagnostics"]]
+        lines += [f"    {_diagnostic_text(d)}" for d in head["diagnostics"]]
     lines.append(
         f"became not_checked: {exposed}"
         + (
@@ -454,7 +454,7 @@ def report(results: Sequence[RepoResult], sides: Sequence[Side], seconds: float)
         lines += ["", "incomplete runs:"]
         for r, label, run in incomplete:
             lines.append(f"  {r.entry.name}@{r.commit[:12]} {label}: doc-check exited {run['exit']}")
-            lines += [f"    {diagnostic_text(d)}" for d in run["diagnostics"]]
+            lines += [f"    {_diagnostic_text(d)}" for d in run["diagnostics"]]
     if failed:
         lines += ["", "could not check:", *(f"  {r.entry.name}: {r.error}" for r in failed)]
 

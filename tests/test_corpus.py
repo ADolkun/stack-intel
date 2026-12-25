@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import subprocess
 import sys
@@ -101,6 +102,20 @@ def test_a_file_whose_analysis_failed_fails_and_update_writes_nothing(corpus: Co
     assert failed.returncode == 2, failed.stdout + failed.stderr
     assert "the analysis failed:\ndeep.js:" in failed.stdout
     assert not (corpus.directory / "app.txt").exists()
+
+
+@pytest.mark.parametrize("kind", ["analysis_failed", "parse_failed"])
+def test_a_docs_run_that_lost_a_file_to_an_exception_is_broken_not_a_result(kind: str) -> None:
+    """Both kinds answer any exception on one file, and no small repository makes the docs check raise one."""
+    spec = importlib.util.spec_from_file_location("corpus_under_test", SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = script
+    spec.loader.exec_module(script)
+    lost = {"kind": kind, "file": "a.md", "line": None, "message": "a.md: could not parse file (IndexError)"}
+    docs = {"exit": 2, "stderr": "", "check": {"diagnostics": [lost]}}
+    assert script.failures({"diagnostics": []}, docs) == [f"a.md:0 {kind} a.md: could not parse file (IndexError)"]
 
 
 def test_a_commit_that_cannot_be_fetched_fails(corpus: Corpus) -> None:

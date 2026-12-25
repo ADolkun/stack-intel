@@ -9,8 +9,8 @@ scanned and ``doc-check`` run, and the route rows, the route diagnostics, the wr
 docs findings must be the lines of ``<name>.txt`` beside it. ``--update`` rewrites those files, so a change that moves
 a result commits the new lines. Run it with the interpreter of the stack-intel under test: ``uv run --locked``.
 
-Exit status: 1 when a result differs, 2 when a repository could not be judged: the analysis crashed, a file's analysis
-failed, or the commit could not be fetched. ``--update`` writes nothing for such a repository.
+Exit status: 1 when a result differs, 2 when a repository could not be judged: the analysis crashed, a file could not
+be analysed or parsed, or the commit could not be fetched. ``--update`` writes nothing for such a repository.
 """
 
 from __future__ import annotations
@@ -37,6 +37,8 @@ ROOT = Path(__file__).resolve().parent.parent
 LIST = "corpus.toml"
 # What can move a result: the analysis, the versions it runs with, the corpus and the scripts that judge it.
 JUDGED = ("src/stack_intel/", "uv.lock", "tests/corpus/", "scripts/corpus.py", "scripts/audit-")
+# The analysis answers an exception on one file with either of these, so neither is a result to commit.
+BROKEN_KINDS = ("analysis_failed", "parse_failed")
 
 
 def _load(name: str) -> ModuleType:
@@ -111,17 +113,17 @@ def _diagnostic(file: str | None, line: int | None, kind: str, message: str) -> 
     return _line(place, kind, " ".join(message.removeprefix(f"{place}: ").split()))
 
 
+def _docs_diagnostic(found: dict[str, Any]) -> str:
+    return _diagnostic(found.get("file"), found.get("line"), found.get("kind", ""), found.get("message", ""))
+
+
 def failures(scan: dict[str, Any], docs: dict[str, Any]) -> list[str]:
     """What in the two runs is the analysis breaking rather than reading the repository."""
-    found = [_line(_place(f, n), message) for f, n, kind, message in scan["diagnostics"] if kind == "analysis_failed"]
+    found = [_diagnostic(*item) for item in scan["diagnostics"] if item[2] in BROKEN_KINDS]
     if docs["check"] is None:
         found.append(f"doc-check exited {docs['exit']}: {docs['stderr'].strip()}")
     else:
-        found += [
-            verdicts.diagnostic_text(d)
-            for d in docs["check"].get("diagnostics", [])
-            if d.get("kind") == "analysis_failed"
-        ]
+        found += [_docs_diagnostic(d) for d in docs["check"].get("diagnostics", []) if d.get("kind") in BROKEN_KINDS]
     if "Traceback (most recent call last)" in docs["stderr"]:
         found.append(docs["stderr"].strip())
     return found
@@ -138,7 +140,7 @@ def text_of(repository: Repository, scan: dict[str, Any], docs: dict[str, Any]) 
         "docs findings": [
             _line(_place(f["file"], f["line"]), f["kind"], f["status"], f["text"]) for f in check["findings"]
         ],
-        "docs diagnostics": [_line(verdicts.diagnostic_text(d)) for d in check.get("diagnostics", [])],
+        "docs diagnostics": [_docs_diagnostic(d) for d in check.get("diagnostics", [])],
     }
     lines = [f"# {repository.url} at {repository.commit}"]
     for title, items in sections.items():
