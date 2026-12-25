@@ -6,7 +6,11 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+<<<<<<< HEAD
 - A request a client makes through its own helper (`return send(url, { ...init, method: "PUT" })`, where `send` adds credentials, retries or refreshes a token), or with `axios`, `ky` or `XMLHttpRequest` without a config that names them, no longer lists the callers with the method they pass where another may be sent. The helper is read as the client is: it keeps the caller's method, or the method is `UNKNOWN` with a limitation that names the line ([#233](https://github.com/ADolkun/stack-intel/issues/233)).
+=======
+- `runtime-check` no longer reports every route of a captured app (`[backend] source = "capture"`) as `route_missing`. It compared the running app with the static analysis, which such an app has none of. It now says so, names `capture --check`, and exits 2 without importing the app ([#223](https://github.com/ADolkun/stack-intel/issues/223)).
+>>>>>>> origin/main
 - The pre-push doc check `init` sets up through lefthook now runs on every push. lefthook skipped it when the current branch had nothing to push, so pushing another branch or a tag went unchecked. It is now a script, `.lefthook/pre-push/stack-intel-doc-check` (under the `source_dir` your main config or a file it extends sets, if any), so it also runs on a push that only deletes a branch. Run `uvx stack-intel@latest init` once in each repository and commit the script with `.stack-intel/lefthook.yml`. **If you turned the old command off by its name** (`skip` under `pre-push: commands: stack-intel-doc-check`, in any config), the check is on again until you move the setting to `pre-push: scripts: stack-intel-doc-check`. A `run:` of your own under that name that replaced the check (from `lefthook-local`, or from a file listed after `.stack-intel/lefthook.yml` under `extends`) now runs beside it.
 - `init` now keeps a `.stack-intel/lefthook.yml` you edited, and says so, instead of writing it again.
 - `pydantic` is now a declared dependency (`>=2.12.0`, the floor `mcp` already asks for): the server imports it, and it arrived only through `mcp`.

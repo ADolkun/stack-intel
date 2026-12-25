@@ -445,6 +445,24 @@ def test_a_route_the_analysis_cannot_see_is_an_unexplained_difference(repo: Path
     assert out.splitlines()[-1] == "runtime-check: 1 differences, 0 explained, 1 unexplained"
 
 
+def test_a_captured_app_is_not_compared_with_the_static_analysis_and_is_not_imported(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = repo / ".stack-intel" / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    text = text.replace('root = "backend"\n', 'root = "backend"\nsource = "capture"\nlock = "uv.lock"\n')
+    config.write_text(text + '\n[backend.capture]\npython = "python"\n', encoding="utf-8")
+
+    def imported(*_args: object) -> None:
+        pytest.fail("the app was imported")
+
+    monkeypatch.setattr(runner, "run_oracle", imported)
+    code, out, err = run_cli(repo)
+    assert (code, out) == (2, "")
+    assert 'source = "capture"' in err
+    assert "stack-intel capture --check" in err
+
+
 ENDPOINTS_WITH_NO_DEF = """\
 import functools
 

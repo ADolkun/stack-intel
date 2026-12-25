@@ -36,7 +36,9 @@ installed handler's location compared as (distribution, file in it, line).
 
 Exit codes: 0 no unexplained difference, 1 an unexplained difference, 2 the
 check could not run (no usable ``--python``, the app did not import, the
-analysis is incomplete).
+analysis is incomplete). A captured app (``[backend] source = "capture"``) has
+no static analysis to compare with, so the check does not run on one;
+``capture --check`` compares the running app with its captured table.
 """
 
 from __future__ import annotations
@@ -327,6 +329,14 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if backend is None:
         print(
             f"runtime-check: {context.config.display} has no [backend] table; there is no app to compare",
+            file=sys.stderr,
+        )
+        return 2
+    if backend.source == "capture":
+        print(
+            f'runtime-check: {context.config.display} sets [backend] source = "capture", so the routes come from the '
+            "captured route table and there is no static analysis to compare the running app with; "
+            "`stack-intel capture --check` imports the app and compares it with that table",
             file=sys.stderr,
         )
         return 2
