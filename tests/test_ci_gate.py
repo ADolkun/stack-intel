@@ -17,7 +17,7 @@ GATES = ("test-macos-gate", "wheel-macos-gate")
 
 # Event, pull request author, head repository, and whether GitHub gives it a Mac.
 RUNS = {
-    "owner": ("pull_request", "Owner", "Owner/repo", False),
+    "owner": ("pull_request", "Owner", "Owner/repo", True),
     "dependabot": ("pull_request", "dependabot[bot]", "Owner/repo", True),
     "fork": ("pull_request", "stranger", "stranger/repo", True),
     "owner-from-a-fork": ("pull_request", "Owner", "stranger/repo", True),
