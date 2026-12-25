@@ -70,14 +70,17 @@ def test_readme_html_links_are_absolute_or_same_page_anchors() -> None:
 
 
 @pytest.mark.os_dependent
-def test_the_demo_picture_is_what_the_script_writes(tmp_path: Path) -> None:
+def test_the_demo_picture_is_what_the_script_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STACK_INTEL_CACHE_DIR", str(tmp_path / "cache"))
     script = README.parent / "scripts" / "readme-demo.py"
     spec = importlib.util.spec_from_file_location("readme_demo", script)
     assert spec is not None
     assert spec.loader is not None
     demo = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(demo)
-    demo.build_repo(tmp_path)
-    assert demo.render(demo.run_doc_check(tmp_path)) == demo.OUTPUT.read_text(encoding="utf-8"), (
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    demo.build_repo(repo)
+    assert demo.render(demo.run_doc_check(repo)) == demo.OUTPUT.read_text(encoding="utf-8"), (
         "rewrite it with: uv run --locked python scripts/readme-demo.py"
     )

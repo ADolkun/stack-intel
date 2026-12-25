@@ -12,18 +12,21 @@ tsconfig.json:0 read_failed tsconfig.json: File 'astro/tsconfigs/strictest' not 
 
 [docs diagnostics: 0]
 
-[docs references: 14]
+[docs references: 17]
 agent files files 0
 agent files findings 0
 agent files references 0
 command not_checked 1
 command ok 5
+doc_count 50
+home_outside 12
 link ok 442
 link skipped 587
 path local_only 1
 path ok 8
 path skipped 8
 route skipped 8
+rule_docs []
 symbol not_checked 39
 symbol ok 1562
 symbol unresolved 9
