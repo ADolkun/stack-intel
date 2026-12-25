@@ -194,20 +194,22 @@ def test_the_reply_does_not_depend_on_the_order_of_the_files(
     orders = (listed, listed[::-1], random.Random(0).sample(listed, len(listed)))
     # A scan mostly waits for its own Node helper, and this many may run at once.
     with ThreadPoolExecutor(ts_bridge.MAX_HELPERS) as pool:
-        first, *others = pool.map(scan, orders)
-    assert first
-    for label, other in zip(("reversed", "shuffled"), others, strict=True):
-        gone, new = sorted(first - other), sorted(other - first)
-        assert not gone, "\n".join(
-            [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
-            + [f"- {line[:400]}" for line in gone[:12]]
-            + [f"+ {line[:400]}" for line in new[:12]]
-        )
-        assert not new, "\n".join(
-            [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
-            + [f"- {line[:400]}" for line in gone[:12]]
-            + [f"+ {line[:400]}" for line in new[:12]]
-        )
+        replies = pool.map(scan, orders)
+        first = next(replies)
+        assert first
+        # Each is compared as it arrives, so a later scan that fails cannot hide an earlier difference.
+        for label, other in zip(("reversed", "shuffled"), replies, strict=True):
+            gone, new = sorted(first - other), sorted(other - first)
+            assert not gone, "\n".join(
+                [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
+                + [f"- {line[:400]}" for line in gone[:12]]
+                + [f"+ {line[:400]}" for line in new[:12]]
+            )
+            assert not new, "\n".join(
+                [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
+                + [f"- {line[:400]}" for line in gone[:12]]
+                + [f"+ {line[:400]}" for line in new[:12]]
+            )
 
 
 def test_the_patches_of_fetch_are_listed_by_path_whatever_order_the_files_are_read_in(
