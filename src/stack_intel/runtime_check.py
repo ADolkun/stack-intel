@@ -35,8 +35,8 @@ capture filled standing for the id FastAPI reports (``runtime_id``), and an
 installed handler's location compared as (distribution, file in it, line).
 
 Exit codes: 0 no unexplained difference, 1 an unexplained difference, 2 the
-check could not run (no usable ``--python``, the app did not import, the
-analysis is incomplete). A captured app (``[backend] source = "capture"``) has
+check could not run (no usable ``--python``, the app did not import, or the
+analysis is incomplete, which is found before the app is imported). A captured app (``[backend] source = "capture"``) has
 no static analysis to compare with, so the check does not run on one;
 ``capture --check`` compares the running app with its captured table.
 """
@@ -344,9 +344,11 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(refusal, file=sys.stderr)
         return 2
     try:
+        di = di_map.compute(repo_root, backend)
+        if di["diagnostics"]:
+            return _refuse_incomplete(di["diagnostics"])
         python = runner.interpreter(args.python, backend.capture, repo_root)
         env_file = args.env_file.expanduser().resolve() if args.env_file is not None else None
-        di = di_map.compute(repo_root, backend)
         runtime = runner.run_oracle(
             python,
             oracle_arguments(repo_root, backend, args.set, env_file),
@@ -363,9 +365,16 @@ def run(args: argparse.Namespace, context: Context) -> int:
     if (note := version_note(runtime, di)) is not None:
         print(note)
     print(render(classified))
-    if unexplained(classified):
-        return 1
-    if di["diagnostics"]:
-        print(problems.incomplete_banner(di["diagnostics"]), file=sys.stderr)
-        return 2
-    return 0
+    return 1 if unexplained(classified) else 0
+
+
+def _refuse_incomplete(diagnostics: Sequence[Mapping[str, Any]]) -> int:
+    print(
+        "runtime-check: the check could not run, since there is no complete static analysis to compare with\n"
+        + problems.incomplete_banner(diagnostics),
+        file=sys.stderr,
+    )
+    for diagnostic in diagnostics:
+        fix = f" Fix: {diagnostic['fix']}" if diagnostic.get("fix") else ""
+        print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}{fix}"), file=sys.stderr)
+    return 2
