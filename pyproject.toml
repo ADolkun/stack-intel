@@ -110,6 +110,8 @@ ignore = [
     # Where the shared rules (.standards/rules.toml) differ from ruff's `ALL`:
     "COM812",  # The formatter owns trailing commas.
     "CPY001",  # The licence lives in LICENSE, not in per-file headers.
+    # The formatter wraps at 120; what it leaves longer is a string, a comment or a signature.
+    "E501",
     "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107",  # Docstrings only where they add something.
     "EM101", "EM102", "TRY003",  # An error carries its message at the raise site.
     "RUF001", "RUF002", "RUF003",  # Text in other scripts is data.
@@ -125,8 +127,9 @@ ignore = [
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
 ]
-# The size limits only the strict run checks, on new lines: without this, RUF100 calls a `noqa` for one unused.
-external = ["C90", "PLR09"]
+# The size limits only the strict run checks, on new lines, and line length, which is off: without this, RUF100 calls a
+# `noqa` for one unused.
+external = ["C90", "E501", "PLR09"]
 
 [tool.ruff.lint.per-file-ignores]
 # PLC0415, the imports inside a file's functions, is left off for the reason beside or above it. A time is start-up: what
