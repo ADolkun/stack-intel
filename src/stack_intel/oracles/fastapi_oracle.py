@@ -273,7 +273,7 @@ class _Watched:
         """
         replaced = sys.gettrace() is not self.tracer
         sys.settrace(None)
-        threading.settrace(None)  # type: ignore[arg-type] -- None removes it, which the stubs omit
+        threading.settrace(cast("Any", None))  # None removes it, which the stubs omit
         if replaced:
             return []
         loaded = {
