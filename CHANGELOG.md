@@ -8,6 +8,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
 
+## Unreleased
+
+- `runtime-check` no longer fails for routes registered in a loop or in `if`/`else`. It traces the lines the analysis recorded as a loop, a branch or a path it could not evaluate while it imports the app: runtime routes registered by such a call are explained and still compared (location and dependencies), and a route whose branch or loop did not run is explained with the line. **A check can now pass where it failed before:** a route under a branch that the imported app did not take, as for a setting not given with `--set`, is listed as explained instead of failing the check ([#225](https://github.com/ADolkun/stack-intel/issues/225)).
+
 ## 0.3.0rc11 - 2026-12-25
 
 0.3.0rc11 follows 0.3.0rc10. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged. The fact store moved to `facts-v3.sqlite`, about a quarter of the size, so the first run after the upgrade parses every file again.

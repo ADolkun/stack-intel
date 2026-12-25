@@ -500,6 +500,113 @@ def test_an_incomplete_analysis_exits_2_and_the_app_is_not_imported(
     assert fix in err
 
 
+LOOPS_AND_BRANCHES = """
+
+import os
+
+from fastapi import APIRouter
+
+optional = APIRouter()
+
+
+def alive() -> str:
+    return ""
+
+
+@optional.get("/optional")
+def extra() -> str:
+    return ""
+
+
+for path in ("/alive", "/alive-too"):
+    app.add_api_route(path, alive)
+
+for name in ("first", "second"):
+
+    @app.get(f"/looped/{name}")
+    def listing() -> str:
+        return ""
+
+
+for _ in (1, 2):
+    app.add_api_route("/twice", alive)
+
+
+if os.environ.get("USE_V2"):
+
+    @app.get("/versioned")
+    def versioned_v2() -> str:
+        return ""
+
+else:
+
+    @app.get("/versioned")
+    def versioned_v1() -> str:
+        return ""
+
+
+if os.environ.get("USE_V2"):
+    app.add_api_route("/same", alive)
+else:
+    app.add_api_route(
+        "/same",
+        alive,
+    )
+
+if os.environ.get("USE_V2"):
+    app.include_router(optional)
+
+for never in ():
+    app.add_api_route("/never", alive)
+"""
+
+
+def append_to_main(repo: Path, text: str) -> None:
+    (repo / "backend" / "service_backend" / "main.py").write_text(MAIN + text, encoding="utf-8")
+    git(repo, "add", "-A")
+
+
+@pytest.mark.parametrize("setting", [[], ["--set", "USE_V2=1"]], ids=["else", "if"])
+def test_routes_registered_in_a_loop_or_a_branch_are_explained(repo: Path, setting: list[str]) -> None:
+    append_to_main(repo, LOOPS_AND_BRANCHES)
+    code, out, err = run_cli(repo, *setting)
+    assert code == 0, out + err
+    assert out.splitlines()[-1].endswith(" 0 unexplained"), out
+    assert "handler_mismatch: 0" in out
+
+
+def test_a_real_difference_beside_a_loop_or_a_branch_is_still_reported(repo: Path) -> None:
+    append_to_main(
+        repo,
+        LOOPS_AND_BRANCHES
+        + """
+exec("app.add_api_route('/hidden', alive)")
+exec("app.add_api_route('/hidden-too', extra)")
+
+if not os.environ.get("USE_V2"):
+
+    @app.get("/removed-in-branch")
+    def removed_in_branch() -> str:
+        return ""
+
+    app.router.routes.pop()
+
+for path in ("/removed-in-loop",):
+    app.add_api_route(path, extra)
+    app.router.routes.pop()
+""",
+    )
+    code, out, err = run_cli(repo)
+    assert code == 1, out + err
+    open_rows = [line.removeprefix("  ! ") for line in out.splitlines() if line.startswith("  ! ")]
+    assert open_rows == [
+        "GET /hidden",
+        "GET /hidden-too",
+        "GET /removed-in-branch",
+        "GET <unresolved: path> #2",
+    ], out
+
+
 ENDPOINTS_WITH_NO_DEF = """\
 import functools
 
@@ -558,12 +665,14 @@ def test_set_and_env_file_reach_the_app_before_it_is_imported(repo: Path, tmp_pa
     main.write_text("import os\n" + gated, encoding="utf-8")
     git(repo, "add", "-A")
     code, out, _ = run_cli(repo)
-    assert code == 1
-    assert "route_extra: 1" in out
-    assert run_cli(repo, "--set", "EXTRA_ROUTES=1")[0] == 0
+    assert code == 0
+    assert "route_extra: 1 (1 explained)" in out
     env_file = tmp_path / "app.env"
     env_file.write_text("# comment\nEXTRA_ROUTES=1\n", encoding="utf-8")
-    assert run_cli(repo, "--env-file", str(env_file))[0] == 0
+    for arguments in (("--set", "EXTRA_ROUTES=1"), ("--env-file", str(env_file))):
+        code, out, _ = run_cli(repo, *arguments)
+        assert code == 0
+        assert "3 runtime routes, 3 analyzed" in out
 
 
 def test_an_app_that_does_not_import_exits_2_with_its_error(repo: Path) -> None:
@@ -637,9 +746,9 @@ def test_the_app_is_imported_with_a_clean_environment(repo: Path, monkeypatch: p
     )
     git(repo, "add", "-A")
     code, out, _ = run_cli(repo)
-    assert code == 1
+    assert code == 0
     assert "2 runtime routes, 3 analyzed" in out
-    assert "  ! GET /ambient" in out
+    assert "    ~ GET /ambient" in out
 
 
 LEFTOVERS = """\

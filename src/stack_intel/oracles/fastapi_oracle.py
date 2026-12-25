@@ -84,6 +84,7 @@ import hashlib
 import importlib
 import importlib.util
 import inspect
+import itertools
 import json
 import os
 import re
@@ -210,6 +211,94 @@ CLASSES = (
 )
 
 
+_SITES = "_stack_intel_sites"
+
+
+class _Watched:
+    """Which of the source lines ``--watch`` names ran, and which of them each route was registered
+    through. A line is ``(repository-relative file, line)``.
+    """
+
+    def __init__(self, repo_root: Path, sites: Iterable[tuple[str, int]]) -> None:
+        self.repo_root = repo_root
+        self.lines: dict[str, set[int]] = defaultdict(set)
+        for file, line in sites:
+            self.lines[file].add(line)
+        self.ran: set[tuple[str, int]] = set()
+        self.traced: set[str] = set()
+        self.names: dict[str, str | None] = {}
+        # One object, so that stop() can tell whether it is still the tracer.
+        self.tracer = self._call
+
+    def _file(self, name: str) -> str | None:
+        """The watched file ``name`` is, or None."""
+        if name not in self.names:
+            try:
+                rel = Path(name).resolve().relative_to(self.repo_root).as_posix()
+            except (OSError, ValueError):
+                rel = ""
+            self.names[name] = rel if rel in self.lines else None
+        return self.names[name]
+
+    def start(self) -> None:
+        threading.settrace(self.tracer)
+        sys.settrace(self.tracer)
+
+    def _call(self, frame: types.FrameType, event: str, arg: object) -> Any:  # noqa: ARG002 -- the signature sys.settrace calls
+        file = self._file(frame.f_code.co_filename)
+        if file is None:
+            return None
+        self.traced.add(file)
+        return self._line
+
+    def _line(self, frame: types.FrameType, event: str, arg: object) -> Any:  # noqa: ARG002 -- the signature sys.settrace calls
+        file = self._file(frame.f_code.co_filename) if event == "line" else None
+        if file is not None and frame.f_lineno in self.lines[file]:
+            self.ran.add((file, frame.f_lineno))
+        return self._line
+
+    def calling(self, frame: types.FrameType | None) -> set[tuple[str, int]]:
+        """The watched lines of the calls on the stack from ``frame`` down."""
+        found: set[tuple[str, int]] = set()
+        while frame is not None:
+            if (file := self._file(frame.f_code.co_filename)) is not None:
+                start, end = _instruction_lines(frame)
+                found |= {(file, line) for line in self.lines[file] if start <= line <= end}
+            frame = frame.f_back
+        return found
+
+    def stop(self) -> list[tuple[str, int]]:
+        """The watched lines that did not run: none when the app replaced the tracer, and none of a file
+        that was loaded without being traced.
+        """
+        replaced = sys.gettrace() is not self.tracer
+        sys.settrace(None)
+        threading.settrace(None)  # type: ignore[arg-type] -- None removes it, which the stubs omit
+        if replaced:
+            return []
+        loaded = {
+            self._file(file)
+            for module in list(sys.modules.values())
+            if isinstance(file := getattr(module, "__file__", None), str)
+        }
+        return sorted(
+            (file, line)
+            for file, lines in self.lines.items()
+            if file in self.traced or file not in loaded
+            for line in lines
+            if (file, line) not in self.ran
+        )
+
+
+def _instruction_lines(frame: types.FrameType) -> tuple[int, int]:
+    """The first and last line of the call ``frame`` is in (only its current line before Python 3.11)."""
+    positions = getattr(frame.f_code, "co_positions", None)
+    if positions is None:
+        return frame.f_lineno, frame.f_lineno
+    start, end, _, _ = next(itertools.islice(positions(), frame.f_lasti // 2, None))
+    return start or frame.f_lineno, end or start or frame.f_lineno
+
+
 class _Registrations:
     """How many route-level dependencies each endpoint got from its decorator,
     recorded when a route is first registered (not when an include copies it).
@@ -224,6 +313,7 @@ class _Registrations:
         # stacked decorators on one endpoint keep their own counts.
         self.registrations: dict[int, list[tuple[str, frozenset[str], int]]] = defaultdict(list)
         self.depth = 0
+        self.watched: _Watched | None = None
 
     def install(self) -> None:
         from fastapi import routing
@@ -241,7 +331,10 @@ class _Registrations:
             **kwargs: Any,
         ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, kwargs.get("methods"))
-            return original_add(router, path, endpoint, *args, **kwargs)
+            sites = registrations.sites_calling(sys._getframe(1))  # noqa: SLF001 -- the caller is what is asked
+            original_add(router, path, endpoint, *args, **kwargs)
+            if sites:
+                setattr(router.routes[-1], _SITES, sites)
 
         def add_api_websocket_route(
             router: Any,
@@ -251,22 +344,37 @@ class _Registrations:
             **kwargs: Any,
         ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, None)
-            return original_ws(router, path, endpoint, *args, **kwargs)
+            sites = registrations.sites_calling(sys._getframe(1))  # noqa: SLF001 -- the caller is what is asked
+            original_ws(router, path, endpoint, *args, **kwargs)
+            if sites:
+                setattr(router.routes[-1], _SITES, sites)
 
         def include_router(
             router: Any,
             *args: Any,
             **kwargs: Any,
         ) -> None:
+            before = len(router.routes)
             registrations.depth += 1
             try:
-                return original_include(router, *args, **kwargs)
+                original_include(router, *args, **kwargs)
             finally:
                 registrations.depth -= 1
+            if registrations.watched is not None:
+                # Up to FastAPI 0.136 an include copies the child's routes, in order.
+                child = args[0] if args else kwargs["router"]
+                for copy, route in zip(router.routes[before:], child.routes, strict=False):
+                    if sites := getattr(route, _SITES, None):
+                        setattr(copy, _SITES, sites)
 
         routing.APIRouter.add_api_route = add_api_route
         routing.APIRouter.add_api_websocket_route = add_api_websocket_route
         routing.APIRouter.include_router = include_router
+
+    def sites_calling(self, frame: types.FrameType) -> set[tuple[str, int]]:
+        if self.watched is None or self.depth:
+            return set()
+        return self.watched.calling(frame)
 
     def record(
         self, endpoint: object, dependencies: Collection[object] | None, path: object, methods: Iterable[str] | None
@@ -485,6 +593,7 @@ def walk_app(
         for original, route in _served_routes(route_list):
             if isinstance(original, (routing.APIRoute, routing.APIWebSocketRoute)):
                 is_ws = isinstance(original, routing.APIWebSocketRoute)
+                first = len(routes)
                 routes.extend(
                     _api_route_rows(
                         route,
@@ -498,6 +607,9 @@ def walk_app(
                         dependencies=dependencies,
                     )
                 )
+                if sites := getattr(original, _SITES, None):
+                    for row in routes[first:]:
+                        row["registered_at"] = sorted(sites)
             elif isinstance(route, Mount):
                 visit_mount(route, prefix, app_id)
             elif isinstance(route, (Route, WebSocketRoute)):
@@ -1321,7 +1433,7 @@ def differences(runtime: Mapping[str, object], di: Mapping[str, object]) -> list
         if got is None:
             out.append(Difference("route_missing", key, _label(key)))
         else:
-            out.extend(_compare_route(key, row, got, runtime_ids))
+            out.extend(compare_route(key, row, got, runtime_ids))
     out.extend(Difference("route_extra", key, _label(key)) for key in actual if key not in expected)
     return out
 
@@ -1343,7 +1455,7 @@ def _where(row: _HandlerRow) -> tuple[object, ...]:
     return (row.get("kind"), row.get("file"), row.get("line"))
 
 
-def _compare_route(
+def compare_route(
     key: tuple[str, str, int], row: _RuntimeRow, got: _AnalyzerRow, runtime_ids: Mapping[str, str]
 ) -> list[Difference]:
     """One route both sides have: its handler, location and dependencies. An analyzer
@@ -1400,6 +1512,11 @@ def _print_compare(diffs: dict[str, list[str]], show: int = 20) -> int:
     return 1 if total else 0
 
 
+def _site(text: str) -> tuple[str, int]:
+    file, _, line = text.rpartition(":")
+    return file, int(line)
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--import-root", type=Path)
@@ -1413,6 +1530,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--capture", type=Path)
     parser.add_argument("--routes-only", action="store_true")
+    parser.add_argument(
+        "--watch", action="append", default=[], type=_site, metavar="FILE:LINE", help="report whether this line runs"
+    )
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("RUNTIME", "DI"))
     args = parser.parse_args(argv)
     if args.flat and args.package is not None:
@@ -1472,13 +1592,19 @@ def main(argv: list[str] | None = None) -> int:
         result["versions"] = installed.versions
         result["reads"] = read
     else:
+        watched = _Watched(repo_root, args.watch) if args.watch and repo_root is not None else None
         sys.path.insert(0, str(args.import_root.resolve()))
+        if watched is not None:
+            REGISTRATIONS.watched = watched
+            watched.start()
         app = load_app(args.app)
+        unran = watched.stop() if watched is not None else []
         result = {
             "app": args.app,
             **walk_app(
                 app, repo_root, _Installed(args.package, args.import_root) if args.package or args.flat else None
             ),
+            "unran": unran,
         }
     import fastapi
 

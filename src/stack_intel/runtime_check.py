@@ -49,7 +49,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel import problems, runner
 from stack_intel.config import BackendConfig
@@ -231,21 +231,125 @@ def handler_reason(analyzer_row: Node) -> str | None:
     return "the analysis reads the endpoint to no function or class (unresolved:), so it has no def to compare"
 
 
-def classify(runtime: Mapping[str, Any], di: Mapping[str, Any]) -> list[Classified]:
-    """Every difference between the runtime dump and the DI JSON, each with its explanation if it has one."""
+Site = tuple[str, int]  # repository-relative file, line
+
+
+@dataclass(frozen=True)
+class Listed:
+    """An analyzer route whose registration runs under a loop or a branch, or has a path the analysis
+    could not evaluate: the runtime may serve it any number of times, or not at all.
+    """
+
+    row: Node
+    site: Site  # the registering call
+    unresolved: bool  # the analysis reported ``unresolved_route_path`` there
+
+
+def listed_routes(di: Mapping[str, Any], registered: Sequence[Site]) -> list[Listed]:
+    """``registered`` holds the registering call of each route of ``di``, in dispatch order."""
+    unresolved = {
+        (lim["file"], lim["line"]) for lim in di["analysis_limitations"] if lim["kind"] == "unresolved_route_path"
+    }
+    rows = sorted(di["routes"], key=lambda r: r.get("order", 0))
+    return [
+        Listed(row, site, site in unresolved)
+        for row, site in zip(rows, registered, strict=True)
+        if row.get("mount") == "conditional" or site in unresolved
+    ]
+
+
+def _deciding_sites(row: Node) -> list[Site]:
+    """The lines that decide whether a conditional route exists."""
+    if row.get("mount") != "conditional":
+        return []
+    return [(site["file"], site["line"]) for site in row.get("mount_sites") or ()]
+
+
+def watched_sites(listed: Iterable[Listed]) -> list[Site]:
+    """The lines the runtime has to report on to explain ``listed``."""
+    return sorted({site for item in listed for site in (item.site, *_deciding_sites(item.row))})
+
+
+def _stands_for(item: Listed, runtime_row: Node) -> bool:
+    row = item.row
+    path = row["path"]
+    if item.unresolved and "<unresolved:" in path:
+        same_path = runtime_row["path"].startswith(path.partition("<unresolved:")[0])
+    else:
+        same_path = runtime_row["path"] == path
+    return (
+        same_path
+        and (row["method"], row["kind"]) == (runtime_row["method"], runtime_row["kind"])
+        and (row["handler_id"] == runtime_row["handler_id"] or str(row["handler_id"]).startswith("unresolved:"))
+        and list(item.site) in [list(site) for site in runtime_row.get("registered_at") or ()]
+    )
+
+
+def _classified(
+    difference: fastapi_oracle.Difference, runtime_row: Node | None, analyzer_row: Node | None, di: Mapping[str, Any]
+) -> Classified:
+    reason: str | None = None
+    if difference.cls == "route_missing" and runtime_row is not None:
+        reason = missing_route_reason(runtime_row, di)
+    elif difference.cls in HANDLER_CLASSES and analyzer_row is not None:
+        reason = handler_reason(analyzer_row)
+    elif difference.cls in DEPENDENCY_CLASSES and runtime_row is not None and analyzer_row is not None:
+        reason = dependency_reason(difference.cls, runtime_row, analyzer_row, di)
+    return Classified(difference, reason)
+
+
+def classify(runtime: Mapping[str, Any], di: Mapping[str, Any], listed: Sequence[Listed] = ()) -> list[Classified]:
+    """Every difference between the runtime dump and the DI JSON, each with its explanation if it has one.
+
+    A conditional route whose branch or loop the runtime did not run is left out of the comparison, so
+    the route of the branch that did run is compared with its own. A runtime route registered by the
+    call of a route in ``listed`` is compared with that route.
+    """
+    unran = {(file, line) for file, line in runtime.get("unran") or ()}
+    skipped = [item.row for item in listed if unran.intersection(_deciding_sites(item.row))]
+    kept = {**di, "routes": [row for row in di["routes"] if row not in skipped]}
     runtime_rows = fastapi_oracle.keyed(runtime["routes"])
-    analyzer_rows = fastapi_oracle.keyed(sorted(di["routes"], key=lambda r: r.get("order", 0)))
+    analyzer_rows = fastapi_oracle.keyed(sorted(kept["routes"], key=lambda r: r.get("order", 0)))
+    runtime_ids = {
+        dep_id: entry["runtime_id"] for dep_id, entry in di["dependency_functions"].items() if "runtime_id" in entry
+    }
+    differences = fastapi_oracle.differences(dict(runtime), kept)
+    stood: dict[Site, str] = {}
     out: list[Classified] = []
-    for difference in fastapi_oracle.differences(dict(runtime), di):
+    for difference in differences:
+        if difference.cls != "route_missing" or difference.key is None:
+            continue
+        runtime_row = runtime_rows[difference.key]
+        item = next((i for i in listed if i.row not in skipped and _stands_for(i, runtime_row)), None)
+        if item is None:
+            continue
+        stood[item.site] = f"{item.site[0]}:{item.site[1]}"
+        out.append(
+            Classified(difference, f"registered at {stood[item.site]}, a loop or branch the analysis lists once")
+        )
+        out.extend(
+            _classified(found, runtime_row, item.row, di)
+            for found in fastapi_oracle.compare_route(difference.key, runtime_row, cast("Any", item.row), runtime_ids)
+            if found.cls != "handler_mismatch"
+        )
+    matched = {c.difference for c in out}
+    for difference in differences:
+        if difference in matched:
+            continue
         key = difference.key
-        reason: str | None = None
-        if key is not None and difference.cls == "route_missing":
-            reason = missing_route_reason(runtime_rows[key], di)
-        elif key is not None and difference.cls in HANDLER_CLASSES:
-            reason = handler_reason(analyzer_rows[key])
-        elif key is not None and difference.cls in DEPENDENCY_CLASSES:
-            reason = dependency_reason(difference.cls, runtime_rows[key], analyzer_rows[key], di)
-        out.append(Classified(difference, reason))
+        runtime_row = None if key is None else runtime_rows.get(key)
+        analyzer_row = None if key is None else analyzer_rows.get(key)
+        source = next((i for i in listed if i.row is analyzer_row and i.unresolved and i.site in stood), None)
+        if difference.cls == "route_extra" and source is not None:
+            out.append(
+                Classified(difference, f"its path is not evaluated; it stands for the routes of {stood[source.site]}")
+            )
+        else:
+            out.append(_classified(difference, runtime_row, analyzer_row, di))
+    for row in skipped:
+        where = ", ".join(f"{file}:{line}" for file, line in _deciding_sites(row) if (file, line) in unran)
+        difference = fastapi_oracle.Difference("route_extra", None, f"{row['method']} {row['path']}")
+        out.append(Classified(difference, f"the branch or loop that registers it did not run ({where})"))
     return out
 
 
@@ -344,20 +448,25 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(refusal, file=sys.stderr)
         return 2
     try:
-        di = di_map.compute(repo_root, backend)
+        model = di_map.build_model(repo_root, backend)
+        di = di_map.build_di(model)
         if di["diagnostics"]:
             return _refuse_incomplete(di["diagnostics"])
         python = runner.interpreter(args.python, backend.capture, repo_root)
         env_file = args.env_file.expanduser().resolve() if args.env_file is not None else None
+        listed = listed_routes(
+            di, [(r.registered_file, r.registered_line) for r in sorted(model.routes, key=lambda r: r.order)]
+        )
+        watch = [argument for file, line in watched_sites(listed) for argument in ("--watch", f"{file}:{line}")]
         runtime = runner.run_oracle(
             python,
-            oracle_arguments(repo_root, backend, args.set, env_file),
+            [*oracle_arguments(repo_root, backend, args.set, env_file), *watch],
             dict(backend.capture.env) if backend.capture is not None else {},
         )
     except (runner.OracleRunError, RepoFilesError) as exc:
         print(printable(f"runtime-check: {exc}"), file=sys.stderr)
         return 2
-    classified = classify(runtime, di)
+    classified = classify(runtime, di, listed)
     print(
         f"runtime-check: {backend.app} imported with {python}; {len(runtime['routes'])} runtime routes, "
         f"{len(di['routes'])} analyzed"
