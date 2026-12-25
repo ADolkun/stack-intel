@@ -58,20 +58,8 @@ runs:
           done
         done
 
-    - name: Install the wheel with its locked extra into a clean venv
-      shell: bash
-      env:
-        WHEEL_DIR: ${{ steps.wheel.outputs.dir }}
-        PIN: ${{ steps.wheel.outputs.pin }}
-        REQUIREMENT: ${{ steps.wheel.outputs.requirement }}
-      run: |
-        uv venv --python 3.14 "$RUNNER_TEMP/smoke"
-        uv pip install --python "$RUNNER_TEMP/smoke/bin/python" --refresh-package stack-intel --no-deps --no-index --find-links "$WHEEL_DIR" "$PIN"
-        uv pip install --python "$RUNNER_TEMP/smoke/bin/python" --refresh-package stack-intel --find-links "$WHEEL_DIR" "$REQUIREMENT"
-
-    # The smoke test first checks that the installed package is this wheel's, file by file.
     - name: Smoke-test the installed wheel
       shell: bash
       env:
         WHEEL_PATH: ${{ steps.wheel.outputs.path }}
-      run: '"$RUNNER_TEMP/smoke/bin/python" tests/wheel_smoke.py "$WHEEL_PATH"'
+      run: sh "$GITHUB_ACTION_PATH/smoke.sh" "$WHEEL_PATH" "$RUNNER_TEMP/smoke"

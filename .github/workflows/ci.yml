@@ -202,9 +202,8 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && contains(fromJSON('["", ", Python 3.15"]'), matrix.variant) }}
         run: uv run --no-sync pytest -n auto --dist worksteal -m slow
 
-  # The whole suite on macOS, on main and by hand only: GitHub has few macOS runners, so a pull request runs one macOS
-  # job (mac). scripts/ci_passed.py refuses to release a commit these did not pass on. Two shards, because macOS runners
-  # have 3 cores to Ubuntu's 4 and start processes, git above all, much more slowly.
+  # The whole suite on macOS, on main and by hand only: GitHub has few macOS runners. scripts/ci_passed.py refuses to release a commit
+  # these did not pass on. Two shards, because macOS runners have 3 cores to Ubuntu's 4 and start processes, git above all, much more slowly.
   test-macos:
     # No matrix value in the name: GitHub does not fill one in for a skipped job.
     name: macOS suite
@@ -288,10 +287,17 @@ jobs:
           STACK_INTEL_TEST_WHEEL_DIR: dist
         run: uv run --locked pytest tests/test_launch_lines.py
 
-  # A pull request's one macOS job: the system-dependent tests, then the wheel steps. Elsewhere it is the wheel steps,
-  # and test-macos runs the whole suite.
+  # A GitHub Mac for a pull request only where the owner's Mac must not run its code: one of Dependabot, of anyone else,
+  # or from a fork. It runs the system-dependent tests, then the wheel steps. The owner's own pull requests run these on
+  # the owner's Mac (the `macos` job of lefthook.yml's check), at the push and at landing. On main and by hand it is the
+  # wheel steps, and test-macos runs the whole suite. The gates below read this same condition. The author, not the
+  # actor, who is whoever last updated the branch.
   mac:
     name: macOS wheel
+    if: &mac-wanted >-
+      ${{ github.event_name != 'pull_request'
+      || github.event.pull_request.user.login != github.repository_owner
+      || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: macos-latest
     timeout-minutes: 15
     concurrency:
@@ -300,7 +306,8 @@ jobs:
     steps: *wheel-steps
 
   # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, since
-  # GitHub counts a skipped required check as passed, and pass only when every one of those did.
+  # GitHub counts a skipped required check as passed. They pass when every one of those did, or when `mac` was skipped
+  # because no GitHub Mac was wanted (tests/test_ci_gate.py).
   test-macos-gate:
     name: test (macos-latest)
     needs: [test-macos, mac]
@@ -309,6 +316,7 @@ jobs:
     timeout-minutes: 5
     env:
       RESULT: ${{ github.event_name == 'pull_request' && needs.mac.result || needs.test-macos.result }}
+      WANTED: *mac-wanted
     steps: &gate-steps
       - name: The macOS jobs passed
         # ci_wait.py, outside this repository, matches the sentence to re-run a job that got no runner. GitHub gives
@@ -318,6 +326,11 @@ jobs:
             cancelled|abandoned)
               echo "::error::A macOS job was cancelled or got no runner; the gate failed only because of that."
           esac
+          if [ "$WANTED" = false ] && [ "$RESULT" = skipped ]; then
+            echo "::notice::No GitHub Mac for the owner's pull request: the macOS checks run on the owner's Mac, at \
+          a push and at landing; nothing here confirms either."
+            exit 0
+          fi
           test "$RESULT" = success
 
   wheel-macos-gate:
@@ -328,4 +341,28 @@ jobs:
     timeout-minutes: 5
     env:
       RESULT: ${{ needs.mac.result }}
+      WANTED: *mac-wanted
     steps: *gate-steps
+
+  # pr_land.py, outside this repository, asks for a job of this name on Dependabot's pull requests; no ruleset does.
+  # It is skipped where no GitHub Mac is wanted, so it never says one ran. Its `if` repeats mac's condition after
+  # `always()`, which an anchor cannot do (tests/test_ci_gate.py holds the two equal).
+  macos-tests:
+    name: macOS tests
+    needs: [test-macos, mac]
+    if: >-
+      ${{ always() && (github.event_name != 'pull_request'
+      || github.event.pull_request.user.login != github.repository_owner
+      || github.event.pull_request.head.repo.full_name != github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # A pull request gets no suite on macOS; elsewhere it runs beside `mac`.
+      SUITE: ${{ github.event_name == 'pull_request' && 'not-run' || needs.test-macos.result }}
+      MAC: ${{ needs.mac.result }}
+    steps:
+      - name: Every job that runs on a GitHub Mac passed
+        run: |
+          echo "suite: $SUITE, wheel and system tests: $MAC"
+          test "$MAC" = success
+          [ "$SUITE" = not-run ] || test "$SUITE" = success

@@ -1,4 +1,4 @@
-"""A pull request runs only the ``os_dependent`` tests on macOS. The rule follows nothing: a watched name in a test's
+"""Before a pull request lands, only the ``os_dependent`` tests run on macOS. The rule follows nothing: a watched name in a test's
 own body asks for the marker on that test, and one anywhere else in a module asks for it on the whole module."""
 
 from __future__ import annotations
@@ -46,14 +46,14 @@ _ATTRIBUTES = frozenset(
 _METHODS = frozenset({"symlink_to", "hardlink_to", "kill", "terminate", "send_signal"})
 _KEYWORDS = frozenset({"start_new_session", "process_group", "preexec_fn"})
 
-# Modules that use a watched name outside their tests and are not marked whole: on a pull request only their marked
+# Modules that use a watched name outside their tests and are not marked whole: before a landing only their marked
 # tests run on macOS, and a new one that only calls a helper is not refused.
 _MAIN_ONLY = {
-    "test_app_routes_capture.py": "capturing starts an interpreter per test: too slow for the one macOS job",
-    "test_fact_cache_equality.py": "compares whole reports, cached against not: too slow for the one macOS job",
-    "test_git_history.py": "builds a git history per test: too slow for the one macOS job",
-    "test_nav_ts.py": "starts the TypeScript helper in most tests: too slow for the one macOS job",
-    "test_router_facts.py": "builds every corpus case's facts: too slow for the one macOS job",
+    "test_app_routes_capture.py": "capturing starts an interpreter per test: too slow for the macOS check before a landing",
+    "test_fact_cache_equality.py": "compares whole reports, cached against not: too slow for the macOS check before a landing",
+    "test_git_history.py": "builds a git history per test: too slow for the macOS check before a landing",
+    "test_nav_ts.py": "starts the TypeScript helper in most tests: too slow for the macOS check before a landing",
+    "test_router_facts.py": "builds every corpus case's facts: too slow for the macOS check before a landing",
 }
 
 
@@ -171,7 +171,7 @@ def test_every_test_that_reaches_into_the_system_is_marked() -> None:
         if test != "<module>" or name not in _MAIN_ONLY
     ]
     assert not missing, "\n".join(
-        [f"mark with pytest.mark.{MARKER}, so that a pull request runs these on macOS too:", *missing]
+        [f"mark with pytest.mark.{MARKER}, so that the check before a landing runs these on macOS:", *missing]
     )
 
 
