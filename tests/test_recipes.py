@@ -161,7 +161,8 @@ def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
     config = yaml.safe_load(LEFTHOOK.read_text())
     assert (config["assert_lefthook_installed"], config["no_auto_install"]) == (True, True)
     assert config["lefthook"] == "uv run --locked lefthook"
-    # lefthook runs every script it finds in `.lefthook/pre-push/`, so a job naming one elsewhere would run it twice.
+    # lefthook looks for a job's script under `.lefthook/pre-push/` and `.lefthook-local/pre-push/`, so a `../../`
+    # path is found from both and runs twice.
     job = {"name": "check", "script": PUSH_LINK.name, "runner": "sh", "use_stdin": True}
     assert config["pre-push"]["jobs"] == [job]
     assert PUSH_LINK.resolve() == PUSH_SCRIPT

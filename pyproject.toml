@@ -127,7 +127,7 @@ ignore = [
 external = ["C90", "PLR09"]
 
 [tool.ruff.lint.per-file-ignores]
-# PLC0415, the imports inside a file's functions, is left off for the reason its line gives. A time is start-up: what
+# PLC0415, the imports inside a file's functions, is left off for the reason beside or above it. A time is start-up: what
 # those imports would add to loading the file (CPU, median of 21), which every command, hook or server that loads it would
 # pay. "cycle": such an import, at the top, would close one. nav_python's may fail: `engine_command` answers a missing ty
 # with how to install it.
@@ -139,6 +139,8 @@ external = ["C90", "PLR09"]
 # would change in what is recorded. It prints what it records.
 "src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "PLC0415", "PTH", "S101", "T201"]
 # pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers, printed measurements.
+# Helpers take `Any`, and some imports follow a monkeypatch on purpose. A test's name says what a docstring would, a
+# parametrized case passes booleans, `tests/` is no package, random inputs guard nothing, and git is the user's own.
 "**/tests/**" = [
     "ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001", "T201",
 ]
