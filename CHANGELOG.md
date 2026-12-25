@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Changed
+
+- ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
+
 ### Fixed
 
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale

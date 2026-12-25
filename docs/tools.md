@@ -222,7 +222,7 @@ Where a Python, TypeScript or JavaScript name is used, who calls it, and what a 
 ```text
 total_price  shop/pricing.py:5
   def total_price(items: list[int]) -> int:
-9 references in 6 files (whole project, from disk; ty 1.2.0)
+9 references in 6 files (whole project, from disk; ty 1.5.0)
   other code: 5 sites, 4 files
   imports: 4 sites, 4 files
   files:
@@ -305,7 +305,7 @@ FastAPI dependency: guards 6 routes (2 direct, 3 router, 1 transitive); di_rever
   route handlers: 2 sites, 2 routes
   dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)
   router or app dependencies=[…]: api/app/main.py:6
-5 references in 2 files (whole project, from disk; ty 1.2.0)
+5 references in 2 files (whole project, from disk; ty 1.5.0)
 ```
 
 | Target | Lines |

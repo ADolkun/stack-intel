@@ -1,8 +1,8 @@
 name: ty canary
 
 # The newest ty against the navigation tests and the Protocol oracle. stack-intel pins one exact
-# ty; a green run on a newer one is the cue to move the pin, and a red run shows what changed before
-# a user meets it. Nothing requires this job.
+# ty. The run fails once a newer ty is a week old: after a green test step, that is the cue to move
+# the pin, and a red test step shows what changed before a user meets it. Nothing requires this job.
 on:
   schedule:
     - cron: "43 6 * * 1"
@@ -43,3 +43,13 @@ jobs:
         env:
           STACK_INTEL_TY_CANARY: "1"
         run: uv run --no-sync pytest tests/test_nav_python.py tests/test_lsp_session.py tests/test_protocol_oracle.py
+
+      - name: Say when the pin is behind
+        # Dependabot cannot move an exact pin, so this is what tells anyone. A week is its cooldown.
+        run: |
+          cooled=$(echo ty | uv pip compile --no-config --no-header --no-annotate --exclude-newer "7 days" -)
+          pinned=$(uv run --no-sync python -c 'from stack_intel.nav_python import TESTED_TY; print("ty==" + TESTED_TY)')
+          if [ "$(printf '%s\n' "$cooled" "$pinned" | sort -V | tail -n 1)" != "$pinned" ]; then
+            echo "::error::$cooled is over a week old and the pin is $pinned: move it (docs/development.md)"
+            exit 1
+          fi
