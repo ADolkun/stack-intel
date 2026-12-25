@@ -47,6 +47,7 @@ WORKFLOW_REL = ".github/workflows/stack-intel.yml"
 WORKFLOWS_DIR = ".github/workflows"
 # No dot: lefthook 1.0 splits a key on dots when it comes through `extends`, and then runs no script.
 SCRIPT_NAME = "stack-intel-doc-check"
+_IMPACT_NAME = "stack-intel-doc-impact"
 _SOURCE_DIR = ".lefthook"
 _LEFTHOOK_HEADER = (
     f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
@@ -696,6 +697,65 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
 
 
 _OURS_HOOKS = frozenset({"pre-commit", "pre-push"})
+_LEFTHOOK_PACKAGES = frozenset({"lefthook", "@evilmartians/lefthook"})
+_REQUIREMENT_NAME = re.compile(r"\s*([A-Za-z0-9_.-]+)")
+# The lockfile of each package manager, with how it installs and then runs a package's command.
+_NODE_MANAGERS = (
+    ("pnpm-lock.yaml", "pnpm install && pnpm exec"),
+    ("yarn.lock", "yarn install && yarn"),
+    ("bun.lock", "bun install && bun run"),
+    ("bun.lockb", "bun install && bun run"),
+    ("package-lock.json", "npm install && npx --no-install"),
+)
+
+
+def _lists_lefthook(requirements: object) -> bool:
+    return isinstance(requirements, list) and any(
+        isinstance(one, str) and (name := _REQUIREMENT_NAME.match(one)) is not None and name[1].lower() == "lefthook"
+        for one in requirements
+    )
+
+
+def _uv_lefthook(setup: Setup) -> str | None:
+    """``uv run`` with the group or extra of ``pyproject.toml`` that lists lefthook, in a project uv locks."""
+    if (text := setup.text("pyproject.toml")) is None or not _exists(setup, "uv.lock"):
+        return None
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    project = data.get("project")
+    project = project if isinstance(project, dict) else {}
+    if _lists_lefthook(project.get("dependencies")):
+        return "uv run lefthook install"
+    for flag, table in (("--group", data.get("dependency-groups")), ("--extra", project.get("optional-dependencies"))):
+        for name, requirements in table.items() if isinstance(table, dict) else ():
+            if _lists_lefthook(requirements):
+                option = "" if (flag, name) == ("--group", "dev") else f" {flag} {name}"
+                return f"uv run{option} lefthook install"
+    return None
+
+
+def _node_lefthook(setup: Setup) -> str | None:
+    """The package manager's run of the lefthook that ``package.json`` depends on."""
+    try:
+        data = json.loads(setup.text("package.json") or "")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    tables = [data.get(key) for key in ("dependencies", "devDependencies")]
+    if not any(isinstance(table, dict) and _LEFTHOOK_PACKAGES & table.keys() for table in tables):
+        return None
+    run = next((run for lock, run in _NODE_MANAGERS if _exists(setup, lock)), "npm install && npx --no-install")
+    return f"{run} lefthook install"
+
+
+def _own_lefthook(setup: Setup) -> str | None:
+    """``lefthook install`` through the lefthook the repository depends on, when it does."""
+    return _uv_lefthook(setup) or _node_lefthook(setup)
+
+
 _INSTALL_LINE = "lefthook install, which turns on the git hooks in this clone"
 _REFRESH_LINE = "lefthook install again, which refreshes the git hooks in this clone"
 
@@ -713,7 +773,7 @@ def _lefthook_install(setup: Setup) -> str | Item | None:
     if binary is None:
         return Item(
             "Install lefthook and turn on the git hooks in this clone:",
-            block=("uv tool install lefthook && lefthook install",),
+            block=(_own_lefthook(setup) or "uv tool install lefthook && lefthook install",),
         )
     planned = _OURS_HOOKS if main in setup.pending or LEFTHOOK_REL in setup.pending else None
     return _install_blocker(setup.root, binary, planned) or binary
@@ -743,13 +803,30 @@ def _own_file(setup: Setup, rel: str, expected: str, released: Sequence[str], *,
     return Change(rel, moved, "stack-intel command updated", executable=executable)
 
 
-def _changed_by_name(setup: Setup) -> str | None:
-    """The main config, when it has settings for the pre-push command by its name."""
+def _command_by_name(setup: Setup, hook: str, name: str) -> tuple[str, object] | None:
+    """The main config and its settings for the command ``name`` of ``hook``, when it has any."""
     main = _main_config(setup)
     data = _config_data(main, setup.text(main) or "") if main is not None else None
-    group = data.get("pre-push") if isinstance(data, dict) else None
+    group = data.get(hook) if isinstance(data, dict) else None
     commands = group.get("commands") if isinstance(group, dict) else None
-    return main if isinstance(commands, dict) and SCRIPT_NAME in commands else None
+    if main is None or not isinstance(commands, dict) or name not in commands:
+        return None
+    return main, commands[name]
+
+
+def _impact_settings_note(setup: Setup) -> None:
+    """``lefthook validate`` reads the main config alone, so settings there for the command need a ``run:``."""
+    if (found := _command_by_name(setup, "pre-commit", _IMPACT_NAME)) is None:
+        return
+    main, settings = found
+    if isinstance(settings, dict) and not settings.keys() & {"run", "script"}:
+        setup.notes.append(
+            Item(
+                f"lefthook validate fails on {main}: its pre-commit: commands: {_IMPACT_NAME} has no run:. The hook "
+                f"itself runs. Add this line there; the run: in {LEFTHOOK_REL} replaces it:",
+                block=("run: exit 0",),
+            )
+        )
 
 
 def _own_files(setup: Setup) -> list[Change]:
@@ -763,7 +840,11 @@ def _own_files(setup: Setup) -> list[Change]:
         )
     hooks = _own_file(setup, LEFTHOOK_REL, hooks_text(at), template_snapshots.released(template_snapshots.LEFTHOOK))
     # A kept file that still runs the check as a command is where settings by that name belong.
-    if (main := _changed_by_name(setup)) is not None and not _skipped_check(LEFTHOOK_REL, hooks.text):
+    _impact_settings_note(setup)
+    if (found := _command_by_name(setup, "pre-push", SCRIPT_NAME)) is not None and not _skipped_check(
+        LEFTHOOK_REL, hooks.text
+    ):
+        main = found[0]
         setup.notes.append(
             Item(
                 f"{main} has settings under pre-push: commands: {SCRIPT_NAME}, and the doc check is a script now: "

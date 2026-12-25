@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+No check can fail where it passed before.
+
+### Fixed
+
+- The commands `init` prints keep what `--skip` left out: a plain `init` afterwards set up git hooks again where the lefthook config already named a stack-intel entry.
+- Where `lefthook` is not on `PATH` and the repository depends on it (`pyproject.toml` with `uv.lock`, or `package.json`), `init` prints its own `lefthook install`, not `uv tool install lefthook`.
+- `init` says when settings for `stack-intel-doc-impact` in the main lefthook config have no `run:`, which `lefthook validate` fails on, and which line to add.
+
 ## 0.3.0rc11 - 2026-12-25
 
 0.3.0rc11 follows 0.3.0rc10. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged. The fact store moved to `facts-v3.sqlite`, about a quarter of the size, so the first run after the upgrade parses every file again.

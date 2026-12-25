@@ -174,6 +174,21 @@ class _Run:
     unsettled: set[str] = field(default_factory=set)
     left_out: list[Item] = field(default_factory=list)
     suggested: bool = False
+    # The pieces --skip names, which every init command this run prints keeps.
+    skipped: tuple[str, ...] = ()
+
+    def keeping(self, item: Item) -> Item:
+        if not self.skipped:
+            return item
+        kept = f"{INIT_COMMAND} --skip {','.join(self.skipped)}"
+        return replace(
+            item,
+            text=item.text.replace(INIT_COMMAND, kept).replace(
+                "run init again.", f"run init again with --skip {','.join(self.skipped)}."
+            ),
+            block=tuple(line.replace(INIT_COMMAND, kept) for line in item.block),
+            after=item.after.replace(INIT_COMMAND, kept),
+        )
 
     @property
     def rows(self) -> tuple[Row[Any], ...]:
@@ -376,7 +391,7 @@ def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_
         if reason is not None and piece.present(setup):
             state.left_as_is.append((piece.name, reason))
         else:
-            state.not_set_up.append((piece.name, adding if reason is None else reason))
+            state.not_set_up.append((piece.name, state.keeping(adding if reason is None else reason)))
     # A launcher that did not start: why is said under each piece left out for it, else in the notes.
     shown = [reason for _, reason in (*state.not_set_up, *state.left_as_is)]
     if setup.no_launcher is not None and setup.no_launcher not in shown:
@@ -580,7 +595,7 @@ def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool)
             )
     if wrote:
         steps.append(Item("Review and commit what init wrote:", block=("git status",)))
-    return [*steps, *setup.next_steps]
+    return [state.keeping(step) for step in (*steps, *setup.next_steps)]
 
 
 def _report(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool, verbose: bool) -> None:
@@ -654,6 +669,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     with timings.span("detect"):
         stages = repo_shape.detect_stages(root, files, existing)
     state = _Run(root, files, stages, existing, version, recorded)
+    state.skipped = tuple(name for name in known if name in skip)
     asking = not args.yes and not args.dry_run and _interactive()
     if asking:
         _emit(_tables_block(state, verbose=args.verbose))
