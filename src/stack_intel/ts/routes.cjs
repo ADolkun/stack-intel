@@ -10248,6 +10248,7 @@ class RoutesAnalyzer {
   async evalTemplate(e, env, ctx, depth) {
     const lists = [[makeVariant([{ text: e.head.text }], "literal")]];
     for (const span of e.templateSpans) {
+      if (ctx.ownUrl && allQueried(this.product(lists, ctx))) break;
       lists.push(await this.evalExpr(span.expression, env, ctx, depth + 1));
       lists.push([makeVariant([{ text: span.literal.text }], "literal")]);
     }
@@ -10259,7 +10260,9 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const op = e.operatorToken.kind;
     if (op === ts.SyntaxKind.PlusToken) {
-      return this.product([await this.evalExpr(e.left, env, ctx, depth + 1), await this.evalExpr(e.right, env, ctx, depth + 1)], ctx);
+      const left = await this.evalExpr(e.left, env, ctx, depth + 1);
+      if (ctx.ownUrl && allQueried(left)) return left;
+      return this.product([left, await this.evalExpr(e.right, env, ctx, depth + 1)], ctx);
     }
     if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
       return this.union([await this.evalExpr(e.left, env, ctx, depth + 1), await this.evalExpr(e.right, env, ctx, depth + 1)], ctx, "conditional");
@@ -12000,6 +12003,11 @@ function cutAtQuery(variant) {
   const parts = compress(variant.parts);
   const query = parts.findIndex(addsNoPath);
   return query < 0 ? variant : { ...variant, parts: parts.slice(0, query + 1) };
+}
+
+// Past the start of a query nothing more is read, so that its choices cannot make a reading truncated.
+function allQueried(variants) {
+  return variants.length > 0 && variants.every((v) => compress(v.parts).some(addsNoPath));
 }
 
 function kindOf(variant) {

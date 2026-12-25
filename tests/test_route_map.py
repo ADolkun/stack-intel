@@ -4423,6 +4423,20 @@ QUERY_ADDED = {
         ),
         _CHANGED,
     ),
+    "many-queries-made-before-the-query-starts": (
+        (
+            "const q = `a=${init.a ? 1 : 0}&b=${init.b ? 1 : 0}&c=${init.c ? 1 : 0}&d=${init.d ? 1 : 0}"
+            "&e=${init.e ? 1 : 0}`; return fetch(`${url}?${q}`, { method: 'PUT' });"
+        ),
+        _CHANGED,
+    ),
+    "many-queries-added-after-the-question-mark": (
+        (
+            "let u = url; u += '?' + (init.a ? 'a' : '') + (init.b ? 'b' : '') + (init.c ? 'c' : '') "
+            "+ (init.d ? 'd' : '') + (init.e ? 'e' : ''); return fetch(u, { method: 'PUT' });"
+        ),
+        _CHANGED,
+    ),
     "a-query-added-to-in-a-loop": (
         "let u = url + '?'; for (const k in init) u += k + '=1&'; return fetch(u, { method: 'PUT' });",
         _CHANGED,
