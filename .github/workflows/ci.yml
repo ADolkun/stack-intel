@@ -479,7 +479,8 @@ jobs:
   #
   # On a push to main a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
   # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs, and on a push it
-  # must stop when the run is cancelled: under `always()` alone it would go on and end red.
+  # must stop when the run is cancelled: under `always()` alone it would go on and end red. A Linux shard that never
+  # got a runner fails its gate, so that run stays red.
   test-macos-gate:
     name: test (macos-latest)
     needs: &gate-needs [lint, suite, suite-python315, suite-fastapi-copy, suite-node24, suite-bun, test, test-python315,
