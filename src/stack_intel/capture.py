@@ -438,10 +438,11 @@ def make_capture(
 def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
     """A route of the oracle's dump as the table records it: located in the repository when the oracle
     found its ``def`` there (a module the import read, so git lists it, or the capture is refused),
-    and attributed to installed code when the oracle could.
+    and attributed to installed code when the oracle could. A ``def`` anywhere else, as in the
+    standard library, has an absolute path in the dump, which differs by machine and is not recorded.
     """
     file, line, library = row.get("file"), row.get("line"), row.get("library")
-    inside = library is None and isinstance(file, str) and isinstance(line, int)
+    inside = library is None and isinstance(file, str) and isinstance(line, int) and not _of_this_machine(file)
     handler = str(row["handler_id"])
     route: library_capture.AppRoute = {
         "method": method,
@@ -454,6 +455,11 @@ def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
     if library is not None:
         route["library"] = {"dist": library["dist"], "file": library["file"], "line": library["line"]}
     return route
+
+
+def _of_this_machine(file: str | None) -> bool:
+    """Whether a route's ``file`` is an absolute path; one inside the repository is relative to it."""
+    return file is not None and PurePosixPath(file).is_absolute()
 
 
 def _route_table(
@@ -847,6 +853,11 @@ def check_app_routes(
     if stale is not None:
         lines = [f"{library_capture.INPUTS_CHANGED}: {stale}"]
         lines += [line for line in compared if not line.startswith(library_capture.INPUTS_CHANGED)]
+    if lines and any(_of_this_machine(route["file"]) for route in old["routes"]):
+        lines.append(
+            "the committed table records the absolute path of a file outside the repository, as earlier releases "
+            "wrote for a standard-library endpoint; run stack-intel capture and commit it"
+        )
     if lines or old.get("input_distributions") == new.get("input_distributions") or backend.lock is None:
         return lines, None
     try:

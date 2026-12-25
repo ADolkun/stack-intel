@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+- `capture` no longer records the absolute path of the interpreter's file for a route whose endpoint is in the standard library (`app.add_api_route("/id", uuid.uuid4)`), which differed by machine and could hold a user name. Such a route has no `file` and `line`, like any other handler outside the repository. A table that already holds one stays fresh for the docs check, but `capture --check` fails on it and says why: run `stack-intel capture` once and commit the file. `capture --if-stale` does not rewrite it until its inputs change ([#226](https://github.com/ADolkun/stack-intel/issues/226)).
+
 ## 0.3.0rc11 - 2026-12-25
 
 0.3.0rc11 follows 0.3.0rc10. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged. The fact store moved to `facts-v3.sqlite`, about a quarter of the size, so the first run after the upgrade parses every file again.

@@ -726,6 +726,44 @@ def test_check_and_if_stale_say_what_changed(repo: Path) -> None:
     assert "the capture env APP_OFFLINE changed; the names in shared/plugins/ changed (+b.py)); starting the app" in err
 
 
+STDLIB_SERVER = """\
+import uuid
+
+import fakehost
+
+from pkg.api import router
+
+
+def create_app():
+    app = fakehost.AppHost([router]).build_app()
+    app.add_api_route("/id", uuid.uuid4)
+    return app
+"""
+
+
+def test_a_standard_library_endpoint_is_recorded_without_a_path_of_this_machine(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", STDLIB_SERVER)
+    code, out, err = run_capture(repo)
+    assert code == 0, err
+    assert out == f"capture: wrote {CAPTURE_FILE}: 5 routes (3 with a handler outside the repository)\n"
+    route = captured(repo)["routes"][-1]
+    assert (route["handler"], route["file"], route["line"]) == ("uuid:uuid4", None, None)
+    assert sysconfig.get_paths()["stdlib"] not in (repo / CAPTURE_FILE).read_text(encoding="utf-8")
+
+
+def test_check_says_how_to_replace_a_table_that_holds_an_absolute_path(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", STDLIB_SERVER)
+    capture_and_commit(repo)
+    old = library_capture.read(repo / CAPTURE_FILE)
+    old["app_routes"]["routes"][-1].update(file="/elsewhere/lib/python3.14/uuid.py", line=774)
+    write(repo, CAPTURE_FILE, library_capture.dumps(old))
+    code, out, err = run_capture(repo, "--check")
+    assert code == 1, err
+    assert "route GET /id: changed" in out
+    assert "absolute path" in out
+    assert "run stack-intel capture and commit it" in out
+
+
 def test_check_detects_a_route_change(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", API.replace('"/items/{item_id}"', '"/things/{item_id}"'))
