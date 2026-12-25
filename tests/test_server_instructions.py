@@ -57,9 +57,12 @@ def test_the_server_starts_with_the_instructions_of_a_repository_that_has_every_
 
 def test_the_first_lines_map_questions_to_tools_and_say_what_stays_with_lsp() -> None:
     text = mcp_server.mcp.instructions or ""
-    assert text.splitlines()[0] == "Call these by exact name:"
+    assert text.splitlines()[0] == (
+        "Before edits, get definitions, references, callers (Python or TypeScript, repository files): "
+        "`symbol_resolve`, `symbol_refs`. Text: `rg`."
+    )
+    assert len(text.splitlines()[0]) <= agent_card.INSTRUCTIONS_LEAD_CHARS
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
-    assert "(Python or TypeScript, repository files): `symbol_resolve`, `symbol_refs`." in text
     assert "- Rename impact, types, errors, other languages, installed packages: LSP." in text
 
 

@@ -206,6 +206,10 @@ _INSTALL_LSP = (
     "LSP needs the Claude Code code-intelligence plugins for {languages}; confirm a no-references answer with `rg`."
 )
 _INSTRUCTIONS_LEAD = "Call these by exact name:"
+# Codex lists a server with deferred tools by the first line of its instructions alone, cut at 250
+# characters, so that line says when to call, the tools and what to leave to `rg`.
+INSTRUCTIONS_LEAD_CHARS = 250
+_NAVIGATION_LEAD = "Before edits, get {navigation} Text: `rg`."
 # (config tables needed, text)
 _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
@@ -490,10 +494,17 @@ def render_instructions(
     tools = _lines(config, provides, "instructions", spelling, python=python, answered_by="tool", nav="stack-intel")
     stays = _navigation(_tables(config, python=python), provides, spelling, parts="lsp")
     commands = _lines(config, provides, "instructions", spelling, python=python, answered_by="command")
+    navigation = _navigation(_tables(config, python=python), provides, spelling, parts="stack-intel")
+    lead = [_INSTRUCTIONS_LEAD]
+    rest = [*stays, _RG_BRIEF, *commands]
+    if len(navigation) == 1:
+        line = navigation[0]
+        lead = [_NAVIGATION_LEAD.format(navigation=line[0].lower() + line[1:])]
+        tools = [tool for tool in tools if tool != line]
     lines = [
-        _INSTRUCTIONS_LEAD,
+        *lead,
         *(f"- {line}" for line in tools),
-        *(f"- {line}" for line in (*stays, _RG_BRIEF, *commands)),
+        *(f"- {line}" for line in rest),
     ]
     tables = _tables(config, python=python)
     caveats = [text for needs, text in _INSTRUCTIONS_CAVEATS if all(table in tables for table in needs)]

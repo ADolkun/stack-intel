@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+- The MCP server's instructions now open with the definitions, references and callers line (`symbol_resolve`, `symbol_refs`) in place of `Call these by exact name:`. Codex lists a server whose tools are deferred by the first line of its instructions alone, so it showed nothing about what the server is for. Repositories without that line keep the old opening; nothing `init` writes changes.
+
 ## 0.3.0rc11 - 2026-12-25
 
 0.3.0rc11 follows 0.3.0rc10. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged. The fact store moved to `facts-v3.sqlite`, about a quarter of the size, so the first run after the upgrade parses every file again.

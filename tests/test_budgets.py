@@ -271,4 +271,5 @@ def test_every_generated_text_fits_its_budget_with_inits_launcher(
     instructions = agent_card.render_instructions(config, python=python)
     assert len(instructions) <= agent_card.INSTRUCTIONS_MAX_CHARS
     head = instructions[: agent_card.INSTRUCTIONS_MAP_CHARS]
+    assert len(instructions.splitlines()[0]) <= agent_card.INSTRUCTIONS_LEAD_CHARS
     assert [name for name in agent_card.tool_names(config, python=python) if f"`{name}`" not in head] == []
