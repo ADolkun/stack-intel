@@ -1022,7 +1022,7 @@ Docs check: no problems (2 docs, 0 agent files)
 
 Next
   1. To use what init found, add it to .stack-intel/config.toml, then run:
-       uvx stack-intel@latest init
+       uvx stack-intel@latest init --skip agents,mcp,hooks,git-hooks,ci
      Running init again brings the generated text up to date with the config.
   2. Review and commit what init wrote:
        git status
@@ -1086,7 +1086,7 @@ Docs check: did not run.
 
 Next
   To use what init found, add it to .stack-intel/config.toml, then run:
-    uvx stack-intel@latest init
+    uvx stack-intel@latest init --skip agents,mcp,hooks,git-hooks,ci
   Running init again brings the generated text up to date with the config.
 """
 
@@ -1139,7 +1139,7 @@ Docs check, against the config init would write: no problems (2 docs, 0 agent fi
 
 Next
   Choose the frontend once init has written .stack-intel/config.toml: uncomment one of its 2
-  candidates there, then run init again.
+  candidates there, then run init again with --skip agents,mcp,hooks,git-hooks,ci.
 """
 
 
