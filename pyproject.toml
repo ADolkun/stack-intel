@@ -59,6 +59,8 @@ dev = [
     "ast-grep-cli>=0.51",
     "typing-extensions>=4.16.0",
     "rich>=15.0.0",
+    "shellcheck-py>=0.12.0.1",
+    "shfmt-py>=4.3.0",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).

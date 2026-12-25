@@ -58,6 +58,14 @@ check:
         printf '%s\n' "$files" | xargs -n1 node --check &&
         printf '%s\n' "$files" | xargs tools/oxlint/node_modules/.bin/oxlint --deny-warnings
       fail_text: "Fix each line it names; after a change to tools/oxlint/package.json, update its lock."
+    # The templates are the exact bytes each release's `init` wrote, so neither shell tool judges them.
+    - name: shell
+      run: |
+        files=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files '*.sh' '.lefthook' ':(exclude)src/stack_intel/templates') &&
+        [ -n "$files" ] &&
+        printf '%s\n' "$files" | xargs uv run --locked shellcheck &&
+        printf '%s\n' "$files" | xargs uv run --locked shfmt -d -i 2 -ci
+      fail_text: "Fix what shellcheck names; `uv run --locked shfmt -w -i 2 -ci <file>` formats."
     - name: new-lines
       run: uv run --locked python .standards/new_lines.py
       fail_text: "Fix each line it names. A ruff finding can stay with `# noqa: CODE -- why`, and a ruff or pyrefly rule can be left off in pyproject.toml."
@@ -81,6 +89,11 @@ pre-commit:
       fail_text: "Run `uv run ruff format`."
       glob: "*.{py,pyi}"
       run: uv run --locked ruff format --check --force-exclude {staged_files}
+    shell:
+      fail_text: "Fix what shellcheck names; `uv run --locked shfmt -w -i 2 -ci <file>` formats."
+      glob: "*.sh"
+      exclude: ["src/stack_intel/templates/**"]
+      run: uv run --locked shellcheck {staged_files} && uv run --locked shfmt -d -i 2 -ci {staged_files}
     javascript:
       fail_text: "Fix each line it names."
       glob: "*.cjs"
