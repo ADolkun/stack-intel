@@ -212,6 +212,7 @@ CLASSES = (
 
 
 _REGISTRATION = "_stack_intel_registration"
+_COMPREHENSIONS = frozenset({"<listcomp>", "<setcomp>", "<dictcomp>"})
 _Site = tuple[str, int]
 
 
@@ -221,7 +222,7 @@ class _Caller(NamedTuple):
     file: str
     start: int  # the lines of the call it is in
     end: int
-    module: bool  # a module's own code, not a function's or a class's
+    module: bool  # a module's or a class body's own code, not a function's
 
 
 class _Registration(NamedTuple):
@@ -296,9 +297,11 @@ class _Watched:
         """The registration made by the calls on the stack from ``frame`` down."""
         stack: list[_Caller] = []
         while frame is not None:
-            if (file := self._relative(frame.f_code.co_filename)) is not None:
+            # A comprehension has a frame of its own before Python 3.12; one that only calls on is no call.
+            passed_through = stack and frame.f_code.co_name in _COMPREHENSIONS
+            if not passed_through and (file := self._relative(frame.f_code.co_filename)) is not None:
                 start, end = _instruction_lines(frame)
-                stack.append(_Caller(file, start, end, frame.f_code.co_name == "<module>"))
+                stack.append(_Caller(file, start, end, not frame.f_code.co_flags & inspect.CO_OPTIMIZED))
             frame = frame.f_back
         at = tuple(
             (stack[0].file, line)

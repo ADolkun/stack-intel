@@ -768,6 +768,46 @@ def test_loops_shared_by_routers_and_helpers_are_explained(repo: Path, body: str
     assert code == 0, out + err
 
 
+LOOPED_MODULE = """\
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+def alive() -> str:
+    return ""
+
+
+for path in ("/a", "/b"):
+    router.add_api_route(path, alive)
+
+
+class Extra:
+    for path in ("/c", "/d"):
+        router.add_api_route(path, alive)
+"""
+
+
+def test_a_loop_in_a_module_a_factory_imports_is_explained(repo: Path) -> None:
+    (repo / "backend" / "service_backend" / "looped.py").write_text(LOOPED_MODULE, encoding="utf-8")
+    append_to_main(
+        repo,
+        """
+
+def mount() -> None:
+    from service_backend.looped import router as looped
+
+    app.include_router(looped)
+
+
+mount()
+""",
+    )
+    code, out, err = run_cli(repo)
+    assert code == 0, out + err
+    assert "route_missing: 4 (4 explained)" in out
+
+
 ENDPOINTS_WITH_NO_DEF = """\
 import functools
 

@@ -306,14 +306,14 @@ def _did_not_run(item: Listed, unran: AbstractSet[Site]) -> list[Site]:
 def _fits(item: Listed, route: Node) -> bool:
     """Whether the listed route's registering call, reached through the calls the analysis followed, made
     the runtime ``route``: its path is the analyzed prefix and the path the call gave, and its handler the
-    listed one. Frames further out than the analyzed calls are modules importing modules.
+    listed one. The outermost analyzed call is module code; what lies beyond it only imported that module.
     """
     row, made = item.row, route.get("registration")
     if made is None:
         return False
     chain = (item.site, *item.calls)
     stack = made["stack"]
-    if len(stack) < len(chain) or not all(caller[3] for caller in stack[len(chain) :]):
+    if len(stack) < len(chain) or not stack[len(chain) - 1][3]:
         return False
     if not all(
         file == caller[0] and caller[1] <= line <= caller[2] for (file, line), caller in zip(chain, stack, strict=False)
@@ -469,7 +469,12 @@ def classify(runtime: Mapping[str, Any], di: Mapping[str, Any], listed: Sequence
     for row, lines in did_not_run:
         where = ", ".join(f"{file}:{line}" for file, line in lines)
         difference = fastapi_oracle.Difference("route_extra", None, f"{row['method']} {row['path']}")
-        out.append(Classified(difference, f"the branch or loop that registers it did not run ({where})"))
+        out.append(
+            Classified(
+                difference,
+                f"a line that registers it did not run ({where}): an untaken branch, an empty loop or an import that failed",
+            )
+        )
     return out
 
 
