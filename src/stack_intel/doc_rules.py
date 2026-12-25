@@ -1040,23 +1040,31 @@ def _subscript(token: str, quote: int) -> bool:
     )
 
 
-def _literal_words(token: str) -> list[str]:
-    """``token`` cut at the string literals it holds, as code writes them: each literal's contents, read
-    in turn for the literals of the code it holds, and the text between them, in order. The path a literal
-    holds ends with it, so the brackets and quotes after it are
-    not read as a glob, while a path written unquoted beside one (``ls src/a.py,"b.py"``) is still read.
+def _call_argument(token: str, quote: int) -> bool:
+    """Whether the literal at ``quote`` opens a call's arguments (``open("src/a.py"``)."""
+    return quote >= 2 and token[quote - 1] == "(" and (token[quote - 2].isalnum() or token[quote - 2] == "_")
+
+
+def _literal_words(token: str, *, inner: bool = False) -> list[str]:
+    """``token`` cut at the string literals it holds, as code writes them: each literal's contents and the text
+    between them, in order. The path a literal holds ends with it, so the brackets and quotes after it are not
+    read as a glob, while a path written unquoted beside one (``ls src/a.py,"b.py"``) is still read.
+
+    A literal's contents are cut again only at a call's argument, as in ``python -c 'open("a.py")'``: any other
+    quote there may be data, such as a JSON payload or a ``grep`` pattern, which stays whole.
     """
     words: list[str] = []
     start = index = 0
     while index < len(token):
         quote = token[index]
-        if quote in _QUOTES and (index == 0 or token[index - 1] in _LITERAL_OPENERS):
+        opens = _call_argument(token, index) if inner else index == 0 or token[index - 1] in _LITERAL_OPENERS
+        if quote in _QUOTES and opens:
             close = token.find(quote, index + 1)
             if close > 0 and (close + 1 == len(token) or token[close + 1] in _LITERAL_FOLLOWERS):
                 words.append(token[start:index])
                 if not _subscript(token, index):
                     # At most three deep: a literal cannot hold its own quote.
-                    words += _literal_words(token[index + 1 : close])
+                    words += _literal_words(token[index + 1 : close], inner=True)
                 start = index = close + 1
                 continue
         index += 1

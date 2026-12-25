@@ -552,7 +552,14 @@ def test_dot_slash_in_a_fence_is_not_doc_relative(tmp_path: Path) -> None:
         ("(backend/app.py)", "span", ["backend/app.py"]),
         ('open(".github/mcp.json"))["mcpServers"]', "fence", [".github/mcp.json", "))["]),
         ('labels["app/menu.title"]', "span", ["labels["]),
-        ('\'print(load(open("a/b.json"))["servers"])\')"', "command", ["a/b.json", "))["]),
+        ('\'print(load(open("a/b.json"))["servers"])\')"', "command", ["a/b.json", '))["servers"]']),
+        (
+            """'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'""",
+            "fence",
+            ['jsonrpc":"2.0","id":1,"method":"tools/list'],
+        ),
+        ("""'"docs/[^"]*"'""", "fence", ['docs/[^"]*']),
+        ("""'open(".github/mcp.json"))["servers"]["x"]'""", "fence", [".github/mcp.json", '))["servers"]["x"]']),
         ('["src/a.py"][0]', "span", ["src/a.py", "][0"]),
         ('subprocess.run(["cat","src/a.py"])', "fence", ["cat", "src/a.py"]),
         ('"$dir"/x.py', "fence", ['$dir"/x.py']),
@@ -596,6 +603,20 @@ def test_a_path_the_checkout_does_not_hold_stays_stale(tmp_path: Path, markdown:
     held = {"standards/ci.md": "# CI\n", ".lefthook/pre-commit/format": "true\n"}
     found = refs(build(tmp_path, {**held, "docs/a.md": markdown + "\n"}), kind="path")
     assert [(r.status, r.target) for r in found] == [("missing", path.rstrip("/"))]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        """curl -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:8088/mcp | jq .""",
+        """grep -o '"tools/[^"]*"' mkdocs.yml""",
+    ],
+)
+@pytest.mark.parametrize("markdown", ["```sh\n{line}\n```", "Run `{line}`."])
+def test_quoted_data_that_is_no_code_names_no_path(tmp_path: Path, markdown: str, line: str) -> None:
+    files = {"docs/a.md": markdown.replace("{line}", line) + "\n", "tools/server.py": "", "mkdocs.yml": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert [r.target for r in found if r.status != "ok" and r.target != "mkdocs.yml"] == []
 
 
 def test_split_path_token_strips_suffixes() -> None:
