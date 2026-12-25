@@ -14,7 +14,7 @@ Rank answers, worst first: a row for a request that does not happen; a request w
    - rows lost and methods that became `UNKNOWN`: a true answer given up, or a false one removed;
    - rows gained and other changed methods, each checked against its source line;
    - new, gone and reworded diagnostics, above all in files the change does not mean to touch;
-   - a slower repository: profile it; one whose time is not settled: scan it again with the machine idle.
+   - a slower repository: profile it; one whose time is not settled: scan it again, in a corpus file of its own, with the machine idle.
 4. **Gain.** An inference that turns `UNKNOWN` into an answer and gains nothing on the corpus is left out, and `docs/configuration.md` names the limit. A fix for a wrong or silent answer needs no gain.
 5. **Review.** A reviewer tries to make the scan answer wrongly. Each break becomes a test and a fix; after two rounds that break one mechanism, change the approach, for example to `UNKNOWN`.
 6. **Docs.** `docs/configuration.md` says what is read and what is not; the `## Unreleased` entry says which answers move.

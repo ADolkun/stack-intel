@@ -1,4 +1,6 @@
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -213,6 +215,29 @@ def test_a_head_that_cannot_scan_what_base_scanned_fails_as_a_crash() -> None:
     _, text, status = audit.report([_result(_run(), _run()), broke], SIDES, 1.0)
     assert status == 3
     assert "FAIL: head could not scan what base scanned: o-r" in text
+
+
+# Ends as the helper does: it kills the compiler it started and exits at once.
+KILLS_ITS_COMPILER = """\
+const burn = "while (process.cpuUsage().user < 1e6); console.log(); setInterval(() => {}, 1000);";
+const child = require("child_process").spawn(process.execPath, ["-e", burn]);
+child.stdout.once("data", () => {
+  child.kill("SIGKILL");
+  process.exit(0);
+});
+"""
+
+
+def test_a_compiler_the_helper_kills_is_in_the_cpu_time(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    (tmp_path / "helper.cjs").write_text(KILLS_ITS_COMPILER, encoding="utf-8")
+    (tmp_path / "reap.cjs").write_text(audit.REAP, encoding="utf-8")
+    before = os.times()
+    argv = [*typescript_toolchain.runtime_argv(), "-r", str(tmp_path / "reap.cjs"), str(tmp_path / "helper.cjs")]
+    subprocess.run(argv, check=True, timeout=60)
+    after = os.times()
+    assert after.children_user + after.children_system - before.children_user - before.children_system > 0.6
 
 
 def test_report_ends_with_the_gain() -> None:

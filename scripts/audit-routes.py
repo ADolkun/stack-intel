@@ -9,9 +9,6 @@ diagnostics and the wrappers ``init`` would propose. Both sides read the same cl
 ``[[frontend.clients]]``, else ``fetch``, an ``axios`` instance, and the clients and wrappers that base's ``init``
 finds. The corpus, the revisions and the clones are those of ``audit-verdicts.py``, beside this script.
 
-A scan's CPU time is the fastest of two, and a repository whose head then looks slower is scanned twice more. The
-pass that proposes wrappers is not timed.
-
 Each revision scans a repository twice, in the order base, head, head, base, and every CPU time is kept: one time
 has measured half again over the next on the same code. A repository is slower when each of head's times is over each
 of base's by more than 1.2 times and 0.3 s, not slower when none is, and its time is not settled otherwise. The pass
