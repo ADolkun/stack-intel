@@ -6,11 +6,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- `runtime-check` no longer fails for routes registered in a loop, or in the branches of an `if`/`else` written as blocks. It traces the lines the analysis recorded as a loop, a branch or a path it could not evaluate while it imports the app: a runtime route that such a call registered, with the analyzed prefix and the listed handler, is explained and still compared (location and dependencies), and a route whose branch or loop did not run is explained with the line. A route the app takes out again, serves in another order or registers by another call still fails, and some forms still fail that need not: a one-line `if`, an `include_router` in a loop, and before Python 3.11 a decorator or a call over several lines. **A check can now pass where it failed before:** a route under a branch that the imported app did not take, as for a setting not given with `--set`, is listed as explained instead of failing the check ([#225](https://github.com/ADolkun/stack-intel/issues/225)).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
-
-## Unreleased
-
-- `runtime-check` no longer fails for routes registered in a loop or in `if`/`else`. It traces the lines the analysis recorded as a loop, a branch or a path it could not evaluate while it imports the app: runtime routes registered by such a call are explained and still compared (location and dependencies), and a route whose branch or loop did not run is explained with the line. **A check can now pass where it failed before:** a route under a branch that the imported app did not take, as for a setting not given with `--set`, is listed as explained instead of failing the check ([#225](https://github.com/ADolkun/stack-intel/issues/225)).
 
 ## 0.3.0rc11 - 2026-12-25
 

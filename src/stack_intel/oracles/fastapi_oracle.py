@@ -96,7 +96,7 @@ import traceback
 import types
 import typing
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, cast
 
@@ -211,38 +211,64 @@ CLASSES = (
 )
 
 
-_SITES = "_stack_intel_sites"
+_REGISTRATION = "_stack_intel_registration"
+_Site = tuple[str, int]
+
+
+class _Registration(NamedTuple):
+    """How one route was registered, as far as ``--watch`` asks."""
+
+    at: tuple[_Site, ...]  # the watched lines of the registering call: the innermost repository frame
+    stack: tuple[_Site, ...]  # every repository frame below it, which tells one caller of a helper from another
+    path: str  # as registered: the router's prefix and each include's go in front of it
 
 
 class _Watched:
-    """Which of the source lines ``--watch`` names ran, and which of them each route was registered
-    through. A line is ``(repository-relative file, line)``.
+    """Which of the source lines ``--watch`` names ran, how each route was registered through them,
+    and whether it is still where it was put. A line is ``(repository-relative file, line)``.
     """
 
-    def __init__(self, repo_root: Path, sites: Iterable[tuple[str, int]]) -> None:
+    def __init__(self, repo_root: Path, sites: Iterable[_Site]) -> None:
         self.repo_root = repo_root
         self.lines: dict[str, set[int]] = defaultdict(set)
         for file, line in sites:
             self.lines[file].add(line)
-        self.ran: set[tuple[str, int]] = set()
+        self.ran: set[_Site] = set()
         self.traced: set[str] = set()
         self.names: dict[str, str | None] = {}
-        # One object, so that stop() can tell whether it is still the tracer.
+        # (router, the entry added to its routes, the registrations it serves), in the order added.
+        self.added: list[tuple[APIRouter, object, list[_Registration]]] = []
+        self.registered: list[tuple[_Registration, str]] = []  # with the method
+        self.replaced = False
+        # One object each, so that stop() can tell whether they are still in place.
         self.tracer = self._call
+        self.settrace = sys.settrace
+
+    def _relative(self, name: str) -> str | None:
+        """``name`` relative to the repository, or None outside it and in an environment inside it."""
+        if name not in self.names:
+            try:
+                path = Path(name).resolve().relative_to(self.repo_root)
+            except (OSError, ValueError):
+                self.names[name] = None
+            else:
+                installed = {"site-packages", "dist-packages"}.intersection(path.parts)
+                self.names[name] = None if installed else path.as_posix()
+        return self.names[name]
 
     def _file(self, name: str) -> str | None:
         """The watched file ``name`` is, or None."""
-        if name not in self.names:
-            try:
-                rel = Path(name).resolve().relative_to(self.repo_root).as_posix()
-            except (OSError, ValueError):
-                rel = ""
-            self.names[name] = rel if rel in self.lines else None
-        return self.names[name]
+        rel = self._relative(name)
+        return rel if rel in self.lines else None
 
     def start(self) -> None:
+        def settrace(tracer: Any) -> None:
+            self.replaced = True
+            self.settrace(tracer)
+
         threading.settrace(self.tracer)
-        sys.settrace(self.tracer)
+        self.settrace(self.tracer)
+        sys.settrace = settrace
 
     def _call(self, frame: types.FrameType, event: str, arg: object) -> Any:  # noqa: ARG002 -- the signature sys.settrace calls
         file = self._file(frame.f_code.co_filename)
@@ -257,22 +283,37 @@ class _Watched:
             self.ran.add((file, frame.f_lineno))
         return self._line
 
-    def calling(self, frame: types.FrameType | None) -> set[tuple[str, int]]:
-        """The watched lines of the calls on the stack from ``frame`` down."""
-        found: set[tuple[str, int]] = set()
+    def registration(self, frame: types.FrameType | None, path: str) -> _Registration:
+        """The registration made by the calls on the stack from ``frame`` down."""
+        at: tuple[_Site, ...] = ()
+        stack: list[_Site] = []
         while frame is not None:
-            if (file := self._file(frame.f_code.co_filename)) is not None:
-                start, end = _instruction_lines(frame)
-                found |= {(file, line) for line in self.lines[file] if start <= line <= end}
+            if (file := self._relative(frame.f_code.co_filename)) is not None:
+                if not stack:
+                    start, end = _instruction_lines(frame)
+                    at = tuple((file, line) for line in sorted(self.lines.get(file, ())) if start <= line <= end)
+                stack.append((file, frame.f_lineno))
             frame = frame.f_back
-        return found
+        return _Registration(at, tuple(stack), path)
 
-    def stop(self) -> list[tuple[str, int]]:
-        """The watched lines that did not run: none when the app replaced the tracer, and none of a file
+    def lost(self) -> list[_Registration]:
+        """The registrations through a watched line whose entry the app took out of its router again."""
+        present: dict[int, set[int]] = {}
+        out: list[_Registration] = []
+        for router, entry, registrations in self.added:
+            if id(router) not in present:
+                present[id(router)] = {id(route) for route in router.routes}
+            if id(entry) not in present[id(router)]:
+                out.extend(found for found in registrations if found.at)
+        return list(dict.fromkeys(out))
+
+    def stop(self) -> list[_Site]:
+        """The watched lines that did not run: none when the app touched the tracer, and none of a file
         that was loaded without being traced.
         """
-        replaced = sys.gettrace() is not self.tracer
-        sys.settrace(None)
+        replaced = self.replaced or sys.gettrace() is not self.tracer
+        sys.settrace = self.settrace
+        self.settrace(None)
         threading.settrace(cast("Any", None))  # None removes it, which the stubs omit
         if replaced:
             return []
@@ -331,10 +372,10 @@ class _Registrations:
             **kwargs: Any,
         ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, kwargs.get("methods"))
-            sites = registrations.sites_calling(sys._getframe(1))  # noqa: SLF001 -- the caller is what is asked
+            made = registrations.made(sys._getframe(1), path)  # noqa: SLF001 -- the caller is what is asked
             original_add(router, path, endpoint, *args, **kwargs)
-            if sites:
-                setattr(router.routes[-1], _SITES, sites)
+            if made is not None:
+                registrations.added(router, made, kwargs.get("methods") or ("GET",))
 
         def add_api_websocket_route(
             router: Any,
@@ -344,10 +385,10 @@ class _Registrations:
             **kwargs: Any,
         ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, None)
-            sites = registrations.sites_calling(sys._getframe(1))  # noqa: SLF001 -- the caller is what is asked
+            made = registrations.made(sys._getframe(1), path)  # noqa: SLF001 -- the caller is what is asked
             original_ws(router, path, endpoint, *args, **kwargs)
-            if sites:
-                setattr(router.routes[-1], _SITES, sites)
+            if made is not None:
+                registrations.added(router, made, ("WS",))
 
         def include_router(
             router: Any,
@@ -361,20 +402,41 @@ class _Registrations:
             finally:
                 registrations.depth -= 1
             if registrations.watched is not None:
-                # Up to FastAPI 0.136 an include copies the child's routes, in order.
                 child = args[0] if args else kwargs["router"]
-                for copy, route in zip(router.routes[before:], child.routes, strict=False):
-                    if sites := getattr(route, _SITES, None):
-                        setattr(copy, _SITES, sites)
+                registrations.included(router, router.routes[before:], child)
 
         routing.APIRouter.add_api_route = add_api_route
         routing.APIRouter.add_api_websocket_route = add_api_websocket_route
         routing.APIRouter.include_router = include_router
 
-    def sites_calling(self, frame: types.FrameType) -> set[tuple[str, int]]:
+    def made(self, frame: types.FrameType, path: str) -> _Registration | None:
         if self.watched is None or self.depth:
-            return set()
-        return self.watched.calling(frame)
+            return None
+        return self.watched.registration(frame, path)
+
+    def added(self, router: APIRouter, made: _Registration, methods: Iterable[str]) -> None:
+        assert self.watched is not None
+        route = router.routes[-1]
+        setattr(route, _REGISTRATION, made)
+        self.watched.added.append((router, route, [made]))
+        self.watched.registered.extend((made, method.upper()) for method in methods)
+
+    def included(self, router: APIRouter, entries: Sequence[BaseRoute], child: APIRouter) -> None:
+        """Up to FastAPI 0.136 an include copies the child's routes, in order; later ones add one entry
+        that reads the child's routes live.
+        """
+        from starlette.routing import Route, WebSocketRoute
+
+        assert self.watched is not None
+        served = [route for route in child.routes if isinstance(route, (Route, WebSocketRoute))]
+        if len(entries) == 1 and type(entries[0]).__name__ == "_IncludedRouter":
+            made = [found for route in served if (found := getattr(route, _REGISTRATION, None)) is not None]
+            self.watched.added.append((router, entries[0], made))
+            return
+        for copy, route in zip(entries, served, strict=False):
+            if (made_at := getattr(route, _REGISTRATION, None)) is not None:
+                setattr(copy, _REGISTRATION, made_at)
+                self.watched.added.append((router, copy, [made_at]))
 
     def record(
         self, endpoint: object, dependencies: Collection[object] | None, path: object, methods: Iterable[str] | None
@@ -607,9 +669,9 @@ def walk_app(
                         dependencies=dependencies,
                     )
                 )
-                if sites := getattr(original, _SITES, None):
+                if (made := getattr(original, _REGISTRATION, None)) is not None:
                     for row in routes[first:]:
-                        row["registered_at"] = sorted(sites)
+                        row["registration"] = made._asdict()
             elif isinstance(route, Mount):
                 visit_mount(route, prefix, app_id)
             elif isinstance(route, (Route, WebSocketRoute)):
@@ -1598,13 +1660,19 @@ def main(argv: list[str] | None = None) -> int:
             REGISTRATIONS.watched = watched
             watched.start()
         app = load_app(args.app)
-        unran = watched.stop() if watched is not None else []
+        watch: dict[str, object] = {}
+        if watched is not None:
+            watch = {
+                "unran": watched.stop(),
+                "lost": [made._asdict() for made in watched.lost()],
+                "registrations": [{**made._asdict(), "method": method} for made, method in watched.registered],
+            }
         result = {
             "app": args.app,
             **walk_app(
                 app, repo_root, _Installed(args.package, args.import_root) if args.package or args.flat else None
             ),
-            "unran": unran,
+            **watch,
         }
     import fastapi
 

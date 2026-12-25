@@ -599,12 +599,96 @@ for path in ("/removed-in-loop",):
     code, out, err = run_cli(repo)
     assert code == 1, out + err
     open_rows = [line.removeprefix("  ! ") for line in out.splitlines() if line.startswith("  ! ")]
-    assert open_rows == [
+    lost = [row for row in open_rows if row.endswith("then taken out of its router")]
+    assert [row.partition(":")[0] for row in lost] == ["/removed-in-branch", "/removed-in-loop"], out
+    assert [row for row in open_rows if row not in lost] == [
         "GET /hidden",
         "GET /hidden-too",
         "GET /removed-in-branch",
         "GET <unresolved: path> #2",
     ], out
+
+
+LOOPED = """
+
+from fastapi import APIRouter
+
+sub = APIRouter()
+
+
+def alive() -> str:
+    return ""
+
+
+"""
+IN_A_LOOP = 'for path in ("/a", "/b"):\n    sub.add_api_route(path, alive)\n'
+ON_THE_APP = 'for path in ("/a", "/b"):\n    app.add_api_route(path, alive)\n'
+# Each app has one real difference beside a loop or a branch.
+REAL_DIFFERENCES = {
+    "one of two includes lost": (
+        IN_A_LOOP + 'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n'
+        "app.router.routes.pop()\n"
+    ),
+    "one route of the loop lost": ON_THE_APP + "app.router.routes.pop()\n",
+    "an include the analysis missed": (
+        IN_A_LOOP + "app.include_router(sub)\n\ndef plugins():\n    return [sub]\n\n"
+        'for found in plugins():\n    app.include_router(found, prefix="/admin")\n'
+    ),
+    "a second include at the same path": (
+        IN_A_LOOP + "app.include_router(sub)\nfor found in [sub] * 1:\n    app.include_router(found)\n"
+    ),
+    "a prefix that only extends the analyzed one": (
+        IN_A_LOOP + 'PREFIXES = {"x": "/api-internal"}\napp.include_router(sub, prefix="/api")\n'
+        "exec(\"app.include_router(sub, prefix=PREFIXES['x'])\")\n"
+    ),
+    "another call through the same helper": (
+        "def register(path, handler):\n    app.add_api_route(path, handler)\n\n"
+        'for path in ("/a",):\n    register(path, alive)\n'
+        'HOOKS = {"r": register}\nHOOKS["r"]("/secret", alive)\n'
+    ),
+    "the order changed": (
+        '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n'
+        + ON_THE_APP
+        + "app.router.routes.reverse()\n"
+    ),
+    "the tracer put aside while a branch registers": (
+        "import sys\nold = sys.gettrace()\nsys.settrace(None)\nif not sys.flags.optimize:\n"
+        '    app.add_api_route("/gone", alive)\n    app.router.routes.pop()\nsys.settrace(old)\n'
+    ),
+    "a mount before the loop on the router": (
+        "from starlette.staticfiles import StaticFiles\n"
+        'sub.mount("/files", StaticFiles(directory=".", check_dir=False))\n'
+        + IN_A_LOOP
+        + "app.include_router(sub)\nexec(\"app.add_api_route('/hidden', alive)\")\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("body", REAL_DIFFERENCES.values(), ids=list(REAL_DIFFERENCES))
+def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, body: str) -> None:
+    append_to_main(repo, LOOPED + body)
+    code, out, err = run_cli(repo)
+    assert code == 1, out + err
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        IN_A_LOOP + 'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n',
+        (
+            "def register(target):\n"
+            '    for path in ("/a", "/b"):\n        target.add_api_route(path, alive)\n\n'
+            "register(app)\nregister(sub)\n"
+            'app.include_router(sub, prefix="/sub")\n'
+        ),
+        '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n' + ON_THE_APP,
+    ],
+    ids=["a router included twice", "a helper called twice", "a catch-all before the loop"],
+)
+def test_loops_shared_by_routers_and_helpers_are_explained(repo: Path, body: str) -> None:
+    append_to_main(repo, LOOPED + body)
+    code, out, err = run_cli(repo)
+    assert code == 0, out + err
 
 
 ENDPOINTS_WITH_NO_DEF = """\
