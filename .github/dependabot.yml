@@ -33,7 +33,7 @@ updates:
       python:
         update-types: [minor, patch]
 
-  # The linter of the .cjs files.
+  # The linter of the .cjs and TypeScript files.
   - package-ecosystem: npm
     directory: /tools/oxlint
     versioning-strategy: lockfile-only

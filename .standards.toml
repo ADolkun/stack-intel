@@ -1,3 +1,8 @@
 # Old lines count too, under every rule on; only the shared size limits stay on new lines alone.
 [old_lines]
 may_miss = []
+
+[[off]]
+rules = ["new-javascript"]
+paths = ["src/stack_intel/ts/*.cjs", "src/stack_intel/oracles/*.cjs"]
+reason = "Shipped in the package and run by the user's Node.js, from 18, which runs no TypeScript."

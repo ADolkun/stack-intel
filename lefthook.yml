@@ -56,6 +56,7 @@ check:
         npm ci --prefix tools/oxlint --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error &&
         files=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files '*.cjs') && [ -n "$files" ] &&
         printf '%s\n' "$files" | xargs -n1 node --check &&
+        files=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files '*.cjs' '*.ts' '*.tsx' '*.cts' '*.mts') &&
         printf '%s\n' "$files" | xargs tools/oxlint/node_modules/.bin/oxlint --deny-warnings
       fail_text: "Fix each line it names; after a change to tools/oxlint/package.json, update its lock."
     # The templates are the exact bytes each release's `init` wrote, so neither shell tool judges them.
@@ -96,11 +97,22 @@ pre-commit:
       run: uv run --locked shellcheck {staged_files} && uv run --locked shfmt -d -i 2 -ci {staged_files}
     javascript:
       fail_text: "Fix each line it names."
-      glob: "*.cjs"
+      glob: "*.{cjs,ts,tsx,cts,mts}"
       run: >-
-        for f in {staged_files}; do node --check "$f" || exit 1; done &&
+        for f in {staged_files}; do case $f in *.cjs) node --check "$f" || exit 1 ;; esac; done &&
         npm ci --prefix tools/oxlint --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error &&
         tools/oxlint/node_modules/.bin/oxlint --deny-warnings {staged_files}
+
+# A machine may name its own check of the message; without the key nothing runs.
+commit-msg:
+  jobs:
+    - name: commit-message
+      run: |
+        check=$(git config --global --includes --type=path --get standards.commit-msg-check)
+        case $? in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac
+        [ -x "$check" ] || { echo "standards.commit-msg-check names no executable file: $check"; exit 1; }
+        "$check" --commit-msg "{1}"
+      fail_text: "Reword the message as named above, or fix the git config key standards.commit-msg-check."
 
 pre-push:
   # A script, because lefthook skips a `run:` command here, but not a script, when the push only deletes files, or when
