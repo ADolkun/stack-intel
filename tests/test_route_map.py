@@ -4416,6 +4416,9 @@ _SENT = ("GET", "DELETE")
 _PUT = "return send(url, { ...init, method: 'PUT' });"
 _PASS = "return send(url, init);"
 _AS_GIVEN = "function send(url, o) { return fetch(url, o); }"
+_REST_RETRY = (
+    "async function send(...args) { const r = await fetch(...args); return r.status === 503 ? fetch(...args) : r; }"
+)
 HELPER_REQUESTS = {
     "credentials-added": (
         "function send(url, o) { return fetch(url, { ...o, credentials: 'include' }); }",
@@ -4496,6 +4499,68 @@ HELPER_REQUESTS = {
         "const send = (url, o) => fetch(url, { method: 'PUT', ...o });",
         _PASS,
         ("UNKNOWN", "DELETE"),
+    ),
+    "all-arguments-in-a-retry": (
+        _REST_RETRY,
+        _PUT,
+        _CHANGED,
+    ),
+    "all-arguments-in-a-retry-as-given": (
+        _REST_RETRY,
+        _PASS,
+        _SENT,
+    ),
+    "all-arguments-in-a-callback": ("const send = (...args) => retry(() => fetch(...args));", _PUT, _CHANGED),
+    "all-arguments-to-a-helper-that-sets-the-method": (
+        "const raw = (url, o) => fetch(url, { ...o, method: 'PUT' });\nconst send = (...args) => raw(...args);",
+        _PASS,
+        _CHANGED,
+    ),
+    "a-head-of-axios-before-a-helper": (
+        (
+            "import axios from 'axios';\n"
+            "const send = async (url, o) => { await axios.head(url); return fetch(url, { ...o, headers: {} }); };"
+        ),
+        _PASS,
+        _SENT,
+    ),
+    "an-xml-http-request-made-later": (
+        "function send(url, o) { var x; x = new XMLHttpRequest(); x.open('PUT', url); x.send(o.body); }",
+        _PASS,
+        _CHANGED,
+    ),
+    "a-url-object-held-before-the-request": (
+        (
+            "const send = (path, o) => { const u = new URL(path, location.origin); "
+            "return fetch(u, { ...o, method: 'PUT' }); };"
+        ),
+        _PASS,
+        _CHANGED,
+    ),
+    "a-host-added-by-the-helper": (
+        "const send = (url, o) => fetch('http://localhost:8000' + url, o);",
+        _PUT,
+        _CHANGED,
+    ),
+    "a-url-replaced-by-the-helper-as-given": (
+        "const send = (url, o) => fetch(url.replace(/^x/, ''), o);",
+        _PASS,
+        _SENT,
+    ),
+    "a-head-the-helper-returns": (
+        "const send = (url) => fetch(url, { method: 'HEAD' });",
+        "return send(url);",
+        _CHANGED,
+    ),
+    "an-init-inside-the-object-that-holds-the-url": (
+        "const send = (req) => fetch(req.url, { ...req.init, keepalive: true });",
+        "return send({ url, init: { ...init, method: 'PUT' } });",
+        _CHANGED,
+    ),
+    "a-config-object": (
+        "const send = (c) => fetch(c.url, { method: c.method, credentials: 'include' });",
+        "return send({ url, ...init, method: 'PUT' });",
+        _CHANGED,
     ),
     "a-preflight-beside": (
         "async function send(url, o) { await fetch(url, { method: 'HEAD' }); return fetch(url, o); }",
