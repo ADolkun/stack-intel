@@ -629,6 +629,45 @@ def test_quoted_data_and_call_arguments_are_no_stale_paths(tmp_path: Path, markd
 
 
 @pytest.mark.parametrize(
+    "markdown",
+    [
+        """Run `curl -d '{"method": "tools/list"}' http://127.0.0.1:8088/mcp`.""",
+        """```sh\ncurl -d '{"method": "tools/list"}' http://127.0.0.1:8088/mcp\n```""",
+        """```sh\ncurl -d '["tools/list"]' http://127.0.0.1:8088/mcp\n```""",
+        """```sh\ncurl --data='["tools/list"]' http://127.0.0.1:8088/mcp\n```""",
+        """```sh\ncurl -d '{\n  "method": "tools/list",\n  "also": ["tools/list"]\n}' http://127.0.0.1\n```""",
+    ],
+)
+def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a quoted JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        """echo '{"a": 1}' tools/gone.py""",
+        """curl -o tools/gone.py -d '{"a": 1}'""",
+        """bash -c '[ -f tools/gone.py ]'""",
+        """python -c '{"a": open("tools/gone.py")}'""",
+        """CMD ["python", "tools/gone.py"]""",
+        """echo "it's {here}" tools/gone.py '{}'""",
+    ],
+)
+def test_a_path_beside_or_outside_a_json_payload_stays_stale(tmp_path: Path, line: str) -> None:
+    files = {"docs/a.md": f"```sh\n{line}\n```\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert [(r.status, r.target) for r in found if r.status == "missing"] == [("missing", "tools/gone.py")]
+
+
+def test_a_path_in_a_json_payload_that_exists_is_still_a_reference(tmp_path: Path) -> None:
+    files = {"docs/a.md": """```sh\ncurl -d '{"file": "tools/real.py"}' x\n```\n""", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert [(r.status, r.target) for r in found] == [("ok", "tools/real.py")]
+
+
+@pytest.mark.parametrize(
     ("token", "word", "literal"),
     [
         ('a/b.json")["k"]', """'open("a/b.json")["k"]'""", "a/b.json"),

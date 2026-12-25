@@ -338,7 +338,7 @@ scripts/deploy-cloudflare-pages.mjs triggerDeployHook (url_arg 0, init_arg 1, de
 src/lib/productBuildFederation.ts defaultFetch (url_arg 0, init_arg 1, default GET)
 src/terminal/spriteReadOnlyRunner.ts defaultTransport (url_arg 0, init_arg 1, default GET)
 
-[docs findings: 42]
+[docs findings: 41]
 .agents/skills/cloudflare/references/durable-objects/README.md:185 link missing ../websockets/README.md broken link: ../websockets/README.md (.agents/skills/cloudflare/references/websockets/README.md does not exist)
 .agents/skills/cloudflare/references/email-workers/README.md:101 link anchor_missing ./gotchas.md#readablestream-can-only-be-consumed-once broken anchor: ./gotchas.md#readablestream-can-only-be-consumed-once (no heading or id in .agents/skills/cloudflare/references/email-workers/gotchas.md)
 .agents/skills/cloudflare/references/email-workers/README.md:128 link anchor_missing ./gotchas.md#limits-reference broken anchor: ./gotchas.md#limits-reference (no heading or id in .agents/skills/cloudflare/references/email-workers/gotchas.md)
@@ -366,7 +366,6 @@ docs/CLAUDE_FOUNDER_CONTROL_ROOM_MASTER_BUILD_SPEC.md:258 path missing tests/che
 docs/CODEX_V10_FUTUREYOU_ME_LAUNCH_PROMPT.md:46 path missing security/authority stale path: security/authority (not found under the repository root)
 docs/FOUNDER_IP_PROTECTION_PORTFOLIO_BASELINE.md:21 path missing .control-room/product-boundary.json stale path: .control-room/product-boundary.json (not found under the repository root)
 docs/GOALFIX_EXECUTION_WORKFLOW_V2.md:207 path missing tests/checks stale path: tests/checks (not found under the repository root)
-docs/L99_IMPLEMENTATION_PLAN.md:145 path missing supabase/migrations/20260713_rls_auth.sql stale path: supabase/migrations/20260713_rls_auth.sql (not found under the repository root)
 docs/PERPLEXITY_MCP_FOUNDER_CONTROL_ROOM_MASTER_BUILD_SPEC.md:263 path missing tests/checks stale path: tests/checks (not found under the repository root)
 docs/PRODUCT_DESIGN_PARALLEL_BUILD_SPEC.md:59 path missing packages/ui/ stale path: packages/ui/ (not found under the repository root)
 docs/PROMPT_WORKFLOW_ROUTER_README.md:16 path missing src/http/routes/__tests__/builderPromptWorkflow.playwright.spec.ts stale path: src/http/routes/__tests__/builderPromptWorkflow.playwright.spec.ts (not found under the repository root)
@@ -397,8 +396,8 @@ link anchor_missing 10
 link missing 3
 link ok 1177
 link skipped 1263
-path missing 22
-path not_checked 56
+path missing 21
+path not_checked 57
 path ok 1107
 path skipped 52
 path unresolved 8

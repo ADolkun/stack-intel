@@ -139,6 +139,7 @@ from stack_intel.doc_rules import (
     has_glob,
     is_markdown,
     is_shell_fence,
+    json_payloads,
     matches_any,
     method_route_mentions,
     normalize_repo_path,
@@ -1943,12 +1944,14 @@ class _Run:
                 if not selected(span.line):
                     continue
                 form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
-                out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span))
+                payload = json_payloads([span.text])[0]
+                out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span, payload=payload))
             for fence in facts.fences:
                 commands = (
                     self.paths.command_lines(fence.lines) if is_shell_fence(fence.info) else [False] * len(fence.lines)
                 )
                 quoted = self._quoted_files(doc, facts, fence)
+                payloads = json_payloads(fence.lines)
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
                     if selected(line):
@@ -1957,7 +1960,16 @@ class _Run:
                             self._quoted_lines.add((doc, line))
                         doubt = _EXAMPLE_FENCE if quoted is not None and not held else None
                         out.extend(
-                            self.paths.paths(doc, text, "fence", line, "fence", command=commands[offset], doubt=doubt)
+                            self.paths.paths(
+                                doc,
+                                text,
+                                "fence",
+                                line,
+                                "fence",
+                                command=commands[offset],
+                                doubt=doubt,
+                                payload=payloads[offset],
+                            )
                         )
             self.paths.spread_removals(out)
         named: dict[int, Draft] = {}

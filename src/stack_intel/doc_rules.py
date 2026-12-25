@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import posixpath
 import re
+from bisect import bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Protocol
@@ -1073,6 +1076,32 @@ def run_on_literal(token: str, word: str) -> str | None:
     """
     match = _RUN_ON_LITERAL.match(token)
     return match[1] if match and f"{match[2]}{match[1]}{match[2]}" in word else None
+
+
+# A single-quoted shell word opens at the start of a line, after a space or after `=`.
+_SINGLE_QUOTED_JSON = re.compile(r"(?<![^\s=])'([\[{][^']*)'")
+
+
+def json_payloads(lines: Sequence[str]) -> list[list[range]]:
+    """For each of ``lines``, the columns that a single-quoted JSON object or list covers, over several lines as
+    ``curl -d '{`` writes one.
+    """
+    covered: list[list[range]] = [[] for _ in lines]
+    starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
+    for match in _SINGLE_QUOTED_JSON.finditer("\n".join(lines)):
+        if not _is_json(match[1]):
+            continue
+        for index in range(bisect_right(starts, match.start()) - 1, bisect_right(starts, match.end() - 1)):
+            covered[index].append(range(match.start() - starts[index], match.end() - starts[index]))
+    return covered
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError, RecursionError:
+        return False
+    return True
 
 
 def shell_words(text: str) -> list[tuple[int, str]]:
