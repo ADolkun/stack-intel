@@ -115,29 +115,31 @@ scripts/ui-break-sweep.mjs:889 unresolved_frontend_path fetch call not matched: 
 [proposed wrappers: 0]
 
 [docs findings: 12]
-.claude/commands/compress-learnings.md:70 path missing .agents/learnings-archive.md
-.claude/commands/dispatch-comprehensive-human-testing-next-phase.md:29 path missing discussion/comprehensive-human-testing-2026-07-07/plan.md
-.claude/commands/dispatch-comprehensive-human-testing-next-phase.md:7 path missing discussion/comprehensive-human-testing-2026-07-07/plan.md
-.claude/commands/dispatch-concierge-living-gallery-next-phase.md:29 path missing discussion/concierge-living-gallery-2026-07-07/plan.md
-.claude/commands/dispatch-concierge-living-gallery-next-phase.md:7 path missing discussion/concierge-living-gallery-2026-07-07/plan.md
-.claude/commands/dispatch-in-progress-feedback-next-phase.md:31 path missing discussion/in-progress-feedback-2026-07-09/plan.md
-.claude/commands/dispatch-in-progress-feedback-next-phase.md:7 path missing discussion/in-progress-feedback-2026-07-09/plan.md
-.claude/commands/seed-from-target.md:7 path missing src/logo-notes.md
-.github/mcp.json:1 agent invalid .github/mcp.json
-.github/prompts/compress-learnings.prompt.md:14 path missing .agents/learnings-archive.md
-CLAUDE.md:37 path missing .agents/learnings-archive.md
-README.md:11 path missing discussion/&lt;thread&gt;/
+.claude/commands/compress-learnings.md:70 path missing .agents/learnings-archive.md stale path: .agents/learnings-archive.md (not found under the repository root)
+.claude/commands/dispatch-comprehensive-human-testing-next-phase.md:29 path missing discussion/comprehensive-human-testing-2026-07-07/plan.md stale path: discussion/comprehensive-human-testing-2026-07-07/plan.md (not found under the repository root)
+.claude/commands/dispatch-comprehensive-human-testing-next-phase.md:7 path missing discussion/comprehensive-human-testing-2026-07-07/plan.md stale path: discussion/comprehensive-human-testing-2026-07-07/plan.md (not found under the repository root)
+.claude/commands/dispatch-concierge-living-gallery-next-phase.md:29 path missing discussion/concierge-living-gallery-2026-07-07/plan.md stale path: discussion/concierge-living-gallery-2026-07-07/plan.md (not found under the repository root)
+.claude/commands/dispatch-concierge-living-gallery-next-phase.md:7 path missing discussion/concierge-living-gallery-2026-07-07/plan.md stale path: discussion/concierge-living-gallery-2026-07-07/plan.md (not found under the repository root)
+.claude/commands/dispatch-in-progress-feedback-next-phase.md:31 path missing discussion/in-progress-feedback-2026-07-09/plan.md stale path: discussion/in-progress-feedback-2026-07-09/plan.md (not found under the repository root)
+.claude/commands/dispatch-in-progress-feedback-next-phase.md:7 path missing discussion/in-progress-feedback-2026-07-09/plan.md stale path: discussion/in-progress-feedback-2026-07-09/plan.md (not found under the repository root)
+.claude/commands/seed-from-target.md:7 path missing src/logo-notes.md stale path: src/logo-notes.md (no repository file path ends with src/logo-notes.md)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+.github/prompts/compress-learnings.prompt.md:14 path missing .agents/learnings-archive.md stale path: .agents/learnings-archive.md (not found under the repository root)
+CLAUDE.md:37 path missing .agents/learnings-archive.md stale path: .agents/learnings-archive.md (not found under the repository root)
+README.md:11 path missing discussion/&lt;thread&gt;/ stale path: discussion/&lt;thread&gt;/ (not found under the repository root)
 
 [docs diagnostics: 0]
 
-[docs references: 18]
+[docs references: 21]
 agent files files 65
 agent files findings 11
 agent files references 1276
 command not_checked 3
 command ok 46
 command skipped 1
+doc_count 62
 file_claim not_checked 3
+home_outside 0
 link ok 102
 link skipped 2
 path local_only 7
@@ -147,5 +149,6 @@ path ok 347
 path skipped 56
 route not_checked 10
 route skipped 6
+rule_docs []
 symbol ok 715
 symbol unresolved 16

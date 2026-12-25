@@ -62,46 +62,48 @@ scripts/translate-with-libretranslate.mjs:38 unresolved_frontend_path fetch call
 [proposed wrappers: 0]
 
 [docs findings: 29]
-.agents/skills/vercel-react-best-practices/AGENTS.md:116 link missing ./async-defer-await.md
-.agents/skills/vercel-react-best-practices/AGENTS.md:219 link missing ./async-cheap-condition-before-await.md
-.agents/skills/vercel-react-best-practices/AGENTS.md:892 link missing ./server-hoist-static-io.md
-.github/mcp.json:1 agent invalid .github/mcp.json
-README.md:12 link missing ./CHANGELOG.html
-docs/agent-policy-details.md:228 path missing app/not-found.tsx
-docs/architecture.md:134 path missing app/components/PublicHtmlFragment.tsx
-docs/checkout-support-runbook.md:53 path missing api/create-checkout-session.js
-docs/cloudflare-security-audit-runbook.md:9 path missing docs/security-audit-skill.md
-docs/frontend-runtime-scripts-runbook.md:101 path missing public/homelab-services.json
-docs/frontend-runtime-scripts-runbook.md:101 path missing public/service-topology.json
-docs/frontend-runtime-scripts-runbook.md:112 path missing app/components/PublicHtmlFragment.tsx
-docs/frontend-runtime-scripts-runbook.md:21 path missing public/homelab-services-render.js
-docs/frontend-runtime-scripts-runbook.md:22 path missing components/HomelabServicesScripts.tsx
-docs/frontend-runtime-scripts-runbook.md:23 path missing public/nabla-service-status.js
-docs/frontend-runtime-scripts-runbook.md:24 path missing app/api/homelab-tunnel-check/route.ts
-docs/homelab-dependency-health-ui.md:91 symbol missing AccessDenied
-docs/homelab-dependency-health-ui.md:98 symbol missing AccessDenied
-docs/i18n-weblate-libretranslate.md:11 path missing i18n/navigation.ts
-docs/private-homelab-observability.md:120 path missing public/homelab-services.json
-docs/private-homelab-observability.md:120 path missing public/service-topology.json
-docs/runbooks/site-production-verification.md:141 symbol missing ExperimentalWarning
-docs/runbooks/site-production-verification.md:186 symbol missing ExperimentalWarning
-docs/runbooks/site-production-verification.md:91 symbol missing AppRoutes
-docs/security-scan-parity.md:5 path missing tests/fixtures/security/http-preflight-v1.json
-docs/stripe-hardening-roadmap.md:11 link anchor_missing quality-roadmap.md#décision-de-priorité--choisir-la-prochaine-vague
-docs/support-chatbot-study.md:49 path missing components/SupportChat.tsx
-docs/vercel-finops-runbook.md:101 path missing scripts/finops/check-vercel-team.mjs
-docs/zero-trust-kubernetes-security.md:40 symbol missing NetworkPolicy
+.agents/skills/vercel-react-best-practices/AGENTS.md:116 link missing ./async-defer-await.md broken link: ./async-defer-await.md (.agents/skills/vercel-react-best-practices/async-defer-await.md does not exist)
+.agents/skills/vercel-react-best-practices/AGENTS.md:219 link missing ./async-cheap-condition-before-await.md broken link: ./async-cheap-condition-before-await.md (.agents/skills/vercel-react-best-practices/async-cheap-condition-before-await.md does not exist)
+.agents/skills/vercel-react-best-practices/AGENTS.md:892 link missing ./server-hoist-static-io.md broken link: ./server-hoist-static-io.md (.agents/skills/vercel-react-best-practices/server-hoist-static-io.md does not exist)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+README.md:12 link missing ./CHANGELOG.html broken link: ./CHANGELOG.html (CHANGELOG.html does not exist)
+docs/agent-policy-details.md:228 path missing app/not-found.tsx stale path: app/not-found.tsx (not found under the repository root)
+docs/architecture.md:134 path missing app/components/PublicHtmlFragment.tsx stale path: app/components/PublicHtmlFragment.tsx (not found under the repository root)
+docs/checkout-support-runbook.md:53 path missing api/create-checkout-session.js stale path: api/create-checkout-session.js (no repository file path ends with api/create-checkout-session.js)
+docs/cloudflare-security-audit-runbook.md:9 path missing docs/security-audit-skill.md stale path: docs/security-audit-skill.md (not found under the repository root)
+docs/frontend-runtime-scripts-runbook.md:101 path missing public/homelab-services.json stale path: public/homelab-services.json (not found under the repository root)
+docs/frontend-runtime-scripts-runbook.md:101 path missing public/service-topology.json stale path: public/service-topology.json (not found under the repository root)
+docs/frontend-runtime-scripts-runbook.md:112 path missing app/components/PublicHtmlFragment.tsx stale path: app/components/PublicHtmlFragment.tsx (not found under the repository root)
+docs/frontend-runtime-scripts-runbook.md:21 path missing public/homelab-services-render.js stale path: public/homelab-services-render.js (not found under the repository root)
+docs/frontend-runtime-scripts-runbook.md:22 path missing components/HomelabServicesScripts.tsx stale path: components/HomelabServicesScripts.tsx (not found under the repository root)
+docs/frontend-runtime-scripts-runbook.md:23 path missing public/nabla-service-status.js stale path: public/nabla-service-status.js (not found under the repository root)
+docs/frontend-runtime-scripts-runbook.md:24 path missing app/api/homelab-tunnel-check/route.ts stale path: app/api/homelab-tunnel-check/route.ts (not found under the repository root)
+docs/homelab-dependency-health-ui.md:91 symbol missing AccessDenied symbol not found: AccessDenied (no definition in the symbol index and no use in tracked code)
+docs/homelab-dependency-health-ui.md:98 symbol missing AccessDenied symbol not found: AccessDenied (no definition in the symbol index and no use in tracked code)
+docs/i18n-weblate-libretranslate.md:11 path missing i18n/navigation.ts stale path: i18n/navigation.ts (not found under the repository root)
+docs/private-homelab-observability.md:120 path missing public/homelab-services.json stale path: public/homelab-services.json (not found under the repository root)
+docs/private-homelab-observability.md:120 path missing public/service-topology.json stale path: public/service-topology.json (not found under the repository root)
+docs/runbooks/site-production-verification.md:141 symbol missing ExperimentalWarning symbol not found: ExperimentalWarning (no definition in the symbol index and no use in tracked code)
+docs/runbooks/site-production-verification.md:186 symbol missing ExperimentalWarning symbol not found: ExperimentalWarning (no definition in the symbol index and no use in tracked code)
+docs/runbooks/site-production-verification.md:91 symbol missing AppRoutes symbol not found: AppRoutes (no definition in the symbol index and no use in tracked code)
+docs/security-scan-parity.md:5 path missing tests/fixtures/security/http-preflight-v1.json stale path: tests/fixtures/security/http-preflight-v1.json (not found under the repository root)
+docs/stripe-hardening-roadmap.md:11 link anchor_missing quality-roadmap.md#décision-de-priorité--choisir-la-prochaine-vague broken anchor: quality-roadmap.md#décision-de-priorité--choisir-la-prochaine-vague (no heading or id in docs/quality-roadmap.md)
+docs/support-chatbot-study.md:49 path missing components/SupportChat.tsx stale path: components/SupportChat.tsx (not found under the repository root)
+docs/vercel-finops-runbook.md:101 path missing scripts/finops/check-vercel-team.mjs stale path: scripts/finops/check-vercel-team.mjs (not found under the repository root)
+docs/zero-trust-kubernetes-security.md:40 symbol missing NetworkPolicy symbol not found: NetworkPolicy (no definition in the symbol index and no use in tracked code)
 
 [docs diagnostics: 0]
 
-[docs references: 23]
+[docs references: 26]
 agent files files 118
 agent files findings 4
 agent files references 1123
 command not_checked 5
 command ok 195
 command skipped 1
+doc_count 171
 file_claim not_checked 2
+home_outside 1
 link anchor_missing 1
 link missing 4
 link ok 189
@@ -113,6 +115,7 @@ path skipped 47
 path unresolved 17
 route not_checked 175
 route skipped 132
+rule_docs []
 symbol missing 6
 symbol not_checked 4
 symbol ok 1167

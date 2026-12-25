@@ -339,58 +339,60 @@ src/lib/productBuildFederation.ts defaultFetch (url_arg 0, init_arg 1, default G
 src/terminal/spriteReadOnlyRunner.ts defaultTransport (url_arg 0, init_arg 1, default GET)
 
 [docs findings: 42]
-.agents/skills/cloudflare/references/durable-objects/README.md:185 link missing ../websockets/README.md
-.agents/skills/cloudflare/references/email-workers/README.md:101 link anchor_missing ./gotchas.md#readablestream-can-only-be-consumed-once
-.agents/skills/cloudflare/references/email-workers/README.md:128 link anchor_missing ./gotchas.md#limits-reference
-.agents/skills/cloudflare/references/images/README.md:10 link anchor_missing patterns.md#upload-from-client-direct-creator-upload
-.agents/skills/cloudflare/references/images/README.md:12 link anchor_missing patterns.md#responsive-images
-.agents/skills/cloudflare/references/images/README.md:20 link anchor_missing api.md#workers-binding-api-2026-primary-method
-.agents/skills/cloudflare/references/images/README.md:21 link anchor_missing patterns.md#upload-from-client-direct-creator-upload
-.agents/skills/cloudflare/references/images/README.md:27 link anchor_missing patterns.md#responsive-images
-.agents/skills/cloudflare/references/images/README.md:8 link anchor_missing api.md#workers-binding-api-2026-primary-method
-.agents/skills/cloudflare/references/images/README.md:9 link anchor_missing api.md#upload-from-worker
-.agents/skills/cloudflare/references/tunnel/README.md:128 link missing ../access/
-.agents/skills/cloudflare/references/tunnel/README.md:129 link missing ../warp/
-.agents/skills/turnstile-spin/README.md:41 link anchor_missing ./SKILL.md#step-11--persist-the-skill
-.github/mcp.json:1 agent invalid .github/mcp.json
-README.md:1156 path missing docs/FRONT_DOOR_VARIANTS.md
-docs/ARCHITECTURE.md:83 symbol missing ForgejoProvider
-docs/ARCHITECTURE.md:83 symbol missing InternalGitProvider
-docs/ARCHITECTURE.md:83 symbol missing LocalGitProvider
-docs/CHATGPT_OPERATOR_WORKFLOW.md:77 symbol missing ConnectorContinuity
-docs/CHATGPT_OPERATOR_WORKFLOW.md:77 symbol missing FcrTruthCache
-docs/CHIEF_FCR_MCP_PROPOSAL_AUDIT.md:193 path missing worker/proofmode-mcp.js
-docs/CHIEF_FCR_MCP_PROPOSAL_AUDIT.md:212 path missing worker/proofmode-mcp.js
-docs/CHIEF_FCR_MCP_PROPOSAL_AUDIT.md:43 path missing worker/proofmode-mcp.js
-docs/CLAUDE_FOUNDER_CONTROL_ROOM_MASTER_BUILD_SPEC.md:258 path missing tests/checks
-docs/CODEX_V10_FUTUREYOU_ME_LAUNCH_PROMPT.md:46 path missing security/authority
-docs/FOUNDER_IP_PROTECTION_PORTFOLIO_BASELINE.md:21 path missing .control-room/product-boundary.json
-docs/GOALFIX_EXECUTION_WORKFLOW_V2.md:207 path missing tests/checks
-docs/L99_IMPLEMENTATION_PLAN.md:145 path missing supabase/migrations/20260713_rls_auth.sql
-docs/PERPLEXITY_MCP_FOUNDER_CONTROL_ROOM_MASTER_BUILD_SPEC.md:263 path missing tests/checks
-docs/PRODUCT_DESIGN_PARALLEL_BUILD_SPEC.md:59 path missing packages/ui/
-docs/PROMPT_WORKFLOW_ROUTER_README.md:16 path missing src/http/routes/__tests__/builderPromptWorkflow.playwright.spec.ts
-docs/REQUIRED_TEST_EXECUTION.md:23 path missing scripts/ci-autoresearch.mjs
-docs/REQUIRED_TEST_EXECUTION.md:23 path missing test/ci-autoresearch.test.mjs
-docs/TRUTH_DECAY_AUDIT.md:646 path missing test/front-door-motion-contract.test.mjs
-docs/TRUTH_DECAY_AUDIT.md:916 path missing docs/FRONT_DOOR_VARIANTS.md
-docs/WHOAMI.md:3 symbol missing WhoAmI
-docs/claude/STATE.md:23 path missing docs/state-969-merge-20261112
-docs/compliance/SAFETY.md:11 path missing src/lib/validation/
-docs/founder-signal-engine/day2-zapier-cockpit-runbook.md:84 path missing docs/founder-signal-engine/smoke-test-2026-07-21.md
-docs/repository-portfolio/story-engine-security-bridge-2026-07-24.md:50 path missing security/cookie-auth-boundary-current-main
-docs/strategy/FOUNDER_OS_ROADMAP_2026.md:22 path missing src/http/siteAssets.test.ts
-docs/strategy/FOUNDER_OS_ROADMAP_2026.md:22 path missing supabase/migrations/0001_init.sql
+.agents/skills/cloudflare/references/durable-objects/README.md:185 link missing ../websockets/README.md broken link: ../websockets/README.md (.agents/skills/cloudflare/references/websockets/README.md does not exist)
+.agents/skills/cloudflare/references/email-workers/README.md:101 link anchor_missing ./gotchas.md#readablestream-can-only-be-consumed-once broken anchor: ./gotchas.md#readablestream-can-only-be-consumed-once (no heading or id in .agents/skills/cloudflare/references/email-workers/gotchas.md)
+.agents/skills/cloudflare/references/email-workers/README.md:128 link anchor_missing ./gotchas.md#limits-reference broken anchor: ./gotchas.md#limits-reference (no heading or id in .agents/skills/cloudflare/references/email-workers/gotchas.md)
+.agents/skills/cloudflare/references/images/README.md:10 link anchor_missing patterns.md#upload-from-client-direct-creator-upload broken anchor: patterns.md#upload-from-client-direct-creator-upload (no heading or id in .agents/skills/cloudflare/references/images/patterns.md)
+.agents/skills/cloudflare/references/images/README.md:12 link anchor_missing patterns.md#responsive-images broken anchor: patterns.md#responsive-images (no heading or id in .agents/skills/cloudflare/references/images/patterns.md)
+.agents/skills/cloudflare/references/images/README.md:20 link anchor_missing api.md#workers-binding-api-2026-primary-method broken anchor: api.md#workers-binding-api-2026-primary-method (no heading or id in .agents/skills/cloudflare/references/images/api.md)
+.agents/skills/cloudflare/references/images/README.md:21 link anchor_missing patterns.md#upload-from-client-direct-creator-upload broken anchor: patterns.md#upload-from-client-direct-creator-upload (no heading or id in .agents/skills/cloudflare/references/images/patterns.md)
+.agents/skills/cloudflare/references/images/README.md:27 link anchor_missing patterns.md#responsive-images broken anchor: patterns.md#responsive-images (no heading or id in .agents/skills/cloudflare/references/images/patterns.md)
+.agents/skills/cloudflare/references/images/README.md:8 link anchor_missing api.md#workers-binding-api-2026-primary-method broken anchor: api.md#workers-binding-api-2026-primary-method (no heading or id in .agents/skills/cloudflare/references/images/api.md)
+.agents/skills/cloudflare/references/images/README.md:9 link anchor_missing api.md#upload-from-worker broken anchor: api.md#upload-from-worker (no heading or id in .agents/skills/cloudflare/references/images/api.md)
+.agents/skills/cloudflare/references/tunnel/README.md:128 link missing ../access/ broken link: ../access/ (.agents/skills/cloudflare/references/access does not exist)
+.agents/skills/cloudflare/references/tunnel/README.md:129 link missing ../warp/ broken link: ../warp/ (.agents/skills/cloudflare/references/warp does not exist)
+.agents/skills/turnstile-spin/README.md:41 link anchor_missing ./SKILL.md#step-11--persist-the-skill broken anchor: ./SKILL.md#step-11--persist-the-skill (no heading or id in .agents/skills/turnstile-spin/SKILL.md)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+README.md:1156 path missing docs/FRONT_DOOR_VARIANTS.md stale path: docs/FRONT_DOOR_VARIANTS.md (not found under the repository root)
+docs/ARCHITECTURE.md:83 symbol missing ForgejoProvider symbol not found: ForgejoProvider (no definition in the symbol index and no use in tracked code)
+docs/ARCHITECTURE.md:83 symbol missing InternalGitProvider symbol not found: InternalGitProvider (no definition in the symbol index and no use in tracked code)
+docs/ARCHITECTURE.md:83 symbol missing LocalGitProvider symbol not found: LocalGitProvider (no definition in the symbol index and no use in tracked code)
+docs/CHATGPT_OPERATOR_WORKFLOW.md:77 symbol missing ConnectorContinuity symbol not found: ConnectorContinuity (no definition in the symbol index and no use in tracked code)
+docs/CHATGPT_OPERATOR_WORKFLOW.md:77 symbol missing FcrTruthCache symbol not found: FcrTruthCache (no definition in the symbol index and no use in tracked code)
+docs/CHIEF_FCR_MCP_PROPOSAL_AUDIT.md:193 path missing worker/proofmode-mcp.js stale path: worker/proofmode-mcp.js (no repository file path ends with worker/proofmode-mcp.js)
+docs/CHIEF_FCR_MCP_PROPOSAL_AUDIT.md:212 path missing worker/proofmode-mcp.js stale path: worker/proofmode-mcp.js (no repository file path ends with worker/proofmode-mcp.js)
+docs/CHIEF_FCR_MCP_PROPOSAL_AUDIT.md:43 path missing worker/proofmode-mcp.js stale path: worker/proofmode-mcp.js (no repository file path ends with worker/proofmode-mcp.js)
+docs/CLAUDE_FOUNDER_CONTROL_ROOM_MASTER_BUILD_SPEC.md:258 path missing tests/checks stale path: tests/checks (not found under the repository root)
+docs/CODEX_V10_FUTUREYOU_ME_LAUNCH_PROMPT.md:46 path missing security/authority stale path: security/authority (not found under the repository root)
+docs/FOUNDER_IP_PROTECTION_PORTFOLIO_BASELINE.md:21 path missing .control-room/product-boundary.json stale path: .control-room/product-boundary.json (not found under the repository root)
+docs/GOALFIX_EXECUTION_WORKFLOW_V2.md:207 path missing tests/checks stale path: tests/checks (not found under the repository root)
+docs/L99_IMPLEMENTATION_PLAN.md:145 path missing supabase/migrations/20260713_rls_auth.sql stale path: supabase/migrations/20260713_rls_auth.sql (not found under the repository root)
+docs/PERPLEXITY_MCP_FOUNDER_CONTROL_ROOM_MASTER_BUILD_SPEC.md:263 path missing tests/checks stale path: tests/checks (not found under the repository root)
+docs/PRODUCT_DESIGN_PARALLEL_BUILD_SPEC.md:59 path missing packages/ui/ stale path: packages/ui/ (not found under the repository root)
+docs/PROMPT_WORKFLOW_ROUTER_README.md:16 path missing src/http/routes/__tests__/builderPromptWorkflow.playwright.spec.ts stale path: src/http/routes/__tests__/builderPromptWorkflow.playwright.spec.ts (not found under the repository root)
+docs/REQUIRED_TEST_EXECUTION.md:23 path missing scripts/ci-autoresearch.mjs stale path: scripts/ci-autoresearch.mjs (not found under the repository root)
+docs/REQUIRED_TEST_EXECUTION.md:23 path missing test/ci-autoresearch.test.mjs stale path: test/ci-autoresearch.test.mjs (not found under the repository root)
+docs/TRUTH_DECAY_AUDIT.md:646 path missing test/front-door-motion-contract.test.mjs stale path: test/front-door-motion-contract.test.mjs (not found under the repository root)
+docs/TRUTH_DECAY_AUDIT.md:916 path missing docs/FRONT_DOOR_VARIANTS.md stale path: docs/FRONT_DOOR_VARIANTS.md (not found under the repository root)
+docs/WHOAMI.md:3 symbol missing WhoAmI symbol not found: WhoAmI (no definition in the symbol index and no use in tracked code)
+docs/claude/STATE.md:23 path missing docs/state-969-merge-20261112 stale path: docs/state-969-merge-20261112 (not found under the repository root)
+docs/compliance/SAFETY.md:11 path missing src/lib/validation/ stale path: src/lib/validation/ (not found under the repository root)
+docs/founder-signal-engine/day2-zapier-cockpit-runbook.md:84 path missing docs/founder-signal-engine/smoke-test-2026-07-21.md stale path: docs/founder-signal-engine/smoke-test-2026-07-21.md (not found under the repository root)
+docs/repository-portfolio/story-engine-security-bridge-2026-07-24.md:50 path missing security/cookie-auth-boundary-current-main stale path: security/cookie-auth-boundary-current-main (not found under the repository root)
+docs/strategy/FOUNDER_OS_ROADMAP_2026.md:22 path missing src/http/siteAssets.test.ts stale path: src/http/siteAssets.test.ts (not found under the repository root)
+docs/strategy/FOUNDER_OS_ROADMAP_2026.md:22 path missing supabase/migrations/0001_init.sql stale path: supabase/migrations/0001_init.sql (not found under the repository root)
 
 [docs diagnostics: 0]
 
-[docs references: 22]
+[docs references: 25]
 agent files files 418
 agent files findings 14
 agent files references 4909
 command not_checked 9
 command ok 108
+doc_count 678
 file_claim not_checked 10
+home_outside 9
 link anchor_missing 10
 link missing 3
 link ok 1177
@@ -402,6 +404,7 @@ path skipped 52
 path unresolved 8
 route not_checked 488
 route skipped 400
+rule_docs []
 symbol missing 6
 symbol not_checked 6
 symbol ok 4640
