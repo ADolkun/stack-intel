@@ -820,7 +820,8 @@ def _imported_as(target: Path) -> Path:
     for module in list(sys.modules.values()):
         file = getattr(module, "__file__", None)
         if isinstance(file, str) and file.endswith(".py") and os.path.realpath(file) == str(target):
-            return Path(os.path.abspath(file))
+            # Its directory resolved, as the import path's are, and the link to the file kept.
+            return Path(os.path.realpath(os.path.dirname(file)), os.path.basename(file))
     return target
 
 

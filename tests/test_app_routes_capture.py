@@ -33,6 +33,7 @@ from fixture_repo import hermetic_git
 
 from stack_intel import (
     app_routes,
+    capture,
     cli,
     library_capture,
     repo_init,
@@ -775,10 +776,17 @@ def create_app():
 
 
 @pytest.mark.os_dependent
-@pytest.mark.parametrize("linked", [False, True], ids=["copied", "symlinked"])
+@pytest.mark.parametrize(
+    ("linked", "environment_linked"),
+    [(False, False), (True, False), (True, True)],
+    ids=["copied", "symlinked", "symlinked-in-a-linked-environment"],
+)
 def test_a_handler_outside_the_repository_is_recorded_without_a_path_however_it_is_registered(
-    repo: Path, own_python: Path, tmp_path: Path, linked: bool
+    repo: Path, own_python: Path, tmp_path: Path, linked: bool, environment_linked: bool
 ) -> None:
+    if environment_linked:
+        (tmp_path / "env-link").symlink_to(own_python.parents[1])
+        PYTHON[-1] = tmp_path / "env-link" / "bin" / "python"
     module = site_of(own_python) / "fakehost" / "__init__.py"
     module.unlink()
     if linked:
@@ -815,6 +823,21 @@ def test_check_says_how_to_replace_a_table_that_holds_a_path_of_an_environment(r
     assert out.lstrip().startswith("the committed table records")
     assert "route GET /id: changed" in out
     assert "run stack-intel capture and commit it" in out
+
+
+@pytest.mark.parametrize(
+    ("file", "recorded"),
+    [
+        ("backend/pkg/api.py", "backend/pkg/api.py"),
+        (".python/lib/python3.14/uuid.py", None),
+        ("/opt/python/lib/python3.14/uuid.py", None),
+    ],
+    ids=["listed", "an interpreter inside the repository", "outside it"],
+)
+def test_a_route_records_a_file_only_when_git_lists_it(file: str, recorded: str | None) -> None:
+    row = {"path": "/id", "handler_id": "uuid:uuid4", "handler": "uuid4", "file": file, "line": 3}
+    route = capture._app_route(row, "GET", frozenset({"backend/pkg/api.py"}))
+    assert (route["file"], route["line"]) == (recorded, recorded and 3)
 
 
 def test_check_detects_a_route_change(repo: Path) -> None:
