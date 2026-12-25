@@ -4774,7 +4774,7 @@ HELPER_REQUESTS = {
 _PUTS = "const create = (url, o) => fetch(url, { ...o, method: 'POST' });\n"
 _AXIOS = "import axios from 'axios';\n"
 # Forms in which the client sends another method than its caller's, and their nearest controls.
-CLIENT_SENDS = {
+METHOD_SENDS = {
     "a-fallback-through-another-helper": (
         _PUTS + "async function send(url, o) { const r = await fetch(url, o); "
         "if (r.status === 405) return create(url, o); return r; }",
@@ -4840,8 +4840,8 @@ CLIENT_SENDS = {
 
 @pytest.mark.parametrize(
     ("helpers", "body", "methods"),
-    [*HELPER_REQUESTS.values(), *CLIENT_SENDS.values()],
-    ids=[*HELPER_REQUESTS, *CLIENT_SENDS],
+    [*HELPER_REQUESTS.values(), *METHOD_SENDS.values()],
+    ids=[*HELPER_REQUESTS, *METHOD_SENDS],
 )
 def test_a_request_a_client_makes_through_a_helper_is_the_clients_own(
     scan_tree: Callable[..., Scan], helpers: str, body: str, methods: tuple[str, str]
@@ -5321,7 +5321,7 @@ HELPER_SENDS = {
     "a-helper-that-calls-itself": (
         "const send = (url, options) => send(url, options);\n",
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        ("UNKNOWN", "UNKNOWN", "UNKNOWN"),
     ),
     "another-order": (
         "const swapped = (options, url) => fetch(url, options);\n",

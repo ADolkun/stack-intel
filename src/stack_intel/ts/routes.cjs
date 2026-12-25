@@ -5827,8 +5827,11 @@ class RoutesAnalyzer {
   // passedOver for a write that the client `spec` makes in one of its own functions, which may also give `caller` the
   // method it has already, as in `init.method = init.method || (init.body ? "POST" : "GET")`.
   async writePassedOver(write, spec, caller, uses) {
-    const own = this.clientInits(spec).find(({ fn }) => isWithin(write.at, fn));
-    if (!own) return false;
+    const inits = this.clientInits(spec);
+    const own = inits.find(({ fn }) => isWithin(write.at, fn));
+    // A client with no parameter for an init writes none of its own: what an inner client writes on the literal it is
+    // handed is judged where that client is walked.
+    if (!own) return inits.some(({ absent }) => absent) && uses.inner.some(({ inner }) => this.clientInits(inner).some(({ fn }) => isWithin(write.at, fn)));
     if (await this.passedOver(await this.reachedWhen(write.at, own.fn, own.k, uses.property), caller, uses)) return true;
     // A caller that gives none has none for a fill to keep, on the init or on a copy of it.
     const fill = caller.spelled === undefined && ((await this.writtenMethodKept(write)) || write.fill);
@@ -5948,8 +5951,8 @@ class RoutesAnalyzer {
         if (handed) uses.sets.push(this.setAt(handed, null, false));
         for (const call of this.fileFacts(fn.getSourceFile()).calls) {
           if (call.pos < fn.pos || call.end > fn.end) continue;
+          requested ||= await this.requestsItsUrl(call, k, fn, spec);
           const read = await this.requestUse(call, k, spec);
-          requested ||= Boolean(read);
           if (!read || (await this.isPreflight(read.known?.call ?? call, read.made, k, spec))) continue;
           const { made, known } = read;
           const where = await this.reachedWhen(known?.call ?? call, fn, k, property);
@@ -5965,44 +5968,46 @@ class RoutesAnalyzer {
     return uses;
   }
 
-  // What a client whose function `fn` requests its URL in none of the ways read above sends, as initCopy answers. It
-  // keeps its caller's method only where it hands the URL, with a copy of the init `k`, to something outside the
+  // Whether `call`, in the function `fn` of the client `spec`, is a request the scan reads that takes the client's
+  // URL, or a part of it.
+  async requestsItsUrl(call, k, fn, spec) {
+    const url = fn.parameters[spec.urlArg];
+    if (!url) return true;
+    let known = await this.requestIn(call);
+    if (!known || known.spec === UNRESOLVED) {
+      if ((spec.kind === "call" || spec.kind === "method") && (await this.helperClientRequest(call, k, spec))) return true;
+      known = await this.packageRequest(call);
+    }
+    if (!known) return false;
+    if (this.forwardsArguments(call)) return true;
+    const sent = await this.requestUrl(known.call, known.spec, known.verb);
+    return Boolean(sent) && (await this.namesParam(sent.expr, url));
+  }
+
+  async namesParam(node, param) {
+    return (await this.mentionedParams(node, new Set([param]), new Set(), new Set(), true)).size > 0;
+  }
+
+  // What a client whose function `fn` requests its URL in none of the ways the scan reads sends, as initCopy answers.
+  // It keeps its caller's method only where it hands the URL, with a copy of the init `k`, to something outside the
   // program. A verb it calls with the URL is the method it sends; anything else is not known.
   async otherSends(fn, k, spec, property) {
     const ts = this.ts;
     const url = fn.parameters[spec.urlArg];
-    const out = { holders: [], sets: [] };
-    if (!url) return out;
     const hasInit = fn.parameters.length > spec.initArg;
-    const namesUrl = async (node) => (await this.mentionedParams(node, new Set([url]), new Set(), new Set(), true)).size > 0;
-    const add = (made) => {
-      out.holders.push(...made.holders);
-      out.sets.push(...made.sets);
-    };
+    const out = { holders: [], sets: [] };
     let kept = false;
     let first = null;
     for (const call of this.fileFacts(fn.getSourceFile()).calls) {
       if (call.pos < fn.pos || call.end > fn.end) continue;
-      let known = await this.requestIn(call);
-      if (!known || known.spec === UNRESOLVED) known = await this.packageRequest(call);
-      if (known) {
-        const sent = await this.requestUrl(known.call, known.spec, known.verb);
-        if (!sent || !(await namesUrl(sent.expr))) continue;
-        const arg = this.initArgument(known.call, known.spec, known.verb);
-        const copy = arg && (await this.initCopy(arg, k, property));
-        const made = copy || (await this.newInit(known.call, known, arg, k, property));
-        add(made || { holders: [], sets: [this.unreadSet(call)] });
-        kept = true;
-        continue;
-      }
       let takesUrl = false;
-      for (const arg of call.arguments) takesUrl ||= await namesUrl(arg);
+      for (const arg of call.arguments) takesUrl ||= await this.namesParam(arg, url);
       const callee = unwrap(ts, call.expression);
       const member = ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
-      if (!takesUrl || (member !== null && unwrap(ts, callee.expression).text === "console")) continue;
+      if (!takesUrl || (member !== null && unwrap(ts, callee.expression).getText() === "console")) continue;
       first ||= call;
       if (await this.helperOf(call)) continue;
-      if (INSTANCE_VERBS.has(member) && (await namesUrl(call.arguments[0]))) {
+      if (INSTANCE_VERBS.has(member) && (await this.namesParam(call.arguments[0], url))) {
         out.sets.push(this.setAt(call, INSTANCE_VERBS.get(member), false));
         continue;
       }
@@ -6010,11 +6015,12 @@ class RoutesAnalyzer {
       for (const arg of hasInit ? call.arguments : []) {
         const copy = await this.initCopy(arg, k, property);
         if (!copy) continue;
-        add(copy);
+        out.holders.push(...copy.holders);
+        out.sets.push(...copy.sets);
         kept = true;
       }
     }
-    if (!kept && out.sets.length === 0) out.sets.push({ ...this.unreadSet(first || fn), unsent: true });
+    if (first && !kept && out.sets.length === 0) out.sets.push({ ...this.unreadSet(first), unsent: true });
     return out;
   }
 
