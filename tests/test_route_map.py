@@ -4557,6 +4557,232 @@ def test_an_axios_request_with_an_added_query_is_the_clients_own(scan_tree: Call
     assert [p.message for p in scan.problems if p.is_diagnostic] == []
 
 
+# A client that hands its request to a helper: the callers' methods where the helper sends what the client gives it,
+# else unknown. Each is (the helpers, the body of `api(url, init = {})`), for `api('/a')` and
+# `api('/b', { method: 'DELETE' })`.
+_SENT = ("GET", "DELETE")
+_PUT = "return send(url, { ...init, method: 'PUT' });"
+_PASS = "return send(url, init);"
+_AS_GIVEN = "function send(url, o) { return fetch(url, o); }"
+_REST_RETRY = (
+    "async function send(...args) { const r = await fetch(...args); return r.status === 503 ? fetch(...args) : r; }"
+)
+HELPER_REQUESTS = {
+    "credentials-added": (
+        "function send(url, o) { return fetch(url, { ...o, credentials: 'include' }); }",
+        _PUT,
+        _CHANGED,
+    ),
+    "a-retry": (
+        "async function send(url, o) { const r = await fetch(url, o); return r.status === 503 ? fetch(url, o) : r; }",
+        _PUT,
+        _CHANGED,
+    ),
+    "a-token-refresh": (
+        (
+            "async function send(url, o) { const r = await fetch(url, o); if (r.status !== 401) return r; "
+            "await fetch('/api/auth/refresh', { method: 'POST' }); return fetch(url, o); }"
+        ),
+        _PUT,
+        _CHANGED,
+    ),
+    "a-url-made-a-string": ("const send = (path, o) => fetch('' + path, o);", _PUT, _CHANGED),
+    "a-url-object": ("const send = (url, o) => fetch(new URL(url, location.origin), o);", _PUT, _CHANGED),
+    "options-taken-apart": ("const send = (url, { timeout, ...o }) => fetch(url, o);", _PUT, _CHANGED),
+    "axios-that-no-config-names": (
+        "import axios from 'axios';\nconst send = (url, o) => axios(url, o);",
+        _PUT,
+        _CHANGED,
+    ),
+    "an-instance-of-axios": (
+        "import axios from 'axios';\nconst http = axios.create();\nconst send = (url, o) => http.put(url, o.body);",
+        _PASS,
+        _CHANGED,
+    ),
+    "an-xml-http-request": (
+        "function send(url, o) { const x = new XMLHttpRequest(); x.open('PUT', url); x.send(o.body); }",
+        _PASS,
+        _CHANGED,
+    ),
+    "the-helper-sets-the-method": ("const send = (url, o) => fetch(url, { ...o, method: 'PUT' });", _PASS, _CHANGED),
+    "the-method-is-an-argument": (
+        "const send = (method, url) => fetch(url, { method });",
+        "return send('PUT', url);",
+        _CHANGED,
+    ),
+    "a-method-of-an-object": (
+        "const http = { send(url, o) { return fetch(url, { ...o, method: 'PUT' }); } };",
+        "return http.send(url, init);",
+        _CHANGED,
+    ),
+    "a-helper-of-a-helper": (
+        "const raw = (url, o) => fetch(url, { ...o, method: 'PUT' });\nconst send = (url, o) => raw(url, o);",
+        _PASS,
+        _CHANGED,
+    ),
+    "all-arguments-passed-on": ("const send = (...args) => fetch(...args);", _PUT, _CHANGED),
+    "no-init-sent": ("const send = (url, o) => fetch(url);", _PASS, ("GET", "UNKNOWN")),
+    "as-given-with-a-header": (
+        "function send(url, o) { return fetch(url, { ...o, headers: { a: 'b' } }); }",
+        _PASS,
+        _SENT,
+    ),
+    "as-given-twice": (
+        "async function send(url, o) { const r = await fetch(url, o); return r.ok ? r : fetch(url, o); }",
+        _PASS,
+        _SENT,
+    ),
+    "as-given-through-a-url-object": (
+        "const send = (url, o) => fetch(new URL(url, location.origin), o);",
+        _PASS,
+        _SENT,
+    ),
+    "as-given-all-arguments": ("const send = (...args) => fetch(...args);", _PASS, _SENT),
+    "as-given-by-member": (
+        "const send = (url, o) => fetch(url, { method: o.method, body: o.body });",
+        _PASS,
+        _SENT,
+    ),
+    "a-default-under-the-init": (
+        "const send = (url, o) => fetch(url, { method: 'PUT', ...o });",
+        _PASS,
+        ("UNKNOWN", "DELETE"),
+    ),
+    "all-arguments-in-a-retry": (
+        _REST_RETRY,
+        _PUT,
+        _CHANGED,
+    ),
+    "all-arguments-in-a-retry-as-given": (
+        _REST_RETRY,
+        _PASS,
+        _SENT,
+    ),
+    "all-arguments-in-a-callback": ("const send = (...args) => retry(() => fetch(...args));", _PUT, _CHANGED),
+    "all-arguments-to-a-helper-that-sets-the-method": (
+        "const raw = (url, o) => fetch(url, { ...o, method: 'PUT' });\nconst send = (...args) => raw(...args);",
+        _PASS,
+        _CHANGED,
+    ),
+    "a-head-of-axios-before-a-helper": (
+        (
+            "import axios from 'axios';\n"
+            "const send = async (url, o) => { await axios.head(url); return fetch(url, { ...o, headers: {} }); };"
+        ),
+        _PASS,
+        _SENT,
+    ),
+    "an-xml-http-request-made-later": (
+        "function send(url, o) { var x; x = new XMLHttpRequest(); x.open('PUT', url); x.send(o.body); }",
+        _PASS,
+        _CHANGED,
+    ),
+    "a-url-object-held-before-the-request": (
+        (
+            "const send = (path, o) => { const u = new URL(path, location.origin); "
+            "return fetch(u, { ...o, method: 'PUT' }); };"
+        ),
+        _PASS,
+        _CHANGED,
+    ),
+    "a-host-added-by-the-helper": (
+        "const send = (url, o) => fetch('http://localhost:8000' + url, o);",
+        _PUT,
+        _CHANGED,
+    ),
+    "a-url-replaced-by-the-helper-as-given": (
+        "const send = (url, o) => fetch(url.replace(/^x/, ''), o);",
+        _PASS,
+        _SENT,
+    ),
+    "a-head-the-helper-returns": (
+        "const send = (url) => fetch(url, { method: 'HEAD' });",
+        "return send(url);",
+        _CHANGED,
+    ),
+    "an-init-inside-the-object-that-holds-the-url": (
+        "const send = (req) => fetch(req.url, { ...req.init, keepalive: true });",
+        "return send({ url, init: { ...init, method: 'PUT' } });",
+        _CHANGED,
+    ),
+    "all-arguments-after-another-parameter": (
+        "const send = (times, ...args) => retry(times, () => fetch(...args));",
+        "return send(3, url, { ...init, method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-config-object-held-in-a-constant": (
+        "const send = (c) => fetch(c.url, { method: c.method });",
+        "const config = { url, ...init, method: 'PUT' }; return send(config);",
+        _CHANGED,
+    ),
+    "a-url-object-held-by-the-client": (
+        "const send = (url, o) => fetch(url, o);\nconst log = (u, o) => fetch(u, { ...o, keepalive: true });",
+        "const u = new URL(url, location.origin); return log(u, { ...init, method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-url-constant-made-from-itself": (
+        "const send = (url, o) => fetch(url, { ...o, credentials: 'include' });",
+        "if (init.q) { const url = new URL(url, location.origin); return send(url, init); } return send(url, init);",
+        _SENT,
+    ),
+    "objects-that-spread-each-other": (
+        "const send = (url, o) => fetch(url, o);",
+        "const a = { ...b }; const b = { ...a }; send(a); return send(url, init);",
+        _SENT,
+    ),
+    "a-config-object": (
+        "const send = (c) => fetch(c.url, { method: c.method, credentials: 'include' });",
+        "return send({ url, ...init, method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-preflight-beside": (
+        "async function send(url, o) { await fetch(url, { method: 'HEAD' }); return fetch(url, o); }",
+        _PASS,
+        _SENT,
+    ),
+    "a-side-request-with-the-url-in-its-body": (
+        (
+            "const report = (u) => fetch('/log', { method: 'POST', body: u });\n"
+            "const send = (url, o) => { report(url); return fetch(url, { ...o, headers: {} }); };"
+        ),
+        _PASS,
+        _SENT,
+    ),
+    "a-request-object-handed-to-a-helper": (
+        "const send = (request) => fetch(request);",
+        "return send(new Request(url, init));",
+        _SENT,
+    ),
+    "a-method-taken-apart-with-a-default": (
+        "const send = (url, { method = 'GET', body }) => fetch(url, { method, body });",
+        _PASS,
+        _SENT,
+    ),
+    "all-arguments-written-over": (
+        "const send = (...args) => fetch(args[0], { ...args[1], method: 'PUT' });",
+        _PASS,
+        _CHANGED,
+    ),
+    "a-helper-that-requests-another-url": (
+        "const log = (u) => fetch('/log?from=' + u, { method: 'PUT' });\n" + _AS_GIVEN,
+        "log(url); return send(url, init);",
+        _SENT,
+    ),
+}
+
+
+@pytest.mark.parametrize(("helpers", "body", "methods"), HELPER_REQUESTS.values(), ids=HELPER_REQUESTS)
+def test_a_request_a_client_makes_through_a_helper_is_the_clients_own(
+    scan_tree: Callable[..., Scan], helpers: str, body: str, methods: tuple[str, str]
+) -> None:
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    wrapper = f"{helpers}\nexport function api(url, init = {{}}) {{ {body} }}\n"
+    tree = {"lib/api.js": wrapper, "app/use.js": use, "package.json": '{"dependencies":{"axios":"1"}}\n'}
+    found = _methods_by_path(scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))))
+    assert (found["/a"], found["/b"]) == methods
+
+
 # Wrappers as people write them, each a module that exports its client. A string is the body of `api(url, init = {})`,
 # a `call` client; `(head, body)` puts `head` before it.
 _CONFIG_BUILT = "const config = { method: init.method || 'GET', body: init.body, headers: { a: 't' } };"
@@ -4965,17 +5191,17 @@ HELPER_SENDS = {
             "return r; }\n"
         ),
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
     "a-request-under-a-condition": (
         "async function send(url, options) { if (options.method) { await fetch(url, options); } }\n",
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
     "a-request-in-a-callback": (
         "const send = (url, options) => retry(() => fetch(url, options));\n",
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
     "an-awaiting-helper-that-assigns-its-options": (
         (
@@ -4983,9 +5209,8 @@ HELPER_SENDS = {
             "return r; }\n"
         ),
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
-    # Not followed, so the caller's method is stated: a helper that does more, or takes them in another order.
     "a-helper-that-calls-itself": (
         "const send = (url, options) => send(url, options);\n",
         "return send(url, { method: 'PUT' });",
@@ -4994,12 +5219,12 @@ HELPER_SENDS = {
     "another-order": (
         "const swapped = (options, url) => fetch(url, options);\n",
         "return swapped({ method: 'PUT' }, url);",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
     "a-helper-that-adds-to-the-init": (
         "const send = (url, options) => fetch(url, { ...options, keepalive: true });\n",
         "return send(url, { method: 'PUT' });",
-        _AS_CALLED,
+        _PUT_STAYS,
     ),
 }
 
