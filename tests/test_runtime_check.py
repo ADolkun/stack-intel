@@ -5,6 +5,7 @@ checkout that imports a real FastAPI app.
 
 from __future__ import annotations
 
+import inspect
 import io
 import os
 import signal
@@ -14,6 +15,7 @@ import time
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -721,6 +723,34 @@ def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, name: str) ->
     code, out, err = run_cli(repo)
     assert code == 1, out + err
     assert any(line.startswith("  ! ") and EXPECTED[name] in line for line in out.splitlines()), out
+
+
+def frames(repo: Path, *calls: tuple[str, int]) -> Any:
+    """A stack as Python 3.10 shows it, from (code name, current line), innermost first."""
+    frame = None
+    for name, line in reversed(calls):
+        flags = 0 if name == "<module>" else inspect.CO_OPTIMIZED
+        code = SimpleNamespace(co_filename=str(repo / "main.py"), co_name=name, co_flags=flags)
+        frame = SimpleNamespace(f_code=code, f_lineno=line, f_lasti=0, f_back=frame)
+    return frame
+
+
+@pytest.mark.parametrize(
+    ("calls", "stack"),
+    [
+        ([("<listcomp>", 5), ("<module>", 4)], [(5, True)]),
+        ([("<listcomp>", 5), ("<listcomp>", 4), ("<module>", 3)], [(5, True)]),
+        ([("<dictcomp>", 5), ("build", 4), ("<module>", 8)], [(5, False), (8, True)]),
+        ([("register", 2), ("<setcomp>", 7), ("<module>", 6)], [(2, False), (7, True)]),
+    ],
+    ids=["registers", "nested", "in a function", "calls a helper"],
+)
+def test_a_comprehension_frame_is_no_call_of_its_own(
+    tmp_path: Path, calls: list[tuple[str, int]], stack: list[tuple[int, bool]]
+) -> None:
+    root = tmp_path.resolve()
+    made = fastapi_oracle._Watched(root, []).registration(frames(root, *calls), "/a")
+    assert [(found.start, found.module) for found in made.stack] == stack
 
 
 @pytest.mark.parametrize(

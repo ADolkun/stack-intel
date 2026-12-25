@@ -296,12 +296,17 @@ class _Watched:
     def registration(self, frame: types.FrameType | None, path: str) -> _Registration:
         """The registration made by the calls on the stack from ``frame`` down."""
         stack: list[_Caller] = []
+        inner: tuple[int, int] | None = None  # of the innermost comprehension the next function's call is in
         while frame is not None:
-            # A comprehension has a frame of its own before Python 3.12; one that only calls on is no call.
-            passed_through = stack and frame.f_code.co_name in _COMPREHENSIONS
-            if not passed_through and (file := self._relative(frame.f_code.co_filename)) is not None:
-                start, end = _instruction_lines(frame)
-                stack.append(_Caller(file, start, end, not frame.f_code.co_flags & inspect.CO_OPTIMIZED))
+            if (file := self._relative(frame.f_code.co_filename)) is not None:
+                # Before Python 3.12 a comprehension has a frame of its own. It is no call of its own: its
+                # lines are those of its function's call, as from 3.12 on.
+                if frame.f_code.co_name in _COMPREHENSIONS:
+                    inner = inner or _instruction_lines(frame)
+                else:
+                    start, end = inner or _instruction_lines(frame)
+                    stack.append(_Caller(file, start, end, not frame.f_code.co_flags & inspect.CO_OPTIMIZED))
+                    inner = None
             frame = frame.f_back
         at = tuple(
             (stack[0].file, line)
