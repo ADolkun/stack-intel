@@ -11,6 +11,7 @@ import json
 import random
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -190,21 +191,25 @@ def test_the_reply_does_not_depend_on_the_order_of_the_files(
     def scan(order: list[SourceFile]) -> Counter[str]:
         return _reply(route_map.scan_frontend(repo, frontend, typescript_toolchain, order, propose_wrappers=True))
 
-    first = scan(listed)
-    assert first
-    for label, order in (("reversed", listed[::-1]), ("shuffled", random.Random(0).sample(listed, len(listed)))):
-        other = scan(order)
-        gone, new = sorted(first - other), sorted(other - first)
-        assert not gone, "\n".join(
-            [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
-            + [f"- {line[:400]}" for line in gone[:12]]
-            + [f"+ {line[:400]}" for line in new[:12]]
-        )
-        assert not new, "\n".join(
-            [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
-            + [f"- {line[:400]}" for line in gone[:12]]
-            + [f"+ {line[:400]}" for line in new[:12]]
-        )
+    orders = (listed, listed[::-1], random.Random(0).sample(listed, len(listed)))
+    # A scan mostly waits for its own Node helper, and this many may run at once.
+    with ThreadPoolExecutor(ts_bridge.MAX_HELPERS) as pool:
+        replies = pool.map(scan, orders)
+        first = next(replies)
+        assert first
+        # Each is compared as it arrives, so a later scan that fails cannot hide an earlier difference.
+        for label, other in zip(("reversed", "shuffled"), replies, strict=True):
+            gone, new = sorted(first - other), sorted(other - first)
+            assert not gone, "\n".join(
+                [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
+                + [f"- {line[:400]}" for line in gone[:12]]
+                + [f"+ {line[:400]}" for line in new[:12]]
+            )
+            assert not new, "\n".join(
+                [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
+                + [f"- {line[:400]}" for line in gone[:12]]
+                + [f"+ {line[:400]}" for line in new[:12]]
+            )
 
 
 def test_the_patches_of_fetch_are_listed_by_path_whatever_order_the_files_are_read_in(

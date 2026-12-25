@@ -18,7 +18,9 @@ all find it.
 - **python** is the interpreter's full version: ``ast`` differs between
   versions and the cache directory outlives an upgrade.
 
-A value is JSON and never holds a path: the same bytes at two paths share a
+A value is JSON, kept deflated: a run reads hundreds of rows scattered over
+the file, and reading them from disk costs more than parsing the JSON, so the
+fewer pages they fill the better. It never holds a path: the same bytes at two paths share a
 row, and the reader attaches its own path. Results that carry a problem are
 not stored, since a problem names its file.
 
@@ -56,6 +58,7 @@ import threading
 import time
 import types
 import typing
+import zlib
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -65,10 +68,10 @@ from stack_intel import loaded_code, ts_bridge
 if TYPE_CHECKING:
     from _typeshed import SupportsRichComparison
 
-FILE_NAME = "facts-v2.sqlite"
+FILE_NAME = "facts-v3.sqlite"
 # Store files of earlier versions, deleted once unused for ``OLD_FILE_DAYS``
 # and no process has them open: an older install may still use one daily.
-OLD_FILE_NAMES = ("facts-v1.sqlite",)
+OLD_FILE_NAMES = ("facts-v1.sqlite", "facts-v2.sqlite")
 OLD_FILE_DAYS = 7
 
 BUSY_TIMEOUT_S = 0.05
@@ -85,6 +88,8 @@ BATCH_SECONDS = 0.25
 MAX_PENDING_ROWS = 5_000
 UNUSED_DAYS = 30
 MAX_BYTES = 200 * 1024 * 1024
+# The fastest level has most of the gain, and a cold run writes thousands of rows.
+COMPRESSION_LEVEL = 1
 # The work of one trimming transaction, which holds the write lock: values
 # deleted (beyond the last row's) and pages returned to the disk (1 MiB at
 # 4 KiB pages). A few milliseconds of work each; a disk that stalls the commit
@@ -107,7 +112,7 @@ _SCHEMA = (
         code TEXT NOT NULL,
         python TEXT NOT NULL,
         content TEXT NOT NULL,
-        value TEXT NOT NULL,
+        value BLOB NOT NULL,
         checksum BLOB NOT NULL,
         used INTEGER NOT NULL,
         PRIMARY KEY (extractor, code, python, content)
@@ -167,10 +172,9 @@ def _installed_version() -> str:
         return ""
 
 
-def _checksum(extractor: str, code: str, python: str, content: str, value: str) -> bytes:
+def _checksum(extractor: str, code: str, python: str, content: str, value: bytes) -> bytes:
     digest = hashlib.blake2b(digest_size=16)
-    for part in (extractor, code, python, content, value):
-        data = part.encode("utf-8")
+    for data in (*(part.encode("utf-8") for part in (extractor, code, python, content)), value):
         digest.update(len(data).to_bytes(8, "big"))
         digest.update(data)
     return digest.digest()
@@ -209,7 +213,7 @@ class FactStore:
         # Why the store is off, when it is.
         self.reason: str | None = None if path is not None else "no store"
         self._imported_checked = -1
-        self._pending: dict[tuple[str, str], str] = {}
+        self._pending: dict[tuple[str, str], bytes] = {}
         self._touched: set[tuple[str, str]] = set()
         self._pending_since: float | None = None
         self._busy_until = 0.0
@@ -395,7 +399,7 @@ class FactStore:
             pending = self._pending.get((extractor, content))
             if pending is not None:
                 self.hits += 1
-                return json.loads(pending)
+                return json.loads(zlib.decompress(pending))
             db = self._ready("read") if _is_text(extractor, content) else None
             if db is None:
                 self.misses += 1
@@ -413,12 +417,12 @@ class FactStore:
             if row is None:
                 self.misses += 1
                 return None
-            text, checksum, used = row
+            data, checksum, used = row
             try:
-                if not isinstance(text, str) or checksum != _checksum(extractor, code, self.python, content, text):
+                if not isinstance(data, bytes) or checksum != _checksum(extractor, code, self.python, content, data):
                     raise ValueError("checksum mismatch")
-                value = json.loads(text)
-            except DECODE_ERRORS:
+                value = json.loads(zlib.decompress(data))
+            except (*DECODE_ERRORS, zlib.error):
                 self.misses += 1
                 return None
             if value is None:
@@ -438,6 +442,8 @@ class FactStore:
             text = json.dumps(value, separators=(",", ":"), allow_nan=False)
         except DECODE_ERRORS:
             return
+        # Here and not in `flush`, which compresses the whole queue again after each busy answer.
+        data = zlib.compress(text.encode("utf-8"), COMPRESSION_LEVEL)
         with self._lock:
             if not _is_text(extractor, content):
                 return
@@ -445,7 +451,7 @@ class FactStore:
             # it answers), but not for a store that cannot be opened at all.
             if self._ready("queue") is None and self.state == "off":
                 return
-            self._pending[(extractor, content)] = text
+            self._pending[(extractor, content)] = data
             while len(self._pending) > MAX_PENDING_ROWS:
                 del self._pending[next(iter(self._pending))]
             self._note_pending()
@@ -476,8 +482,8 @@ class FactStore:
                 return
             code, today = self.code, self._today()
             rows = [
-                (extractor, code, self.python, content, text, _checksum(extractor, code, self.python, content, text))
-                for (extractor, content), text in self._pending.items()
+                (extractor, code, self.python, content, data, _checksum(extractor, code, self.python, content, data))
+                for (extractor, content), data in self._pending.items()
             ]
             try:
                 db.execute("BEGIN IMMEDIATE")
@@ -627,7 +633,7 @@ def _delete_rows(db: sqlite3.Connection, query: str, params: tuple[int, ...], ne
     """Delete, in one transaction, the first rows ``query`` gives until their
     values cover ``needed()`` bytes, at most ``TRIM_BYTES`` of them beyond the
     last row and at most ``COLLECT_ROWS`` rows. The rows are chosen before the
-    transaction, since reading their values is most of the work; ``needed`` is
+    transaction, to keep that work outside the write lock; ``needed`` is
     asked again inside it, so that two processes trimming at once do not both
     delete the same excess.
 
