@@ -4587,6 +4587,7 @@ class RoutesAnalyzer {
   async urlOperand(expr) {
     const ts = this.ts;
     let e = await this.constValue(expr);
+    const met = new Set(); // `const url = new URL(url)` leads back to itself
     for (;;) {
       let next = null;
       if ((ts.isNewExpression(e) || ts.isCallExpression(e)) && ts.isIdentifier(e.expression) && URL_WRAPPERS.has(e.expression.text)) next = e.arguments?.[0];
@@ -4597,7 +4598,8 @@ class RoutesAnalyzer {
         if (url) next = ts.isPropertyAssignment(url) ? url.initializer : url.name;
         else next = e.properties.find((p) => ts.isSpreadAssignment(p))?.expression;
       }
-      if (!next) return e;
+      if (!next || met.has(e)) return e;
+      met.add(e);
       e = await this.constValue(next);
     }
   }

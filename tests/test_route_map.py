@@ -4572,6 +4572,16 @@ HELPER_REQUESTS = {
         "const u = new URL(url, location.origin); return log(u, { ...init, method: 'PUT' });",
         _CHANGED,
     ),
+    "a-url-constant-made-from-itself": (
+        "const send = (url, o) => fetch(url, { ...o, credentials: 'include' });",
+        "if (init.q) { const url = new URL(url, location.origin); return send(url, init); } return send(url, init);",
+        _SENT,
+    ),
+    "objects-that-spread-each-other": (
+        "const send = (url, o) => fetch(url, o);",
+        "const a = { ...b }; const b = { ...a }; send(a); return send(url, init);",
+        _SENT,
+    ),
     "a-config-object": (
         "const send = (c) => fetch(c.url, { method: c.method, credentials: 'include' });",
         "return send({ url, ...init, method: 'PUT' });",
