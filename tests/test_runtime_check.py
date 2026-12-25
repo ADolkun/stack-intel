@@ -463,6 +463,27 @@ def test_a_captured_app_is_not_compared_with_the_static_analysis_and_is_not_impo
     assert "stack-intel capture --check" in err
 
 
+def test_an_app_factory_is_not_reported_as_every_route_missing_and_is_not_imported(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = repo / "backend" / "service_backend" / "main.py"
+    main.write_text(MAIN + "\n\ndef create_app() -> FastAPI:\n    return app\n", encoding="utf-8")
+    config = repo / ".stack-intel" / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace('main:app"', 'main:create_app()"'), encoding="utf-8")
+    git(repo, "add", "-A")
+
+    def imported(*_args: object) -> None:
+        pytest.fail("the app was imported")
+
+    monkeypatch.setattr(runner, "run_oracle", imported)
+    code, out, err = run_cli(repo)
+    assert (code, out) == (2, "")
+    assert err.startswith("runtime-check: the check could not run")
+    assert "[unresolved_app]" in err
+    assert 'set app = "service_backend.main:app"' in err
+
+
 ENDPOINTS_WITH_NO_DEF = """\
 import functools
 
