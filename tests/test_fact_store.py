@@ -11,6 +11,7 @@ import importlib.metadata
 import itertools
 import json
 import os
+import random
 import sqlite3
 import statistics
 import subprocess
@@ -904,7 +905,8 @@ def test_growth_past_the_cap_within_a_day_is_trimmed_and_the_file_shrinks(path: 
     capped.close()
     after = file_bytes(path)
     print(f"fact store file: {before} bytes before, {after} after, {max(sizes)} at most after a flush")
-    assert max(sizes) <= 1_100 * KB + len(PAD), sizes
+    # The first flush takes TRIM_STEPS of the excess and the next the rest.
+    assert max(sizes[1:]) <= 1_100 * KB + len(PAD), sizes
     assert after < before / 2
     kept = sorted(int(content.removeprefix("row-")) for _, content in rows(path))
     assert kept == list(range(60 - len(kept), 60))
@@ -1069,7 +1071,9 @@ def test_a_store_far_beyond_the_cap_is_trimmed_over_the_next_flushes(path: Path)
 
 
 @pytest.mark.usefixtures("stored_as_written")
-def test_two_processes_trimming_at_once_delete_the_excess_once(path: Path) -> None:
+def test_two_processes_trimming_at_once_delete_the_excess_once(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # One step takes the whole excess.
+    monkeypatch.setattr(fact_store, "TRIM_BYTES", 1024 * KB)
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(300)}, max_bytes=10**12)
     first, second = open_store(path), open_store(path)
     first.get("x", "open"), second.get("x", "open")
@@ -1099,11 +1103,33 @@ def test_two_processes_trimming_at_once_delete_the_excess_once(path: Path) -> No
     assert used_bytes(path) <= 2_000 * KB
 
 
+def test_a_trim_step_deletes_no_more_facts_than_a_mebibyte_of_json_holds(path: Path) -> None:
+    """A step's work under the write lock grows with its rows, and `TRIM_BYTES`
+    counts them as stored, deflated: the same limit takes several times the rows.
+    """
+    values: dict[tuple[str, str], object] = {
+        ("x", f"row-{i}"): {"pad": random.Random(i).randbytes(3_000).hex() + "p" * 3_000} for i in range(1_500)
+    }
+    written(path, values, max_bytes=10**12)
+    sizes = row_sizes(path)
+    as_json = len(json.dumps(values["x", "row-0"], separators=(",", ":")))
+    assert max(sizes.values()) < as_json / 2, "facts that barely deflate would prove nothing"
+    store = open_store(path, max_bytes=2 * KB * KB)
+    statements: list[str] = []
+    traced(store, statements)
+    store.put("x", "more", 0)
+    store.flush()
+    store.close()
+    deletes = [len(rowids) for t in write_transactions(statements) if (rowids := deleted_rowids(t))]
+    assert deletes
+    assert (max(deletes) - 1) * as_json < KB * KB, deletes
+
+
 def test_a_trim_step_s_work_stays_within_its_designed_bounds() -> None:
     """The trace tests check the steps against these constants; raising one is
     a decision about how long a step may hold the write lock, not a tweak.
     """
-    assert fact_store.TRIM_BYTES <= 1024 * 1024
+    assert fact_store.TRIM_BYTES <= 256 * 1024
     assert fact_store.VACUUM_PAGES <= 256
     assert fact_store.COLLECT_ROWS <= 500
     assert fact_store.TRIM_STEPS <= 8
@@ -1170,7 +1196,8 @@ store.close()
 assert (store.resets, store.state) == (0, "unopened"), (store.resets, store.state, store.reason)
 """
 
-# Run before TRIMMER in the trimming process: times each trim transaction from
+# Run before TRIMMER in the trimming process: counts the rows each trim transaction
+# deletes and the pages it gives back, and times it from
 # the moment BEGIN IMMEDIATE has the lock, so waiting for it is not counted, to
 # the start of COMMIT (``work``: the statements the code runs, kept in SQLite's
 # page cache, in wall time and in this thread's CPU time, which a descheduled
@@ -1185,7 +1212,7 @@ MEASURED = """
 import atexit, json, sqlite3, sys, time
 from pathlib import Path
 
-holds, work, work_cpu, reference = [], [], [], []
+holds, work, work_cpu, reference, deleted, released = [], [], [], [], [], []
 
 class Measured(sqlite3.Connection):
     began = None
@@ -1196,10 +1223,13 @@ class Measured(sqlite3.Connection):
         if sql == "COMMIT" and self.began is not None and self.kind == "trim":
             work.append(time.perf_counter() - self.began)
             work_cpu.append(time.thread_time() - self.began_cpu)
+            deleted.append(self.rows)
+            released.append(self.pages - self.page_count())
         result = super().execute(sql, *args)
         now = time.perf_counter()
         if sql == "BEGIN IMMEDIATE":
             self.began, self.began_cpu, self.kind = now, time.thread_time(), None
+            self.rows, self.pages = 0, self.page_count()
         elif sql.startswith(("DELETE FROM facts WHERE rowid", "PRAGMA incremental_vacuum")):
             self.kind = "trim"
         elif sql == "COMMIT" and self.began is not None:
@@ -1211,7 +1241,12 @@ class Measured(sqlite3.Connection):
     def executemany(self, sql, *args):
         if sql.startswith("DELETE FROM facts WHERE rowid"):
             self.kind = "trim"
+            args = (list(args[0]),)
+            self.rows += len(args[0])
         return super().executemany(sql, *args)
+
+    def page_count(self):
+        return super().execute("PRAGMA page_count").fetchone()[0]
 
 connect = sqlite3.connect
 
@@ -1237,13 +1272,18 @@ def calibrate():
 
 def report():
     calibrate()
-    print(json.dumps({"holds": holds, "work": work, "work_cpu": work_cpu, "reference": reference}))
+    steps = {"holds": holds, "work": work, "work_cpu": work_cpu, "deleted": deleted, "released": released}
+    print(json.dumps(steps | {"reference": reference}))
 
 calibrate()
 sqlite3.connect = measured
 atexit.register(report)
 """
 
+# What a step may touch, which is the same on every machine: the rows of 256 KiB at this test's 9 KB each,
+# and 1 MiB of pages.
+STEP_ROWS = 30
+STEP_PAGES = 256
 # "Well under the busy timeout": the step limits keep a step's work to about a millisecond of CPU time,
 # while steps without them take a quarter to a third of it here, on this test's 30 MB of excess.
 WORK_CPU_S = fact_store.BUSY_TIMEOUT_S / 5
@@ -1255,23 +1295,23 @@ HANG_S = 30
 @pytest.mark.scaling
 def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: Path) -> None:
     """At a cap of 20 MB with 30 MB beyond it, rows the size of the real
-    store's average and two other writers, the work of every trim step under
-    the write lock takes at most a fifth of ``BUSY_TIMEOUT_S`` in CPU time, and
-    with its commit a step holds the lock, in the median, within three times
-    what a 1 MiB write takes on this machine.
+    store's average and two other writers, every trim step deletes at most
+    ``STEP_ROWS`` rows or gives back at most ``STEP_PAGES`` pages, its work
+    under the write lock takes in the median at most a fifth of
+    ``BUSY_TIMEOUT_S`` in CPU time, and with its commit a step holds the lock,
+    in the median, within three times what a 1 MiB write takes on this machine.
 
-    The time is measured by the trimming process, inside its transactions. A
+    All of it is measured by the trimming process, inside its transactions. A
     probe that watches the lock from outside also counts the other writers'
     transactions back to back and its own scheduling, and a loaded runner's disk
     can stall any commit for longer than ``BUSY_TIMEOUT_S``; another process
     then gets a miss, or keeps its rows for its next batch, which is how the
-    store is meant to give way. So the commits are held only to the median and
-    to a hang guard, and the work before them to a fifth of the busy timeout
-    in CPU time: the step limits decide that, while a loaded runner can
-    deschedule any one step for longer, so its wall time has only the hang
-    guard. Giving way can leave the trimmer no step at all while the writers
-    run, so the size is checked once they are done and its flushes, each a
-    bounded trim, have brought the file within a tenth of the cap.
+    store is meant to give way. So a step that does too much is told by what it
+    touches, and the times, which one stall on a runner stretches many times
+    over, are held to the median and to a hang guard. Giving way can leave the
+    trimmer no step at all while the writers run, so the size is checked once
+    they are done and its flushes, each a bounded trim, have brought the file
+    within a tenth of the cap.
     """
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(5_500)}, max_bytes=10**12)
     assert used_bytes(path) > 48 * 1024 * KB
@@ -1297,13 +1337,17 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     holds, work, work_cpu = measured["holds"], measured["work"], measured["work_cpu"]
     reference = statistics.median(measured["reference"])
     print(
-        f"trim steps: {len(holds)}, work at most {max(work_cpu) * 1000:.1f} ms of CPU"
+        f"trim steps: {len(holds)}, at most {max(measured['deleted'])} rows deleted"
+        f" and {max(measured['released'])} pages given back, work at most {max(work_cpu) * 1000:.1f} ms of CPU"
         f" and {max(work) * 1000:.1f} ms of wall time,"
         f" held median {statistics.median(holds) * 1000:.1f} ms, longest {max(holds) * 1000:.1f} ms;"
     )
     print(f"a 1 MiB write: median {reference * 1000:.1f} ms")
     assert len(holds) == len(work) == len(work_cpu) >= 10
-    assert max(work_cpu) < WORK_CPU_S, work_cpu
+    deleted, released = measured["deleted"], measured["released"]
+    assert 0 < max(deleted) <= STEP_ROWS, deleted
+    assert 0 < max(released) <= STEP_PAGES, released
+    assert statistics.median(work_cpu) < WORK_CPU_S, work_cpu
     assert max(work) < HANG_S, "a trim step's work hung"
     assert statistics.median(holds) <= 3 * reference + 0.002, (holds, measured["reference"])
     assert max(holds) < HANG_S, "a trim step hung"
