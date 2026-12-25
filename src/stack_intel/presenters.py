@@ -1706,6 +1706,7 @@ def _nav_payload(result: queries.NavResult) -> dict[str, Any]:
             "not_calls": answer.not_calls,
             "unlisted": answer.unlisted,
             "unlisted_callers": answer.unlisted_callers,
+            "handed_to": list(answer.handed_to),
             "engine_added": answer.engine_added,
         },
         "unread": list(answer.unread),
@@ -1873,12 +1874,18 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
         references = f"{_plural(len(answer.sites), 'reference')} in {_plural(files, 'file')}"
         if answer.view == "callers":
             calls = sum(len(caller.lines) for caller in answer.callers)
-            head.append(f"{_plural(len(answer.callers), 'caller')}, {_plural(calls, 'call site')} {scope}")
+            if not answer.callers and _may_be_called(answer):
+                head.append(f"no proven caller, which does not show that there is none {scope}")
+            else:
+                head.append(f"{_plural(len(answer.callers), 'caller')}, {_plural(calls, 'call site')} {scope}")
             rows = [
                 f"    {caller.name}  {caller.file}:{caller.line}  calls at {','.join(map(str, caller.lines))}"
                 for caller in (answer.callers if result.limit is None else answer.callers[: result.limit])
             ]
             after.append(f'{references}, {answer.not_calls} of them not calls (view="references" lists them)')
+            if answer.handed_to:
+                named = ", ".join(f"@{name}" for name in answer.handed_to)
+                after.append(f"{named} receives the function and may call it")
             if answer.unlisted_callers:
                 after.append(
                     f"{_plural(answer.unlisted_callers, 'more caller')} not named: the call is not a proven "
@@ -1924,6 +1931,18 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
         left_out = _nav_left_out(spelled, len(shown))
     lines = [*head, *shown, *([left_out] if left_out else []), *tail]
     return Body("\n".join(lines), payload, says_what_it_lacks=True)
+
+
+def _may_be_called(answer: nav.NavAnswer) -> bool:
+    """Whether a callers answer with no caller leaves room for one: a site that is not proven, the
+    function used as a value, or a decorator that received it.
+    """
+    return bool(
+        answer.unlisted_callers
+        or answer.handed_to
+        or any(site.role != "imports" for site in answer.sites)
+        or any(r.status != "other_definition" and r.reason != "string" for r in answer.residuals)
+    )
 
 
 # What fails while the last helper run in a mode crashed, keyed by helper mode.

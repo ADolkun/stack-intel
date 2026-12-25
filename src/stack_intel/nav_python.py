@@ -364,6 +364,7 @@ class _Place(NamedTuple):
     file: str | None
     position: Position
     module: bool = False
+    outside: str | None = None
 
 
 def _garbage(method: str, reply: object) -> EngineProblem:
@@ -400,6 +401,9 @@ def _locations(method: str, reply: object) -> Iterator[tuple[str, int, int, bool
             yield _location(method, item)
     else:
         raise _garbage(method, reply)
+
+
+_CALL_METHOD = re.compile(r"\s*(?:async\s+)?def\s+__call__\b")
 
 
 class _Engine:
@@ -466,10 +470,20 @@ class _Engine:
             except ValueError:
                 rel = None
         if rel is None:
-            return _Place(None, (line + 1, character), empty)
+            path = unquote(parts.path) if parts.scheme == "file" else None
+            return _Place(None, (line + 1, character), empty, path)
         text, mark = self._line(rel, line + 1)
         column = code_point_column(text, max(character - mark, 0), self.session.encoding)
         return _Place(rel, (line + 1, column), empty)
+
+    def is_call_method(self, place: _Place) -> bool:
+        """Whether the place is a ``def __call__``, which ty names beside a decorated function where
+        the object its decorator returns is called.
+        """
+        path = place.file or place.outside
+        if path is None or place.module:
+            return False
+        return _CALL_METHOD.match(self._line(path, place.position[0])[0]) is not None
 
     def _places(self, method: str, reply: object) -> list[_Place]:
         return list(dict.fromkeys(self.place(location) for location in _locations(method, reply)))
@@ -627,6 +641,28 @@ def _decorated(
             if decorator.attr in _ACCESSORS and decorator.value.id == leaf:
                 return "accessor"
     return None
+
+
+# Decorators that leave every call of the function written under its name.
+_CALLED_BY_NAME = frozenset(
+    "abstractmethod asynccontextmanager cache cached_property classmethod contextmanager deprecated final "
+    "getter deleter lru_cache overload override property setter staticmethod wraps".split()
+)
+
+
+def _receiving_decorators(source: str, line: int) -> tuple[str, ...]:
+    """The decorators of the function on ``line`` that may call it where its name is not written, as a
+    command or task registry does.
+    """
+    try:
+        tree = parse_python(source)
+    except SyntaxError, ValueError:
+        return ()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and node.lineno == line:
+            names = [ast.unparse(d.func if isinstance(d, ast.Call) else d) for d in node.decorator_list]
+            return tuple(name for name in names if name.rpartition(".")[2] not in _CALLED_BY_NAME)
+    return ()
 
 
 def _group_lines(source: str, leaf: str, line: int) -> set[int]:
@@ -891,7 +927,7 @@ def _target_at_use(
             f"ty names {len(definitions)} definitions for `{leaf}` on {rel}:{position[0]}, {inside} of them "
             "in the repository"
         )
-    file, (line, column), module = definitions[0]
+    file, (line, column), module, _ = definitions[0]
     assert file is not None
     if module:
         return not_found(f"`{leaf}` on {rel}:{position[0]} is the module {file}, not a name defined in a file")
@@ -946,7 +982,7 @@ def _prove(
     listed_strings: set[SitePosition] = set()
     unspelled: set[SitePosition] = set()
     unlisted = 0
-    for file, position, module in engine.references(*at_target):
+    for file, position, module, _ in engine.references(*at_target):
         if module:
             continue
         if file is None or file not in visible:
@@ -981,7 +1017,8 @@ def _prove(
     owners: dict[nav.Reason, Counter[str]] = {"another_definition": Counter(), "possible_override": Counter()}
     for site, definitions in zip(asked, engine.definitions(asked), strict=True):
         tick()
-        of_target = bool(definitions) and all(place in group for place in definitions or ())
+        named = any(place in group for place in definitions or ())
+        of_target = named and all(place in group or engine.is_call_method(place) for place in definitions or ())
         if site in listed_strings:
             if of_target:
                 proven_strings.add(site)
@@ -993,14 +1030,14 @@ def _prove(
             proven.add(site)
             added += site not in listed
             continue
-        elif any(place in group for place in definitions):
+        elif named:
             reason = "several_definitions"
         elif site in listed:
             reason = "unconfirmed"
         elif not definitions:
             reason = "unknown_receiver" if site[1] in scans[site[0]].attributes else "unresolved"
         else:
-            file, (line, _), module = definitions[0]
+            file, (line, _), module, _ = definitions[0]
             other = owned.get((file, line)) if file is not None and not module else None
             reason = "possible_override" if in_class and other is not None and other.container else "another_definition"
             if file is None:
@@ -1044,6 +1081,13 @@ def _prove(
             return site not in proven and site[1] in identifiers.get(site[0], nowhere)
 
         calls = _callers(engine, [at_target, *stubs], references, unproven, visible, {*broken, *unchecked})
+        # ty files no call under a variable, such as `cached = functools.cache(load)`.
+        unread = {site for site in references - calls.pop("call_sites") if _written_as_call(scans, leaf, site)}
+        groups["calls_unread"] |= unread
+        references -= unread
+        calls["not_calls"] -= len(unread)
+        if not calls["callers"]:
+            calls["handed_to"] = _receiving_decorators("".join(scans[target.file].lines), target.line)
 
     mentions = tuple(
         _site(scans, rel, position, in_string=True)
@@ -1118,7 +1162,15 @@ def _callers(
         ),
         "not_calls": sum(1 for site in references if site not in call_sites),
         "unlisted_callers": len(hidden),
+        "call_sites": call_sites,
     }
+
+
+def _written_as_call(scans: Mapping[str, _FileScan], leaf: str, site: SitePosition) -> bool:
+    rel, (line, column) = site
+    text = scans[rel].lines[line - 1]
+    opens = text[column + len(leaf) :].lstrip().startswith("(")
+    return opens and not text[:column].rstrip().endswith(("def", "class"))
 
 
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

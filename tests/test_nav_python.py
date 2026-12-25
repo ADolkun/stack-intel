@@ -1241,3 +1241,81 @@ def test_the_command_exits_0_for_an_answer_1_without_one_and_2_for_a_usage_error
     code, out = refs("total_price")
     assert code == 0
     assert re.match(r"not proven: engine_version: ", out)
+
+
+WRAPPED = """\
+import functools
+
+
+@functools.cache
+def cached(kind):
+    return kind
+
+
+@functools.singledispatch
+def dispatched(kind):
+    return kind
+
+
+class Command:
+    def __init__(self, run):
+        self.run = run
+
+    def __call__(self, *args):
+        return self.run(*args)
+
+
+def command(run) -> Command:
+    return Command(run)
+
+
+@command
+def registered(kind):
+    return kind
+
+
+@command
+def unreferenced():
+    return 1
+
+
+def loaded(kind):
+    return kind
+
+
+public = functools.cache(loaded)
+
+
+def use():
+    cached(1)
+    dispatched(1)
+    registered(1)
+    public(1)
+"""
+
+
+@pytest.fixture
+def wrapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., nav.NavAnswer]:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    return asker(nav_fixture.build(tmp_path / "wrapped", {"wrapped.py": WRAPPED}).resolve())
+
+
+@pytest.mark.parametrize("name", ["cached", "dispatched", "registered"])
+def test_a_call_through_the_object_a_decorator_returns_is_a_call(
+    wrapped: Callable[..., nav.NavAnswer], name: str
+) -> None:
+    answer = wrapped(name, "callers")
+    assert [caller.name for caller in answer.callers] == ["use"]
+    assert answer.residuals == ()
+
+
+@pytest.mark.parametrize("name", ["unreferenced", "loaded", "public"])
+def test_a_function_that_may_be_called_elsewise_does_not_read_as_uncalled(
+    wrapped: Callable[..., nav.NavAnswer], name: str
+) -> None:
+    answer = wrapped(name, "callers")
+    assert not answer.callers
+    text = text_of(answer)
+    assert "no proven caller" in text
+    assert "0 callers" not in text
+    assert ("@command receives the function" in text) == (name == "unreferenced")

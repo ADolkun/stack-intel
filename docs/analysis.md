@@ -293,6 +293,8 @@ What [`registry_lookup`](tools.md#registry_lookup) answers for each [`[[registri
 **Known limits.**
 
 - A call through an import under another name (`from m import f as g`, then `g()`) is in the callers and not in the references: it does not spell the name, and a rename need not touch it.
+- Where a decorator returns an object (`functools.cache`, a class with `__call__`), a call of the function is a call of it.
+- A callers answer with none says "no proven caller" where one may exist: a site is not proven or not listed, the function is used as a value, or a decorator receives it (any but those that leave every call under the function's name, such as `property` or `functools.cache`). ty files no call under a variable, so `cached()` after `cached = functools.cache(load)` is a site that is not proven.
 - A file that does not parse on the running Python is never a source of proven sites, even where ty recovers from the error.
 - A site is asked by position, so a name ty cannot type (an untyped parameter, a pytest fixture) is `not proven`, not a reference.
 - A name written more than 5,000 times is counted past that, not asked.
