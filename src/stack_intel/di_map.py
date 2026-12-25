@@ -399,11 +399,15 @@ def compute(repo_root: Path, backend: BackendConfig) -> DiResult:
     """Build the backend model for ``repo_root`` from its git-visible files and
     return its DI JSON. Raises ``RepoFilesError`` when git cannot list them.
     """
+    return build_di(build_model(repo_root, backend))
+
+
+def build_model(repo_root: Path, backend: BackendConfig) -> BackendModel:
     # Imported here so consumers that bring their own model do not load the graph builder.
     from stack_intel import router_graph
     from stack_intel.repo_files import list_repo_files
 
-    model = router_graph.build_backend_model(
+    return router_graph.build_backend_model(
         repo_root / backend.root,
         backend.package,
         backend.app,
@@ -413,7 +417,6 @@ def compute(repo_root: Path, backend: BackendConfig) -> DiResult:
         visible=list_repo_files(repo_root).files,
         python_version_file=backend.python_version_file,
     )
-    return build_di(model)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
