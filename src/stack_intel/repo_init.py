@@ -175,7 +175,7 @@ class _Run:
     left_out: list[Item] = field(default_factory=list)
     suggested: bool = False
     # The pieces --skip names, which every init command this run prints keeps.
-    skipped: tuple[str, ...] = ()
+    skip_option: tuple[str, ...] = ()
 
     def keeping(self, item: Item) -> Item:
         if not self.skipped:
