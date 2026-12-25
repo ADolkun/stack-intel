@@ -207,9 +207,10 @@ _INSTALL_LSP = (
 )
 _INSTRUCTIONS_LEAD = "Call these by exact name:"
 # Codex lists a server with deferred tools by the first line of its instructions alone, cut at 250
-# characters, so that line says when to call, the tools and what to leave to `rg`.
+# characters, so that line says what the server is for.
 INSTRUCTIONS_LEAD_CHARS = 250
-_NAVIGATION_LEAD = "Before edits, get {navigation} Text: `rg`."
+_NAVIGATION_LEAD = "To trace code, get {navigation} Text: `rg`."
+_DOCS_LEAD = "Before renaming or removing code, find the docs that name it: `doc_refs`. Text: `rg`."
 # (config tables needed, text)
 _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
@@ -501,6 +502,8 @@ def render_instructions(
         line = navigation[0]
         lead = [_NAVIGATION_LEAD.format(navigation=line[0].lower() + line[1:])]
         tools = [tool for tool in tools if tool != line]
+    elif not navigation and "docs" in _tables(config, python=python):
+        lead = [_DOCS_LEAD, _INSTRUCTIONS_LEAD]
     lines = [
         *lead,
         *(f"- {line}" for line in tools),

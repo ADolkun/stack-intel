@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- The MCP server's instructions now open with the definitions, references and callers line (`symbol_resolve`, `symbol_refs`) in place of `Call these by exact name:`. Codex lists a server whose tools are deferred by the first line of its instructions alone, so it showed nothing about what the server is for. Repositories without that line keep the old opening; nothing `init` writes changes.
+- The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
 
 ## 0.3.0rc11 - 2026-12-25
 
