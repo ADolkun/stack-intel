@@ -1,6 +1,4 @@
-"""The structured notes and steps ``init`` prints, and the link to a page of the docs. ``launcher`` and ``wiring_plan``
-both use it.
-"""
+"""The structured notes and steps ``init`` prints, and the link to a page of the docs."""
 
 from __future__ import annotations
 
