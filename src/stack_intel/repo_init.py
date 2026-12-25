@@ -178,13 +178,13 @@ class _Run:
     skip_option: tuple[str, ...] = ()
 
     def keeping(self, item: Item) -> Item:
-        if not self.skipped:
+        if not self.skip_option:
             return item
-        kept = f"{INIT_COMMAND} --skip {','.join(self.skipped)}"
+        kept = f"{INIT_COMMAND} --skip {','.join(self.skip_option)}"
         return replace(
             item,
             text=item.text.replace(INIT_COMMAND, kept).replace(
-                "run init again.", f"run init again with --skip {','.join(self.skipped)}."
+                "run init again.", f"run init again with --skip {','.join(self.skip_option)}."
             ),
             block=tuple(line.replace(INIT_COMMAND, kept) for line in item.block),
             after=item.after.replace(INIT_COMMAND, kept),
@@ -669,7 +669,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     with timings.span("detect"):
         stages = repo_shape.detect_stages(root, files, existing)
     state = _Run(root, files, stages, existing, version, recorded)
-    state.skipped = tuple(name for name in known if name in skip)
+    state.skip_option = tuple(name for name in known if name in skip)
     asking = not args.yes and not args.dry_run and _interactive()
     if asking:
         _emit(_tables_block(state, verbose=args.verbose))
