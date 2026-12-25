@@ -4409,6 +4409,114 @@ def test_a_request_with_an_added_query_is_the_clients_own(
     assert (found["/a"], found["/b"]) == methods
 
 
+# A client that hands its request to a helper: the callers' methods where the helper sends what the client gives it,
+# else unknown. Each is (the helpers, the body of `api(url, init = {})`), for `api('/a')` and
+# `api('/b', { method: 'DELETE' })`.
+_SENT = ("GET", "DELETE")
+_PUT = "return send(url, { ...init, method: 'PUT' });"
+_PASS = "return send(url, init);"
+_AS_GIVEN = "function send(url, o) { return fetch(url, o); }"
+HELPER_REQUESTS = {
+    "credentials-added": (
+        "function send(url, o) { return fetch(url, { ...o, credentials: 'include' }); }",
+        _PUT,
+        _CHANGED,
+    ),
+    "a-retry": (
+        "async function send(url, o) { const r = await fetch(url, o); return r.status === 503 ? fetch(url, o) : r; }",
+        _PUT,
+        _CHANGED,
+    ),
+    "a-token-refresh": (
+        (
+            "async function send(url, o) { const r = await fetch(url, o); if (r.status !== 401) return r; "
+            "await fetch('/api/auth/refresh', { method: 'POST' }); return fetch(url, o); }"
+        ),
+        _PUT,
+        _CHANGED,
+    ),
+    "a-url-made-a-string": ("const send = (path, o) => fetch('' + path, o);", _PUT, _CHANGED),
+    "a-url-object": ("const send = (url, o) => fetch(new URL(url, location.origin), o);", _PUT, _CHANGED),
+    "options-taken-apart": ("const send = (url, { timeout, ...o }) => fetch(url, o);", _PUT, _CHANGED),
+    "axios-that-no-config-names": (
+        "import axios from 'axios';\nconst send = (url, o) => axios(url, o);",
+        _PUT,
+        _CHANGED,
+    ),
+    "an-instance-of-axios": (
+        "import axios from 'axios';\nconst http = axios.create();\nconst send = (url, o) => http.put(url, o.body);",
+        _PASS,
+        _CHANGED,
+    ),
+    "an-xml-http-request": (
+        "function send(url, o) { const x = new XMLHttpRequest(); x.open('PUT', url); x.send(o.body); }",
+        _PASS,
+        _CHANGED,
+    ),
+    "the-helper-sets-the-method": ("const send = (url, o) => fetch(url, { ...o, method: 'PUT' });", _PASS, _CHANGED),
+    "the-method-is-an-argument": (
+        "const send = (method, url) => fetch(url, { method });",
+        "return send('PUT', url);",
+        _CHANGED,
+    ),
+    "a-method-of-an-object": (
+        "const http = { send(url, o) { return fetch(url, { ...o, method: 'PUT' }); } };",
+        "return http.send(url, init);",
+        _CHANGED,
+    ),
+    "a-helper-of-a-helper": (
+        "const raw = (url, o) => fetch(url, { ...o, method: 'PUT' });\nconst send = (url, o) => raw(url, o);",
+        _PASS,
+        _CHANGED,
+    ),
+    "all-arguments-passed-on": ("const send = (...args) => fetch(...args);", _PUT, _CHANGED),
+    "no-init-sent": ("const send = (url, o) => fetch(url);", _PASS, ("GET", "UNKNOWN")),
+    "as-given-with-a-header": (
+        "function send(url, o) { return fetch(url, { ...o, headers: { a: 'b' } }); }",
+        _PASS,
+        _SENT,
+    ),
+    "as-given-twice": (
+        "async function send(url, o) { const r = await fetch(url, o); return r.ok ? r : fetch(url, o); }",
+        _PASS,
+        _SENT,
+    ),
+    "as-given-through-a-url-object": (
+        "const send = (url, o) => fetch(new URL(url, location.origin), o);",
+        _PASS,
+        _SENT,
+    ),
+    "as-given-all-arguments": ("const send = (...args) => fetch(...args);", _PASS, _SENT),
+    "as-given-by-member": (
+        "const send = (url, o) => fetch(url, { method: o.method, body: o.body });",
+        _PASS,
+        _SENT,
+    ),
+    "a-default-under-the-init": (
+        "const send = (url, o) => fetch(url, { method: 'PUT', ...o });",
+        _PASS,
+        ("UNKNOWN", "DELETE"),
+    ),
+    "a-helper-that-requests-another-url": (
+        "const log = (u) => fetch('/log?from=' + u, { method: 'PUT' });\n" + _AS_GIVEN,
+        "log(url); return send(url, init);",
+        _SENT,
+    ),
+}
+
+
+@pytest.mark.parametrize(("helpers", "body", "methods"), HELPER_REQUESTS.values(), ids=HELPER_REQUESTS)
+def test_a_request_a_client_makes_through_a_helper_is_the_clients_own(
+    scan_tree: Callable[..., Scan], helpers: str, body: str, methods: tuple[str, str]
+) -> None:
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    wrapper = f"{helpers}\nexport function api(url, init = {{}}) {{ {body} }}\n"
+    tree = {"lib/api.js": wrapper, "app/use.js": use, "package.json": '{"dependencies":{"axios":"1"}}\n'}
+    found = _methods_by_path(scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))))
+    assert (found["/a"], found["/b"]) == methods
+
+
 # Wrappers as people write them, each a module that exports its client. A string is the body of `api(url, init = {})`,
 # a `call` client; `(head, body)` puts `head` before it.
 _CONFIG_BUILT = "const config = { method: init.method || 'GET', body: init.body, headers: { a: 't' } };"

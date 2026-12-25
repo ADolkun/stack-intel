@@ -406,6 +406,7 @@ class RoutesAnalyzer {
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
+    this.helperClients = new Map(); // helper -> (`urlArg,initArg` -> the client spec it is read as)
     // Of boundedInit's walk, else null: `steps` read, `deepest` (the most links it has been asked to follow since
     // perVariable last reset it), `deep` (that was more than it follows), `made` (declaration -> what perVariable kept
     // of it) and `met`, the variables and helpers it came to while their values were being read.
@@ -4342,6 +4343,10 @@ class RoutesAnalyzer {
       const param = fn.parameters[at];
       return Boolean(arg && param && ts.isIdentifier(arg) && ts.isIdentifier(param.name) && param.name.text === arg.text);
     };
+    if (ts.isCallExpression(inner) && (await this.forwardsRest(inner, fn))) {
+      const all = await this.requestIn(inner, reading);
+      return all?.spec.kind === "global" ? all : null;
+    }
     // As written, before anything is asked of the compiler: the URL and the init, one later through `fetch.call`.
     if (!ts.isCallExpression(inner) || !named(1) || !(named(0) || named(2))) return null;
     const known = await this.requestIn(inner, reading);
@@ -4354,6 +4359,15 @@ class RoutesAnalyzer {
     // The helper's own default takes the place of one further in: what it passes on is then never missing.
     const initDefault = fn.parameters[known.spec.initArg].initializer;
     return initDefault ? { ...known, initDefault } : known;
+  }
+
+  // Whether `inner` is given all that `fn` is, as in `(...args) => fetch(...args)`.
+  async forwardsRest(inner, fn) {
+    const ts = this.ts;
+    const [rest, second] = fn.parameters;
+    const [given, more] = inner.arguments;
+    if (!rest?.dotDotDotToken || second || !given || more || !ts.isSpreadElement(given) || !ts.isIdentifier(given.expression)) return false;
+    return (await this.declsOf(given.expression))[0] === rest && (await this.assignmentsOf(rest)).length === 0;
   }
 
   async onlyPassedOn(fn, reading) {
@@ -4372,6 +4386,153 @@ class RoutesAnalyzer {
       return known;
     }
     return null;
+  }
+
+  // What the client `spec` of the init `k` requests through `call`, a helper or a package no config names that
+  // requestIn does not read: { known } where a function that takes the client's URL and requests it is read as a
+  // client of its own, { dropped } where it sends no init, { unread } where what it sends cannot be told; else null.
+  async helperClientRequest(call, k, spec) {
+    const url = spec.kind === "call" || spec.kind === "method" ? k.parent.parameters[spec.urlArg] : k;
+    if (!url) return null;
+    if (await this.isUnreadRequest(call, url)) return { unread: true };
+    const helper = await this.helperOf(call);
+    if (!helper) return null;
+    for (const [at, arg] of call.arguments.entries()) {
+      if (!(await this.carriesUrl(arg, new Map(), url))) continue;
+      const shape = await this.helperShape(helper.fn, at, new Map());
+      if (!shape) continue;
+      if (shape.unread) return { unread: true };
+      if (shape.bare) return { dropped: true };
+      // Of several parameters an init is made of, the one the client hands its own init to.
+      let initAt = null;
+      for (const each of shape.inits) {
+        const given = call.arguments[each];
+        const own = Boolean(given) && (await this.mentionedParams(given, new Set([k]), new Set(), new Set(), true)).size > 0;
+        if (initAt === null || initAt === at || (own && each !== at)) initAt = each;
+      }
+      if (initAt === null) return { unread: true };
+      return { known: { spec: this.helperClient(helper.fn, at, initAt, spec.label), verb: null, nameNode: null, call } };
+    }
+    return null;
+  }
+
+  helperClient(fn, urlArg, initArg, label) {
+    let specs = this.helperClients.get(fn);
+    if (!specs) this.helperClients.set(fn, (specs = new Map()));
+    const key = `${urlArg},${initArg}`;
+    if (!specs.has(key)) specs.set(key, { kind: "call", label, urlArg, initArg, basePath: "", defaultMethod: "GET", helper: fn });
+    return specs.get(key);
+  }
+
+  // How `fn` requests the URL it takes as parameter `at`, itself or through what it hands that to: { inits, the
+  // parameters whose value its requests copy into an init, or read a member of; bare, no request has an init; unread, one cannot be read }. Null where it
+  // requests nothing with it.
+  // `read`: what each parameter of this question's helpers answered, null while it is being read.
+  async helperShape(fn, at, read) {
+    const ts = this.ts;
+    const url = fn.parameters[at];
+    if (!url) return null;
+    if (read.has(url)) return read.get(url);
+    read.set(url, null);
+    const shape = { inits: new Set(), bare: true, unread: false };
+    let requests = 0;
+    const takes = async (init) => {
+      requests += 1;
+      if (!init || isUndefinedValue(ts, unwrap(ts, init))) return;
+      shape.bare = false;
+      for (const [index, param] of fn.parameters.entries()) {
+        // A parameter the init is only built from, such as `{ method }`, is no init of the caller's.
+        if ((await this.initCopy(init, param, "method")) || (await this.readsMember(init, param))) shape.inits.add(index);
+      }
+    };
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      const known = await this.requestIn(call);
+      if (known && known.spec !== UNRESOLVED) {
+        const sent = await this.requestUrl(known.call, known.spec, known.verb);
+        if (sent && (await this.carriesUrl(sent.expr, sent.env, url))) await takes(this.initArgument(known.call, known.spec, known.verb));
+        continue;
+      }
+      if (await this.isUnreadRequest(call, url)) {
+        requests += 1;
+        shape.unread = true;
+        continue;
+      }
+      const inner = await this.helperOf(call);
+      if (!inner) continue;
+      for (const [index, arg] of call.arguments.entries()) {
+        if (!(await this.carriesUrl(arg, new Map(), url))) continue;
+        const through = await this.helperShape(inner.fn, index, read);
+        if (!through) continue;
+        shape.unread ||= through.unread;
+        if (through.bare) await takes(null);
+        else if (through.inits.size === 0) shape.unread = true;
+        else for (const each of through.inits) await takes(call.arguments[each]);
+      }
+    }
+    read.set(url, requests > 0 ? shape : null);
+    return read.get(url);
+  }
+
+  async readsMember(expr, param) {
+    const ts = this.ts;
+    const members = [];
+    walkNodes(ts, expr, (n) => {
+      if (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression)) members.push(n.expression);
+      return true;
+    });
+    for (const id of members) if ((await this.declsOf(id))[0] === param) return true;
+    return false;
+  }
+
+  // Whether `expr` may hold the URL the parameter `param` is given, other than in a query.
+  async carriesUrl(expr, env, param) {
+    const ctx = this.newContext({ propFlow: false, record: false });
+    ctx.destructuredParams = true;
+    let held = false;
+    for (const variant of await this.evalExpr(expr, env, ctx, 0)) {
+      const parts = compress(variant.parts);
+      const at = parts.findIndex((part) => part.param === param);
+      if (at < 0) continue;
+      if (!parts.slice(0, at).some((part) => part.text?.includes("?"))) return true;
+      held = true;
+    }
+    // `new URL(url, base)` and `String(url)` are read as no parameter.
+    return !held && (await this.mentionedParams(expr, new Set([param]), new Set(), new Set(), true)).size > 0;
+  }
+
+  // Whether `call` sends a request with the URL parameter `param` that no reading here follows: through axios or ky,
+  // where no config names it, or an XMLHttpRequest.
+  async isUnreadRequest(call, param) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    const opens = ts.isPropertyAccessExpression(callee) && callee.name.text === "open" && (await this.isXhr(callee.expression));
+    if (!opens && !(await this.isHttpPackage(callee, new Set()))) return false;
+    for (const arg of call.arguments) {
+      if ((await this.mentionedParams(arg, new Set([param]), new Set(), new Set(), true)).size > 0) return true;
+    }
+    return false;
+  }
+
+  async isXhr(expr) {
+    const made = await this.constValue(expr);
+    return this.ts.isNewExpression(made) && this.ts.isIdentifier(made.expression) && made.expression.text === "XMLHttpRequest" && (await this.isUnshadowed(made.expression));
+  }
+
+  // Whether `expr` is axios or ky, a member of one, or an instance one of them made.
+  async isHttpPackage(expr, met) {
+    const ts = this.ts;
+    let e = unwrap(ts, expr);
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = unwrap(ts, e.expression);
+    if (!ts.isIdentifier(e)) return false;
+    const sym = await this.checker.getSymbolAtLocation(e);
+    const written = sym && (await sym.declarationNodes())[0];
+    if (URL_FIRST_PACKAGES.has(this.packageTaken(written)?.from)) return true;
+    const decl = (await this.declsOf(e))[0];
+    if (!decl || met.has(decl) || !this.isConstDeclaration(decl) || !decl.initializer) return false;
+    met.add(decl);
+    const made = unwrap(ts, decl.initializer);
+    return ts.isCallExpression(made) && ts.isPropertyAccessExpression(made.expression) && ["create", "extend"].includes(made.expression.name.text) && (await this.isHttpPackage(made.expression.expression, met));
   }
 
   // `fetch` as `.call` takes it: the URL and the init stand one argument later.
@@ -5663,9 +5824,20 @@ class RoutesAnalyzer {
         if (handed) uses.sets.push(this.setAt(handed, null, false));
         for (const call of this.fileFacts(fn.getSourceFile()).calls) {
           if (call.pos < fn.pos || call.end > fn.end) continue;
-          const known = await this.requestIn(call);
-          if (!known || known.spec === UNRESOLVED) continue;
-          const made = await this.initUseOfCall(known.call, known, k, spec);
+          let known = await this.requestIn(call);
+          if (!known || known.spec === UNRESOLVED) {
+            const through = await this.helperClientRequest(call, k, spec);
+            if (!through) continue;
+            if (!through.known) {
+              const lost = through.unread ? this.unreadSet(call) : this.droppedAt(call, true);
+              use(this.within({ holders: [], sets: [lost] }, await this.reachedWhen(call, fn, k, property)));
+              continue;
+            }
+            known = through.known;
+          }
+          let made = await this.initUseOfCall(known.call, known, k, spec);
+          // A helper's request with its URL that is no reading of its init may send anything.
+          if (!made && spec.helper && (await this.sendsOwnUrl(known, k, spec))) made = { holders: [], sets: [this.unreadSet(call)] };
           if (!made || (await this.isPreflight(known.call, made, k, spec))) continue;
           const where = await this.reachedWhen(known.call, fn, k, property);
           use(this.within(made, where));
@@ -5733,6 +5905,11 @@ class RoutesAnalyzer {
       sets.push({ ...this.setAt(expr, method, false), may: method === null });
     }
     return { holders: [], sets };
+  }
+
+  async sendsOwnUrl(known, k, spec) {
+    const url = await this.requestUrl(known.call, known.spec, known.verb);
+    return Boolean(url) && (await this.carriesUrl(url.expr, url.env, k.parent.parameters[spec.urlArg]));
   }
 
   // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives, with at
@@ -6953,6 +7130,10 @@ class RoutesAnalyzer {
   // { fn, k } of each declaration of `spec` that takes the init its request's method is read from, as `k`.
   clientInits(spec) {
     const ts = this.ts;
+    if (spec.helper) {
+      const k = spec.helper.parameters[spec.initArg];
+      return k ? [{ fn: spec.helper, k, args: new Map() }] : [];
+    }
     let at = spec.initArg;
     if (spec.kind === "instance") at = 0;
     else if (spec.kind === "options") at = spec.methodProperty === null ? null : spec.optionsArg;
