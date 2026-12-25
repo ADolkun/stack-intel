@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic with its fix and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
+- `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
 
 ## 0.3.0rc11 - 2026-12-25
 
