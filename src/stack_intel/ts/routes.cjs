@@ -10291,39 +10291,99 @@ class RoutesAnalyzer {
     return this.hole(id);
   }
 
-  // Every value a `let` or `var` may hold, for whether a client still requests its own URL (ctx.ownUrl, its URL
-  // parameters): all writes count, in any order and under any test. A hole unless one of the values holds such a
-  // parameter or all of them add no path, so that a variable that only comes before the URL stays unread.
+  // A `let` or `var` a client may build its URL in, for whether it still requests its own URL (ctx.ownUrl, its URL
+  // parameters): the values assigned to it, without what is added after them. All writes count, in any order and under
+  // any test. A hole unless a value holds such a parameter or all of them add no path, and where an addition may
+  // add one.
   async evalHeldUrl(decl, id, env, ctx, depth) {
-    const ts = this.ts;
+    ctx.held ||= new Map();
+    const known = ctx.held.get(decl);
+    if (known) return known;
     if (ctx.stack.has(decl)) return this.hole(id);
     ctx.stack.add(decl);
     try {
-      let values = decl.initializer ? await this.evalExpr(decl.initializer, env, ctx, depth + 1) : [];
-      for (const { write } of await this.writesReaching(decl.name, id)) {
-        if (write === decl.name) continue;
-        const at = write.parent;
-        const ways = await this.builtAround(write, decl.name.text, null, env);
-        let added;
-        if (ways) {
-          const lists = [];
-          for (const way of ways) {
-            const before = await this.itemsValue(way.before, env, ctx, depth);
-            const after = await this.itemsValue(way.after, env, ctx, depth);
-            for (const old of values) lists.push(this.product([before, [old], after], ctx));
-          }
-          added = this.union(lists, ctx);
-        } else if (ts.isBinaryExpression(at) && at.left === write && at.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-          added = await this.evalExpr(at.right, env, ctx, depth + 1);
-        } else added = this.hole(id);
-        values = distinct(this.union([values, added], ctx));
+      const { assigned, added, unread } = await this.heldWrites(decl);
+      const truncated = ctx.truncated;
+      ctx.truncated = false;
+      const read = [];
+      for (const expr of assigned) read.push(await this.evalExpr(expr, env, ctx, depth + 1));
+      // Values that differ only in the query are one, so that branches do not use up max_url_variants.
+      const beforeQuery = (part) => (addsNoPath(part) ? part.text[0] : (part.text ?? [part.param?.pos, part.propPath]));
+      const kinds = new Map();
+      for (const v of read.flat()) {
+        const parts = compress(v.parts);
+        const query = parts.findIndex(addsNoPath);
+        kinds.set(JSON.stringify(parts.slice(0, query < 0 ? parts.length : query + 1).map(beforeQuery)), v);
       }
-      const holdsUrl = (v) => v.parts.some((part) => part.param && ctx.ownUrl.has(part.param));
+      const values = this.union([[...kinds.values()]], ctx);
       const addsNoMore = (v) => compress(v.parts).length === 0 || addsNoPath(compress(v.parts)[0]);
-      return values.some(holdsUrl) || (values.length > 0 && values.every(addsNoMore)) ? values : this.hole(id);
+      let lost = unread || ctx.truncated;
+      // Whatever is added after a `?` is part of the query.
+      if (!values.every((v) => compress(v.parts).some((part) => part.text?.includes("?")))) {
+        for (const pieces of added) {
+          const lists = [];
+          for (const piece of pieces) lists.push(typeof piece === "string" ? [makeVariant([{ text: piece }], "literal")] : await this.evalExpr(piece, env, ctx, depth + 1));
+          lost ||= !this.product(lists, ctx).every(addsNoMore);
+        }
+      }
+      ctx.truncated ||= truncated;
+      const holdsUrl = (v) => v.parts.some((part) => part.param && ctx.ownUrl.has(part.param));
+      const follows = !lost && values.length > 0 && (values.some(holdsUrl) || values.every(addsNoMore));
+      const out = follows ? values : this.hole(id);
+      ctx.held.set(decl, out);
+      return out;
     } finally {
       ctx.stack.delete(decl);
     }
+  }
+
+  // The writes of the variable `decl`: `assigned`, what it is given anew; `added`, the pieces put after what it held;
+  // `unread`, one is neither.
+  async heldWrites(decl) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const out = { assigned: [], added: [], unread: false };
+    if (decl.initializer) out.assigned.push(decl.initializer);
+    for (const write of await this.writesOf(decl.name, decl)) {
+      const at = write.parent;
+      const op = ts.isBinaryExpression(at) && at.left === write ? at.operatorToken.kind : null;
+      if (ts.isVariableDeclaration(at) && at.name === write) {
+        if (at.initializer) await this.sortAssigned(at.initializer, decl, out);
+      } else if (op === K.EqualsToken) await this.sortAssigned(at.right, decl, out);
+      else if (op === K.PlusEqualsToken) out.added.push([at.right]);
+      else if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken || op === K.AmpersandAmpersandEqualsToken) out.assigned.push(at.right);
+      else out.unread = true;
+    }
+    return out;
+  }
+
+  // Sorts what assigning `expr` to the variable `decl` does into heldWrites' `out`: `u + a` and `${u}?a` add to it,
+  // also in a branch of a choice.
+  async sortAssigned(expr, decl, out) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const e = unwrap(ts, expr);
+    const itself = async (x) => ts.isIdentifier(x) && (await this.declsOf(x))[0] === decl;
+    if (await itself(e)) return;
+    const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+    if (ts.isConditionalExpression(e) || op === K.BarBarToken || op === K.QuestionQuestionToken) {
+      for (const each of ts.isConditionalExpression(e) ? [e.whenTrue, e.whenFalse] : [e.left, e.right]) await this.sortAssigned(each, decl, out);
+      return;
+    }
+    if (op === K.PlusToken) {
+      const after = [];
+      let first = e;
+      while (ts.isBinaryExpression(first) && first.operatorToken.kind === K.PlusToken) {
+        after.unshift(first.right);
+        first = unwrap(ts, first.left);
+      }
+      if (await itself(first)) return void out.added.push(after);
+    }
+    if (ts.isTemplateExpression(e) && e.head.text === "" && (await itself(unwrap(ts, e.templateSpans[0].expression)))) {
+      const [own, ...spans] = e.templateSpans;
+      return void out.added.push([own.literal.text, ...spans.flatMap((span) => [span.expression, span.literal.text])]);
+    }
+    out.assigned.push(e);
   }
 
   // A parameter, optionally followed by property names (`p.a.b` or a

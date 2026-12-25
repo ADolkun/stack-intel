@@ -4416,7 +4416,42 @@ QUERY_ADDED = {
         "let q = ''; if (init.q) q += `?v=${init.q}`; return fetch(url + q, { method: 'PUT' });",
         _CHANGED,
     ),
+    "a-query-added-to-in-a-loop": (
+        "let u = url + '?'; for (const k in init) u += k + '=1&'; return fetch(u, { method: 'PUT' });",
+        _CHANGED,
+    ),
     # Another path, or one that may be: not the client's URL.
+    "a-variable-given-another-path-after-many-queries": (
+        (
+            "let u = url; if (init.a) u += (u.includes('?') ? '&' : '?') + 'a=' + init.a; "
+            "if (init.b) u += (u.includes('?') ? '&' : '?') + 'b=' + init.b; "
+            "if (init.c) u += (u.includes('?') ? '&' : '?') + 'c=' + init.c; "
+            "if (init.d) u = '/log'; fetch(u, { method: 'PUT' }); return fetch(url, init);"
+        ),
+        _GIVEN,
+    ),
+    "an-empty-variable-filled": (
+        "let s = ''; s ||= '/log'; fetch(url + s, { method: 'PUT' }); return fetch(url, init);",
+        _GIVEN,
+    ),
+    "an-empty-variable-filled-under-a-test": (
+        "let s = init.q ? '?q' : ''; if (!s) s = '/log'; fetch(url + s, { method: 'PUT' }); return fetch(url, init);",
+        _GIVEN,
+    ),
+    "a-variable-written-where-a-branch-returns": (
+        (
+            "let t = url; const send = () => fetch(t, { method: 'PUT' }); if (init.b) { t = '/log'; return send(); } "
+            "return fetch(url, init);"
+        ),
+        _GIVEN,
+    ),
+    "a-segment-added-before-the-url-is-given": (
+        (
+            "let u; const add = () => { u += '/log'; }; u = url; add(); fetch(u, { method: 'PUT' }); "
+            "return fetch(url, init);"
+        ),
+        _GIVEN,
+    ),
     "a-variable-given-another-path": (
         "let u = url; if (init.q) u = '/log'; fetch(u, { method: 'PUT' }); return fetch(url, init);",
         _GIVEN,
