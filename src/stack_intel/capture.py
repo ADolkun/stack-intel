@@ -435,13 +435,14 @@ def make_capture(
     return capture, recorded.notes
 
 
-def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
-    """A route of the oracle's dump as the table records it: located in the repository when the oracle
-    found its ``def`` there (a module the import read, so git lists it, or the capture is refused),
-    and attributed to installed code when the oracle could.
+def _app_route(row: Mapping[str, Any], method: str, files: AbstractSet[str]) -> library_capture.AppRoute:
+    """A route of the oracle's dump as the table records it: located in the repository when its ``def``
+    is in one of ``files``, the ones git lists, and attributed to installed code when the oracle could.
+    A ``def`` anywhere else, as in the standard library or an environment's packages (also one inside
+    the repository), has a path that differs by machine, which is not recorded.
     """
     file, line, library = row.get("file"), row.get("line"), row.get("library")
-    inside = library is None and isinstance(file, str) and isinstance(line, int)
+    inside = library is None and isinstance(file, str) and isinstance(line, int) and file in files
     handler = str(row["handler_id"])
     route: library_capture.AppRoute = {
         "method": method,
@@ -456,8 +457,18 @@ def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
     return route
 
 
+def _of_this_machine(file: str | None) -> bool:
+    """Whether a route's ``file`` is where one machine installed the code: an absolute path, or one into
+    an environment inside the repository.
+    """
+    if file is None:
+        return False
+    path = PurePosixPath(file)
+    return path.is_absolute() or not {"site-packages", "dist-packages"}.isdisjoint(path.parts)
+
+
 def _route_table(
-    result: Mapping[str, Any], inputs: app_routes.Inputs, recorded: app_routes.Recorded
+    result: Mapping[str, Any], inputs: app_routes.Inputs, recorded: app_routes.Recorded, files: AbstractSet[str]
 ) -> library_capture.AppRoutes:
     """The ``app_routes`` table of the oracle's ``--routes-only`` dump, in dispatch order."""
     ordered: list[tuple[tuple[int, int, int], library_capture.AppRoute]] = []
@@ -467,7 +478,7 @@ def _route_table(
         if mount["app"] != "FastAPI"
     ]
     for index, row in enumerate(result["routes"]):
-        ordered.append(((row["order"], 1, index), _app_route(row, row["method"])))
+        ordered.append(((row["order"], 1, index), _app_route(row, row["method"], files)))
     for index, row in enumerate(result["other_routes"]):
         if "handler_id" not in row:
             mounts.append({"path": row["path"], "app": row["kind"]})
@@ -475,7 +486,7 @@ def _route_table(
         methods = ["WS"] if row["kind"] == "WebSocketRoute" else row["methods"]
         if not methods:
             mounts.append({"path": row["path"], "app": f"{row['kind']} of any method"})
-        ordered.extend(((row["order"], 0, index), _app_route(row, method)) for method in methods)
+        ordered.extend(((row["order"], 0, index), _app_route(row, method, files)) for method in methods)
     return {
         "inputs": inputs.digest,
         "input_ids": inputs.ids,
@@ -580,7 +591,7 @@ def capture_app_routes(
             digest = app_routes.inputs_digest(backend, capture_config, python, index, recorded)
         except app_routes.InputsUnknown as exc:
             raise CaptureError(str(exc)) from exc
-    table = _route_table(result, digest, recorded)
+    table = _route_table(result, digest, recorded, after.files)
     used = {"fastapi", *(route["library"]["dist"] for route in table["routes"] if "library" in route)}
     if uncounted := sorted(used - set(reads.distributions)):
         raise CaptureError(
@@ -847,6 +858,13 @@ def check_app_routes(
     if stale is not None:
         lines = [f"{library_capture.INPUTS_CHANGED}: {stale}"]
         lines += [line for line in compared if not line.startswith(library_capture.INPUTS_CHANGED)]
+    if lines and any(_of_this_machine(route["file"]) for route in old["routes"]):
+        # First, since `verify` shows only the first rows.
+        lines.insert(
+            0,
+            "the committed table records where one machine installed a handler's code, as earlier releases "
+            "did; run stack-intel capture and commit it",
+        )
     if lines or old.get("input_distributions") == new.get("input_distributions") or backend.lock is None:
         return lines, None
     try:
