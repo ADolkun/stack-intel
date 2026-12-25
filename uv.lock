@@ -1335,7 +1335,7 @@ wheels = [
 
 [[package]]
 name = "stack-intel"
-version = "0.3.0rc10"
+version = "0.3.0rc11"
 source = { editable = "." }
 default-groups = ["dev", "fastapi-live"]
 dependencies = [

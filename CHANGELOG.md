@@ -4,7 +4,29 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
-## Unreleased
+## 0.3.0rc11 - 2026-12-25
+
+0.3.0rc11 follows 0.3.0rc10. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged. The fact store moved to `facts-v3.sqlite`, about a quarter of the size, so the first run after the upgrade parses every file again.
+
+**After upgrading:**
+
+1. Run `uvx stack-intel@latest init` once in each repository (template 0.3.0rc11). Where it set up lefthook, the pre-push doc check is now a script, `.lefthook/pre-push/stack-intel-doc-check` (under your `source_dir`, if you set one): commit it with `.stack-intel/lefthook.yml`. The workflow and the agent hooks it writes are unchanged.
+2. If you turned the pre-push doc check off with `skip` under `pre-push: commands: stack-intel-doc-check`, move it to `pre-push: scripts: stack-intel-doc-check`. Until then the check runs again.
+
+**What can fail where it passed before:** two things.
+
+- The pre-push doc check, once `init` has rewritten it, runs on every push: also for another branch, a tag or a push that only deletes a branch. A stale doc can refuse a push that went through.
+- `runtime-check` on a captured app (`[backend] source = "capture"`) exits 2 without importing it, also where `[[runtime_check.ignore]]` entries explained every difference and it exited 0. Run `capture --check` there instead.
+
+**Replies that change:** `dump routes` and the MCP route tools give `UNKNOWN`, with a limitation, where a client requests through a helper that may send another method than the caller's, or keeps the query it adds to its URL in a `let` or `var`.
+
+**Known limits, for a later release:**
+
+- `runtime-check` reports every route of an app factory missing under the default static source ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
+- Some forms of client helper still list the caller's method where another is sent ([#280](https://github.com/ADolkun/stack-intel/issues/280)).
+- A client with no init parameter that sends `PUT` lists its callers as `GET`; `default_method` in its config gives the right row ([#281](https://github.com/ADolkun/stack-intel/issues/281)).
+
+Each entry below gives the details of one change.
 
 - The fact store keeps its values compressed, in about a quarter of the space, so a run whose pages are no longer in memory reads far less from disk; a `doc-check` of this repository spent up to 0.7 s there. The store moved to `facts-v3.sqlite`, so the first run after the upgrade parses every file again; `facts-v2.sqlite` is deleted once it has gone 7 days without a write and nothing has it open.
 - `runtime-check` no longer reports every route of a captured app (`[backend] source = "capture"`) as `route_missing`. It compared the running app with the static analysis, which such an app has none of. It now says so, names `capture --check`, and exits 2 without importing the app ([#223](https://github.com/ADolkun/stack-intel/issues/223)).
