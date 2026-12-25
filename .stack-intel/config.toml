@@ -130,3 +130,15 @@ file = "docs/configuration.md"
 kind = "path"
 text = ".claude/rules"
 reason = "Names an agent-file location of an analyzed repository; this repository keeps no such file there."
+
+[[docs.ignore]]
+file = "docs/agents.md"
+kind = "path"
+text = ".lefthook/pre-push/stack-intel-doc-check"
+reason = "Names the hook script init writes into an analyzed repository; this repository holds only the shared one."
+
+[[docs.ignore]]
+file = "docs/getting-started.md"
+kind = "path"
+text = ".lefthook/pre-push/stack-intel-doc-check"
+reason = "Names the hook script init writes into an analyzed repository; this repository holds only the shared one."

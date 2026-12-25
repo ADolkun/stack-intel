@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENTS_DOC = ROOT / "docs" / "agents.md"
 LEFTHOOK = ROOT / "lefthook.yml"
 PUSH_SCRIPT = ROOT / ".standards" / "pre-push.sh"
+PUSH_LINK = ROOT / ".lefthook" / "pre-push" / "standards.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 REPO_LAUNCHER = "uv run --locked stack-intel"
@@ -155,13 +156,15 @@ def _check_jobs() -> dict[str, str]:
     return {job["name"]: job["run"] for job in yaml.safe_load(LEFTHOOK.read_text())["check"]["jobs"]}
 
 
+@pytest.mark.os_dependent
 def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
     config = yaml.safe_load(LEFTHOOK.read_text())
     assert (config["assert_lefthook_installed"], config["no_auto_install"]) == (True, True)
     assert config["lefthook"] == "uv run --locked lefthook"
-    # lefthook looks for a script under `.lefthook/pre-push/`, hence the path.
-    script = f"../../{PUSH_SCRIPT.relative_to(ROOT).as_posix()}"
-    assert config["pre-push"]["jobs"] == [{"name": "check", "script": script, "runner": "sh", "use_stdin": True}]
+    # lefthook runs every script it finds in `.lefthook/pre-push/`, so a job naming one elsewhere would run it twice.
+    job = {"name": "check", "script": PUSH_LINK.name, "runner": "sh", "use_stdin": True}
+    assert config["pre-push"]["jobs"] == [job]
+    assert PUSH_LINK.resolve() == PUSH_SCRIPT
     # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
     assert set(config["check"]) == {"parallel", "fail_on_changes", "jobs"}
     assert config["check"]["fail_on_changes"] == "always"
@@ -185,6 +188,7 @@ def test_the_push_script_drops_what_could_narrow_the_checks(tmp_path: Path) -> N
 
 # lefthook skips every pre-push command in both: a push that only deletes files, and one made while the branch stood on
 # equals its upstream. The script then refuses the other branch, whose commit the checks cannot read.
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(
     ("pushed", "said"),
     [("a-deletion", "the checks ran"), ("another-branch", "the checks read what is checked out here")],
@@ -204,6 +208,9 @@ def test_the_checks_run_before_a_push(pushed: str, said: str, tmp_path: Path, mo
     script = repo / PUSH_SCRIPT.relative_to(ROOT)
     script.parent.mkdir(parents=True)
     shutil.copy(PUSH_SCRIPT, script)
+    link = repo / PUSH_LINK.relative_to(ROOT)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(PUSH_LINK.readlink())
     # Stands in for the run of the checks, which the script starts through uv.
     uv = tmp_path / "bin" / "uv"
     uv.parent.mkdir()
