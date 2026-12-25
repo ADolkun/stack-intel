@@ -22,7 +22,7 @@ REPOSITORY = "ADolkun/stack-intel"
 WORKFLOW = "ci.yml"
 # The events whose runs check out the commit they are listed under.
 OWN_TREE = ("push", "workflow_dispatch")
-# A run can succeed with these skipped, and a pull request runs only part of the suite on macOS.
+# A run can succeed with these skipped, and a pull request gets only part of the suite on macOS.
 MACOS_JOBS = ("macOS suite (1)", "macOS suite (2)", "macOS wheel")
 
 

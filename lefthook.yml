@@ -43,7 +43,7 @@ check:
       run: >-
         env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked pytest -q -p no:cacheprovider
         tests/test_suppressions.py tests/test_server_start.py tests/test_doc_tables.py tests/test_os_markers.py
-        tests/test_ci_passed.py tests/test_readme.py
+        tests/test_ci_passed.py tests/test_ci_gate.py tests/test_readme.py
       fail_text: "Fix what the failing test names."
     - name: docs
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked stack-intel doc-check
@@ -73,6 +73,17 @@ check:
     - name: shared-copy
       run: cd .standards && shasum -a 256 -c --quiet SHA256
       fail_text: "Do not edit .standards/: change the source and sync it."
+    # Our pull requests run no Mac on GitHub, so this runs at the push and at landing, on the owner's Mac. Off macOS the
+    # job passes saying so, since CI calls the same `check`. The uv is the one release.yml builds with.
+    - name: macos
+      tags: [macos]
+      run: |
+        if [ "$(uname -s)" != Darwin ]; then
+          echo "not macOS: the macOS tests and wheel steps did not run"
+          exit 0
+        fi
+        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --no-project --with uv==0.13.11 sh scripts/macos_check.sh
+      fail_text: "Fix what the failing test or step names; only a Mac runs it."
 
 pre-commit:
   parallel: true

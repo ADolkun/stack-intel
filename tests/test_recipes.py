@@ -169,6 +169,9 @@ def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
     # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
     assert set(config["check"]) == {"parallel", "fail_on_changes", "jobs"}
     assert config["check"]["fail_on_changes"] == "always"
+    # `macos` is tagged for the landing script, which runs that tag alone; a tag narrows no run of the whole list.
+    tagged = {job["name"]: job.pop("tags") for job in config["check"]["jobs"] if "tags" in job}
+    assert tagged == {"macos": ["macos"]}
     assert all(set(job) == {"name", "run", "fail_text"} for job in config["check"]["jobs"])
 
 
