@@ -751,7 +751,7 @@ def test_a_file_that_is_no_database_is_moved_aside_and_replaced(path: Path) -> N
 @pytest.mark.parametrize(
     "damage",
     [
-        "UPDATE facts SET value = '{\"a\":2}'",
+        "UPDATE facts SET value = x'789cab564a54b232aa0500082c020a'",
         "UPDATE facts SET value = substr(value, 1, 3)",
         "UPDATE facts SET content = 'other'",
         "UPDATE facts SET extractor = 'y'",
@@ -1309,14 +1309,14 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     assert max(holds) < HANG_S, "a trim step hung"
 
 
-def old_store(cache: Path) -> Path:
-    old = cache / "facts-v1.sqlite"
+def old_store(cache: Path, name: str = "facts-v1.sqlite") -> Path:
+    old = cache / name
     db = sqlite3.connect(old, isolation_level=None)
     db.execute("PRAGMA journal_mode = WAL")
     db.execute("CREATE TABLE facts (value TEXT)")
     db.execute("INSERT INTO facts VALUES ('old')")
     db.close()
-    (cache / "facts-v1.sqlite.corrupt").write_bytes(b"moved aside")
+    (cache / f"{name}.corrupt").write_bytes(b"moved aside")
     return old
 
 
@@ -1326,12 +1326,13 @@ def days_later(days: int) -> Clock:
 
 
 def store_files(cache: Path) -> set[str]:
-    return {entry.name for entry in cache.iterdir() if entry.name.startswith("facts-v1")}
+    return {entry.name for entry in cache.iterdir() if entry.name.startswith(("facts-v1", "facts-v2"))}
 
 
-def test_an_old_store_file_unused_for_a_week_and_not_held_is_deleted(path: Path) -> None:
+@pytest.mark.parametrize("name", ["facts-v1.sqlite", "facts-v2.sqlite"])
+def test_an_old_store_file_unused_for_a_week_and_not_held_is_deleted(path: Path, name: str) -> None:
     path.parent.mkdir(parents=True)
-    old_store(path.parent)
+    old_store(path.parent, name)
     written(path, clock=days_later(fact_store.OLD_FILE_DAYS))
     assert store_files(path.parent) == set()
 

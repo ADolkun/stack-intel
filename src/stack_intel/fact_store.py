@@ -213,7 +213,7 @@ class FactStore:
         # Why the store is off, when it is.
         self.reason: str | None = None if path is not None else "no store"
         self._imported_checked = -1
-        self._pending: dict[tuple[str, str], str] = {}
+        self._pending: dict[tuple[str, str], bytes] = {}
         self._touched: set[tuple[str, str]] = set()
         self._pending_since: float | None = None
         self._busy_until = 0.0
@@ -399,7 +399,7 @@ class FactStore:
             pending = self._pending.get((extractor, content))
             if pending is not None:
                 self.hits += 1
-                return json.loads(pending)
+                return json.loads(zlib.decompress(pending))
             db = self._ready("read") if _is_text(extractor, content) else None
             if db is None:
                 self.misses += 1
@@ -442,6 +442,8 @@ class FactStore:
             text = json.dumps(value, separators=(",", ":"), allow_nan=False)
         except DECODE_ERRORS:
             return
+        # Here and not in `flush`, which compresses the whole queue again after each busy answer.
+        data = zlib.compress(text.encode("utf-8"), COMPRESSION_LEVEL)
         with self._lock:
             if not _is_text(extractor, content):
                 return
@@ -449,7 +451,7 @@ class FactStore:
             # it answers), but not for a store that cannot be opened at all.
             if self._ready("queue") is None and self.state == "off":
                 return
-            self._pending[(extractor, content)] = text
+            self._pending[(extractor, content)] = data
             while len(self._pending) > MAX_PENDING_ROWS:
                 del self._pending[next(iter(self._pending))]
             self._note_pending()
@@ -481,8 +483,7 @@ class FactStore:
             code, today = self.code, self._today()
             rows = [
                 (extractor, code, self.python, content, data, _checksum(extractor, code, self.python, content, data))
-                for (extractor, content), text in self._pending.items()
-                for data in (zlib.compress(text.encode("utf-8"), COMPRESSION_LEVEL),)
+                for (extractor, content), data in self._pending.items()
             ]
             try:
                 db.execute("BEGIN IMMEDIATE")
@@ -632,7 +633,7 @@ def _delete_rows(db: sqlite3.Connection, query: str, params: tuple[int, ...], ne
     """Delete, in one transaction, the first rows ``query`` gives until their
     values cover ``needed()`` bytes, at most ``TRIM_BYTES`` of them beyond the
     last row and at most ``COLLECT_ROWS`` rows. The rows are chosen before the
-    transaction, since reading their values is most of the work; ``needed`` is
+    transaction, to keep that work outside the write lock; ``needed`` is
     asked again inside it, so that two processes trimming at once do not both
     delete the same excess.
 
