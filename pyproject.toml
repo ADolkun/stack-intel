@@ -147,6 +147,7 @@ external = ["C90", "PLR09"]
 # Command-line tools print, run outside the package, and take git and uv from the user's PATH.
 "**/scripts/**" = ["INP001", "S607", "T201"]
 # git and sh are the ones on the user's PATH, as their own shell finds them; scripts/ runs uv the same way.
+# Where one of these leaves off T201, it is a command, and a command prints.
 "src/stack_intel/analysis_runtime.py" = ["PLC0415", "S607"]  # 119 ms
 "src/stack_intel/cli.py" = ["PLC0415", "S607", "T201"]  # 89 ms
 "src/stack_intel/git_history.py" = ["PLC0415", "S607"]  # 12 ms
