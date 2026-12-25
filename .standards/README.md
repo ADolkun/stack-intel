@@ -41,6 +41,9 @@ A repository holds a copy of this folder in `.standards/`. Never edit the copy: 
          use_stdin: true
    ```
 
+   Copy the `commit-msg` job of this folder's `lefthook.yml` into it too; [below](#when-the-copy-changes) says how
+   beside a hook that is there already.
+
    Never name the script by a path such as `../../.standards/pre-push.sh`: lefthook also looks under
    `.lefthook-local/pre-push/`, reaches the same file from there, and runs it twice. A missing script or a broken link
    fails the push. A personal script must never be `.lefthook-local/pre-push/standards.sh`: lefthook would run it in
@@ -54,17 +57,21 @@ A repository holds a copy of this folder in `.standards/`. Never edit the copy: 
    to `lint.external`, or each old `noqa: E501` is then refused as unused (`RUF100`). The strict run never reports one.
 8. Where a whole-tree limit is lower than the strict run's (ruff allows 5 arguments by default), the two runs contradict
    each other on a `noqa`: set the same limits in the repository's config.
+9. After the merge, run `uv run --locked lefthook install` in every clone, or
+   `uv run --locked --project tools lefthook install` where the tools live in a `tools/` project.
 
 A new repository need not write the shared jobs itself: its `lefthook.yml` says `extends: [.standards/lefthook.yml]`,
 keeps `lefthook: uv run --locked lefthook` and adds the jobs of its languages. The shared jobs also need:
 
 - `lefthook` and `zizmor` among the dev dependencies;
+- `gitleaks` on `PATH`, in CI too, where the workflow has to install it;
 - a workflow or `dependabot.yml` under `.github`, or `workflows` fails with "no audit was performed";
 - `stack-intel init`, or `docs` fails;
 - the push script's link from step 4.
 
 To check commit messages on a machine, set `git config --global standards.commit-msg-check <executable>`: it is run
-with `--commit-msg <file>`.
+with `--commit-msg <file>`. Without `HOME` in its environment (and without `GIT_CONFIG_GLOBAL`), git cannot find that
+config: `git config --global` exits 128 and the commit is refused.
 
 In a job of the same name there, the keys the shared job sets still win and the others are merged in. So `comments`
 under `pre-commit` can take an `exclude` for vendored files, and `skip: true` switches a shared job off. A repository
@@ -72,10 +79,19 @@ with its own list stays as it is.
 
 ## When the copy changes
 
-Sync the copy, then run `check`. What a change asks of the repository beyond that:
+Sync the copy from the source repository with `uv run scripts/sync_gate.py <repository>` (with `--check` it only
+compares, and names what differs), then run `check`. What a change asks of the repository beyond that:
 
 - Line length (`E501`) is off here but not in the repository's own ruff: step 7 above.
-- New JavaScript files are refused: see below for what stays and how to except a path.
+- New JavaScript files are refused: see below for what stays and how to except a path. Files that are there already need
+  no `[[off]]`, except in a fork without `base`, where each one the upstream lacks does. Otherwise an `[[off]]` matters
+  only for files still to come, so name their folder by a glob with the extension (`src/helper/*.cjs`), and a new file
+  of another JavaScript kind there is still refused.
+- The commit message is checked: a repository with its own list of jobs adds the `commit-msg` job of `lefthook.yml`
+  here, as it is. Where it has a `commit-msg` hook already, that hook's jobs stay and this one goes under its `jobs:`:
+  a second `commit-msg:` key stops lefthook, and two jobs of one name both run. After the merge, run
+  `uv run --locked lefthook install` in every existing clone, with `--project tools` after `--locked` where the tools
+  live there: with `no_auto_install` the new hook never appears by itself.
 
 ## `.standards.toml`
 

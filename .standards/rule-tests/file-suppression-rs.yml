@@ -4,6 +4,7 @@ valid:
   - '#![deny(warnings)]'
   - '#![no_std]'
   - 'macro_rules! m { () => { #[allow(dead_code)] fn f() {} }; }'
+  - '#![cfg_attr(test, doc = input.expect("a value"))]'
 invalid:
   - '#![allow(dead_code)]'
   - '#![expect(clippy::all, reason = "generated code here")]'

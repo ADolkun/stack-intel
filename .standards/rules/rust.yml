@@ -5,36 +5,44 @@ language: rust
 severity: error
 message: 'A suppression names its lint and says why: `#[expect(clippy::name, reason = "why it is right here")]`. Better, fix the finding.'
 utils:
-  # `allow` or `expect` before its brackets: not a word in a string, and at any depth under `cfg_attr`.
-  lint-switch:
-    has:
+  in-attribute:
+    inside:
       stopBy: end
-      kind: identifier
-      regex: '^(allow|expect)$'
-      precedes: {kind: token_tree}
+      any:
+        - kind: attribute_item
+        - kind: token_tree
+          regex: '^\['
+          follows: {regex: '^#$'}
 rule:
-  matches: lint-switch
-  any:
-    - kind: attribute_item
-    - kind: token_tree
-      regex: '^\['
-      follows: {regex: '^#$'}
+  # The brackets after `allow` or `expect`, so that each needs its own reason, also under one `cfg_attr`. A word in a
+  # string is no identifier, and `input.expect(..)` or `Option::expect(..)` is a call.
+  kind: token_tree
+  follows:
+    kind: identifier
+    regex: '^(allow|expect)$'
+    not:
+      follows: {regex: '^(\.|::)$'}
+  matches: in-attribute
   not:
     # After the `(` or a comma, past any comments: a reason written in a comment is none.
-    regex: '[(,](\s|//[^\n]*\n|/\*[^*]*\*/)*reason\s*=\s*r?#*"[^"\s]+\s+[^"]+"'
+    # A raw string with hashes may hold quotes, and ends at `"#`.
+    regex: '[(,](\s|//[^\n]*\n|/\*[^*]*\*/)*reason\s*=\s*("(\\[\s\S]|[^"\\\s])+\s+(\\[\s\S]|[^"\\])+"|r"[^"\s]+\s+[^"]+"|r#+"([^"\s]|"+[^"#\s])+"*\s+([^"\s]|"+[^"#\s]|"+\s))'
 ---
 id: file-suppression-rs
 language: rust
 severity: error
 message: 'This switches a lint off for the whole file or crate. Suppress the single item, or put the lint under [lints] in Cargo.toml with its reason above it.'
 utils:
-  # `allow` or `expect` before its brackets: not a word in a string, and at any depth under `cfg_attr`.
+  # `allow` or `expect` before its brackets: not a word in a string, not a method as in `input.expect(..)`, and at any
+  # depth under `cfg_attr`.
   lint-switch:
     has:
       stopBy: end
       kind: identifier
       regex: '^(allow|expect)$'
       precedes: {kind: token_tree}
+      not:
+        follows: {regex: '^(\.|::)$'}
 rule:
   matches: lint-switch
   any:
