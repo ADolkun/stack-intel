@@ -3,14 +3,17 @@ GitHub would give it for each kind of run."""
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from conftest import unavailable
 
 ROOT = Path(__file__).resolve().parent.parent
 JOBS: dict[str, Any] = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
@@ -120,27 +123,38 @@ def test_every_gate_waits_for_every_other_job_before_it_may_cancel_the_run() -> 
     )
 
 
+# A job as GitHub lists it: how it ended, and the runner that ran it.
+PASSED = ("success", "GitHub Actions 1")
+NEVER_CAME = ("cancelled", "")
+RUNNING = (None, "GitHub Actions 2")
+SKIPPED = ("skipped", "")
+
+
 @pytest.mark.parametrize(
-    ("results", "failed_jobs", "cancels"),
+    ("results", "jobs", "cancels"),
     [
-        ("success success abandoned success success", 0, True),
-        ("success success success success abandoned", 0, True),
-        ("success success abandoned success abandoned", 0, True),
+        ("success success abandoned success success", [PASSED, NEVER_CAME, RUNNING, SKIPPED], True),
+        ("success success success success abandoned", [PASSED, NEVER_CAME, ("cancelled", None)], True),
         # A real fault beside the missing Mac stays red.
-        ("success failure abandoned success success", 1, False),
-        ("failure success success success abandoned", 1, False),
-        ("success success abandoned success failure", 1, False),
-        # A matrix can read `abandoned` while another of its shards failed.
-        ("success success abandoned success success", 1, False),
-        # What a job that hit its time limit gets.
-        ("success cancelled abandoned success success", 0, False),
+        ("success failure abandoned success success", [("failure", "GitHub Actions 3"), NEVER_CAME], False),
+        # A matrix can read `abandoned` while another of its shards failed, or hung to its job's limit.
+        ("success success abandoned success success", [("failure", "GitHub Actions 3"), NEVER_CAME], False),
+        ("success success abandoned success success", [("cancelled", "GitHub Actions 3"), NEVER_CAME], False),
+        ("success success abandoned success success", [("timed_out", "GitHub Actions 3"), NEVER_CAME], False),
+        ("success cancelled abandoned success success", [PASSED, NEVER_CAME], False),
     ],
 )
 def test_a_run_is_cancelled_only_when_a_missing_mac_is_all_that_went_wrong(
-    results: str, failed_jobs: int, *, cancels: bool, tmp_path: Path
+    results: str, jobs: list[tuple[str | None, str | None]], *, cancels: bool, tmp_path: Path
 ) -> None:
+    jq = shutil.which("jq")
+    if jq is None:
+        unavailable("jq is not on PATH")
     calls = tmp_path / "calls"
-    stub(tmp_path / "gh", f'case $1 in api) echo {failed_jobs} ;; *) echo "$@" >>"{calls}" ;; esac')
+    listed = tmp_path / "jobs.json"
+    listed.write_text(json.dumps({"jobs": [{"conclusion": ended, "runner_name": runner} for ended, runner in jobs]}))
+    # `gh api <path> --jq <filter>`: the script's own filter, over the jobs of the case.
+    stub(tmp_path / "gh", f'case $1 in api) "{jq}" -r "$4" "{listed}" ;; *) echo "$@" >>"{calls}" ;; esac')
     stub(tmp_path / "sleep", ":")
     env = {"PATH": str(tmp_path), "RESULTS": results, "GITHUB_RUN_ID": "7", "GITHUB_REPOSITORY": "owner/repo"}
     script = JOBS["test-macos-gate"]["steps"][0]["run"]
@@ -170,24 +184,49 @@ def selection(words: list[str]) -> list[str]:
     return kept
 
 
-def local_check(tmp_path: Path, **extra: str) -> list[list[str]]:
-    """Run scripts/macos_check.sh with stand-ins for its tools, and return the commands it started, as words."""
+def local_check(tmp_path: Path, *, fails: str = "", **extra: str) -> tuple[int, list[list[str]]]:
+    """Run scripts/macos_check.sh with stand-ins for its tools, and return its exit code and the commands it started, as
+    words. A command that holds ``fails`` fails."""
     calls = tmp_path / "calls"
-    record = f'printf "%s\\t" "$@" >>"{calls}"; echo >>"{calls}"'
+    record = f'printf "%s\\t" "$@" >>"{calls}"; echo >>"{calls}"; case "$*" in *"${{FAILS:-none}}"*) exit 1 ;; esac'
     stub(tmp_path / "uv", f'set -- "${{STACK_INTEL_TEST_WHEEL_DIR:+wheel}}" uv "$@"; {record}')
     stub(tmp_path / "sh", f'set -- "" sh "$@"; {record}')
     stub(tmp_path / "git", ":")
-    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "TMPDIR": str(tmp_path), **extra}
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "TMPDIR": str(tmp_path), "FAILS": fails, **extra}
     command = ["/bin/sh", str(ROOT / "scripts/macos_check.sh")]
-    subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, check=True)
-    return [line.rstrip("\t").split("\t") for line in calls.read_text().splitlines()]
+    done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, check=False)
+    return done.returncode, [line.rstrip("\t").split("\t") for line in calls.read_text().splitlines()]
+
+
+@pytest.mark.parametrize(
+    "fails",
+    [
+        "uv sync",
+        "stack-intel setup",
+        "os_dependent and not scaling",
+        "os_dependent and scaling",
+        "build_locked.py",
+        "wheel-smoke/smoke.sh",
+        "-q tests/test_launch_lines.py",
+    ],
+)
+def test_a_step_that_fails_fails_the_local_macos_job(fails: str, tmp_path: Path) -> None:
+    code, ran = local_check(tmp_path, fails=fails)
+    started = [" ".join(words) for words in ran]
+
+    assert any(fails in command for command in started), "the script no longer runs this step"
+    assert code != 0
+    # The scaling tests run after a failed parallel step too, so one failure does not hide the other.
+    if fails == "os_dependent and not scaling":
+        assert any("os_dependent and scaling" in command for command in started)
 
 
 @pytest.mark.parametrize("at_push", [False, True])
 def test_the_local_macos_job_runs_what_the_github_one_does(*, at_push: bool, tmp_path: Path) -> None:
     steps = JOBS["mac"]["steps"]
     github = "\n".join(step.get("run", "") for step in steps if step.get("if") != "runner.os == 'Linux'")
-    local = local_check(tmp_path, **({"AT_PUSH": "1"} if at_push else {}))
+    code, local = local_check(tmp_path, **({"AT_PUSH": "1"} if at_push else {}))
+    assert code == 0
 
     lines = github.replace("\\\n", " ").splitlines()
     wanted_runs = [selection(words) for line in lines if "pytest" in (words := shlex.split(line, comments=True))]

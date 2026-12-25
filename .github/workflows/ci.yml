@@ -289,9 +289,9 @@ jobs:
 
   # A GitHub Mac for a pull request only where the owner's Mac must not run its code: one of Dependabot, of anyone else,
   # or from a fork. It runs the system-dependent tests, then the wheel steps. The owner's own pull requests run these on
-  # the owner's Mac (the `macos` job of lefthook.yml's check), at the push and at landing. On main and by hand it is the
-  # wheel steps, and test-macos runs the whole suite. The gates below read this same condition. The author, not the
-  # actor, who is whoever last updated the branch.
+  # the owner's Mac (the `macos` job of lefthook.yml's check), all of them at landing and, but for the long tests, at the
+  # push. On main and by hand it is the wheel steps, and test-macos runs the whole suite. The gates below read this same
+  # condition. The author, not the actor, who is whoever last updated the branch.
   mac:
     name: macOS wheel
     if: &mac-wanted >-
@@ -330,14 +330,15 @@ jobs:
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           GH_TOKEN: ${{ github.token }}
-        # Any other bad result stays red. A shard that failed beside one that never came can leave its matrix
-        # `abandoned`, so the run's own jobs are asked too.
+        # Any other bad result stays red. A matrix can read `abandoned` while another shard failed, or hung to its limit
+        # and reads `cancelled`, so the run's own jobs are asked too: a job that had a runner did run.
         run: |
           for result in $RESULTS; do
             case "$result" in success | skipped | abandoned) ;; *) exit 0 ;; esac
           done
           jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100"
-          failed=$(gh api "$jobs" --jq '[.jobs[] | select(.conclusion == "failure")] | length')
+          failed=$(gh api "$jobs" --jq '[.jobs[] | select(.conclusion == "failure" or (.conclusion != null
+            and .conclusion != "success" and .conclusion != "skipped" and (.runner_name // "") != ""))] | length')
           [ "$failed" = 0 ] || exit 0
           echo "::error::A Mac never came, so its job did not run; no job failed. Re-run the failed jobs."
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
@@ -354,7 +355,7 @@ jobs:
           esac
           if [ "$WANTED" = false ] && [ "$RESULT" = skipped ]; then
             echo "::notice::No GitHub Mac for the owner's pull request: the macOS checks run on the owner's Mac, at \
-          a push and at landing; nothing here confirms either."
+          landing, and at a push all but the long tests; nothing here confirms either."
             exit 0
           fi
           test "$RESULT" = success
