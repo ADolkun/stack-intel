@@ -645,7 +645,8 @@ def test_run_on_literal(token: str, word: str, literal: str | None) -> None:
 def test_a_missing_literal_is_a_finding_though_git_ignored_the_longer_text(tmp_path: Path) -> None:
     files = {
         "docs/a.md": """Run `python -c 'print(open(".vscode/settings.json"))["k"]'`.\n""",
-        ".gitignore": ".vscode/*\n!.vscode/settings.json\n",
+        ".gitignore": ".vscode/*\n!.vscode/settings.json\n!.vscode/extensions.json\n",
+        ".vscode/extensions.json": "{}",
     }
     found = refs(build(tmp_path, files), kind="path")
     assert [(r.status, r.target) for r in found] == [("missing", ".vscode/settings.json")]
