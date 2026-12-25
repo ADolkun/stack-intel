@@ -48,9 +48,11 @@ no static analysis to compare with, so the check does not run on one;
 from __future__ import annotations
 
 import argparse
+import ast
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -247,17 +249,37 @@ class Listed:
     row: Node
     site: Site  # the registering call
     unresolved: bool  # the analysis reported ``unresolved_route_path`` there
+    calls: tuple[Site, ...] = ()  # the calls the registering one runs in, innermost first
+    loop: Site | None = None  # the outermost loop around any of those calls
 
 
-def listed_routes(di: Mapping[str, Any], registered: Sequence[Site]) -> list[Listed]:
-    """``registered`` holds the registering call of each route of ``di``, in dispatch order."""
+_LOOPS = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def listed_routes(
+    repo_root: Path, di: Mapping[str, Any], registered: Sequence[tuple[Site, tuple[Site, ...]]]
+) -> list[Listed]:
+    """``registered`` holds the registering call of each route of ``di`` and the calls it runs in, in
+    dispatch order.
+    """
     unresolved = {
         (lim["file"], lim["line"]) for lim in di["analysis_limitations"] if lim["kind"] == "unresolved_route_path"
     }
+    spans: dict[str, list[tuple[int, int]]] = {}
+
+    def loop_of(chain: Sequence[Site]) -> Site | None:
+        for file, line in reversed(chain):
+            if file not in spans:
+                tree = ast.parse((repo_root / file).read_bytes())
+                spans[file] = [(n.lineno, n.end_lineno or n.lineno) for n in ast.walk(tree) if isinstance(n, _LOOPS)]
+            if around := [start for start, end in spans[file] if start <= line <= end]:
+                return (file, min(around))
+        return None
+
     rows = sorted(di["routes"], key=lambda r: r.get("order", 0))
     return [
-        Listed(row, site, site in unresolved)
-        for row, site in zip(rows, registered, strict=True)
+        Listed(row, site, site in unresolved, calls, loop_of((site, *calls)))
+        for row, (site, calls) in zip(rows, registered, strict=True)
         if row.get("mount") == "conditional" or site in unresolved
     ]
 
@@ -271,15 +293,31 @@ def _deciding_sites(row: Node) -> list[Site]:
 
 def watched_sites(listed: Iterable[Listed]) -> list[Site]:
     """The lines the runtime has to report on to explain ``listed``."""
-    return sorted({site for item in listed for site in (item.site, *_deciding_sites(item.row))})
+    return sorted({site for item in listed for site in (item.site, *item.calls, *_deciding_sites(item.row))})
+
+
+def _did_not_run(item: Listed, unran: AbstractSet[Site]) -> list[Site]:
+    """The lines that did not run among those ``item``'s registration needs, when it is conditional."""
+    if item.row.get("mount") != "conditional":
+        return []
+    return [site for site in dict.fromkeys((*_deciding_sites(item.row), *item.calls)) if site in unran]
 
 
 def _fits(item: Listed, route: Node) -> bool:
-    """Whether the runtime ``route`` can be one that the listed route's registering call made: its path is
-    the analyzed prefix and the path the call gave, and its handler the listed one.
+    """Whether the listed route's registering call, reached through the calls the analysis followed, made
+    the runtime ``route``: its path is the analyzed prefix and the path the call gave, and its handler the
+    listed one. Frames further out than the analyzed calls are modules importing modules.
     """
     row, made = item.row, route.get("registration")
-    if made is None or list(item.site) not in [list(site) for site in made["at"]]:
+    if made is None:
+        return False
+    chain = (item.site, *item.calls)
+    stack = made["stack"]
+    if len(stack) < len(chain) or not all(caller[3] for caller in stack[len(chain) :]):
+        return False
+    if not all(
+        file == caller[0] and caller[1] <= line <= caller[2] for (file, line), caller in zip(chain, stack, strict=False)
+    ):
         return False
     path = row["path"]
     if item.unresolved:
@@ -293,50 +331,66 @@ def _fits(item: Listed, route: Node) -> bool:
 
 
 def _call(made: Mapping[str, Any]) -> tuple[Any, ...]:
-    return (tuple(tuple(site) for site in made["at"]), made["path"])
+    """What tells one registering call, and the path it gave, from another."""
+    return (tuple(tuple(caller) for caller in made["stack"]), made["path"])
 
 
 def _standing(runtime: Mapping[str, Any], listed: Sequence[Listed]) -> dict[int, list[Listed]]:
-    """For each runtime route (by index) the listed rows that may stand for it.
-
-    Listed rows that read the same stand for no more call stacks than there are of them, so a call the
-    analysis did not see is not taken for one it did. Nor is a route served more often than its call
-    registered it.
+    """For each runtime route (by index) the listed rows that may stand for it. A route served more often
+    than its call registered it was included in a way the analysis did not see: none stands for it.
     """
     routes = runtime["routes"]
     registered = Counter((_call(made), made["method"]) for made in runtime.get("registrations") or ())
     served = Counter((_call(r["registration"]), r["method"], r["path"]) for r in routes if "registration" in r)
-    alike: dict[tuple[Any, ...], list[Listed]] = defaultdict(list)
-    for item in listed:
-        alike[(item.site, item.row["method"], item.row["kind"], item.row["path"], item.row["handler_id"])].append(item)
-    out: dict[int, list[Listed]] = defaultdict(list)
-    for items in alike.values():
-        fitting = [(k, route) for k, route in enumerate(routes) if _fits(items[0], route)]
-        stacks = {tuple(map(tuple, route["registration"]["stack"])) for _, route in fitting}
-        if len(stacks) > len(items):
+    out: dict[int, list[Listed]] = {}
+    for k, route in enumerate(routes):
+        if (made := route.get("registration")) is None:
             continue
-        for k, route in fitting:
-            call = _call(route["registration"])
-            if served[(call, route["method"], route["path"])] <= registered[(call, route["method"])]:
-                out[k].extend(items[: len(stacks)])
+        call = _call(made)
+        if served[(call, route["method"], route["path"])] <= registered[(call, route["method"])]:
+            out[k] = [item for item in listed if _fits(item, route)]
+    return out
+
+
+def _methods_lost(runtime: Mapping[str, Any]) -> list[fastapi_oracle.Difference]:
+    """A registering call whose route is served, but not by every method it was registered with."""
+    served: dict[tuple[Any, ...], set[str]] = defaultdict(set)
+    for route in runtime["routes"]:
+        if "registration" in route:
+            served[_call(route["registration"])].add(route["method"])
+    out: list[fastapi_oracle.Difference] = []
+    for made in runtime.get("registrations") or ():
+        methods = served.get(_call(made))
+        if made["at"] and methods is not None and made["method"] not in methods:
+            file, line = made["at"][0]
+            text = f"{made['path']}: {file}:{line} registers {made['method']}, which the route does not serve"
+            out.append(fastapi_oracle.Difference("route_missing", None, text))
     return out
 
 
 def _reordered(
-    runtime_rows: Mapping[Any, Node], analyzer_rows: Mapping[Any, Node], stood: Mapping[Any, Node]
+    runtime_rows: Mapping[Any, Node],
+    analyzer_rows: Mapping[Any, Node],
+    stood: Mapping[Any, Listed],
+    listed: Sequence[Listed],
 ) -> list[fastapi_oracle.Difference]:
-    """A route a listed row stands for is served on the same side of every other route as that row is."""
-    position = {key: k for k, key in enumerate(runtime_rows)}
-    fixed = [
-        (position[key], row["order"])
-        for key, row in analyzer_rows.items()
-        if key in position and row.get("mount") != "conditional"
-    ]
-    for key, row in stood.items():
-        if any((position[key] < at) != (row["order"] < order) for at, order in fixed):
-            method, path, _ = key
-            text = f"{method} {path}: not served in the order its registering call has among the other routes"
-            return [fastapi_oracle.Difference("order_mismatch", None, text)]
+    """A route a listed row stands for is served on the same side of every other route as that row is,
+    save the routes of the same loop, which interleave.
+    """
+    loops = {id(item.row): item.loop for item in listed}
+    served: list[tuple[Any, int, Site | None]] = []
+    for key in runtime_rows:
+        row = stood[key].row if key in stood else analyzer_rows.get(key)
+        if row is not None:
+            served.append((key, row["order"], loops.get(id(row))))
+    for k, (key, order, loop) in enumerate(served):
+        if key not in stood:
+            continue
+        for j, (_, other, other_loop) in enumerate(served):
+            if other != order and (loop is None or loop != other_loop) and (k < j) != (order < other):
+                method, path, _ = key
+                text = f"{method} {path}: not served in the order its registering call has among the other routes"
+                return [fastapi_oracle.Difference("order_mismatch", None, text)]
     return []
 
 
@@ -361,7 +415,8 @@ def classify(runtime: Mapping[str, Any], di: Mapping[str, Any], listed: Sequence
     route in ``listed`` registered is compared with that route.
     """
     unran = {(file, line) for file, line in runtime.get("unran") or ()}
-    skipped = [item.row for item in listed if unran.intersection(_deciding_sites(item.row))]
+    did_not_run = [(item.row, lines) for item in listed if (lines := _did_not_run(item, unran))]
+    skipped = [row for row, _ in did_not_run]
     kept = {**di, "routes": [row for row in di["routes"] if row not in skipped]}
     runtime_rows = fastapi_oracle.keyed(runtime["routes"])
     analyzer_rows = fastapi_oracle.keyed(sorted(kept["routes"], key=lambda r: r.get("order", 0)))
@@ -405,14 +460,14 @@ def classify(runtime: Mapping[str, Any], di: Mapping[str, Any], listed: Sequence
             out.append(Classified(difference, reason))
         else:
             out.append(_classified(difference, runtime_row, analyzer_row, di))
-    rows = {key: item.row for key, item in stood.items()}
-    out.extend(Classified(d, None) for d in _reordered(runtime_rows, analyzer_rows, rows))
+    out.extend(Classified(d, None) for d in _reordered(runtime_rows, analyzer_rows, stood, listed))
+    out.extend(Classified(d, None) for d in _methods_lost(runtime))
     for made in runtime.get("lost") or ():
         file, line = made["at"][0]
         text = f"{made['path']}: registered at {file}:{line}, then taken out of its router"
         out.append(Classified(fastapi_oracle.Difference("route_missing", None, text), None))
-    for row in skipped:
-        where = ", ".join(f"{file}:{line}" for file, line in _deciding_sites(row) if (file, line) in unran)
+    for row, lines in did_not_run:
+        where = ", ".join(f"{file}:{line}" for file, line in lines)
         difference = fastapi_oracle.Difference("route_extra", None, f"{row['method']} {row['path']}")
         out.append(Classified(difference, f"the branch or loop that registers it did not run ({where})"))
     return out
@@ -520,7 +575,9 @@ def run(args: argparse.Namespace, context: Context) -> int:
         python = runner.interpreter(args.python, backend.capture, repo_root)
         env_file = args.env_file.expanduser().resolve() if args.env_file is not None else None
         listed = listed_routes(
-            di, [(r.registered_file, r.registered_line) for r in sorted(model.routes, key=lambda r: r.order)]
+            repo_root,
+            di,
+            [((r.registered_file, r.registered_line), r.calls) for r in sorted(model.routes, key=lambda r: r.order)],
         )
         watch = [argument for file, line in watched_sites(listed) for argument in ("--watch", f"{file}:{line}")]
         runtime = runner.run_oracle(

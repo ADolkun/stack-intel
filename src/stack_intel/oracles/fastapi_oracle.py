@@ -215,11 +215,20 @@ _REGISTRATION = "_stack_intel_registration"
 _Site = tuple[str, int]
 
 
+class _Caller(NamedTuple):
+    """One repository frame of a registration's stack."""
+
+    file: str
+    start: int  # the lines of the call it is in
+    end: int
+    module: bool  # a module's own code, not a function's or a class's
+
+
 class _Registration(NamedTuple):
     """How one route was registered, as far as ``--watch`` asks."""
 
     at: tuple[_Site, ...]  # the watched lines of the registering call: the innermost repository frame
-    stack: tuple[_Site, ...]  # every repository frame below it, which tells one caller of a helper from another
+    stack: tuple[_Caller, ...]  # the repository frames, innermost first
     path: str  # as registered: the router's prefix and each include's go in front of it
 
 
@@ -285,15 +294,17 @@ class _Watched:
 
     def registration(self, frame: types.FrameType | None, path: str) -> _Registration:
         """The registration made by the calls on the stack from ``frame`` down."""
-        at: tuple[_Site, ...] = ()
-        stack: list[_Site] = []
+        stack: list[_Caller] = []
         while frame is not None:
             if (file := self._relative(frame.f_code.co_filename)) is not None:
-                if not stack:
-                    start, end = _instruction_lines(frame)
-                    at = tuple((file, line) for line in sorted(self.lines.get(file, ())) if start <= line <= end)
-                stack.append((file, frame.f_lineno))
+                start, end = _instruction_lines(frame)
+                stack.append(_Caller(file, start, end, frame.f_code.co_name == "<module>"))
             frame = frame.f_back
+        at = tuple(
+            (stack[0].file, line)
+            for line in sorted(self.lines.get(stack[0].file, ()) if stack else ())
+            if stack[0].start <= line <= stack[0].end
+        )
         return _Registration(at, tuple(stack), path)
 
     def lost(self) -> list[_Registration]:

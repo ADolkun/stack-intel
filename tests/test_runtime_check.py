@@ -664,11 +664,62 @@ REAL_DIFFERENCES = {
 }
 
 
-@pytest.mark.parametrize("body", REAL_DIFFERENCES.values(), ids=list(REAL_DIFFERENCES))
-def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, body: str) -> None:
-    append_to_main(repo, LOOPED + body)
+EXPECTED = {
+    "one of two includes lost": "/v2",
+    "one route of the loop lost": "then taken out of its router",
+    "an include the analysis missed": "! GET /admin/a",
+    "a second include at the same path": "! GET /a #2",
+    "a prefix that only extends the analyzed one": "! GET /api-internal/a",
+    "another call through the same helper": "! GET /secret",
+    "the order changed": "! GET /b: not served in the order",
+    "the tracer put aside while a branch registers": "then taken out of its router",
+    "a mount before the loop on the router": "! GET /hidden",
+    "a call through a helper a branch also uses": "! GET /secret",
+    "a catch-all moved behind another loop": "order_mismatch: 1",
+    "two uses of a helper swapped": "order_mismatch: 1",
+    "an unseen include of one of two routers of a helper": "! GET /health #2",
+    "a method taken off one route of a loop": "registers POST",
+}
+REAL_DIFFERENCES |= {
+    "a call through a helper a branch also uses": (
+        "def proxy(path):\n    app.add_api_route(path, alive)\n\n"
+        'for path in ("/a", "/b"):\n    proxy(path)\n'
+        'if os.environ.get("DEBUG"):\n    for path in ("/debug",):\n        proxy(path)\n'
+        'HOOKS = {"p": proxy}\nHOOKS["p"]("/secret")\n'
+    ),
+    "a catch-all moved behind another loop": (
+        "def anything(name: str) -> str:\n    return name\n\n"
+        'for path in ("/{name}",):\n    app.add_api_route(path, anything)\n'
+        + ON_THE_APP
+        + "app.router.routes.reverse()\n"
+    ),
+    "two uses of a helper swapped": (
+        "def add(path):\n    app.add_api_route(path, alive)\n\n"
+        'for path in ("/a",):\n    add(path)\n'
+        '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n'
+        'for path in ("/c",):\n    add(path)\n'
+        "routes = app.router.routes\nroutes[-3], routes[-1] = routes[-1], routes[-3]\n"
+    ),
+    "an unseen include of one of two routers of a helper": (
+        "def register(target):\n"
+        '    for path in ("/health",):\n        target.add_api_route(path, alive)\n\n'
+        "public, internal = APIRouter(), APIRouter()\nregister(public)\nregister(internal)\n"
+        "app.include_router(public)\nfor found in [public] * 1:\n    app.include_router(found)\n"
+        'app.include_router(internal, prefix="/internal")\n'
+    ),
+    "a method taken off one route of a loop": (
+        'for path in ("/a", "/b"):\n    app.add_api_route(path, alive, methods=["GET", "POST"])\n'
+        'app.router.routes[-1].methods.discard("POST")\n'
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(REAL_DIFFERENCES))
+def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, name: str) -> None:
+    append_to_main(repo, "import os\n" + LOOPED + REAL_DIFFERENCES[name])
     code, out, err = run_cli(repo)
     assert code == 1, out + err
+    assert EXPECTED[name] in out
 
 
 @pytest.mark.parametrize(
@@ -682,11 +733,37 @@ def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, body: str) ->
             'app.include_router(sub, prefix="/sub")\n'
         ),
         '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n' + ON_THE_APP,
+        (
+            "def add(path):\n    app.add_api_route(path, alive)\n\n"
+            'for path in ("/a", "/b"):\n    add(path)\n'
+            '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n'
+            'for path in ("/c", "/d"):\n    add(path)\n'
+        ),
+        (
+            "def add(path):\n    app.add_api_route(path, alive)\n\n"
+            'add("/one")\nfor path in ("/a", "/b"):\n    add(path)\n'
+        ),
+        (
+            "def add(path):\n    app.add_api_route(path, alive)\n\n"
+            'add("/one")\nif os.environ.get("DEBUG"):\n    add("/debug")\n'
+        ),
+        (
+            'for path in ("/a", "/b"):\n'
+            '    app.add_api_route(path, alive)\n    app.add_api_route(path, alive, methods=["POST"])\n'
+        ),
     ],
-    ids=["a router included twice", "a helper called twice", "a catch-all before the loop"],
+    ids=[
+        "a router included twice",
+        "a helper called twice",
+        "a catch-all before the loop",
+        "a helper used in two loops around a catch-all",
+        "a helper called plainly and in a loop",
+        "a helper also called under an untaken branch",
+        "two registrations in one loop",
+    ],
 )
 def test_loops_shared_by_routers_and_helpers_are_explained(repo: Path, body: str) -> None:
-    append_to_main(repo, LOOPED + body)
+    append_to_main(repo, "import os\n" + LOOPED + body)
     code, out, err = run_cli(repo)
     assert code == 0, out + err
 
