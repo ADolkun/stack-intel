@@ -289,7 +289,8 @@ def groups(repo: Path, sha: str, before: str, event: str = "push") -> set[str]:
     """The concurrency groups that the jobs of a run on main join."""
     found: set[str] = set()
     for job in JOBS.values():
-        if "concurrency" not in job:
+        # A queue keeps every job waiting, and without cancel-in-progress stops none that runs.
+        if "concurrency" not in job or job["concurrency"].get("queue") == "max":
             continue
         group = job["concurrency"]["group"]
         if "needs.macos-group.outputs.key" in group:
@@ -334,13 +335,29 @@ def test_a_push_that_ends_above_the_version_change_keeps_its_own_group(repo: Pat
     assert not groups(repo, head, before) & groups(repo, later, head)
 
 
-@pytest.mark.parametrize("before", ["", "0" * 40], ids=["a-run-by-hand", "a-new-branch"])
+@pytest.mark.parametrize("before", ["", "0" * 40, "1" * 40], ids=["a-run-by-hand", "a-new-branch", "not-fetched"])
 def test_without_a_commit_before_the_push_a_release_is_still_told_apart(before: str, repo: Path) -> None:
     previous = commit(repo, "1.0", "work")
     release = commit(repo, "1.1", "release")
     later = commit(repo, "1.1", "more work")
 
     assert not groups(repo, release, before, "workflow_dispatch") & groups(repo, later, previous)
+
+
+def test_a_commit_whose_version_cannot_be_read_gets_a_group_of_its_own(repo: Path) -> None:
+    before = commit(repo, "1.0", "work")
+    (repo / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    subprocess.run(["git", "rm", "-q", "--cached", "pyproject.toml"], cwd=repo, check=True)
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", *author, "commit", "-qm", "gone"], cwd=repo, check=True)
+    head = ["git", "rev-parse", "HEAD"]
+    gone = subprocess.run(head, cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+
+    assert macos_group_key(repo, gone, before, "push") == f"refs/heads/main-{gone}"
+
+
+def test_the_group_jobs_run_in_the_order_of_the_pushes_and_cancel_none() -> None:
+    assert JOBS["macos-group"]["concurrency"] == {"group": "macos-group-${{ github.ref }}", "queue": "max"}
 
 
 def test_a_pull_request_keeps_the_group_of_its_ref(repo: Path) -> None:

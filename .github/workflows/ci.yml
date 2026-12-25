@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 # A newer push to a pull request cancels its older run. Every other run has a group of its own, so a push to main starts
-# at once, and only the macOS jobs of the older run are cancelled, by the groups of those jobs.
+# at once, and only the macOS jobs of the older run are cancelled, by the groups of those jobs; a release commit's never.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -297,6 +297,11 @@ jobs:
       || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # One at a time, in the order of the pushes, so that no older run joins a macOS group after a newer one and cancels
+    # it. This queue cancels nothing.
+    concurrency:
+      group: macos-group-${{ github.ref }}
+      queue: max
     outputs:
       key: ${{ steps.key.outputs.key }}
     steps:
