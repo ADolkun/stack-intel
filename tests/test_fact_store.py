@@ -1281,9 +1281,9 @@ atexit.register(report)
 """
 
 # What a step may touch, which is the same on every machine: the rows of 256 KiB at this test's 9 KB each,
-# and 1 MiB of pages.
+# and 1 MiB of pages with the pointer-map page that can go with them.
 STEP_ROWS = 30
-STEP_PAGES = 256
+STEP_PAGES = 257
 # "Well under the busy timeout": the step limits keep a step's work to about a millisecond of CPU time,
 # while steps without them take a quarter to a third of it here, on this test's 30 MB of excess.
 WORK_CPU_S = fact_store.BUSY_TIMEOUT_S / 5
@@ -1296,8 +1296,8 @@ HANG_S = 30
 def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: Path) -> None:
     """At a cap of 20 MB with 30 MB beyond it, rows the size of the real
     store's average and two other writers, every trim step deletes at most
-    ``STEP_ROWS`` rows or gives back at most ``STEP_PAGES`` pages, its work
-    under the write lock takes in the median at most a fifth of
+    ``STEP_ROWS`` rows or gives back at most ``STEP_PAGES`` pages, the work of
+    a delete and of a release under the write lock takes in the median at most a fifth of
     ``BUSY_TIMEOUT_S`` in CPU time, and with its commit a step holds the lock,
     in the median, within three times what a 1 MiB write takes on this machine.
 
@@ -1347,7 +1347,13 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     deleted, released = measured["deleted"], measured["released"]
     assert 0 < max(deleted) <= STEP_ROWS, deleted
     assert 0 < max(released) <= STEP_PAGES, released
-    assert statistics.median(work_cpu) < WORK_CPU_S, work_cpu
+    # Apart: a release takes far less, and would hide deletes that take too long in a median of both.
+    for kind, times in {
+        "delete": [cpu for cpu, rows in zip(work_cpu, deleted, strict=True) if rows],
+        "release": [cpu for cpu, rows in zip(work_cpu, deleted, strict=True) if not rows],
+    }.items():
+        print(f"{kind} steps: {len(times)}, CPU median {statistics.median(times) * 1000:.1f} ms")
+        assert statistics.median(times) < WORK_CPU_S, (kind, times)
     assert max(work) < HANG_S, "a trim step's work hung"
     assert statistics.median(holds) <= 3 * reference + 0.002, (holds, measured["reference"])
     assert max(holds) < HANG_S, "a trim step hung"
