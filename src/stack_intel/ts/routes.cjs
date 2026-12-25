@@ -4436,12 +4436,7 @@ class RoutesAnalyzer {
     return ts.isNewExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "Request" && Boolean(expr.arguments?.length);
   }
 
-  // requestIn of `call`, and where no config names them, a request of axios or ky.
-  async clientRequestIn(call) {
-    const known = await this.requestIn(call);
-    return known && known.spec !== UNRESOLVED ? known : this.packageRequest(call);
-  }
-
+  // A request of axios or ky where no config names them.
   async packageRequest(call) {
     const ts = this.ts;
     let root = unwrap(ts, call.expression);
@@ -4495,7 +4490,8 @@ class RoutesAnalyzer {
     };
     for (const call of this.fileFacts(fn.getSourceFile()).calls) {
       if (call.pos < fn.pos || call.end > fn.end) continue;
-      const known = await this.clientRequestIn(call);
+      let known = await this.requestIn(call);
+      if (!known || known.spec === UNRESOLVED) known = await this.packageRequest(call);
       if (known) {
         // Of `...args`, only all of them handed on say which is the URL and which the init.
         if (url.dotDotDotToken) {
@@ -5885,14 +5881,16 @@ class RoutesAnalyzer {
         if (handed) uses.sets.push(this.setAt(handed, null, false));
         for (const call of this.fileFacts(fn.getSourceFile()).calls) {
           if (call.pos < fn.pos || call.end > fn.end) continue;
-          // A function of the program may do more than the request it passes on, so it is read first.
-          const through = (await this.knownClientCall(call)) ? null : await this.helperClientRequest(call, k, spec);
-          if (through && !through.known) {
-            const set = through.unread ? this.unreadSet(call) : this.setAt(call, through.sends, false);
-            use(this.within({ holders: [], sets: [set] }, await this.reachedWhen(call, fn, k, property)));
-            continue;
+          let known = await this.requestIn(call);
+          if (!known || known.spec === UNRESOLVED) {
+            const through = await this.helperClientRequest(call, k, spec);
+            if (through && !through.known) {
+              const set = through.unread ? this.unreadSet(call) : this.setAt(call, through.sends, false);
+              use(this.within({ holders: [], sets: [set] }, await this.reachedWhen(call, fn, k, property)));
+              continue;
+            }
+            known = through?.known || (await this.packageRequest(call));
           }
-          const known = through?.known || (await this.clientRequestIn(call));
           if (!known) continue;
           let made = await this.initUseOfCall(known.call, known, k, spec);
           // A helper's request with its URL that is no reading of its init may send anything.
