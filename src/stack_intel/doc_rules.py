@@ -1041,10 +1041,10 @@ def _subscript(token: str, quote: int) -> bool:
 
 
 def _literal_words(token: str) -> list[str]:
-    """``token`` cut at the string literals it holds, as code writes them: each literal's contents and
-    the text between them, in order. The path a literal holds ends with it, so the brackets and quotes
-    after it are not read as a glob, while a path written unquoted beside one (``ls src/a.py,"b.py"``)
-    is still read.
+    """``token`` cut at the string literals it holds, as code writes them: each literal's contents, read
+    in turn for the literals of the code it holds, and the text between them, in order. The path a literal
+    holds ends with it, so the brackets and quotes after it are
+    not read as a glob, while a path written unquoted beside one (``ls src/a.py,"b.py"``) is still read.
     """
     words: list[str] = []
     start = index = 0
@@ -1055,7 +1055,8 @@ def _literal_words(token: str) -> list[str]:
             if close > 0 and (close + 1 == len(token) or token[close + 1] in _LITERAL_FOLLOWERS):
                 words.append(token[start:index])
                 if not _subscript(token, index):
-                    words.append(token[index + 1 : close])
+                    # At most three deep: a literal cannot hold its own quote.
+                    words += _literal_words(token[index + 1 : close])
                 start = index = close + 1
                 continue
         index += 1

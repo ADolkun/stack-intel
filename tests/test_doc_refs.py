@@ -552,6 +552,7 @@ def test_dot_slash_in_a_fence_is_not_doc_relative(tmp_path: Path) -> None:
         ("(backend/app.py)", "span", ["backend/app.py"]),
         ('open(".github/mcp.json"))["mcpServers"]', "fence", [".github/mcp.json", "))["]),
         ('labels["app/menu.title"]', "span", ["labels["]),
+        ('\'print(load(open("a/b.json"))["servers"])\')"', "command", ["a/b.json", "))["]),
         ('["src/a.py"][0]', "span", ["src/a.py", "][0"]),
         ('subprocess.run(["cat","src/a.py"])', "fence", ["cat", "src/a.py"]),
         ('"$dir"/x.py', "fence", ['$dir"/x.py']),
@@ -565,6 +566,36 @@ def test_dot_slash_in_a_fence_is_not_doc_relative(tmp_path: Path) -> None:
 )
 def test_path_tokens(text: str, form: Any, tokens: list[str]) -> None:
     assert path_tokens(text, form) == tokens
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        """Run `add x "$(python -c 'print(load(open("{path}"))["servers"]["x"])')"`.""",
+        """```sh\npython -c 'print(open("{path}"))["servers"]'\n```""",
+    ],
+)
+def test_a_literal_inside_a_literal_names_only_its_path(tmp_path: Path, markdown: str) -> None:
+    docs = {"docs/a.md": markdown.replace("{path}", ".github/mcp.json") + "\n"}
+    found = refs(build(tmp_path / "there", {**docs, ".github/mcp.json": "{}"}), kind="path")
+    assert [(r.status, r.target) for r in found] == [("ok", ".github/mcp.json")]
+
+    docs = {"docs/a.md": markdown.replace("{path}", ".github/gone.json") + "\n"}
+    found = refs(build(tmp_path / "gone", {**docs, ".github/mcp.json": "{}"}), kind="path")
+    assert [(r.status, r.target) for r in found] == [("missing", ".github/gone.json")]
+
+
+@pytest.mark.parametrize(
+    ("markdown", "path"),
+    [
+        ("A copy of this repo's `standards/gate/`, never edited.", "standards/gate/"),
+        ("The pre-push script it names, `.lefthook/pre-push/doc-check`:", ".lefthook/pre-push/doc-check"),
+    ],
+)
+def test_a_path_the_checkout_does_not_hold_stays_stale(tmp_path: Path, markdown: str, path: str) -> None:
+    held = {"standards/ci.md": "# CI\n", ".lefthook/pre-commit/format": "true\n"}
+    found = refs(build(tmp_path, {**held, "docs/a.md": markdown + "\n"}), kind="path")
+    assert [(r.status, r.target) for r in found] == [("missing", path.rstrip("/"))]
 
 
 def test_split_path_token_strips_suffixes() -> None:
