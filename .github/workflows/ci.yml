@@ -43,6 +43,18 @@ jobs:
 
       - run: uv sync --locked
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/stack-intel-corpus/repos
+          key: corpus-${{ hashFiles('tests/corpus/corpus.toml') }}
+
+      # Pinned public repositories. `--base` is left out off a pull request, where everything is judged.
+      - name: Corpus
+        timeout-minutes: 3
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run --locked python scripts/corpus.py ${BASE_REF:+--base "origin/$BASE_REF"}
+
       # The list is the `check` group of lefthook.yml, which the pre-push hook runs too; it holds `stack-intel doc-check`.
       # With a token zizmor adds the online audits (impostor commits, known-vulnerable actions).
       - name: Check

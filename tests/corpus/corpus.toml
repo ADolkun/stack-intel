@@ -1,0 +1,70 @@
+# Public repositories, each pinned, that `scripts/corpus.py` reads. <name>.txt holds what it read.
+
+[[repository]]
+name = "founder-control-room"
+url = "https://github.com/jussray/founder-control-room"
+commit = "f4d98439ce7146d42699ffd4f19ec0593041c3f1"
+why = "The most route rows: plain JavaScript pages that call the backend through a wrapper of their own, which init proposes."
+tsconfig = "tsconfig.json"
+
+[[repository]]
+name = "nabla-site"
+url = "https://github.com/AlbanAndrieu/nabla-site-alban"
+commit = "f6a532842d0fc8dc01371ff419a9bd95341e94e9"
+why = "Route rows and route diagnostics from scripts and a TypeScript app, beside many docs findings."
+tsconfig = "tsconfig.json"
+
+[[repository]]
+name = "visual-brainstorm"
+url = "https://github.com/MakingThingsWorkToronto/visual-brainstorm"
+commit = "1a92e7a1dfbdcf205ae0115446a14fdd203e1aef"
+why = "Many calls whose URL cannot be read, so a diagnostic that goes missing or appears is seen."
+tsconfig = "tsconfig.json"
+
+[[repository]]
+name = "satori"
+url = "https://github.com/MetcalfSolutions/Satori"
+commit = "3f4d784c0589dad32660e618cd585d869fc3e91b"
+why = "A JavaScript frontend with no tsconfig and one wrapper to propose."
+
+[[repository]]
+name = "gym-tracker"
+url = "https://github.com/Pilau24/gym-tracker"
+commit = "d7d9199c911cc8a94cd049672458358305cf24c0"
+why = "A small app whose calls are all read, so any lost row or changed method stands out."
+tsconfig = "tsconfig.json"
+
+[[repository]]
+name = "pi-badger-integration"
+url = "https://github.com/Arasz/pi-badger-integration"
+commit = "53728b04ec1b7c30aaadcf166bf274d56e8657dd"
+why = "Docs that cut commands short in prose, and hundreds of docs findings."
+tsconfig = "tsconfig.json"
+
+[[repository]]
+name = "stock-checker"
+url = "https://github.com/gracefullight/stock-checker"
+commit = "faa15d57d4fd1d5c386df61eaddd73d7f361160a"
+why = "A monorepo that calls an axios instance, with agent files that quote commands."
+tsconfig = "tsconfig.json"
+
+[[repository]]
+name = "vite"
+url = "https://github.com/vitejs/vite"
+commit = "f6409546af8c321e4c70bd8dbe2fa5391a529981"
+why = "A VitePress docs site: root-relative links, page names without an extension, the site's own anchors."
+root = "packages/vite"
+tsconfig = "packages/vite/tsconfig.json"
+
+[[repository]]
+name = "starlight"
+url = "https://github.com/withastro/starlight"
+commit = "29c3c9d857ec83f49298e599e3ef2cfb89b2a924"
+why = "An Astro Starlight docs site, whose links and pages differ from GitHub's."
+tsconfig = "tsconfig.json"
+
+[[repository]]
+name = "just"
+url = "https://github.com/casey/just"
+commit = "ef763dab5ee905a8dca8873239a91831fbbdf43d"
+why = "A long README of just commands, recipes, anchors and raw HTML."

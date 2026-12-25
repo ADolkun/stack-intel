@@ -1,0 +1,13 @@
+# https://github.com/withastro/starlight at 29c3c9d857ec83f49298e599e3ef2cfb89b2a924
+
+[route rows: 0]
+
+[route diagnostics: 2]
+docs/grammars/generate.mjs:24 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(url)
+tsconfig.json:0 read_failed tsconfig.json: File 'astro/tsconfigs/strictest' not found.
+
+[proposed wrappers: 0]
+
+[docs findings: 0]
+
+[docs diagnostics: 0]

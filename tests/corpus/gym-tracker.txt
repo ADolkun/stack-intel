@@ -1,0 +1,28 @@
+# https://github.com/Pilau24/gym-tracker at d7d9199c911cc8a94cd049672458358305cf24c0
+
+[route rows: 15]
+app/login/page.tsx:37 POST /api/auth/login/options (fetch)
+app/login/page.tsx:55 POST /api/auth/login/verify (fetch)
+app/register/page.tsx:48 POST /api/auth/register/options (fetch)
+app/register/page.tsx:65 POST /api/auth/register/verify (fetch)
+components/add-passkey-button.tsx:47 POST /api/auth/register/options (fetch)
+components/add-passkey-button.tsx:64 POST /api/auth/register/verify (fetch)
+components/image-uploader.tsx:71 POST /api/upload/image (fetch)
+components/logout-button.tsx:19 POST /api/auth/logout (fetch)
+components/passkey-list.tsx:42 DELETE /api/auth/passkeys/{encodeURIComponent(credentialId)} (fetch)
+components/profile-hero.tsx:119 PATCH /api/account/profile (fetch)
+components/profile-hero.tsx:162 POST /api/upload/image (fetch)
+components/profile-settings.tsx:44 PATCH /api/account/profile (fetch)
+components/profile-showcase/index.tsx:241 PUT /api/profile/widgets (fetch)
+components/sign-out-all-button.tsx:19 POST /api/auth/logout/all (fetch)
+components/site-menu.tsx:61 POST /api/auth/logout (fetch)
+
+[route diagnostics: 0]
+
+[proposed wrappers: 0]
+
+[docs findings: 2]
+.github/mcp.json:1 agent invalid .github/mcp.json
+.mcp.json:2 agent invalid servers
+
+[docs diagnostics: 0]

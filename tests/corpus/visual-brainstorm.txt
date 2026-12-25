@@ -1,0 +1,131 @@
+# https://github.com/MakingThingsWorkToronto/visual-brainstorm at 1a92e7a1dfbdcf205ae0115446a14fdd203e1aef
+
+[route rows: 22]
+apps/studio/src/App.tsx:301 GET /api/logs (fetch)
+apps/studio/src/App.tsx:309 GET /api/decision-tree/{encodeURIComponent(id)} (fetch)
+apps/studio/src/App.tsx:352 POST /api/command (fetch)
+apps/studio/src/App.tsx:389 POST /api/artifact-chat (fetch)
+apps/studio/src/App.tsx:411 POST /api/board-draft (fetch)
+apps/studio/src/App.tsx:612 POST /api/pinned (fetch)
+apps/studio/src/App.tsx:631 POST /api/artifact-verdict (fetch)
+apps/studio/src/App.tsx:659 POST /api/artifact-notes (fetch)
+apps/studio/src/App.tsx:674 GET /api/discussions (fetch)
+apps/studio/src/App.tsx:700 GET /api/discussions/{encodeURIComponent(id)} (fetch)
+apps/studio/src/App.tsx:913 POST /api/session-theme (fetch)
+apps/studio/src/components/ArtifactFullscreen.tsx:350 GET /api/artifact-svg/{encodeURIComponent(fetchSlug)}.svg (fetch)
+apps/studio/src/components/FlywheelGauge.tsx:39 GET /api/retro (fetch)
+apps/studio/src/components/ModelScoreboard.tsx:63 GET /api/model-stats (fetch)
+apps/studio/src/components/PalettePicker.tsx:120 POST /api/session-theme (fetch)
+apps/studio/src/components/PalettePicker.tsx:139 POST /api/themes (fetch)
+apps/studio/src/components/TargetRepoPicker.tsx:28 POST /api/target-repo (fetch)
+apps/studio/src/lib/client-log.ts:21 POST /api/client-log (fetch)
+apps/studio/src/lib/commands.ts:18 POST /api/command (fetch)
+apps/studio/src/lib/useBridge.ts:219 POST /api/respond (fetch)
+apps/studio/src/lib/useBridge.ts:236 POST /api/concierge (fetch)
+apps/studio/src/lib/useBridge.ts:248 POST /api/gallery-pick (fetch)
+
+[route diagnostics: 86]
+scripts/human-sim-archived.mjs:250 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-boardchat.mjs:140 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-boardchat.mjs:176 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/health`)
+scripts/human-sim-boardchat.mjs:76 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-boardchat.mjs:91 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-killreplace.mjs:154 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-killreplace.mjs:158 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-livechat.mjs:135 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-livechat.mjs:199 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-mindchat.mjs:159 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim-mindchat.mjs:178 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/health`)
+scripts/human-sim-mindchat.mjs:58 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim.mjs:774 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim.mjs:806 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim.mjs:898 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/human-sim.mjs:939 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/state`)
+scripts/latency-profile.mjs:119 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`${base}/api/respond`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ boardId, selectedOptionIds: [], action: 'iterate', respondedAt: new Date().toISOString() }), })
+scripts/lib/cdp.mjs:164 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${devtoolsPort}/json/list`)
+scripts/lib/sim-runner.mjs:194 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${base}/api/logs`)
+scripts/pipe-progress.mjs:306 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${port}/api/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: controller.signal, })
+scripts/smoke.mjs:1005 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:1012 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/concierge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'concierge-nope', answer: 'x' }), })
+scripts/smoke.mjs:1026 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:1030 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/gallery-pick`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'gallery-smoke', method: 'mindmap' }), })
+scripts/smoke.mjs:1040 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:1049 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/gallery-pick`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'nope', method: 'mindmap' }), })
+scripts/smoke.mjs:1059 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:1061 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/gallery-pick`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: g2Id, method: 'not-a-method' }), })
+scripts/smoke.mjs:1068 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/gallery-pick`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: g2Id, method: 'funnel' }), })
+scripts/smoke.mjs:143 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:168 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch( `http://127.0.0.1:${bridge.port}/api/artifact-svg/${encodeURIComponent(artifact.slug)}.svg`, )
+scripts/smoke.mjs:175 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/artifact-svg/no-such-artifact.svg`)
+scripts/smoke.mjs:180 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/pinned`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: artifact.slug }), })
+scripts/smoke.mjs:187 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:191 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/pinned`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: artifact.slug }), })
+scripts/smoke.mjs:198 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:202 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/pinned`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: 'no-such-artifact' }), })
+scripts/smoke.mjs:210 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/pinned`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: artifact.slug }), })
+scripts/smoke.mjs:217 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/discussions`)
+scripts/smoke.mjs:223 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/discussions/${encodeURIComponent(list[0].id)}`)
+scripts/smoke.mjs:241 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'plan-closeout' }), })
+scripts/smoke.mjs:255 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'discover-skills' }), })
+scripts/smoke.mjs:270 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'reopen', discussionId: store.info.id, round: 2 }), })
+scripts/smoke.mjs:288 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'reopen', discussionId: store.info.id, round: 1 }), })
+scripts/smoke.mjs:304 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'reopen' }), })
+scripts/smoke.mjs:322 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'new-brainstorm', prompt: 'riff on this', seed: { kind: 'sketch', svg: seedSvg } }), })
+scripts/smoke.mjs:339 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'new-brainstorm', seed: { kind: 'image', dataUri: 'data:text/plain;base64,AAAA', name: 'bad.txt' } }), })
+scripts/smoke.mjs:358 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'new-brainstorm', prompt: 'riff on my marks', seed: { kind: 'sketch', svg: '<svg xmlns="http://www.w3.
+scripts/smoke.mjs:404 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'new-brainstorm', prompt: 'riff on my blank-canvas marks', seed: { kind: 'sketch', svg: '<svg xmlns="h
+scripts/smoke.mjs:442 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'new-brainstorm', prompt: 'logo ideas', attachments: [{ name: 'inspo.png', dataUri: 'data:image/png;base64,iVBORw0KGgo
+scripts/smoke.mjs:462 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ command: 'new-brainstorm', prompt: 'from the landing panel' }), })
+scripts/smoke.mjs:473 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/artifact-chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ artifactSlug: 'no-such', text: 'hi' }), })
+scripts/smoke.mjs:482 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/artifact-chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ artifactSlug: artifact.slug, text: 'why this glow?' }), })
+scripts/smoke.mjs:498 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:522 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:547 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/themes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ theme: edited }), })
+scripts/smoke.mjs:555 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:562 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/session-theme`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'ocean' }), })
+scripts/smoke.mjs:569 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:576 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/session-theme`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'not-a-theme' }), })
+scripts/smoke.mjs:584 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: 'generating options', source: 'svg-artisan', tokens: { input: 100, output: 50 } }), })
+scripts/smoke.mjs:591 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:605 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}), })
+scripts/smoke.mjs:619 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:631 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:637 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/discussions`)
+scripts/smoke.mjs:640 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/discussions/${encodeURIComponent(tokenList[0].id)}`)
+scripts/smoke.mjs:681 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:725 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:730 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: 'presented a board', category: 'generation' }), })
+scripts/smoke.mjs:735 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: 'turn end', source: 'hook:Stop', tokens: { input: 400, output: 600 } }), })
+scripts/smoke.mjs:740 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: 'turn end', source: 'hook:Stop', tokens: { input: 25, output: 25 } }), })
+scripts/smoke.mjs:745 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:770 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: 'turn end', source, tokens: { input, output } }), })
+scripts/smoke.mjs:778 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:783 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:789 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:833 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/respond`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ boardId: 'board-mm-smoke', action: 'iterate', editedTree: { nodeData: { id: 'root', topic: 'Glow mark', child
+scripts/smoke.mjs:84 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/respond`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ boardId: msg.board.id, selectedOptionIds: ['b'], elaboration: 'rounder please', perOptionNotes: { b: 'good
+scripts/smoke.mjs:939 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/decision-tree/${encodeURIComponent(store.info.id)}`)
+scripts/smoke.mjs:965 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:990 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/state`)
+scripts/smoke.mjs:995 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`http://127.0.0.1:${bridge.port}/api/concierge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: cid, answer: 'customers · founders' }), })
+scripts/ui-break-sweep.mjs:478 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`${base()}/api/logs`)
+scripts/ui-break-sweep.mjs:494 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`${base()}/api/state`)
+scripts/ui-break-sweep.mjs:889 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(`${base()}/api/concierge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: state.concierge.id, answer: 'sweep cleanup' }), })
+
+[proposed wrappers: 0]
+
+[docs findings: 12]
+.claude/commands/compress-learnings.md:70 path missing .agents/learnings-archive.md
+.claude/commands/dispatch-comprehensive-human-testing-next-phase.md:29 path missing discussion/comprehensive-human-testing-2026-07-07/plan.md
+.claude/commands/dispatch-comprehensive-human-testing-next-phase.md:7 path missing discussion/comprehensive-human-testing-2026-07-07/plan.md
+.claude/commands/dispatch-concierge-living-gallery-next-phase.md:29 path missing discussion/concierge-living-gallery-2026-07-07/plan.md
+.claude/commands/dispatch-concierge-living-gallery-next-phase.md:7 path missing discussion/concierge-living-gallery-2026-07-07/plan.md
+.claude/commands/dispatch-in-progress-feedback-next-phase.md:31 path missing discussion/in-progress-feedback-2026-07-09/plan.md
+.claude/commands/dispatch-in-progress-feedback-next-phase.md:7 path missing discussion/in-progress-feedback-2026-07-09/plan.md
+.claude/commands/seed-from-target.md:7 path missing src/logo-notes.md
+.github/mcp.json:1 agent invalid .github/mcp.json
+.github/prompts/compress-learnings.prompt.md:14 path missing .agents/learnings-archive.md
+CLAUDE.md:37 path missing .agents/learnings-archive.md
+README.md:11 path missing discussion/&lt;thread&gt;/
+
+[docs diagnostics: 0]

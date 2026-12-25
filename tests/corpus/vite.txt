@@ -1,0 +1,37 @@
+# https://github.com/vitejs/vite at f6409546af8c321e4c70bd8dbe2fa5391a529981
+
+[route rows: 0]
+
+[route diagnostics: 6]
+packages/vite/src/client/overlay.ts:281 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch( new URL( `${base}__open-in-editor?file=${encodeURIComponent(file)}`, import.meta.url, ), )
+packages/vite/src/node/plugins/wasm.ts:67 unparsed_frontend_callsite compileWasm call not matched: the client is referenced without being called (client_reference_not_called): compileWasm
+packages/vite/src/node/plugins/wasm.ts:70 unresolved_frontend_path compileWasm call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): compileWasm(url)
+packages/vite/src/node/plugins/wasm.ts:94 unparsed_frontend_callsite compileFromUrl call not matched: the client is referenced without being called (client_reference_not_called): compileFromUrl
+packages/vite/src/node/ssr/__tests__/fixtures/errors/syntax-error.js:0 typescript_syntax_error TypeScript reported 1 syntax error in packages/vite/src/node/ssr/__tests__/fixtures/errors/syntax-error.js; first at 1:1: Unexpected keyword or identifier.; results come from TypeScript's recovered tree
+packages/vite/src/node/ssr/__tests__/fixtures/errors/syntax-error.ts:0 typescript_syntax_error TypeScript reported 1 syntax error in packages/vite/src/node/ssr/__tests__/fixtures/errors/syntax-error.ts; first at 1:1: Unexpected keyword or identifier.; results come from TypeScript's recovered tree
+
+[proposed wrappers: 2]
+packages/vite/src/node/plugins/wasm.ts compileFromUrl (url_arg 0, init_arg 1, default GET)
+packages/vite/src/node/plugins/wasm.ts compileWasm (url_arg 0, init_arg 1, default GET)
+
+[docs findings: 18]
+docs/blog/announcing-vite5.md:42 link anchor_missing /guide/migration#deprecate-cjs-node-api
+docs/blog/announcing-vite5.md:83 link anchor_missing /guide/migration#rollup-4
+docs/blog/announcing-vite5.md:84 link anchor_missing /guide/migration#deprecate-cjs-node-api
+docs/blog/announcing-vite5.md:85 link anchor_missing /guide/migration#rework-define-and-import-meta-env-replacement-strategy
+docs/blog/announcing-vite5.md:86 link anchor_missing /guide/migration#ssr-externalized-modules-value-now-matches-production
+docs/blog/announcing-vite5.md:87 link anchor_missing /guide/migration#worker-plugins-is-now-a-function
+docs/blog/announcing-vite5.md:88 link anchor_missing /guide/migration#allow-path-containing-to-fallback-to-index-html
+docs/blog/announcing-vite5.md:90 link anchor_missing /guide/migration#manifest-files-are-now-generated-in-vite-directory-by-default
+docs/blog/announcing-vite5.md:91 link anchor_missing /guide/migration#cli-shortcuts-require-an-additional-enter-press
+docs/blog/announcing-vite5.md:93 link anchor_missing /guide/migration#remove-https-flag-and-https-true
+docs/blog/announcing-vite5.md:94 link anchor_missing /guide/migration#remove-resolvepackageentry-and-resolvepackagedata-apis
+docs/blog/announcing-vite5.md:95 link anchor_missing /guide/migration#removed-deprecated-apis
+docs/blog/announcing-vite6.md:100 link anchor_missing /guide/migration#postcss-load-config
+docs/blog/announcing-vite6.md:101 link anchor_missing /guide/migration#sass-now-uses-modern-api-by-default
+docs/blog/announcing-vite6.md:102 link anchor_missing /guide/migration#customize-css-output-file-name-in-library-mode
+docs/blog/announcing-vite6.md:97 link anchor_missing /guide/migration#default-value-for-resolve-conditions
+docs/blog/announcing-vite6.md:98 link anchor_missing /guide/migration#json-stringify
+docs/blog/announcing-vite6.md:99 link anchor_missing /guide/migration#extended-support-of-asset-references-in-html-elements
+
+[docs diagnostics: 0]
