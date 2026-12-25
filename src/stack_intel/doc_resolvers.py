@@ -132,6 +132,7 @@ from stack_intel.doc_rules import (
     route_path_variants,
     route_root,
     route_tail,
+    run_on_literal,
     shell_words,
     slash_command,
     split_path_token,
@@ -1072,14 +1073,24 @@ class PathResolver:
                     draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
                     if draft is None:
                         continue
+                    name, draft = self._literal_alone(draft, token, word, form, cwd)
                     if draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
                     elif draft.status in BROKEN_STATUSES:
-                        imported = doubt is None and span is not None and relatively_imported(token, span.sentence)
-                        self._doubt(draft, token, _IMPORTED if imported else doubt, span)
+                        imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
+                        self._doubt(draft, name, _IMPORTED if imported else doubt, span)
                     out.append(draft)
             offset += len(part)
         return out
+
+    def _literal_alone(self, draft: Draft, token: str, word: str, form: PathForm, cwd: str | None) -> tuple[str, Draft]:
+        """``token`` and ``draft``, or, where the draft is a finding under a name that ran on past a literal's
+        closing quote, the literal and its own draft. Only a finding is read again.
+        """
+        literal = run_on_literal(token, word) if draft.status in BROKEN_STATUSES else None
+        if literal and (again := self.path(draft.doc, literal, form, draft.line, draft.context, cwd)):
+            return literal, again
+        return token, draft
 
     def _spaced(
         self, doc: str, text: str, form: PathForm, line: int, context: str, cwd: str | None

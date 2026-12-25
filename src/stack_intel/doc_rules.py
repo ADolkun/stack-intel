@@ -1063,6 +1063,18 @@ def _literal_words(token: str) -> list[str]:
     return [word for word in words if word]
 
 
+# A token that ran past its literal's closing quote into the code after it: `a.json"))["key"]`.
+_RUN_ON_LITERAL = re.compile(r"""([^"'`]+)(["'`])\)""")
+
+
+def run_on_literal(token: str, word: str) -> str | None:
+    """The contents of the string literal of ``word`` that ``token`` starts with and reads past: ``a.json`` for the
+    token ``a.json"))["key"]`` of ``print(open("a.json"))["key"]``.
+    """
+    match = _RUN_ON_LITERAL.match(token)
+    return match[1] if match and f"{match[2]}{match[1]}{match[2]}" in word else None
+
+
 def shell_words(text: str) -> list[tuple[int, str]]:
     """The words of ``text`` split at unescaped whitespace, as ``path_tokens`` splits a command or a fence line, each
     with where it starts.
