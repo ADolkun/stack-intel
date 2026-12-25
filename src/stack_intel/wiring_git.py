@@ -1,9 +1,12 @@
 """The ``git-hooks`` and ``ci`` pieces of ``init``: two git hooks, through lefthook or pre-commit, and the GitHub
 workflow.
 
-``git-hooks`` writes ``.stack-intel/lefthook.yml``, wholly ``init``'s, and adds
-it to the ``extends`` of the repository's lefthook config, never beside it: a
-second config file would hide the first. After the writes it runs ``lefthook
+``git-hooks`` writes ``.stack-intel/lefthook.yml`` and the pre-push script it
+names, and adds the first to the ``extends`` of the repository's lefthook config,
+never beside it: a second config file would hide the first. The doc check is a
+script because lefthook skips a ``run:`` there when the current branch has nothing
+to push, whatever else is being pushed. A ``run: exit 0`` of the same name stays
+beside it, for the settings people made for the command by name. After the writes it runs ``lefthook
 install`` when that is safe (``_install_blocker``); otherwise the command is a
 next step with the reason. A repository with a ``.pre-commit-config.yaml`` and
 no lefthook config gets a ``repo: local`` entry in that file instead, added as
@@ -42,6 +45,13 @@ PRE_COMMIT_REL = ".pre-commit-config.yaml"
 PRE_COMMIT_KIND = "pre-commit"
 WORKFLOW_REL = ".github/workflows/stack-intel.yml"
 WORKFLOWS_DIR = ".github/workflows"
+# No dot: lefthook 1.0 splits a key on dots when it comes through `extends`, and then runs no script.
+SCRIPT_NAME = "stack-intel-doc-check"
+_SOURCE_DIR = ".lefthook"
+_LEFTHOOK_HEADER = (
+    f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
+    "Once edited, init keeps your edits and updates only its stack-intel commands."
+)
 IMPACT_ARGS = "doc-impact --staged --fail-on-broken"
 CHECK_ARGS = "doc-check"
 IMPACT_SUMMARY = 'doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"'
@@ -58,6 +68,7 @@ _LEFTHOOK_CONFIGS = tuple(
 _EXTENDS_LINES = ("extends:", f"  - {LEFTHOOK_REL}")
 _MAIN_TEXT = "\n".join(_EXTENDS_LINES) + "\noutput: [failure, execution_out]\n"
 _RUNS = re.compile(r"(?<![\w./-])stack-intel\S*\s+(doc-impact|doc-check)\b")
+_CHECK_WORD = re.compile(r"(?<![\w-])doc-check(?![\w-])")
 _PLAIN_BRANCH = re.compile(r"[\w./-]+")
 _GIT_HOOKS = frozenset(
     """applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg
@@ -89,19 +100,23 @@ def _shown(value: Launcher | None) -> str:
 def hooks_text(value: Launcher) -> str:
     """``.stack-intel/lefthook.yml``. Each command stays on one line, so a later ``init`` moves its launcher."""
     return (
-        f"{launcher.HEADER}, which rewrites it on every run, so edits here are lost: run {launcher.UPGRADE} "
-        "to update it.\n"
+        f"{_LEFTHOOK_HEADER}\n"
         "pre-commit:\n"
         "  commands:\n"
         "    stack-intel-doc-impact:\n"
         "      run: |\n"
-        f"        {value.git_hook(IMPACT_ARGS)}\n"
-        "pre-push:\n"
-        "  commands:\n"
-        "    stack-intel-doc-check:\n"
-        "      run: |\n"
-        f"        {value.git_hook(CHECK_ARGS, quiet=True)}\n"
+        f"        {value.git_hook(IMPACT_ARGS)}\n" + "".join(f"{line}\n" for line in _pre_push())
     )
+
+
+def script_text(value: Launcher) -> str:
+    """The pre-push script, which lefthook runs whatever is pushed and whatever its config excludes."""
+    return f"#!/bin/sh\n{_LEFTHOOK_HEADER}\n{value.git_hook(CHECK_ARGS, quiet=True)}\n"
+
+
+def _body(text: str) -> list[str]:
+    """A lefthook file of ``init``'s without its header, whose wording releases changed."""
+    return [line for line in text.removeprefix("\ufeff").splitlines() if not line.startswith(launcher.HEADER)]
 
 
 def _main_config(setup: Setup) -> str | None:
@@ -153,6 +168,72 @@ def _with_extends(text: str) -> str | None:
     if _top_keys(new) != [*keys, "extends"] or new_data != {**old_data, "extends": [LEFTHOOK_REL]}:
         return None
     return new
+
+
+def _merged_configs(setup: Setup, rel: str | None, seen: set[str]) -> Iterator[dict[object, object]]:
+    """``rel`` and the files it extends, in the order lefthook merges them, ``init``'s own file aside."""
+    if rel is None or posixpath.normpath(rel) in seen:
+        return
+    seen.add(posixpath.normpath(rel))
+    text = setup.text(rel)
+    data = _config_data(rel, text) if text is not None else None
+    if not isinstance(data, dict):
+        return
+    yield data
+    extends = data.get("extends")
+    for path in [extends] if isinstance(extends, str) else extends if isinstance(extends, list) else []:
+        if not isinstance(path, str):
+            continue
+        pattern = any(char in path for char in "*?[") and not posixpath.isabs(path)
+        found = sorted(one.relative_to(setup.root).as_posix() for one in setup.root.glob(path)) if pattern else [path]
+        for one in found:
+            yield from _merged_configs(setup, one, seen)
+
+
+def script_rel(setup: Setup) -> str:
+    """Where lefthook looks for the pre-push script: under the configs' ``source_dir``. Not reached by a path from
+    there into ``.stack-intel/``, which lefthook also reaches from its local source dir and runs twice.
+    """
+    configs = _merged_configs(setup, _main_config(setup), {LEFTHOOK_REL})
+    sources = [source for data in configs if isinstance(source := data.get("source_dir"), str)]
+    source = sources[-1].strip("/") if sources else _SOURCE_DIR
+    return posixpath.normpath(posixpath.join(source, "pre-push", SCRIPT_NAME))
+
+
+def _jobs(group: object) -> Iterator[dict[object, object]]:
+    """Every command and job of a hook's config, the jobs of nested groups included."""
+    if not isinstance(group, dict):
+        return
+    commands, jobs = group.get("commands"), group.get("jobs")
+    found = [*(commands.values() if isinstance(commands, dict) else []), *(jobs if isinstance(jobs, list) else [])]
+    for job in found:
+        if isinstance(job, dict):
+            yield job
+            yield from _jobs(job.get("group"))
+
+
+def _skipped_check(rel: str, text: str) -> bool:
+    """Whether the config runs ``doc-check`` before a push as a ``run:``, which lefthook can skip."""
+    data = _config_data(rel, text)
+    group = data.get("pre-push") if isinstance(data, dict) else None
+    return any(isinstance(run := job.get("run"), str) and _CHECK_WORD.search(run) for job in _jobs(group))
+
+
+_SKIPPED = "lefthook skips its pre-push run: when another branch or a tag is pushed"
+
+
+def _pre_push() -> tuple[str, ...]:
+    """The pre-push part of ``.stack-intel/lefthook.yml``."""
+    return (
+        "pre-push:",
+        "  commands:",
+        "    # Settings made by this name merge into this command; without a run: lefthook fails every push.",
+        f"    {SCRIPT_NAME}:",
+        "      run: exit 0",
+        "  scripts:",
+        f"    {SCRIPT_NAME}:",
+        "      runner: sh",
+    )
 
 
 def _extends_entry(rel: str) -> str:
@@ -638,6 +719,65 @@ def _lefthook_install(setup: Setup) -> str | Item | None:
     return _install_blocker(setup.root, binary, planned) or binary
 
 
+def _own_file(setup: Setup, rel: str, expected: str, released: Sequence[str], *, executable: bool = False) -> Change:
+    """``rel`` as ``init`` writes it now, when it is missing or as a release wrote it; an edited one keeps its
+    text and only its launchers move.
+    """
+    at = setup.launcher
+    assert at is not None
+    text = setup.text(rel)
+    if text is None:
+        return Change(rel, expected, executable=executable)
+    moved = launcher.move(text, at)
+    if _body(moved) in [_body(expected), *(_body(launcher.move(form, at)) for form in released)]:
+        return Change(rel, expected, CURRENT_TEMPLATE, executable=executable)
+    if rel == LEFTHOOK_REL and _skipped_check(rel, moved):
+        note = Item(
+            f"{rel} was edited, so init keeps it as it is and updates only the stack-intel commands in it. "
+            f"{_SKIPPED}: replace that command with:",
+            block=_pre_push(),
+        )
+    else:
+        note = Item(f"{rel} was edited, so init keeps it as it is and updates only the stack-intel commands in it.")
+    setup.notes.append(note)
+    return Change(rel, moved, "stack-intel command updated", executable=executable)
+
+
+def _changed_by_name(setup: Setup) -> str | None:
+    """The main config, when it has settings for the pre-push command by its name."""
+    main = _main_config(setup)
+    data = _config_data(main, setup.text(main) or "") if main is not None else None
+    group = data.get("pre-push") if isinstance(data, dict) else None
+    commands = group.get("commands") if isinstance(group, dict) else None
+    return main if isinstance(commands, dict) and SCRIPT_NAME in commands else None
+
+
+def _own_files(setup: Setup) -> list[Change]:
+    """``.stack-intel/lefthook.yml`` and the pre-push script."""
+    at = setup.launcher
+    assert at is not None
+    script = script_rel(setup)
+    if setup.files.ignored([script]):
+        setup.notes.append(
+            Item(f"git ignores {script}: stop ignoring it and commit it, or a teammate's push runs no check or fails.")
+        )
+    hooks = _own_file(setup, LEFTHOOK_REL, hooks_text(at), template_snapshots.released(template_snapshots.LEFTHOOK))
+    # A kept file that still runs the check as a command is where settings by that name belong.
+    if (main := _changed_by_name(setup)) is not None and not _skipped_check(LEFTHOOK_REL, hooks.text):
+        setup.notes.append(
+            Item(
+                f"{main} has settings under pre-push: commands: {SCRIPT_NAME}, and the doc check is a script now: "
+                f"they belong under pre-push: scripts: {SCRIPT_NAME}."
+            )
+        )
+    return [
+        hooks,
+        _own_file(
+            setup, script, script_text(at), template_snapshots.released(template_snapshots.SCRIPT), executable=True
+        ),
+    ]
+
+
 @dataclass
 class GitHooksPiece:
     """Two git hooks, through lefthook or pre-commit: ``doc-impact --staged`` before a commit, ``doc-check``
@@ -683,20 +823,21 @@ class GitHooksPiece:
         assert setup.launcher is not None
         if _uses_pre_commit(setup):
             return _pre_commit_plan(setup)
-        ours = Change(LEFTHOOK_REL, hooks_text(setup.launcher))
         main = _main_config(setup)
         if main is None:
-            return [ours, Change(LEFTHOOK_MAIN, _MAIN_TEXT)]
+            return [*_own_files(setup), Change(LEFTHOOK_MAIN, _MAIN_TEXT)]
         text = setup.text(main)
         if text is not None and _extends_ours(main, text):
-            return [ours]
+            return _own_files(setup)
         if text is not None and _runs(text, "doc-impact") and not _exists(setup, LEFTHOOK_REL):
-            setup.notes.append(
-                Item(f"{main} already runs stack-intel doc-impact, so init left the git hooks as they are.")
-            )
+            already = f"{main} already runs stack-intel doc-impact, so init left the git hooks as they are."
+            if _skipped_check(main, text):
+                already += f" {_SKIPPED}: make it a script."
+            setup.notes.append(Item(already))
             return []
+        ours = _own_files(setup)
         if main.endswith((".yml", ".yaml")) and text is not None and (new := _with_extends(text)) is not None:
-            return [ours, Change(main, new, f"extends {LEFTHOOK_REL}")]
+            return [*ours, Change(main, new, f"extends {LEFTHOOK_REL}")]
         setup.next_steps.append(
             Item(
                 f"Add {LEFTHOOK_REL} to the extends of {main}:",
@@ -704,7 +845,7 @@ class GitHooksPiece:
                 after=f"Then turn on the git hooks with lefthook install; init does not edit {main}.",
             )
         )
-        return [ours]
+        return ours
 
     def finish(self, setup: Setup) -> Sequence[str]:
         """``lefthook install``, when lefthook is on ``PATH``, the config extends ours and the clone's hooks are

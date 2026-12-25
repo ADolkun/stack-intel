@@ -82,6 +82,7 @@ def test_the_documented_recipes_are_the_templates() -> None:
     (workflow,) = _fences("CI", 1)
     shown = _shown_launcher(hooks)
     assert hooks == wiring_git.hooks_text(shown)
+    assert f"```sh\n{wiring_git.script_text(shown)}```\n" in AGENTS_DOC.read_text(encoding="utf-8")
     assert main == wiring_git._MAIN_TEXT
     assert workflow == wiring_git.workflow_text(_shown_launcher(workflow), "main")
 
@@ -103,24 +104,25 @@ def _argv(run: str, launcher: str) -> list[str]:
 
 def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
     shown = Launcher()
-    template = {
-        name: _argv(run, '"$@"') for name, run in _commands(yaml.safe_load(wiring_git.hooks_text(shown))).items()
-    }
-    repo = {name: _argv(run, REPO_LAUNCHER) for name, run in _own_stack_intel_commands().items()}
-    assert repo == template, "this repository's hooks run the template's commands"
+    commands = _commands(yaml.safe_load(wiring_git.hooks_text(shown)))
+    assert commands.pop("stack-intel-doc-check") == "exit 0"
+    template = {name: _argv(run, '"$@"') for name, run in commands.items()}
+    template["stack-intel-doc-check"] = _argv(wiring_git.script_text(shown).splitlines()[-1], '"$@"')
     parsed = {argv[0]: cli.build_parser().parse_args(argv) for argv in template.values()}
     assert set(parsed) == {"doc-impact", "doc-check"}
     assert parsed["doc-impact"].staged is True
     assert parsed["doc-impact"].fail_on_broken is True
+    # This repository's hooks run the template's pre-commit command; its pre-push checks run doc-check already.
+    repo = {name: _argv(run, REPO_LAUNCHER) for name, run in _own_stack_intel_commands().items()}
+    assert repo == {"stack-intel-doc-impact": template["stack-intel-doc-impact"]}
+    assert _check_jobs()["docs"].endswith(f"{REPO_LAUNCHER} doc-check")
 
 
-def test_the_repository_holds_back_a_clean_doc_check_as_the_template_does() -> None:
-    repo = _own_stack_intel_commands()["stack-intel-doc-check"]
-    template = _commands(yaml.safe_load(wiring_git.hooks_text(Launcher())))["stack-intel-doc-check"]
-    assert repo.endswith("doc-check 2>&1) || { printf '%s\\n' \"$out\"; exit 1; }")
-    assert '_si_out=$("$@" doc-check 2>&1); _si_rc=$?; ' in template
-    assert "[ $_si_rc -eq 0 ] && exit 0; printf '%s\\n' \"$_si_out\"; " in template
-    assert yaml.safe_load(LEFTHOOK.read_text())["output"] == ["failure", "execution_out"]
+def test_the_template_holds_back_a_clean_doc_check() -> None:
+    line = wiring_git.script_text(Launcher()).splitlines()[-1]
+    assert '_si_out=$("$@" doc-check 2>&1); _si_rc=$?; ' in line
+    assert "[ $_si_rc -eq 0 ] && exit 0; printf '%s\\n' \"$_si_out\"; " in line
+    assert yaml.safe_load(wiring_git._MAIN_TEXT)["output"] == ["failure", "execution_out"]
 
 
 def _step(steps: list[dict[str, Any]], needle: str) -> dict[str, Any]:

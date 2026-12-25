@@ -38,12 +38,14 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Wrote 11 files
+Wrote 12 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
+  .lefthook/pre-push/stack-intel-doc-check
+    new
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 The git hooks are on in this clone (init ran lefthook install).
@@ -78,7 +80,7 @@ What it writes, each a piece `--skip` leaves out (`--skip mcp,ci`):
 | `agents` | `AGENTS.md`, `CLAUDE.md`, `.stack-intel/agent-card.md`, `.stack-intel/agent-card-subagent.json` | The [routing block](agents.md#the-routing-block), in the instruction files the repository has (`AGENTS.md`, and `CLAUDE.md` or `.claude/CLAUDE.md` unless it imports `AGENTS.md`), and the [agent cards](agents.md#the-agent-cards). It creates `AGENTS.md` only when there is none of them, and never creates `CLAUDE.md` or adds an `@AGENTS.md` import: Claude Code reads `AGENTS.md` itself when there is no `CLAUDE.md`. |
 | `mcp` | `.mcp.json`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). Beside a `.github/mcp.json` it creates no `.mcp.json`, which would hide that file from Copilot CLI; Next then says how each person adds the server to Claude Code. |
 | `hooks` | `.claude/settings.json` | The four [Claude Code hooks](agents.md#claude-code-and-copilot-cli-hooks). |
-| `git-hooks` | `.stack-intel/lefthook.yml`, `lefthook.yml`, or `.pre-commit-config.yaml` | The [git hooks](agents.md#git-hooks-lefthook): `doc-impact` before a commit, `doc-check` before a push. It then runs `lefthook install` when `lefthook` is on `PATH` and no other hook would be switched off. With a `.pre-commit-config.yaml` and no lefthook config, it adds [an entry there](agents.md#git-hooks-pre-commit) instead. Not set up beside husky or a `core.hooksPath`. |
+| `git-hooks` | `.stack-intel/lefthook.yml`, `.lefthook/pre-push/stack-intel-doc-check`, `lefthook.yml`, or `.pre-commit-config.yaml` | The [git hooks](agents.md#git-hooks-lefthook): `doc-impact` before a commit, `doc-check` before a push. It then runs `lefthook install` when `lefthook` is on `PATH` and no other hook would be switched off. With a `.pre-commit-config.yaml` and no lefthook config, it adds [an entry there](agents.md#git-hooks-pre-commit) instead. Not set up beside husky or a `core.hooksPath`. |
 | `ci` | `.github/workflows/stack-intel.yml` | The [CI job](agents.md#ci), for a repository with `.github/workflows/` or a github.com remote. |
 
 A file it adds to keeps the rest of its bytes. A JSON file with comments or trailing commas, or a lefthook config it cannot extend, is left as it is, and the entry to add is printed. No line it writes names a version: each runs the latest release, with the dependencies that release was tested with, as `uvx -p 3.14 'stack-intel[locked]@latest'` in an agent's shell and from uv's cache in the hooks ([how `init` runs it](install.md#how-init-runs-it)); before writing one, `init` fetches the latest release once, which also downloads it. A repository that already runs stack-intel its own way keeps it: `init` writes the config and the block with that launcher, adds no MCP entry, hook or workflow beside it, and names what it found ([Running it another way](install.md#running-it-another-way)).

@@ -471,12 +471,14 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Wrote 11 files
+Wrote 12 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
+  .lefthook/pre-push/stack-intel-doc-check
+    new
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 The git hooks are on in this clone (init ran lefthook install).
@@ -562,12 +564,14 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Would write 11 files
+Would write 12 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
+  .lefthook/pre-push/stack-intel-doc-check
+    new
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 
@@ -610,12 +614,14 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Would write 11 files
+Would write 12 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
+  .lefthook/pre-push/stack-intel-doc-check
+    new
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 
@@ -1175,19 +1181,21 @@ With your choice
   backend   main:app in services/shop/
   clients   fetch
 
-Will write 11 files
+Will write 12 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
+  .lefthook/pre-push/stack-intel-doc-check
+    new
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 
 Will run lefthook install, which turns on the git hooks in this clone.
 Write these files? [Y/n] y
 
-Wrote 11 files.
+Wrote 12 files.
 The git hooks are on in this clone (init ran lefthook install).
 
 Docs check: no problems (3 docs, 2 agent files)
@@ -1249,7 +1257,7 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Would write 11 files
+Would write 12 files
   .stack-intel/config.toml               new
   .stack-intel/init.toml                 new
   AGENTS.md                              new, with the routing block
@@ -1259,6 +1267,8 @@ Would write 11 files
   .mcp.json                              new, with the stack-intel MCP server
   .claude/settings.json                  new, with 4 agent hooks
   .stack-intel/lefthook.yml              new
+  .lefthook/pre-push/stack-intel-doc-check
+    new
   lefthook.yml                           new
   .github/workflows/stack-intel.yml      new
 

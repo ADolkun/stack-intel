@@ -1765,6 +1765,12 @@ def show(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) 
     return data if code == 0 else None
 
 
+def is_link(repo_root: Path, rev: str, path: str) -> bool:
+    """Whether what ``rev`` had at ``path`` is a symlink, whose blob is its target's path."""
+    code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", path)
+    return code == 0 and out.startswith(b"120000 ")
+
+
 def _tree_entry(repo_root: Path, rev: str, path: str, budget: Budget | None) -> str | None:
     """The type ``ls-tree`` gives the entry ``rev`` has at ``path`` (``blob``, ``tree``, ``commit`` for a submodule),
     None when it has none or git cannot say. Only trees are read, so an object a partial clone lacks

@@ -438,7 +438,7 @@ def _writes(setup: repo_wiring.Setup) -> list[doc_sync.Plan]:
         except doc_sync.Refused as exc:
             raise Stop(str(exc)) from exc
         if plan is not None:
-            plans.append(plan)
+            plans.append(replace(plan, mode=plan.mode | 0o111) if change.executable else plan)
     return plans
 
 

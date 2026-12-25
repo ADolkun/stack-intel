@@ -1,8 +1,9 @@
-"""The entries and the workflow ``init`` wrote in each release, as shipped data under ``templates/<version>/``.
+"""The entries, workflow and lefthook files ``init`` wrote in each release, shipped under ``templates/<version>/``.
 
 ``init`` replaces an entry or a workflow equal to one of them, launchers aside, with the current template, and
 keeps the shape of one that matches none, as someone's edit. The current templates are code
-(``wiring_json.TEMPLATES``, ``wiring_git.pre_commit_entry``, ``wiring_git.workflow_text``); a release that
+(``wiring_json.TEMPLATES``, ``wiring_git.pre_commit_entry``, ``wiring_git.workflow_text``,
+``wiring_git.hooks_text``, ``wiring_git.script_text``); a release that
 changes one adds a directory here, and ``tests/test_templates.py`` holds that the newest is what ``init`` writes
 now. The workflow is stored with a
 ``push`` on ``main``; ``wiring_git`` drops that block from both sides before comparing.
@@ -20,6 +21,9 @@ DIRECTORY = Path(__file__).resolve().parent / "templates"
 ENTRIES = "entries.json"
 WORKFLOW = "workflow.yml"
 WORKFLOW_BRANCH = "main"
+# Absent before the release that first wrote the piece.
+LEFTHOOK = "lefthook.yml"
+SCRIPT = "doc-check.sh"
 
 
 def versions(directory: Path) -> list[str]:
@@ -41,3 +45,9 @@ def entries(kind: str) -> list[object]:
 
 def workflows() -> tuple[str, ...]:
     return _load(DIRECTORY)[1]
+
+
+def released(name: str) -> list[str]:
+    """``name`` (``LEFTHOOK``, ``SCRIPT``) as each release that shipped one wrote it, oldest first."""
+    paths = (DIRECTORY / version / name for version in versions(DIRECTORY))
+    return [path.read_text(encoding="utf-8") for path in paths if path.is_file()]
