@@ -1085,7 +1085,7 @@ class PathResolver:
 
     def _literal_alone(self, draft: Draft, token: str, word: str, form: PathForm, cwd: str | None) -> tuple[str, Draft]:
         """``token`` and ``draft``, or, where the draft is a finding under a name that ran on past a literal's
-        closing quote, the literal and its own draft. Only a finding is read again, so no line can gain one.
+        closing quote, the literal and its own draft. Only a finding is read again.
         """
         literal = run_on_literal(token, word) if draft.status in BROKEN_STATUSES else None
         if literal and (again := self.path(draft.doc, literal, form, draft.line, draft.context, cwd)):
