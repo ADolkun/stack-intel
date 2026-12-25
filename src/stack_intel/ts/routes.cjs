@@ -5754,7 +5754,7 @@ class RoutesAnalyzer {
       const text = parts.slice(0, at).map((part) => part.text || "").join("");
       return text === "" || (known.spec.basePath || "") + text === spec.basePath;
     };
-    return !ctx.truncated && variants.length > 0 && variants.every(own);
+    return variants.length > 0 && variants.every(own);
   }
 
   // initCopy of a request made with an init that is no copy of `k`: the method it names for every caller, the
@@ -10325,7 +10325,10 @@ class RoutesAnalyzer {
       if (!values.every((v) => compress(v.parts).some((part) => part.text?.includes("?")))) {
         for (const pieces of added) {
           const lists = [];
-          for (const piece of pieces) lists.push(typeof piece === "string" ? [makeVariant([{ text: piece }], "literal")] : await this.evalExpr(piece, env, ctx, depth + 1));
+          for (const piece of pieces) {
+            if (allQueried(this.product(lists, ctx))) break;
+            lists.push(typeof piece === "string" ? [makeVariant([{ text: piece }], "literal")] : await this.evalExpr(piece, env, ctx, depth + 1));
+          }
           lost ||= !this.product(lists, ctx).every(addsNoMore);
         }
       }

@@ -4437,6 +4437,23 @@ QUERY_ADDED = {
         ),
         _CHANGED,
     ),
+    "many-queries-joined-by-a-helper-that-adds-to-its-parameter": (
+        (
+            "const qs = `deep=${init.a ? 1 : 0}&b=${init.b ? 1 : 0}&c=${init.c ? 1 : 0}&d=${init.d ? 1 : 0}"
+            "&e=${init.e ? 1 : 0}`; "
+            "const join = (p: string, q: string) => { if (q) p = `${p}?${q}`; return p; }; "
+            "return fetch(join(url, qs), { method: 'PUT' });"
+        ),
+        _CHANGED,
+    ),
+    "many-queries-assigned-after-the-question-mark": (
+        (
+            "const qs = `deep=${init.a ? 1 : 0}&b=${init.b ? 1 : 0}&c=${init.c ? 1 : 0}&d=${init.d ? 1 : 0}"
+            "&e=${init.e ? 1 : 0}`; "
+            "let u = url; u = u + '?' + qs; return fetch(u, { method: 'PUT' });"
+        ),
+        _CHANGED,
+    ),
     "a-query-added-to-in-a-loop": (
         "let u = url + '?'; for (const k in init) u += k + '=1&'; return fetch(u, { method: 'PUT' });",
         _CHANGED,
