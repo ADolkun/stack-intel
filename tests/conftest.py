@@ -66,7 +66,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "scaling: compares two timings, which other workers' load skews; CI runs it alone, after the parallel run",
     )
     config.addinivalue_line(
-        "markers", "os_dependent: the result can depend on the operating system; a pull request runs these on macOS"
+        "markers",
+        "os_dependent: the result can depend on the operating system; `check` and a pull request run these on macOS",
     )
     config.addinivalue_line(
         "markers", "slow: a long equality matrix; runs only under `-m slow`, which CI runs as its own step"
