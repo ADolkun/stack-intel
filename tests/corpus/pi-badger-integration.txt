@@ -307,3 +307,30 @@ docs/work/2026-12-05-pi-18-extension-adjustments-research.md:89 path missing doc
 docs/work/2026-12-05-pi-18-extension-adjustments-research.md:97 path missing docs/message-types.md:126-127
 
 [docs diagnostics: 0]
+
+[docs references: 25]
+agent files files 24
+agent files findings 7
+agent files references 368
+command missing 2
+command not_checked 26
+command ok 154
+command skipped 1
+file_claim not_checked 13
+link ok 35
+link skipped 6
+path historical 2
+path local_only 10
+path missing 223
+path not_checked 11
+path ok 964
+path skipped 206
+path unresolved 63
+route not_checked 23
+route skipped 270
+symbol historical 8
+symbol missing 67
+symbol not_checked 1
+symbol ok 3488
+symbol skipped 12
+symbol unresolved 446

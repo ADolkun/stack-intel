@@ -1,12 +1,14 @@
 """Compare what this checkout reads in pinned public repositories with the text committed for each.
 
 ``corpus.toml`` of the corpus directory lists the repositories, each pinned to a commit. For each one the frontend is
-scanned and ``doc-check`` run, and the route rows, the route diagnostics, the wrappers ``init`` would propose and the
-docs findings must be the lines of ``<name>.txt`` beside it. ``--update`` rewrites those files, so a change that moves
-a result commits the new lines. Run it with the interpreter of the stack-intel under test: ``uv run --locked``.
+scanned and ``doc-check`` run, and the route rows, the route diagnostics, the wrappers ``init`` would propose, the docs
+findings and the reference counts must be the lines of ``<name>.txt`` beside it. ``--update`` rewrites those files, so a
+change that moves a result commits the new lines. Run it with the interpreter of the stack-intel under test:
+``uv run --locked``.
 
-Exit status: 1 when a result differs, 2 when a repository could not be judged: the analysis crashed, a file could not
-be analysed or parsed, or the commit could not be fetched. ``--update`` writes nothing for such a repository.
+Exit status: 1 when a result differs, 2 when a repository could not be judged: the analysis crashed, a file could not be
+analysed or parsed, the git history could not be read, or the commit could not be fetched. ``--update`` writes nothing
+for such a repository.
 """
 
 from __future__ import annotations
@@ -151,6 +153,13 @@ def text_of(repository: Repository, scan: dict[str, Any], docs: dict[str, Any]) 
             _line(_place(f["file"], f["line"]), f["kind"], f["status"], f["text"]) for f in check["findings"]
         ],
         "docs diagnostics": [_docs_diagnostic(d) for d in check.get("diagnostics", [])],
+        # A reader that stops reading moves no finding: its references turn `not_checked` or are not found at all.
+        "docs references": [
+            _line(kind, status, count)
+            for kind, statuses in check.get("reference_counts", {}).items()
+            for status, count in statuses.items()
+        ]
+        + [_line("agent files", name, count) for name, count in check.get("agent_files", {}).items()],
     }
     lines = [f"# {repository.url} at {repository.commit}"]
     for title, items in sections.items():
@@ -207,8 +216,8 @@ def _run(argv: Sequence[str] | None) -> int:
     if args.base is not None and not judged_changes(args.base, Path.cwd()):
         print(f"corpus: nothing to judge, no change since {args.base} to what the analysis reads or decides")
         return 0
-    # The user's git settings would change what is read of a clone, and a reader that goes on past a bug would hide it.
-    os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, STACK_INTEL_RAISE_SWALLOWED="1")
+    # The user's git settings would change what the analysis reads of a clone.
+    os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     listed = repositories(args.corpus)
     work = args.work.expanduser().resolve()
     (work / "repos").mkdir(parents=True, exist_ok=True)

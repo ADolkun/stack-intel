@@ -71,3 +71,25 @@ docs/designs/satori-v6.6.0-overhaul.md:643 path missing docs/sitemap.xml
 docs/designs/satori-v6.6.0-overhaul.md:70 path missing docs/css
 
 [docs diagnostics: 0]
+
+[docs references: 20]
+agent files files 5
+agent files findings 18
+agent files references 63
+file_claim not_checked 5
+link anchor_missing 1
+link local_only 1
+link missing 18
+link ok 236
+link skipped 59
+path local_only 7
+path missing 6
+path not_checked 2
+path ok 428
+route not_checked 10
+route skipped 23
+symbol historical 5
+symbol missing 6
+symbol ok 323
+symbol skipped 6
+symbol unresolved 71

@@ -185,7 +185,6 @@ from stack_intel.problems import (
     diagnostic,
     limitation,
     may_hide_routes,
-    raise_if_strict,
 )
 from stack_intel.repo_files import RepoFiles
 from stack_intel.symbol_row import SymbolRow
@@ -1376,7 +1375,6 @@ class _Run:
                 try:
                     site = build_site(rel, config, paths, partial(self._definition, read=self.index.front_slug))
                 except Exception as exc:  # noqa: BLE001 - one site's config must not stop the check
-                    raise_if_strict(exc)
                     site = failed_site(rel, config, exc)
                 if site is not None:
                     sites.append(site)

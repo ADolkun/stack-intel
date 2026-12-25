@@ -93,3 +93,28 @@ docs/vercel-finops-runbook.md:101 path missing scripts/finops/check-vercel-team.
 docs/zero-trust-kubernetes-security.md:40 symbol missing NetworkPolicy
 
 [docs diagnostics: 0]
+
+[docs references: 23]
+agent files files 118
+agent files findings 4
+agent files references 1123
+command not_checked 5
+command ok 195
+command skipped 1
+file_claim not_checked 2
+link anchor_missing 1
+link missing 4
+link ok 189
+link skipped 323
+path missing 17
+path not_checked 7
+path ok 373
+path skipped 47
+path unresolved 17
+route not_checked 175
+route skipped 132
+symbol missing 6
+symbol not_checked 4
+symbol ok 1167
+symbol skipped 12
+symbol unresolved 295

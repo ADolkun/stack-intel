@@ -383,3 +383,27 @@ docs/strategy/FOUNDER_OS_ROADMAP_2026.md:22 path missing src/http/siteAssets.tes
 docs/strategy/FOUNDER_OS_ROADMAP_2026.md:22 path missing supabase/migrations/0001_init.sql
 
 [docs diagnostics: 0]
+
+[docs references: 22]
+agent files files 418
+agent files findings 14
+agent files references 4909
+command not_checked 9
+command ok 108
+file_claim not_checked 10
+link anchor_missing 10
+link missing 3
+link ok 1177
+link skipped 1263
+path missing 22
+path not_checked 56
+path ok 1107
+path skipped 52
+path unresolved 8
+route not_checked 488
+route skipped 400
+symbol missing 6
+symbol not_checked 6
+symbol ok 4640
+symbol skipped 434
+symbol unresolved 1398

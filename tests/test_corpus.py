@@ -71,6 +71,7 @@ def test_update_writes_what_is_read_and_the_next_run_agrees(corpus: Corpus) -> N
     assert "\n[route rows: 2]\nmain.js:1 GET /api/a (fetch)\nmain.js:2 POST /api/b (fetch)\n" in corpus.text
     assert "\n[route diagnostics: 1]\nmain.js:3 unresolved_frontend_path " in corpus.text
     assert "\n[docs findings: 1]\nREADME.md:1 " in corpus.text
+    assert "\nlink missing 1\n" in corpus.text
     again = corpus.run()
     assert again.returncode == 0, again.stdout + again.stderr
 

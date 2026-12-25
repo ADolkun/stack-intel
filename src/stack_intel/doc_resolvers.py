@@ -160,7 +160,7 @@ from stack_intel.native_symbols import (
 )
 from stack_intel.package_manifest import Workspaces
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
-from stack_intel.problems import gap_text, hidden_under, raise_if_strict
+from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
 from stack_intel.symbol_row import SymbolRow
 from stack_intel.task_tasks import TASK_LOWER_NAMES, TaskProject, TaskReader
@@ -843,7 +843,6 @@ class LinkResolver:
         try:
             return self._on_site(site, doc, link, draft)
         except Exception as exc:  # noqa: BLE001 - a site the check misreads leaves one link unchecked
-            raise_if_strict(exc)
             why = f"missing on GitHub, and the check could not read it as {site.name} does ({type(exc).__name__})"
             return Draft(doc, link.line, "link", draft.text, link.context, raw_text=draft.raw_text).set(
                 "not_checked", why, checked=False
@@ -972,8 +971,7 @@ class LinkResolver:
             return None
         try:
             hit = site.resolve(doc, path_part, self.ctx.repo.files)
-        except Exception as exc:  # noqa: BLE001 - a link the site's reading cannot follow reaches no doc
-            raise_if_strict(exc)
+        except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no doc
             return None
         return hit.path if hit is not None and hit.page and is_markdown(hit.path) else None
 
@@ -2935,8 +2933,7 @@ class SymbolResolver:
             return []
         try:
             hit = site.resolve(doc, path, self.ctx.repo.files)
-        except Exception as exc:  # noqa: BLE001 - a link the site's reading cannot follow reaches no page
-            raise_if_strict(exc)
+        except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no page
             return []
         return [hit.path] if hit is not None and hit.page else []
 

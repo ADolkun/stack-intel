@@ -30,3 +30,28 @@ docs/decisions/pipeline-v3-institutional-design.md:185 path missing src/optimiza
 docs/decisions/pipeline-v3-institutional-design.md:186 path missing src/optimization/optimizer.ts
 
 [docs diagnostics: 0]
+
+[docs references: 23]
+agent files files 414
+agent files findings 12
+agent files references 8986
+command missing 3
+command not_checked 274
+command ok 80
+command skipped 1
+file_claim not_checked 26
+link missing 6
+link ok 130
+link skipped 288
+path local_only 76
+path missing 4
+path not_checked 196
+path ok 2135
+path skipped 261
+path unresolved 36
+route not_checked 107
+route skipped 57
+symbol not_checked 5
+symbol ok 2966
+symbol skipped 5
+symbol unresolved 2629

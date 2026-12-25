@@ -23,7 +23,6 @@ from stack_intel.config import CONFIG_REL, AgentsConfig, Config, DocsConfig, Sym
 from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import read_regular_file
 from stack_intel.init_text import Item
-from stack_intel.problems import raise_if_strict
 from stack_intel.repo_files import RepoFiles, one_listing
 from stack_intel.shape_backend import detect_backend
 from stack_intel.shape_frontend import detect_clients, detect_frontend
@@ -111,7 +110,6 @@ def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[t
         try:
             site = doc_sites.build_site(rel, site_config, paths, lambda _page: False)
         except Exception as exc:  # noqa: BLE001 - one site's config must not stop the detection
-            raise_if_strict(exc)
             site = doc_sites.failed_site(rel, site_config, exc)
         if site is None:
             continue

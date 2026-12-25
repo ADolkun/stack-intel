@@ -26,3 +26,25 @@ components/site-menu.tsx:61 POST /api/auth/logout (fetch)
 .mcp.json:2 agent invalid servers
 
 [docs diagnostics: 0]
+
+[docs references: 20]
+agent files files 116
+agent files findings 2
+agent files references 1529
+command not_checked 220
+command ok 5
+command skipped 1
+file_claim not_checked 7
+link not_checked 11
+link ok 50
+link skipped 20
+path not_checked 47
+path ok 130
+path skipped 40
+path unresolved 13
+route not_checked 19
+route skipped 12
+symbol not_checked 4
+symbol ok 358
+symbol skipped 5
+symbol unresolved 587

@@ -129,3 +129,23 @@ CLAUDE.md:37 path missing .agents/learnings-archive.md
 README.md:11 path missing discussion/&lt;thread&gt;/
 
 [docs diagnostics: 0]
+
+[docs references: 18]
+agent files files 65
+agent files findings 11
+agent files references 1276
+command not_checked 3
+command ok 46
+command skipped 1
+file_claim not_checked 3
+link ok 102
+link skipped 2
+path local_only 7
+path missing 11
+path not_checked 3
+path ok 347
+path skipped 56
+route not_checked 10
+route skipped 6
+symbol ok 715
+symbol unresolved 16

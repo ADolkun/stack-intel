@@ -43,7 +43,6 @@ check:
       run: >-
         env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked pytest -q -p no:cacheprovider
         tests/test_suppressions.py tests/test_server_start.py tests/test_doc_tables.py tests/test_os_markers.py
-        tests/test_swallowed.py
       fail_text: "Fix what the failing test names."
     - name: docs
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked stack-intel doc-check

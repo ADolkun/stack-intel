@@ -35,3 +35,24 @@ docs/blog/announcing-vite6.md:98 link anchor_missing /guide/migration#json-strin
 docs/blog/announcing-vite6.md:99 link anchor_missing /guide/migration#extended-support-of-asset-references-in-html-elements
 
 [docs diagnostics: 0]
+
+[docs references: 19]
+agent files files 1
+agent files findings 0
+agent files references 12
+command not_checked 5
+command ok 12
+file_claim not_checked 4
+link anchor_missing 18
+link ok 460
+link skipped 1088
+path local_only 1
+path not_checked 13
+path ok 16
+path skipped 18
+route skipped 25
+symbol historical 40
+symbol not_checked 2
+symbol ok 1526
+symbol skipped 1
+symbol unresolved 71
