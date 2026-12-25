@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Fixed
+
+- A call of a configured client is no longer listed with its caller's method where the client sends another: a client with no parameter for an init that names a method (#281), a helper that also sends the URL through another helper, `axios` or `ky`, and a client whose request is not found, such as one on an instance held by a `let`, with a path before the URL it hands a helper, or with an object a function builds (#280). The method is `UNKNOWN`, with a limitation naming the line, so such a call now matches every method of its path. A client with no parameter for an init that always sends one method keeps its row with `default_method` set to it.
+- The limitation for an init handed to a helper inside an object no longer says the client does not pass its method on.
+
 ## 0.3.0rc11 - 2026-12-25
 
 0.3.0rc11 follows 0.3.0rc10. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged. The fact store moved to `facts-v3.sqlite`, about a quarter of the size, so the first run after the upgrade parses every file again.

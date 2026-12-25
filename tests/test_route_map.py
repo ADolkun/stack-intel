@@ -4771,7 +4771,78 @@ HELPER_REQUESTS = {
 }
 
 
-@pytest.mark.parametrize(("helpers", "body", "methods"), HELPER_REQUESTS.values(), ids=HELPER_REQUESTS)
+_PUTS = "const create = (url, o) => fetch(url, { ...o, method: 'POST' });\n"
+_AXIOS = "import axios from 'axios';\n"
+# Forms in which the client sends another method than its caller's, and their nearest controls.
+CLIENT_SENDS = {
+    "a-fallback-through-another-helper": (
+        _PUTS + "async function send(url, o) { const r = await fetch(url, o); "
+        "if (r.status === 405) return create(url, o); return r; }",
+        _PASS,
+        _CHANGED,
+    ),
+    "a-request-through-another-helper-before-the-returned-one": (
+        _PUTS + "async function send(url, o) { await create(url, o); return fetch(url, o); }",
+        _PASS,
+        _CHANGED,
+    ),
+    "a-fallback-that-passes-the-init-on": (
+        (
+            "const again = (url, o) => fetch(url, o);\n"
+            "async function send(url, o) { const r = await fetch(url, o); "
+            "if (r.status === 503) return again(url, o); return r; }"
+        ),
+        _PASS,
+        _SENT,
+    ),
+    "an-axios-instance-held-by-a-let": (
+        _AXIOS + "let http = axios.create();",
+        "return http.put(url, init.body);",
+        _CHANGED,
+    ),
+    "an-axios-instance-held-by-a-class-field": (
+        _AXIOS + "class Http { http = axios.create(); put(url, b) { return this.http.put(url, b); } }\n"
+        "const c = new Http();",
+        "return c.put(url, init.body);",
+        _CHANGED,
+    ),
+    "an-axios-instance-returned-by-a-function": (
+        _AXIOS + "function make() { return axios.create(); }",
+        "return make().put(url, init.body);",
+        _CHANGED,
+    ),
+    "a-path-before-the-url-handed-to-a-helper": (
+        "function send(url, o) { return fetch(url, { ...o, keepalive: true }); }",
+        "return send(`/v2${url}`, { ...init, method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-config-object-a-function-builds": (
+        (
+            "const send = ({ url, ...rest }) => fetch(url, rest);\n"
+            "const build = (url, i) => ({ url, ...i, method: 'PUT' });"
+        ),
+        "return send(build(url, init));",
+        _CHANGED,
+    ),
+    "a-function-of-a-package-handed-both": (
+        "import { authFetch } from 'auth-lib';",
+        "return authFetch(url, init);",
+        _SENT,
+    ),
+    "a-wrapped-fetch-handed-both": (
+        "import { withAuth } from 'auth-lib';\nconst send = withAuth(fetch);",
+        "return send(url, { ...init, credentials: 'include' });",
+        _SENT,
+    ),
+    "a-member-of-an-injected-object-handed-both": ("", "return window.http.fetch(url, init);", _SENT),
+}
+
+
+@pytest.mark.parametrize(
+    ("helpers", "body", "methods"),
+    [*HELPER_REQUESTS.values(), *CLIENT_SENDS.values()],
+    ids=[*HELPER_REQUESTS, *CLIENT_SENDS],
+)
 def test_a_request_a_client_makes_through_a_helper_is_the_clients_own(
     scan_tree: Callable[..., Scan], helpers: str, body: str, methods: tuple[str, str]
 ) -> None:
@@ -4781,6 +4852,42 @@ def test_a_request_a_client_makes_through_a_helper_is_the_clients_own(
     tree = {"lib/api.js": wrapper, "app/use.js": use, "package.json": '{"dependencies":{"axios":"1"}}\n'}
     found = _methods_by_path(scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))))
     assert (found["/a"], found["/b"]) == methods
+
+
+def test_an_init_handed_to_a_helper_inside_an_object_is_not_said_to_be_dropped(
+    scan_tree: Callable[..., Scan],
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    wrapper = "const send = (url, { init }) => fetch(url, init);\nexport function api(url, init) { return send(url, { init }); }\n"
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\n"
+    tree = {"lib/api.js": wrapper, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN", "UNKNOWN"]
+    said = [p.message for p in scan.problems if p.message.startswith("api call:")]
+    assert len(said) == 2
+    assert not [message for message in said if "does not pass" in message], said
+
+
+# What a client with no parameter for an init sends, by `default_method`, and the method its callers are listed with.
+NO_INIT_PARAMETER = {
+    "a-method-of-its-own": ("return fetch(url, { method: 'PUT' });", "GET", "UNKNOWN"),
+    "the-configured-method": ("return fetch(url, { method: 'PUT' });", "PUT", "PUT"),
+    "no-init": ("return fetch(url);", "GET", "GET"),
+    "a-helper-that-sets-one": ("return put(url);", "GET", "UNKNOWN"),
+}
+
+
+@pytest.mark.parametrize(("body", "default", "method"), NO_INIT_PARAMETER.values(), ids=NO_INIT_PARAMETER)
+def test_a_client_with_no_init_parameter_is_listed_with_what_it_sends(
+    scan_tree: Callable[..., Scan], body: str, default: str, method: str
+) -> None:
+    client = ClientSpec(
+        kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1, default_method=default
+    )
+    wrapper = f"const put = (u) => fetch(u, {{ method: 'PUT' }});\nexport function api(url) {{ {body} }}\n"
+    tree = {"lib/api.js": wrapper, "app/use.js": "import { api } from '../lib/api.js';\napi('/a');\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == [method], scan.problems
 
 
 # Wrappers as people write them, each a module that exports its client. A string is the body of `api(url, init = {})`,
