@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- `capture` no longer records the absolute path of the interpreter's file for a route whose endpoint is in the standard library (`app.add_api_route("/id", uuid.uuid4)`), which differed by machine and could hold a user name. Such a route has no `file` and `line`, like any other handler outside the repository. A table that already holds one stays fresh for the docs check, but `capture --check` fails on it and says why: run `stack-intel capture` once and commit the file. `capture --if-stale` does not rewrite it until its inputs change ([#226](https://github.com/ADolkun/stack-intel/issues/226)).
+- `capture` no longer records the absolute path of the interpreter's file for a route whose endpoint is in the standard library (`app.add_api_route("/id", uuid.uuid4)`), which differed by machine and could hold a user name. Such a route has no `file` and `line`, like any other handler outside the repository. An installed handler on a plain Starlette route (`app.add_route`) is recorded by its distribution, not by its path in the environment, and one whose package file is a link into a cache (`uv`'s symlink mode) keeps its distribution. A table that already holds such a path stays fresh for the docs check, but `capture --check` fails on it and says why: run `stack-intel capture` once and commit the file. `capture --if-stale` does not rewrite it until its inputs change ([#226](https://github.com/ADolkun/stack-intel/issues/226)).
 
 ## 0.3.0rc11 - 2026-12-25
 

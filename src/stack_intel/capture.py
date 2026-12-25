@@ -439,7 +439,8 @@ def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
     """A route of the oracle's dump as the table records it: located in the repository when the oracle
     found its ``def`` there (a module the import read, so git lists it, or the capture is refused),
     and attributed to installed code when the oracle could. A ``def`` anywhere else, as in the
-    standard library, has an absolute path in the dump, which differs by machine and is not recorded.
+    standard library or in an environment's packages, has a path that differs by machine, which is not
+    recorded.
     """
     file, line, library = row.get("file"), row.get("line"), row.get("library")
     inside = library is None and isinstance(file, str) and isinstance(line, int) and not _of_this_machine(file)
@@ -458,8 +459,13 @@ def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
 
 
 def _of_this_machine(file: str | None) -> bool:
-    """Whether a route's ``file`` is an absolute path; one inside the repository is relative to it."""
-    return file is not None and PurePosixPath(file).is_absolute()
+    """Whether a route's ``file`` is where one machine installed the code: an absolute path, or one into
+    an environment inside the repository.
+    """
+    if file is None:
+        return False
+    path = PurePosixPath(file)
+    return path.is_absolute() or not {"site-packages", "dist-packages"}.isdisjoint(path.parts)
 
 
 def _route_table(
@@ -854,9 +860,11 @@ def check_app_routes(
         lines = [f"{library_capture.INPUTS_CHANGED}: {stale}"]
         lines += [line for line in compared if not line.startswith(library_capture.INPUTS_CHANGED)]
     if lines and any(_of_this_machine(route["file"]) for route in old["routes"]):
-        lines.append(
-            "the committed table records the absolute path of a file outside the repository, as earlier releases "
-            "wrote for a standard-library endpoint; run stack-intel capture and commit it"
+        # First, since `verify` shows only the first rows.
+        lines.insert(
+            0,
+            "the committed table records where one machine installed a handler's code, as earlier releases "
+            "did; run stack-intel capture and commit it",
         )
     if lines or old.get("input_distributions") == new.get("input_distributions") or backend.lock is None:
         return lines, None

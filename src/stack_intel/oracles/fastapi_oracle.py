@@ -501,7 +501,7 @@ def walk_app(
             elif isinstance(route, Mount):
                 visit_mount(route, prefix, app_id)
             elif isinstance(route, (Route, WebSocketRoute)):
-                row = _plain_route_row(route, prefix, repo_root)
+                row = _plain_route_row(route, prefix, repo_root, installed)
                 if row is not None:
                     # Dispatch order: the plain route comes before the API route of this index.
                     other.append({**row, "order": len(routes)})
@@ -642,7 +642,9 @@ def _route_dependencies(
     return route_deps, param_deps
 
 
-def _plain_route_row(route: Route | WebSocketRoute, prefix: str, repo_root: Path | None) -> dict[str, object] | None:
+def _plain_route_row(
+    route: Route | WebSocketRoute, prefix: str, repo_root: Path | None, installed: _Installed | None
+) -> dict[str, object] | None:
     """A Starlette ``Route`` or ``WebSocketRoute``; None for FastAPI's own
     ``/docs``, ``/redoc`` and ``/openapi.json``.
     """
@@ -661,6 +663,8 @@ def _plain_route_row(route: Route | WebSocketRoute, prefix: str, repo_root: Path
     # Without a name of its own, the id's last segment (``__call__``) would pass for the route's name.
     if not hasattr(route.endpoint, "__qualname__"):
         row["handler"] = _endpoint_name(route.endpoint)
+    if (library := _library_of(route.endpoint, installed)) is not None:
+        row["library"] = library
     return row
 
 
@@ -787,6 +791,10 @@ class _Installed:
         path = Path(file).resolve()
         root = self._root(path)
         if root is None:
+            # A package file linked in from a cache is on the import path where it was imported from.
+            path = _imported_as(path)
+            root = self._root(path)
+        if root is None:
             raise _NotCapturable(f"{file} is not on the import path")
         rel = path.relative_to(root)
         top = rel.parts[0].removesuffix(".py")
@@ -805,6 +813,15 @@ class _Installed:
         dist = _normalized((listing or sorted(owners))[0])
         self.versions[dist] = self.metadata.version(dist)
         return {"dist": dist, "file": rel.as_posix(), "line": line}
+
+
+def _imported_as(target: Path) -> Path:
+    """The path a loaded module has on the import path when its file is a link to ``target``, else ``target``."""
+    for module in list(sys.modules.values()):
+        file = getattr(module, "__file__", None)
+        if isinstance(file, str) and file.endswith(".py") and os.path.realpath(file) == str(target):
+            return Path(os.path.abspath(file))
+    return target
 
 
 def _outer_function(call: object) -> object:
