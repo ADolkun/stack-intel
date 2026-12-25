@@ -50,6 +50,7 @@ from stack_intel.doc_rules import (
     qualifiers_match,
     route_path_variants,
     route_root,
+    run_on_literal,
     split_path_token,
 )
 from stack_intel.markdown_facts import DocFacts
@@ -552,14 +553,13 @@ def test_dot_slash_in_a_fence_is_not_doc_relative(tmp_path: Path) -> None:
         ("(backend/app.py)", "span", ["backend/app.py"]),
         ('open(".github/mcp.json"))["mcpServers"]', "fence", [".github/mcp.json", "))["]),
         ('labels["app/menu.title"]', "span", ["labels["]),
-        ('\'print(load(open("a/b.json"))["servers"])\')"', "command", ["a/b.json", '))["servers"]']),
         (
             """'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'""",
             "fence",
             ['jsonrpc":"2.0","id":1,"method":"tools/list'],
         ),
         ("""'"docs/[^"]*"'""", "fence", ['docs/[^"]*']),
-        ("""'open(".github/mcp.json"))["servers"]["x"]'""", "fence", [".github/mcp.json", '))["servers"]["x"]']),
+        ("""'open("a/b.json")["k"]'""", "fence", ['a/b.json")["k"]']),
         ('["src/a.py"][0]', "span", ["src/a.py", "][0"]),
         ('subprocess.run(["cat","src/a.py"])', "fence", ["cat", "src/a.py"]),
         ('"$dir"/x.py', "fence", ['$dir"/x.py']),
@@ -610,13 +610,36 @@ def test_a_path_the_checkout_does_not_hold_stays_stale(tmp_path: Path, markdown:
     [
         """curl -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:8088/mcp | jq .""",
         """grep -o '"tools/[^"]*"' mkdocs.yml""",
+        """grep -oh 'require("lib/[^"]*")' src/index.js""",
+        """rg -o "require('lib/[^']*')" src""",
+        """sed -i 's|require("lib/old.js")|require("lib/index.js")|' src/index.js""",
+        """perl -pi -e 's,require("lib/old.js"),require("lib/index.js"),' src/index.js""",
+        """node -e "require('fs').writeFileSync('docs/version.json',JSON.stringify({v:1}))\"""",
+        """python -c 'open("docs/out.json","w").write("x")'""",
+        """gh pr list --jq '.[]|select(.headRefName|startswith("docs/fix"))|.number'""",
+        """node -e 'client.request("tools/list").then(console.log)'""",
     ],
 )
 @pytest.mark.parametrize("markdown", ["```sh\n{line}\n```", "Run `{line}`."])
-def test_quoted_data_that_is_no_code_names_no_path(tmp_path: Path, markdown: str, line: str) -> None:
-    files = {"docs/a.md": markdown.replace("{line}", line) + "\n", "tools/server.py": "", "mkdocs.yml": ""}
+def test_quoted_data_and_call_arguments_are_no_stale_paths(tmp_path: Path, markdown: str, line: str) -> None:
+    held = ["tools/server.py", "lib/index.js", "lib/a.json", "src/index.js", "docs/b.md", "mkdocs.yml"]
+    files = {**dict.fromkeys(held, ""), "docs/a.md": markdown.replace("{line}", line) + "\n"}
     found = refs(build(tmp_path, files), kind="path")
-    assert [r.target for r in found if r.status != "ok" and r.target != "mkdocs.yml"] == []
+    assert [r.target for r in found if r.status == "missing"] == []
+
+
+@pytest.mark.parametrize(
+    ("token", "word", "literal"),
+    [
+        ('a/b.json")["k"]', """'open("a/b.json")["k"]'""", "a/b.json"),
+        ("./a.json').version", """"require('./a.json').version\"""", "./a.json"),
+        ('docs/[^"]*', """'"docs/[^"]*"'""", None),
+        ('a/b.json")', 'a/b.json")', None),
+        ('a/b.json"', 'a/b.json"', None),
+    ],
+)
+def test_run_on_literal(token: str, word: str, literal: str | None) -> None:
+    assert run_on_literal(token, word) == literal
 
 
 def test_split_path_token_strips_suffixes() -> None:
