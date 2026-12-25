@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.14"
-# dependencies = []
-# ///
 """Compare what this checkout reads in pinned public repositories with the text committed for each.
 
 ``corpus.toml`` of the corpus directory lists the repositories, each pinned to a commit. For each one the frontend is
@@ -36,13 +32,22 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parent.parent
 LIST = "corpus.toml"
 # What can move a result: the analysis, the versions it runs with, the corpus and the scripts that judge it.
-JUDGED = ("src/stack_intel/", "uv.lock", "tests/corpus/", "scripts/corpus.py", "scripts/audit-")
+JUDGED = (
+    "src/stack_intel/",
+    "uv.lock",
+    "tests/corpus/",
+    "scripts/corpus.py",
+    "scripts/audit-",
+    ".github/workflows/ci.yml",
+)
 # The analysis answers an exception on one file with either of these, so neither is a result to commit.
 BROKEN_KINDS = ("analysis_failed", "parse_failed")
+# A history that was not read changes verdicts with the machine's load, not with the code.
+BROKEN_LIMITATIONS = ("history_timeout", "history_unreadable")
 
 
-def _load(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(f"corpus_{name.replace('-', '_')}", ROOT / "scripts" / f"{name}.py")
+def _load_routes() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("corpus_audit_routes", ROOT / "scripts" / "audit-routes.py")
     assert spec is not None  # noqa: S101 -- tells the type checker what the lookup above guarantees
     assert spec.loader is not None  # noqa: S101 -- the same
     module = importlib.util.module_from_spec(spec)
@@ -51,8 +56,9 @@ def _load(name: str) -> ModuleType:
     return module
 
 
-verdicts = _load("audit-verdicts")
-routes = _load("audit-routes")
+routes = _load_routes()
+# The copy `routes` loaded, so that one `except` catches what either raises.
+verdicts = routes.verdicts
 
 
 class CorpusError(Exception):
@@ -97,6 +103,8 @@ def clone_at(repository: Repository, work: Path) -> Path:
     verdicts.run_git(
         clone, "-c", "advice.detachedHead=false", "switch", "--quiet", "--force", "--detach", repository.commit
     )
+    # A file left in a cached clone would be read as the repository's.
+    verdicts.run_git(clone, "clean", "--quiet", "-ffdx")
     return clone
 
 
@@ -124,6 +132,8 @@ def failures(scan: dict[str, Any], docs: dict[str, Any]) -> list[str]:
         found.append(f"doc-check exited {docs['exit']}: {docs['stderr'].strip()}")
     else:
         found += [_docs_diagnostic(d) for d in docs["check"].get("diagnostics", []) if d.get("kind") in BROKEN_KINDS]
+        limitations = docs["check"].get("analysis_limitations", [])
+        found += [_docs_diagnostic(d) for d in limitations if d.get("kind") in BROKEN_LIMITATIONS]
     if "Traceback (most recent call last)" in docs["stderr"]:
         found.append(docs["stderr"].strip())
     return found
@@ -167,10 +177,11 @@ def read(repository: Repository, work: Path, default_config: Path) -> str:
 
 def judged_changes(base: str, checkout: Path) -> list[str]:
     """The paths changed since ``checkout`` left ``base``, committed or not, that can move a result."""
-    start = verdicts.run_git(checkout, "merge-base", base, "HEAD")
-    changed = verdicts.run_git(checkout, "diff", "--name-only", "--no-renames", start)
-    new = verdicts.run_git(checkout, "ls-files", "--others", "--exclude-standard")
-    return [path for path in (changed + "\n" + new).splitlines() if path.startswith(JUDGED)]
+    top = Path(verdicts.run_git(checkout, "rev-parse", "--show-toplevel"))
+    start = verdicts.run_git(top, "merge-base", base, "HEAD")
+    changed = verdicts.run_git(top, "diff", "--name-only", "--no-renames", "-z", start)
+    new = verdicts.run_git(top, "ls-files", "--others", "--exclude-standard", "-z")
+    return [path for path in (changed + "\0" + new).split("\0") if path.startswith(JUDGED)]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -196,8 +207,8 @@ def _run(argv: Sequence[str] | None) -> int:
     if args.base is not None and not judged_changes(args.base, Path.cwd()):
         print(f"corpus: nothing to judge, no change since {args.base} to what the analysis reads or decides")
         return 0
-    # The user's git settings would change what the analysis reads of a clone.
-    os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    # The user's git settings would change what is read of a clone, and a reader that goes on past a bug would hide it.
+    os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, STACK_INTEL_RAISE_SWALLOWED="1")
     listed = repositories(args.corpus)
     work = args.work.expanduser().resolve()
     (work / "repos").mkdir(parents=True, exist_ok=True)

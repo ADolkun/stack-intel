@@ -56,7 +56,7 @@ from stack_intel.config import BackendConfig, Config, ConfigFile
 from stack_intel.file_reads import read_regular_file
 from stack_intel.init_text import Item, docs_url
 from stack_intel.installed_project import importable_elsewhere
-from stack_intel.problems import declared_python_version
+from stack_intel.problems import declared_python_version, raise_if_strict
 from stack_intel.py_sources import NAMESPACE_REASON, resolve_relative
 from stack_intel.router_graph import build_backend_model
 from stack_intel.toolchain_pins import PinError, locked_versions, normalized_name
@@ -752,6 +752,7 @@ def _prove(files: _Files, config: BackendConfig, root: str, file: str) -> _Readi
             visible=files.all,
         )
     except Exception as exc:  # noqa: BLE001 - one reading's failure must not stop the detection
+        raise_if_strict(exc)
         return _Reading(config, None, file, f"the backend build failed ({type(exc).__name__}: {exc})")
     problem = app_problem(model, config.app)
     if problem is not None and not problem.no_routes:

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
 from stack_intel.definition_files import Target, Unreadable, unreadable
+from stack_intel.problems import raise_if_strict
 
 JUSTFILE_NAMES = ("justfile", ".justfile")
 JUSTFILE_LOWER_NAMES = frozenset(JUSTFILE_NAMES)
@@ -741,6 +742,7 @@ def just_file_from_bytes(rel: str, data: bytes) -> JustFile | Unreadable:
     except _Rejected as exc:
         return JustFile(opaque=str(exc))
     except Exception as exc:  # noqa: BLE001 - a file this reader fails on must not stop the check
+        raise_if_strict(exc)
         return JustFile(opaque=f"the docs check cannot read it ({type(exc).__name__})")
 
 

@@ -25,7 +25,7 @@ Each `not_checked` a change adds costs recall. So a rule is as narrow as its evi
    - otherwise: give the test a fixture that still means what it says.
 
    Loosening an assertion settles nothing.
-5. **Audit.** Run `uv run --locked python scripts/corpus.py`. Where a line moved, read it, then commit the text `--update` writes. For a rule its repositories do not exercise, run `uv run scripts/audit-verdicts.py --base origin/main --head . --corpus <corpus>` over ones that do; `--head .` checks the working tree, where a revision would miss uncommitted changes. Done when neither shows a false finding.
+5. **Audit.** Run `uv run --locked python scripts/corpus.py`. Where a line moved, read it, then commit the text `--update` writes. Its repositories are few and it shows no `not_checked` or timing, so for a rule they do not exercise, for step 6 and for the cost of step 8, run `uv run scripts/audit-verdicts.py --base origin/main --head . --corpus <corpus>` over ones that do; `--head .` checks the working tree, where a revision would miss uncommitted changes. Done when neither shows a false finding.
 6. **Exposure.** The `became not_checked` line of `audit-verdicts.py` gives what the change turned `not_checked`, and its share of the references of the kinds it touched. The pull request states both.
 7. **Adversarial review.** A reviewer tries to make the rule report a wrong finding.
    - Each break becomes a test and a fix.

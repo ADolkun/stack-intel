@@ -30,6 +30,7 @@ from typing import Literal, NamedTuple
 
 from stack_intel.definition_files import Unreadable
 from stack_intel.markdown_facts import github_slug
+from stack_intel.problems import raise_if_strict
 
 Generator = Literal["vitepress", "starlight", "docusaurus", "mkdocs", "mdbook", "vuepress"]
 
@@ -412,6 +413,7 @@ def parse_site_config(rel: str, data: bytes) -> SiteConfig:
     try:
         return _parse_site_config(generator, data.decode("utf-8", "replace"))
     except Exception as exc:  # noqa: BLE001 - one config the check misreads must not stop it
+        raise_if_strict(exc)
         return SiteConfig(
             generator, None, link_doubt=f"the check could not read the site's config ({type(exc).__name__})"
         )

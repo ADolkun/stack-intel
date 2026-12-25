@@ -25,6 +25,7 @@ from typing import Literal, NamedTuple
 import yaml
 
 from stack_intel.definition_files import Target, Unreadable, unreadable
+from stack_intel.problems import raise_if_strict
 
 TASKFILE_NAMES = (
     "Taskfile.yml",
@@ -235,6 +236,7 @@ def task_file_from_bytes(rel: str, data: bytes) -> TaskFile | Unreadable:
     except (yaml.YAMLError, RecursionError, UnicodeDecodeError) as exc:
         return unreadable(rel, exc)
     except Exception as exc:  # noqa: BLE001 - a file this reader fails on must not stop the check
+        raise_if_strict(exc)
         return TaskFile(opaque=f"the docs check cannot read it ({type(exc).__name__})")
     if len(documents) != 1 or documents[0] is None:
         return TaskFile(opaque="is not one YAML document")
@@ -243,6 +245,7 @@ def task_file_from_bytes(rel: str, data: bytes) -> TaskFile | Unreadable:
     except _Opaque as exc:
         return TaskFile(opaque=str(exc))
     except Exception as exc:  # noqa: BLE001 - a file this reader fails on must not stop the check
+        raise_if_strict(exc)
         return TaskFile(opaque=f"the docs check cannot read it ({type(exc).__name__})")
 
 

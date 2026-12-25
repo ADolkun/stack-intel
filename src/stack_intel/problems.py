@@ -9,6 +9,7 @@ a test can check that each emitted kind is documented in docs/tools.md
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 import traceback
@@ -270,6 +271,14 @@ BACKEND_ROUTE_GAP_KINDS: frozenset[str] = frozenset(
 PREFIXED_KINDS: frozenset[str] = frozenset({"unresolved_include", "asgi_mount"})
 
 ROUTE_GAPS_KEEPING_ROUTES: frozenset[str] = frozenset({"mount_shadows_route"})
+
+
+def raise_if_strict(exc: Exception) -> None:
+    """For a handler that answers any failure with "this one thing is unread": raises it instead when
+    ``STACK_INTEL_RAISE_SWALLOWED`` is set, so a check of the analysis sees a bug where a user's run goes on.
+    """
+    if os.environ.get("STACK_INTEL_RAISE_SWALLOWED"):
+        raise exc
 
 
 def may_hide_routes(gap: Mapping[str, Any]) -> bool:

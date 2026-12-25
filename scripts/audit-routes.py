@@ -258,10 +258,12 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
     return payload, "\n".join(lines), status
 
 
-def run_side(side: _Side, clone: Path, clients: list[dict[str, Any]] | None, *extra: str) -> dict[str, Any]:
-    """``extra``: the config of a repository that has none, when ``[frontend] root = "."`` will not do."""
+def run_side(
+    side: _Side, clone: Path, clients: list[dict[str, Any]] | None, default: str | None = None
+) -> dict[str, Any]:
+    """``default``: the config of a repository that has none, when ``[frontend] root = "."`` will not do."""
     # -I keeps the clone (the working directory) off sys.path.
-    argv = [side.python, "-I", "-c", DRIVER, clone, json.dumps(clients), *extra]
+    argv = [side.python, "-I", "-c", DRIVER, clone, json.dumps(clients), *([default] if default else [])]
     return json.loads(verdicts.run_command(argv, cwd=clone))
 
 

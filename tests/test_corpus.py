@@ -104,9 +104,17 @@ def test_a_file_whose_analysis_failed_fails_and_update_writes_nothing(corpus: Co
     assert not (corpus.directory / "app.txt").exists()
 
 
-@pytest.mark.parametrize("kind", ["analysis_failed", "parse_failed"])
-def test_a_docs_run_that_lost_a_file_to_an_exception_is_broken_not_a_result(kind: str) -> None:
-    """Both kinds answer any exception on one file, and no small repository makes the docs check raise one."""
+@pytest.mark.parametrize(
+    ("section", "kind"),
+    [
+        ("diagnostics", "analysis_failed"),
+        ("diagnostics", "parse_failed"),
+        ("analysis_limitations", "history_timeout"),
+        ("analysis_limitations", "history_unreadable"),
+    ],
+)
+def test_a_docs_run_that_lost_what_it_reads_is_broken_not_a_result(section: str, kind: str) -> None:
+    """No small repository makes the docs check raise on a file or run out of time on its history."""
     spec = importlib.util.spec_from_file_location("corpus_under_test", SCRIPT)
     assert spec is not None
     assert spec.loader is not None
@@ -114,7 +122,7 @@ def test_a_docs_run_that_lost_a_file_to_an_exception_is_broken_not_a_result(kind
     sys.modules[spec.name] = script
     spec.loader.exec_module(script)
     lost = {"kind": kind, "file": "a.md", "line": None, "message": "a.md: could not parse file (IndexError)"}
-    docs = {"exit": 2, "stderr": "", "check": {"diagnostics": [lost]}}
+    docs = {"exit": 2, "stderr": "", "check": {section: [lost]}}
     assert script.failures({"diagnostics": []}, docs) == [f"a.md:0 {kind} a.md: could not parse file (IndexError)"]
 
 
@@ -128,7 +136,17 @@ def test_a_commit_that_cannot_be_fetched_fails(corpus: Corpus) -> None:
 
 @pytest.mark.parametrize(
     ("changed", "judged"),
-    [("docs/a.md", False), ("src/stack_intel/a.py", True), ("uv.lock", True), ("tests/test_a.py", False)],
+    [
+        ("docs/a.md", False),
+        ("tests/test_a.py", False),
+        ("src/stack_intel/a.py", True),
+        ("src/stack_intel/\u00fc.py", True),
+        ("uv.lock", True),
+        ("tests/corpus/a.txt", True),
+        ("scripts/corpus.py", True),
+        ("scripts/audit-routes.py", True),
+        (".github/workflows/ci.yml", True),
+    ],
 )
 def test_base_judges_only_a_change_to_what_the_analysis_reads_or_decides(
     tmp_path: Path, changed: str, judged: bool
@@ -143,3 +161,21 @@ def test_base_judges_only_a_change_to_what_the_analysis_reads_or_decides(
     else:
         assert run.returncode == 0, run.stdout + run.stderr
         assert "nothing to judge" in run.stdout
+
+
+def test_base_sees_an_uncommitted_file_from_a_subdirectory(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    base = _commit(checkout, {"docs/a.md": "x\n"})
+    new = checkout / "src" / "stack_intel" / "a.py"
+    new.parent.mkdir(parents=True)
+    new.write_text("y\n", encoding="utf-8")
+    run = Corpus(tmp_path).run("--base", base, cwd=checkout / "docs")
+    assert run.returncode == 2, run.stdout + run.stderr
+
+
+def test_a_file_left_in_a_cached_clone_is_not_read(corpus: Corpus) -> None:
+    corpus.run("--update")
+    clone = next((corpus.work / "repos").iterdir())
+    (clone / "AGENTS.md").write_text("See [gone](gone.md).\n", encoding="utf-8")
+    again = corpus.run()
+    assert again.returncode == 0, again.stdout + again.stderr
