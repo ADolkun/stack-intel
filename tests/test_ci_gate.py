@@ -1,9 +1,10 @@
-"""The macOS gates of ci.yml, the two the main ruleset requires and `macOS tests`: they run the workflow's own script, with the values
-GitHub would give it for each kind of run."""
+"""The macOS gates of ci.yml, the two the main ruleset requires and `macOS tests`, and the groups that decide which run may
+cancel which: they run the workflow's own scripts, with the values GitHub would give them for each kind of run."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 import yaml
 from conftest import unavailable
+from fixture_repo import git_init, hermetic_git
 
 ROOT = Path(__file__).resolve().parent.parent
 JOBS: dict[str, Any] = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
@@ -253,3 +255,103 @@ def test_the_local_macos_job_builds_with_the_uv_that_ci_and_a_release_use() -> N
     pinned = {step["with"]["version"] for step in JOBS["mac"]["steps"] if "version" in step.get("with", {})}
 
     assert set(local) == pinned == set(re.findall(r'^\s+version: "([\d.]+)"', release, re.MULTILINE))
+
+
+def commit(repo: Path, version: str, note: str) -> str:
+    (repo / "pyproject.toml").write_text(f'[project]\nname = "p"\nversion = "{version}"\n', encoding="utf-8")
+    (repo / "note").write_text(note, encoding="utf-8")
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for command in (["add", "-A"], [*author, "commit", "-qm", note]):
+        subprocess.run(["git", *command], cwd=repo, check=True)
+    head = ["git", "rev-parse", "HEAD"]
+    return subprocess.run(head, cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def macos_group_key(repo: Path, sha: str, before: str, event: str) -> str:
+    """The macos-group job's script, run as GitHub would on a checkout of ``sha``."""
+    subprocess.run(["git", "checkout", "-q", sha], cwd=repo, check=True)
+    output = repo.parent / "output"
+    output.unlink(missing_ok=True)
+    env = {
+        "PATH": os.environ["PATH"],
+        "BEFORE": before,
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": sha,
+        "GITHUB_OUTPUT": str(output),
+    }
+    script = JOBS["macos-group"]["steps"][-1]["run"]
+    subprocess.run(["/bin/sh", "-ec", script], cwd=repo, env=env, capture_output=True, check=True)
+    return output.read_text().removeprefix("key=").strip()
+
+
+def groups(repo: Path, sha: str, before: str, event: str = "push") -> set[str]:
+    """The concurrency groups that the jobs of a run on main join."""
+    found: set[str] = set()
+    for job in JOBS.values():
+        if "concurrency" not in job:
+            continue
+        group = job["concurrency"]["group"]
+        if "needs.macos-group.outputs.key" in group:
+            group = group.replace("${{ needs.macos-group.outputs.key }}", macos_group_key(repo, sha, before, event))
+        group = group.replace("${{ github.ref }}", "refs/heads/main")
+        for shard in job.get("strategy", {}).get("matrix", {}).get("shard", [0]):
+            filled = group.replace("${{ matrix.shard }}", str(shard))
+            assert "${{" not in filled, filled
+            found.add(filled)
+    return found
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    return git_init(tmp_path / "repo")
+
+
+def test_a_later_push_to_main_cancels_no_job_a_release_needs(repo: Path) -> None:
+    before = commit(repo, "1.0", "work")
+    release = commit(repo, "1.1", "release")
+    later = commit(repo, "1.1", "more work")
+    last = commit(repo, "1.1", "still more")
+
+    kept = groups(repo, release, before)
+
+    # GitHub cancels a run's job only from a newer one of the same group, and a pending one even without
+    # cancel-in-progress.
+    assert kept
+    assert not kept & groups(repo, later, release)
+    assert not kept & groups(repo, last, later)
+    # Other commits still make way for the newer one.
+    assert groups(repo, later, release) == groups(repo, last, later)
+
+
+def test_a_push_that_ends_above_the_version_change_keeps_its_own_group(repo: Path) -> None:
+    before = commit(repo, "1.0", "work")
+    commit(repo, "1.1", "release")
+    head = commit(repo, "1.1", "rebased on top")
+    later = commit(repo, "1.1", "more work")
+
+    assert not groups(repo, head, before) & groups(repo, later, head)
+
+
+@pytest.mark.parametrize("before", ["", "0" * 40], ids=["a-run-by-hand", "a-new-branch"])
+def test_without_a_commit_before_the_push_a_release_is_still_told_apart(before: str, repo: Path) -> None:
+    previous = commit(repo, "1.0", "work")
+    release = commit(repo, "1.1", "release")
+    later = commit(repo, "1.1", "more work")
+
+    assert not groups(repo, release, before, "workflow_dispatch") & groups(repo, later, previous)
+
+
+def test_a_pull_request_keeps_the_group_of_its_ref(repo: Path) -> None:
+    before = commit(repo, "1.0", "work")
+    release = commit(repo, "1.1", "release")
+
+    assert macos_group_key(repo, release, before, "pull_request") == "refs/heads/main"
+
+
+def test_the_group_job_runs_wherever_a_macos_job_does_and_they_wait_for_it() -> None:
+    assert JOBS["macos-group"]["if"] == JOBS["mac"]["if"]
+    for name in ("test-macos", "mac"):
+        assert JOBS[name]["needs"] == ["macos-group"]
+        assert "needs.macos-group.outputs.key" in JOBS[name]["concurrency"]["group"]

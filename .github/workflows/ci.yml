@@ -286,11 +286,47 @@ jobs:
       JS: bun
     steps: *test-steps
 
+  # What the macOS jobs' concurrency groups end in, and so which run cancels which. A commit that changes the project's
+  # version is the one a release tags, and CI must finish on it however many pushes follow (scripts/ci_passed.py): its
+  # group is its own. It gets one too when either version cannot be read.
+  macos-group:
+    name: macOS group
+    if: &mac-wanted >-
+      ${{ github.event_name != 'pull_request'
+      || github.event.pull_request.user.login != github.repository_owner
+      || github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      # Full history: a push can end several commits above the one it started from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: key
+        env:
+          BEFORE: ${{ github.event.before }}
+        # BEFORE is where the branch was; a run by hand has none, so it looks at the first parent.
+        run: |
+          version() { git show "$1:pyproject.toml" | sed -n 's/^version = "\(.*\)"$/\1/p'; }
+          key=$GITHUB_REF
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            now=$(version HEAD)
+            if [ -z "$now" ] || [ "$(version "${BEFORE:-HEAD^}")" != "$now" ]; then
+              key=$GITHUB_REF-$GITHUB_SHA
+            fi
+          fi
+          echo "key=$key" >>"$GITHUB_OUTPUT"
+
   # The whole suite on macOS, on main and by hand only: GitHub has few macOS runners. scripts/ci_passed.py refuses to release a commit
   # these did not pass on. Two shards, because macOS runners have 3 cores to Ubuntu's 4 and start processes, git above all, much more slowly.
   test-macos:
     # No matrix value in the name: GitHub does not fill one in for a skipped job.
     name: macOS suite
+    needs: [macos-group]
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -298,9 +334,9 @@ jobs:
         shard: [1, 2]
     runs-on: macos-latest
     timeout-minutes: 50
-    # Only the newest commit of a branch gets released, so its run cancels the older one's.
+    # A newer push cancels the older run's, but for a release commit's (macos-group).
     concurrency:
-      group: macos-suite-${{ matrix.shard }}-${{ github.ref }}
+      group: macos-suite-${{ matrix.shard }}-${{ needs.macos-group.outputs.key }}
       cancel-in-progress: true
     env:
       STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
@@ -378,14 +414,12 @@ jobs:
   # condition. The author, not the actor, who is whoever last updated the branch.
   mac:
     name: macOS wheel
-    if: &mac-wanted >-
-      ${{ github.event_name != 'pull_request'
-      || github.event.pull_request.user.login != github.repository_owner
-      || github.event.pull_request.head.repo.full_name != github.repository }}
+    needs: [macos-group]
+    if: *mac-wanted
     runs-on: macos-latest
     timeout-minutes: 15
     concurrency:
-      group: macos-wheel-${{ github.ref }}
+      group: macos-wheel-${{ needs.macos-group.outputs.key }}
       cancel-in-progress: true
     steps: *wheel-steps
 
@@ -484,7 +518,7 @@ jobs:
   test-macos-gate:
     name: test (macos-latest)
     needs: &gate-needs [lint, suite, suite-python315, suite-fastapi-copy, suite-node24, suite-bun, test, test-python315,
-      test-fastapi-copy, test-node24, test-bun, test-macos, wheel, mac]
+      test-fastapi-copy, test-node24, test-bun, macos-group, test-macos, wheel, mac]
     if: *gate-if
     runs-on: ubuntu-latest
     timeout-minutes: 5
