@@ -153,6 +153,27 @@ def test_crashes_and_slowdowns_outrank_other_changes(
     assert said in text
 
 
+@pytest.mark.parametrize(
+    ("times", "kept", "scans"),
+    [
+        ([1.0, 1.1], (1.0, 1.1), 2),
+        ([1.0, 1.5, 1.05, 1.0], (1.0, 1.05), 4),
+        ([1.0, 1.5, 1.6, 1.0, 1.55, 1.05], (1.0, 1.5), 6),
+    ],
+    ids=["within-the-threshold", "slow-once", "slow-every-time"],
+)
+def test_a_slow_repository_is_timed_again_and_its_fastest_scans_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, times: list[float], kept: tuple[float, float], scans: int
+) -> None:
+    left = iter(times)
+    monkeypatch.setattr(audit.verdicts, "prepare_clone", lambda entry, repos_dir: (tmp_path, "abc"))
+    monkeypatch.setattr(audit, "run_side", lambda *args: _run(cpu=next(left)) | {"clients": []})
+    result = audit.audit_repo(ENTRY, SIDES, tmp_path)
+    assert result.error is None, result.error
+    assert (result.runs["base"]["cpu_seconds"], result.runs["head"]["cpu_seconds"]) == kept
+    assert len(times) - len(list(left)) == scans
+
+
 def test_report_ends_with_the_gain() -> None:
     base = _run(rows=(_method("UNKNOWN"),))
     head = _run(rows=(_method("POST"), ["b.js", 1, "fetch", "GET", "/b"]))

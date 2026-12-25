@@ -9,6 +9,8 @@ diagnostics and the wrappers ``init`` would propose. Both sides read the same cl
 ``[[frontend.clients]]``, else ``fetch``, an ``axios`` instance, and the clients and wrappers that base's ``init``
 finds. The corpus, the revisions and the clones are those of ``audit-verdicts.py``, beside this script.
 
+A repository whose head looks slower is scanned twice more and each side's fastest scan counts.
+
 Exit status, the first that applies: 3 when a file's analysis newly fails (``analysis_failed``); 4 when the head's
 scan of a repository takes over 1.2 times the base's CPU time and at least 0.3 s more; 1 when a row was lost, a
 method became ``UNKNOWN`` or a diagnostic is new; 2 when a repository could not be scanned or the audit itself failed;
@@ -50,6 +52,12 @@ verdicts = _load_verdicts()
 
 SLOWER_RATIO = 1.2
 SLOWER_SECONDS = 0.3  # under this a ratio measures the interpreter's noise
+# The same code has measured 40% apart in two scans of one repository, so a slow one is timed this often in all.
+TIMINGS = 3
+
+
+def slower(before: float, after: float) -> bool:
+    return after > before * SLOWER_RATIO and after - before >= SLOWER_SECONDS
 
 
 class _Side(Protocol):
@@ -275,16 +283,12 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
         ],
     }
     crashed = sum(len(c.crashed) for _, c in scanned)
-    slower = [
-        f"{name} {before} -> {after}"
-        for name, before, after in cpu
-        if after > before * SLOWER_RATIO and after - before >= SLOWER_SECONDS
-    ]
+    slow = [f"{name} {before} -> {after}" for name, before, after in cpu if slower(before, after)]
     changed = sum(len(c.lost) + len(c.unknown) + len(c.new) for _, c in scanned)
     unscanned = len(failed) if results else 1
     found = [
         (3, crashed, f"analysis newly failed: {crashed}"),
-        (4, slower, f"slower: {', '.join(slower)}"),
+        (4, slow, f"slower: {', '.join(slow)}"),
         (1, changed, f"{changed} lost, UNKNOWN or newly diagnosed"),
         (2, unscanned, f"{len(failed)} of {len(results)} repositories not scanned"),
     ]
@@ -308,6 +312,18 @@ def run_side(
     return json.loads(verdicts.run_command(argv, cwd=clone))
 
 
+def _time_again(result: RepoResult, base: _Side, head: _Side, clone: Path) -> None:
+    """Keeps each side's fastest CPU time of a repository whose head looks slower."""
+    times = {name: result.runs[name]["cpu_seconds"] for name in ("base", "head")}
+    for _ in range(TIMINGS - 1):
+        if not slower(times["base"], times["head"]):
+            break
+        for name, side, clients in (("head", head, result.runs["base"]["clients"]), ("base", base, None)):
+            times[name] = min(times[name], run_side(side, clone, clients)["cpu_seconds"])
+    for name, seconds in times.items():
+        result.runs[name]["cpu_seconds"] = seconds
+
+
 def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
     result = RepoResult(entry)
     try:
@@ -315,6 +331,7 @@ def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
         base, head = sides
         result.runs["base"] = run_side(base, clone, None)
         result.runs["head"] = run_side(head, clone, result.runs["base"]["clients"])
+        _time_again(result, base, head, clone)
     except verdicts.AuditError as exc:
         result.error = str(exc)
     except Exception as exc:  # noqa: BLE001 -- one repository's failure is its result; the others still run
