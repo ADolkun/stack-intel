@@ -10,7 +10,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 **After upgrading:**
 
-1. Run `uvx stack-intel@latest init` once in each repository (template 0.3.0rc11). Where it set up lefthook, the pre-push doc check is now a script, `.lefthook/pre-push/stack-intel-doc-check` (under your `source_dir`, if you set one): commit it with `.stack-intel/lefthook.yml`. The workflow and the agent hooks it writes are unchanged.
+1. Run `uvx stack-intel@latest init` once in each repository (template 0.3.0rc11). Where it set up lefthook, the pre-push doc check is now a script, `.lefthook/pre-push/stack-intel-doc-check` (under your `source_dir`, if you set one): commit it with `.stack-intel/lefthook.yml`. The workflow and the agent hooks it writes are unchanged. shellcheck and shfmt report that script, so leave it out of a shell lint that reads every tracked script ([#269](https://github.com/ADolkun/stack-intel/issues/269)).
 2. If you turned the pre-push doc check off with `skip` under `pre-push: commands: stack-intel-doc-check`, move it to `pre-push: scripts: stack-intel-doc-check`. Until then the check runs again.
 
 **What can fail where it passed before:** two things.
