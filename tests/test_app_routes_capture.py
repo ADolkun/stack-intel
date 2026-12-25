@@ -774,6 +774,7 @@ def create_app():
 """
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("linked", [False, True], ids=["copied", "symlinked"])
 def test_a_handler_outside_the_repository_is_recorded_without_a_path_however_it_is_registered(
     repo: Path, own_python: Path, tmp_path: Path, linked: bool
