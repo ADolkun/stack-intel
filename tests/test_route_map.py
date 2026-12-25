@@ -4416,6 +4416,13 @@ QUERY_ADDED = {
         "let q = ''; if (init.q) q += `?v=${init.q}`; return fetch(url + q, { method: 'PUT' });",
         _CHANGED,
     ),
+    "many-queries": (
+        (
+            "return fetch(`${url}${init.a ? '?a' : ''}${init.b ? '&b' : ''}${init.c ? '&c' : ''}"
+            "${init.d ? '&d' : ''}${init.e ? '&e' : ''}`, { method: 'PUT' });"
+        ),
+        _CHANGED,
+    ),
     "a-query-added-to-in-a-loop": (
         "let u = url + '?'; for (const k in init) u += k + '=1&'; return fetch(u, { method: 'PUT' });",
         _CHANGED,
@@ -4450,6 +4457,18 @@ QUERY_ADDED = {
             "let u; const add = () => { u += '/log'; }; u = url; add(); fetch(u, { method: 'PUT' }); "
             "return fetch(url, init);"
         ),
+        _GIVEN,
+    ),
+    "a-variable-given-another-path-before-many-queries": (
+        (
+            "let u = url; if (init.log) u = '/log'; fetch(`${u}${init.a ? '?a' : ''}${init.b ? '&b' : ''}"
+            "${init.c ? '&c' : ''}${init.d ? '&d' : ''}${init.e ? '&e' : ''}`, { method: 'PUT' }); "
+            "return fetch(url, init);"
+        ),
+        _GIVEN,
+    ),
+    "a-variable-declared-again-by-a-loop": (
+        "var u = url; for (var u of ['/log']) {} fetch(u, { method: 'PUT' }); return fetch(url, init);",
         _GIVEN,
     ),
     "a-helper-variable-given-a-query-and-a-segment": (

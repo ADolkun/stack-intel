@@ -5754,7 +5754,7 @@ class RoutesAnalyzer {
       const text = parts.slice(0, at).map((part) => part.text || "").join("");
       return text === "" || (known.spec.basePath || "") + text === spec.basePath;
     };
-    return variants.length > 0 && variants.every(own);
+    return !ctx.truncated && variants.length > 0 && variants.every(own);
   }
 
   // initCopy of a request made with an init that is no copy of `k`: the method it names for every caller, the
@@ -10191,13 +10191,16 @@ class RoutesAnalyzer {
     let acc = [makeVariant([], "literal")];
     for (const list of lists) {
       const next = [];
+      const met = new Set();
       for (const a of acc) {
         for (const b of list) {
+          const joined = ctx.ownUrl ? cutAtQuery(joinVariants(a, b)) : joinVariants(a, b);
+          if (ctx.ownUrl && met.size === met.add(kindOf(joined)).size) continue;
           if (next.length >= max) {
             ctx.truncated = true;
             break;
           }
-          next.push(joinVariants(a, b));
+          next.push(joined);
         }
       }
       acc = next;
@@ -10208,8 +10211,11 @@ class RoutesAnalyzer {
   union(lists, ctx, origin) {
     const max = this.req.limits.max_url_variants;
     const out = [];
+    const met = new Set();
     for (const list of lists) {
-      for (const v of list) {
+      for (const each of list) {
+        const v = ctx.ownUrl ? cutAtQuery(each) : each;
+        if (ctx.ownUrl && met.size === met.add(kindOf(v)).size) continue;
         if (out.length >= max) {
           ctx.truncated = true;
           return out;
@@ -10309,15 +10315,7 @@ class RoutesAnalyzer {
       ctx.truncated = false;
       const read = [];
       for (const expr of assigned) read.push(await this.evalExpr(expr, env, ctx, depth + 1));
-      // Values that differ only in the query are one, so that branches do not use up max_url_variants.
-      const beforeQuery = (part) => (addsNoPath(part) ? part.text[0] : (part.text ?? [part.param?.pos, part.propPath]));
-      const kinds = new Map();
-      for (const v of read.flat()) {
-        const parts = compress(v.parts);
-        const query = parts.findIndex(addsNoPath);
-        kinds.set(JSON.stringify(parts.slice(0, query < 0 ? parts.length : query + 1).map(beforeQuery)), v);
-      }
-      const values = this.union([[...kinds.values()]], ctx);
+      const values = this.union(read, ctx);
       const addsNoMore = (v) => compress(v.parts).length === 0 || addsNoPath(compress(v.parts)[0]);
       let lost = unread;
       // Whatever is added after a `?` is part of the query.
@@ -10352,6 +10350,8 @@ class RoutesAnalyzer {
       const at = write.parent;
       const op = ts.isBinaryExpression(at) && at.left === write ? at.operatorToken.kind : null;
       if (ts.isVariableDeclaration(at) && at.name === write) {
+        // `for (var u of urls)` declares it again with each of `urls`.
+        out.unread ||= ts.isForOfStatement(at.parent.parent) || ts.isForInStatement(at.parent.parent);
         if (at.initializer) await this.sortAssigned(at.initializer, decl, out);
       } else if (op === K.EqualsToken) await this.sortAssigned(at.right, decl, out);
       else if (op === K.PlusEqualsToken) out.added.push([at.right]);
@@ -11992,6 +11992,22 @@ function distinct(variants) {
 
 function isWithin(node, outer) {
   return node.getSourceFile() === outer.getSourceFile() && node.pos >= outer.pos && node.end <= outer.end;
+}
+
+// For whether a client requests its own URL (ctx.ownUrl), what follows the start of a query says nothing: variants
+// that differ only there are one, so that a query's choices leave no other URL out of max_url_variants.
+function cutAtQuery(variant) {
+  const parts = compress(variant.parts);
+  const query = parts.findIndex(addsNoPath);
+  return query < 0 ? variant : { ...variant, parts: parts.slice(0, query + 1) };
+}
+
+function kindOf(variant) {
+  const kind = (part) => {
+    if (part.text !== undefined) return addsNoPath(part) ? part.text[0] : part.text;
+    return part.param ? [part.param.getSourceFile().fileName, part.param.pos, part.propPath] : null;
+  };
+  return JSON.stringify(compress(variant.parts).map(kind));
 }
 
 // Whether a part of a URL that stands after another one only adds a query or a fragment to it.
