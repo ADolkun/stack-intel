@@ -62,6 +62,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "protocol-implementers": ("tool_commands", "which classes implement a Python Protocol, and the near misses"),
     "registry-lookup": ("tool_commands", "which class or call provides a registry key"),
     "refs": ("nav", "where a Python or TypeScript name is used, who calls it, and what a rename touches"),
+    "route-check": ("route_check", "fail a change that leaves a frontend call with no backend route"),
     "verify": ("verify", "check the analyzers against each other on this repository"),
     "summary": ("summary", "counts and coverage of this repository's analysis"),
     "runtime-check": ("runtime_check", "compare the static route analysis with the running app"),

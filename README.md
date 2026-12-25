@@ -38,6 +38,7 @@ uvx stack-intel@latest init             # set it up
 - **Config.** It finds your FastAPI app, your TypeScript frontend and how it calls the API, and your docs and agent files, and writes `.stack-intel/config.toml`. Anything it cannot prove, it leaves out and tells you.
 - **Your agents.** A routing block in the instruction files you already have (`AGENTS.md`, `CLAUDE.md`), or in a new `AGENTS.md` when there is none; cards for subagents; the MCP server; and the Claude Code hooks. [More below](#built-for-your-agents).
 - **Your team.** Git hooks through lefthook, or through pre-commit when the repository uses it, and a GitHub Actions job.
+- **One check of the app itself.** With a FastAPI backend and a `[[frontend.clients]]` entry, a push or pull request that leaves a frontend call with no backend route fails ([`route-check`](https://github.com/ADolkun/stack-intel/blob/main/docs/commands.md#route-check)). It runs by itself, compares with the base branch, fails only on what the analysis proves, and takes a reason for a call you accept.
 
 Then it runs the first `doc-check` and prints `Docs check:` with the first 10 problems, each with its fix, and Next gives the command that lists them all. Fix them and commit. Each teammate runs `lefthook install` once per clone (with pre-commit, `pre-commit install --hook-type pre-commit --hook-type pre-push`), and Claude Code asks each of you to approve the MCP server the first time.
 
@@ -66,6 +67,8 @@ The checks run as an agent edits, as you commit and as you push, so they have to
 | Git pre-push (`doc-check`) | **875** |
 | MCP answer, warm server | **20**–**60**, by tool |
 | Full `doc-check` | **754** this repository (17 docs) · about **770** a 1,746-file FastAPI and React app (62 docs) |
+
+[`route-check`](https://github.com/ADolkun/stack-intel/blob/main/docs/commands.md#route-check), which a push and a pull request run too, reads both sides of the app, so it costs more: on a FastAPI and React app with 1,354 Python files, on the same laptop, about 0.2 s when the change touches no code, 3 s for a code change that leaves every call with a route, and 8 s when a call has none, since the base is then read too. A CI runner also installs TypeScript once per job (15 s in all, measured with an empty cache on the laptop). It is not an edit or Stop hook.
 
 The first run on a machine downloads the release and builds a cache, which takes a few seconds. After that, a run re-reads only the files that changed.
 

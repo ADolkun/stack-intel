@@ -54,6 +54,8 @@ _LEFTHOOK_HEADER = (
 )
 IMPACT_ARGS = "doc-impact --staged --fail-on-broken"
 CHECK_ARGS = "doc-check"
+ROUTE_PUSH_ARGS = "route-check --pushed"
+ROUTE_CI_ARGS = 'route-check --base "origin/$BASE_REF"'
 IMPACT_SUMMARY = 'doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"'
 # The refs of this repository's own CI (`.github/workflows/ci.yml`); a test keeps them equal.
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
@@ -110,8 +112,15 @@ def hooks_text(value: Launcher) -> str:
 
 
 def script_text(value: Launcher) -> str:
-    """The pre-push script, which lefthook runs whatever is pushed and whatever its config excludes."""
-    return f"#!/bin/sh\n{_LEFTHOOK_HEADER}\n{value.git_hook(CHECK_ARGS, quiet=True)}\n"
+    """The pre-push script, which lefthook runs whatever is pushed and whatever its config excludes. Each check
+    runs in its own shell, since its line exits, and both run before either fails the push.
+    """
+    return (
+        f"#!/bin/sh\n{_LEFTHOOK_HEADER}\n"
+        f"( {value.git_hook(CHECK_ARGS, quiet=True)} ); _si_docs=$?\n"
+        f"( {value.git_hook(ROUTE_PUSH_ARGS, quiet=True)} ) || exit $?\n"
+        "exit $_si_docs\n"
+    )
 
 
 def _body(text: str) -> list[str]:
@@ -383,6 +392,7 @@ def pre_commit_text(value: Launcher, language: str = "system", indent: str = "",
     for name, line, stage in (
         ("doc-impact", value.git_hook(IMPACT_ARGS), "pre-commit"),
         ("doc-check", value.git_hook(CHECK_ARGS, quiet=True), "pre-push"),
+        ("route-check", value.git_hook(ROUTE_PUSH_ARGS, quiet=True), "pre-push"),
     ):
         lines += [
             f"    - id: stack-intel-{name}",
@@ -898,8 +908,8 @@ def _branches(branch: str | None) -> str:
 
 
 def workflow_text(value: Launcher, branch: str | None) -> str:
-    """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``), and the change's
-    impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``.
+    """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``), ``route-check``
+    gates every pull request, and the change's doc impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``.
     """
     return (
         f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
@@ -931,6 +941,12 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "      - name: Docs check\n"
         "        run: |\n"
         f"{_script(value.ci(CHECK_ARGS))}"
+        "      - name: Route check\n"
+        "        if: ${{ !cancelled() && github.event_name == 'pull_request' }}\n"
+        "        env:\n"
+        "          BASE_REF: ${{ github.base_ref }}\n"
+        "        run: |\n"
+        f"{_script(value.ci(ROUTE_CI_ARGS))}"
         "      - name: Doc impact\n"
         "        if: ${{ !cancelled() && github.event_name == 'pull_request' }}\n"
         "        continue-on-error: true\n"
