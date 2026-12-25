@@ -18,7 +18,9 @@ all find it.
 - **python** is the interpreter's full version: ``ast`` differs between
   versions and the cache directory outlives an upgrade.
 
-A value is JSON and never holds a path: the same bytes at two paths share a
+A value is JSON, kept deflated: a run reads hundreds of rows scattered over
+the file, and reading them from disk costs more than parsing the JSON, so the
+fewer pages they fill the better. It never holds a path: the same bytes at two paths share a
 row, and the reader attaches its own path. Results that carry a problem are
 not stored, since a problem names its file.
 
@@ -56,6 +58,7 @@ import threading
 import time
 import types
 import typing
+import zlib
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -65,10 +68,10 @@ from stack_intel import loaded_code, ts_bridge
 if TYPE_CHECKING:
     from _typeshed import SupportsRichComparison
 
-FILE_NAME = "facts-v2.sqlite"
+FILE_NAME = "facts-v3.sqlite"
 # Store files of earlier versions, deleted once unused for ``OLD_FILE_DAYS``
 # and no process has them open: an older install may still use one daily.
-OLD_FILE_NAMES = ("facts-v1.sqlite",)
+OLD_FILE_NAMES = ("facts-v1.sqlite", "facts-v2.sqlite")
 OLD_FILE_DAYS = 7
 
 BUSY_TIMEOUT_S = 0.05
@@ -85,6 +88,8 @@ BATCH_SECONDS = 0.25
 MAX_PENDING_ROWS = 5_000
 UNUSED_DAYS = 30
 MAX_BYTES = 200 * 1024 * 1024
+# The fastest level has most of the gain, and a cold run writes thousands of rows.
+COMPRESSION_LEVEL = 1
 # The work of one trimming transaction, which holds the write lock: values
 # deleted (beyond the last row's) and pages returned to the disk (1 MiB at
 # 4 KiB pages). A few milliseconds of work each; a disk that stalls the commit
@@ -107,7 +112,7 @@ _SCHEMA = (
         code TEXT NOT NULL,
         python TEXT NOT NULL,
         content TEXT NOT NULL,
-        value TEXT NOT NULL,
+        value BLOB NOT NULL,
         checksum BLOB NOT NULL,
         used INTEGER NOT NULL,
         PRIMARY KEY (extractor, code, python, content)
@@ -167,10 +172,9 @@ def _installed_version() -> str:
         return ""
 
 
-def _checksum(extractor: str, code: str, python: str, content: str, value: str) -> bytes:
+def _checksum(extractor: str, code: str, python: str, content: str, value: bytes) -> bytes:
     digest = hashlib.blake2b(digest_size=16)
-    for part in (extractor, code, python, content, value):
-        data = part.encode("utf-8")
+    for data in (*(part.encode("utf-8") for part in (extractor, code, python, content)), value):
         digest.update(len(data).to_bytes(8, "big"))
         digest.update(data)
     return digest.digest()
@@ -413,12 +417,12 @@ class FactStore:
             if row is None:
                 self.misses += 1
                 return None
-            text, checksum, used = row
+            data, checksum, used = row
             try:
-                if not isinstance(text, str) or checksum != _checksum(extractor, code, self.python, content, text):
+                if not isinstance(data, bytes) or checksum != _checksum(extractor, code, self.python, content, data):
                     raise ValueError("checksum mismatch")
-                value = json.loads(text)
-            except DECODE_ERRORS:
+                value = json.loads(zlib.decompress(data))
+            except (*DECODE_ERRORS, zlib.error):
                 self.misses += 1
                 return None
             if value is None:
@@ -476,8 +480,9 @@ class FactStore:
                 return
             code, today = self.code, self._today()
             rows = [
-                (extractor, code, self.python, content, text, _checksum(extractor, code, self.python, content, text))
+                (extractor, code, self.python, content, data, _checksum(extractor, code, self.python, content, data))
                 for (extractor, content), text in self._pending.items()
+                for data in (zlib.compress(text.encode("utf-8"), COMPRESSION_LEVEL),)
             ]
             try:
                 db.execute("BEGIN IMMEDIATE")

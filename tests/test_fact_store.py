@@ -17,6 +17,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Unpack
@@ -702,6 +703,7 @@ def big(path: Path) -> dict[tuple[str, str], object]:
     return values
 
 
+@pytest.mark.usefixtures("stored_as_written")
 @pytest.mark.parametrize("keep", [0, 1, 100, 4096, 5000, 40_000, 100_000])
 def test_a_truncated_file_gives_misses_or_true_rows_and_works_again(path: Path, keep: int) -> None:
     values = big(path)
@@ -716,6 +718,7 @@ def test_a_truncated_file_gives_misses_or_true_rows_and_works_again(path: Path, 
     assert open_store(path).get("x", "after") == {"ok": True}
 
 
+@pytest.mark.usefixtures("stored_as_written")
 @pytest.mark.parametrize("offset", [0, 20, 100, 4096 + 10, 8192 + 500, 50_000, 90_001])
 def test_overwritten_bytes_give_misses_or_true_rows(path: Path, offset: int) -> None:
     values = big(path)
@@ -754,9 +757,10 @@ def test_a_file_that_is_no_database_is_moved_aside_and_replaced(path: Path) -> N
         "UPDATE facts SET extractor = 'y'",
         "UPDATE facts SET checksum = x'00'",
         "UPDATE facts SET value = x'7b7d'",
+        "UPDATE facts SET value = '{\"a\":1}'",
         "UPDATE facts SET value = 'null', checksum = x'00'",
     ],
-    ids=["other-value", "cut-value", "moved-content", "moved-extractor", "bad-checksum", "blob", "null"],
+    ids=["value", "cut-value", "moved-content", "moved-extractor", "bad-checksum", "bytes", "text", "null"],
 )
 def test_a_row_that_is_not_what_was_written_under_its_key_is_a_miss(path: Path, damage: str) -> None:
     written(path)
@@ -769,6 +773,28 @@ def test_a_row_that_is_not_what_was_written_under_its_key_is_a_miss(path: Path, 
         for content in (CONTENT, "other"):
             assert store.get(extractor, content) is None
     assert store.state == "ok"
+
+
+@pytest.mark.parametrize("data", [b'{"a":1}', zlib.compress(b"[1")], ids=["not-deflated", "not-json"])
+def test_a_row_with_a_true_checksum_that_holds_no_value_is_a_miss(path: Path, data: bytes) -> None:
+    written(path)
+    db = sqlite3.connect(path)
+    key = db.execute("SELECT extractor, code, python, content FROM facts").fetchone()
+    checksum = fact_store._checksum(*key, value=data)
+    db.execute("UPDATE facts SET value = ?, checksum = ?", (data, checksum))
+    db.commit()
+    db.close()
+    store = open_store(path)
+    assert store.get("x", CONTENT) is None
+    assert (store.misses, store.state) == (1, "ok")
+
+
+def test_a_value_is_kept_compressed(path: Path) -> None:
+    value = {"rows": ["the same row"] * 1000}
+    written(path, {("x", CONTENT): value})
+    stored = sqlite3.connect(path).execute("SELECT length(value) FROM facts").fetchone()[0]
+    assert stored < len(json.dumps(value)) / 10
+    assert open_store(path).get("x", CONTENT) == value
 
 
 def test_a_cache_directory_that_cannot_be_made_turns_the_store_off(tmp_path: Path) -> None:
@@ -801,6 +827,12 @@ def test_rows_unread_for_thirty_days_are_dropped_once_a_day(path: Path) -> None:
     assert (store.get("x", "old"), store.get("x", "read"), store.get("x", "new")) == (None, {"a": 2}, {"a": 3})
 
 
+@pytest.fixture
+def stored_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For a test of the size cap, which counts the bytes a row takes."""
+    monkeypatch.setattr(fact_store, "COMPRESSION_LEVEL", 0)
+
+
 KB = 1024
 PAD = "p" * (100 * KB)
 
@@ -831,6 +863,7 @@ def traced(store: FactStore, statements: list[str]) -> None:
     store._db.set_trace_callback(statements.append)
 
 
+@pytest.mark.usefixtures("stored_as_written")
 def test_beyond_the_size_cap_the_least_recently_read_rows_go_first(path: Path) -> None:
     clock = Clock()
     store = open_store(path, clock=clock, max_bytes=350 * KB)
@@ -849,6 +882,7 @@ def test_beyond_the_size_cap_the_least_recently_read_rows_go_first(path: Path) -
     assert used_bytes(path) <= 350 * KB
 
 
+@pytest.mark.usefixtures("stored_as_written")
 def test_growth_past_the_cap_within_a_day_is_trimmed_and_the_file_shrinks(path: Path) -> None:
     """The case the daily collection missed: worktrees filling the store in one
     day kept it growing until the next, and the file never gave space back.
@@ -879,6 +913,7 @@ def test_growth_past_the_cap_within_a_day_is_trimmed_and_the_file_shrinks(path: 
         assert capped.get("x", f"row-{i}") == {"pad": PAD, "i": i}
 
 
+@pytest.mark.usefixtures("stored_as_written")
 def test_after_a_trim_small_writes_do_not_trim_again_until_the_margin_is_used(path: Path) -> None:
     clock = Clock()
     cap = 1_000 * KB
@@ -975,6 +1010,7 @@ def row_sizes(path: Path) -> dict[int, int]:
         db.close()
 
 
+@pytest.mark.usefixtures("stored_as_written")
 def test_collection_deletes_in_short_transactions(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fact_store, "TRIM_BYTES", 150 * KB)
     monkeypatch.setattr(fact_store, "VACUUM_PAGES", 16)
@@ -1007,6 +1043,7 @@ def test_collection_deletes_in_short_transactions(path: Path, monkeypatch: pytes
     assert used_bytes(path) <= 300 * KB
 
 
+@pytest.mark.usefixtures("stored_as_written")
 def test_a_store_far_beyond_the_cap_is_trimmed_over_the_next_flushes(path: Path) -> None:
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(1_500)}, max_bytes=10**12)
     sizes = row_sizes(path)
@@ -1031,6 +1068,7 @@ def test_a_store_far_beyond_the_cap_is_trimmed_over_the_next_flushes(path: Path)
     store.close()
 
 
+@pytest.mark.usefixtures("stored_as_written")
 def test_two_processes_trimming_at_once_delete_the_excess_once(path: Path) -> None:
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(300)}, max_bytes=10**12)
     first, second = open_store(path), open_store(path)
@@ -1078,6 +1116,7 @@ def test_a_new_store_returns_freed_pages_to_the_disk(path: Path) -> None:
     db.close()
 
 
+@pytest.mark.usefixtures("stored_as_written")
 def test_an_error_while_trimming_turns_the_store_off_and_keeps_the_rows(
     path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1099,8 +1138,11 @@ TRIMMER = """
 import sqlite3, sys, time
 from contextlib import closing
 from pathlib import Path
+from stack_intel import fact_store
 from stack_intel.fact_store import CodeIdentity, FactStore
 
+# The cap counts the bytes a row takes.
+fact_store.COMPRESSION_LEVEL = 0
 path, name, cap = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
 store = FactStore(path, identity=CodeIdentity("code-a", {}), imported={}, python="py-a", max_bytes=cap)
 for i in range(60):
@@ -1209,6 +1251,7 @@ WORK_CPU_S = fact_store.BUSY_TIMEOUT_S / 5
 HANG_S = 30
 
 
+@pytest.mark.usefixtures("stored_as_written")
 @pytest.mark.scaling
 def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: Path) -> None:
     """At a cap of 20 MB with 30 MB beyond it, rows the size of the real
