@@ -83,7 +83,7 @@ from stack_intel.config import (
 )
 from stack_intel.config_paths import missing_paths
 from stack_intel.doc_rules import is_markdown, matches_any
-from stack_intel.init_text import SKIPPED_PIECES, Item, keeping
+from stack_intel.init_text import RERUN, Item, keeping
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
 from stack_intel.repo_shape import LeftOut, Proven, Row
 from stack_intel.repo_wiring import Stop
@@ -644,7 +644,7 @@ def _header(root: Path, *, dry_run: bool) -> str:
 def _init(args: argparse.Namespace, written: _Written) -> int:
     known = [piece.name for piece in repo_wiring.PIECES]
     skip, add = _pieces(args.skip, known), _pieces(args.add, known)
-    SKIPPED_PIECES.set(",".join(name for name in known if name in skip))
+    RERUN.set((INIT_COMMAND, ",".join(name for name in known if name in skip)))
     root, existing = _resolve(args.repo_root)
     version, recorded = _running_version(), repo_wiring.recorded_version(root)
     _only_upward(recorded, version)
@@ -712,7 +712,7 @@ def run(args: argparse.Namespace, _context: Context | None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     written = _Written()
-    skipped = SKIPPED_PIECES.set("")
+    rerun = RERUN.set(("", ""))
     try:
         return _init(args, written)
     except (Stop, RepoFilesError) as exc:
@@ -723,4 +723,4 @@ def _run(args: argparse.Namespace) -> int:
         _stderr(f"\n{PROG}: interrupted; nothing was written")
         return EXIT_INTERRUPTED
     finally:
-        SKIPPED_PIECES.reset(skipped)
+        RERUN.reset(rerun)

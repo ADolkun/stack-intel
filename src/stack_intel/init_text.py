@@ -9,23 +9,23 @@ from dataclasses import dataclass
 
 from packaging.version import Version
 
-from stack_intel.config import INIT_COMMAND
-
 DOCS_BASE = "https://github.com/ADolkun/stack-intel/blob"
 
 
-# The pieces ``--skip`` names, comma-separated: every ``init`` command a run prints keeps them.
-SKIPPED_PIECES: ContextVar[str] = ContextVar("SKIPPED_PIECES", default="")
-_RERUN = re.compile(rf"(?:{re.escape(INIT_COMMAND)}|\brun init again\b)(?! --skip| with --skip)")
+# The command that runs ``init`` and the pieces ``--skip`` names, comma-separated: every ``init`` command a run
+# prints keeps them.
+RERUN: ContextVar[tuple[str, str]] = ContextVar("RERUN", default=("", ""))
 
 
 def keeping(text: str) -> str:
     """``text`` with ``--skip`` on each way it says to run ``init`` again: a plain run sets every piece up that
     the repository already has, and on a first run that stopped, every piece.
     """
-    if not (skipped := SKIPPED_PIECES.get()):
+    command, skipped = RERUN.get()
+    if not skipped:
         return text
-    return _RERUN.sub(lambda found: f"{found[0]}{'' if found[0] == INIT_COMMAND else ' with'} --skip {skipped}", text)
+    again = rf"(?:{re.escape(command)}|\brun init again\b)(?! --skip| with --skip)"
+    return re.sub(again, lambda found: f"{found[0]}{'' if found[0] == command else ' with'} --skip {skipped}", text)
 
 
 @dataclass(frozen=True)
