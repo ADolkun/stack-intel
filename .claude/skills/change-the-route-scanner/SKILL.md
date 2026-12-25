@@ -8,9 +8,9 @@ description: Change what the frontend route scan answers, a new inference or cli
 Rank answers, worst first: a row for a request that does not happen; a request with no row and no diagnostic; `UNKNOWN` or a diagnostic naming the line. The last is right wherever the method or URL cannot be proven, and often the simplest fix.
 
 1. **Repro.** A failing test (`tests/test_route_map.py`, or beside the code changed) and a control: the nearest input whose answer must stay.
-2. **Runtime oracle.** A new way of writing a wrapper is one `Piece` in `tests/combinations.py`; run `scripts/combine-wrappers.py` as `docs/development.md` shows. Done with no `CRASH` and no `FALSE`.
-3. **Audit.** Run `scripts/audit-routes.py` (`docs/development.md`) from `origin/main` to the change over real frontends. Read in this order, done when each line has a reason:
-   - files newly failing analysis;
+2. **Runtime oracle.** A new way of writing a wrapper is one `Piece` in `tests/combinations.py`; run `scripts/combine-wrappers.py` as `docs/development.md` shows. Done when it exits 0.
+3. **Audit.** Run `scripts/audit-routes.py` (`docs/development.md`) with `--base origin/main --head .` over real frontends. Read in this order, done when each line has a reason:
+   - files newly failing analysis, and repositories only base could scan;
    - rows lost and methods that became `UNKNOWN`: a true answer given up, or a false one removed;
    - rows gained and other changed methods, each checked against its source line;
    - new, gone and reworded diagnostics, above all in files the change does not mean to touch;

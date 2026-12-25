@@ -1,4 +1,6 @@
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -174,11 +176,57 @@ def test_a_slow_repository_is_timed_again_and_its_fastest_scans_kept(
     assert len(times) - len(list(left)) == scans
 
 
+# Ends as the helper does: it kills the compiler it started and exits at once.
+KILLS_ITS_COMPILER = """\
+const burn = "const until = Date.now() + 1000; while (Date.now() < until); console.log(); setInterval(() => {}, 1000);";
+const child = require("child_process").spawn(process.execPath, ["-e", burn]);
+child.stdout.once("data", () => {
+  child.kill("SIGKILL");
+  process.exit(0);
+});
+"""
+
+
+def test_a_compiler_the_helper_kills_is_in_the_cpu_time(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    (tmp_path / "helper.cjs").write_text(KILLS_ITS_COMPILER, encoding="utf-8")
+    (tmp_path / "reap.cjs").write_text(audit.REAP, encoding="utf-8")
+    before = os.times()
+    argv = [*typescript_toolchain.runtime_argv(), "-r", str(tmp_path / "reap.cjs"), str(tmp_path / "helper.cjs")]
+    subprocess.run(argv, check=True, timeout=60)
+    after = os.times()
+    assert after.children_user + after.children_system - before.children_user - before.children_system > 0.6
+
+
+def test_a_head_that_cannot_scan_what_base_scanned_fails_as_a_crash() -> None:
+    broke = audit.RepoResult(ENTRY, "abc", error="helper timed out", runs={"base": _run()})
+    _, text, status = audit.report([_result(_run(), _run()), broke], SIDES, 1.0)
+    assert status == 3
+    assert "FAIL: head could not scan what base scanned: o-r" in text
+
+
+def test_a_rescan_that_fails_keeps_the_first_scans(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    left = iter([1.0, 2.0])
+
+    def run_side(*_: object) -> dict[str, object]:
+        seconds = next(left, None)
+        if seconds is None:
+            raise audit.verdicts.AuditError("timed out")
+        return _run(cpu=seconds) | {"clients": []}
+
+    monkeypatch.setattr(audit.verdicts, "prepare_clone", lambda entry, repos_dir: (tmp_path, "abc"))
+    monkeypatch.setattr(audit, "run_side", run_side)
+    result = audit.audit_repo(ENTRY, SIDES, tmp_path)
+    assert result.error is None, result.error
+    assert audit.report([result], SIDES, 1.0)[2] == 4
+
+
 def test_report_ends_with_the_gain() -> None:
     base = _run(rows=(_method("UNKNOWN"),))
     head = _run(rows=(_method("POST"), ["b.js", 1, "fetch", "GET", "/b"]))
     _, text, _ = audit.report([_result(base, head), _result(_run(), _run())], SIDES, 1.0)
-    assert text.endswith("gain: 1 rows gained, 1 methods became known, in 1 of 2 repositories")
+    assert text.endswith("gain: 1 rows gained, 0 lost, 1 methods became known, in 1 of 2 repositories")
 
 
 def test_repositories_are_scanned_one_at_a_time_unless_asked(capsys: pytest.CaptureFixture[str]) -> None:
