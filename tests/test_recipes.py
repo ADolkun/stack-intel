@@ -269,14 +269,16 @@ def _collected(*args: str) -> list[str]:
 def test_the_macos_shards_run_every_test_once_between_them() -> None:
     jobs = _jobs()
     sharded = jobs["test-macos"]
+    assert "SHARD_TIMES" not in sharded["env"], "macOS keeps its split by checksum"
+    assert "RECORDS" not in sharded["env"]
     matrix = dict(sharded["strategy"]["matrix"])
     shards = matrix.pop("shard")
     assert all(len(values) == 1 for values in matrix.values()), "strategy.job-total must count only the shards"
     assert sharded["env"]["SHARD"] == "${{ matrix.shard }}/${{ strategy.job-total }}"
-    assert sharded["steps"] == jobs["test"]["steps"]
+    assert sharded["steps"] == jobs["suite"]["steps"]
     pytest_runs = [step["run"] for step in sharded["steps"] if "run --no-sync pytest" in step.get("run", "")]
-    # The slow tests run on Ubuntu alone.
-    assert ["${SHARD:+--shard $SHARD}" in run for run in pytest_runs] == [True, True, False]
+    # The last one is the unsplit collection, which the gates of Linux hold the shards against.
+    assert ["${SHARD:+--shard $SHARD}" in run for run in pytest_runs] == [True, True, True, False]
 
     every = _collected()
     parts = [_collected("--shard", f"{shard}/{len(shards)}") for shard in shards]
@@ -289,7 +291,7 @@ def test_the_macos_shards_run_every_test_once_between_them() -> None:
 
 def test_a_pull_request_runs_one_macos_job() -> None:
     jobs = _jobs()
-    assert "macos" not in str((jobs["test"]["strategy"], jobs["wheel"]["strategy"]))
+    assert "macos" not in str([jobs[name]["strategy"] for name in (*SUITES, "wheel")])
     assert jobs["test-macos"]["if"] == "github.event_name != 'pull_request'"
     assert jobs["mac"]["steps"] == jobs["wheel"]["steps"]
     (selected,) = [step for step in jobs["mac"]["steps"] if '-m "os_dependent' in step.get("run", "")]
@@ -360,11 +362,22 @@ def test_ci_impact_step_is_advisory_and_keeps_the_base_name_out_of_the_shell() -
     assert (args.base, args.format) == ("origin/$BASE_REF", "markdown")
 
 
+# The suite job of each variant, and the name of the gate the main ruleset requires for it.
+SUITES = {
+    "suite": ("test", "test (ubuntu-latest)"),
+    "suite-python315": ("test-python315", "test (ubuntu-latest, Python 3.15)"),
+    "suite-fastapi-copy": ("test-fastapi-copy", "test (ubuntu-latest, FastAPI copy model)"),
+    "suite-node24": ("test-node24", "test (ubuntu-latest, Node 24)"),
+    "suite-bun": ("test-bun", "test (ubuntu-latest, Bun 1.4.5 without Node)"),
+}
+
+
 def test_ci_job_names_are_the_required_checks() -> None:
-    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    jobs = _jobs()
     assert set(jobs) == {
         "lint",
-        "test",
+        *SUITES,
+        *(gate for gate, _ in SUITES.values()),
         "test-macos",
         "test-macos-gate",
         "wheel",
@@ -372,10 +385,70 @@ def test_ci_job_names_are_the_required_checks() -> None:
         "wheel-macos-gate",
         "macos-tests",
     }
-    assert jobs["test"]["name"] == "test (${{ matrix.os }}${{ matrix.variant }})"
+    assert {gate: jobs[gate]["name"] for gate, _ in SUITES.values()} == dict(SUITES.values())
     assert jobs["test-macos-gate"]["name"] == "test (macos-latest)"
     assert jobs["wheel-macos-gate"]["name"] == "wheel (macos-latest)"
     assert jobs["wheel"]["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
+
+
+@pytest.mark.parametrize("suite", SUITES)
+def test_a_gate_stands_for_every_shard_of_its_variant(suite: str) -> None:
+    jobs = _jobs()
+    sharded, gate = jobs[suite], jobs[SUITES[suite][0]]
+
+    assert set(sharded["strategy"]["matrix"]) == {"shard"}, "strategy.job-total must count only the shards"
+    assert "if" not in sharded
+    assert sharded["env"]["SHARD"] == "${{ matrix.shard }}/${{ strategy.job-total }}"
+    assert sharded["env"]["SHARD_TIMES"] == "tests/shard_times.json"
+    assert sharded["steps"] == jobs["suite"]["steps"]
+    assert gate["needs"] == [suite]
+    assert gate["if"] == "${{ always() && (github.event_name != 'push' || !cancelled()) }}"
+    assert gate["env"] == {
+        "RESULT": f"${{{{ needs.{suite}.result }}}}",
+        "RECORDS": sharded["env"]["RECORDS"],
+        "WITHOUT": "" if sharded["env"].get("SLOW") == "1" else "--without slow",
+    }
+    assert gate["steps"] == jobs["test"]["steps"]
+    assert not any("if" in step or "continue-on-error" in step for step in gate["steps"])
+
+
+@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "abandoned", "skipped", ""])
+def test_a_gate_goes_on_only_when_every_shard_passed(result: str) -> None:
+    script = _jobs()["test"]["steps"][0]["run"]
+
+    done = subprocess.run(["/bin/sh", "-ec", script], env={"RESULT": result}, capture_output=True, check=False)
+
+    assert (done.returncode == 0) is (result == "success")
+
+
+def test_the_variants_are_the_ones_the_docs_name_and_each_records_under_its_own_name() -> None:
+    jobs = _jobs()
+    env = {suite: jobs[suite]["env"] for suite in SUITES}
+    fields = ("UV_PYTHON", "FASTAPI_GROUP", "NODE_VERSION", "TYPESCRIPT", "JS", "SLOW")
+
+    assert {suite: tuple(values.get(field) for field in fields) for suite, values in env.items()} == {
+        "suite": ("3.14", "fastapi-live", 26, None, None, "1"),
+        "suite-python315": ("3.15", "fastapi-live", 26, None, None, "1"),
+        "suite-fastapi-copy": ("3.14", "fastapi-copy", 26, None, None, None),
+        "suite-node24": ("3.14", "fastapi-live", 24, "env", None, None),
+        "suite-bun": ("3.14", "fastapi-live", "none", None, "bun", None),
+    }
+    names = [values["RECORDS"] for values in env.values()]
+    # A gate downloads `tests-<name>-*`, so no name may start another's.
+    assert not [(one, other) for one in names for other in names if one != other and other.startswith(f"{one}-")]
+    assert len(set(names)) == len(names)
+
+
+def test_each_pytest_step_of_a_shard_is_split_and_recorded_and_the_unsplit_list_is_not() -> None:
+    steps = _jobs()["suite"]["steps"]
+    *split, unsplit = [" ".join(step["run"].split()) for step in steps if "run --no-sync pytest" in step.get("run", "")]
+
+    for run in split:
+        assert "${SHARD:+--shard $SHARD} ${SHARD_TIMES:+--shard-times $SHARD_TIMES}" in run
+        assert '${RECORDS:+--record-tests "$RUNNER_TEMP/records/' in run
+    assert unsplit == (
+        'uv run --no-sync pytest --collect-only -q --record-tests "$RUNNER_TEMP/records/unsplit.json" >/dev/null'
+    )
 
 
 def test_docs_state_the_install_steps_and_the_silent_failure() -> None:

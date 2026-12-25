@@ -77,56 +77,27 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: uv run --no-sync stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 
-  test:
-    # The main ruleset requires "test (<os>)": the default variant keeps that name, and macOS has it in
-    # test-macos-gate.
-    name: test (${{ matrix.os }}${{ matrix.variant }})
+  # The suite on Linux, split by measured time. Each variant's shards answer to a gate below, which bears the name the
+  # main ruleset requires.
+  suite:
+    name: suite (Python 3.14) ${{ matrix.shard }}/${{ strategy.job-total }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        python: ["3.14"]
-        fastapi: [live]
-        node: [26]
-        variant: [""]
-        # An include that names no `node` would get none: it adds a job, it does not inherit the list above.
-        include:
-          - os: ubuntu-latest
-            python: "3.15"
-            fastapi: live
-            node: 26
-            variant: ", Python 3.15"
-          - os: ubuntu-latest
-            python: "3.14"
-            fastapi: copy
-            node: 26
-            variant: ", FastAPI copy model"
-          # TypeScript named by STACK_INTEL_TYPESCRIPT_DIR, as the weekly canary names it, so a test that holds only
-          # for the install `stack-intel setup` makes fails on the pull request. It names that same install: only
-          # where TypeScript comes from differs, so no new compiler can fail an unrelated pull request.
-          # The job keeps its old name, which the main branch ruleset requires as a status check.
-          - os: ubuntu-latest
-            python: "3.14"
-            fastapi: live
-            node: 24
-            typescript: env
-            variant: ", Node 24"
-          # No Node.js and no npm: Bun runs the helper and installs its TypeScript.
-          - os: ubuntu-latest
-            python: "3.14"
-            fastapi: live
-            js: bun
-            node: none
-            variant: ", Bun 1.4.5 without Node"
-    runs-on: ${{ matrix.os }}
-    # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still leaves
-    # the job to upload its log.
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still
+    # leaves the job to upload its log.
     timeout-minutes: 50
     env:
       STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
-      UV_PYTHON: ${{ matrix.python }}
-      FASTAPI_GROUP: fastapi-${{ matrix.fastapi }}
-      NODE_VERSION: ${{ matrix.node }}
+      UV_PYTHON: "3.14"
+      FASTAPI_GROUP: fastapi-live
+      NODE_VERSION: 26
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      SHARD_TIMES: tests/shard_times.json
+      RECORDS: py314
+      SLOW: "1"
     # test-macos runs these same steps.
     steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,21 +111,21 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.js != 'bun'
+        if: env.JS != 'bun'
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
       - uses: $/.github/actions/bun-only
         id: bun
-        if: matrix.js == 'bun'
+        if: env.JS == 'bun'
         with:
           bun-version: 1.4.5
 
       # The suite reads Rust, Go, just and Taskfile projects without running their tools. Only the
       # binaries are deleted, not the PATH directories that hold them: those can also hold git, sh or uv.
       - name: Remove the Rust, Go, just and task binaries
-        if: matrix.js == 'bun'
+        if: env.JS == 'bun'
         run: |
           for name in cargo rustc go just task; do
             { type -aP "$name" || true; } | while read -r path; do sudo rm -f "$path"; done
@@ -176,15 +147,19 @@ jobs:
       - run: uv run --no-sync stack-intel setup
 
       - name: Name the installed TypeScript in STACK_INTEL_TYPESCRIPT_DIR
-        if: matrix.typescript == 'env'
+        if: env.TYPESCRIPT == 'env'
         run: |
           dir=$(uv run --no-sync python -c 'from stack_intel import ts_bridge; print(ts_bridge.install_dir() / "node_modules" / "typescript")')
           echo "STACK_INTEL_TYPESCRIPT_DIR=$dir" >> "$GITHUB_ENV"
 
       # A stuck test prints every thread's stack at faulthandler_timeout; this limit ends the step before the job's,
       # so the log with that stack is kept.
-      # SHARD is "<i>/<n>" in test-macos and empty elsewhere; tests/conftest.py splits the tests by it.
-      - run: uv run --no-sync pytest -n auto --dist worksteal -m "not scaling" --durations=20 ${SHARD:+--shard $SHARD}
+      # SHARD is "<i>/<n>": tests/shards.py splits the tests by it, on Linux balanced by SHARD_TIMES. RECORDS, which
+      # test-macos lacks, names the variant's records for its gate.
+      - run: >-
+          uv run --no-sync pytest -n auto --dist worksteal -m "not scaling" --durations=20
+          ${SHARD:+--shard $SHARD} ${SHARD_TIMES:+--shard-times $SHARD_TIMES}
+          ${RECORDS:+--record-tests "$RUNNER_TEMP/records/parallel-${SHARD%/*}.json"}
         timeout-minutes: 40
         # Empty without Bun, and the tests that need a real Bun skip.
         env:
@@ -195,12 +170,121 @@ jobs:
       # It also runs after a failed parallel step, so one failure does not hide the other.
       - name: Scaling tests
         if: ${{ !cancelled() }}
-        run: uv run --no-sync pytest -m scaling ${SHARD:+--shard $SHARD}
+        run: >-
+          uv run --no-sync pytest -m scaling
+          ${SHARD:+--shard $SHARD} ${SHARD_TIMES:+--shard-times $SHARD_TIMES}
+          ${RECORDS:+--record-tests "$RUNNER_TEMP/records/scaling-${SHARD%/*}.json"}
 
       # Every edit of every router corpus case, in every mode and both directions: the default run covers one each.
       - name: Slow tests
-        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && contains(fromJSON('["", ", Python 3.15"]'), matrix.variant) }}
-        run: uv run --no-sync pytest -n auto --dist worksteal -m slow
+        if: ${{ !cancelled() && env.SLOW == '1' }}
+        run: >-
+          uv run --no-sync pytest -n auto --dist worksteal -m slow
+          ${SHARD:+--shard $SHARD} ${SHARD_TIMES:+--shard-times $SHARD_TIMES}
+          ${RECORDS:+--record-tests "$RUNNER_TEMP/records/slow-${SHARD%/*}.json"}
+
+      # What the gate holds the shards' records against: collected with no shard, marker or path to narrow it.
+      - name: List the tests an unsplit run collects
+        if: env.RECORDS != '' && matrix.shard == 1
+        run: uv run --no-sync pytest --collect-only -q --record-tests "$RUNNER_TEMP/records/unsplit.json" >/dev/null
+        env:
+          STACK_INTEL_TEST_BUN: ${{ steps.bun.outputs.bun }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.RECORDS != ''
+        with:
+          name: tests-${{ env.RECORDS }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/records
+          if-no-files-found: error
+          # A re-run of a failed shard replaces its records.
+          overwrite: true
+
+  suite-python315:
+    name: suite (Python 3.15) ${{ matrix.shard }}/${{ strategy.job-total }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still
+    # leaves the job to upload its log.
+    timeout-minutes: 50
+    env:
+      STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+      UV_PYTHON: "3.15"
+      FASTAPI_GROUP: fastapi-live
+      NODE_VERSION: 26
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      SHARD_TIMES: tests/shard_times.json
+      RECORDS: py315
+      SLOW: "1"
+    steps: *test-steps
+
+  suite-fastapi-copy:
+    name: suite (FastAPI copy model) ${{ matrix.shard }}/${{ strategy.job-total }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still
+    # leaves the job to upload its log.
+    timeout-minutes: 50
+    env:
+      STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+      UV_PYTHON: "3.14"
+      FASTAPI_GROUP: fastapi-copy
+      NODE_VERSION: 26
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      SHARD_TIMES: tests/shard_times.json
+      RECORDS: copy
+    steps: *test-steps
+
+  # TypeScript named by STACK_INTEL_TYPESCRIPT_DIR, as the weekly canary names it, so a test that holds only for the
+  # install `stack-intel setup` makes fails on the pull request. It names that same install: only where TypeScript comes
+  # from differs, so no new compiler can fail an unrelated pull request.
+  suite-node24:
+    name: suite (Node 24) ${{ matrix.shard }}/${{ strategy.job-total }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still
+    # leaves the job to upload its log.
+    timeout-minutes: 50
+    env:
+      STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+      UV_PYTHON: "3.14"
+      FASTAPI_GROUP: fastapi-live
+      NODE_VERSION: 24
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      SHARD_TIMES: tests/shard_times.json
+      RECORDS: node24
+      TYPESCRIPT: env
+    steps: *test-steps
+
+  # No Node.js and no npm: Bun runs the helper and installs its TypeScript.
+  suite-bun:
+    name: suite (Bun 1.4.5 without Node) ${{ matrix.shard }}/${{ strategy.job-total }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still
+    # leaves the job to upload its log.
+    timeout-minutes: 50
+    env:
+      STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+      UV_PYTHON: "3.14"
+      FASTAPI_GROUP: fastapi-live
+      NODE_VERSION: none
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      SHARD_TIMES: tests/shard_times.json
+      RECORDS: bun
+      JS: bun
+    steps: *test-steps
 
   # The whole suite on macOS, on main and by hand only: GitHub has few macOS runners. scripts/ci_passed.py refuses to release a commit
   # these did not pass on. Two shards, because macOS runners have 3 cores to Ubuntu's 4 and start processes, git above all, much more slowly.
@@ -305,17 +389,103 @@ jobs:
       cancel-in-progress: true
     steps: *wheel-steps
 
+  # The checks the main ruleset requires of Linux, one for each variant's shards. They run whatever happened to the
+  # shards, since GitHub counts a skipped required check as passed, and pass only when every shard passed and, by the
+  # shards' own records, they ran between them every test an unsplit run collects.
+  test:
+    name: test (ubuntu-latest)
+    needs: [suite]
+    if: &gate-if ${{ always() && (github.event_name != 'push' || !cancelled()) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULT: ${{ needs.suite.result }}
+      RECORDS: py314
+      WITHOUT: ""
+    steps: &suite-gate-steps
+      - name: Every shard passed
+        run: |
+          echo "shards: $RESULT"
+          test "$RESULT" = success
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tests-${{ env.RECORDS }}-*
+          path: ${{ runner.temp }}/records
+          merge-multiple: true
+
+      - name: Every test ran in a shard
+        run: uv run --no-project scripts/check_shards.py "$RUNNER_TEMP/records" $WITHOUT
+
+  test-python315:
+    name: test (ubuntu-latest, Python 3.15)
+    needs: [suite-python315]
+    if: *gate-if
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULT: ${{ needs.suite-python315.result }}
+      RECORDS: py315
+      WITHOUT: ""
+    steps: *suite-gate-steps
+
+  test-fastapi-copy:
+    name: test (ubuntu-latest, FastAPI copy model)
+    needs: [suite-fastapi-copy]
+    if: *gate-if
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULT: ${{ needs.suite-fastapi-copy.result }}
+      RECORDS: copy
+      WITHOUT: "--without slow"
+    steps: *suite-gate-steps
+
+  test-node24:
+    name: test (ubuntu-latest, Node 24)
+    needs: [suite-node24]
+    if: *gate-if
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULT: ${{ needs.suite-node24.result }}
+      RECORDS: node24
+      WITHOUT: "--without slow"
+    steps: *suite-gate-steps
+
+  test-bun:
+    name: test (ubuntu-latest, Bun 1.4.5 without Node)
+    needs: [suite-bun]
+    if: *gate-if
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULT: ${{ needs.suite-bun.result }}
+      RECORDS: bun
+      WITHOUT: "--without slow"
+    steps: *suite-gate-steps
+
   # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, since
   # GitHub counts a skipped required check as passed. They pass when every one of those did, or when `mac` was skipped
   # because no GitHub Mac was wanted (tests/test_ci_gate.py).
   #
   # On a push to main a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
   # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs, and on a push it
-  # must stop when the run is cancelled: under `always()` alone it would go on and end red.
+  # must stop when the run is cancelled: under `always()` alone it would go on and end red. A Linux shard that never
+  # got a runner fails its gate, so that run stays red.
   test-macos-gate:
     name: test (macos-latest)
-    needs: &gate-needs [lint, test, test-macos, wheel, mac]
-    if: &gate-if ${{ always() && (github.event_name != 'push' || !cancelled()) }}
+    needs: &gate-needs [lint, suite, suite-python315, suite-fastapi-copy, suite-node24, suite-bun, test, test-python315,
+      test-fastapi-copy, test-node24, test-bun, test-macos, wheel, mac]
+    if: *gate-if
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: &gate-permissions

@@ -6,11 +6,9 @@ fastapi into a test failure instead of a skip. Any other value, or unset, skips.
 
 from __future__ import annotations
 
-import argparse
 import os
 import sys
 import time
-import zlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +16,7 @@ from typing import Any, NoReturn
 
 import pytest
 import scaling_check
+import shards
 
 from stack_intel import code_paths, doc_fixes, fact_store, git_history, provision, ts_bridge
 
@@ -43,15 +42,8 @@ def _pin_real_runtime() -> None:
         os.environ[ts_bridge.NODE_ENV] = binary
 
 
-def _shard(value: str) -> tuple[int, int]:
-    index, _, total = value.partition("/")
-    if not (index.isdigit() and total.isdigit() and 1 <= int(index) <= int(total)):
-        raise argparse.ArgumentTypeError(f"expected <i>/<n> with 1 <= i <= n, got {value!r}")
-    return int(index), int(total)
-
-
 def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption("--shard", type=_shard, metavar="I/N", help="run part I of N: CI splits a job's tests")
+    shards.add_options(parser)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -74,20 +66,13 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     if not hasattr(config, "workerinput"):  # xdist workers inherit the controller's environment
         _pin_real_runtime()
-
-
-_OPT_IN = {"budget": "wall-clock budgets run under `-m budget`", "slow": "long equality matrices run under `-m slow`"}
+    shards.start_record(config)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if config.getoption("shard"):
-        index, total = config.getoption("shard")
-        # By node id, so every worker and every machine splits the same way.
-        mine = [zlib.crc32(item.nodeid.encode()) % total == index - 1 for item in items]
-        config.hook.pytest_deselected(items=[item for item, kept in zip(items, mine, strict=True) if not kept])
-        items[:] = [item for item, kept in zip(items, mine, strict=True) if kept]
+    shards.select(config, items)
     markexpr = config.getoption("markexpr") or ""
-    for marker, reason in _OPT_IN.items():
+    for marker, reason in shards.OPT_IN.items():
         if marker in markexpr:
             continue
         skip = pytest.mark.skip(reason=reason)
