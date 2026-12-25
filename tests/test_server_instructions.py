@@ -15,7 +15,7 @@ from mcp import Client
 from stack_intel import agent_card, cli
 from stack_intel import server as mcp_server
 from stack_intel.agent_card import INSTRUCTIONS_MAP_CHARS, INSTRUCTIONS_MAX_CHARS
-from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel.config import CONFIG_REL, Config, parse_config
 
 DOCS_ONLY = parse_config('[docs]\nscope = ["docs/**/*.md"]\n', CONFIG_REL)
 BACKEND_AND_FRONTEND_TEXT = (
@@ -57,10 +57,31 @@ def test_the_server_starts_with_the_instructions_of_a_repository_that_has_every_
 
 def test_the_first_lines_map_questions_to_tools_and_say_what_stays_with_lsp() -> None:
     text = mcp_server.mcp.instructions or ""
-    assert text.splitlines()[0] == "Call these by exact name:"
+    assert text.splitlines()[0] == (
+        "To trace code, get definitions, references, callers (Python or TypeScript, repository files): "
+        "`symbol_resolve`, `symbol_refs`. Text: `rg`."
+    )
+    assert len(text.splitlines()[0]) <= agent_card.INSTRUCTIONS_LEAD_CHARS
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
-    assert "(Python or TypeScript, repository files): `symbol_resolve`, `symbol_refs`." in text
     assert "- Rename impact, types, errors, other languages, installed packages: LSP." in text
+
+
+_NAVIGATION = "To trace code, get definitions, references, callers ({} repository files): "
+_SYMBOLS = "`symbol_resolve`, `symbol_refs`. Text: `rg`."
+_DOCS = "Before renaming or removing code, find the docs that name it: `doc_refs`. Text: `rg`."
+
+
+@pytest.mark.parametrize(
+    ("config", "python", "first"),
+    [
+        (DOCS_ONLY, False, _DOCS),
+        (DOCS_ONLY, True, _NAVIGATION.format("Python,") + _SYMBOLS),
+        (BACKEND_AND_FRONTEND, None, _NAVIGATION.format("Python or TypeScript,") + _SYMBOLS),
+        (WITH_CLIENT, None, _NAVIGATION.format("Python or TypeScript,") + _SYMBOLS),
+    ],
+)
+def test_the_first_line_alone_says_what_the_server_is_for(config: Config, python: bool | None, first: str) -> None:
+    assert agent_card.render_instructions(config, python=python).splitlines()[0] == first
 
 
 def test_set_instructions_replaces_what_the_client_receives(restore_instructions: None) -> None:

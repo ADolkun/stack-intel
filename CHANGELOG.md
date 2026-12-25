@@ -9,6 +9,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Changed
 
 - ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
+- The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
 
 ### Fixed
 
