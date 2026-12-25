@@ -94,7 +94,9 @@ COMPRESSION_LEVEL = 1
 # deleted (beyond the last row's) and pages returned to the disk (1 MiB at
 # 4 KiB pages). A few milliseconds of work each; a disk that stalls the commit
 # can still hold the lock longer, and other processes then miss or wait.
-TRIM_BYTES = 1024 * 1024
+# TRIM_BYTES counts values as stored, and facts deflate to about a quarter:
+# this is the rows of 1 MiB of their JSON.
+TRIM_BYTES = 256 * 1024
 VACUUM_PAGES = 256
 # Trimming transactions per flush, so that a large trim does not keep other
 # writers out for long; the next flush goes on.
