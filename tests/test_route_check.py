@@ -116,9 +116,144 @@ def _calls(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> tuple[
     return code, [(call["cls"], call["method"], call["path"]) for call in json.loads(out)["calls"]]
 
 
-def test_an_unchanged_call_without_a_route_is_silent(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _edit(repo, "backend/svc/items.py", "return 1", "return 2")
-    assert _check(repo, capsys) == (0, "")
+MAIN_FILE = "backend/svc/main.py"
+ITEMS_FILE = "backend/svc/items.py"
+API_FILE = "frontend/src/api.ts"
+INCLUDE = 'app.include_router(router, prefix="/api")\n'
+MOVED_ROUTE = '@router.get("/things/{item_id}")'
+CATCH_ALL = '\n\n@app.get("/{rest:path}")\ndef spa(rest: str):\n    return rest\n'
+LOST_READ = ("lost", "GET", "/api/items/{id}")
+LOST_CREATE = ("lost", "POST", "/api/items")
+
+
+def _more(call: str) -> str:
+    return f"{API}\nexport const more = (name: string) => {call};\n"
+
+
+Edit = tuple[str, str, str] | tuple[str, str | None]
+Calls = list[tuple[str, str, str]]
+
+
+def _apply(repo: Path, edits: tuple[Edit, ...]) -> None:
+    """``(file, old, new)`` replaces text, ``(file, text)`` writes a file and ``(file, None)`` removes it."""
+    for edit in edits:
+        if len(edit) == 3:
+            _edit(repo, edit[0], edit[1], edit[2])
+        elif edit[1] is None:
+            (repo / edit[0]).unlink()
+        else:
+            _put(repo, edit[0], edit[1])
+
+
+def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, before: tuple[Edit, ...] = ()) -> object:
+    return pytest.param(before, change, code, calls or [], id=name)
+
+
+@pytest.mark.parametrize(
+    ("before", "change", "code", "calls"),
+    [
+        _case("nothing that matters", (ITEMS_FILE, "return 1", "return 2")),
+        _case("route path changed", (ITEMS_FILE, READ_ROUTE, MOVED_ROUTE), code=1, calls=[LOST_READ]),
+        _case("router prefix changed", (MAIN_FILE, '"/api"', '"/v2"'), code=1, calls=[LOST_READ, LOST_CREATE]),
+        _case("include removed", (MAIN_FILE, INCLUDE, ""), code=1, calls=[LOST_READ, LOST_CREATE]),
+        _case("route's method changed", (ITEMS_FILE, "@router.post", "@router.put"), code=1, calls=[LOST_CREATE]),
+        _case(
+            "route moved to another module",
+            (ITEMS_FILE, None),
+            ("backend/svc/moved.py", ITEMS),
+            (MAIN_FILE, "svc.items", "svc.moved"),
+        ),
+        _case(
+            "router's module deleted",
+            (ITEMS_FILE, None),
+            code=0,
+            calls=[("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")],
+        ),
+        _case("route parameter renamed", (ITEMS_FILE, ITEMS.replace("item_id", "key"))),
+        _case("call moved to another file", (API_FILE, None), ("frontend/src/moved.ts", API)),
+        _case("call parameter renamed", (API_FILE, API.replace("id", "key"))),
+        _case("query added to a call", (API_FILE, "`/api/items/${id}`", "`/api/items/${id}?full=1`")),
+        _case("call already without a route", (API_FILE, '"/api/never"', '"/api/never"  ')),
+        _case("new call with a route", (API_FILE, _more("fetch(`/api/items/${name}`)"))),
+        _case(
+            "new call without a route",
+            (API_FILE, _more('fetch("/api/nothing")')),
+            code=1,
+            calls=[("new", "GET", "/api/nothing")],
+        ),
+        _case(
+            "new call in a JavaScript file",
+            ("frontend/src/plain.js", 'export const go = () => fetch("/api/nothing");\n'),
+            code=1,
+            calls=[("new", "GET", "/api/nothing")],
+        ),
+        _case(
+            "new call with a method the path is not served for",
+            (API_FILE, _more('fetch("/api/items", { method: "DELETE" })')),
+            code=1,
+            calls=[("new", "DELETE", "/api/items")],
+        ),
+        _case(
+            "new call under an include that cannot be read",
+            (API_FILE, _more('fetch("/api/nothing")')),
+            (MAIN_FILE, INCLUDE, f"{INCLUDE}from vendor import build\n\napp.include_router(build())\n"),
+            calls=[("unproven", "GET", "/api/nothing")],
+        ),
+        _case(
+            "include that cannot be read replaces the router",
+            (MAIN_FILE, INCLUDE, 'from vendor import build\n\napp.include_router(build(), prefix="/api")\n'),
+            calls=[("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")],
+        ),
+        _case(
+            "include under a condition",
+            (MAIN_FILE, INCLUDE, f"import os\n\nif os.environ.get('X'):\n    {INCLUDE}"),
+        ),
+        _case(
+            "route lost to a catch-all the base had",
+            (ITEMS_FILE, READ_ROUTE, MOVED_ROUTE),
+            before=((MAIN_FILE, MAIN + CATCH_ALL),),
+            code=1,
+            calls=[LOST_READ],
+        ),
+        _case(
+            "route replaced by a new catch-all",
+            (ITEMS_FILE, READ_ROUTE, MOVED_ROUTE),
+            (MAIN_FILE, MAIN + CATCH_ALL),
+            calls=[("unproven", "GET", "/api/items/{id}")],
+        ),
+        _case(
+            "new call only a catch-all takes",
+            (API_FILE, _more('fetch("/api/nothing")')),
+            before=((MAIN_FILE, MAIN + CATCH_ALL),),
+            calls=[("unproven", "GET", "/api/nothing")],
+        ),
+        _case(
+            "call a catch-all took already",
+            (ITEMS_FILE, "return 1", "return 2"),
+            before=((MAIN_FILE, MAIN + CATCH_ALL),),
+        ),
+    ],
+)
+def test_what_fails_and_what_is_only_named(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    before: tuple[Edit, ...],
+    change: tuple[Edit, ...],
+    code: int,
+    calls: Calls,
+) -> None:
+    if before:
+        _apply(repo, before)
+        _commit(repo, "before")
+    _apply(repo, change)
+    assert _calls(repo, capsys) == (code, calls)
+
+
+def test_a_request_the_analysis_cannot_read_is_named(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _edit(repo, API_FILE, "return fetch(`/api/items/${id}`);", "return fetch(window.name);")
+    code, out = _check(repo, capsys)
+    assert code == 0
+    assert "not checked: the frontend requests in 1 place that could not be read" in out
 
 
 def test_a_removed_route_fails_and_names_what_served_the_call(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -152,32 +287,6 @@ def test_a_new_call_without_a_route_fails_and_says_which_method_is_served(
     assert code == 1
     assert "new  DELETE /api/items" in out
     assert "no backend route; the path is served for POST" in out
-
-
-def test_a_renamed_variable_is_the_same_call(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _edit(repo, "frontend/src/api.ts", "read(id: string)", "read(itemId: string)")
-    _edit(repo, "frontend/src/api.ts", "${id}", "${itemId}")
-    assert _check(repo, capsys) == (0, "")
-
-
-def test_a_route_the_analysis_cannot_read_is_named_not_failed(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _edit(
-        repo,
-        "backend/svc/main.py",
-        'app.include_router(router, prefix="/api")\n',
-        'from vendor import build\n\napp.include_router(build(), prefix="/api")\n',
-    )
-    code, calls = _calls(repo, capsys)
-    assert code == 0
-    assert calls == [("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")]
-
-
-def test_a_call_only_a_catch_all_takes_now_is_named(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    catch_all = '\n\n@app.get("/{rest:path}")\ndef spa(rest: str):\n    return rest\n'
-    _put(repo, "backend/svc/main.py", MAIN + catch_all)
-    _commit(repo, "spa")
-    _edit(repo, "backend/svc/items.py", READ_ROUTE, '@router.get("/things/{item_id}")')
-    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/items/{id}")])
 
 
 def test_an_accepted_call_passes_and_an_entry_that_accepts_nothing_is_named(

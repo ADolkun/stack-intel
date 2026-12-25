@@ -9,9 +9,12 @@ moving it or renaming a variable changes nothing. It fails the check when
 - it is new with the change and has no route, while nothing the backend
   analysis could not read could serve it (``new``).
 
+A root catch-all takes any path, so it is no call's route: a call that lost its
+route to a catch-all the base already had is ``lost``.
+
 Everything else is named and does not fail: a method or URL the analysis does
-not know, a route a gap may hide, a call only a root catch-all takes now, a
-base that could not be read. A call that had no route at the base already is
+not know, a call site it could not read, a route a gap may hide, a new call
+only a catch-all takes, a base that could not be read. A call that had no route at the base already is
 silent. ``[[route_check.ignore]]`` accepts a call on purpose, with a reason.
 
 The base is analysed only when the change could matter and a call at the work
@@ -54,6 +57,7 @@ _READ_AT_BASE = (*TS_SUFFIXES, ".json")
 _HOLE = re.compile(r"\{[^{}]*\}")
 _FRONTEND_STAGES = frozenset({"frontend routes", "route strings"})
 _STATIC_METHODS = frozenset({"GET", "HEAD"})
+_UNREAD_CALLS = frozenset({"unparsed_frontend_callsite", "unresolved_frontend_path"})
 
 Key = tuple[str, str]  # method, path with its parameters unnamed
 Result = Mapping[str, Any]
@@ -172,9 +176,12 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
         for entry in config.route_ignore
         if (entry.method, _shape(entry.path)) not in {_key(row) for row in rows}
     ]
+    if unread := {(d.get("file"), d.get("line")) for d in head["diagnostics"] if d["kind"] in _UNREAD_CALLS}:
+        where = "place" if len(unread) == 1 else "places"
+        notes.append(f"not checked: the frontend requests in {len(unread)} {where} that could not be read")
     served_now = _served(head, config)
     open_rows = [row for row in rows if _key(row) not in accepted]
-    # A call only a catch-all takes is not in `frontend_only`; it lost its route if the base had a real one.
+    # A call only a catch-all takes is not in `frontend_only`.
     caught = [row for row in head["frontend_calls"] if served_now.get(_key(row)) == () and _key(row) not in accepted]
     if not open_rows and not caught:
         return Report(base, notes=tuple(notes))
@@ -198,8 +205,10 @@ def _classify(
     old_gaps = {_gap_identity(gap) for gap in _gaps(before)}
     broken_backend = [d for d in head["diagnostics"] if d.get("stage") not in _FRONTEND_STAGES]
     guessed = {_key(row) for row in head["frontend_calls"] if row["confidence"] != "exact"}
+    catch_all = {_key(row) for row in caught}
+    base_routes = {(route["method"], route["path"]) for route in before["backend_routes"]}
     out: list[Call] = []
-    for row in open_rows:
+    for row in (*open_rows, *caught):
         key = _key(row)
         had = served.get(key)
         if not had and key in seen:
@@ -221,15 +230,28 @@ def _classify(
             why = "the base only possibly served it"
         elif not had and broken_backend:
             why = f"the backend analysis is incomplete: {problems.gap_text(broken_backend)}"
+        elif key in catch_all and not had:
+            why = "only a catch-all route takes it"
+        elif key in catch_all and not _stood(head, key, base_routes):
+            why = "only a catch-all route this change added takes it now"
         if why is not None:
             out.append(_call("unproven", row, why))
         elif had:
             backend = had[0]["backend"]
-            out.append(_call("lost", row, f"was served by {backend['file']}:{backend['line']}{_other(head, key)}"))
+            now = "; only a catch-all route takes it now" if key in catch_all else _other(head, key)
+            out.append(_call("lost", row, f"was served by {backend['file']}:{backend['line']}{now}"))
         else:
             out.append(_call("new", row, f"no backend route{_other(head, key)}"))
-    out += [_call("unproven", row, "only a catch-all route takes it now") for row in caught if served.get(_key(row))]
     return tuple(sorted(dict.fromkeys(out), key=lambda call: (call.cls, call.file, call.line, call.path)))
+
+
+def _stood(head: Result, key: Key, base_routes: set[tuple[str, str]]) -> bool:
+    """Whether the base had every route that takes the call now."""
+    return all(
+        (match["backend"]["method"], match["backend"]["path"]) in base_routes
+        for match in head["matches"]
+        if _key(match["frontend"]) == key
+    )
 
 
 def _call(cls: str, row: Mapping[str, Any], detail: str) -> Call:

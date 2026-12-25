@@ -84,9 +84,11 @@ It fails only on what the two analyses prove:
 - **lost**: a call that had a backend route at the base and has none now, such as a route removed or renamed, or a router no longer included.
 - **new**: a call the base did not have, with no route, while the backend analysis is complete.
 
+A root catch-all takes any path, so it does not count as a call's route: a call that lost its route to a catch-all the base already had is **lost**.
+
 A call whose path is now served for another method fails too, and the output says which. A call that had no route at the base already is not reported. Guards are not compared.
 
-Whatever the analysis could not read is named under `not proven, so not failed` and never fails: an include it cannot resolve, a library's router without [`[backend.capture]`](configuration.md#backendcapture), a conditional mount, a URL or method it can only partly read, a path only a catch-all route takes, and a new call while the backend analysis is incomplete.
+Whatever the analysis could not read is named under `not proven, so not failed` and never fails: an include it cannot resolve, a library's router without [`[backend.capture]`](configuration.md#backendcapture), a conditional mount, a URL or method it can only partly read, a frontend request it could not read at all, a new call only a catch-all route takes, a route replaced by a catch-all the change added, and a new call while the backend analysis is incomplete.
 
 To accept a call with no route on purpose, add a [`[[route_check.ignore]]`](configuration.md#route_check) entry with a reason.
 
