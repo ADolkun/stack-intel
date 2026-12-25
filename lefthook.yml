@@ -73,8 +73,8 @@ check:
     - name: shared-copy
       run: cd .standards && shasum -a 256 -c --quiet SHA256
       fail_text: "Do not edit .standards/: change the source and sync it."
-    # Our pull requests run no Mac on GitHub, so this runs at the push and at landing, on the owner's Mac. Off macOS the
-    # job passes saying so, since CI calls the same `check`. The uv is the one release.yml builds with.
+    # Our pull requests run no Mac on GitHub, so this runs at the push and at landing, on the owner's Mac; the long tests
+    # at landing only. Off macOS the job passes saying so, since CI calls the same `check`. The uv is release.yml's.
     - name: macos
       tags: [macos]
       run: |
@@ -130,6 +130,9 @@ pre-push:
   # the current branch equals its upstream and another branch or a tag is being pushed.
   jobs:
     - name: check
+      # What tells the `macos` job it runs at a push; the landing script passes no such variable on.
+      env:
+        AT_PUSH: "1"
       script: standards.sh
       runner: sh
       use_stdin: true
