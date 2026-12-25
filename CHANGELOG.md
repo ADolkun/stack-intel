@@ -6,6 +6,15 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Changed
+
+- ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
+- The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
+
+### Fixed
+
+- A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
+  path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` no longer fails for routes registered in a loop, or in the branches of an `if`/`else` written as blocks. It traces the lines the analysis recorded as a loop, a branch or a path it could not evaluate while it imports the app: a runtime route that such a call registered, with the analyzed prefix and the listed handler, is explained and still compared (location and dependencies), and a route whose branch or loop did not run is explained with the line. A route the app takes out again, serves in another order or registers by another call still fails, and some forms still fail that need not: a one-line `if`, an `include_router` in a loop, and before Python 3.11 a decorator or a call over several lines. **A check can now pass where it failed before:** a route under a branch that the imported app did not take, as for a setting not given with `--set`, is listed as explained instead of failing the check ([#225](https://github.com/ADolkun/stack-intel/issues/225)).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
 

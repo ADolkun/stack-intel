@@ -975,6 +975,10 @@ def test_a_change_made_through_another_modules_import_is_found(tmp_path: Path) -
 def test_finding_the_block_of_a_use_stays_linear_in_one_wrapped_module() -> None:
     """A module wrapped in one ``try:`` put every statement under one top-level
     index, and each use scanned all of them (2,000 uses took seconds).
+
+    The same number of uses is timed in a short module and in one 16 times as
+    long, so both sides touch about as much memory. A scan makes the long one
+    about 16 times as slow.
     """
     import scaling_check
 
@@ -985,11 +989,11 @@ def test_finding_the_block_of_a_use_stays_linear_in_one_wrapped_module() -> None
             (n.id, n) for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
         ]
         mod = PyModule("pkg.m", Path("m.py"), "m.py", code_paths.FileStamp(0, 0, 0, 0), tree, source, False)
-        return ModuleScope(mod, lambda level, target: target), uses
+        return ModuleScope(mod, lambda level, target: target), uses[:: len(uses) // 500][:500]
 
     def run(made: tuple[ModuleScope, list[tuple[str, ast.AST]]]) -> None:
         scope, uses = made
         for name, node in uses:
             scope.reaching(name, 0, node)
 
-    scaling_check.assert_scales_linearly(make, run, 2000)
+    scaling_check.assert_costs_like(make(16000), make(1000), run, max_ratio=4.0)

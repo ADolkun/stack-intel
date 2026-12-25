@@ -537,7 +537,8 @@ def test_doc_refs_is_named_only_where_a_docs_table_exists() -> None:
 
 # sha256 of each text as 0.3.0rc3 rendered it, plus the Protocol row of a repository with Python and the registry
 # row of one with every table, with the shorter health and JSX briefs of the instructions, except the subagent
-# card, which states the launcher once since init's launchers: shape|launcher|flip state|text.
+# card, which states the launcher once since init's launchers, and the instructions' first line, which says
+# what the server is for: shape|launcher|flip state|text.
 MCP_SNAPSHOT: Mapping[str, str] = json.loads((Path(__file__).parent / "agent_texts_mcp.json").read_text())
 
 
