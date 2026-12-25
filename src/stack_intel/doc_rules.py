@@ -15,7 +15,7 @@ import json
 import posixpath
 import re
 from bisect import bisect_right
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import accumulate
 from pathlib import Path
@@ -1080,7 +1080,7 @@ def run_on_literal(token: str, word: str) -> str | None:
 
 # A shell word that opens a single-quoted `{` or `[`, with the pieces a payload splices in: `'{"id": "'$ID'"}'`.
 _JSON_WORD = re.compile(
-    r"""(?:(?<![^\s=(])|(?<=\s-[A-Za-z]))\$?(?='\s*[\[{])"""
+    r"""(?:(?<![^\s=(\[,])|(?<=\s-[A-Za-z]))\$?(?='\s*[\[{])"""
     r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\$\{\w+\}|\$\([^()'"]*\)|\$\w+)+"""
 )
 _SHELL_PIECE = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\$\{\w+\}|\$\([^()'"]*\)|\$\w+)""")
@@ -1096,9 +1096,26 @@ def json_payloads(lines: Sequence[str]) -> list[list[range]]:
     for match in _JSON_WORD.finditer("\n".join(lines)):
         if not _is_json("".join(_piece_value(piece) for piece in _SHELL_PIECE.finditer(match[0]))):
             continue
-        for index in range(bisect_right(starts, match.start()) - 1, bisect_right(starts, match.end() - 1)):
-            covered[index].append(range(match.start() - starts[index], match.end() - starts[index]))
+        for begin, end in _data_spans(match[0]):
+            first, last = match.start() + begin, match.start() + end
+            for index in range(bisect_right(starts, first) - 1, bisect_right(starts, last - 1)):
+                covered[index].append(range(first - starts[index], last - starts[index]))
     return covered
+
+
+def _data_spans(word: str) -> Iterator[tuple[int, int]]:
+    """The parts of a payload's shell word that are data: all but the command substitutions, whose paths the shell
+    uses.
+    """
+    start = 0
+    for piece in _SHELL_PIECE.finditer(word):
+        spliced = piece[2] if piece[2] is not None else piece[4]
+        if spliced is not None and ("$(" in spliced or "`" in spliced):
+            if piece.start() > start:
+                yield start, piece.start()
+            start = piece.end()
+    if len(word) > start:
+        yield start, len(word)
 
 
 def _piece_value(piece: re.Match[str]) -> str:

@@ -663,6 +663,11 @@ def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, ma
         """CMD ["python", "tools/gone.py"]""",
         """echo "it's {here}" tools/gone.py '{}'""",
         """curl -d '{"a": "'$X'"}' tools/gone.py""",
+        'curl -d \'{"a": "\'"$(base64 -i tools/gone.py)"\'"}\' x',
+        "curl -d '{\"a\": \"'$(cat tools/gone.py)'\"}' x",
+        "curl -d '{\"a\": '$(python tools/gone.py --json)'}' x",
+        "curl -d '{\"a\": '\"$(jq -c . tools/gone.py)\"'}' x",
+        'curl -d \'{"a": "\'"`cat tools/gone.py`"\'"}\' x',
     ],
 )
 def test_a_path_beside_or_outside_a_json_payload_stays_stale(tmp_path: Path, line: str) -> None:
