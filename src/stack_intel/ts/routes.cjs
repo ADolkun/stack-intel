@@ -4857,7 +4857,7 @@ class RoutesAnalyzer {
       return found.size > 0;
     }
     for (const { owner, decl, params } of owners) {
-      const sent = await this.ownUrlParam(url, this.madeClients.get(decl)?.args);
+      const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args);
       if (!sent) continue;
       const { param, path, prefix } = sent;
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
@@ -4916,22 +4916,24 @@ class RoutesAnalyzer {
     return true;
   }
 
-  // { param, path, prefix } where `url`, as requestUrl gives it, is a parameter or a property of one after the text
-  // `prefix`, the client's maker having been given `made`; else null.
-  async ownUrlParam(url, made = new Map()) {
+  // { param, path, prefix } where `url`, as requestUrl gives it, is in every value a parameter or a property of one
+  // after the text `prefix`, with at most a query added, the client's maker having been given `made`; else null.
+  // `params`: the client's URL parameters.
+  async ownUrlParam(url, params, made = new Map()) {
     const ts = this.ts;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
-    const variants = (await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0)).map((v) => compress(v.parts));
-    if (variants.length !== 1) return null;
-    const parts = variants[0];
-    let prefix = "";
-    let hole = parts[0];
-    if (parts.length === 2 && parts[0].text !== undefined) {
-      prefix = parts[0].text;
-      hole = parts[1];
-    } else if (parts.length !== 1) return null;
-    if (!hole || hole.hole === undefined || !hole.param) return null;
+    ctx.ownUrl = params;
+    const read = (await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0)).map((v) => {
+      const parts = compress(v.parts);
+      const at = parts.length > 1 && parts[0].text !== undefined ? 1 : 0;
+      const hole = parts[at];
+      if (!hole || hole.hole === undefined || !hole.param || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return null;
+      return { hole, prefix: at ? parts[0].text : "" };
+    });
+    const named = ({ hole, prefix }) => JSON.stringify([hole.param.pos, hole.propPath || [], prefix]);
+    if (ctx.truncated || read.length === 0 || read.some((r) => !r || named(r) !== named(read[0]))) return null;
+    let [{ hole, prefix }] = read;
     const param = hole.param;
     const path = (hole.propPath || []).join(".");
     // A URL parameter the client reassigns may hold another URL by the time of the call.
@@ -6026,8 +6028,9 @@ class RoutesAnalyzer {
     if (!url) return false;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
-    const variants = await this.evalExpr(url.expr, url.env, ctx, 0);
     const param = spec.kind === "call" || spec.kind === "method" ? k.parent.parameters[spec.urlArg] : k;
+    ctx.ownUrl = new Set([param]);
+    const variants = await this.evalExpr(url.expr, url.env, ctx, 0);
     const own = (variant) => {
       const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param && part.param === param && (part.propPath || []).join(".") === this.urlPath(spec, param));
@@ -10474,13 +10477,16 @@ class RoutesAnalyzer {
     let acc = [makeVariant([], "literal")];
     for (const list of lists) {
       const next = [];
+      const met = new Set();
       for (const a of acc) {
         for (const b of list) {
+          const joined = ctx.ownUrl ? cutAtQuery(joinVariants(a, b)) : joinVariants(a, b);
+          if (ctx.ownUrl && met.size === met.add(kindOf(joined)).size) continue;
           if (next.length >= max) {
             ctx.truncated = true;
             break;
           }
-          next.push(joinVariants(a, b));
+          next.push(joined);
         }
       }
       acc = next;
@@ -10491,8 +10497,11 @@ class RoutesAnalyzer {
   union(lists, ctx, origin) {
     const max = this.req.limits.max_url_variants;
     const out = [];
+    const met = new Set();
     for (const list of lists) {
-      for (const v of list) {
+      for (const each of list) {
+        const v = ctx.ownUrl ? cutAtQuery(each) : each;
+        if (ctx.ownUrl && met.size === met.add(kindOf(v)).size) continue;
         if (out.length >= max) {
           ctx.truncated = true;
           return out;
@@ -10525,6 +10534,7 @@ class RoutesAnalyzer {
   async evalTemplate(e, env, ctx, depth) {
     const lists = [[makeVariant([{ text: e.head.text }], "literal")]];
     for (const span of e.templateSpans) {
+      if (ctx.ownUrl && allQueried(this.product(lists, ctx))) break;
       lists.push(await this.evalExpr(span.expression, env, ctx, depth + 1));
       lists.push([makeVariant([{ text: span.literal.text }], "literal")]);
     }
@@ -10536,7 +10546,9 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const op = e.operatorToken.kind;
     if (op === ts.SyntaxKind.PlusToken) {
-      return this.product([await this.evalExpr(e.left, env, ctx, depth + 1), await this.evalExpr(e.right, env, ctx, depth + 1)], ctx);
+      const left = await this.evalExpr(e.left, env, ctx, depth + 1);
+      if (ctx.ownUrl && allQueried(left)) return left;
+      return this.product([left, await this.evalExpr(e.right, env, ctx, depth + 1)], ctx);
     }
     if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
       return this.union([await this.evalExpr(e.left, env, ctx, depth + 1), await this.evalExpr(e.right, env, ctx, depth + 1)], ctx, "conditional");
@@ -10568,7 +10580,106 @@ class RoutesAnalyzer {
       return await this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", id);
     }
     if (ts.isEnumMember(decl) && decl.initializer) return await this.evalDeclValue(decl, decl.initializer, new Map(), ctx, depth, "const", id);
+    if (ctx.ownUrl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && ts.isVariableStatement(decl.parent.parent)) {
+      return await this.evalHeldUrl(decl, id, env, ctx, depth);
+    }
     return this.hole(id);
+  }
+
+  // A `let` or `var` a client may build its URL in, for whether it still requests its own URL (ctx.ownUrl, its URL
+  // parameters): the values assigned to it, without what is added after them. All writes count, in any order and under
+  // any test. A hole unless a value holds such a parameter or all of them add no path, and where an addition may
+  // add one.
+  async evalHeldUrl(decl, id, env, ctx, depth) {
+    ctx.held ||= new Map();
+    let held = ctx.held.get(env);
+    if (!held) ctx.held.set(env, (held = new Map()));
+    const known = held.get(decl);
+    if (known) return known;
+    if (ctx.stack.has(decl)) return this.hole(id);
+    ctx.stack.add(decl);
+    try {
+      const { assigned, added, unread } = await this.heldWrites(decl);
+      const truncated = ctx.truncated;
+      ctx.truncated = false;
+      const read = [];
+      for (const expr of assigned) read.push(await this.evalExpr(expr, env, ctx, depth + 1));
+      const values = this.union(read, ctx);
+      const addsNoMore = (v) => compress(v.parts).length === 0 || addsNoPath(compress(v.parts)[0]);
+      let lost = unread;
+      // Whatever is added after a `?` is part of the query.
+      if (!values.every((v) => compress(v.parts).some((part) => part.text?.includes("?")))) {
+        for (const pieces of added) {
+          const lists = [];
+          for (const piece of pieces) {
+            if (allQueried(this.product(lists, ctx))) break;
+            lists.push(typeof piece === "string" ? [makeVariant([{ text: piece }], "literal")] : await this.evalExpr(piece, env, ctx, depth + 1));
+          }
+          lost ||= !this.product(lists, ctx).every(addsNoMore);
+        }
+      }
+      // A value that max_url_variants left out may be another path.
+      lost ||= ctx.truncated;
+      ctx.truncated ||= truncated;
+      const holdsUrl = (v) => v.parts.some((part) => part.param && ctx.ownUrl.has(part.param));
+      const follows = !lost && values.length > 0 && (values.some(holdsUrl) || values.every(addsNoMore));
+      const out = follows ? values : this.hole(id);
+      held.set(decl, out);
+      return out;
+    } finally {
+      ctx.stack.delete(decl);
+    }
+  }
+
+  // The writes of the variable `decl`: `assigned`, what it is given anew; `added`, the pieces put after what it held;
+  // `unread`, one is neither.
+  async heldWrites(decl) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const out = { assigned: [], added: [], unread: false };
+    if (decl.initializer) out.assigned.push(decl.initializer);
+    for (const write of await this.writesOf(decl.name, decl)) {
+      const at = write.parent;
+      const op = ts.isBinaryExpression(at) && at.left === write ? at.operatorToken.kind : null;
+      if (ts.isVariableDeclaration(at) && at.name === write) {
+        // `for (var u of urls)` declares it again with each of `urls`.
+        out.unread ||= ts.isForOfStatement(at.parent.parent) || ts.isForInStatement(at.parent.parent);
+        if (at.initializer) await this.sortAssigned(at.initializer, decl, out);
+      } else if (op === K.EqualsToken) await this.sortAssigned(at.right, decl, out);
+      else if (op === K.PlusEqualsToken) out.added.push([at.right]);
+      else if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken || op === K.AmpersandAmpersandEqualsToken) out.assigned.push(at.right);
+      else out.unread = true;
+    }
+    return out;
+  }
+
+  // Sorts what assigning `expr` to the variable `decl` does into heldWrites' `out`: `u + a` and `${u}?a` add to it,
+  // also in a branch of a choice.
+  async sortAssigned(expr, decl, out) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const e = unwrap(ts, expr);
+    const itself = async (x) => ts.isIdentifier(x) && (await this.declsOf(x))[0] === decl;
+    if (await itself(e)) return;
+    const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+    if (ts.isConditionalExpression(e) || op === K.BarBarToken || op === K.QuestionQuestionToken) {
+      for (const each of ts.isConditionalExpression(e) ? [e.whenTrue, e.whenFalse] : [e.left, e.right]) await this.sortAssigned(each, decl, out);
+      return;
+    }
+    if (op === K.PlusToken) {
+      const after = [];
+      let first = e;
+      while (ts.isBinaryExpression(first) && first.operatorToken.kind === K.PlusToken) {
+        after.unshift(first.right);
+        first = unwrap(ts, first.left);
+      }
+      if (await itself(first)) return void out.added.push(after);
+    }
+    if (ts.isTemplateExpression(e) && e.head.text === "" && (await itself(unwrap(ts, e.templateSpans[0].expression)))) {
+      const [own, ...spans] = e.templateSpans;
+      return void out.added.push([own.literal.text, ...spans.flatMap((span) => [span.expression, span.literal.text])]);
+    }
+    out.assigned.push(e);
   }
 
   // A parameter, optionally followed by property names (`p.a.b` or a
@@ -12173,6 +12284,27 @@ function distinct(variants) {
 
 function isWithin(node, outer) {
   return node.getSourceFile() === outer.getSourceFile() && node.pos >= outer.pos && node.end <= outer.end;
+}
+
+// For whether a client requests its own URL (ctx.ownUrl), what follows the start of a query says nothing: variants
+// that differ only there are one, so that a query's choices leave no other URL out of max_url_variants.
+function cutAtQuery(variant) {
+  const parts = compress(variant.parts);
+  const query = parts.findIndex(addsNoPath);
+  return query < 0 ? variant : { ...variant, parts: parts.slice(0, query + 1) };
+}
+
+// Past the start of a query nothing more is read, so that its choices cannot make a reading truncated.
+function allQueried(variants) {
+  return variants.length > 0 && variants.every((v) => compress(v.parts).some(addsNoPath));
+}
+
+function kindOf(variant) {
+  const kind = (part) => {
+    if (part.text !== undefined) return addsNoPath(part) ? part.text[0] : part.text;
+    return part.param ? [part.param.getSourceFile().fileName, part.param.pos, part.propPath] : null;
+  };
+  return JSON.stringify(compress(variant.parts).map(kind));
 }
 
 // Whether a part of a URL that stands after another one only adds a query or a fragment to it.
