@@ -1340,6 +1340,7 @@ from wrapped import cached as again
 
 TABLE = [other]
 again(2)
+from wrapped import public; public(2)
 """
 
 

@@ -1180,7 +1180,8 @@ def _written_as_calls(
     """
     by_file: dict[str, list[Position]] = {}
     for rel, position in sites:
-        if position[0] not in scans[rel].import_lines:
+        # After a `;` an import line can hold a call too.
+        if position[0] not in scans[rel].import_lines or ";" in scans[rel].lines[position[0] - 1]:
             by_file.setdefault(rel, []).append(position)
     found: set[SitePosition] = set()
     for rel, positions in by_file.items():
