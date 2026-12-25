@@ -84,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still
     # leaves the job to upload its log.
@@ -225,7 +225,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still
     # leaves the job to upload its log.
