@@ -151,7 +151,8 @@ def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
         if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
             name = decorator.func.attr
             path = _string_argument(decorator)
-            if name in _ROUTE_DECORATORS and path is not None and path.startswith("/"):
+            # "" is a prefixed router's own root; any other literal without a "/" is no path (`mock.patch("a.b")`).
+            if name in _ROUTE_DECORATORS and path is not None and (not path or path.startswith("/")):
                 out.append((name.upper() if name in _HTTP_METHODS else None, path))
     return tuple(out)
 
