@@ -1258,6 +1258,18 @@ def test_a_move_git_may_have_paired_by_chance_still_leaves_the_path_stale(
     assert statuses(root)[0] == [("rules/x.md", "missing")]
 
 
+def test_a_twin_moved_elsewhere_does_not_blame_a_file_that_was_there_already(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"rules/x.md": "x\n", "notes/y.md": "x\n", "lib/rules/x.md": "other\n"}
+    root = checkout(tmp_path, monkeypatch, {**files, "docs/a.md": "Read `rules/x.md`.\n"})
+    _git(root, "mv", "rules", "frontend")
+    _git(root, "mv", "notes", "memo")
+    _git(root, "commit", "-qm", "move")
+
+    assert statuses(root)[0] == [("rules/x.md", "ok")]
+
+
 def test_many_moved_paths_read_the_old_doc_and_the_work_tree_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
