@@ -2676,6 +2676,242 @@ def test_a_staged_move_of_files_with_the_same_content_names_no_new_path(
     assert "restore app/p/__init__.py" in out, out
 
 
+def _packages(repo: Path, held: str, moves: dict[str, str]) -> None:
+    for package in moves:
+        _put(repo, f"app/{package}/__init__.py", held)
+        _put(repo, f"app/{package}/{package}.py", f"def {package}():\n    return 1\n")
+    _put(repo, "docs/packages.md", "See `app/p/__init__.py`.\n")
+    _commit(repo)
+    for old, new in moves.items():
+        _git(repo, "mv", f"app/{old}", f"app/{new}")
+
+
+def _merge_a_branch(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "side", "HEAD~1")
+    _put(repo, "side.txt", "side\n")
+    _commit(repo)
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-edit", "side")
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["one-line history", "merged history"])
+@pytest.mark.parametrize("held", ['"""Package."""\n', ""], ids=["same line", "empty"])
+def test_a_committed_move_of_files_with_the_same_content_names_no_new_path(
+    repo: Path, capsys: pytest.CaptureFixture[str], held: str, *, merged: bool
+) -> None:
+    _packages(repo, held, {"p": "z", "q": "y"})
+    _commit(repo)
+    if merged:
+        _merge_a_branch(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "renamed to app/" not in out, out
+    assert "restore app/p/__init__.py" in out, out
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["one-line history", "merged history"])
+def test_a_committed_move_of_content_no_other_file_holds_names_the_new_path(
+    repo: Path, capsys: pytest.CaptureFixture[str], *, merged: bool
+) -> None:
+    _packages(repo, '"""Package."""\n', {"p": "z"})
+    _commit(repo)
+    if merged:
+        _merge_a_branch(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "renamed to app/z/__init__.py in " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("held", ['"""Package."""\n', ""], ids=["same line", "empty"])
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "not staged"])
+def test_doc_impact_names_no_new_path_for_files_with_the_same_content(
+    repo: Path, run: Run, held: str, *, staged: bool
+) -> None:
+    _packages(repo, held, {"p": "z", "q": "y"})
+    if not staged:
+        _git(repo, "reset", "-q")
+    code, out, err = run()
+    assert code == 0, err
+    assert "app/p/__init__.py was deleted" in out, out
+    assert "renamed to app/y" not in out, out
+    assert "renamed to app/z" not in out, out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("form", ["crlf", "symlink", "large"])
+@pytest.mark.parametrize("args", [(), ("--base", "HEAD")], ids=["default", "base"])
+def test_doc_impact_compares_what_git_stores_not_the_bytes_on_disk(
+    repo: Path, run: Run, form: str, args: tuple[str, ...]
+) -> None:
+    held = {"crlf": "A = 1\n", "symlink": "A = 1\n", "large": "x" * 1_200_000}[form]
+    if form == "crlf":
+        _git(repo, "config", "core.autocrlf", "true")
+    for package in ("p", "q"):
+        _put(repo, f"app/{package}/{package}.py", f"def {package}():\n    return 1\n")
+        if form == "symlink":
+            (repo / f"app/{package}/__init__.py").symlink_to("base.py")
+        else:
+            _put(repo, f"app/{package}/__init__.py", held)
+    _put(repo, "docs/packages.md", "See `app/p/__init__.py`.\n")
+    _commit(repo)
+    if form == "crlf":
+        for package in ("p", "q"):
+            (repo / f"app/{package}/__init__.py").write_bytes(b"A = 1\r\n")
+    _git(repo, "mv", "app/p", "app/z")
+    _git(repo, "mv", "app/q", "app/y")
+
+    code, out, err = run(*args)
+
+    assert code == 0, err
+    assert "renamed to app/y" not in out, out
+    assert "renamed to app/z" not in out, out
+
+
+@pytest.mark.parametrize("state", ["staged", "not staged", "committed"])
+def test_a_copy_edited_on_the_way_leaves_the_other_without_a_new_path(
+    repo: Path, run: Run, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    held = "".join(f"LINE_{i} = {i}\n" for i in range(10))
+    _packages(repo, held, {"p": "z", "q": "y"})
+    _put(repo, "docs/packages.md", "See `app/q/__init__.py`.\n")
+    _put(repo, "app/z/__init__.py", held + "MORE = 1\n")
+    _git(repo, "add", "-A")
+    if state == "not staged":
+        _git(repo, "reset", "-q")
+    if state == "committed":
+        _commit(repo)
+    else:
+        _, out, _ = run()
+        assert "renamed to app/" not in out, out
+
+    cli.main(["doc-check", "--repo-root", str(repo)])
+    out = capsys.readouterr().out
+    assert "renamed to app/" not in out, out
+
+
+def test_a_sibling_that_was_only_edited_does_not_hide_a_rename(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _packages(repo, '"""Package."""\n', {"p": "z"})
+    _put(repo, "app/q/__init__.py", '"""Package."""\n')
+    _commit(repo)
+    _git(repo, "rm", "-q", "app/z/__init__.py")
+    _commit(repo)
+    _put(repo, "app/z/__init__.py", '"""Package."""\n')
+    _commit(repo)
+    _git(repo, "mv", "app/z/__init__.py", "app/z/core.py")
+    _put(repo, "app/q/__init__.py", "Q = 1\n")
+    _put(repo, "docs/packages.md", "See `app/z/__init__.py`.\n")
+    _commit(repo)
+    _merge_a_branch(repo)
+
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "renamed to app/z/core.py in " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "not staged"])
+def test_a_doc_with_a_twin_is_still_broken_and_gets_no_path_of_the_other(repo: Path, run: Run, *, staged: bool) -> None:
+    for package in ("p", "q"):
+        _put(repo, f"pkg/{package}/AGENTS.md", "See [style](../../STYLE.md).\n")
+        _put(repo, f"pkg/{package}/{package}.py", f"def {package}():\n    return 1\n")
+    _put(repo, "STYLE.md", "# Style\n")
+    _commit(repo)
+    (repo / "libs/py").mkdir(parents=True)
+    for package in ("p", "q"):
+        _git(repo, "mv", f"pkg/{package}", f"libs/py/{package}")
+    if not staged:
+        _git(repo, "reset", "-q")
+
+    code, out, err = run("--fail-on-broken")
+
+    assert code == 1, err
+    assert "libs/py/p/AGENTS.md:1: broken:" in out, out
+    assert "libs/py/q/AGENTS.md:1: broken:" in out, out
+    assert "moved from" not in out, out
+    assert "point the link at" not in out, out
+
+
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "not staged"])
+def test_moved_twins_change_no_definition(repo: Path, run: Run, *, staged: bool) -> None:
+    for package in ("p", "q"):
+        _put(repo, f"fn/{package}/util.py", "def helper(a):\n    return a\n")
+    _put(repo, "docs/fn.md", "Call `helper`.\n")
+    _commit(repo)
+    (repo / "src").mkdir(exist_ok=True)
+    _git(repo, "mv", "fn", "src/fn")
+    if not staged:
+        _git(repo, "reset", "-q")
+
+    code, out, err = run()
+
+    assert code == 0, err
+    assert "changed: `helper`" not in out, out
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(["tests/__init__.py"], ["e2e/__init__.py", "backend/tests/__init__.py"], id="a-like-name-added"),
+        pytest.param(["CLAUDE.md", "web/CLAUDE.md"], ["frontend/CLAUDE.md"], id="one-of-two-deleted"),
+        pytest.param(["tests/__init__.py"], ["a/tests/__init__.py", "b/tests/__init__.py"], id="copied-twice"),
+    ],
+)
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "staged"])
+def test_a_like_name_is_no_proof_where_the_content_does_not_all_fit(
+    repo: Path, run: Run, capsys: pytest.CaptureFixture[str], before: list[str], after: list[str], *, committed: bool
+) -> None:
+    for path in before:
+        _put(repo, path, "held\n")
+    _put(repo, "docs/moves.md", "".join(f"See `{path}`.\n" for path in before))
+    _commit(repo)
+    for path in before:
+        _git(repo, "rm", "-q", path)
+    for path in after:
+        _put(repo, path, "held\n")
+    _git(repo, "add", "-A")
+    if committed:
+        _commit(repo)
+    else:
+        _, out, _ = run()
+        assert "renamed to" not in out, out
+
+    cli.main(["doc-check", "--repo-root", str(repo)])
+    out = capsys.readouterr().out
+    assert "renamed to" not in out, out
+
+
+@pytest.mark.parametrize("state", ["staged", "not staged", "committed"])
+def test_a_repo_root_below_the_top_of_the_git_repository(
+    repo: Path, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    root = repo / "svc"
+    _put(root, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    _put(root, "app/rules.py", "def helper():\n    return 1\n")
+    _put(root, "app/core.py", "def load(a):\n    return a\n\n\ndef drop():\n    return 2\n")
+    _put(root, "docs/a.md", "See `app/rules.py`. Call `load` and `drop`.\n\n[core](../app/core.py)\n")
+    _put(root, "docs/guide.md", "Read [setup](setup.md).\n")
+    _put(root, "docs/setup.md", "# Setup\n")
+    _commit(repo)
+    _git(repo, "mv", "svc/app/rules.py", "svc/app/limits.py")
+    _put(root, "app/core.py", "def load(a, b):\n    return a\n")
+    (root / "docs/deep").mkdir()
+    _git(repo, "mv", "svc/docs/guide.md", "svc/docs/deep/guide.md")
+    if state == "committed":
+        _commit(repo)
+    else:
+        _git(repo, "add", "-A")
+    if state == "not staged":
+        _git(repo, "reset", "-q")
+    base = ["--base", "HEAD~1"] if state == "committed" else []
+
+    code = cli.main(["doc-impact", "--repo-root", str(root), "--fail-on-broken", *base])
+    out, err = capsys.readouterr()
+
+    assert code == 1, out + err
+    assert "could not be read" not in err, err
+    assert "app/rules.py was renamed to app/limits.py" in out, out
+    assert "`drop`" in out, out
+    assert "changed: `load`" in out, out
+    assert "docs/deep/guide.md was moved from docs/guide.md" in out, out
+
+
 @pytest.mark.parametrize(
     ("edited", "fix"),
     [
