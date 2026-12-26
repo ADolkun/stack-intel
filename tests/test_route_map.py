@@ -6571,6 +6571,18 @@ def test_an_imported_namespace_of_another_package_is_not_its_default_client(
     assert not scan.problems
 
 
+def test_a_method_taken_from_an_imported_default_is_reported(scan_tree: Callable[..., Scan]) -> None:
+    source = (
+        'export async function f() { const { get } = (await import("axios")).default; return get("/api/items"); }\n'
+    )
+    tree = {"app/use.js": source, "package.json": '{"dependencies":{"axios":"1"}}\n'}
+    scan = scan_tree(
+        tree, replace(JS_FRONTEND, clients=(ClientSpec(kind="instance", package="axios", export="default"),))
+    )
+    assert not scan.calls
+    assert ["client_reference_not_called" in p.message for p in scan.problems] == [True]
+
+
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
     api = (
         "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"

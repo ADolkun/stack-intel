@@ -8467,7 +8467,10 @@ class RoutesAnalyzer {
       }
       // `const { post } = require("axios")`: no name holds the instance, so no reference to one says it.
       if (packaged && this.ts.isVariableDeclaration(node) && node.initializer && this.ts.isObjectBindingPattern(node.name)) {
-        const from = this.requiredDefault(unwrap(this.ts, node.initializer));
+        const taken = unwrap(this.ts, node.initializer);
+        const imported =
+          this.ts.isPropertyAccessExpression(taken) && taken.name.text === "default" ? this.importedNamespace(unwrap(this.ts, taken.expression)) : null;
+        const from = imported ?? this.requiredDefault(taken);
         const spec = this.packageClients.find((each) => each.package === from && each.export === "default");
         if (spec && this.takesRequestMember(node.name)) this.addUnresolved(src, node, spec.label, "client_reference_not_called");
       }
