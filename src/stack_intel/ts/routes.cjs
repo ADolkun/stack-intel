@@ -2676,7 +2676,7 @@ class RoutesAnalyzer {
     if (exportsUses === 0) return null;
     const added = this.addedExport(sf, name);
     if (added) return (!(await this.isChangedExport(added, name, null)) && (await this.clientOf(this.exportedValue(added), depth + 1))) || UNRESOLVED;
-    const relayed = await this.relayedExport(sf, name, depth);
+    const relayed = name === "default" ? await this.relayedDefault(sf, depth) : undefined;
     if (relayed !== undefined) return relayed;
     const literal = wholeExports.find((v) => ts.isObjectLiteralExpression(v) && this.isOnlyModuleExports(v));
     const keys = literal ? this.literalKeys(literal) : [null];
@@ -2692,20 +2692,23 @@ class RoutesAnalyzer {
     return (given && (await this.clientOf(given, depth + 1))) || UNRESOLVED;
   }
 
-  // What `name` is where the one use of a module's exports hands on what `require` gives, undefined where it does
-  // not. A declared package holds no client of the program unless an entry or the scan reads requests of that package.
-  async relayedExport(sf, name, depth) {
+  // What the `default` of a module is whose one use of its exports hands on what `require` gives, undefined where it
+  // does not. A declared package holds no client of the program unless an entry or the scan reads requests of that
+  // package, or the program writes the member onto it. Other names stay unproven: what is copied onto the package
+  // object is not all followed, and nothing else reports a named request.
+  async relayedDefault(sf, depth) {
     const ts = this.ts;
-    const { exportsUses, wholeExports } = this.fileFacts(sf);
-    if (exportsUses !== 1 || wholeExports.length !== 1 || !this.runsAtLoad(wholeExports[0])) return undefined;
+    const { exportsUses, exportsPassedOn, wholeExports } = this.fileFacts(sf);
+    if (exportsUses !== 1 || exportsPassedOn || wholeExports.length !== 1 || !this.runsAtLoad(wholeExports[0])) return undefined;
     const load = unwrap(ts, wholeExports[0]);
     if (!ts.isCallExpression(load) || !ts.isIdentifier(load.expression) || load.expression.text !== "require" || !(await this.isLoader(load.expression))) return undefined;
     const arg = load.arguments.length > 0 ? unwrap(ts, load.arguments[0]) : null;
     if (!arg || !ts.isStringLiteralLike(arg)) return undefined;
     const module = await this.moduleOfLoad(load);
-    if (module && !(await module.declarationNodes())[0].isDeclarationFile) return depth > 8 ? UNRESOLVED : this.clientExport(module, name, depth + 1);
+    if (module && !(await module.declarationNodes())[0].isDeclarationFile) return depth > 8 ? UNRESOLVED : this.clientExport(module, "default", depth + 1);
     const read = (specifier) => packageName(specifier) === packageName(arg.text);
-    return this.isPackageImport(arg.text) && ![...URL_FIRST_PACKAGES].some(read) && !this.packageClients.some((spec) => read(spec.package)) ? null : UNRESOLVED;
+    if (!this.isPackageImport(arg.text) || [...URL_FIRST_PACKAGES].some(read) || this.packageClients.some((spec) => read(spec.package))) return UNRESOLVED;
+    return (await this.memberWrites.findWrite(await this.memberWrites.exportsOf(sf), "default", { has: true })) ? UNRESOLVED : null;
   }
 
   // The assignment of `name` onto the object `module.exports` already holds, which the checker lists no export for:
