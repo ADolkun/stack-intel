@@ -15352,6 +15352,10 @@ AS_WITHOUT_THE_ORIGIN = {
         ),
         "GET",
     ),
+    "a-helper-beside-a-request-of-its-own": (
+        _api_of("if (body) return load(path); return fetch(API + path);"),
+        "GET",
+    ),
     "a-post-beside-a-request-of-its-own": (
         _api_of("if (body) return $.post(API + path, body); return fetch(API + path);", ""),
         "GET",
