@@ -741,9 +741,13 @@ class _Analysis:
 
         removed = {definition.name for definition in delta.removed}
         gone = [change.old_path or change.path for change in self.changes if change.status in ("D", "R")]
+        # A link a doc's move broke names, from its new directory, nothing the change removed.
+        moved_docs = {change.path for change in self.changes if change.status == "R"}
 
         def listable(draft: Draft) -> bool:
             if any(draft.line in span for span in lines.get(draft.doc, ())):
+                return True
+            if draft.kind == "link" and draft.doc in moved_docs:
                 return True
             target = (draft.target or draft.text).removeprefix("./")
             if draft.kind == "symbol":

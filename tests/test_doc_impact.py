@@ -1352,6 +1352,37 @@ def test_broken_impacts_alone_word_a_fix_as_the_whole_report_does(repo: Path, me
     assert narrow.impacts == tuple(impact for impact in whole.impacts if impact.cls == "broken")
 
 
+@pytest.mark.parametrize("earlier", ["the doc moved back", "a page moved away"])
+def test_broken_impacts_alone_name_where_a_moved_doc_s_link_went(repo: Path, earlier: str) -> None:
+    back = earlier == "the doc moved back"
+    (repo / "guides").mkdir()
+    if back:
+        _put(repo, "guides/guide.md", "# Guide\n\nSee [spec](spec.md).\n")
+        _put(repo, "guides/spec.md", "# The interface\n\nWhat it takes and what it gives back.\n")
+        _commit(repo)
+        for name in ("guide.md", "spec.md"):
+            _git(repo, "mv", f"guides/{name}", f"docs/{name}")
+    else:
+        _put(repo, "guides/spec.md", "# The interface\n\nWhat it takes and what it gives back.\n")
+        _commit(repo)
+        _git(repo, "mv", "guides/spec.md", "docs/http.md")
+        _put(repo, "docs/guide.md", "# Guide\n\nSee [spec](spec.md).\n")
+        _put(repo, "docs/spec.md", "# Another\n\nNothing to do with the first one.\n")
+    _commit(repo)
+    (repo / "guides").mkdir(exist_ok=True)
+    _git(repo, "mv", "docs/guide.md", "guides/guide.md")
+    if back:
+        _git(repo, "mv", "docs/spec.md", "docs/http.md")
+    else:
+        _git(repo, "rm", "-q", "docs/spec.md")
+    _put(repo, ".stack-intel/config.toml", CONFIG.replace('"docs/**/*.md"', '"docs/**/*.md", "guides/**/*.md"'))
+    config, head = _analysis(repo)
+    narrow = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    whole = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert ["renamed to" in (impact.fix or "") for impact in narrow.impacts if impact.kind == "link"] == [True]
+    assert narrow.impacts == tuple(impact for impact in whole.impacts if impact.cls == "broken")
+
+
 @pytest.mark.parametrize(
     ("written", "traced"),
     [("", []), ("\nAnd `app/rules.py` again.\n", ["app/rules.py"])],

@@ -29,7 +29,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A docs check right after an edit keeps the routes it built, so the next check of the same files does not build them again (#442).
 - `doc-impact` and the hooks keep the routes of the base they compare with, so one base is analyzed once (#442).
 - A hook reads no symbol index when the change removed no definition and wrote no line of a doc (#442).
-- A hook searches git history for the new name or the removing commit of a reference only where the change wrote its line, or the reference names what the change removed or moved: the only references whose fix it can show. Where a repository has many renamed files its docs still name, the Stop check finishes inside its limit. No check result changes ([#537](https://github.com/ADolkun/stack-intel/issues/537)).
+- A hook no longer words a fix from git history for a stale reference it does not list, on an old line that names nothing the change touched. Where a repository has many renamed files its docs still name, the Stop check finishes inside its limit. No check result changes ([#537](https://github.com/ADolkun/stack-intel/issues/537)).
 
 ### Fixed
 
