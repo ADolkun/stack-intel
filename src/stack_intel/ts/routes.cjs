@@ -9618,11 +9618,14 @@ class RoutesAnalyzer {
     if (this.isExportPlaceholder(node) || (await this.isOwnExportOf(node, spec))) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
-    // `const { get } = m.default` takes the members from the access, not from the name `default` in it.
+    // `const { get } = m.default` takes the members from the access, not from the name `default` in it, so it is no
+    // alias that is followed.
     const access = this.isMemberAccess(node) ? parentThroughTransparent(this.ts, node.parent) : null;
-    const apart = access && this.ts.isVariableDeclaration(access.parent) && this.ts.isObjectBindingPattern(access.parent.name);
-    const use = spec !== UNRESOLVED && spec.kind === "instance" ? await this.instanceMemberUse(apart ? node.parent : target) : null;
-    if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
+    const pattern = access && this.ts.isVariableDeclaration(access.parent) ? access.parent.name : null;
+    const taken = Boolean(pattern) && this.ts.isObjectBindingPattern(pattern) && this.takesRequestMember(pattern);
+    let use = null;
+    if (spec !== UNRESOLVED && spec.kind === "instance") use = taken ? "request" : await this.instanceMemberUse(target);
+    if (use === "setup" || (use === null && !(taken && spec === UNRESOLVED) && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
       if (name.text === "default" && this.isOnlyTested(node.parent)) return;
       if (!(await this.isPrivateElsewhere(name))) await this.addUnproven(src, target, name.text, target);
