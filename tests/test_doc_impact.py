@@ -311,41 +311,107 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
-PLUGIN = MAIN.replace(
-    "app = FastAPI()\n",
-    'from vendor_auth import library\n\napp = FastAPI()\napp.include_router(library.router(), prefix="/api/auth")\n',
+AUTH = """\
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.post("/reset")
+def reset():
+    return 1
+"""
+GONE = AUTH.replace('@router.post("/reset")\n', "")
+RENAMED = AUTH.replace('"/reset"', '"/reset-confirm"')
+WIRED = """\
+from fastapi import APIRouter, FastAPI
+from vendor_auth import library
+
+from svc import auth
+
+app = FastAPI()
+app.include_router(library.router(), prefix="/api/auth")
+app.include_router(auth.router, prefix="/api/auth")
+"""
+READ = WIRED.replace('app.include_router(library.router(), prefix="/api/auth")\n', "")
+CALLED = WIRED.replace('app.include_router(library.router(), prefix="/api/auth")\n', "library.wire(app)\n")
+MOUNTED = WIRED.replace("include_router(library.router(), prefix=", "mount(path=").replace(
+    'path="/api/auth")', 'path="/api/auth", app=library.site)'
 )
-RESET = '\n\n@app.post("/api/auth/reset")\ndef reset():\n    return 1\n'
+LOWER = WIRED.replace("app = FastAPI()\n", "# Sessions.\n\n\napp = FastAPI()\n")
+MOVED = WIRED.replace(
+    "app.include_router(auth.router",
+    'app.include_router(tokens.router, prefix="/api/auth")\napp.include_router(auth.router',
+).replace("from svc import auth", "from svc import auth, tokens")
+BOTH = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
 
 
-def _removed_under(repo: Path, run: Run, base: str, head: str) -> list[str]:
-    _put(repo, "backend/svc/main.py", base)
+@pytest.mark.parametrize(
+    ("base", "head", "broken"),
+    [
+        pytest.param({"main": WIRED}, {"auth": RENAMED}, True, id="renamed"),
+        pytest.param({"main": WIRED}, {"auth": GONE}, True, id="removed"),
+        pytest.param({"main": CALLED}, {"auth": RENAMED}, True, id="opaque-call"),
+        pytest.param({"main": WIRED}, {"main": LOWER, "auth": RENAMED}, True, id="registration-moved-down"),
+        pytest.param(
+            {"main": WIRED},
+            {
+                "main": WIRED.replace('prefix="/api/auth")\n', 'prefix="/api/session")\n').replace(
+                    'library.router(), prefix="/api/session"', 'library.router(), prefix="/api/auth"'
+                )
+            },
+            True,
+            id="own-prefix-changed",
+        ),
+        pytest.param({"main": MOUNTED}, {"auth": RENAMED}, False, id="mount"),
+        pytest.param({"main": READ}, {"main": WIRED, "auth": RENAMED}, False, id="include-added"),
+        pytest.param(
+            {"main": WIRED},
+            {"main": WIRED.replace("library.router()", "library.router(tokens=True)"), "auth": RENAMED},
+            False,
+            id="include-reworded",
+        ),
+        pytest.param(
+            {"main": READ},
+            {"main": READ.replace("auth.router", "library.router()")},
+            False,
+            id="include-stops-resolving",
+        ),
+        pytest.param({"main": WIRED}, {"main": MOVED, "auth": GONE, "tokens": AUTH}, False, id="moved-to-a-file"),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": AUTH.replace('@router.post("/reset")', '@router.api_route("/reset", methods=["POST"])')},
+            False,
+            id="api-route-form",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE + 'router.add_api_route("/reset", reset, methods=["POST"])\n'},
+            False,
+            id="add-api-route-form",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {
+                "main": WIRED.replace('auth.router, prefix="/api/auth"', 'auth.router, prefix="/api"'),
+                "auth": AUTH.replace('"/reset"', '"/auth/reset"'),
+            },
+            False,
+            id="prefix-moved-into-the-path",
+        ),
+    ],
+)
+def test_a_removed_route_under_an_unread_router(
+    repo: Path, run: Run, base: dict[str, str], head: dict[str, str], *, broken: bool
+) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, **base}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
     _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
     _commit(repo)
-    _put(repo, "backend/svc/main.py", head)
+    for name, text in head.items():
+        _put(repo, f"backend/svc/{name}.py", text)
     _, out, _ = run()
-    return [line for line in _lines(out) if line.startswith("docs/auth.md")]
-
-
-def test_a_removed_route_breaks_its_mention_under_a_router_that_was_already_unread(repo: Path, run: Run) -> None:
-    head = PLUGIN + RESET.replace("/reset", "/reset-confirm")
-    assert _removed_under(repo, run, PLUGIN + RESET, head) == [
-        (
-            "docs/auth.md:1: broken: POST /api/auth/reset (the route path /api/auth/reset was removed from "
-            "backend/svc/main.py)"
-        )
-    ]
-
-
-def test_a_route_moved_into_a_router_the_change_adds_is_not_broken(repo: Path, run: Run) -> None:
-    assert _removed_under(repo, run, MAIN + RESET, PLUGIN) == []
-
-
-def test_a_removed_route_under_an_unread_mount_is_not_broken(repo: Path, run: Run) -> None:
-    mounted = MAIN.replace(
-        "app = FastAPI()\n", 'from legacy import site\n\napp = FastAPI()\napp.mount("/api/auth", site)\n'
-    )
-    assert _removed_under(repo, run, mounted + RESET, mounted) == []
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
 
 
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
