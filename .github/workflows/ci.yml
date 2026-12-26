@@ -446,8 +446,8 @@ jobs:
   # The checks the main ruleset requires of Linux, one for each variant's shards. They run whatever happened to the
   # shards, since GitHub counts a skipped required check as passed, and pass only when every shard passed and, by the
   # shards' own records, they ran between them every test an unsplit run collects. The one exception: a gate of a
-  # variant the short set leaves out is skipped under another name, so its required check is never reported and GitHub
-  # holds the merge.
+  # variant the short set leaves out is skipped, and GitHub lists a skipped job by its unfilled `name` expression, so
+  # its required check is never reported and the merge is held.
   test:
     name: test (ubuntu-latest)
     needs: [suite]
