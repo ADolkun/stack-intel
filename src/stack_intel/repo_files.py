@@ -92,14 +92,18 @@ class RepoFilesError(RuntimeError):
         super().__init__(f"`{' '.join(argv)}` failed ({status}): {detail.strip() or 'no output'}. Fix: {_FIX}")
 
 
-def _run_git(cwd: Path, command: str, stdin: bytes | None = None, ok: tuple[int, ...] = (0,)) -> bytes:
+def _run_git(
+    cwd: Path, command: str, stdin: bytes | None = None, ok: tuple[int, ...] = (0,), *, submodule: bool = False
+) -> bytes:
     """Run the ``_GIT_COMMANDS`` entry ``command`` in ``cwd`` (the repository
-    root or an initialized submodule's).
+    root or an initialized ``submodule``'s).
     """
     argv = _GIT_COMMANDS[command]
     try:
         # `git_environment` keeps the English that `_RECURSE_STAGED_UNSUPPORTED` is matched in.
-        out = spawn_git(cwd, *argv[1:], stdin=stdin, timeout=GIT_TIMEOUT_S)
+        # The git directory and index a hook exports are the superproject's, never a submodule's.
+        without = ("GIT_DIR", "GIT_INDEX_FILE") if submodule else ()
+        out = spawn_git(cwd, *argv[1:], stdin=stdin, timeout=GIT_TIMEOUT_S, without=without)
     except GIT_ERRORS as exc:
         raise RepoFilesError(argv, f"{type(exc).__name__}: {exc}") from exc
     if out.returncode not in ok:
@@ -400,7 +404,7 @@ def _initialized_submodules(repo_root: Path, top: list[tuple[str, str]], recursi
     while queue:
         sub = queue.popleft()
         found.append(sub)
-        nested = _staged(_run_git(repo_root / sub, "ls_tracked_top"))
+        nested = _staged(_run_git(repo_root / sub, "ls_tracked_top", submodule=True))
         queue.extend(
             sorted(f"{sub}/{path}" for mode, path in nested if mode == _GITLINK_MODE and f"{sub}/{path}" in expanded)
         )
@@ -413,7 +417,7 @@ def _staged_by_hand(directory: Path, prefix: str = "") -> list[tuple[str, str]]:
     inside it would list the superproject).
     """
     entries: list[tuple[str, str]] = []
-    for mode, path in _staged(_run_git(directory, "ls_tracked_top")):
+    for mode, path in _staged(_run_git(directory, "ls_tracked_top", submodule=bool(prefix))):
         if mode == _GITLINK_MODE and (directory / path / ".git").exists():
             entries.extend(_staged_by_hand(directory / path, f"{prefix}{path}/"))
         else:
@@ -560,8 +564,10 @@ def _list_repo_files(repo_root: Path) -> RepoFiles:
     untracked = _split_z(untracked_run.result())
     deleted = set(_split_z(deleted_run.result()))
     for sub in _initialized_submodules(repo_root, top, recursive):
-        untracked.extend(f"{sub}/{path}" for path in _split_z(_run_git(repo_root / sub, "ls_untracked")))
-        deleted.update(f"{sub}/{path}" for path in _split_z(_run_git(repo_root / sub, "ls_deleted")))
+        untracked.extend(
+            f"{sub}/{path}" for path in _split_z(_run_git(repo_root / sub, "ls_untracked", submodule=True))
+        )
+        deleted.update(f"{sub}/{path}" for path in _split_z(_run_git(repo_root / sub, "ls_deleted", submodule=True)))
 
     tracked = frozenset(path for mode, path in recursive if mode != _GITLINK_MODE) - deleted
     symlinks = {path: _link_target(repo_root / path) for mode, path in recursive if mode == _SYMLINK_MODE}
