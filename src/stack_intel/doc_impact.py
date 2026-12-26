@@ -970,7 +970,8 @@ class _Classifier:
             from stack_intel.doc_rules import is_dunder
 
             # A doc's bare `__init__` means the idea or the package file, not one class's method.
-            if ref.kind == "symbol" and is_dunder(ref.target or ""):
+            target = ref.target or ""
+            if ref.kind == "symbol" and "." not in target and is_dunder(target):
                 return None
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:

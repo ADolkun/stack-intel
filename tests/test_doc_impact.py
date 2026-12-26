@@ -362,6 +362,20 @@ def test_a_dunder_with_no_class_before_it_is_not_one_classs_method(
     assert any(line.startswith("docs/other.md:3: changed:") for line in _lines(out)) == listed
 
 
+def test_a_dunder_of_a_class_named_through_its_main_module_is_listed(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/__main__.py", "class Runner:\n    def __init__(self) -> None:\n        self.a = 1\n")
+    _put(repo, "docs/other.md", "# Other\n\nCall `__main__.Runner.__init__` first.\n")
+    _commit(repo, "a qualified mention")
+    _put(
+        repo,
+        "backend/svc/__main__.py",
+        "class Runner:\n    def __init__(self, b: int = 0) -> None:\n        self.a = b\n",
+    )
+    _, out, _ = run()
+
+    assert any(line.startswith("docs/other.md:3: changed:") for line in _lines(out)), out
+
+
 def test_a_removed_dunder_does_not_list_the_bare_name(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/run.py", "class Printer:\n    def __call__(self) -> None:\n        self.a = 1\n")
     _put(repo, "docs/other.md", "# Other\n\nEvery handler may define `__call__`.\n")
