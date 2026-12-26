@@ -422,8 +422,10 @@ function readSourceText(filePath) {
   const bad = utf16 ? -1 : invalidUtf8Offset(bytes);
   const decodeError = bad === -1 ? null : `byte ${bad} is not valid UTF-8; undecodable bytes were read as U+FFFD`;
   const decoded = utf16 ? decodeUtf16(bytes) : UTF8.decode(bytes);
-  const text = blankMarks(decoded);
-  return { text, readError: null, decodeError, rewritten: decodeError !== null || text !== decoded };
+  const blanked = blankMarks(decoded);
+  // The compiler dies on a lone surrogate it is handed.
+  const text = wellFormed(blanked);
+  return { text, readError: null, decodeError, rewritten: decodeError !== null || blanked !== decoded };
 }
 
 // Only the validity check of readSourceText, for files TypeScript reads itself.
