@@ -943,6 +943,25 @@ def test_a_change_through_a_second_name_or_setattr_changes_the_value(tmp_path: P
     assert ("config", ("PREFIX",)) in receivers
 
 
+@pytest.mark.parametrize(
+    ("alias", "changed"),
+    [
+        pytest.param("def f():\n    items = COMMON\n", False, id="a function's local"),
+        pytest.param("async def f():\n    items: list = COMMON\n", False, id="an async function's annotated local"),
+        pytest.param("class C:\n    def f(self):\n        items = COMMON\n", False, id="a method's local"),
+        pytest.param("def f():\n    if COMMON:\n        items = COMMON\n", False, id="a local in a block"),
+        pytest.param("def f():\n    global items\n    items = COMMON\n", True, id="declared global"),
+        pytest.param("def f():\n    class C:\n        items = COMMON\n", True, id="a class body in a function"),
+        pytest.param("class C:\n    items = COMMON\n", True, id="a class body"),
+        pytest.param("if COMMON:\n    items = COMMON\n", True, id="a module block"),
+    ],
+)
+def test_only_an_alias_that_reaches_the_module_joins_a_module_name(tmp_path: Path, alias: str, changed: bool) -> None:
+    scope = scope_of(tmp_path, f"COMMON = [1]\n{alias}items = [2]\nitems.append(3)\n")
+
+    assert scope.mutated("COMMON", None) is changed
+
+
 # A walk that does not end takes the machine's memory, so each runs where it can be ended.
 _RECEIVERS = """
 import ast, json, os, resource, sys, threading, time

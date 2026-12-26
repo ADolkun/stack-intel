@@ -1447,20 +1447,31 @@ def _set_attribute(node: ast.AST, shadowed: frozenset[str]) -> tuple[str, tuple[
 
 
 def _module_aliases(tree: ast.Module) -> list[tuple[str, tuple[str, tuple[str, ...]]]]:
-    """``(name, (root, attributes))`` for each module-level ``name = root.attr``
-    (or ``name = root``): both then hold the same object, so a change in place
-    through one is a change through the other.
+    """``(name, (root, attributes))`` for each ``name = root.attr`` (or
+    ``name = root``) of the module or of a class body: both then hold the same
+    object, so a change in place through one is a change through the other. In a
+    function only a name it declares ``global`` counts: a local one is not the
+    module's name spelled alike.
     """
     out: list[tuple[str, tuple[str, tuple[str, ...]]]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (FunctionNode, ast.ClassDef)):
-            continue
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
+    # (node, the names it may bind as module ones; None for every name)
+    todo: deque[tuple[ast.AST, set[str] | None]] = deque([(tree, None)])
+    while todo:
+        node, declared = todo.popleft()
+        if isinstance(node, FunctionNode):
+            declared = _function_locals(node)[1]
+        elif isinstance(node, ast.ClassDef):
+            declared = None
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
             source = _receiver(node.value)
-            if source is None or any(isinstance(n, ast.Subscript) for n in ast.walk(node.value)):
-                continue
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            out.extend((t.id, source) for t in targets if isinstance(t, ast.Name))
+            if source is not None and not any(isinstance(n, ast.Subscript) for n in ast.walk(node.value)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                out.extend(
+                    (t.id, source)
+                    for t in targets
+                    if isinstance(t, ast.Name) and (declared is None or t.id in declared)
+                )
+        todo.extend((child, declared) for child in ast.iter_child_nodes(node))
     return out
 
 
