@@ -414,6 +414,7 @@ class RoutesAnalyzer {
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
     this.helperClients = new Map(); // helper -> (its URL and init parameters and base path -> the client spec it is read as)
+    this.prefixedOnce = new Map(); // client spec -> prefixesWhereMissing
     this.packageRequests = new Map(); // "axios" or "ky" -> the spec of its requests where no config names it
     // Of boundedInit's walk, else null: `steps` read, `deepest` (the most links it has been asked to follow since
     // perVariable last reset it), `deep` (that was more than it follows), `made` (declaration -> what perVariable kept
@@ -641,6 +642,143 @@ class RoutesAnalyzer {
     if (found.length === 0 || !this.assignmentTo(param.parent, new Set([param.name.text]))) return found;
     const assigned = await this.assignedPrefix(url.expr, param);
     return assigned === null ? [null] : found.map((prefix) => (prefix === null ? null : assigned + prefix));
+  }
+
+  // Whether the `call` or `method` client `spec` puts its `base_path` before the URL it is given only where that lacks
+  // it, in every request it makes of that URL.
+  async prefixesWhereMissing(spec) {
+    const entry = spec.of || spec;
+    if ((entry.kind !== "call" && entry.kind !== "method") || !entry.basePath) return false;
+    let proven = this.prefixedOnce.get(entry);
+    if (proven === undefined) {
+      const decls = this.declarationsOf(entry);
+      proven = decls.length > 0;
+      for (const decl of decls) {
+        const fn = this.clientFunction(decl);
+        proven &&= Boolean(fn) && (await this.guardedAt(decl, () => this.sentOnce(fn, entry.urlArg, entry.basePath, new Map()))) === "once";
+      }
+      this.prefixedOnce.set(entry, proven);
+    }
+    return proven;
+  }
+
+  // ctx.once of a read inside the client `spec`, `params` its URL parameters that are not read; null where it does not
+  // prefix only where missing.
+  async onceOf(spec, params) {
+    return (await this.prefixesWhereMissing(spec)) ? { basePath: spec.basePath, params } : null;
+  }
+
+  // How the requests `fn` makes with its parameter `index` carry it, through the helpers and clients it hands it to:
+  // "once" where each puts `basePath` before it only where it lacks it, "none" where none carries it, false where one
+  // may do otherwise. `seen`: each parameter's answer, "open" while it is being read.
+  async sentOnce(fn, index, basePath, seen) {
+    const param = fn.parameters[index];
+    if (!param || !this.ts.isIdentifier(param.name) || !this.ts.bodyOf(fn)) return false;
+    if (seen.has(param)) return seen.get(param);
+    if (await this.isReassigned(param.name, () => [[{ hole: "param" }]])) return false;
+    seen.set(param, "open");
+    let out = "none";
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      const sent = await this.callSendsOnce(call, param, basePath, seen);
+      if (sent === "once") out = sent;
+      else if (sent === false) {
+        out = sent;
+        break;
+      }
+    }
+    seen.set(param, out);
+    return out;
+  }
+
+  // sentOnce of what the one call `call` does with `param`.
+  async callSendsOnce(call, param, basePath, seen) {
+    const ts = this.ts;
+    const request = await this.requestFrom(call);
+    const helper = await this.helperOf(call);
+    if (request?.url) {
+      const form = await this.urlForm(request.url.expr, request.url.env, param, basePath);
+      if (form === null) return "none";
+      // What the client under it puts before the URL would come on top.
+      if (form === "once") return (await this.pathUnder(request, new Map())).path === "" && form;
+      const at = call.arguments.indexOf(request.url.expr);
+      if (form !== "plain" || !helper || at < 0) return false;
+      const through = await this.sentOnce(helper.fn, at, basePath, seen);
+      return through !== "none" && through;
+    }
+    const callee = unwrap(ts, call.expression);
+    const opened = ts.isPropertyAccessExpression(callee) && callee.name.text === "open" ? call.arguments[1] : null;
+    let out = "none";
+    for (const [at, arg] of call.arguments.entries()) {
+      const form = await this.urlForm(arg, new Map(), param, basePath);
+      if (form === null) continue;
+      if (request || ts.isSpreadElement(arg)) return false;
+      if (!helper) {
+        // Of a call that is not followed, `XMLHttpRequest`'s `open` requests the URL, and any other may send one built
+        // for it.
+        if (arg === opened && form !== "once") return false;
+        if (form === "built") return false;
+        if (arg === opened) out = "once";
+      } else if (form === "once") {
+        const under = await this.pathBefore(helper.fn, at, new Map());
+        if (under && under.path !== "") return false;
+        if (under) out = "once";
+      } else {
+        const through = await this.sentOnce(helper.fn, at, basePath, seen);
+        if (through === false || (form !== "plain" && through !== "none")) return false;
+        if (through === "once") out = "once";
+      }
+    }
+    return out;
+  }
+
+  // How `expr` carries `param`: "once" with `basePath` put before it only where it lacks it, "plain" as it is, each
+  // behind nothing but what cannot be read and with at most a query after; "built" behind a path; false any other way;
+  // null where it does not mention it.
+  async urlForm(expr, env, param, basePath) {
+    if ((await this.mentionedParams(expr, new Set([param]), new Set(), new Set(), true)).size === 0) return null;
+    const ctx = this.newContext({ propFlow: false, record: false });
+    ctx.once = { basePath, params: new Set([param]) };
+    const forms = (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).map((variant) => {
+      const parts = compress(variant.parts);
+      const at = parts.findIndex((part) => part.param === param && !part.propPath?.length);
+      if (at < 0) return false;
+      if (parts.slice(0, at).some((part) => part.text?.includes("/"))) return "built";
+      if (parts.slice(0, at).some((part) => part.text !== undefined) || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
+      return parts[at].once ? "once" : at === 0 && "plain";
+    });
+    return !ctx.truncated && forms.every((form) => form === forms[0]) ? forms[0] : false;
+  }
+
+  // The values of `p.startsWith(B) ? p : B + p`, also negated with the branches swapped, where B is the `base_path` of
+  // ctx.once: each value of `p` as the test decides, both ways where it does not, and a URL parameter of ctx.once that
+  // is not read marked `once`. Null for any other choice.
+  async prefixedWhereMissing(e, env, ctx, depth) {
+    const ts = this.ts;
+    const { basePath, params } = ctx.once;
+    let test = unwrap(ts, e.condition);
+    let [kept, added] = [e.whenTrue, e.whenFalse];
+    while (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
+      test = unwrap(ts, test.operand);
+      [kept, added] = [added, kept];
+    }
+    const callee = ts.isCallExpression(test) && unwrap(ts, test.expression);
+    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || test.arguments.length !== 1) return null;
+    const literal = await this.constValue(test.arguments[0]);
+    if (!ts.isStringLiteralLike(literal) || literal.text !== basePath) return null;
+    const read = [];
+    for (const expr of [callee.expression, kept, added]) read.push(await this.evalExpr(expr, env, ctx, depth + 1));
+    const [tested, has, lacks] = read;
+    const prefixed = (v) => ({ ...v, parts: [{ text: basePath }, ...v.parts] });
+    const spelled = (variants) =>
+      JSON.stringify(variants.map((v) => compress(v.parts).map((p) => p.text ?? (p.param ? [p.param.pos, p.propPath] : p.expr))));
+    if (spelled(has) !== spelled(tested) || spelled(lacks) !== spelled(tested.map(prefixed))) return null;
+    return tested.flatMap((v) => {
+      const parts = compress(v.parts);
+      if (parts.length === 1 && params.has(parts[0].param)) return [{ ...v, parts: [{ ...parts[0], once: true }] }];
+      const starts = startsWithText(parts, basePath);
+      return [...(starts === false ? [] : [v]), ...(starts === true ? [] : [prefixed(v)])];
+    });
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -4889,7 +5027,7 @@ class RoutesAnalyzer {
       return found.size > 0;
     }
     for (const { owner, decl, params } of owners) {
-      const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args);
+      const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args, await this.onceOf(owner, params));
       if (!sent) continue;
       const { param, path, prefix } = sent;
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
@@ -4961,17 +5099,19 @@ class RoutesAnalyzer {
   // { param, path, prefix } where `url`, as requestUrl gives it, is in every value a parameter or a property of one
   // after the text `prefix`, with at most a query added, the client's maker having been given `made`; else null.
   // `params`: the client's URL parameters.
-  async ownUrlParam(url, params, made = new Map()) {
+  async ownUrlParam(url, params, made = new Map(), once = null) {
     const ts = this.ts;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     ctx.ownUrl = params;
+    ctx.once = once;
     const read = (await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0)).map((v) => {
       const parts = compress(v.parts);
       const at = parts.length > 1 && parts[0].text !== undefined ? 1 : 0;
       const hole = parts[at];
       if (!hole || hole.hole === undefined || !hole.param || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return null;
-      return { hole, prefix: at ? parts[0].text : "" };
+      // Where a URL lacks the `base_path`, a client that prefixes only there sends it behind that.
+      return { hole, prefix: hole.once ? once.basePath : at ? parts[0].text : "" };
     });
     const named = ({ hole, prefix }) => JSON.stringify([hole.param.pos, hole.propPath || [], prefix]);
     if (ctx.truncated || read.length === 0 || read.some((r) => !r || named(r) !== named(read[0]))) return null;
@@ -5461,6 +5601,8 @@ class RoutesAnalyzer {
     const site = at ? at.site : call;
     const ctx = this.newContext({ propFlow: true, record: true, src });
     ctx.asked = { at: call, url: urlExpr };
+    // A private method client's own request, read at its callers, sends what its test makes of each URL.
+    if (at) for (const { owner } of await this.clientsAround(call)) ctx.once ||= await this.onceOf(owner, new Set());
     const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
       kind: spec.rowKind || spec.kind,
@@ -5469,12 +5611,14 @@ class RoutesAnalyzer {
       method,
       unresolvedClient: spec.label,
       basePath: spec.basePath,
+      whereMissing: await this.prefixesWhereMissing(spec),
       sameOriginOnly: spec.sameOriginOnly,
     });
   }
 
   emitCall(src, node, urlExpr, allVariants, info) {
-    let variants = info.basePath ? allVariants.map((v) => withBasePath(v, info.basePath)) : allVariants;
+    const keeps = (v) => info.whereMissing && startsWithText(compress(v.parts), info.basePath) === true;
+    let variants = info.basePath ? allVariants.map((v) => (keeps(v) ? v : withBasePath(v, info.basePath))) : allVariants;
     if (info.sameOriginOnly) variants = variants.filter((v) => !isAbsoluteUrl(v.parts));
     const paths = variants.filter((v) => startsWithPath(v.parts));
     // A variant that starts with a value the evaluator cannot read is not
@@ -10822,6 +10966,8 @@ class RoutesAnalyzer {
     if (ts.isTemplateExpression(e)) return await this.evalTemplate(e, env, ctx, depth);
     if (ts.isBinaryExpression(e)) return await this.evalBinary(e, env, ctx, depth);
     if (ts.isConditionalExpression(e)) {
+      const once = ctx.once && (await this.prefixedWhereMissing(e, env, ctx, depth));
+      if (once) return once;
       return this.union([await this.evalExpr(e.whenTrue, env, ctx, depth + 1), await this.evalExpr(e.whenFalse, env, ctx, depth + 1)], ctx, "conditional");
     }
     if (ts.isIdentifier(e)) return await this.evalIdentifier(e, env, ctx, depth);
