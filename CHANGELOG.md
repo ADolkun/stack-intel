@@ -153,6 +153,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `verify jsx-oracle` and `declaration-oracle` run on a UTF-16 file that holds a lone surrogate, where both stopped with `invalid surrogate pair` ([#520](https://github.com/ADolkun/stack-intel/issues/520)).
 - `doc-check` no longer reads prose such as `a GET / POST pair` or `WS / SS teams` as the root route. No check newly fails, except where a `[[docs.ignore]]` entry silenced such a mention: it is now unused, so delete it ([#529](https://github.com/ADolkun/stack-intel/issues/529)).
 - **A check can now fail where it passed.** `doc-impact` and its hooks list a tracked doc that `.gitignore` also matches; they never opened one ([#538](https://github.com/ADolkun/stack-intel/issues/538)).
+- A function's local alias (`items = COMMON`) that the function only reads no longer joins the module name spelled alike, so a change to the module's `items` does not count as one to `COMMON` ([#470](https://github.com/ADolkun/stack-intel/issues/470)).
 
 ## 0.3.0rc11 - 2026-12-25
 
