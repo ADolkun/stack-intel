@@ -6994,7 +6994,8 @@ _PREFIXED_ONCE = {
     ),
     "query-after": (_API_PATH, "return fetch(`${apiPath(path)}?v=1`, init);"),
     "query-assigned": (_API_PATH, 'path += "?v=1";\n  return fetch(apiPath(path), init);'),
-    "new-url": (_API_PATH, "return fetch(new URL(apiPath(path), location.origin), init);"),
+    "query-joined-to-the-result": (_API_PATH, 'return fetch(apiPath(path) + "?m=" + init?.method, init);'),
+    "query-joined-to-a-template": (_API_PATH, "return fetch(`${apiPath(path)}?m=` + init?.method, init);"),
     "sent-by-a-helper": (_API_PATH + _SEND, "return send(apiPath(path), init);"),
     "tested-by-the-helper-that-sends": (
         _API_PATH + "function send(u: string, i?: RequestInit) { return fetch(apiPath(u), i); }\n",
@@ -7002,6 +7003,10 @@ _PREFIXED_ONCE = {
     ),
     "two-requests": (_API_PATH, "return fetch(apiPath(path), init).catch(() => fetch(apiPath(path), init));"),
     "calls-itself": (_API_PATH, "return fetch(apiPath(path), init).catch(() => apiFetch(path, init));"),
+    "another-read-only-method-in-a-condition": (
+        _API_PATH,
+        'const sep = path.includes("?") ? "&" : "?";\n  return fetch(`${apiPath(path)}${sep}v=1`, init);',
+    ),
     "logs-the-url": (
         _API_PATH,
         "console.log(path);\n  console.log(`GET ${path}`);\n  console.log({ path });\n  return fetch(apiPath(path), init);",
@@ -7015,11 +7020,41 @@ _PREFIXED_ONCE = {
         "return fetch(apiPath(path), init);",
     ),
     "returns-with-an-else": (
-        'function apiPath(p: string) {\n  const q = p;\n  if (q.startsWith("/api")) { return q; } else { return "/api" + q; }\n}\n',
+        'function apiPath(p: string) { if (p.startsWith("/api")) { return p; } else { return "/api" + p; } }\n',
         "return fetch(apiPath(path), init);",
     ),
 }
+_OFETCH = 'import { ofetch } from "ofetch";\n' + _API_PATH
 _PREFIXED_ALWAYS = {
+    "held-in-an-array": (
+        _OFETCH,
+        "const all = [`/api${path}`];\n  if (init?.signal) return ofetch(all);\n  return fetch(apiPath(path), init);",
+    ),
+    "held-under-another-key": (
+        _OFETCH,
+        "if (init?.signal) return ofetch({ target: `/api${path}` });\n  return fetch(apiPath(path), init);",
+    ),
+    "read-from-an-object": (
+        _OFETCH,
+        (
+            "const cfg = { full: `/api${path}` };\n  if (init?.signal) return ofetch(cfg.full);\n"
+            "  return fetch(apiPath(path), init);"
+        ),
+    ),
+    "read-through-arguments": (
+        _OFETCH,
+        "return fetch(apiPath(path), init).catch(() => ofetch(arguments[0]));",
+    ),
+    "handed-to-a-constructor": (_API_PATH, "return fetch(new URL(apiPath(path), location.origin), init);"),
+    "as-given-in-a-const": (
+        'function apiPath(p: string) { const q = p; if (q.startsWith("/api")) return q; return `/api${q}`; }\n',
+        "return fetch(apiPath(path), init);",
+    ),
+    "a-second-const": (_API_PATH, "const url = apiPath(path);\n  const again = url;\n  return fetch(again, init);"),
+    "the-prefixed-url-stored": (
+        _API_PATH,
+        "const options = { url: apiPath(path) };\n  return fetch(options.url, init);",
+    ),
     "another-string": ("", 'return fetch(location.pathname.startsWith("/api") ? path : `/api${path}`, init);'),
     "another-prefix": ("", 'return fetch(path.startsWith("/apis") ? path : `/api${path}`, init);'),
     "a-slash-after-the-prefix": ("", 'return fetch(path.startsWith("/api/") ? path : `/api${path}`, init);'),

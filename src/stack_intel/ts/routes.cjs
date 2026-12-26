@@ -102,6 +102,8 @@ const WRITES_BASE_URL = /\.baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))/;
 // certainly put there. OPEN stands for one that is being read.
 const PATH_NOT_KNOWN = Object.freeze({ adds: false, path: null });
 const OPEN = Symbol("open");
+// The methods of a string that read it and give no part of it.
+const STRING_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "search", "charAt", "charCodeAt"]);
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -655,46 +657,153 @@ class RoutesAnalyzer {
       proven = decls.length > 0;
       for (const decl of decls) {
         const fn = this.clientFunction(decl);
-        proven &&= Boolean(fn) && (await this.guardedAt(decl, () => this.sentOnce(fn, entry.urlArg, entry.basePath, new Map()))) === "once";
+        const uses = fn && (await this.guardedAt(decl, () => this.urlUses(fn, entry.urlArg, false, entry.basePath, [new Map(), new Map()])));
+        proven &&= Boolean(uses?.sends);
       }
       this.prefixedOnce.set(entry, proven);
     }
     return proven;
   }
 
-  // ctx.once of a read inside the client `spec`, `params` its URL parameters that are not read; null where it does not
-  // prefix only where missing.
-  async onceOf(spec, params) {
-    return (await this.prefixesWhereMissing(spec)) ? { basePath: spec.basePath, params } : null;
+  // How `fn` uses its parameter `index`, the URL as a client is given it or, `done`, with `basePath` already put before
+  // it where it lacked it: { sends, done } where the proof allows every use of it, `sends` where one requests it and
+  // `done` where `fn` returns it prefixed; else null. `seen`: each parameter's answer, for either of the two.
+  async urlUses(fn, index, done, basePath, seen) {
+    const ts = this.ts;
+    const param = fn.parameters[index];
+    if (!param || !ts.isIdentifier(param.name) || !ts.bodyOf(fn)) return null;
+    const answers = seen[Number(done)];
+    if (answers.has(param)) return answers.get(param);
+    answers.set(param, { sends: false, done: false });
+    const use = { fn, param, basePath, seen, sends: false, returned: new Set() };
+    let allowed = true;
+    for (const ref of await this.refsOf(param, fn)) allowed &&= await this.allowsUse(ref, done ? "done" : "raw", use);
+    const whole = use.returned.size === 0 || this.returnsOf(fn).every((returned) => use.returned.has(returned));
+    const answer = allowed && whole ? { sends: use.sends, done: use.returned.size > 0 } : null;
+    answers.set(param, answer);
+    return answer;
   }
 
-  // How the requests `fn` makes with its parameter `index` carry it, through the helpers and clients it hands it to:
-  // "once" where each puts `basePath` before it only where it lacks it, "none" where none carries it, false where one
-  // may do otherwise. `seen`: each parameter's answer, "open" while it is being read.
-  async sentOnce(fn, index, basePath, seen) {
-    const param = fn.parameters[index];
-    if (!param || !this.ts.isIdentifier(param.name) || !this.ts.bodyOf(fn)) return false;
-    if (seen.has(param)) return seen.get(param);
-    if (await this.isReassigned(param.name, () => [[{ hole: "param" }]])) return false;
-    seen.set(param, "open");
-    let out = "none";
-    const { calls, constructions } = this.fileFacts(fn.getSourceFile());
-    for (const call of calls) {
-      if (call.pos < fn.pos || call.end > fn.end) continue;
-      const sent = await this.callSendsOnce(call, param, basePath, seen);
-      if (sent === "once") out = sent;
-      else if (sent === false) {
-        out = sent;
-        break;
+  // The names in `fn` that read what `decl` declares, or may, as `arguments` does.
+  async refsOf(decl, fn) {
+    const ts = this.ts;
+    const named = [];
+    walkNodes(ts, fn, (n) => {
+      if (n !== decl.name && ts.isIdentifier(n) && (n.text === decl.name.text || n.text === "arguments")) named.push(n);
+      return true;
+    });
+    const refs = [];
+    for (const id of named) if (id.text === "arguments" || (await this.declsOf(id))[0] === decl) refs.push(id);
+    return refs;
+  }
+
+  // Whether the proof allows what `node` holds to go where it goes. `state`: "raw", the URL as given; "added", it behind
+  // the `base_path` or another text; "done", prefixed where it lacked it. `held`: it was read from a `const`, from where
+  // only a request takes it.
+  async allowsUse(node, state, use, held = false) {
+    const ts = this.ts;
+    if (this.isLogged(node)) return true;
+    const { node: at, parent } = parentThroughTransparent(ts, node);
+    const joined = await this.allowsJoined(at, state, use, held);
+    if (joined !== null) return joined;
+    if (ts.isConditionalExpression(parent) && parent.condition !== at) {
+      return state !== "done" && (await this.testedUrl(parent, use.basePath))?.param === use.param && this.allowsUse(parent, "done", use, held);
+    }
+    if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === at)) {
+      const fn = ts.isArrowFunction(parent) ? parent : this.enclosingFunction(parent);
+      if (fn !== use.fn) return false;
+      if (state !== "done") {
+        const choice = this.returnChoice(fn);
+        if ((at !== choice?.whenTrue && at !== choice?.whenFalse) || (await this.testedUrl(choice, use.basePath))?.param !== use.param) return false;
       }
+      use.returned.add(at);
+      return true;
     }
-    // `new EventSource(`/api${url}`)` requests too.
-    for (const made of constructions) {
-      if (made.pos < fn.pos || made.end > fn.end) continue;
-      for (const arg of made.arguments || []) if (await this.mayBeBuilt(arg, await this.urlForm(arg, new Map(), param, basePath))) out = false;
+    if (state === "added") return false;
+    if (ts.isCallExpression(parent) && parent.expression !== at) return this.allowsArgument(parent, at, state, use, held);
+    if (state === "raw") {
+      if (ts.isPropertyAccessExpression(parent)) return this.isConditionRead(parent);
+      // `url += "?v=1"`
+      return ts.isBinaryExpression(parent) && parent.left === at && parent.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && this.isQuery([{ expr: parent.right }]);
     }
-    seen.set(param, out);
-    return out;
+    if (held || !ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name) || !this.isConstDeclaration(parent)) return false;
+    for (const ref of await this.refsOf(parent, use.fn)) if (!(await this.allowsUse(ref, state, use, true))) return false;
+    return true;
+  }
+
+  // allowsUse of a value handed to `call`: a request of it where it is prefixed, or a helper that uses it as allowed.
+  async allowsArgument(call, at, state, use, held) {
+    const ts = this.ts;
+    const request = state === "done" && (await this.requestFrom(call));
+    const requested = Boolean(request) && Boolean(request.url) && unwrap(ts, request.url.expr) === unwrap(ts, at);
+    // What the client under it puts before the URL would come on top.
+    if (requested && (await this.pathUnder(request, new Map())).path !== "") return false;
+    use.sends ||= requested;
+    const helper = !held && (await this.helperOf(call));
+    if (!helper) return requested;
+    const index = call.arguments.indexOf(at);
+    if (call.arguments.slice(0, index).some((arg) => ts.isSpreadElement(arg))) return false;
+    const under = await this.urlUses(helper.fn, index, state === "done", use.basePath, use.seen);
+    if (!under) return false;
+    use.sends ||= under.sends;
+    return !under.done || this.allowsUse(call, "done", use);
+  }
+
+  // allowsUse of the templates and sums that `at` is a piece of, read as one: a query may be joined on in steps.
+  async allowsJoined(at, state, use, held) {
+    const ts = this.ts;
+    const isSum = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken;
+    let whole = at;
+    for (let up = parentThroughTransparent(ts, at).parent; isSum(up) || ts.isTemplateSpan(up); up = parentThroughTransparent(ts, whole).parent) {
+      whole = isSum(up) ? up : up.parent;
+    }
+    if (whole === at) return null;
+    const pieces = (expr) => {
+      const e = unwrap(ts, expr);
+      if (isSum(e)) return [...pieces(e.left), ...pieces(e.right)];
+      if (!ts.isTemplateExpression(e)) return [{ expr: e }];
+      return [{ text: e.head.text }, ...e.templateSpans.flatMap((span) => [...pieces(span.expression), { text: span.literal.text }])];
+    };
+    const items = pieces(whole);
+    const own = items.findIndex((item) => item.expr === unwrap(ts, at));
+    if (!(await this.isQuery(items.slice(own + 1)))) return false;
+    const read = await this.readPieces(items.slice(0, own));
+    if (read.every((parts) => parts.length === 0)) return this.allowsUse(whole, state, use, held);
+    // Behind a base that cannot be read a prefixed URL is still that. What stands before one as given is for the test.
+    if (state !== "done") return this.allowsUse(whole, "added", use, held);
+    return read.every((parts) => parts.every((part) => part.text === undefined)) && this.allowsUse(whole, state, use, held);
+  }
+
+  // The values of the pieces of a template or a sum, each as compressed parts.
+  async readPieces(items) {
+    const ctx = this.newContext({ propFlow: false, record: false });
+    return (await this.itemsValue(items, new Map(), ctx, 0)).map((v) => compress(v.parts));
+  }
+
+  // Whether these pieces add at most a query.
+  async isQuery(items) {
+    return (await this.readPieces(items)).every((parts) => parts.length === 0 || addsNoPath(parts[0]));
+  }
+
+  // Whether `node` is only logged: in an argument of `console.*`, with no other call, `new` or function between.
+  isLogged(node) {
+    const ts = this.ts;
+    for (let at = node; at.parent && !ts.isStatement(at.parent) && !ts.isNewExpression(at) && !ts.isFunctionLike(at); at = at.parent) {
+      if (ts.isCallExpression(at.parent)) return at !== at.parent.expression && at.parent.expression.getText().startsWith("console.");
+    }
+    return false;
+  }
+
+  // Whether `access` calls a method that only reads a string, in a condition.
+  isConditionRead(access) {
+    const ts = this.ts;
+    if (!STRING_TESTS.has(access.name.text) || !ts.isCallExpression(access.parent) || access.parent.expression !== access) return false;
+    for (let at = access.parent; at.parent; at = at.parent) {
+      const up = at.parent;
+      if ((ts.isIfStatement(up) && up.expression === at) || (ts.isConditionalExpression(up) && up.condition === at)) return true;
+      if (!ts.isParenthesizedExpression(up) && !ts.isPrefixUnaryExpression(up) && !ts.isBinaryExpression(up)) return false;
+    }
+    return false;
   }
 
   // `T ? A : B` of a function that returns by `if (T) return A; return B;`, also with an `else`, and nowhere else;
@@ -721,81 +830,13 @@ class RoutesAnalyzer {
     return whenTrue && whenFalse && returns === 2 ? { condition: test.expression, whenTrue, whenFalse } : null;
   }
 
-  // sentOnce of what the one call `call` does with `param`.
-  async callSendsOnce(call, param, basePath, seen) {
+  // { expr, param } of the `p` of `p.startsWith(B) ? p : B + p`, also negated with the branches swapped, where B is
+  // `basePath`; else null, as for no choice.
+  async testedUrl(choice, basePath) {
+    if (!choice) return null;
     const ts = this.ts;
-    const request = await this.requestFrom(call);
-    const helper = await this.helperOf(call);
-    if (request?.url) {
-      const form = await this.urlForm(request.url.expr, request.url.env, param, basePath);
-      if (form === null) return "none";
-      // What the client under it puts before the URL would come on top.
-      if (form === "once") return (await this.pathUnder(request, new Map())).path === "" && form;
-      const at = call.arguments.indexOf(request.url.expr);
-      if (form !== "plain" || !helper || at < 0) return false;
-      const through = await this.sentOnce(helper.fn, at, basePath, seen);
-      return through !== "none" && through;
-    }
-    const callee = unwrap(ts, call.expression);
-    const opened = ts.isPropertyAccessExpression(callee) && callee.name.text === "open" ? call.arguments[1] : null;
-    let out = "none";
-    for (const [at, arg] of call.arguments.entries()) {
-      const form = await this.urlForm(arg, new Map(), param, basePath);
-      if (form === null) continue;
-      if (request || ts.isSpreadElement(arg)) return false;
-      if (!helper) {
-        // Of a call that is not followed, `XMLHttpRequest`'s `open` requests the URL, and any other may send one built
-        // for it.
-        if (arg === opened && form !== "once") return false;
-        if (await this.mayBeBuilt(arg, form)) return false;
-        if (arg === opened) out = "once";
-      } else if (form === "once") {
-        const under = await this.pathBefore(helper.fn, at, new Map());
-        if (under && under.path !== "") return false;
-        if (under) out = "once";
-      } else {
-        const through = await this.sentOnce(helper.fn, at, basePath, seen);
-        if (through === false || (form !== "plain" && through !== "none")) return false;
-        if (through === "once") out = "once";
-      }
-    }
-    return out;
-  }
-
-  // Whether `arg`, of urlForm `form`, may be a URL with a path put before it: it is one, or a name that cannot be read.
-  async mayBeBuilt(arg, form) {
-    if (form !== false) return form === "built";
-    return this.ts.isIdentifier(unwrap(this.ts, arg)) || this.ts.isIdentifier(await this.urlOperand(arg));
-  }
-
-  // How `expr` carries `param`: "once" with `basePath` put before it only where it lacks it, "plain" as it is, each
-  // behind nothing but what cannot be read and with at most a query after; "built" behind a path; false any other way;
-  // null where it does not mention it.
-  async urlForm(expr, env, param, basePath) {
-    if ((await this.mentionedParams(expr, new Set([param]), new Set(), new Set(), true)).size === 0) return null;
-    const ctx = this.newContext({ propFlow: false, record: false });
-    ctx.once = { basePath, params: new Set([param]) };
-    const forms = (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).map((variant) => {
-      const parts = compress(variant.parts);
-      const at = parts.findIndex((part) => part.param === param && !part.propPath?.length);
-      if (at < 0) return false;
-      if (parts.slice(0, at).some((part) => part.text?.includes("/"))) return "built";
-      if (parts.slice(0, at).some((part) => part.text !== undefined) || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
-      return parts[at].once ? "once" : at === 0 && "plain";
-    });
-    // One way that puts a path before it is enough, whatever the others do.
-    if (forms.includes("built")) return "built";
-    return !ctx.truncated && forms.every((form) => form === forms[0]) ? forms[0] : false;
-  }
-
-  // The values of `p.startsWith(B) ? p : B + p`, also negated with the branches swapped, where B is the `base_path` of
-  // ctx.once: each value of `p` as the test decides, both ways where it does not, and a URL parameter of ctx.once that
-  // is not read marked `once`. Null for any other choice.
-  async prefixedWhereMissing(e, env, ctx, depth) {
-    const ts = this.ts;
-    const { basePath, params } = ctx.once;
-    let test = unwrap(ts, e.condition);
-    let [kept, added] = [e.whenTrue, e.whenFalse];
+    let test = unwrap(ts, choice.condition);
+    let [kept, added] = [choice.whenTrue, choice.whenFalse];
     while (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
       test = unwrap(ts, test.operand);
       [kept, added] = [added, kept];
@@ -803,21 +844,22 @@ class RoutesAnalyzer {
     const callee = ts.isCallExpression(test) && unwrap(ts, test.expression);
     if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || test.arguments.length !== 1) return null;
     const literal = await this.constValue(test.arguments[0]);
-    if (!ts.isStringLiteralLike(literal) || literal.text !== basePath) return null;
-    const read = [];
-    for (const expr of [callee.expression, kept, added]) read.push(await this.evalExpr(expr, env, ctx, depth + 1));
-    const [tested, has, lacks] = read;
-    const prefixed = (v) => ({ ...v, parts: [{ text: basePath }, ...v.parts] });
-    const spelled = (variants) =>
-      JSON.stringify(variants.map((v) => compress(v.parts).map((p) => p.text ?? (p.param ? [p.param.pos, p.propPath] : p.expr))));
-    if (spelled(has) !== spelled(tested) || spelled(lacks) !== spelled(tested.map(prefixed))) return null;
-    return tested.flatMap((v) => {
-      const parts = compress(v.parts);
-      if (parts.length === 1 && params.has(parts[0].param)) return [{ ...v, parts: [{ ...parts[0], once: true }] }];
-      // Text left open by a value is read as lacking it, as `/${id}` is; a value alone may be either.
-      const starts = startsWithText(parts, basePath) ?? (parts[0].text === undefined ? null : false);
-      return [...(starts === false ? [] : [v]), ...(starts === true ? [] : [prefixed(v)])];
-    });
+    const [tested, same] = [unwrap(ts, callee.expression), unwrap(ts, kept)];
+    if (!ts.isStringLiteralLike(literal) || literal.text !== basePath || !ts.isIdentifier(tested) || !ts.isIdentifier(same)) return null;
+    const param = (await this.declsOf(tested))[0];
+    const [parts, more] = await this.readPieces([{ expr: added }]);
+    const prefixed = !more && parts.length === 2 && parts[0].text === basePath && parts[1].param === param && !parts[1].propPath?.length;
+    return prefixed && (await this.declsOf(same))[0] === param ? { expr: tested, param } : null;
+  }
+
+  // The values of such a choice where B is ctx.once: those of `p`, behind B where they are not known to start with it,
+  // as `/${id}` is not. Null for any other choice.
+  async prefixedWhereMissing(choice, env, ctx, depth) {
+    const tested = await this.testedUrl(choice, ctx.once);
+    if (!tested) return null;
+    return (await this.evalExpr(tested.expr, env, ctx, depth + 1)).map((v) =>
+      startsWithText(compress(v.parts), ctx.once) === true ? v : { ...v, parts: [{ text: ctx.once }, ...v.parts] },
+    );
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -5066,7 +5108,9 @@ class RoutesAnalyzer {
       return found.size > 0;
     }
     for (const { owner, decl, params } of owners) {
-      const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args, await this.onceOf(owner, params));
+      // A client that prefixes only where missing sends its URL behind the `base_path`, as written or not.
+      const once = (await this.prefixesWhereMissing(owner)) ? owner.basePath : null;
+      const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args, once);
       if (!sent) continue;
       const { param, path, prefix } = sent;
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
@@ -5149,8 +5193,7 @@ class RoutesAnalyzer {
       const at = parts.length > 1 && parts[0].text !== undefined ? 1 : 0;
       const hole = parts[at];
       if (!hole || hole.hole === undefined || !hole.param || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return null;
-      // Where a URL lacks the `base_path`, a client that prefixes only there sends it behind that.
-      return { hole, prefix: hole.once ? once.basePath : at ? parts[0].text : "" };
+      return { hole, prefix: at ? parts[0].text : "" };
     });
     const named = ({ hole, prefix }) => JSON.stringify([hole.param.pos, hole.propPath || [], prefix]);
     if (ctx.truncated || read.length === 0 || read.some((r) => !r || named(r) !== named(read[0]))) return null;
@@ -5641,7 +5684,9 @@ class RoutesAnalyzer {
     const ctx = this.newContext({ propFlow: true, record: true, src });
     ctx.asked = { at: call, url: urlExpr };
     // A private method client's own request, read at its callers, sends what its test makes of each URL.
-    if (at) for (const { owner } of await this.clientsAround(call)) ctx.once ||= await this.onceOf(owner, new Set());
+    if (at) {
+      for (const { owner } of await this.clientsAround(call)) if (await this.prefixesWhereMissing(owner)) ctx.once = owner.basePath;
+    }
     const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
       kind: spec.rowKind || spec.kind,
@@ -11005,8 +11050,8 @@ class RoutesAnalyzer {
     if (ts.isTemplateExpression(e)) return await this.evalTemplate(e, env, ctx, depth);
     if (ts.isBinaryExpression(e)) return await this.evalBinary(e, env, ctx, depth);
     if (ts.isConditionalExpression(e)) {
-      const once = ctx.once && (await this.prefixedWhereMissing(e, env, ctx, depth));
-      if (once) return once;
+      const prefixed = ctx.once && (await this.prefixedWhereMissing(e, env, ctx, depth));
+      if (prefixed) return prefixed;
       return this.union([await this.evalExpr(e.whenTrue, env, ctx, depth + 1), await this.evalExpr(e.whenFalse, env, ctx, depth + 1)], ctx, "conditional");
     }
     if (ts.isIdentifier(e)) return await this.evalIdentifier(e, env, ctx, depth);
@@ -12171,8 +12216,8 @@ class RoutesAnalyzer {
     const reached = [];
     for (const r of written) if (!(await this.isRuledOut(r, fn, env))) reached.push(r);
     const choice = ctx.once && this.returnChoice(fn);
-    const chosen = choice && (await this.prefixedWhereMissing(choice, env, ctx, depth));
-    if (chosen) return chosen;
+    const prefixed = choice && (await this.prefixedWhereMissing(choice, env, ctx, depth));
+    if (prefixed) return prefixed;
     const returns = reached.length > 0 ? reached : written;
     const lists = [];
     for (const r of returns) lists.push(await this.evalExpr(r, env, ctx, depth + 1));
