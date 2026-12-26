@@ -680,6 +680,35 @@ def test_a_project_in_a_subfolder_is_compared(repo: Path, capsys: pytest.Capture
     assert _calls(project, capsys) == (1, [LOST_READ])
 
 
+def _below(repo: Path) -> Path:
+    project = repo / "apps" / "one"
+    project.mkdir(parents=True)
+    for name in (".stack-intel", "backend", "frontend"):
+        (repo / name).rename(project / name)
+    return project
+
+
+def test_a_config_file_above_a_subfolder_project_is_a_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    project = _below(repo)
+    _put(repo, "tsconfig.base.json", '{"compilerOptions": {}}\n')
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../tsconfig.base.json"}\n')
+    _commit(repo, "moved under apps/one")
+    _put(repo, "tsconfig.base.json", '{"compilerOptions": {"strict": true}}\n')
+    code, out = _check(project, capsys)
+    assert code == 0
+    assert "frontend calls compared with " in out
+
+
+def test_a_sibling_project_s_lines_reach_no_mount(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    project = _below(repo)
+    _put(project, MAIN_FILE, MAIN + INSTALL)
+    _put(repo, MAIN_FILE, "")
+    _commit(repo, "a project at the top and one below")
+    _edit(project, MAIN_FILE, INCLUDE, "")
+    _put(repo, MAIN_FILE, 'install(app, ["svc.items"])\n')
+    assert _calls(project, capsys) == (1, [LOST_READ, LOST_CREATE])
+
+
 def test_a_moved_submodule_leaves_the_base_unread(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

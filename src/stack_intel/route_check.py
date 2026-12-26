@@ -376,18 +376,22 @@ def _gitlinks(repo_root: Path, base: str) -> set[str]:
 def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
     """What the change touches that a route or a call is read from; None for nothing."""
     changes = git_history.changed_files(repo_root, git_history.Scope("base", base))
-    if changes is None:
+    # A config file above ``repo_root`` is read too (a tsconfig's ``extends``).
+    argv = ("diff", "--name-status", "--no-renames", "--no-relative", "--no-ext-diff", "-z", base)
+    everywhere = git_history.run_git(repo_root, *argv)
+    if changes is None or everywhere is None:
         return _Change(frontend=True, backend=True)
     backend = config.backend
     assert backend is not None
     capture = backend.capture.file if backend.capture is not None else None
     extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
-    paths = [change.path for change in changes]
+    fields = everywhere.split("\0")[:-1]
+    paths = [*(change.path for change in changes), *fields[1::2]]
     touched = frozenset(change.old_path or change.path for change in changes)
     added = tuple(c.path for c in changes if c.status in ("A", "R"))
     roots = [posixpath.normpath(backend.source_dir), *_frontend_roots(config)]
-    submodules = _overlapping(_gitlinks(repo_root, base) & {*paths, *touched}, roots)
-    moved = any(change.status in ("D", "R") for change in changes)
+    submodules = _overlapping(_gitlinks(repo_root, base) & {*(c.path for c in changes), *touched}, roots)
+    moved = "D" in fields[::2] or any(change.status in ("D", "R") for change in changes)
     frontend = moved or any(path.endswith((*TS_SUFFIXES, ".json", ".toml")) for path in paths)
     python = moved or any(path.endswith((*PY_SUFFIXES, ".toml")) or path in extras for path in paths)
     if not (frontend or python or submodules):

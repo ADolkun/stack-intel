@@ -1905,15 +1905,23 @@ def _work_tree_ids(repo_root: Path, paths: Sequence[str], length: int, budget: B
         except OSError:
             continue
     if files:
-        # ``--stdin-paths`` reads them from the top of the git repository, which may lie above ``repo_root``.
-        code, prefix = git_bytes(repo_root, "rev-parse", "--show-prefix", budget=budget)
-        if code != 0:
-            return found
-        asked = b"".join(prefix.rstrip(b"\n") + f"{path}\n".encode("utf-8", "surrogateescape") for path in files)
-        code, out = git_bytes(repo_root, "hash-object", "--stdin-paths", budget=budget, stdin=asked)
-        if code == 0:
-            found.update(zip(files, out.decode("ascii").split(), strict=False))
+        found.update(zip(files, hash_files(repo_root, files, budget=budget) or (), strict=False))
     return found
+
+
+def hash_files(repo_root: Path, paths: Sequence[str], *, budget: Budget | None = None) -> list[str] | None:
+    """The id git would store for each of ``paths``, files of the work tree below ``repo_root`` with no newline
+    in their names; None when git cannot say.
+    """
+    # ``--stdin-paths`` reads from the top of the git repository, which may lie above ``repo_root``.
+    code, prefix = git_bytes(repo_root, "rev-parse", "--show-prefix", budget=budget)
+    if code != 0:
+        return None
+    # git C-unquotes a line that starts with a double quote; `./` keeps each path literal.
+    start = b"./" + prefix.rstrip(b"\n")
+    asked = b"".join(start + f"{path}\n".encode("utf-8", "surrogateescape") for path in paths)
+    code, out = git_bytes(repo_root, "hash-object", "--stdin-paths", budget=budget, stdin=asked)
+    return out.decode("ascii", "replace").split() if code == 0 else None
 
 
 def _unquote(name: str) -> str:
