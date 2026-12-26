@@ -79,7 +79,7 @@ What it checks and how to fix a finding: [Docs check](docs-check.md).
 
 **It runs by itself.** The pre-push script and the pull request workflow that `init` writes run it, and it fails them. It needs a `[backend]` table and a `[[frontend.clients]]` entry; without them it prints one line saying it is off and exits 0.
 
-It compares the frontend's calls in the work tree with those of a base revision: `--base REV` (the merge base with `REV`), `--pushed` (`HEAD`'s calls, not the work tree's, with the newest commit a remote already has, so what the push adds; after a merge, a call broken against either side that is on a remote fails, unless a side had broken it before the merge), or without either `HEAD`, the uncommitted changes. When it lost no call it says so in one line, with how many calls it compared and how many without a route it did not count; `--json` has the number compared as `compared`, null where nothing needed comparing.
+It compares the frontend's calls in the work tree with those of a base revision: `--base REV` (the merge base with `REV`), `--pushed` (`HEAD`'s calls, not the work tree's, with the newest commit a remote already has, so what the push adds; after a merge, a call broken against either side that is on a remote fails, unless a side had broken it before the merge), or without either `HEAD`, the uncommitted changes. When it lost no call it says so in one line, with how many calls it compared and how many without a route it did not count; `--json` has the number compared as `compared`, null where nothing needed comparing or the base could not be read.
 
 It fails only on what the two analyses prove:
 

@@ -249,18 +249,24 @@ def _compare(repo_root: Path, config: Config, bases: Sequence[str], config_arg: 
             for key, call in broken.items()
             if not (before.whole and not before.proves_unrouted(call) and any(r.proves_unrouted(call) for r in reports))
         }
-    unproven = [c for c in reports[0].calls if c.cls == "unproven" and (c.method, c.path, c.file) not in broken]
-    calls = sorted([*broken.values(), *unproven], key=lambda call: (call.cls, call.file, call.line, call.path))
-    named = {(c.method, c.path, c.file) for c in calls} | found
+    # What the first side cannot prove, and what another side cannot that no side proves broken.
+    unproven = {
+        (c.method, c.path, c.file): c
+        for at, report in enumerate(reports)
+        for c in report.calls
+        if c.cls == "unproven" and (c.method, c.path, c.file) not in (found if at else broken)
+    }
+    calls = sorted([*broken.values(), *unproven.values()], key=lambda call: (call.cls, call.file, call.line, call.path))
+    unread = [note for report in reports[1:] for note in report.notes if note.startswith("not checked")]
     counted = [report.compared for report in reports if report.compared is not None]
     return replace(
         reports[0],
         calls=tuple(calls),
+        notes=tuple(dict.fromkeys((*reports[0].notes, *unread))),
         compared=max(counted, default=None),
         set_aside=max(report.set_aside for report in reports) + len(found - broken.keys()),
         others=tuple(report.base for report in reports[1:]),
-        # A side not read whole, or one with a call it could not prove that is not listed here.
-        whole=all(r.whole and all((c.method, c.path, c.file) in named for c in r.calls) for r in reports),
+        whole=all(report.whole for report in reports),
     )
 
 

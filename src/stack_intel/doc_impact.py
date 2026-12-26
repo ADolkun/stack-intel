@@ -1443,15 +1443,24 @@ class _Classifier:
         return None
 
     def _new_handler(self, definition: Definition, where: str) -> str | None:
-        """What a handler of a name its file did not have means for a route it serves."""
+        """What a handler of a name its file did not have means for a route it serves. Only a handler
+        that is gone can be the one it replaces: one still there serves its route as before.
+        """
         paths = {path for _, path in definition.routes}
-        old = [d for d in self.delta.base.get(definition.file, ()) if paths & {path for _, path in d.routes}]
-        if not old:
+        kept = {d.key for d in self.delta.head.get(definition.file, ())}
+        gone = [
+            d
+            for d in self.delta.base.get(definition.file, ())
+            if d.key not in kept and paths & {path for _, path in d.routes}
+        ]
+        if not gone:
             return f"added in {where}"
-        # Another name for the handler of the same routes changes nothing a route mention says.
-        if any(d.routes == definition.routes for d in old):
+        # Another name alone changes nothing a route mention says.
+        if any(d.routes == definition.routes and _unnamed(d) == _unnamed(definition) for d in gone):
             return None
-        return f"{_route_change(old[0], definition)} in {where}"
+        if gone[0].routes == definition.routes:
+            return f"signature changed in {where}"
+        return f"{_route_change(gone[0], definition)} in {where}"
 
     def _before_route_change(self, definition: Definition) -> Definition | None:
         """The base definition, when only route decorators differ from it."""
@@ -1463,6 +1472,12 @@ class _Classifier:
             return None
         routed = _route_count(before[0]) or _route_count(definition)
         return before[0] if routed and before[0].route_free == definition.route_free else None
+
+
+def _unnamed(definition: Definition) -> tuple[str, ...]:
+    """``route_free`` with the definition's own name left out of its signature."""
+    signature, *decorators = definition.route_free or ("",)
+    return signature.replace(f"def {definition.name}(", "def (", 1), *decorators
 
 
 def _route_count(definition: Definition) -> int:

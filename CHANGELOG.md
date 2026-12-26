@@ -20,7 +20,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `doc-impact` listed a mention the change itself wrote as `signature changed`, a new definition as a changed one, and a bare route prefix as changed on every change under it (#445, #444).
+- `doc-impact` listed a mention the change itself wrote as `signature changed`, a new definition as a changed one, and a bare route prefix as changed on every change under it, which it now does only where the routes at the base cannot be read, as with a captured table (#445, #444).
 - `route-check` printed nothing when it lost no call, which could not be told from doing nothing. It says what it compared (#446).
 - `route-check --pushed`, which the pre-push script runs, compared the work tree: an uncommitted change refused a push that did not carry it, and a fix not committed let a broken commit through. It reads `HEAD`, as `doc-check --pushed` does (#443).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.

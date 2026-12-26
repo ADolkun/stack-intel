@@ -349,25 +349,35 @@ def reports():
 """
 
 
+DECLARED = '@app.get("/api/reports")\ndef reports():'
+POSTED = '\n\n@app.post("/api/reports")\ndef add_report():\n    return 1\n'
+
+
 @pytest.mark.parametrize(
-    ("old", "new", "listed"),
+    ("after", "cause"),
     [
-        ('"/api/reports"', '"/api/reports/all"', True),
-        ('"/api/reports"', '"/api/reports/{day}"', True),
-        ("def reports():", "def list_reports():", False),
+        (LIST_ROUTE.replace('"/api/reports"', '"/api/reports/all"'), "route declaration changed"),
+        (LIST_ROUTE.replace('"/api/reports"', '"/api/reports/{day}"'), "route declaration changed"),
+        (LIST_ROUTE.replace("def reports():", "def list_reports():"), None),
+        (LIST_ROUTE.replace("def reports():", "def list_reports(day: str):"), "signature changed"),
+        (
+            LIST_ROUTE.replace(DECLARED, '@app.post("/api/reports")\ndef send_reports():'),
+            "route method changed from GET to POST",
+        ),
+        (LIST_ROUTE + POSTED, "added"),
     ],
-    ids=["moved deeper", "given a parameter", "handler renamed"],
+    ids=["moved deeper", "given a parameter", "renamed", "renamed with a parameter", "renamed to post", "post beside"],
 )
 def test_a_route_mention_is_listed_when_the_route_it_named_changed(
-    repo: Path, run: Run, old: str, new: str, *, listed: bool
+    repo: Path, run: Run, after: str, cause: str | None
 ) -> None:
     _put(repo, "backend/svc/main.py", MAIN + LIST_ROUTE)
     _put(repo, "docs/api.md", "# API\n\nThe list is at `/api/reports`.\n")
     _commit(repo, "a list")
-    _put(repo, "backend/svc/main.py", MAIN + LIST_ROUTE.replace(old, new))
+    _put(repo, "backend/svc/main.py", MAIN + after)
     _, out, _ = run()
-    lines = _lines(out)
-    assert [line.split(" (")[0] for line in lines] == (["docs/api.md:3: changed: /api/reports"] if listed else []), out
+    listed = [f"docs/api.md:3: changed: /api/reports ({cause} in backend/svc/main.py)"]
+    assert [re.sub(r"(main\.py):\d+", r"\1", line) for line in _lines(out)] == (listed if cause else [])
 
 
 @pytest.mark.parametrize(
