@@ -15,6 +15,7 @@ class RunOptions(TypedDict, total=False, closed=True):
     timeout: float | None
     check: bool
     creationflags: int
+    close_fds: bool
 
 
 class PopenOptions(TypedDict, total=False, closed=True):

@@ -23,6 +23,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The MCP server's entry in `.mcp.json`, `.github/mcp.json` and `.vscode/mcp.json` is one short line that starts `.stack-intel/mcp.sh`, a script `init` writes, where it was the whole launcher on one line. Run `init` again and commit the script with the entry. A release someone pinned by hand in the pre-push script now moves with the rest, as in the other files `init` wholly writes ([#448](https://github.com/ADolkun/stack-intel/issues/448)).
 - On macOS a hook does its analysis at the priority of work someone waits for, and no hook collects garbage, so a check finishes inside its limit more often on a busy machine (#442).
 - Every build of the route model and of the doc index is faster: functions, classes and `global` statements are looked for among statements alone, and the wording around a code span is read only where the span names a route (#442).
+- Most git calls start without a fork, so a command that runs many, a hook above all, waits less on a busy machine (#442).
 
 ### Fixed
 

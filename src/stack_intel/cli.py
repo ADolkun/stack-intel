@@ -35,7 +35,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, overload, override
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment
+from stack_intel.code_paths import (
+    GIT_CREATIONFLAGS,
+    GIT_ERRORS,
+    GIT_TIMEOUT_S,
+    git_environment,
+    keep_descriptors_from_children,
+)
 from stack_intel.config import CONFIG_REL, INIT_COMMAND, Config, ConfigError, ConfigFile, load_config
 from stack_intel.terminal import EscapingStream, printable
 
@@ -256,6 +262,7 @@ def entry() -> NoReturn:
     exception, ``SystemExit`` included, leaves through Python's normal exit, so
     its status and output are unchanged.
     """
+    keep_descriptors_from_children()
     args = build_parser().parse_args()
     if args.command not in ("hook", "mcp"):
         _note_a_newer_release()

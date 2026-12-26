@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment, spawn_git
 
 _GIT_TIMEOUT_S = 10
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
@@ -94,15 +94,7 @@ def git_bytes(
     if limit is not None and limit <= 0:
         return None, b""
     try:
-        out = subprocess.run(
-            ["git", "-C", str(repo_root), *args],
-            env=git_environment(_OVERRIDES),
-            capture_output=True,
-            input=stdin,
-            timeout=limit,
-            check=False,
-            creationflags=GIT_CREATIONFLAGS,
-        )
+        out = spawn_git(repo_root, *args, env=_OVERRIDES, stdin=stdin, timeout=limit)
     except GIT_ERRORS:
         return None, b""
     return out.returncode, out.stdout
