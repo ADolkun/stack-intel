@@ -82,6 +82,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - For a folder that holds `<name>/SKILL.md`, `init` proposes `[agents] skill_dirs`, and the `[[docs.rules]]` entry under which their paths are judged, and no longer suggests adding it to `[docs]` ([#372](https://github.com/ADolkun/stack-intel/issues/372)).
 - `init` no longer says a client config cannot name an export that a UMD factory writes (`exports.api = …`); a hand-written entry can (#230).
 - `verify` reads code as its analyzer does: a Python file in the encoding its coding line names, a frontend file in UTF-16 after a byte order mark. A latin-1 module or a UTF-16 page ended a check in `UnicodeDecodeError` (#422).
+- `init` no longer asks, as a next step, to choose a frontend it has just said it cannot show is one: a package that names no UI framework ([#375](https://github.com/ADolkun/stack-intel/issues/375)).
 
 ## 0.3.0rc11 - 2026-12-25
 

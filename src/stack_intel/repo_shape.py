@@ -38,6 +38,7 @@ class Proven[T]:
 class LeftOut[T]:
     reason: str
     candidates: tuple[T, ...] = ()
+    unasked: bool = False  # nothing shows a candidate is wanted, so no next step asks for one
 
 
 @dataclass(frozen=True)

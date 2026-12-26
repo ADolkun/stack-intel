@@ -92,6 +92,7 @@ _PROXY_NOTE = "a dev proxy or gateway may rewrite the path"
 _EXACT_SHARE = 0.9
 _UI_PACKAGES = frozenset(
     {"react", "react-dom", "vue", "svelte", "solid-js", "preact", "next", "nuxt", "vite", "astro", "@angular/core"}
+    | {"lit", "ember-source", "mithril", "@builder.io/qwik", "@stencil/core"}
 )
 _UI_PREFIXES = ("@remix-run/", "@sveltejs/")
 # Frameworks that serve ``public/`` at the site root.
@@ -568,8 +569,10 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     configured = survey.existing is not None and survey.existing.frontend is not None
 
     def left_out(reason: str, choices: tuple[FrontendConfig, ...]) -> tuple[Row[FrontendConfig], None]:
+        # A step that asks for a frontend is moot when no candidate has a sign of a UI.
+        unasked = bool(choices) and not any(_names_ui(survey, "" if c.root == "." else c.root) for c in choices)
         # A kept [frontend] names the project, so a reading left out is moot.
-        finding = Absent() if configured else LeftOut(reason, choices)
+        finding = Absent() if configured else LeftOut(reason, choices, unasked)
         return Row(LABEL, finding, _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
 
     readings = [_reading(survey, directory) for directory in sorted(owners)]
