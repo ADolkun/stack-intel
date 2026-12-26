@@ -103,10 +103,12 @@ class Unavailable:
     """What a generator answers when what it reads is incomplete: ``reason`` completes
     "not generated: ..." and says what to do about it. ``failed`` is for an analysis that raised,
     which ``doc-sync`` reports as a failure, unlike an input that is incomplete by nature.
+    ``unread``: what of the routes was not read, when that is why.
     """
 
     reason: str
     failed: bool = False
+    unread: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
