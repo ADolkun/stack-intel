@@ -665,6 +665,36 @@ def test_code_words_are_read_only_when_the_index_has_no_definition(tmp_path: Pat
     assert (gone.status, gone.checked) == ("missing", True)
 
 
+@pytest.mark.parametrize(
+    ("name", "call", "status", "defined_in"),
+    [
+        ("self.__init__", False, "unresolved", ()),
+        ("mypackage.__init__", False, "unresolved", ()),
+        ("value.__eq__", True, "unresolved", ()),
+        ("Run.__init__", False, "ok", ("backend/app.py:2",)),
+        ("value.start", False, "ok", ("backend/app.py:3",)),
+    ],
+)
+def test_a_dunder_after_a_value_picks_no_class(
+    tmp_path: Path, name: str, *, call: bool, status: str, defined_in: tuple[str, ...]
+) -> None:
+    def method(named: str, line: int) -> dict[str, Any]:
+        return {
+            "name": named,
+            "kind": "method",
+            "container": "Run",
+            "file": "backend/app.py",
+            "line": line,
+            "scope": "class",
+        }
+
+    run = {"name": "Run", "kind": "class", "container": None, "file": "backend/app.py", "line": 1, "scope": "module"}
+    ctx = _context(tmp_path, [], symbols=[run, method("__init__", 2), method("start", 3), method("__eq__", 4)])
+    symbols = SymbolResolver(ctx, lambda: CodeWords(frozenset(), frozenset()), lambda: NO_MODULES)
+    draft = symbols.symbol("docs/a.md", SymbolMention(name, name, call, False), 1, "code")
+    assert (draft.status, draft.defined_in) == (status, defined_in)
+
+
 def _symbol_ctx(tmp_path: Path) -> ResolutionContext:
     def row(name: str, kind: str, container: str | None, file: str, line: int, scope: str = "module") -> dict[str, Any]:
         return {"name": name, "kind": kind, "container": container, "file": file, "line": line, "scope": scope}
