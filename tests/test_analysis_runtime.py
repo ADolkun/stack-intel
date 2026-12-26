@@ -1545,6 +1545,7 @@ _LINKED = {"name": "@org/client", "types": "dist/consts.d.ts"}
 _BUILT = "export declare const BASE: string;\n"
 
 
+@pytest.mark.os_dependent
 @pytest.mark.usefixtures("module_git")
 @pytest.mark.parametrize(
     ("specifier", "tsconfig", "files", "later"),
