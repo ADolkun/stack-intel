@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Added
+
+- `route-check` fails a change that leaves a frontend call with no backend route, compared with a base revision: a call that had a route and has none, or a new call with no route while the backend analysis is complete. What the analysis could not read is named and never fails. `[[route_check.ignore]]` accepts one call, with a reason. The pre-push script and the pull request workflow `init` writes run it ([#305](https://github.com/ADolkun/stack-intel/issues/305)).
+
 ### Changed
 
 - ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
@@ -35,6 +39,12 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   a name of it, unless a file outside those imports that test. A method's f-string of its instance's attributes
   (`f"size-{self.limit}"`) is a pattern, not "a parameter of" the method. Only `registry-lookup` answers move; no check
   can fail where it passed before.
+- An uncalled route named only in prose, a test, an API schema, a comment or a docstring is listed as backend-only again, with those places shown beside it as `mentioned at` (`mentions` in JSON). Such a mention moved it to "named by a string", so a documented app could show no uncalled route at all ([#322](https://github.com/ADolkun/stack-intel/issues/322)).
+- A call of a configured client is listed with its caller's method in fewer of the cases where the client sends another: it is `UNKNOWN` for a client with no parameter for an init that names a method (#281), a helper that also sends the URL through another helper, `axios` or `ky`, and a client whose request is not found, such as one on an instance held by a `let`, with a path before the URL it hands a helper, or with an object a function builds (#280). The forms still read with the caller's method are named in `docs/configuration.md`. The method is `UNKNOWN`, with a limitation naming the line, so such a call now matches every method of its path. A client with no parameter for an init that always sends one method keeps its row with `default_method` set to it, save a `GET` whose request cannot be read.
+- The limitation for an init handed to a helper inside an object no longer says the client does not pass its method on.
+- **A check can now fail where it passed.** A route mention whose path, as written, a route serves with another method (`PATCH` in the doc, `PUT` in the code) is a `method_differs` finding even where a router it could not read, such as a plugin mounted by a name from the environment, could serve the path. One such call used to make it `not_checked`. A mount the analysis sees (`app.mount("/", legacy)`, or in a helper the app is passed to) still does.
+- `doc-check` no longer looks complete when it left route mentions or `routes` tables unchecked because routes were not read: it says how many and why before the findings and in its summary (`init` says it too), and `--json` reports `complete: false` with `routes_not_checked`. The exit code does not change.
+- The own `fetch` of a configured client that has a `base_path`, behind a base that cannot be read or with the prefix added only where the path lacks it, is no longer listed as a call that matches every route under the prefix, which hid every uncalled route there; it stays an `unresolved_frontend_path` at the client (#320).
 
 ## 0.3.0rc11 - 2026-12-25
 
