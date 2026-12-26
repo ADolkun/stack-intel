@@ -1094,8 +1094,7 @@ def test_a_repointed_link_is_a_frontend_change(repo: Path, capsys: pytest.Captur
     link.unlink()
     link.symlink_to("v2", target_is_directory=True)
 
-    # The base copy holds a link as a plain file, so the call is not proven new; it is not silence either.
-    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/item")])
+    assert _calls(repo, capsys) == (1, [("new", "GET", "/api/item")])
 
 
 BARREL = {

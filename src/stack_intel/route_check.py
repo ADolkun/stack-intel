@@ -863,23 +863,25 @@ def _base_of(
     contents = git_history.blob_contents(repo_root, base, wanted)
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
+    repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1] if prefix else repo_root
+    # Read here, as the files are: a hook's base is in objects that only its own git settings reach.
+    links = _tracked_links(repo_top, base)
+    if isinstance(links, str):
+        return links
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
         top = Path(scratch).resolve()
         root = top / prefix
         root.mkdir(parents=True, exist_ok=True)
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
-        repo_top = repo_root
         if prefix:
             frontend = config.frontend
             assert frontend is not None
-            repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1]
             folders = ["", frontend.root, *(posixpath.dirname(path) for path in written)]
             directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in folders]
             if lacking := _write_around(repo_top, base, prefix, top, directories):
                 return lacking
         # After every file, so that none is written through a link.
-        if lacking := _write_links(repo_top, base, top):
-            return lacking
+        _write_links(links, top)
         if scan is None:
             # A kept scan of the whole repository's copy may be another work tree's, with other packages installed.
             store = fact_store.NO_STORE if prefix else fact_store.shared(repo_root)
@@ -921,10 +923,8 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     return _link_ignored(repo_top, prefix, top)
 
 
-def _write_links(repo_top: Path, base: str, top: Path) -> str | None:
-    """Write to the copy ``top`` the symbolic links ``base`` tracked that lead to a place inside it, such as a
-    config the frontend reads. Why they could not be read, else None.
-    """
+def _tracked_links(repo_top: Path, base: str) -> dict[str, bytes] | str:
+    """The symbolic links ``base`` tracked, each with its target, or why they could not be read."""
     listing = git_history.run_git(repo_top, "ls-tree", "-r", "-z", base)
     if listing is None:
         return "git could not list its symbolic links"
@@ -933,7 +933,14 @@ def _write_links(repo_top: Path, base: str, top: Path) -> str | None:
     contents = git_history.blob_contents(repo_top, base, links)
     if len(contents) != len(links):
         return f"this clone lacks {len(links) - len(contents)} of its symbolic links"
-    for path, data in contents.items():
+    return contents
+
+
+def _write_links(links: Mapping[str, bytes], top: Path) -> None:
+    """Write to the copy ``top`` each of ``links`` that leads to a place inside it, such as a config the
+    frontend reads.
+    """
+    for path, data in links.items():
         target = data.decode("utf-8", "surrogateescape")
         led = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
         link = top / path
@@ -942,7 +949,6 @@ def _write_links(repo_top: Path, base: str, top: Path) -> str | None:
         with suppress(OSError):
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(target, target_is_directory=(link.parent / target).is_dir())
-    return None
 
 
 def _link_ignored(repo_top: Path, prefix: str, top: Path) -> str | None:
