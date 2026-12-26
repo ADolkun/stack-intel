@@ -121,6 +121,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - Code after an `if` whose `else` alone goes on, or alone returns, is read as under its test, also for the method a client gives. A function declared below an early `return` is no longer read as behind it: it is hoisted.
 - `doc-check` names the new path of a file whose rename is staged, instead of asking to restore it ([#377](https://github.com/ADolkun/stack-intel/issues/377)). No check can now fail where it passed.
 - A module with aliases that loop, such as `node = node.next` followed by a change to `node`, no longer makes a command or a git hook take memory until the machine runs out. The standard library's `contextlib.py` passed 3 GB ([#469](https://github.com/ADolkun/stack-intel/issues/469)).
+- An instance whose `__call__` is a `staticmethod` lists its first dependency too; it was dropped as if it were `self`.
+- A function that defines two inner functions or classes of one name with different dependencies, at any depth, such as a dependency factory with one on each path, reports a limitation naming both lines. The first one's dependencies were listed and nothing said so ([#435](https://github.com/ADolkun/stack-intel/issues/435)).
 
 ## 0.3.0rc11 - 2026-12-25
 
