@@ -2706,8 +2706,8 @@ class RoutesAnalyzer {
     if (!arg || !ts.isStringLiteralLike(arg)) return undefined;
     const module = await this.moduleOfLoad(load);
     if (module && !(await module.declarationNodes())[0].isDeclarationFile) return depth > 8 ? UNRESOLVED : this.clientExport(module, "default", depth + 1);
-    const read = (specifier) => packageName(specifier) === packageName(arg.text);
-    if (!this.isPackageImport(arg.text) || [...URL_FIRST_PACKAGES].some(read) || this.packageClients.some((spec) => read(spec.package))) return UNRESOLVED;
+    const samePackage = (specifier) => packageName(specifier) === packageName(arg.text);
+    if (!this.isPackageImport(arg.text) || [...URL_FIRST_PACKAGES].some(samePackage) || this.packageClients.some((spec) => samePackage(spec.package))) return UNRESOLVED;
     // findWrite skips what is copied onto a package and keys that cannot be read, so the second are asked apart.
     const holders = await this.memberWrites.exportsOf(sf);
     for (const holder of holders) if ((await this.memberWrites.unreadableOn(holder)).length > 0) return UNRESOLVED;
