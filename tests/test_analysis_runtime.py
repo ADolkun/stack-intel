@@ -1856,6 +1856,7 @@ def test_a_file_the_scan_was_not_given_settles_after_one_scan(
 ) -> None:
     repo = _e2e_repo(tmp_path / "repo")
     _write_items_caller(repo, "./.made/consts")
+    write(repo / "frontend" / "tsconfig.json", "{}\n", 1000)  # no `jsx`
     styled = (
         '/// <reference path="./.made/folder" />\n/// <reference path="./.made/r.js" />\n'
         'import "./.made/style.css";\nimport "./.made/icon";\ndeclare module "./.made/augmented" {}\n'
