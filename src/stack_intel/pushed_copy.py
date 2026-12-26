@@ -90,7 +90,10 @@ def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
     """
     with route_check.outside_the_hook():
         head = git_history.head_commit(repo_root)
-        if head is None or _work_tree_is_head(repo_root):
+        if head is None:
+            # Also where only the hook's variables named the repository, so this may not pass unsaid.
+            raise CopyFailed("git reads no HEAD commit from this folder")
+        if _work_tree_is_head(repo_root):
             yield None
             return
         top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")

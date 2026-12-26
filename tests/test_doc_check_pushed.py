@@ -127,6 +127,20 @@ def test_inside_a_git_hook_the_pushed_commit_is_still_read(
     assert (repo / ".git" / "index").read_bytes() == index
 
 
+def test_a_head_no_folder_leads_to_is_said_to_leave_the_work_tree_checked(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A dotfiles repository: the hook gets the git directory, which nothing in the work tree names.
+    (repo / ".git").rename(tmp_path / "store.git")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "store.git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo))
+
+    code, out = _check(repo, capsys, "--pushed")
+
+    assert code == 0, out
+    assert "checked the work tree, uncommitted changes included: git reads no HEAD commit" in out
+
+
 def test_a_linked_worktree_checks_its_own_commit(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
