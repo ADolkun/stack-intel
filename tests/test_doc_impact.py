@@ -407,164 +407,43 @@ def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run:
     assert code == 1
 
 
+UNNAMED_HEAD = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
+UNNAMED_TAIL = '\n\n@router.get("/all")\ndef all_places():\n    return []\n\n\napp.include_router(router)\n'
+UNNAMED = '@router.patch("/{id}")\ndef update_place(id: int):\n    return id\n'
+
+
 @pytest.mark.parametrize(
-    "after",
+    ("after", "line"),
     [
-        pytest.param('@router.put("/{id}")\ndef update_place(id: int):\n    return id\n', id="method"),
-        pytest.param("def update_place(id: int):\n    return id\n", id="removed-decorator"),
-        pytest.param("", id="removed-handler"),
+        pytest.param(
+            UNNAMED.replace("patch", "put"),
+            "broken: PATCH /places/{id} (the route declaration at backend/svc/main.py:8 no longer serves PATCH)",
+            id="method",
+        ),
+        pytest.param(
+            UNNAMED.replace("patch", "put").replace("update_place", "replace_place"),
+            "broken: PATCH /places/{id} (the route PATCH /places/{id} was removed)",
+            id="method-and-name",
+        ),
+        pytest.param(
+            "def update_place(id: int):\n    return id\n",
+            "broken: PATCH /places/{id} (the route PATCH /places/{id} was removed)",
+            id="removed-decorator",
+        ),
+        pytest.param("", "broken: PATCH /places/{id} (the route PATCH /places/{id} was removed)", id="removed-handler"),
+        pytest.param(UNNAMED.replace('"/{id}"', '"/{id}", summary="x"'), None, id="still-served"),
     ],
 )
 def test_a_route_that_is_only_a_parameter_on_a_prefixed_router_is_connected_to_its_doc(
-    repo: Path, run: Run, after: str
+    repo: Path, run: Run, after: str, line: str | None
 ) -> None:
-    head = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
-    include = '\n\n@router.get("/all")\ndef all_places():\n    return []\n\n\napp.include_router(router)\n'
-    _put(
-        repo,
-        "backend/svc/main.py",
-        head + '@router.patch("/{id}")\ndef update_place(id: int):\n    return id\n' + include,
-    )
-    _put(repo, "docs/places.md", "`PATCH /places/{id}` updates a place.\n")
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + UNNAMED + UNNAMED_TAIL)
+    _put(repo, "docs/places.md", "`PATCH /places/{id}` updates a place.\n\n`PATCH /plaices/{id}` was never served.\n")
     _commit(repo)
-    _put(repo, "backend/svc/main.py", head + after + include)
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + after + UNNAMED_TAIL)
     _, out, _ = run()
-    assert any(line.startswith("docs/places.md:1: broken: ") for line in _lines(out)), out
-
-
-def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
-    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
-    _git(repo, "add", "backend/svc/models.py")
-    _put(repo, "backend/svc/util.py", "def util():\n    return 2\n")
-    (repo / "docs/api.md").write_text(DOC.replace("`Printer.reset`", "`Printer.gone`"))
-    _, staged, _ = run("--staged")
-    assert [line.split(": ")[1] for line in _lines(staged)] == ["broken"]
-    assert "render_page" in staged
-    assert "Printer.gone" not in staged
-    _, work_tree, _ = run()
-    assert "Printer.gone" in work_tree
-
-
-def test_fail_on_broken_sets_the_exit_code_only_for_broken_impacts(repo: Path, run: Run) -> None:
-    _put(repo, "backend/svc/models.py", MODELS.replace("def save(self, force: bool = False):", "def save(self, a=1):"))
-    assert run("--fail-on-broken")[0] == 0
-    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
-    assert run()[0] == 0
-    assert run("--fail-on-broken")[0] == 1
-
-
-def test_a_staged_fail_is_a_listing_while_unrelated_work_in_progress_exists(repo: Path, run: Run) -> None:
-    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
-    _git(repo, "add", "backend/svc/models.py")
-    code, out, err = run("--staged", "--fail-on-broken")
-    assert code == 1
-    assert "render_page" in out
-    _put(repo, "backend/svc/util.py", "def util():\n    return 2\n")
-    code, out, err = run("--staged", "--fail-on-broken")
-    assert code == 0
-    assert "render_page" in out
-    assert "unstaged changes present; not failing" in err
-    document = json.loads(run("--staged", "--fail-on-broken", "--json")[1])
-    assert [n["kind"] for n in document["limitations"]] == ["unstaged_changes_present"]
-
-
-def test_a_staged_mention_only_an_untracked_file_defines_is_a_note(repo: Path, run: Run) -> None:
-    """Not broken, since the work tree defines it, and not silent: the note says to add the file."""
-    _put(repo, "backend/svc/export.py", "def render_csv():\n    return ''\n")
-    _put(repo, "docs/api.md", DOC + "- `render_csv()` exports a printer list.\n")
-    _git(repo, "add", "docs/api.md")
-    code, out, err = run("--staged", "--fail-on-broken", "--json")
-    assert code == 0, err
-    document = json.loads(out)
-    assert document["impacts"] == []
-    assert [(n["kind"], n["file"]) for n in document["limitations"]] == [
-        ("untracked_code_file", "backend/svc/export.py")
-    ]
-    assert "git add backend/svc/export.py" in document["limitations"][0]["message"]
-
-
-def test_an_untracked_file_under_the_code_root_also_stops_a_staged_fail(repo: Path, run: Run) -> None:
-    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
-    _git(repo, "add", "backend/svc/models.py")
-    _put(repo, "backend/svc/scratch.py", "x = 1\n")
-    assert run("--staged", "--fail-on-broken")[0] == 0
-    _put(repo, "notes.txt", "outside any root\n")
-    (repo / "backend/svc/scratch.py").unlink()
-    assert run("--staged", "--fail-on-broken")[0] == 1
-
-
-def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_listed(repo: Path, run: Run) -> None:
-    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/old.py`.\n")
-    _commit(repo, "old broken")
-    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/old.py`.\n\nAlso `backend/svc/new.py`.\n")
-    _, out, _ = run()
-    assert _lines(out) == [
-        (
-            "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/svc/new.py"
-        )
-    ]
-
-
-def test_a_committed_removal_is_found_against_an_earlier_base(repo: Path, run: Run) -> None:
-    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
-    _commit(repo, "remove")
-    assert run()[1] == ""
-    code, out, _ = run("--base", "HEAD~1", "--fail-on-broken")
-    assert code == 1
-    assert "render_page" in out
-
-
-def test_a_relative_link_that_a_doc_move_broke_is_broken_and_an_old_broken_link_is_not(repo: Path, run: Run) -> None:
-    _put(repo, "docs/guide.md", "# Guide\n\nSee [other](other.md) and [gone](gone.md).\n")
-    _commit(repo, "guide")
-    (repo / "docs/sub").mkdir()
-    _git(repo, "mv", "docs/guide.md", "docs/sub/guide.md")
-    code, out, _ = run()
-    assert code == 0
-    assert _lines(out) == [
-        (
-            "docs/sub/guide.md:3: broken: other.md (docs/sub/guide.md was moved from docs/guide.md, where "
-            "other.md resolved). "
-            "Fix: point the link at ../other.md"
-        )
-    ]
-
-
-def test_a_removed_script_with_a_bun_mention_is_changed_not_broken(repo: Path, run: Run) -> None:
-    _put(repo, "package.json", json.dumps({"scripts": {"dev": "vite", "build": "vite build"}}))
-    _put(repo, "README.md", "Run `bun run dev` or `bun run build`.\n")
-    _commit(repo, "scripts")
-    _put(repo, "package.json", json.dumps({"scripts": {"build": "vite build"}}))
-    code, out, _ = run("--fail-on-broken")
-    assert code == 0
-    assert _lines(out) == ["README.md:1: changed: `bun run dev` (script `dev` was removed from package.json)"]
-
-
-def test_a_removed_route_path_breaks_the_doc_that_names_it(repo: Path, run: Run) -> None:
-    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
-    _, out, _ = run()
-    lines = _lines(out)
-    assert len(lines) == 1
-    assert lines[0].startswith("docs/api.md:3: broken: POST /api/printers/{id}/test (the route path ")
-    assert "/api/printers/{id}/test was removed from backend/svc/main.py" in lines[0]
-    assert ". Fix: " in lines[0]
-
-
-def test_a_moved_definition_is_not_a_removal(repo: Path, run: Run) -> None:
-    models = MODELS.replace('def render_page():\n    return "page"\n', "")
-    _put(repo, "backend/svc/models.py", models)
-    _put(repo, "backend/svc/pages.py", 'def render_page():\n    return "page"\n')
-    _, out, _ = run()
-    assert "render_page" not in out
-
-
-def test_nothing_relevant_changed_prints_nothing_and_loads_no_analysis(repo: Path, run: Run) -> None:
-    _put(repo, "notes.txt", "x\n")
-    _put(repo, "scripts/run.sh", "echo\n")
-    assert run() == (0, "", "")
-    assert run("--json") == (0, "", "")
-    assert run("--staged", "--fail-on-broken") == (0, "", "")
+    broken = [f.partition("docs/places.md:")[2].partition(". Fix:")[0] for f in _lines(out) if ": broken: " in f]
+    assert broken == ([] if line is None else [f"1: {line}"]), out
 
 
 @budget

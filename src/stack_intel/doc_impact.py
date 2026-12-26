@@ -33,6 +33,7 @@ a name, path or route path the change touched (one ``git grep``).
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import posixpath
 import sys
@@ -461,6 +462,40 @@ class _Analysis:
         self.focused = focused
         self.limitations: list[dict[str, Any]] = []
 
+    @functools.cached_property
+    def base_routes(self) -> tuple[tuple[str, str], ...]:
+        """``(method, path)`` of every route the app served at the base; empty with a limitation when
+        they cannot be read.
+        """
+        from stack_intel.doc_impact_facts import base_routes
+
+        backend = self.config.backend
+        captured = backend is not None and backend.source == "capture"
+        found = (
+            base_routes(self.repo_root, backend, self.scope.base or "", self.head.backend_at(backend))
+            if backend is not None and not captured
+            else None
+        )
+        if found is None:
+            message = (
+                "the routes come from a captured table, which is not read at the base, so a failing route "
+                "mention is broken only as new text"
+                if captured
+                else "the routes at the base could not be analyzed, so a failing route mention is broken only "
+                "as new text"
+            )
+            self.limitations.append(_note("base_routes_unavailable", message))
+        return found or ()
+
+    def unnamed_served(self, delta: CodeDelta) -> list[tuple[str, str]]:
+        """The base routes of the handlers ``_unnamed_routes`` gives: their words are a prefix declared
+        elsewhere, so only the mounted path holds them.
+        """
+        unnamed = _unnamed_routes(delta)
+        if not unnamed:
+            return []
+        return [row for row in self.base_routes if any(_Classifier.served(d, row) for d in unnamed)]
+
     def run(self, kind: str) -> ImpactReport:
         from stack_intel.doc_impact_facts import code_delta, touches_cargo_or_go
 
@@ -517,7 +552,7 @@ class _Analysis:
         """
         words = _identifier_words(delta, () if self.broken_only else changed)
         literals = _route_terms(delta.fragments)
-        literals |= {method for d in _unnamed_routes(delta) for method, _ in d.routes if method}
+        literals |= _route_terms(path for _, path in self.unnamed_served(delta))
         for definition in changed:
             literals |= _route_terms(definition.paths)
         for change in changes:
@@ -609,7 +644,7 @@ class _Analysis:
         (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
         When none can hold, leaving the route references out of the head report lists the same impacts.
         """
-        if delta.fragments or any(lines.get(doc) for doc in candidates):
+        if delta.fragments or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
             return True
         for file, definitions in delta.head.items():
             before: dict[tuple[str | None, str], str] = {}
@@ -839,7 +874,7 @@ class _Classifier:
         if self._on_changed_line(ref.doc, ref.line):
             self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
             return None
-        return self._through_target(ref)
+        return self._through_target(ref) or self._removed_unnamed_route(ref)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
@@ -914,7 +949,7 @@ class _Classifier:
                 # qualified one only through the symbol index, which lists the definition when indexed.
                 cause = f"{definition.qualified} was removed from {definition.file}"
                 return _Cause(cause, None, _settled(value=len(parts) == 1 or definition.indexed))
-        if ref.kind == "route" and ref.broken and ref.route is not None:
+        if ref.kind == "route" and ref.broken and ref.route is not None and self.delta.fragments:
             path = ref.route[1]
             tail = route_tail(path)
             mention = mention_segments(path if tail is None else tail)
@@ -928,10 +963,6 @@ class _Classifier:
                     continue
                 if any(_fits(mention, parsed, start, PARAM) for start in range(len(mention) - len(parsed) + 1)):
                     cause = f"the route path {fragment} was removed from {file}"
-                    return _Cause(cause, None, lambda: self._served_at_base(ref))
-            for definition in _unnamed_routes(self.delta):
-                if self._served(definition, ref.route):
-                    cause = f"the route of {definition.qualified} was removed from {definition.file}"
                     return _Cause(cause, None, lambda: self._served_at_base(ref))
         return None
 
@@ -1157,29 +1188,11 @@ class _Classifier:
         """The routes the app served at the base, as ``(method, segments, path)``, root catch-alls left out
         as the docs check leaves them out of its matching; empty with a limitation when they cannot be read.
         """
-        from stack_intel.doc_impact_facts import base_routes
         from stack_intel.doc_rules import backend_route_segments, is_root_catch_all
 
         if self._routes is None:
-            backend = self.analysis.config.backend
-            captured = backend is not None and backend.source == "capture"
-            found = (
-                base_routes(self.analysis.repo_root, backend, self._base, self.analysis.head.backend_at(backend))
-                if backend is not None and not captured
-                else None
-            )
-            if found is None:
-                found = ()
-                message = (
-                    "the routes come from a captured table, which is not read at the base, so a failing route "
-                    "mention is broken only as new text"
-                    if captured
-                    else "the routes at the base could not be analyzed, so a failing route mention is broken only "
-                    "as new text"
-                )
-                self.analysis.limitations.append(_note("base_routes_unavailable", message))
             prefixes = self.result.report.config.route_prefixes
-            rows = ((method, backend_route_segments(path), path) for method, path in found)
+            rows = ((method, backend_route_segments(path), path) for method, path in self.analysis.base_routes)
             self._routes = tuple(row for row in rows if not is_root_catch_all(row[1], prefixes))
         return self._routes
 
@@ -1229,7 +1242,7 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 if ref.status == "method_differs":
-                    if before is not None and self._served(before, ref.route) and self._served_at_base(ref):
+                    if before is not None and self.served(before, ref.route) and self._served_at_base(ref):
                         cause = f"the route declaration at {where} no longer serves {ref.route[0]}"
                         return self._make(ref, "broken", cause, ref.fix)
                     continue
@@ -1237,7 +1250,7 @@ class _Classifier:
         return None
 
     @staticmethod
-    def _served(definition: Definition, route: tuple[str | None, str]) -> bool:
+    def served(definition: Definition, route: tuple[str | None, str]) -> bool:
         """Whether a route decorator of ``definition`` served ``route``: the same method, and its path
         ends the mention's path (a router prefix may come before it).
         """
@@ -1252,6 +1265,22 @@ class _Classifier:
             if served_method == method and start >= 0 and _fits(mention, parsed, start, PARAM):
                 return True
         return False
+
+    def _removed_unnamed_route(self, ref: Reference) -> Impact | None:
+        """A failing mention that is, as written, a base route from ``_Analysis.unnamed_served``."""
+        from stack_intel.doc_rules import backend_route_segments, match_segments, mention_segments, methods_compatible
+
+        if ref.kind != "route" or ref.route is None:
+            return None
+        method, path = ref.route
+        mention = mention_segments(path)
+        for served_method, served_path in self.analysis.unnamed_served(self.delta):
+            if methods_compatible(method, served_method) and (
+                match_segments(mention, backend_route_segments(served_path)) == "exact"
+            ):
+                cause = f"the route {served_method} {served_path} was removed"
+                return self._make(ref, "broken", cause, ref.fix)
+        return None
 
     def _changed_definition(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
