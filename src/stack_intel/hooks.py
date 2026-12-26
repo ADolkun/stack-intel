@@ -62,6 +62,7 @@ at session start.
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import io
 import json
@@ -281,14 +282,17 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             os.setpgid(0, 0)
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.alarm(math.ceil(seconds) + 2)
-            # The lifeline thread inherits a mask blocking SIGTERM, so the kernel delivers SIGTERM to the
-            # main thread, where `_uninterrupted` can hold it back; on any other thread it would end the run.
+            # This thread and the lifeline's keep SIGTERM blocked, so the kernel delivers it to the work's
+            # thread, where `_uninterrupted` can hold it back; on any other thread it would end the run.
             signal.pthread_sigmask(signal.SIG_SETMASK, before | {signal.SIGTERM})
             threading.Thread(target=_end_with_parent, args=(lifeline,), daemon=True).start()
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             if os.environ.get(DEBUG_ENV) != "1":
                 os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
-            work()
+            # The process ends with its reply, so a collection frees nothing anyone waits for.
+            gc.disable()
+            worker = threading.Thread(target=_work_as_awaited, args=(work,))
+            worker.start()
+            worker.join()
             # `os._exit` skips the store's atexit flush. The reply is already written, and a flush cut
             # short by the parent's limit rolls back.
             fact_store = sys.modules.get("stack_intel.fact_store")
@@ -330,6 +334,20 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
 
 
 _FORWARDED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if os.name != "nt" else ()
+
+
+def _work_as_awaited(work: Callable[[], None]) -> None:
+    """``work``, with SIGTERM let in, and on macOS at the priority of work a person waits for, which the
+    agent's tool call is: on a busy machine a hook otherwise waits for a core past its limit.
+    """
+    if sys.platform == "darwin":
+        import ctypes
+
+        # QOS_CLASS_USER_INITIATED. Only a thread started after the fork takes it: in a forked child the
+        # main thread is refused, and a class set before the fork has no effect.
+        ctypes.CDLL(None).pthread_set_qos_class_self_np(0x19, 0)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    work()
 
 
 def _end_with_parent(lifeline: int) -> None:
