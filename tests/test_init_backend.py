@@ -1966,43 +1966,39 @@ def create_demo_app():
 RUNS = "\n\ndef main():\n    import uvicorn\n\n    uvicorn.run({})\n"
 STARTER_IMAGE = 'FROM python:3.14-slim\nCMD ["uvicorn", {}]\n'
 SCRIPTS = '[project.scripts]\nshop = "pkg.main:run"\nshop-demo = "pkg.demo:main"\n'
-# case: (files added or replaced, what starts the app, what starts the demo)
-STARTERS: dict[str, tuple[dict[str, str], str, str]] = {
-    "none": ({}, "", ""),
+# case: (files added or replaced, what the run commands line says)
+STARTERS: dict[str, tuple[dict[str, str], str]] = {
+    "none": ({}, ""),
     "console-scripts": (
         {"pyproject.toml": SCRIPTS},
-        "pyproject.toml [project.scripts] shop",
-        "pyproject.toml [project.scripts] shop-demo",
+        "; ".join(
+            f"pyproject.toml [project.scripts] {name}"
+            for name in ("shop calls pkg.main:run", "shop-demo calls pkg.demo:main")
+        ),
     ),
-    "server-command": ({"Dockerfile": STARTER_IMAGE.format('"pkg.main:app"')}, "Dockerfile:2", ""),
-    "factory-command": (
-        {"Dockerfile": STARTER_IMAGE.format('"--factory", "pkg.demo:create_demo_app"')},
-        "",
-        "Dockerfile:2",
-    ),
+    "server-command": ({"Dockerfile": STARTER_IMAGE.format('"pkg.main:app"')}, "Dockerfile:2 runs pkg.main:app"),
     "compose": (
         {"compose.yaml": "services:\n  api:\n    command: uvicorn pkg.main:app\n"},
-        "compose.yaml (services.api.command)",
-        "",
+        "compose.yaml (services.api.command) runs pkg.main:app",
     ),
-    "another-app-of-the-module": ({"Dockerfile": STARTER_IMAGE.format('"pkg.main:admin"')}, "", ""),
-    "run-given-its-own-app": ({"src/pkg/main.py": SERVED_APP + RUNS.format("app")}, "src/pkg/main.py:{}", ""),
-    "run-naming-the-other-module": (
-        {"src/pkg/demo.py": STARTER_DEMO + RUNS.format('"pkg.main:app"')},
-        "src/pkg/demo.py:12",
-        "",
+    "one-module-name-under-two-roots": (
+        {"other/src/pkg/main.py": SERVED_APP, "Dockerfile": STARTER_IMAGE.format('"pkg.main:app"')},
+        "Dockerfile:2 runs pkg.main:app",
     ),
-    "run-given-an-expression": ({"src/pkg/demo.py": STARTER_DEMO + RUNS.format("create_demo_app()")}, "", ""),
-    "a-test-image": ({"tests/Dockerfile": STARTER_IMAGE.format('"pkg.main:app"')}, "", ""),
+    "run-given-its-own-app": ({"src/pkg/main.py": SERVED_APP + RUNS.format("app")}, "src/pkg/main.py:{} runs app"),
+    "run-given-an-imported-app": (
+        {"src/pkg/demo.py": STARTER_DEMO + RUNS.format("app").replace("import uvicorn", "from .main import app")},
+        "src/pkg/demo.py:12 runs app",
+    ),
+    "run-given-an-expression": ({"src/pkg/demo.py": STARTER_DEMO + RUNS.format("create_demo_app()")}, ""),
+    "a-test-image": ({"tests/Dockerfile": STARTER_IMAGE.format('"pkg.main:app"')}, ""),
     "an-example-compose": (
         {"examples/compose.yaml": "services:\n  api:\n    command: uvicorn pkg.main:app\n"},
         "",
-        "",
     ),
     "many": (
-        {f"deploy{n}/Dockerfile": STARTER_IMAGE.format('"pkg.main:app"') for n in range(5)},
-        "deploy0/Dockerfile:2, deploy1/Dockerfile:2, deploy2/Dockerfile:2 and 2 more",
-        "",
+        {f"deploy{n}/Dockerfile": STARTER_IMAGE.format('"pkg.main:app"') for n in range(8)},
+        "; ".join(f"deploy{n}/Dockerfile:2 runs pkg.main:app" for n in range(6)) + " and 2 more",
     ),
 }
 
@@ -2020,23 +2016,11 @@ def starter_repo(root: Path, extra: dict[str, str]) -> Path:
     return scratch_repo(root, files)
 
 
-@pytest.mark.parametrize(("extra", "app", "demo"), STARTERS.values(), ids=STARTERS.keys())
-def test_two_apps_are_each_named_with_what_starts_them(
-    isolated: Path, extra: dict[str, str], app: str, demo: str
+@pytest.mark.parametrize(("extra", "said"), STARTERS.values(), ids=STARTERS.keys())
+def test_a_choice_between_apps_lists_what_each_run_command_names(
+    isolated: Path, extra: dict[str, str], said: str
 ) -> None:
-    app = app.format(SERVED_APP.count("\n") + 6)
-    finding, lines = left_out(starter_repo(isolated / "repo", extra))
-    assert finding.reason == "another FastAPI app is created outside this app and the apps it mounts"
-    said = [line for line in lines if line.startswith("pkg.main:app under src is started by")]
-    assert said == ([f"pkg.main:app under src is started by {app}"] if app else [])
-    other = "Another FastAPI app is created at src/pkg/demo.py:5"
-    assert (f"{other}, started by {demo}" if demo else other) in lines
-
-
-def test_an_object_given_to_a_run_call_is_not_taken_for_a_module_of_its_name(isolated: Path) -> None:
-    repo = starter_repo(
-        isolated / "repo", {"src/pkg/main.py": SERVED_APP + RUNS.format("app"), "src/app.py": STARTER_DEMO}
-    )
-    _, lines = left_out(repo)
-    assert any("src/app.py:5" in line for line in lines), lines
-    assert not any("src/app.py:5, started by" in line for line in lines), lines
+    said = said.replace("{}", str(SERVED_APP.count("\n") + 6))
+    _, lines = left_out(starter_repo(isolated / "repo", extra))
+    listed = [line for line in lines if line.startswith("Run commands: ")]
+    assert listed == ([f"Run commands: {said}"] if said else [])

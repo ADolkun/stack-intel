@@ -66,6 +66,7 @@ if TYPE_CHECKING:
 
 LABEL = "backend"
 PREFIXES_LABEL = "route prefixes"
+_RUNS_SHOWN = 6
 _CTOR_WORDS = (b"FastAPI", b"APIRouter")
 _REGISTERS = re.compile(
     rb"@\s*[\w.]+\.(?:get|post|put|patch|delete|head|options|trace|api_route|websocket|route)\s*\("
@@ -1101,24 +1102,20 @@ def _run_refs(survey: Survey) -> list[RunRef]:
     )
 
 
-def _started_by(files: _Files, refs: Sequence[RunRef], rel: str, attribute: str | None = None) -> str:
-    """What starts the app of ``rel``, and of the name ``attribute`` when given: the commands, scripts and calls
-    that name it, after "started by"; "" when none does. A call given an object starts an app of its own file, one
-    given any other expression names none.
+def _run_list(refs: Sequence[RunRef]) -> str:
+    """Each command, script and call that starts something, with the target it names; "" when none does. Which
+    app a target is stays the reader's to say: a script names a function, a call an object of any origin.
     """
-    wheres = list(
+    found = list(
         dict.fromkeys(
-            ref.where
+            f"{ref.where} {'calls' if ref.kind == 'script' else 'runs'} "
+            + (ref.spec if ref.kind == "object" else f"{ref.spec}:{ref.attribute}")
             for ref in refs
-            if ref.evidence
-            and (ref.file == rel if ref.kind == "object" else bool(ref.spec) and _only_file(files, ref) == rel)
-            # A console script names the function it calls, not the app.
-            and (attribute is None or ref.kind == "script" or ref.attribute == attribute)
+            if ref.evidence and ref.spec
         )
     )
-    if not wheres:
-        return ""
-    return f"started by {', '.join(wheres[:3])}" + (f" and {len(wheres) - 3} more" if len(wheres) > 3 else "")
+    more = f" and {len(found) - _RUNS_SHOWN} more" if len(found) > _RUNS_SHOWN else ""
+    return f"Run commands: {'; '.join(found[:_RUNS_SHOWN])}{more}" if found else ""
 
 
 def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
@@ -1148,25 +1145,16 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     shown = [*top, *blocked]
     covered = set().union(*(_covered(r.model) for r in shown if r.model is not None))
     others = set(sites) - covered
-    lead = ""
     if others:
         if not shown:
             lead = "FastAPI apps are created" if len(others) > 1 else "A FastAPI app is created"
         else:
             lead = "Other FastAPI apps are created" if len(others) > 1 else "Another FastAPI app is created"
-    # A choice between apps needs what starts each.
-    starting = _run_refs(survey) if others or len(top) > 1 else []
-    lines.extend(
-        f"{reading.config.app} under {reading.config.root} is {starts}"
-        for reading in shown
-        if (starts := _started_by(files, starting, reading.file, reading.config.app.partition(":")[2]))
-    )
     if others:
-        sited = [
-            f"{rel}:{line}" + (f", {starts}" if (starts := _started_by(files, starting, rel)) else "")
-            for rel, line in sorted(others)
-        ]
-        lines.append(f"{lead} at {'; '.join(sited)}")
+        lines.append(f"{lead} at {_sites_text(others)}")
+    # A choice between apps needs what starts them.
+    if (others or len(top) > 1) and (run_list := _run_list(_run_refs(survey))):
+        lines.append(run_list)
     single = top[0] if len(top) == 1 and not others and not unreadable and not blocked else None
     stray = _stray(files, found.registrations, single.model) if single is not None and single.model is not None else []
     if stray:
