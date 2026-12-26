@@ -312,7 +312,7 @@ def hidden_under(gap: Mapping[str, Any]) -> str | None:
     return named if isinstance(named, str) else None
 
 
-def unresolved_app(diagnostics: Iterable[Mapping[str, Any]]) -> str | None:
+def why_no_app(diagnostics: Iterable[Mapping[str, Any]]) -> str | None:
     """Why the static analysis serves no route since ``backend.app`` did not resolve, and the fix."""
     for row in diagnostics:
         if row.get("kind") == "unresolved_app":

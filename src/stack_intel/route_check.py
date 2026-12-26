@@ -252,7 +252,7 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
 
     runtime = AnalysisRuntime(repo_root, ConfigFile.locate(repo_root, config_arg), [])
     head = runtime.get_routes()
-    if unresolved := problems.unresolved_app(head["diagnostics"]):
+    if unresolved := problems.why_no_app(head["diagnostics"]):
         raise _Blind(unresolved)
     for row in head["diagnostics"]:
         if row["kind"] == "frontend_unavailable":

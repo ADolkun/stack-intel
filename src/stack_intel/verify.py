@@ -652,11 +652,11 @@ class Subject:
         return self.runtime.get_backend_model()
 
     @cached_property
-    def unresolved_app(self) -> str | None:
+    def why_no_app(self) -> str | None:
         backend = self.config.backend
         if backend is None or backend.source == "capture":
             return None
-        return problems.unresolved_app(problem.as_dict() for problem in self.model.diagnostics)
+        return problems.why_no_app(problem.as_dict() for problem in self.model.diagnostics)
 
     @cached_property
     def di(self) -> Mapping[str, Any]:
@@ -1085,7 +1085,7 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         if missing := subject.config.missing(*check.needs):
             return Outcome(check.name, "skipped", f"the config has no {table_names(missing, 'or')} table")
         # With no live route, a check that compares with the routes would pass over nothing.
-        if "backend" in check.needs and (unresolved := subject.unresolved_app):
+        if "backend" in check.needs and (unresolved := subject.why_no_app):
             return Outcome(check.name, "error", unresolved)
         verdict = check.run(subject)
         if isinstance(verdict, Skip):
