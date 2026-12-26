@@ -732,8 +732,11 @@ class _Analysis:
         # A removed prefix or `add_api_route` path is a fragment: no handler's decorators hold it. An edited
         # handler's path only makes a mention `changed`.
         edited = () if self.broken_only else tuple(path for definition in changed for path in definition.paths)
-        wordless = self._serves_wordless(delta) or any(
-            not _route_terms((path,)) for path in (*delta.fragments, *edited)
+        # Unmounted or re-pointed routes give no path to search by either.
+        wordless = (
+            delta.rewired
+            or self._serves_wordless(delta)
+            or any(not _route_terms((path,)) for path in (*delta.fragments, *edited))
         )
         found = set(changed_docs)
         if not words and not literals and not handlers and not wordless:
@@ -773,23 +776,32 @@ class _Analysis:
             naming = self._grep(repository, sorted(handlers), files, whole_words=True)
             if naming is None:
                 return None
-            for pattern, ignore_case in _route_mention_patterns():
-                routed = self._grep(repository, [pattern], sorted(naming), regex=True, ignore_case=ignore_case)
-                if routed is None:
-                    return None
-                found |= routed
-        # A route with no word to search by is one any route mention may mean.
-        for pattern, ignore_case in _route_mention_patterns() if wordless else ():
-            matched = self._grep(repository, [pattern], files, regex=True, ignore_case=ignore_case)
-            if matched is None:
+            routed = self._writing_routes(repository, sorted(naming))
+            if routed is None:
                 return None
-            found |= matched
+            found |= routed
+        # A route with no word to search by is one any route mention may mean.
+        if wordless:
+            routed = self._writing_routes(repository, files)
+            if routed is None:
+                return None
+            found |= routed
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
                 matched = self._grep(repository, terms[start : start + _GREP_CHUNK], files, whole_words=whole_words)
                 if matched is None:
                     return None
                 found |= matched
+        return found
+
+    def _writing_routes(self, repository: Path, docs: Sequence[str]) -> set[str] | None:
+        """Those of ``docs`` with a route mention, None when the search fails."""
+        found: set[str] = set()
+        for pattern, ignore_case in _route_mention_patterns():
+            matched = self._grep(repository, [pattern], docs, regex=True, ignore_case=ignore_case)
+            if matched is None:
+                return None
+            found |= matched
         return found
 
     def _grep(
@@ -891,13 +903,14 @@ class _Analysis:
         self, candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
     ) -> bool:
         """Whether ``_Classifier._impact`` can find a route reference ``broken``, so a report of broken
-        impacts alone needs the routes. A failing route mention is broken in three ways (and by
-        ``_lost_under_gap``, which this misses: #521): a route path
-        the change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
-        (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
-        When none can hold, leaving the route references out of the head report lists the same impacts.
+        impacts alone needs the routes. A failing route mention is broken in these ways: a route path the
+        change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
+        (``_on_changed_line``), the decorators of a definition that serves it changed (``_through_target``),
+        or the base served it (``_lost_route``, which needs ``delta.rewired`` for a route of the app).
+        When none can hold, leaving the route references out of the head report lists the same impacts. A report
+        of broken impacts alone still reads no doc for a part of a prefix held in a name (``f"/{V}"``).
         """
-        if delta.fragments or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
+        if delta.fragments or delta.rewired or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
             return True
         for file, definitions in delta.head.items():
             before: dict[tuple[str | None, str], str] = {}
@@ -1168,11 +1181,14 @@ class _Classifier:
         if unproven is not None:
             self._pend(self._make(ref, "broken", unproven.text, unproven.fix or ref.fix))
             return None
+        # A reworded line keeps its mention, which the new-text rule below would leave out as old.
+        if self.delta.rewired and (lost := self._lost_route(ref)) is not None:
+            return lost
         if self._on_changed_line(ref.doc, ref.line):
             self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
             return None
         found = self._through_target(ref) or self._removed_unnamed_route(ref)
-        return found or self._lost_from_a_second_app(ref)
+        return found or self._lost_route(ref)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
@@ -1771,11 +1787,14 @@ class _Classifier:
                 return self._make(ref, "changed", f"route declaration changed at {where}", None)
         return None
 
-    def _lost_from_a_second_app(self, ref: Reference) -> Impact | None:
-        """A failing mention that at the base only a second app's route served."""
-        if ref.kind != "route" or ref.route is None or not self._backend_touched or self._serving_in_app(ref):
+    def _lost_route(self, ref: Reference) -> Impact | None:
+        """A failing mention the base served, where the change took wiring away, or only a second app served it."""
+        if ref.kind != "route" or ref.route is None or not self._backend_touched:
             return None
-        had = self._serving_in_a_second_app(ref)
+        # Without removed wiring nothing tells a report of broken impacts which docs to open for an app's route.
+        if not self.delta.rewired and self._serving_in_app(ref):
+            return None
+        had = self._serving_at_base(ref)
         if not had:
             return None
         _, _, path, file, handler = had[0]

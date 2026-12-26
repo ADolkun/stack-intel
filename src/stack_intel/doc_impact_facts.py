@@ -134,6 +134,7 @@ class CodeDelta:
     head: dict[str, tuple[Definition, ...]] = field(default_factory=dict)
     removed: list[Definition] = field(default_factory=list)
     fragments: dict[str, str] = field(default_factory=dict)
+    rewired: bool = False
     commands: list[RemovedCommand] = field(default_factory=list)
     limitations: list[dict[str, Any]] = field(default_factory=list)
 
@@ -212,6 +213,34 @@ def _call_route(call: ast.Call) -> str | None:
     return path if path is not None and path.startswith("/") else None
 
 
+_WIRING_CALLS = frozenset(
+    {
+        "APIRouter",
+        "add_api_route",
+        "add_api_websocket_route",
+        "add_route",
+        "add_websocket_route",
+        "include_router",
+        "mount",
+    }
+)
+
+
+def _wiring(node: ast.AST) -> str | None:
+    """What can take routes away without a route path leaving the source: a router being made, a router, route
+    or app being mounted, and a URL path assigned to a name, which a route or prefix may be declared by
+    (``@app.get(ME)``).
+    """
+    if isinstance(node, ast.Call):
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        return ast.dump(node) if name in _WIRING_CALLS else None
+    if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Constant):
+        value = node.value.value
+        if isinstance(value, str) and value.startswith("/") and not any(c.isspace() for c in value):
+            return value
+    return None
+
+
 def _decode_python(data: bytes) -> str | None:
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
@@ -228,6 +257,7 @@ class PythonFile:
 
     definitions: list[Definition] | None
     routes: Counter[str]
+    wiring: Counter[str] = field(default_factory=Counter)
 
 
 def _last_of_declaration(
@@ -259,6 +289,7 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         return PythonFile(None, Counter())
     nodes: dict[tuple[int, int], ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = {}
     routes: Counter[str] = Counter()
+    wiring: Counter[str] = Counter()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             path = _call_route(node)
@@ -267,6 +298,9 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             nodes[(node.lineno, node.col_offset)] = node
             routes.update(path for _, path in _decorator_routes(node))
+        wired = _wiring(node)
+        if wired is not None:
+            wiring[wired] += 1
     lines = split_source_lines(text)
     out = []
     for symbol in index_python_module(tree, text):
@@ -306,7 +340,7 @@ def python_file(rel: str, data: bytes) -> PythonFile:
                 own_header=own,
             )
         )
-    return PythonFile(out, routes)
+    return PythonFile(out, routes, wiring)
 
 
 def typescript_definitions(
@@ -450,7 +484,10 @@ def code_delta(
     if typescript:
         _compare_typescript(delta, repo_root, blobs, typescript, facts_cache)
     _settle_removed(delta, source)
-    delta.fragments = _removed_fragments(repo_root, blobs, python, [c for c in source if not is_test_path(c.path)])
+    root = None if config.backend is None else posixpath.normpath(config.backend.root)
+    delta.fragments, delta.rewired = _removed_fragments(
+        repo_root, blobs, python, [c for c in source if not is_test_path(c.path)], root
+    )
     delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
     delta.commands += touched_commands(repo_root, blobs, changes, delta.limitations)
     return delta
@@ -561,26 +598,38 @@ def _settle_removed(delta: CodeDelta, changes: Iterable[FileChange]) -> None:
 
 
 def _removed_fragments(
-    repo_root: Path, blobs: BaseBlobs, python: _PythonFiles, changes: Iterable[FileChange]
-) -> dict[str, str]:
+    repo_root: Path, blobs: BaseBlobs, python: _PythonFiles, changes: Iterable[FileChange], backend: str | None
+) -> tuple[dict[str, str], bool]:
+    """The route path literals the change removed, each with a file it left, and whether it removed wiring
+    from a file under ``backend``, the backend's root.
+    """
     before: Counter[str] = Counter()
     after: Counter[str] = Counter()
+    wired: Counter[str] = Counter()
+    kept: Counter[str] = Counter()
     first: dict[str, str] = {}
     for change in changes:
         if not change.path.endswith(PY_SUFFIXES):
             continue
+        wires = backend is not None and (backend == "." or is_under(change.path, backend))
         old = blobs.of(change)
         if old is not None:
-            found = python.of(change.old_path or change.path, old).routes
+            held = python.of(change.old_path or change.path, old)
+            found = held.routes
             before += found
+            if wires:
+                wired += held.wiring
             for fragment in found:
                 first.setdefault(fragment, change.path)
         if change.status != "D":
             try:
-                after += python.of(change.path, read_file_bytes(repo_root / change.path)).routes
+                now = python.of(change.path, read_file_bytes(repo_root / change.path))
             except OSError:
                 continue
-    return {fragment: first[fragment] for fragment in (before - after)}
+            after += now.routes
+            if wires:
+                kept += now.wiring
+    return {fragment: first[fragment] for fragment in (before - after)}, bool(wired - kept)
 
 
 def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]], bool] | Unreadable | None:
