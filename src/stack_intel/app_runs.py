@@ -160,6 +160,7 @@ class RunRef:
     installed: str | None = None
     not_installed: str | None = None
     unplaced: str | None = None
+    unread_root: str | None = None  # see `installed_project.Env`
     serves: str = ""  # fastapi-default run in an image: the module:attribute or file:app it serves, if known
 
 
@@ -421,11 +422,14 @@ def segment_refs(
                 env = refused(env, f"{option} sets its import path")
         if env is not None and env.project is not None and cwd != env.project:
             env = refused(env, f"it does not run from {env.project or '.'}")
-        installed = (env.root, env.why) if env is not None else (None, None)
+        installed = (env.root, env.why, env.unread_root) if env is not None else (None, None, None)
         specs = [word for word in words if _SPEC.fullmatch(word)]
         for word in specs:
             module, _, attribute = word.partition(":")
-            yield RunRef(where, file, base, module, attribute, installed=installed[0], not_installed=installed[1])
+            root, why, unread_root = installed
+            yield RunRef(
+                where, file, base, module, attribute, installed=root, not_installed=why, unread_root=unread_root
+            )
         if not specs:
             yield RunRef(where, file, None, "", "")
         return

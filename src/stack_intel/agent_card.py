@@ -201,7 +201,7 @@ PROVIDES: Mapping[str, Mapping[str, Provider]] = {
 
 _RG = "A known identifier or literal: `rg` with a path."
 _RG_BRIEF = "Known identifier or literal: `rg`."
-_ROUTING_TITLE = "## Which tool answers what"
+ROUTING_TITLE = "## Which tool answers what"
 _INSTALL_LSP = (
     "LSP needs the Claude Code code-intelligence plugins for {languages}; confirm a no-references answer with `rg`."
 )
@@ -448,7 +448,7 @@ def routing_body(
     if lead and unlocked:
         lead, unlocked = [f"{lead[0]} {unlocked[0]}"], cast("list[str]", [])
     every = (*lead, *lines, *unlocked, _RG)
-    return "\n".join(["", _ROUTING_TITLE, "", *(f"- {line}" for line in every), ""])
+    return "\n".join(["", ROUTING_TITLE, "", *(f"- {line}" for line in every), ""])
 
 
 def content_lines(text: str) -> int:
@@ -485,7 +485,7 @@ def card_text(
             *_lines(config, provides, "card", spelling, python=python, protocols=protocols),
             _RG_BRIEF,
         ]
-        return "\n".join([_ROUTING_TITLE, "", *(f"- {line}" for line in lines), ""])
+        return "\n".join([ROUTING_TITLE, "", *(f"- {line}" for line in lines), ""])
     tables = _tables(config, python=python, protocols=protocols)
     navigates = any(LANGUAGE_TABLES[language] in tables for language in NAV_LANGUAGES)
     spelling = replace(spelling, launcher_once=True)
