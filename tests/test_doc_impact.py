@@ -351,7 +351,8 @@ PATCHED = '    @app.patch("/api/places")\n'
         (PATCHED, PATCHED.replace("patch", "put"), None),
         ('patch("/api/places")', 'put("")', "route declaration changed"),
         ('patch("/api/places")', 'patch("/api/places", dependencies=[])', "route declaration changed"),
-        (PATCHED + "    @admin\n", "    @admin\n" + PATCHED, "signature changed"),
+        (PATCHED + "    @admin\n", "    @admin\n" + PATCHED, "route declaration changed"),
+        (PATCHED, PATCHED + PATCHED.replace("patch", "put"), "route declaration changed"),
         ("def update_place(self)", "def update_place(self, force: bool = False)", "signature changed"),
     ],
 )
@@ -378,14 +379,15 @@ def test_a_method_change_on_a_path_not_written_out_lists_no_name(repo: Path, run
     assert not [line for line in _lines(out) if line.startswith("docs/plan.md")]
 
 
-def test_a_method_change_lists_neither_the_class_nor_another_route_of_the_handler(repo: Path, run: Run) -> None:
+def test_a_handler_with_two_routes_names_no_method_and_the_class_is_not_listed(repo: Path, run: Run) -> None:
     text = HANDLER.replace(PATCHED, '    @app.get("/api/spots")\n' + PATCHED)
     _put(repo, "backend/svc/main.py", text)
     _put(repo, "docs/plan.md", "`Places` holds `GET /api/spots`.\n")
     _commit(repo)
     _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
     _, out, _ = run()
-    assert not [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    (line,) = [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    assert line.startswith("docs/plan.md:1: changed: GET /api/spots (route declaration changed in ")
 
 
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
