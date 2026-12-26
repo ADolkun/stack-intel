@@ -1609,6 +1609,30 @@ UNDER_A_GENERIC_BASE: dict[str, tuple[str, list[str], list[str]]] = {
         ["get_db"],
         ["unresolved_dependency"],
     ),
+    "a diamond one level down": (
+        (
+            "class Base:\n    def __init__(self, a=Depends(get_user)):\n        pass\n"
+            "class Mixin(Base, Generic[T]):\n    pass\nclass Middle(Mixin[int]):\n    pass\n"
+            "class Concrete(Base):\n    def __init__(self, b=Depends(get_db)):\n        pass\n"
+            "class K(Middle, Concrete):\n    pass\n"
+        ),
+        ["get_db"],
+        [],
+    ),
+    "two nested classes that find each other": (
+        (
+            "@dataclass\nclass Q(Generic[T]):\n    db: str = Depends(get_db)\n"
+            "class Outer:\n    @dataclass\n    class A(Q[int]):\n        pass\n"
+            "    @dataclass\n    class Q(A):\n        pass\n"
+        ),
+        [],
+        [],
+    ),
+    "a NamedTuple replaced by __new__": (
+        ("class Row(NamedTuple):\n    db: str = Depends(get_db)\nclass K(Row):\n    def __new__(cls):\n        pass\n"),
+        [],
+        [],
+    ),
 }
 
 
@@ -1618,7 +1642,7 @@ def test_a_base_with_type_arguments_takes_nothing_away(
 ) -> None:
     source, deps, problems = UNDER_A_GENERIC_BASE[form]
     head = (
-        "from dataclasses import dataclass\nfrom typing import Generic, TypeVar\nfrom fastapi import Depends\n"
+        "from dataclasses import dataclass\nfrom typing import Generic, NamedTuple, TypeVar\nfrom fastapi import Depends\n"
         "T = TypeVar('T')\ndef get_db():\n    pass\ndef get_user():\n    pass\n"
     )
     # In ``Outer``'s own body, ``Q`` is the nested class.
