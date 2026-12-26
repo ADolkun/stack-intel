@@ -1350,7 +1350,13 @@ def _clients_beside(
     return replace(
         row,
         finding=LeftOut(reason, (offered.finding.value,)),
-        lines=(*row.lines, "These clients match the backend's routes:", *offered.detail, *offered.lines),
+        lines=(
+            # The outside files only: the rest of ``row`` says the clients were never matched.
+            *(client.text() for client in found if client.outside),
+            "These clients match the backend's routes:",
+            *offered.detail,
+            *offered.lines,
+        ),
         notes=(*row.notes, *offered.notes),
     )
 

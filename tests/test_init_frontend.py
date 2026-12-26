@@ -826,6 +826,7 @@ def test_the_clients_are_offered_and_not_written_beside_a_file_outside_the_front
     assert row.finding.candidates == ((FETCH_CLIENT,),)
     assert next(iter(outside)) in row.finding.reason, row.finding.reason
     assert any(line.startswith("These clients match") for line in row.lines), row.lines
+    assert not any("not proposed" in line for line in row.lines), row.lines
 
 
 def test_every_outside_file_is_named_beside_the_offer(with_toolchain: Path) -> None:
