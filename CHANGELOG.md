@@ -17,6 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- A method or property read from a value that may be one of several classes or objects (`x: A | B`, `c ? new A() : new Sub()`) was taken from the first of them alone, so the URL or method the others give had no row and no diagnostic. It is now unknown: the URL is listed as not static, the method as `UNKNOWN`, naming the line. A member that all of them inherit from one declaration is read as before ([#383](https://github.com/ADolkun/stack-intel/issues/383)).
 - A function that requests the URL it is handed, as it is (`apiFetch(url)`, `apiFetch(o.url)`, also destructured or returned by a hook), is followed to the literals its callers pass, so the route they reach is no longer listed as uncalled or named only by a string. A component or hook was already followed (#321).
 - A template that starts with `/`, passed for a URL to such a function, a component or a hook (`` save(`/places/${id}`) ``), is followed as a string is, its holes as parameters.
 - A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).

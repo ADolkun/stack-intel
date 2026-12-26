@@ -7172,7 +7172,37 @@ class RoutesAnalyzer {
     const decl = name && (await this.declsOf(name))[0];
     const fn = this.functionOfDecl(decl);
     if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile) return null;
-    return (await this.overridesAt(callee, decl)).length > 0 ? null : fn;
+    return (await this.overridesAt(callee, decl)).length > 0 || (await this.severalMayRun(callee)) ? null : fn;
+  }
+
+  // Whether more than one class, interface or literal may declare the member `access` reads, as on `x: A | B`: the
+  // checker names every declaration, and what takes one of them drops the others.
+  async severalMayRun(access) {
+    const ts = this.ts;
+    const e = unwrap(ts, access);
+    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return false;
+    const nameNode = this.memberNameNode(e);
+    const declared = nameNode ? await this.declsOf(nameNode) : [];
+    if (declared.length === 0) return false;
+    const decls = [...declared];
+    // The checker types `c ? new A() : new Sub()` as `A` alone, so each value is asked too.
+    if ((await this.wayTo(e.expression)).several) {
+      const checker = this.checker.checker;
+      for (const object of await this.objectChoices(e.expression, new Map())) {
+        if (!object?.expr) continue;
+        const type = await checker.getNonNullableType(await checker.getTypeAtLocation(object.expr));
+        const property = this.checker.view(await checker.getPropertyOfType(type, nameNode.text));
+        if (property) decls.push(...(await property.declarationNodes()));
+      }
+    }
+    const owners = new Set();
+    for (const decl of decls) {
+      let owner = decl.parent;
+      while (!ownsMembers(ts, owner)) owner = owner.parent;
+      // By symbol, under which a class and an interface of one name are one.
+      owners.add((owner.name && (await this.checker.getSymbolAtLocation(owner.name))) || owner);
+    }
+    return owners.size > 1;
   }
 
   // The values that may run where `callee` calls the class member `decl`: what a subclass declares by its name, and
@@ -11381,7 +11411,7 @@ class RoutesAnalyzer {
     if (!nameNode) return this.hole(e);
     const followed = await this.followedMember(e, env, depth);
     if (followed) return await this.evalFollowed(e, followed, ctx, depth);
-    const decl = (await this.declsOf(nameNode))[0];
+    const decl = (await this.severalMayRun(e)) ? undefined : (await this.declsOf(nameNode))[0];
     const written = await this.writtenRead(e, decl);
     if (written) return this.hole(e, written);
     const fromDecl = decl ? await this.evalMemberDecl(decl, e, env, ctx, depth) : null;
@@ -12036,8 +12066,9 @@ class RoutesAnalyzer {
     }
     const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
     if (written && this.functionOfDecl(decl)) return this.hole(call, written);
-    // A subclass's method may run in this one's place, so what this one returns is not what the call gives.
-    if (!this.ts.isIdentifier(callee) && (await this.redeclaredAt(callee, decl))) return this.hole(call);
+    // A method of a subclass, or of another class of a union, may run in this one's place, so what this one returns is
+    // not what the call gives.
+    if (!this.ts.isIdentifier(callee) && ((await this.redeclaredAt(callee, decl)) || (await this.severalMayRun(callee)))) return this.hole(call);
     return await this.evalFunctionCall(call, decl, env, ctx, depth);
   }
 
@@ -12542,6 +12573,12 @@ class RoutesAnalyzer {
 function isInside(node, scopes) {
   for (let p = node.parent; p; p = p.parent) if (scopes.has(p)) return true;
   return false;
+}
+
+// Whether `node` holds members by name, so that two of them may each declare one of the same name.
+function ownsMembers(ts, node) {
+  return ts.isClassLike(node) || ts.isInterfaceDeclaration(node) || ts.isTypeLiteralNode(node) || ts.isObjectLiteralExpression(node) ||
+    ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node) || ts.isSourceFile(node);
 }
 
 // The calls written in the function `fn`.

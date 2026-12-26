@@ -6776,6 +6776,128 @@ def test_a_url_or_method_from_an_overridden_method_is_not_the_base_class_value(
     assert [p.kind for p in scan.problems] == (unread if rows else ["unresolved_frontend_path"])
 
 
+_AB = (
+    'export class A { path() { return "/api/a"; } verb() { return "GET"; } init() { return {}; } }\n'
+    'export class B { path() { return "/api/b"; } verb() { return "PUT"; } init() { return { method: "PUT" }; } }\n'
+)
+_PLAIN = (
+    'const a = { url: "/api/a", method: "GET", path: () => "/api/a" };\n'
+    'const b = { url: "/api/b", method: "PUT", path() { return "/api/b"; } };\n'
+)
+_DERIVED = _AB + 'class C extends A { path() { return "/api/c"; } }\n'
+_SHARED = 'class Base { path() { return "/api/base"; } }\nclass C extends Base {}\nclass D extends Base {}\n'
+
+
+def _load(params: str, expr: str, before: str = _AB) -> str:
+    return f"{before}export function load({params}) {{ return requestJson({expr}); }}\n"
+
+
+_UNKNOWN_URL: tuple[list[tuple[str, str]], list[str]] = ([], ["unresolved_frontend_path"])
+_UNKNOWN_METHOD = ([("UNKNOWN", "/api/items")], ["unresolved_http_method"])
+
+
+def _read(*paths: str) -> tuple[list[tuple[str, str]], list[str]]:
+    return [("GET", path) for path in paths], []
+
+
+_UNION: dict[str, tuple[str, tuple[list[tuple[str, str]], list[str]]]] = {
+    "url-method": (_load("x: A | B", "x.path()"), _UNKNOWN_URL),
+    "element-access": (_load("x: A | B", 'x["path"]()'), _UNKNOWN_URL),
+    "optional-parameter": (_load("x?: A | B", "x?.path()"), _UNKNOWN_URL),
+    "beside-null": (_load("x: A | B | null", "x!.path()"), _UNKNOWN_URL),
+    "a-field": (
+        _AB + "export class S { constructor(private api: A | B) {} go() { return requestJson(this.api.path()); } }\n",
+        _UNKNOWN_URL,
+    ),
+    "either-instance": (
+        _load("", "x.path()", _AB + "declare const c: boolean;\nconst x = c ? new A() : new B();\n"),
+        _UNKNOWN_URL,
+    ),
+    # The checker types these as the base class alone.
+    "a-class-or-its-subclass-instance": (
+        _load("", "x.path()", _DERIVED + "declare const c: boolean;\nconst x = c ? new A() : new C();\n"),
+        _UNKNOWN_URL,
+    ),
+    "a-nullish-default": (_load("x?: A", "(x ?? new C()).path()", _DERIVED), _UNKNOWN_URL),
+    "a-member-holding-either": (
+        _load("", "s.api.path()", _AB + "declare const c: boolean;\nconst s = { api: c ? new A() : new B() };\n"),
+        _UNKNOWN_URL,
+    ),
+    "a-class-or-an-interface": (
+        _load("x: A | Named", "x.path()", _AB + "interface Named { path(): string }\n"),
+        _UNKNOWN_URL,
+    ),
+    "object-literals": (_load("x: typeof a | typeof b", "x.path()", _PLAIN), _UNKNOWN_URL),
+    "a-property": (_load("x: typeof a | typeof b", "x.url", _PLAIN), _UNKNOWN_URL),
+    "getters": (
+        _load(
+            "x: A | B",
+            "x.url",
+            'class A { get url() { return "/api/a"; } }\nclass B { get url() { return "/api/b"; } }\n',
+        ),
+        _UNKNOWN_URL,
+    ),
+    "static-methods": (
+        _load(
+            "K: typeof A | typeof B",
+            "K.path()",
+            'class A { static path() { return "/api/a"; } }\nclass B { static path() { return "/api/b"; } }\n',
+        ),
+        _UNKNOWN_URL,
+    ),
+    "a-class-or-its-subclass": (_load("x: A | C", "x.path()", _DERIVED), _UNKNOWN_URL),
+    "http-method": (_load("x: A | B", '"/api/items", { method: x.verb() }'), _UNKNOWN_METHOD),
+    "http-method-property": (
+        _load("x: typeof a | typeof b", '"/api/items", { method: x.method }', _PLAIN),
+        _UNKNOWN_METHOD,
+    ),
+    "an-init-a-method-gives": (_load("x: A | B", '"/api/items", { ...x.init() }'), _UNKNOWN_METHOD),
+    "null-beside-one": (_load("x: A | null", "x!.path()"), _read("/api/a")),
+    "optional-one": (_load("x?: A", "x?.path()"), _read("/api/a")),
+    "inherited-by-both": (_load("x: C | D", "x.path()", _SHARED), _read("/api/base")),
+    "inherited-instances": (
+        _load("", "x.path()", _SHARED + "declare const c: boolean;\nconst x = c ? new C() : new D();\n"),
+        _read("/api/base"),
+    ),
+    "a-subclass-that-declares-none": (
+        _load("x: A | C", "x.path()", _AB + "class C extends A {}\n"),
+        _read("/api/a"),
+    ),
+    "one-generic-class": (
+        _load("x: G<string> | G<number>", "x.path()", 'class G<T> { path() { return "/api/g"; } }\n'),
+        _read("/api/g"),
+    ),
+    "a-class-merged-with-an-interface": (
+        _load("x: M", "x.path()", 'interface M { path(): string }\nclass M { path() { return "/api/m"; } }\n'),
+        _read("/api/m"),
+    ),
+    "narrowed": (
+        _AB + "export function load(x: A | B) { if (x instanceof A) return requestJson(x.path()); return null; }\n",
+        _read("/api/a"),
+    ),
+    "one-of-two-literals": (
+        _load("", "x.url", _PLAIN + "declare const c: boolean;\nconst x = c ? a : b;\n"),
+        _read("/api/a", "/api/b"),
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "answer"), _UNION.values(), ids=_UNION)
+def test_a_member_that_several_classes_of_a_union_declare_is_not_read_from_one(
+    scan_tree: Callable[..., Scan], source: str, answer: tuple[list[tuple[str, str]], list[str]]
+) -> None:
+    rows, kinds = answer
+    tree = {
+        "lib/api.ts": "export function requestJson(url: string, init?: RequestInit) { return fetch(url, init); }\n",
+        "src/use.ts": f'import {{ requestJson }} from "../lib/api";\n{source}',
+    }
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(FRONTEND, tsconfig=None, clients=(client,)))
+    assert [(c["method"], render(url)) for c in scan.calls for url in c["urls"]] == rows
+    line = next(n for n, text in enumerate(tree["src/use.ts"].splitlines(), 1) if "requestJson(" in text)
+    assert [(p.kind, p.line) for p in scan.problems] == [(kind, line) for kind in kinds]
+
+
 _DYNAMICALLY_IMPORTED = {
     "destructured": 'async function f() { const { default: axios } = await import("axios"); return axios.get("/api/items"); }',
     "written-in-place": 'async function f() { return (await import("axios")).default.get("/api/items"); }',
