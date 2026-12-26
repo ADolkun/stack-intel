@@ -1241,10 +1241,18 @@ def test_the_oracles_leave_a_dot_directory_git_shows_nothing_in(repo: Path) -> N
 def test_a_hooks_function_does_not_answer_refs_for_the_applications(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(repo / ".claude/hooks/h.py", "def loadItems():\n    pass\n\n\ndef list_items():\n    pass\n")
+    hook = "def loadItems():\n    pass\n\n\ndef list_items():\n    pass\n\n\nclass Guard:\n    def run(self):\n        pass\n"
+    write(repo / ".claude/hooks/h.py", hook)
+    write(repo / "backend/service_backend/job.py", "class Job:\n    def run(self):\n        pass\n")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
 
-    assert "frontend/components/Items.tsx" in tool_answers.symbol_refs("loadItems").partition("\n")[0]
-    assert "backend/service_backend/main.py" in tool_answers.symbol_refs("list_items").partition("\n")[0]
-    assert ".claude/hooks/h.py" in tool_answers.symbol_refs("list_items", file_hint=".claude").partition("\n")[0]
+    def first_line(name: str, file_hint: str | None = None) -> str:
+        return tool_answers.symbol_refs(name, file_hint=file_hint).partition("\n")[0]
+
+    assert "frontend/components/Items.tsx" in first_line("loadItems")
+    assert "backend/service_backend/main.py" in first_line("list_items")
+    assert ".claude/hooks/h.py" in first_line("list_items", ".claude")
+    assert ".claude/hooks/h.py" in first_line("Guard.run")
+    assert "backend/service_backend/job.py" in first_line("Job.run")
+    assert "backend/service_backend/job.py" in first_line("run")

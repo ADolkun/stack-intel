@@ -24,7 +24,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from stack_intel.code_paths import is_test_path
+from stack_intel.code_paths import in_dot_dir, is_test_path
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -284,11 +284,15 @@ def narrow(candidates: Sequence[Candidate], owner: str | None) -> list[Candidate
     is among the files the hint leaves.
     """
     if owner is not None:
-        return [
+        candidates = [
             c
             for c in candidates
             if c.container is not None and (c.container == owner or c.container.endswith(f".{owner}"))
         ]
+    # A script in a dot directory answers for no name the application defines.
+    candidates = [c for c in candidates if not in_dot_dir(c.file)] or list(candidates)
+    if owner is not None:
+        return candidates
     top = [c for c in candidates if c.scope == "module"]
     return top if len(top) == 1 else list(candidates)
 
