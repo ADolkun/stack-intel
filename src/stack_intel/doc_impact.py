@@ -800,13 +800,16 @@ class _Classifier:
         return self._types[path]
 
     def _impact(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> Impact | None:
+        from stack_intel.doc_resolvers import PLATFORM_CLASS
+
         producers = (
             lambda: self._removal(ref, removed, by_name),
             lambda: self._vanished_path(ref),
             lambda: self._removed_command(ref),
             lambda: self._link_of_moved_doc(ref),
         )
-        if not ref.broken:
+        # A removed class that shares a platform class's name is not excused by it.
+        if not ref.broken and not (ref.detail == PLATFORM_CLASS and self._removal(ref, removed, by_name)):
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)
@@ -878,12 +881,15 @@ class _Classifier:
         return {text for text in texts if any(text in body for body in bodies)}
 
     def _removal(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
+        from stack_intel.doc_resolvers import PLATFORM_CLASS
         from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, qualifiers_match, route_tail
 
         if ref.kind == "symbol" and ref.target and not ref.defined_in:
             parts = ref.target.split(".")
             for definition in removed:
-                if parts[-1] != definition.name or not (ref.broken or definition.indexed):
+                if parts[-1] != definition.name or not (
+                    ref.broken or definition.indexed or ref.detail == PLATFORM_CLASS
+                ):
                     continue
                 if len(parts) == 1:
                     if by_name.get(definition.name):

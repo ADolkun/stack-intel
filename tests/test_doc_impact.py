@@ -311,6 +311,20 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_removed_class_is_broken_although_the_platform_has_one_of_its_name(
+    repo: Path, run: Run, *, committed: bool
+) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    if committed:
+        _commit(repo)
+    _, out, _ = run("--base", "HEAD~1") if committed else run()
+    assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")

@@ -19,7 +19,6 @@ import functools
 import json
 import posixpath
 import re
-import sys
 import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -161,7 +160,7 @@ from stack_intel.native_symbols import (
     tracks_rust,
 )
 from stack_intel.package_manifest import Workspaces
-from stack_intel.platform_classes import BROWSER_CLASSES, PYTHON_CLASSES
+from stack_intel.platform_classes import BROWSER_CLASSES, PYTHON_CLASSES, PYTHON_DOTTED
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
@@ -2706,6 +2705,9 @@ def _fence_label(fence: Fence) -> str | None:
     return match.group(1).lower() if match else None
 
 
+PLATFORM_CLASS = "a class of Python's standard library or of the browser"
+
+
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -2737,8 +2739,10 @@ class SymbolResolver:
         remotes: RemotesReader = frozenset,
         sites: SiteReader = _no_site,
         untracked_words: UntrackedWordsReader = lambda: MappingProxyType({}),
+        once_defined: Callable[[str], bool] = lambda _name: False,
     ) -> None:
         self.ctx = ctx
+        self.once_defined = once_defined
         self.untracked_words = untracked_words
         self._with_untracked: SymbolResolver | None = None
         self.words = words
@@ -3027,13 +3031,17 @@ class SymbolResolver:
         return any(rel.endswith(PY_SUFFIXES) for rel in self.ctx.repo.tracked)
 
     def _platform_class(self, mention: SymbolMention) -> bool:
-        """A class Python's standard library or a browser has, bare or, for Python, under its module."""
+        """A class Python's standard library or a browser has, bare or, for Python, under its module, and
+        that this repository's history never defined.
+        """
         parts = mention.parts
         if mention.jsx:
             return False
         if len(parts) == 1:
-            return (self._python and parts[0] in PYTHON_CLASSES) or (self._javascript and parts[0] in BROWSER_CLASSES)
-        return self._python and parts[0] in sys.stdlib_module_names and parts[-1] in PYTHON_CLASSES
+            found = (self._python and parts[0] in PYTHON_CLASSES) or (self._javascript and parts[0] in BROWSER_CLASSES)
+        else:
+            found = self._python and ".".join(parts) in PYTHON_DOTTED
+        return found and not self.once_defined(parts[-1])
 
     def _platform(self, mention: SymbolMention) -> bool:
         """A JavaScript global, or a member of a global or Node.js core module whose members the
@@ -3241,7 +3249,7 @@ class SymbolResolver:
         if self._platform(mention):
             return draft.set("unresolved", _PLATFORM, checked=False)
         if self._platform_class(mention):
-            return draft.set("unresolved", "a class of Python's standard library or of the browser", checked=False)
+            return draft.set("unresolved", PLATFORM_CLASS, checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
         # No submodule exemption: backend code imports and names what it uses
