@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Any
 from stack_intel import git_history
 from stack_intel.code_paths import (
     PY_SUFFIXES,
-    SKIP_DIRS,
     TS_SUFFIXES,
     FileStamp,
     SourceFile,
@@ -39,6 +38,7 @@ from stack_intel.code_paths import (
     parse_python,
     read_file_bytes,
     split_source_lines,
+    under_skip_dir,
 )
 from stack_intel.definition_files import Unreadable, is_definition_file, toml_from_bytes
 from stack_intel.git_history import FileChange
@@ -411,9 +411,9 @@ def _compare_python(delta: CodeDelta, python: _PythonFiles, contents: _Contents)
 
 def python_indexed(rel: str) -> bool:
     """Whether the symbol index reads a tracked Python file: it walks every one, ``[backend]`` or not,
-    except under ``SKIP_DIRS`` and dot directories (``iter_source_files``).
+    except under ``UNWALKED_DIRS`` (``iter_source_files``).
     """
-    return not any(part in SKIP_DIRS or part.startswith(".") for part in rel.split("/")[:-1])
+    return not under_skip_dir(rel)
 
 
 def _compare_typescript(
