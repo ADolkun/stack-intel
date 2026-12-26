@@ -43,12 +43,9 @@ def kept(
     files: Sequence[SourceFile],
     toolchain: ts_bridge.Toolchain,
     read: Read,
-    *,
-    wait: bool = True,
 ) -> FrontendScan | FrontendUnavailable:
     """The kept scan of ``request`` when what it looked up reads the same, else what ``read`` gives, kept
-    when it can be. A kept scan carries no timings. Where another reads the same state it is waited for,
-    or without ``wait``, ``BlockingIOError``.
+    when it can be. A kept scan carries no timings. Where another reads the same state it is waited for.
     """
     sources = {file.rel: code_paths.file_digest(file.path) for file in files}
     # Another TypeScript than the pinned one is not told apart by its version.
@@ -62,12 +59,9 @@ def kept(
     # One reader of a state at a time, in this process or another, so that the others take its scan. Without this
     # they pile up, and a hook that would have found the scan reads beside them.
     with contextlib.ExitStack() as held:
-        try:
-            held.enter_context(setup.exclusive(cast("Path", store.path).parent / f"reading-{key[:2]}.lock", wait=wait))
-        except OSError as error:
-            # A sandbox may not write the cache another process writes: then it reads without the lock.
-            if isinstance(error, BlockingIOError):
-                raise
+        # A sandbox may not write the cache another process writes: then it reads without the lock.
+        with contextlib.suppress(OSError):
+            held.enter_context(setup.exclusive(cast("Path", store.path).parent / f"reading-{key[:2]}.lock"))
         if (scan := _load(store, key, repo_root)) is not None:
             return scan
         scan, response = read()

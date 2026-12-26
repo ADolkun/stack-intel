@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from stack_intel import git_history, problems
-from stack_intel.code_paths import PARSE_ERRORS, PY_SUFFIXES, decode_python, is_test_path, parse_python
+from stack_intel.code_paths import PARSE_ERRORS, PY_SUFFIXES, TS_SUFFIXES, decode_python, is_test_path, parse_python
 
 if TYPE_CHECKING:
-    from stack_intel.config import BackendConfig
+    from stack_intel.config import BackendConfig, Config
 
 FRONTEND_STAGES = frozenset({"frontend routes", "route strings"})
 _STATIC_METHODS = frozenset({"GET", "HEAD"})
@@ -84,6 +84,29 @@ def _statement(root: Path, file: object, line: object) -> str:
 
 def within(path: str, root: str) -> bool:
     return root in (".", path) or path.startswith(f"{root}/")
+
+
+def compares(config: Config) -> bool:
+    """Whether calls are compared with routes here."""
+    return config.backend is not None and config.frontend is not None and bool(config.frontend.clients)
+
+
+def call_read_from(config: Config, path: str) -> bool:
+    """Whether a frontend call is read from ``path``, where calls are compared with routes."""
+    frontend = config.frontend
+    assert frontend is not None
+    roots = [frontend.root, *(client.module for client in frontend.clients if client.module)]
+    return path.endswith((*TS_SUFFIXES, ".json")) and any(within(path, root) for root in map(posixpath.normpath, roots))
+
+
+def read_from(config: Config, path: str) -> bool:
+    """Whether a backend route or a frontend call is read from ``path`` and the two are compared."""
+    if not compares(config):
+        return False
+    backend = config.backend
+    assert backend is not None
+    source = posixpath.normpath(backend.source_dir)
+    return path == backend.lock or (path.endswith(PY_SUFFIXES) and within(path, source)) or call_read_from(config, path)
 
 
 def added_text(repo_root: Path, base: str, added: Sequence[str], backend: BackendConfig) -> str:

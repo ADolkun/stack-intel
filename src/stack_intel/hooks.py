@@ -11,7 +11,8 @@ standard input and prints nothing, or one JSON object the harness reads:
 - ``post-edit`` (PostToolUse on Write and Edit) reports, as
   ``additionalContext``, the doc references the edited file broke since the
   session started, each once per session. Claude Code reads it inside
-  ``hookSpecificOutput``, Copilot CLI at the top level.
+  ``hookSpecificOutput``, Copilot CLI at the top level. After an edit of a
+  file a route or a call is read from, it starts the frontend's reader.
 - ``stop`` (Stop) checks what the session changed since it started, committed
   or not, made by any tool. A ``broken`` reference sends the turn back
   (``decision: block``), once for each; anything less certain says nothing. A
@@ -1064,6 +1065,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         return None
 
     _if_cut(session, config, "post-edit", session.read_start(), copilot=copilot)
+    _read_after_edit(config, session.root, rel)
     start = _current_start(session, config)
     # Against `HEAD` alone, what was uncommitted at the start would read as this edit's; Stop says what it includes.
     if start is None or start.head_only or rel in start.out:
@@ -1106,9 +1108,18 @@ def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
 
 def _read_ahead(config: Config, root: Path) -> None:
     """Have both sides read before the first comparison, where calls are compared with routes."""
-    if config.backend is not None and config.frontend is not None and config.frontend.clients:
-        from stack_intel import read_ahead
+    from stack_intel import read_ahead, route_judgement
 
+    if route_judgement.compares(config):
+        read_ahead.start(root, backend=True)
+
+
+def _read_after_edit(config: Config, root: Path, rel: str) -> None:
+    """Have the state an edit left read before the Stop that compares it."""
+    # `hook_calls` would load the comparison, which an edit does not run.
+    from stack_intel import read_ahead, route_judgement
+
+    if route_judgement.read_from(config, rel):
         read_ahead.start(root, backend=True)
 
 

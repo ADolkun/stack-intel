@@ -15,17 +15,11 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import fact_store, hooks, read_ahead, route_map, setup, ts_bridge
+from stack_intel import fact_store, hooks, read_ahead, route_map, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
 START_READER = read_ahead.start
-
-
-@pytest.fixture(autouse=True)
-def readers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No hook here leaves a process behind; the tests of the reader start it themselves."""
-    monkeypatch.setattr(read_ahead, "start", lambda *_, **__: None)
 
 
 CONFIG = """\
@@ -468,14 +462,56 @@ def test_nothing_of_a_reader_is_left_after_its_limit(
     _wait_for(lambda: _marked(mark) == 0, 5)
 
 
-def test_a_reader_leaves_the_backend_another_one_builds(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from stack_intel.analysis_runtime import AnalysisRuntime
+def test_ten_asks_during_a_reading_cost_one_more(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    readings: list[bool] = []
 
-    monkeypatch.setattr(AnalysisRuntime, "route_matches", lambda _: pytest.fail("built beside another"))
-    store = fact_store.default_path()
-    assert store is not None
-    with setup.exclusive(read_ahead._backend_lock(store, repo)), pytest.raises(BlockingIOError):
-        read_ahead._read(repo, backend=True)
+    def read_once(root: Path, mark: Path, asked: str, *, backend: bool) -> None:
+        readings.append(backend)
+        if len(readings) == 1:
+            for _ in range(10):
+                # Each finds the work tree's reader at it, leaves its mark and ends.
+                read_ahead._read(repo, backend=True)
+
+    monkeypatch.setattr(read_ahead, "_read_once", read_once)
+
+    read_ahead._read(repo, backend=False)
+
+    assert readings == [False, True]
+
+
+def test_a_reading_that_fails_does_not_lose_a_newer_ask(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    readings: list[str] = []
+
+    def read_once(root: Path, mark: Path, asked: str, *, backend: bool) -> None:
+        readings.append(asked)
+        if len(readings) == 1:
+            read_ahead._read(repo, backend=True)
+            raise OSError
+
+    monkeypatch.setattr(read_ahead, "_read_once", read_once)
+
+    read_ahead._read(repo, backend=True)
+
+    assert len(set(readings)) == 2
+
+
+@pytest.mark.parametrize(
+    ("file", "old", "new", "asked"),
+    [
+        pytest.param(MAIN_FILE, "return 2", "return 3", [True], id="backend"),
+        pytest.param(API_FILE, "exportCsv", "exportAssets", [True], id="frontend"),
+        pytest.param("docs/api.md", "#", "##", [], id="a-doc"),
+    ],
+)
+def test_an_edit_of_what_calls_are_read_from_starts_a_reader(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch, file: str, old: str, new: str, asked: list[bool]
+) -> None:
+    started: list[bool] = []
+    monkeypatch.setattr(read_ahead, "start", lambda _, *, backend: started.append(backend))
+    _edit(repo, file, old, new)
+    _hook(repo, "post-edit", session, tool_name="Edit", tool_input={"file_path": str(repo / file)})
+
+    assert started == asked
 
 
 def test_a_reader_whose_reading_could_not_be_kept_reads_nothing(

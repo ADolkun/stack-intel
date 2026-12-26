@@ -18,7 +18,7 @@ import pytest
 import scaling_check
 import shards
 
-from stack_intel import code_paths, fact_store, git_history, provision, ts_bridge
+from stack_intel import code_paths, fact_store, git_history, provision, read_ahead, ts_bridge
 
 REQUIRE_TOOLCHAIN_ENV = "STACK_INTEL_REQUIRE_TOOLCHAIN"
 
@@ -93,6 +93,12 @@ def pytest_runtest_teardown(item: pytest.Item) -> None:
 def no_automatic_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test that finds no toolchain must not start an npm install; the tests of the install pass their own env."""
     monkeypatch.setenv(provision.NO_AUTO_ENV, "1")
+
+
+@pytest.fixture(autouse=True)
+def no_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No hook leaves a process behind; the tests of the reader start it themselves."""
+    monkeypatch.setattr(read_ahead, "start", lambda *_, **__: None)
 
 
 @pytest.fixture(autouse=True)
