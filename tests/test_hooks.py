@@ -515,12 +515,98 @@ def test_a_hook_names_the_latest_release_for_inits_launcher_at_another_release(
     assert hooks._doc_impact(parse_config(CONFIG), "0123456789abcdef") == "stack-intel doc-impact --base 0123456789ab"
 
 
-def test_without_a_start_the_first_hook_takes_one_and_says_nothing(repo: Path) -> None:
+def test_a_session_start_cut_in_its_snapshot_still_leaves_a_start(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def cut(*args: object) -> None:
+        raise SystemExit("ended at the limit")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(hooks, "_take_start", cut)
+        with pytest.raises(SystemExit):
+            start(repo)
     _remove_render_page(repo)
+    assert edit(repo, "backend/svc/models.py") is None
+    _commit(repo)
+    out = stop(repo)
+    assert out is not None
+    assert "render_page" in out["reason"]
+    assert "its start was cut short" in out["reason"]
+
+
+@pytest.mark.parametrize(
+    ("source", "told"), [("startup", False), ("clear", False), ("resume", True), ("compact", True)]
+)
+def test_a_start_first_taken_at_a_resume_or_compaction_is_said_at_stop(repo: Path, source: str, told: bool) -> None:
+    _remove_render_page(repo)
+    _commit(repo)
+    hooks.respond("session-start", _payload(repo, "SessionStart", source=source))
+    out = stop(repo)
+    assert (out is not None) == told
+    assert out is None or "no record of this session" in out["reason"]
+    assert stop(repo, active=True) is None
+
+
+def test_the_unchecked_note_of_one_work_tree_is_said_in_another(repo: Path, tmp_path: Path) -> None:
+    worktree = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(worktree))
+    worktree = Path(_git(worktree, "rev-parse", "--show-toplevel"))
+    _put(repo, "notes.txt", "scratch\n")
+    assert edit(repo, "notes.txt") is None
+    out = stop(worktree)
+    assert out is not None
+    assert "no record of this session" in out["reason"]
     assert stop(repo) is None
+
+
+def test_a_stop_without_a_start_says_so_before_it_takes_a_snapshot(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def cut(*args: object) -> None:
+        raise SystemExit("ended at the limit")
+
+    said: list[dict[str, Any]] = []
+    with monkeypatch.context() as patched:
+        patched.setattr(hooks, "_take_start", cut)
+        with pytest.raises(SystemExit):
+            hooks.respond("stop", _payload(repo, "Stop"), emit=said.append)
+    assert "no record of this session" in said[0]["reason"]
+    _remove_render_page(repo)
+    later = stop(repo)
+    assert later is not None
+    assert "render_page" in later["reason"]
+    assert "first checked this session" in later["reason"]
+    assert "cut short" not in later["reason"]
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["shell", "edit"])
+def test_what_is_done_about_the_unchecked_note_is_checked(repo: Path, edited: bool) -> None:
+    out = stop(repo)
+    assert out is not None
+    assert "no record of this session" in out["reason"]
+    _remove_render_page(repo)
+    if edited:
+        assert "render_page" in _context(edit(repo, "backend/svc/models.py"))
+    later = stop(repo, active=True)
+    assert later is not None
+    assert "render_page" in later["reason"]
+
+
+def test_a_stop_without_a_start_says_once_that_the_session_was_not_checked(repo: Path) -> None:
+    _remove_render_page(repo)
+    _commit(repo)
+    out = stop(repo)
+    assert out is not None
+    assert out["decision"] == "block"
+    assert "no record of this session" in out["reason"]
+    assert "stack-intel doc-check" in out["reason"]
+    assert stop(repo, active=True) is None
+
+
+def test_a_start_taken_by_an_edit_is_said_at_stop_and_what_follows_it_is_checked(repo: Path) -> None:
+    _remove_render_page(repo)
     assert edit(repo, "backend/svc/models.py") is None
     _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
-    out = stop(repo)
+    first = stop(repo)
+    assert first is not None
+    assert "no record of this session" in first["reason"]
+    out = stop(repo, active=True)
     assert out is not None
     assert "render_list" in out["reason"]
     assert "render_page" not in out["reason"]
@@ -1479,6 +1565,9 @@ def test_a_worktree_call_that_raises_in_its_worker_ends_the_hook_silently_with_e
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("", "")
     assert not (tmp_path / "cache" / "hooks" / "s1").exists() or _session(repo).events("reported") == []
+    if event == "session-start":
+        # The first run left `HEAD` as the start, which a second one keeps.
+        shutil.rmtree(tmp_path / "cache" / "hooks" / "s1")
     monkeypatch.setenv(hooks.DEBUG_ENV, "1")
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode())))
     assert cli.main(["hook", event]) == 0
