@@ -6774,6 +6774,105 @@ def test_a_url_or_method_from_an_overridden_method_is_not_the_base_class_value(
     assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == rows
     unread = ["unresolved_http_method"] if ("UNKNOWN", "/api/items") in rows else []
     assert [p.kind for p in scan.problems] == (unread if rows else ["unresolved_frontend_path"])
+_DYNAMICALLY_IMPORTED = {
+    "destructured": 'async function f() { const { default: axios } = await import("axios"); return axios.get("/api/items"); }',
+    "written-in-place": 'async function f() { return (await import("axios")).default.get("/api/items"); }',
+    "held": 'async function f() { const ax = (await import("axios")).default; return ax.get("/api/items"); }',
+    "then-namespace": 'export const f = () => import("axios").then((m) => m.default.get("/api/items"));',
+    "then-destructured": 'export const f = () => import("axios").then(({ default: ax }) => ax.get("/api/items"));',
+    "namespace-held": 'async function f() { const m = await import("axios"); return m.get("/api/items"); }',
+    "namespace-in-place": 'async function f() { return (await import("axios")).get("/api/items"); }',
+}
+
+
+@pytest.mark.parametrize(
+    ("package", "source"),
+    [("axios", source) for source in _DYNAMICALLY_IMPORTED.values()]
+    + [("ky", 'async function f() { const { default: ky } = await import("ky"); return ky.get("/api/items"); }')],
+    ids=[*_DYNAMICALLY_IMPORTED, "ky"],
+)
+def test_a_call_on_a_package_loaded_with_import_is_listed(
+    scan_tree: Callable[..., Scan], package: str, source: str
+) -> None:
+    tree = {"app/use.js": f"{source}\n", "package.json": f'{{"dependencies":{{"{package}":"1"}}}}\n'}
+    client = ClientSpec(kind="instance", package=package, export="default")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == [("GET", "/api/items")]
+
+
+_IMPORTED_HOUSE_CLIENT = {
+    "namespace-default": ('const m = await import("@acme/api"); return m.default.get("/items");', True),
+    "written-in-place-default": ('return (await import("@acme/api")).default.get("/items");', True),
+    "then-default": ('return import("@acme/api").then((m) => m.default.get("/items"));', True),
+    "namespace": ('const m = await import("@acme/api"); return m.get("/items");', False),
+    "written-in-place": ('return (await import("@acme/api")).get("/items");', False),
+    "named-export": ('const { get } = await import("@acme/api"); return get("/items");', False),
+    "then-namespace": ('return import("@acme/api").then((m) => m.get("/items"));', False),
+}
+
+
+@pytest.mark.parametrize(("body", "read"), _IMPORTED_HOUSE_CLIENT.values(), ids=_IMPORTED_HOUSE_CLIENT)
+def test_an_imported_namespace_of_another_package_is_not_its_default_client(
+    scan_tree: Callable[..., Scan], body: str, read: bool
+) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"@acme/api":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="@acme/api", export="default", base_path="/api")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == ([("GET", "/api/items")] if read else [])
+    assert not scan.problems
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'const { ...api } = await import("@acme/api"); return api.get("/items");',
+        'return import("@acme/api").then(({ ...api }) => api.get("/items"));',
+        'const { ...api } = require("@acme/api"); return api.get("/items");',
+    ],
+    ids=["awaited", "in-then", "required"],
+)
+def test_the_rest_of_a_module_is_not_the_export_of_its_name(scan_tree: Callable[..., Scan], body: str) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"@acme/api":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="@acme/api", export="api", base_path="/api")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert not scan.calls
+
+
+def test_a_method_taken_from_an_imported_default_is_reported(scan_tree: Callable[..., Scan]) -> None:
+    source = (
+        'export async function f() { const { get } = (await import("axios")).default; return get("/api/items"); }\n'
+    )
+    tree = {"app/use.js": source, "package.json": '{"dependencies":{"axios":"1"}}\n'}
+    scan = scan_tree(
+        tree, replace(JS_FRONTEND, clients=(ClientSpec(kind="instance", package="axios", export="default"),))
+    )
+    assert not scan.calls
+    assert ["client_reference_not_called" in p.message for p in scan.problems] == [True]
+
+
+_UNNAMED_KEY = {
+    "of-the-namespace": 'const { ["get"]: send } = await import("axios"); return send("/api/items");',
+    "of-the-default": 'const { ["get"]: send } = (await import("axios")).default; return send("/api/items");',
+    "in-then": 'return import("axios").then(({ ["get"]: send }) => send("/api/items"));',
+    "numeric": 'const { 0: send } = await import("axios"); return send("/api/items");',
+}
+
+
+@pytest.mark.parametrize("body", _UNNAMED_KEY.values(), ids=_UNNAMED_KEY)
+def test_a_member_taken_by_a_computed_key_is_not_the_imported_client(scan_tree: Callable[..., Scan], body: str) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"axios":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="axios", export="default")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert not scan.calls
 
 
 _PREFIX_WHERE_MISSING = (
