@@ -567,8 +567,7 @@ def budget_warnings(config: Config, *, python: bool | None, protocols: bool | No
 def own_routing(rel: str, text: str) -> int | None:
     """The line of a section ``rel`` writes itself under the routing block's title, outside the block."""
     facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
-    # An unclosed block is a broken block, not a section of the file's own.
-    if facts is None or facts.region_problems:
+    if facts is None:
         return None
     blocks = [(r.begin, r.end) for r in facts.regions if r.kind == agent_card.ROUTING_KIND]
     title = _plain_title(agent_card.ROUTING_TITLE.lstrip("# "))
