@@ -3518,6 +3518,41 @@ def test_the_default_frontend_walk_covers_only_git_visible_files(
     assert {c["file"] for c in scan.calls} == {"frontend/app/seen.ts"}
 
 
+_HIDDEN_CLIENTS = {
+    # A record of where the init is dropped was placed in a file that is not scanned, which failed its callers.
+    "drops-the-init": ("export const apiJson = (p: string, init?: RequestInit) => fetch(p);\n", "UNKNOWN"),
+    "writes-the-init": (
+        "export function apiJson(p: string, init: RequestInit) { init.method = 'PUT'; return fetch(p, init); }\n",
+        "UNKNOWN",
+    ),
+    "writes-it-in-a-helper": (
+        (
+            "const prep = (o: RequestInit) => { o.method = 'PUT'; };\n"
+            "export function apiJson(p: string, init: RequestInit) { prep(init); return fetch(p, init); }\n"
+        ),
+        "UNKNOWN",
+    ),
+}
+
+
+@pytest.mark.parametrize("ignored", [False, True], ids=["tracked", "ignored"])
+@pytest.mark.parametrize("name", _HIDDEN_CLIENTS)
+def test_a_gitignored_client_module_says_the_same_of_its_callers(
+    scan_tree: Callable[..., Scan], name: str, ignored: bool
+) -> None:
+    client, method = _HIDDEN_CLIENTS[name]
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "app/gen.ts": client,
+        "app/a.ts": 'import { apiJson } from "./gen";\nexport const q = () => apiJson("/a", { method: "POST" });\n',
+        ".gitignore": "app/gen.ts\n" if ignored else "\n",
+    }
+    hidden = _shape_client("call", "app/gen.ts", "apiJson", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(FRONTEND, clients=(hidden,)))
+    assert not scan.kinds("analysis_failed")
+    assert [c["method"] for c in scan.at("app/a.ts", 2)] == [method]
+
+
 def test_a_missing_instance_module_or_export_is_a_diagnostic(scan_tree: Callable[..., Scan]) -> None:
     base = {"tsconfig.json": TSCONFIG, "app/a.ts": "export const a = 1;\n"}
     scan = scan_tree({**base}, INSTANCES)

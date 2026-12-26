@@ -396,6 +396,7 @@ class RoutesAnalyzer {
     this.namedSites = null; // siteIndex, built on demand
     this.sources = []; // [{sf, path, isTest}]
     this.sourcesByPath = []; // the same, for a walk whose reply names the first of what it finds
+    this.writeSources = []; // sourcesByPath and the client modules that are not among them
     this.limitationKeys = new Set();
     this.renameEdges = null; // [{from, to, wrapper, exported, copy, ends}], built on first use
     this.writtenProperties = null; // [{key, held}], built on first use
@@ -618,7 +619,7 @@ class RoutesAnalyzer {
   // Whether the program writes a `baseURL`, as `axios.defaults.baseURL = …` or an interceptor does: which requests take
   // it is not followed.
   writesBaseUrl() {
-    this.baseUrlWritten ??= this.sources.some((src) => !src.isTest && WRITES_BASE_URL.test(src.sf.text));
+    this.baseUrlWritten ??= this.writeSources.some((src) => !src.isTest && WRITES_BASE_URL.test(src.sf.text));
     return this.baseUrlWritten;
   }
 
@@ -936,6 +937,11 @@ class RoutesAnalyzer {
       this.sources.push({ sf, path: file.path, isTest: file.is_test });
     }
     this.sourcesByPath = [...this.sources].sort(byPath);
+    // The calls of a client's module that is not scanned, as a gitignored one, are not read, but what the client
+    // does with what its callers pass is.
+    const modules = await Promise.all(this.req.clients.map((spec) => (spec.module ? this.moduleFile(spec.module) : undefined)));
+    const hidden = [...new Set(modules)].filter((sf) => sf && !sf.isDeclarationFile && !this.sources.some((src) => src.sf === sf));
+    this.writeSources = [...this.sources, ...hidden.map((sf) => ({ sf, path: sf.fileName, isTest: false }))].sort(byPath);
   }
 
   async perFile(fn) {
@@ -1915,7 +1921,7 @@ class RoutesAnalyzer {
     const whole = written.length === 0;
     const writes = whole ? facts.wholeExports : await this.ownWritesOf(facts, name);
     // The statement that writes: what is assigned and a written member both stand right below it.
-    const change = (at, how = "written") => ({ at: this.ts.isBinaryExpression(at.parent) ? at.parent : at, file: this.sourceOf(at).path, how });
+    const change = (at, how = "written") => ({ at: this.ts.isBinaryExpression(at.parent) ? at.parent : at, file: this.pathOf(at), how });
     // Another `module.exports` takes a literal's members with it.
     const literal = !whole && facts.wholeExports.includes(d.parent);
     if (writes.length > 1) return change(writes[1]);
@@ -2007,7 +2013,7 @@ class RoutesAnalyzer {
   assignmentAt(id) {
     const c = parentThroughTransparent(this.ts, id);
     const at = c && this.ts.isBinaryExpression(c.parent) && c.parent.left === c.node ? c.parent : id;
-    return { at, file: this.sourceOf(at).path, how: "written" };
+    return { at, file: this.pathOf(at), how: "written" };
   }
 
   // The writes of the file's own export `name`, one under a computed key only where that key is this name: a compiled
@@ -3461,8 +3467,9 @@ class RoutesAnalyzer {
   }
 
   location(node, src) {
-    const [line, column] = lineColumn(src.sf, node.getStart(src.sf));
-    return { file: src.path, line, column };
+    const sf = src ? src.sf : node.getSourceFile();
+    const [line, column] = lineColumn(sf, node.getStart(sf));
+    return { file: src ? src.path : sf.fileName, line, column };
   }
 
   // The node's own file: a URL value may live in another module than the call.
@@ -3480,7 +3487,7 @@ class RoutesAnalyzer {
 
   // Test files are never matched, so their unreadable calls lose nothing.
   addUnresolved(src, node, client, reason, write = null, detail = {}) {
-    if (src.isTest) return;
+    if (src?.isTest) return;
     const loc = this.location(node, src);
     const written = write && { ...this.writtenAt(write), ...(write.how && write.how !== "written" ? { how: write.how } : {}) };
     this.unresolved.push({ ...loc, client, reason, text: this.rawText(node), ...(written ? { written } : {}), ...detail });
@@ -8588,7 +8595,7 @@ class RoutesAnalyzer {
   }
 
   setAt(at, value, fill) {
-    return { at, file: this.sourceOf(at).path, value, fill };
+    return { at, file: this.pathOf(at), value, fill };
   }
 
   // The method a literal that is no copy of the init names, as a set; null when it names none.
@@ -9635,7 +9642,7 @@ class RoutesAnalyzer {
           const given = await this.providedArg(call, index, path, null, null, w.label);
           if (!given.refuse) continue;
           const src = this.sourceOf(call);
-          refused.push({ file: src.path, line: this.location(call, src).line, name: w.label, why: given.refuse, hand: true });
+          refused.push({ file: this.pathOf(call), line: this.location(call, src).line, name: w.label, why: given.refuse, hand: true });
           unproven.add(w.fn);
           break;
         }
@@ -9646,7 +9653,7 @@ class RoutesAnalyzer {
     const byDepth = [...round.wrappers.values()].sort((a, b) => a.spec.wrapper.fns.length - b.spec.wrapper.fns.length);
     for (const w of byDepth) {
       for (const construction of w.constructions) {
-        const key = `${construction.cls.pos}:${this.sourceOf(construction.cls).path}:${construction.index}:${construction.path.join(".")}`;
+        const key = `${construction.cls.pos}:${this.pathOf(construction.cls)}:${construction.index}:${construction.path.join(".")}`;
         if (!checked.has(key)) {
           const found = await this.constructionRefusal(construction);
           checked.set(key, found);
@@ -9682,7 +9689,7 @@ class RoutesAnalyzer {
       if (!extra) continue;
       const src = this.sourceOf(extra);
       refused.push({
-        file: src.path,
+        file: this.pathOf(extra),
         line: this.location(extra, src).line,
         name: w.label,
         why: `sets the method (${w.spec.defaultMethod}) and takes only its URL, but this call passes more`,
@@ -10160,7 +10167,7 @@ class RoutesAnalyzer {
       cls,
       constructions,
       key: first.d.key,
-      file: own.path,
+      file: this.pathOf(fn),
       line: this.location(top.nameNode || top.decl, own).line,
       spec: {
         kind: cls ? "method" : "call",
@@ -10748,7 +10755,7 @@ class RoutesAnalyzer {
       const escape = await this.initEscape(ctor, param, new Set(), null, write);
       if (escape) {
         const src = this.sourceOf(write);
-        return { file: src.path, line: this.location(write, src).line, why: `${escape}, which may hand it another client`, hand: true };
+        return { file: this.pathOf(write), line: this.location(write, src).line, why: `${escape}, which may hand it another client`, hand: true };
       }
     }
     const statics = new Set(cls.members.filter((m) => m.name && hasModifier(ts, m, kinds.StaticKeyword)).map((m) => memberNameText(ts, m.name)));
@@ -10765,7 +10772,7 @@ class RoutesAnalyzer {
       const c = parentThroughTransparent(ts, node);
       const parent = c && c.parent;
       const src = this.sourceOf(node);
-      const at = (why) => ({ file: src.path, line: this.location(node, src).line, why, hand: true });
+      const at = (why) => ({ file: this.pathOf(node), line: this.location(node, src).line, why, hand: true });
       if (parent && ts.isNewExpression(parent) && parent.expression === c.node) {
         if (!parent.arguments) continue;
         const given = await this.providedArg(parent, index, path, null, null, label);
@@ -12978,6 +12985,11 @@ class RoutesAnalyzer {
   sourceOf(node) {
     const sf = node.getSourceFile();
     return this.sources.find((s) => s.sf === sf) || null;
+  }
+
+  // The program also holds files that are not scanned, as a gitignored module a listed file imports.
+  pathOf(node) {
+    return this.sourceOf(node)?.path ?? node.getSourceFile().fileName;
   }
 
   // The URL parts of each value a site may pass: a string, or a template that starts as a path, whose other parts
