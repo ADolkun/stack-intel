@@ -360,26 +360,43 @@ class _Watched:
         return _Displaced(lost, moved)
 
     def _read_by(self, app: FastAPI) -> set[int]:
-        """The routers ``app`` serves from: its own, a mounted one's, one an include's entry reads, and one
-        whose entries another of those holds.
+        """The routers ``app`` serves from: its own, a sub-application's, one an include's entry reads, and one
+        whose entries another of those holds. All of them where ``app`` hands requests to code whose routers
+        cannot be read.
         """
-        from starlette.routing import Mount
+        from starlette.routing import Host, Mount, Route
+        from starlette.staticfiles import StaticFiles
 
         found: set[int] = set()
         entries: set[int] = set()
-        pending: list[object] = [app.router]
+        pending: list[object] = [app]
         while pending:
-            router = pending.pop()
+            target = pending.pop()
+            # Middleware can be given an application to hand requests to.
+            for given in getattr(target, "user_middleware", ()):
+                pending.extend(value for value in (*given.args, *given.kwargs.values()) if hasattr(value, "routes"))
+            # What middleware is built around, it holds as `app`.
+            while not hasattr(target, "routes") and hasattr(target, "app"):
+                target = target.app
+            router = getattr(target, "router", target)
+            if not hasattr(router, "routes"):
+                if not isinstance(router, StaticFiles):
+                    return {id(one) for one, _ in self.added}
+                continue
             if id(router) in found:
                 continue
             found.add(id(router))
-            for route in getattr(router, "routes", ()):
+            for route in router.routes:
                 entries.add(id(route))
                 if (child := self.children.get(id(route))) is not None:
                     pending.append(child)
-                elif isinstance(route, Mount):
-                    mounted = getattr(route, "_base_app", route.app)
-                    pending.append(getattr(mounted, "router", mounted))
+                elif isinstance(route, (Mount, Host)):
+                    pending.append(route.app)
+                # A plain route to an object rather than to a function or a class hands the request on.
+                elif type(route) is Route and not (
+                    inspect.isroutine(route.endpoint) or inspect.isclass(route.endpoint)
+                ):
+                    pending.append(route.endpoint)
         shared = (router for router, _ in self.added if any(id(route) in entries for route in router.routes))
         return found.union(map(id, shared))
 

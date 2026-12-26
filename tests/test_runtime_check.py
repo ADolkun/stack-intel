@@ -760,6 +760,47 @@ REAL_DIFFERENCES |= {
 }
 
 
+# A sub-application the app serves, its routes sorted after a loop registered them.
+SORTED_SECOND = (
+    ON_THE_APP
+    + "from fastapi import FastAPI\nsecond = FastAPI()\n"
+    + "def other(kind: str) -> str:\n    return kind\n\n"
+    + 'for name in ("users",):\n    second.add_api_route("/{kind}/list", other)\n'
+    + '    second.add_api_route(f"/{name}/list", alive)\n'
+    + 'second.router.routes.sort(key=lambda route: "{" in route.path)\n'
+)
+SERVED_BY = {
+    "a mount": 'app.mount("/s", second)\n',
+    "a mount behind middleware": (
+        "from starlette.middleware.cors import CORSMiddleware\n"
+        'app.mount("/s", CORSMiddleware(second, allow_origins=["*"]))\n'
+    ),
+    "a host": 'app.host("api.example.org", second)\n',
+    "a host of its router": 'app.host("api.example.org", second.router)\n',
+    "an asgi function": (
+        "async def gate(scope, receive, send) -> None:\n    await second(scope, receive, send)\n\n"
+        'app.mount("/s", gate)\n'
+    ),
+    "a route to an asgi object": (
+        "from starlette.routing import Route\n"
+        "class Gate:\n"
+        "    async def __call__(self, scope, receive, send) -> None:\n        await second(scope, receive, send)\n\n"
+        'app.router.routes.append(Route("/s", Gate()))\n'
+    ),
+    "middleware that is given it": (
+        "class Dispatch:\n"
+        "    def __init__(self, app, other) -> None:\n        self.app = app\n\n"
+        "    async def __call__(self, scope, receive, send) -> None:\n        await self.app(scope, receive, send)\n\n"
+        "app.add_middleware(Dispatch, other=second)\n"
+    ),
+    "its entries put among the app's": "app.router.routes.extend(second.router.routes[-2:])\n",
+}
+REAL_DIFFERENCES |= {f"sorted, served by {way}": SORTED_SECOND + served for way, served in SERVED_BY.items()}
+EXPECTED |= dict.fromkeys(
+    (f"sorted, served by {way}" for way in SERVED_BY), "in another order than its router added them"
+)
+
+
 @pytest.mark.parametrize("name", list(REAL_DIFFERENCES))
 def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, name: str) -> None:
     append_to_main(repo, "import os\n" + LOOPED + REAL_DIFFERENCES[name])
