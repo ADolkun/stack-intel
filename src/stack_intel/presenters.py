@@ -1248,7 +1248,8 @@ def _route_orphans(result: queries.RouteOrphans, budget: int | None) -> Body:
         lines.append("\n" + _orphan_heading(title, backend.total, confirmed=confirmed, bound=bound))
         lines.extend(_orphan_notes(result.gaps, "backend_only", backend.total))
         rows = [
-            f"  {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]{_mounted(result.relevance, r)}"
+            f"  {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]{route_strings.mention_note(r)}"
+            f"{_mounted(result.relevance, r)}"
             for r in backend.items
         ]
         lines.extend(_list_rows(rows, backend.total, "routes", share, _ROUTE_NARROW))
@@ -1331,7 +1332,8 @@ def route_unmatched(result: queries.UnmatchedRoutes, *, budget: int | None = Non
         lines.append(_orphan_heading("Backend-only routes", bo.total, confirmed=confirmed, bound=bound))
         lines.extend(_orphan_notes(result.gaps, "backend_only", bo.total))
         rows = [
-            f"  {r['method']:<6} {r['path']:<50} {r['handler']}()  [{route_where(r)}]{_mounted(result.relevance, r)}"
+            f"  {r['method']:<6} {r['path']:<50} {r['handler']}()  [{route_where(r)}]{route_strings.mention_note(r)}"
+            f"{_mounted(result.relevance, r)}"
             for r in bo.items
         ]
         lines.extend(_list_rows(rows, bo.total, "routes", share, "side"))

@@ -115,7 +115,7 @@ import { pdfUrl } from "../lib/calls";
 export const Download = ({ token }: { token: string }) => <a href={pdfUrl(token)}>PDF</a>;
 """
 
-# A test file naming a route is no evidence that the app uses it.
+# A doc or a test naming a route is no caller.
 ORDERS_TEST_TS = 'import { api } from "./client";\nexport const t = () => api.get("/orders");\n'
 
 
@@ -132,6 +132,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
     write(root / "web" / "lib" / "client.ts", CLIENT_TS)
     write(root / "web" / "lib" / "calls.ts", CALLS_TS)
     write(root / "web" / "lib" / "orders.test.ts", ORDERS_TEST_TS)
+    write(root / "docs" / "api.md", "## GET /api/orders\n")
     write(root / "web" / "pages" / "login.tsx", LOGIN_TSX)
     write(root / "web" / "pages" / "invoice.tsx", INVOICE_TSX)
     toolchain = dataclasses.replace(typescript_toolchain, repo_root=root)
@@ -155,6 +156,9 @@ def named(payload: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
 def test_only_unnamed_uncalled_routes_are_confirmed(server: None) -> None:
     data = j(mcp_server.route_unmatched(side="both", output_format="json"))
     assert [r["path"] for r in data["backend_only"]] == ["/api/orders"]
+    mentions = {(site["file"], site["line"]) for site in data["backend_only"][0]["mentions"]}
+    assert mentions == {("docs/api.md", 1), ("web/lib/orders.test.ts", 2)}
+    assert "mentioned at docs/api.md:1 (path)" in mcp_server.route_unmatched(side="backend")
     assert data["backend_only_confirmed"] is True
     assert named(data) == {
         "/api/auth/login": [("web/pages/login.tsx", 2)],

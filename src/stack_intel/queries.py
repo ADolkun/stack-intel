@@ -1110,8 +1110,8 @@ class OrphanGaps:
     """The findings after which a route figure may differ from the app's.
 
     An orphan list is confirmed when no finding can take an entry off it, and
-    complete when none can add one. A backend route some string names is never
-    on the backend-only list (`route_strings.name_orphans`).
+    complete when none can add one. A backend route named by a string that can send a request is
+    never on the backend-only list (`route_strings.name_orphans`).
 
     A finding with a ``prefix`` (an unresolved include) only moves what lies
     under it. For a figure, ``down_paths`` are the paths of the entries the
@@ -1368,7 +1368,7 @@ def route_match(
     query = RouteQuery(path=path, handler=handler, frontend_func=frontend_func, match=match)
     gaps = orphan_gaps(data)
     if unavailable is not None:
-        backend: list[MatchBackendSide] = [r for r in _live_routes(data) if _orphan_matches_backend(r, query)]
+        backend = [cast("MatchBackendSide", r) for r in _live_routes(data) if _orphan_matches_backend(r, query)]
         shown = page(backend, limit)
         kinds = {ROUTE_LIST} if shown.items else {ROUTE_LIST, ROUTE_MISSING}
         paths = _asked(query, [r["path"] for r in backend])

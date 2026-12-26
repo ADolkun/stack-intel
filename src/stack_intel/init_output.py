@@ -394,7 +394,11 @@ def check_lines(
         verdict = (
             f"incomplete, {plural(problems, 'problem')} so far" if not result.complete else plural(problems, "problem")
         )
+    if result.unread_routes:
+        verdict += f", {plural(result.unread_routes, 'route reference')} not checked"
     lines = [f"{label}: {verdict} ({inside})"]
+    if unread_routes := doc_presenters.unread_routes_line(result):
+        lines += wrap(f"{unread_routes}.", "  ", 4)
     if unread:
         lines += wrap(f"Not read yet, as init has not written them: {', '.join(unread)}.", "  ", 4)
     findings, notes = doc_presenters.doc_check_lines(result)

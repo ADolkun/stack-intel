@@ -2125,7 +2125,10 @@ class AnalysisRuntime:
                         owner_leaf = nav.split_name(owner)[1] if owner is not None else None
                         try:
                             index_fix = nav_ts.fix_index(leaf, kept=self._facts_cache().keeps())
-                            if in_python and not wants_typescript:
+                            # A script in a dot directory does not stop the wait for TypeScript, whose
+                            # definition may be the application's, unless `file_hint` chose it.
+                            answered = any(file_hint or not code_paths.in_dot_dir(c.file) for c in in_python)
+                            if answered and not wants_typescript:
                                 # Python has an answer, so TypeScript's is taken only as far as its
                                 # index is built: no helper is started or waited for.
                                 spelling = started.scanned.files

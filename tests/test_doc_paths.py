@@ -8,6 +8,7 @@ the history.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -53,6 +54,12 @@ def checkout(
     if remote is not None:
         _git(root, "remote", "add", "origin", remote)
     return root
+
+
+def statuses(root: Path, doc: str = "docs/a.md") -> tuple[list[tuple[str, str]], list[str]]:
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
+    found = sorted((ref.text, ref.status) for ref in report.docs[doc].references if ref.kind == "path")
+    return found, [problem.kind for problem in report.limitations]
 
 
 def paths(root: Path, doc: str = "docs/a.md") -> dict[str, str]:
@@ -1051,3 +1058,61 @@ def test_a_subscript_key_spelled_like_a_path_is_not_a_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
 ) -> None:
     assert path_status(tmp_path, monkeypatch, markdown, SUBSCRIPT_FILES) == {}
+
+
+CUED_RENAME = "In your project, see `scripts/old.py`.\n\nIn your project, see `scripts/never.py`.\n"
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_a_rename_not_yet_committed_counts_as_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {"scripts/old.py": "x\n", "docs/a.md": CUED_RENAME})
+    (root / "scripts/old.py").rename(root / "scripts/new.py")
+    if staged:
+        _git(root, "add", "-A")
+    assert statuses(root) == ([("scripts/never.py", "not_checked"), ("scripts/old.py", "missing")], [])
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
+def test_history_is_read_relative_to_a_root_in_a_subfolder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, committed: bool
+) -> None:
+    files = {"sub/scripts/old.py": "x\n", "sub/docs/a.md": CUED_RENAME, "scripts/never.py": "x\n"}
+    root = checkout(tmp_path, monkeypatch, files)
+    _git(root, "mv", "sub/scripts/old.py", "sub/scripts/new.py")
+    _git(root, "rm", "-q", "scripts/never.py")
+    if committed:
+        _git(root, "commit", "-qm", "move")
+    assert statuses(root / "sub") == ([("scripts/never.py", "not_checked"), ("scripts/old.py", "missing")], [])
+
+
+def test_reading_uncommitted_deletions_leaves_the_index_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = checkout(tmp_path, monkeypatch, {"scripts/old.py": "x\n", "docs/a.md": CUED_RENAME})
+    os.utime(root / "scripts/old.py", (0, 0))
+    before = (root / ".git/index").read_bytes()
+    git_history.uncommitted_deletions(root)
+    assert (root / ".git/index").read_bytes() == before
+
+
+def test_uncommitted_deletions_git_cannot_list_are_a_limitation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"docs/a.md": CUED_RENAME, "scripts/keep.py": "x\n"}
+    root = checkout(tmp_path, monkeypatch, files, removed=["scripts/old.py"])
+    monkeypatch.setattr(
+        git_history, "uncommitted_deletions", lambda _: git_history.RemovedPaths(None, "history_timeout")
+    )
+    assert statuses(root) == (
+        [("scripts/never.py", "not_checked"), ("scripts/old.py", "missing")],
+        ["history_timeout"],
+    )
+
+
+def test_a_config_that_names_a_file_does_not_hide_its_uncommitted_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = '[tool.ruff.lint.per-file-ignores]\n"src/a.py" = ["T201"]\n'
+    root = checkout(tmp_path, monkeypatch, {"src/a.py": "x\n", "pyproject.toml": config, "docs/a.md": "`src/a.py`\n"})
+    _git(root, "mv", "src/a.py", "src/b.py")
+    assert statuses(root) == ([("src/a.py", "missing")], [])

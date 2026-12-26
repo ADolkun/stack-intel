@@ -3492,7 +3492,7 @@ def test_a_proven_method_wrapper_is_shown_as_toml_beside_a_refusal_of_another_cl
         "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
         "complete the list below"
     )
-    assert row.lines[0] == "Found fetch in web/src/base.ts:4, no calls of its own"
+    assert row.lines[0] == "Found fetch in web/src/base.ts:7, no calls of its own"
     assert row.lines[1].startswith("Found BaseClient.response in web/src/base.ts:7, builds its URL from `this.base`")
     assert not row.lines[1].endswith("hand-written entry can name it")
     [proved] = row.blocks
@@ -3533,7 +3533,7 @@ def test_a_found_client_with_calls_of_its_own_belongs_in_the_list_too(with_toolc
         committed_repo(with_toolchain / "control", {**PROJECT_BACKEND, **frontend_files(**sources)})
     )
     assert [line for line in control.lines if line.startswith("Found fetch")] == [
-        "Found fetch in web/src/base.ts:4, no calls of its own"
+        "Found fetch in web/src/base.ts:7, no calls of its own"
     ]
     direct = 'export const direct = () => fetch("/projects/p/items");\n'
     changed = refused_clients(
@@ -3542,7 +3542,7 @@ def test_a_found_client_with_calls_of_its_own_belongs_in_the_list_too(with_toolc
         )
     )
     assert [line for line in changed.lines if line.startswith("Found fetch")] == [
-        "Found fetch in web/src/base.ts:4, 1 call of its own; add it too"
+        "Found fetch in web/src/direct.ts:1, 1 call of its own; add it too"
     ]
 
 
@@ -4041,4 +4041,68 @@ def test_an_existing_backend_that_matches_no_call_drops_the_client(with_toolchai
     assert row.lines == (
         "Found fetch in web/src/api.ts:2",
         "fetch dropped: none of its 1 call matches a route; a dev proxy or gateway may rewrite the path",
+    )
+
+
+NOT_A_REQUEST = {
+    "comment": "// We fetch (lazily) on mount.\nexport const x = 1;\n",
+    "string": 'export const x = "Failed to fetch (offline)";\n',
+    "local": (
+        "declare const table: () => { fetch: () => void };\n"
+        "export function load() {\n  const { fetch } = table();\n  fetch();\n}\n"
+    ),
+    "method": "export class Store {\n  fetch() {\n    return 1;\n  }\n}\n",
+    "socket": 'export const live = () => new WebSocket("ws://localhost/ws/graph");\n',
+}
+
+
+@pytest.mark.parametrize("mention", NOT_A_REQUEST.values(), ids=list(NOT_A_REQUEST))
+def test_fetch_is_named_where_most_of_its_requests_are_not_at_the_first_word_like_it(
+    with_toolchain: Path, mention: str
+) -> None:
+    two = 'export const two = () => fetch("/items");\nexport const add = () => fetch("/items", { method: "POST" });\n'
+    one = 'export const one = () => fetch("/items");\n'
+    sources = {"src/a.ts": mention, "src/b.ts": one, "src/c.ts": two}
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**sources)})
+    backend: Row[BackendConfig] = Row("backend", LeftOut("two apps"), lambda c, _v: c)
+    named = "Found fetch in web/src/c.ts:1, not proposed: its calls were not matched to routes"
+    assert [line for line in clients(repo, backend).lines if "fetch" in line] == [named]
+    alone = committed_repo(with_toolchain / "alone", {**BACKEND_FILES, **frontend_files(**{"src/a.ts": mention})})
+    assert not [line for line in clients(alone, backend).lines if "fetch" in line]
+
+
+MAYBE = (
+    "let send = fetch;\nsend = () => Promise.resolve(new Response());\n"
+    'export const go = () => send("/items");\nexport const too = () => send("/items");\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("others", "line"),
+    [({}, "web/src/a.ts:3"), ({"src/b.ts": 'export const one = () => fetch("/items");\n'}, "web/src/b.ts:1")],
+)
+def test_a_call_that_may_not_be_fetch_places_it_only_without_one_that_is(
+    with_toolchain: Path, others: dict[str, str], line: str
+) -> None:
+    sources = {"src/a.ts": MAYBE, **others}
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**sources)})
+    backend: Row[BackendConfig] = Row("backend", LeftOut("two apps"), lambda c, _v: c)
+    assert clients(repo, backend).lines == (
+        f"Found fetch in {line}, not proposed: its calls were not matched to routes",
+    )
+
+
+CALLS = {
+    "private method": 'export class Api {\n  list() {\n    return this.send("/items");\n  }\n  private send(url: string) {\n    return fetch(url);\n  }\n}\n',
+    "absolute url": 'export const list = () =>\n\n\n\n\n  fetch("http://localhost:8000/items");\n',
+    "member of a global": 'export const list = () =>\n\n\n\n\n  window.fetch.call(window, "/items");\n',
+}
+
+
+@pytest.mark.parametrize("source", CALLS.values(), ids=list(CALLS))
+def test_fetch_is_placed_at_its_own_call(with_toolchain: Path, source: str) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/a.ts": source})})
+    backend: Row[BackendConfig] = Row("backend", LeftOut("two apps"), lambda c, _v: c)
+    assert clients(repo, backend).lines == (
+        "Found fetch in web/src/a.ts:6, not proposed: its calls were not matched to routes",
     )
