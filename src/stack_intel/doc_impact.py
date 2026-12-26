@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from stack_intel.doc_impact_facts import BaseRoutes, BuildAt, CodeDelta, Definition
     from stack_intel.doc_refs import Loaded
     from stack_intel.doc_report import Reference
+    from stack_intel.doc_resolvers import Draft
     from stack_intel.ts_facts import FactsCache
 
 PROG = "doc-impact"
@@ -154,6 +155,7 @@ class Head(Protocol):
         lines: Mapping[str, Sequence[range]] | None = None,
         symbols: bool = False,
         wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult: ...
 
     def facts_cache(self) -> FactsCache: ...
@@ -191,6 +193,7 @@ class RuntimeHead:
         lines: Mapping[str, Sequence[range]] | None = None,
         symbols: bool = False,
         wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
         # No hints: an impact is a failing reference, or a passing one touched by what the change itself did.
         return self.runtime.get_doc_report(
@@ -201,6 +204,7 @@ class RuntimeHead:
             whole_reads=self._whole_reads,
             prose_commands=True,
             wanted=wanted,
+            history_for=history_for,
         )
 
     def facts_cache(self) -> FactsCache:
@@ -704,7 +708,13 @@ class _Analysis:
         )
         try:
             # The symbol rows are read only to confirm a removed definition (`_confirmed_removals`, `_removal`).
-            result = self.head.report(candidates, lines=focus, symbols=bool(delta.removed), wanted=wanted)
+            result = self.head.report(
+                candidates,
+                lines=focus,
+                symbols=bool(delta.removed),
+                wanted=wanted,
+                history_for=self._listable(lines, delta) if self.broken_only else None,
+            )
         except NotConfigured:
             return []
         except AnalysisFailed as exc:
@@ -722,6 +732,25 @@ class _Analysis:
             if problem.kind in (UNTRACKED_CODE_FILE, "unresolved_app")
         )
         return _Classifier(self, result, candidates, docs, lines, delta, changed).impacts()
+
+    def _listable(self, lines: Mapping[str, tuple[range, ...]], delta: CodeDelta) -> Callable[[Draft], bool]:
+        """Which failing references a report of broken impacts alone may list with a fix git history
+        words: one on a line the change wrote, or one that names what the change removed or moved.
+        """
+        from stack_intel.doc_rules import last_part
+
+        removed = {definition.name for definition in delta.removed}
+        gone = [change.old_path or change.path for change in self.changes if change.status in ("D", "R")]
+
+        def listable(draft: Draft) -> bool:
+            if any(draft.line in span for span in lines.get(draft.doc, ())):
+                return True
+            target = (draft.target or draft.text).removeprefix("./")
+            if draft.kind == "symbol":
+                return last_part(target) in removed
+            return any(p == target or p.endswith("/" + target) or p.startswith(target + "/") for p in gone)
+
+        return listable
 
     def _may_break_a_route(
         self, candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta

@@ -688,6 +688,7 @@ class DocIndex:
         prose_commands: bool = False,
         wanted: Loaded = EVERYTHING,
         frontend_cause: tuple[str, str] | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
@@ -708,6 +709,7 @@ class DocIndex:
         without ``wanted.routes`` none that reads the routes (route mentions and ``routes`` regions), without
         ``wanted.symbols`` none of kind ``symbol`` or ``file_claim``; every other reference is resolved as with them.
         ``frontend_cause`` is the message and the fix of why ``frontend_available`` is false, when known.
+        ``history_for`` says which failing references git history is searched for (``FixBuilder.apply``).
         """
         with self._lock:
             self.last_read = {}
@@ -746,6 +748,7 @@ class DocIndex:
                     hints=hints,
                     index_problems=index_problems,
                     frontend_cause=frontend_cause,
+                    history_for=history_for,
                 )
             finally:
                 self._report_words.clear()
@@ -1618,6 +1621,7 @@ class _Run:
         hints: bool = True,
         index_problems: Sequence[Problem] = (),
         frontend_cause: tuple[str, str] | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReport:
         scope = self.checked
         unknown = next(
@@ -1660,7 +1664,7 @@ class _Run:
         with timings.span("fixes"):
             history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
             fixes = FixBuilder(self.ctx, routes, self.commands, self.facts, self.strict_words, history)
-            fixes.apply(every, hints=hints)
+            fixes.apply(every, hints=hints, history_for=history_for)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:

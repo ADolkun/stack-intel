@@ -34,6 +34,7 @@ from stack_intel import (
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import BackendConfig, load_config
 from stack_intel.doc_refs import Loaded
+from stack_intel.doc_resolvers import Draft
 
 CONFIG = """\
 [backend]
@@ -161,9 +162,10 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         lines: Lines | None = None,
         symbols: bool = False,
         wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
-        result = scoped(self, docs, lines=lines, symbols=symbols, wanted=wanted)
-        whole = self.runtime.get_doc_report(hints=False)
+        result = scoped(self, docs, lines=lines, symbols=symbols, wanted=wanted, history_for=history_for)
+        whole = self.runtime.get_doc_report(hints=False, history_for=history_for)
         assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
         expected = {doc: whole.report.docs.get(doc) for doc in docs}
         if lines is not None:
@@ -186,8 +188,9 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         lines: Lines | None = None,
         symbols: bool = False,
         wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
-        return self.runtime.get_doc_report()
+        return self.runtime.get_doc_report(history_for=history_for)
 
     monkeypatch.setattr(doc_impact.RuntimeHead, "report", whole_report if request.param == "whole" else compared)
     if request.param == "focused":
@@ -1288,12 +1291,18 @@ class _Counting(doc_impact.RuntimeHead):
 
     @override
     def report(
-        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, wanted: Loaded | None = None
+        self,
+        docs: Sequence[str],
+        *,
+        lines: Lines | None = None,
+        symbols: bool = False,
+        wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
         self.asked.append(list(docs))
         self.options.append((lines, symbols))
         self.wanted.append(wanted)
-        return super().report(docs, lines=lines, symbols=symbols, wanted=wanted)
+        return super().report(docs, lines=lines, symbols=symbols, wanted=wanted, history_for=history_for)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:
@@ -1316,6 +1325,60 @@ def test_broken_impacts_alone_ask_for_symbols_only_when_one_can_break(
     _put(repo, file, source)
     doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
     assert [wanted is not None and wanted.symbols for wanted in head.wanted] == [symbols]
+
+
+@pytest.mark.parametrize(
+    "mention",
+    [
+        "`backend/svc/util.py`",
+        "`svc/util.py`",
+        "[util](../backend/svc/util.py)",
+        "[util](/backend/svc/util.py)",
+        "`backend/svc/util.py:2`",
+        "`backend/svc/util.py::util`",
+        "`render_page()`",
+        "`Printer.reset`",
+    ],
+)
+def test_broken_impacts_alone_word_a_fix_as_the_whole_report_does(repo: Path, mention: str) -> None:
+    _put(repo, "docs/api.md", f"# API\n\n- See {mention}.\n")
+    _commit(repo)
+    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    _put(repo, "backend/svc/models.py", "class Printer:\n    pass\n")
+    config, head = _analysis(repo)
+    narrow = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    whole = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert narrow.impacts
+    assert narrow.impacts == tuple(impact for impact in whole.impacts if impact.cls == "broken")
+
+
+@pytest.mark.parametrize(
+    ("written", "traced"),
+    [("", []), ("\nAnd `app/rules.py` again.\n", ["app/rules.py"])],
+    ids=["an old line", "a written line"],
+)
+def test_broken_impacts_alone_trace_only_what_they_list(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, written: str, traced: list[str]
+) -> None:
+    _put(repo, "app/rules.py", "def rules():\n    return 1\n")
+    doc = DOC + "- Rules live in `app/rules.py`.\n"
+    _put(repo, "docs/api.md", doc)
+    _commit(repo)
+    _git(repo, "mv", "app/rules.py", "app/terms.py")
+    _commit(repo)
+    _put(repo, "docs/api.md", doc + written)
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    asked: list[str] = []
+    search = git_history.HistoryReader.renamed_paths
+
+    def spy(reader: git_history.HistoryReader, paths: Sequence[str]) -> None:
+        asked.extend(paths)
+        search(reader, paths)
+
+    monkeypatch.setattr(git_history.HistoryReader, "renamed_paths", spy)
+    config, head = _analysis(repo)
+    doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert sorted({path for path in asked if path == "app/rules.py"}) == traced
 
 
 def test_a_doc_that_never_names_what_changed_is_not_asked_for(repo: Path) -> None:
