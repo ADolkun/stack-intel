@@ -64,6 +64,8 @@ RECORD_REL = ".stack-intel/init.toml"
 # The first line of every file ``init`` wholly generates: every launcher in such a file is ``init``'s, on
 # whatever line someone's editor or formatter left it.
 HEADER = "# Written by stack-intel init"
+# What may stand before the header: a byte-order mark and a script's shebang line.
+_BEFORE_HEADER = re.compile(r"\A\ufeff?(?:#![^\n]*\n)?")
 
 # Every launcher `init` writes, and the forms earlier releases wrote: `uvx`, an optional `--offline`, an
 # optional `-p N.M`, an optional `--refresh-package stack-intel` (the fetch's retry), then
@@ -361,15 +363,23 @@ class Launcher:
         index it waits on uv's retries a second time and fails). ``exec`` makes the server the process the
         client holds.
         """
-        return [
-            "-c",
+        return ["-c", "; ".join(self._mcp_commands(args))]
+
+    def mcp_script(self) -> str:
+        """``mcp``'s program, a command to a line, for the script the entry starts."""
+        return "\n".join(self._mcp_commands("mcp"))
+
+    def _mcp_commands(self, args: str) -> tuple[str, ...]:
+        return (
             (
                 "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed "
-                "(https://docs.astral.sh/uv/)' >&2; "
-                f'exit 1; }}; {self.record}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
-                f"{{ {self._cannot_start('')}; }} >&2; exit 1"
+                "(https://docs.astral.sh/uv/)' >&2; exit 1; }"
             ),
-        ]
+            self.record,
+            f'{self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}',
+            f"{{ {self._cannot_start('')}; }} >&2",
+            "exit 1",
+        )
 
     def git_hook(self, args: str, *, quiet: bool = False, added: bool = False) -> str:
         """A lefthook command: passes with a note when the launcher cannot start, so a uv failure is never
@@ -632,7 +642,7 @@ def _on_inits_lines(
     def replaced(unit: str) -> str:
         return _PYTHONS.sub(python, _PATTERN.sub(replacement, first(unit)))
 
-    if text.removeprefix("\ufeff").startswith(HEADER):
+    if _BEFORE_HEADER.sub("", text, count=1).startswith(HEADER):
         return replaced(text)
     out: list[str] = []
     done = 0
