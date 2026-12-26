@@ -362,20 +362,26 @@ ternary-guard import destructured
 ternary-guard import member
 ternary-guard require destructured
 ternary-guard require member
+whole create default
 whole create destructured
 whole create held
+whole create held-default
 whole create member define-unrelated
 whole create member property-of-client
 whole create member prototype
+whole create-renamed default
 whole create-renamed destructured
 whole create-renamed held
+whole create-renamed held-default
 whole import-default member
 whole import-named call
 whole namespace held
 whole namespace holder
 whole namespace member
+whole require default
 whole require destructured
 whole require held
+whole require held-default
 whole require holder
 whole require member
 whole require member assigned-unrelated
