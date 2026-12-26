@@ -745,7 +745,11 @@ def test_status_says_when_the_store_was_reset(checkout: Checkout) -> None:
 def with_generated_text(checkout: Checkout) -> None:
     """A routing region in ``AGENTS.md`` and the session card, both holding what is generated now."""
     with checkout.process(store=False) as runtime:
-        generated = agent_card.generated(runtime.config("doc_refs"))
+        generated = agent_card.generated(
+            runtime.config("doc_refs"),
+            python=repo_files.has_python(checkout.root),
+            protocols=repo_files.has_protocols(checkout.root),
+        )
     body = generated.body(agent_card.ROUTING_KIND)
     card = generated.file(agent_card.CARD_SESSION)
     assert body is not None
