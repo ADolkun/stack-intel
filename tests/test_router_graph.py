@@ -979,7 +979,7 @@ def test_an_app_that_cannot_be_resolved_is_a_diagnostic(tmp_path: Path) -> None:
     assert model.routes == ()
     assert [(d.kind, d.step) for d in model.diagnostics] == [("unresolved_app", "resolve app")]
     assert model.diagnostics[0].message.startswith("pkg.main:app: could not resolve the app")
-    assert model.diagnostics[0].fix is None
+    assert model.diagnostics[0].fix == "set backend.app to the module:attribute that binds the FastAPI app"
 
 
 FACTORY = """\

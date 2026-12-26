@@ -723,3 +723,27 @@ def test_a_clone_that_lacks_the_base_s_files_fails_nothing(
     code, out = _check(clone, capsys, "--base", "HEAD~1")
     assert code == 0
     assert "the base could not be read: this clone lacks 1 of its files" in out
+
+
+@pytest.mark.parametrize("cannot", ["app", "toolchain"])
+def test_a_side_that_cannot_be_analyzed_is_not_passed(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cannot: str
+) -> None:
+    if cannot == "app":
+        _edit(repo, ".stack-intel/config.toml", '"svc.main:app"', '"svc.main:create_app()"')
+        _commit(repo, "factory")
+        said = "unbound"
+    else:
+        monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(tmp_path / "no-typescript"))
+        said = "frontend"
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    code = cli.main(["route-check", "--repo-root", str(repo)])
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (2, "")
+    assert "route-check: could not run" in captured.err
+    assert said in captured.err
+    assert "Fix: " in captured.err
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    # A push waits for no tool the machine lacks; a fault of the repository still stops it.
+    assert cli.main(["route-check", "--repo-root", str(repo), "--pushed"]) == (2 if cannot == "app" else 0)
+    assert ("could not run" if cannot == "app" else "not checked") in capsys.readouterr().err
