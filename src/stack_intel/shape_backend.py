@@ -1150,7 +1150,6 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
             lead = "FastAPI apps are created" if len(others) > 1 else "A FastAPI app is created"
         else:
             lead = "Other FastAPI apps are created" if len(others) > 1 else "Another FastAPI app is created"
-    if others:
         lines.append(f"{lead} at {_sites_text(others)}")
     # A choice between apps needs what starts them.
     if (others or len(top) > 1) and (run_list := _run_list(_run_refs(survey))):
