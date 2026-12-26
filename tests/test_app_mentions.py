@@ -33,6 +33,9 @@ _NAMED = {
     "one-word-served": ("Dockerfile", 'CMD ["uvicorn", "--port", "80", "demo:app"]'),
     "one-word-entry": ("pyproject.toml", 'x = "demo:main"'),
     "one-word-run": ("run.sh", "uv run -m demo"),
+    "one-word-own-line": ("run.py", '    "demo:app",'),
+    "one-word-variable": ("run.sh", "APP_MODULE=demo:app"),
+    "one-word-factory": ("launch.json", '"args": ["demo:create_app", "--factory"]'),
 }
 _NOT_NAMED = {
     "comment": ("run.sh", "# uvicorn pkg.demo:app"),
@@ -53,14 +56,24 @@ _NOT_NAMED = {
     "script-name": ("package.json", '"demo:dev": "vite"'),
     "marker": ("run.sh", "pytest -m demo"),
     "commit-message": ("run.sh", "git commit -m demo"),
-    "annotation": ("lib.py", "def f(demo:App): pass"),
+    "annotation": ("lib.py", "def f(demo:FastAPI): pass"),
+    "quoted-tag": ("deploy.sh", 'IMAGE="demo:latest"'),
+    "server-then-tag": ("run.sh", "pip install uvicorn && docker build -t demo:dev ."),
+    "git-main": ("run.sh", "git fetch origin demo:main"),
+    "braces": ("run.py", 'url = f"{base}/demo.py"'),
+    "placeholder": ("README.md", "python <name>/demo.py"),
     "test-file": ("tests/run.sh", "uvicorn pkg.demo:app"),
     "lock-file": ("uv.lock", 'entry = "pkg.demo:app"'),
     "large-file": ("big.sh", "uvicorn pkg.demo:app" + " " * 500_000),
 }
 
 
+_BINDS = "from .factory import create_app\nfrom fastapi import FastAPI\nif True:\n    app = 1\ndef main(): pass\n"
+
+
 def _said(root: Path, files: Mapping[str, str], tracked: Sequence[str] = _TRACKED) -> list[str]:
+    (root / _APP).parent.mkdir(parents=True, exist_ok=True)
+    (root / _APP).write_text(_BINDS, encoding="utf-8")
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text + "\n", encoding="utf-8")
@@ -89,6 +102,32 @@ def test_a_name_two_files_share_names_neither(tmp_path: Path, line: str, named: 
 
 
 @pytest.mark.parametrize(
+    ("other", "place", "line"),
+    [
+        ("backend/main.py", "Makefile", "cd backend && uvicorn main:app --reload"),
+        ("backend/main.py", "compose.yaml", "    command: uvicorn main:app"),
+        ("backend/main.py", "Procfile", "web: uvicorn main:app --app-dir backend"),
+        ("backend/main.py", "README.md", "cd backend && python main.py"),
+        ("backend/app/main.py", "backend/Dockerfile", "CMD uvicorn main:app"),
+        ("mock/main.py", "run.sh", "cd mock && uvicorn main:app"),
+    ],
+    ids=["cd", "working-dir", "app-dir", "readme", "deeper", "beside"],
+)
+def test_an_app_at_the_root_claims_no_name_that_one_below_it_shares(
+    tmp_path: Path, other: str, place: str, line: str
+) -> None:
+    for app in ("main.py", other):
+        (tmp_path / app).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / app).write_text("app = 1\n", encoding="utf-8")
+    (tmp_path / place).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / place).write_text(line + "\n", encoding="utf-8")
+
+    said = app_mentions.named_at(tmp_path, ["main.py", other, place], ["main.py", other])
+
+    assert not [at for at in said if at.startswith("main.py is named at ")], said
+
+
+@pytest.mark.parametrize(
     ("place", "named"),
     [
         ("services/orders/Dockerfile", "services/orders/app/main.py"),
@@ -101,6 +140,9 @@ def test_a_name_two_services_share_is_the_one_in_whose_folder_it_is_written(
     tmp_path: Path, place: str, named: str | None
 ) -> None:
     apps = ["services/orders/app/main.py", "services/users/app/main.py"]
+    for app in apps:
+        (tmp_path / app).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / app).write_text("app = 1\n", encoding="utf-8")
     (tmp_path / place).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / place).write_text("uvicorn app.main:app\n", encoding="utf-8")
 
