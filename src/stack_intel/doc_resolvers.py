@@ -1252,7 +1252,11 @@ class PathResolver:
         if doubt is not None and not self._belongs_here(draft, token):
             draft.pending = ()
             draft.set("not_checked", doubt, checked=False)
-        elif span is not None and removal_cue(span.sentence, span.text) and self._removed_here(draft, token):
+        elif (
+            span is not None
+            and (span.removal_listed or removal_cue(span.sentence, span.text))
+            and self._removed_here(draft, token)
+        ):
             draft.pending = ()
             draft.set("not_checked", _SAID_REMOVED, checked=False)
 

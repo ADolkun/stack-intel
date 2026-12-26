@@ -165,6 +165,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A route handler moved into a file that already stood outside the backend package, behind a router the analysis does not read, and declared there with its method and the end of its path, is no longer listed broken by `doc-impact` or failed by `route-check`, which now says the route is not proven gone ([#553](https://github.com/ADolkun/stack-intel/issues/553)).
 - A dunder after a value or a name that is no module or class (`self.__init__`, `mypackage.__init__`) no longer resolves to the one class that defines it, so `doc-impact` no longer lists it as changed with that class; the docs check calls it unresolved, and no check can fail where it passed ([#551](https://github.com/ADolkun/stack-intel/issues/551)).
 - `refs` with `at=` finds a file typed through a symbolic link above the repository, and says a file outside the repository is outside it, and `doc_refs` takes such a path too; `refs` said git did not list the one and the name was not written on the other ([#541](https://github.com/ADolkun/stack-intel/issues/541)).
+- A list that opens with `Delete:` or `Removed:` says of each of its paths that it is gone, so one that git shows deleted is no finding, as in a removal sentence. No check can now fail where it passed.
 
 ## 0.3.0rc11 - 2026-12-25
 
