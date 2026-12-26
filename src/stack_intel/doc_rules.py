@@ -327,6 +327,7 @@ _R1_RE = re.compile(rf"(?<![\w/.-])({_METHOD_ALT})[ \t]+((?:\.\.\.|…)?/[^\s`'\
 # (`get /appointments`, an HTTP client call); prose does not, and English
 # words there ("Cloud Trace / Logging") would read as routes.
 _R1_CODE_RE = re.compile(_R1_RE.pattern, re.IGNORECASE)
+_CAPITALIZED_WORD_RE = re.compile(r"[ \t]+[A-Z]")
 _ROUTE_TEXT_RE = re.compile(r"(?:([A-Za-z]+)\s+)?(/\S*)")
 _CLOSERS = {")": "(", "]": "[", ">": "<", "}": "{"}
 _SENTENCE_END = ".:!?"
@@ -407,6 +408,9 @@ def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention
         if (route_tail(path) or path).startswith("//"):
             continue
         word = match.group(1)
+        # In prose a lone slash before a capitalized word separates two names (`WS / SS`).
+        if not code and path == "/" and _CAPITALIZED_WORD_RE.match(text, match.end()):
+            continue
         gated = word not in ROUTE_METHODS and not word.isupper()
         out.append(RouteMention(f"{word} {path}", canonical_method(word), path, gated))
     return out

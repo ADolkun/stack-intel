@@ -1197,6 +1197,10 @@ def test_route_in_fence_line(tmp_path: Path) -> None:
         ("`get /api/appointments/{id}`", [("get /api/appointments/{id}", "GET", "ok")]),
         ("`HEAD /health`", [("HEAD /health", "HEAD", "ok")]),
         ("You get /health in prose, and post /x too.", []),
+        ("The WS / SS teams agreed, and HEAD / Office too.", []),
+        ("A GET / POST pair.", []),
+        ("Then GET / returns the page.", [("GET /", "GET", "missing")]),
+        ("`GET / Office`", [("GET /", "GET", "missing")]),
     ],
 )
 def test_lowercase_methods_count_in_code_only(tmp_path: Path, markdown: str, found: list[tuple[str, str, str]]) -> None:
