@@ -35,8 +35,8 @@ another module in ways the module's own text never shows, so the value is
   (``an unreadable or unparsable Python file (path) may change it``).
 
 With ``apart_from_tests`` set, a test's own file (``conftest.py``, or one under a ``test`` or ``tests``
-directory) does none of these unless a file outside those imports it, directly or through them: a test runs
-in its own process. A file that only has a test's name (``ab_test.py``) counts, since the app may run it.
+directory) does none of these unless a file outside those imports it, directly or through them, by a name
+written out in full: a test runs in its own process. A file that only has a test's name (``ab_test.py``) counts, since the app may run it.
 
 An import inside a function counts as one at module level would: a change or
 hand-on through the name it binds, anywhere in that function's body, is one
