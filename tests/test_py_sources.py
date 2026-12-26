@@ -18,7 +18,7 @@ from typing import Never, Unpack
 import pytest
 from typing_extensions import TypedDict
 
-from stack_intel import code_paths, problems, py_sources
+from stack_intel import code_paths, problems, py_escapes, py_sources
 from stack_intel.backend_model import Binding, PyModule
 from stack_intel.py_sources import ModuleScope, PySources, module_name_for, resolve_relative, static_names
 
@@ -941,6 +941,85 @@ def test_a_change_through_a_second_name_or_setattr_changes_the_value(tmp_path: P
     receivers = scope.mutation_receivers()
     assert ("config", ("PATHS",)) in receivers
     assert ("config", ("PREFIX",)) in receivers
+
+
+@pytest.mark.parametrize(
+    ("alias", "changed"),
+    [
+        pytest.param("def f():\n    items = COMMON\n", False, id="a function's local"),
+        pytest.param("async def f():\n    items: list = COMMON\n", False, id="an async function's annotated local"),
+        pytest.param("class C:\n    def f(self):\n        items = COMMON\n", False, id="a method's local"),
+        pytest.param("def f():\n    if COMMON:\n        items = COMMON\n", False, id="a local in a block"),
+        pytest.param("def f():\n    global items\n    items = COMMON\n", True, id="declared global"),
+        pytest.param("def f():\n    class C:\n        items = COMMON\n", True, id="a class body in a function"),
+        pytest.param("class C:\n    items = COMMON\n", True, id="a class body"),
+        pytest.param("if COMMON:\n    items = COMMON\n", True, id="a module block"),
+    ],
+)
+def test_only_an_alias_that_reaches_the_module_joins_a_module_name(tmp_path: Path, alias: str, changed: bool) -> None:
+    scope = scope_of(tmp_path, f"COMMON = [1]\n{alias}items = [2]\nitems.append(3)\n")
+
+    assert scope.mutated("COMMON", None) is changed
+
+
+_THROUGH_A_LOCAL = {
+    "local to global": "def f():\n    global _active\n    chosen = settings\n    _active = chosen\n",
+    "outer local to global": (
+        "def f():\n    chosen = settings\n    def g():\n        global _active\n        _active = chosen\n"
+    ),
+    "class body reading a local": "def f():\n    x = settings\n    class C:\n        _active = x\n",
+    "nonlocal closure": (
+        "def f(new=None):\n    _active = settings\n    def move():\n        nonlocal _active\n"
+        "        if new:\n            _active = new\n        _active.PREFIX = '/v2'\n"
+    ),
+    "nonlocal with a lambda": (
+        "def f():\n    _active = settings\n    def move():\n        nonlocal _active\n"
+        "        return lambda: setattr(_active, 'PREFIX', '/v2')\n"
+    ),
+    "returned": "def get():\n    s = settings\n    return s\ns = get()\ns.PREFIX = '/v2'\n",
+    "yielded": "def get():\n    s = settings\n    yield s\nfor s in get():\n    s.PREFIX = '/v2'\n",
+    "returned in a tuple": "def get():\n    s = settings\n    return s, 1\ns, n = get()\ns.PREFIX = '/v2'\n",
+    "an attribute returned": "def get():\n    s = settings\n    return s.db\ns = get()\ns.PREFIX = '/v2'\n",
+    "an argument": (
+        "def put(x):\n    global _active\n    _active = x\n"
+        "def f():\n    s = settings\n    put(s)\ns = _active\ns.PREFIX = '/v2'\n"
+    ),
+    "its type": "def get():\n    s = settings\n    return type(s)\ns = get()\ns.PREFIX = '/v2'\n",
+    "a choice": "def f():\n    global t\n    s = settings\n    t = s or None\ns = t\ns.PREFIX = '/v2'\n",
+}
+
+
+@pytest.mark.parametrize("body", _THROUGH_A_LOCAL.values(), ids=_THROUGH_A_LOCAL)
+def test_a_change_that_reaches_the_module_through_a_local_is_found(tmp_path: Path, body: str) -> None:
+    change = "" if "PREFIX" in body else "_active.PREFIX = '/v2'\n"
+    scope = scope_of(tmp_path, f"settings = object()\n_active = None\n{body}{change}")
+
+    assert scope.mutated("settings", None)
+
+
+def test_a_change_through_a_returned_local_is_a_change_of_the_imported_name(tmp_path: Path) -> None:
+    getter = "def get():\n    config = settings\n    return config\n"
+    scope = scope_of(tmp_path, f"from pkg.conf import settings\n{getter}config = get()\nconfig.PREFIX = '/v2'\n")
+
+    assert ("settings", ("PREFIX",)) in scope.mutation_receivers()
+
+
+def test_the_mutations_and_escapes_of_a_module_read_its_tree_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scope = scope_of(tmp_path, "settings = object()\ndef f():\n    s = settings\n    return s\n")
+    built: list[ast.AST] = []
+    of = py_escapes.Names.of
+
+    def counted(tree: ast.AST, parents: dict[int, ast.AST]) -> py_escapes.Names:
+        built.append(tree)
+        return of(tree, parents)
+
+    monkeypatch.setattr(py_escapes.Names, "of", counted)
+    scope.mutation_receivers()
+    scope.escapes()
+
+    assert built == [scope.module.tree]
 
 
 # A walk that does not end takes the machine's memory, so each runs where it can be ended.

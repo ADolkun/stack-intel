@@ -150,6 +150,8 @@ class DocReport:
     the other docs. Its ``routes`` and ``symbols`` are empty when none of its
     docs' checks read them.
 
+    ``route_diagnostics``: the backend route analysis's own diagnostics, also among ``problems``.
+
     ``lines``: the lines a focused report was limited to in each of its docs,
     None for every line. Of each doc it holds the links, wherever they sit,
     and the references on those lines, each as the full report gives it. It
@@ -171,6 +173,7 @@ class DocReport:
     # used them, so the lookup qualifies dotted names the same way.
     package_bindings: Mapping[str, frozenset[str]] = NO_BINDINGS
     only: frozenset[str] | None = None
+    route_diagnostics: tuple[Mapping[str, Any], ...] = ()
     # References of the generated files (the agent cards), which are not docs of the report.
     file_references: tuple[Reference, ...] = ()
     # What each region of a kind ``doc_generate`` writes should hold, by (doc, kind, arguments, begin line),
