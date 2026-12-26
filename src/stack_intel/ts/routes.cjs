@@ -76,6 +76,8 @@ const INSTANCE_REQUEST = "request";
 // sends, since every reader takes a member's name for that.
 const UNREAD_MEMBER = "unknown";
 const URL_WRAPPERS = new Set(["URL", "Request", "String", "encodeURI"]);
+// String members that leave a URL sent where its text says.
+const URL_RESHAPERS = new Set(["replace", "replaceAll", "trim", "trimStart", "trimEnd", "toString"]);
 const MENTIONS_FETCH = /\bfetch\b/;
 // How many writes may be applied while reading what one write of a URL adds to it. A query built in another variable
 // has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
@@ -5064,17 +5066,14 @@ class RoutesAnalyzer {
   }
 
   // Whether `expr` may be the URL the parameter `param` is given, after `basePath` at most and with a query at most.
-  // With `sender`, after any path, and also where no text shows the parameter any more, as after `url.replace(…)`: the
-  // caller has then seen that `expr` comes of it.
+  // With `sender`, after any path, and reshaped, as by `url.replace(…)`.
   async carriesUrl(expr, env, param, basePath, sender = false) {
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     ctx.ownUrl = new Set([param]);
-    const operand = await this.urlOperand(expr);
-    const variants = (await this.evalExpr(operand, env, ctx, 0)).map((variant) => compress(variant.parts));
-    const reshaped = sender && !this.ts.isObjectLiteralExpression(unwrap(this.ts, operand));
-    if (reshaped && !variants.some((parts) => parts.some((part) => part.param === param))) return true;
-    return variants.some((parts) => {
+    ctx.reshaped = sender;
+    return (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).some((variant) => {
+      const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param === param);
       if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
       const before = parts.slice(0, at).map((part) => part.text || "").join("");
@@ -5098,11 +5097,14 @@ class RoutesAnalyzer {
     const decl = ts.isIdentifier(receiver) && (await this.declsOf(receiver))[0];
     const values = [receiver];
     if (decl && ts.isVariableDeclaration(decl)) values.push(...[decl.initializer, ...(await this.assignmentsOf(decl)).map((write) => write.value)].filter(Boolean));
-    const isXhr = (value) => {
+    for (const value of values) {
       const made = unwrap(ts, value);
-      return ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "XMLHttpRequest";
-    };
-    return values.some(isXhr) ? url : null;
+      if (!ts.isNewExpression(made)) continue;
+      const maker = unwrap(ts, made.expression);
+      const name = ts.isPropertyAccessExpression(maker) ? ((await this.isGlobalObject(maker.expression)) ? maker.name.text : null) : maker.text;
+      if (name === "XMLHttpRequest") return url;
+    }
+    return null;
   }
 
   // `fetch` as `.call` takes it: the URL and the init stand one argument later.
@@ -11383,7 +11385,8 @@ class RoutesAnalyzer {
 
   async evalExpr(expr, env, ctx, depth) {
     const ts = this.ts;
-    const e = unwrap(ts, expr);
+    let e = unwrap(ts, expr);
+    while (ctx.reshaped && this.reshapedFrom(e)) e = unwrap(ts, this.reshapedFrom(e));
     if (ctx.record) this.consumed.add(e);
     ctx.read?.add(e);
     if (depth > this.req.limits.max_eval_depth) return this.hole(e);
@@ -11404,6 +11407,14 @@ class RoutesAnalyzer {
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return await this.evalMember(e, env, ctx, depth);
     if (ts.isCallExpression(e)) return await this.evalCall(e, env, ctx, depth);
     return this.hole(e);
+  }
+
+  // The URL that `e` is made of, as in `url.trim()` or `encodeURI(url)`; else null.
+  reshapedFrom(e) {
+    const ts = this.ts;
+    if ((ts.isNewExpression(e) || ts.isCallExpression(e)) && ts.isIdentifier(e.expression) && URL_WRAPPERS.has(e.expression.text)) return e.arguments?.[0] || null;
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && URL_RESHAPERS.has(e.expression.name.text)) return e.expression.expression;
+    return ts.isPropertyAccessExpression(e) && e.name.text === "href" ? e.expression : null;
   }
 
   async evalTemplate(e, env, ctx, depth) {

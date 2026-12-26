@@ -17017,6 +17017,7 @@ def _sender_client(body: str, head: str = "", parameters: str = "url, init = {}"
 
 
 _REQUEST = "return fetch(url, init);"
+_JQUERY = "import $ from 'jquery';"
 _DEDUPE = (
     "const pending = new Map();\n"
     "const dedupe = (key, run) => { if (!pending.has(key)) pending.set(key, run().finally(() => pending.delete(key))); "
@@ -17124,6 +17125,70 @@ ONE_SENDER = {
         "const first = (u, o) => (o.again ? second(u, o) : fetch(u, o));\nconst second = (u, o) => first(u, o);",
     ),
 }
+_LRU = "import LRUCache from 'lru-cache';"
+_OPTIONS = "function options(method, body) { return { method, body }; }"
+ONE_SENDER |= {
+    # What jQuery is handed of the init says what is sent, not the call.
+    "ajax-with-the-init-spread": _sender_client("return $.ajax({ url, ...init });", _JQUERY),
+    "ajax-with-the-init-spread-after-a-method": _sender_client(
+        "return $.ajax({ url, method: 'GET', ...init });", _JQUERY
+    ),
+    "ajax-with-the-init-as-settings": _sender_client("return $.ajax(url, init);", _JQUERY),
+    "ajax-with-a-copy-as-settings": _sender_client("const o = { ...init };\nreturn $.ajax(url, o);", _JQUERY),
+    "ajax-with-the-init-extended": _sender_client("return $.ajax($.extend({ url }, init));", _JQUERY),
+    "ajax-with-the-init-assigned": _sender_client("return $.ajax(Object.assign({ url }, init));", _JQUERY),
+    "jquery-post-with-the-init-spread": _sender_client("return $.post({ url, ...init });", _JQUERY),
+    # A URL in a query, or with more path after it, is not what is sent to.
+    "a-beacon-that-reports-the-url": _sender_client(
+        "navigator.sendBeacon('/log?u=' + encodeURIComponent(url));\n" + _REQUEST
+    ),
+    "a-post-to-a-query-of-the-url": _sender_client(
+        "sdk.post(`/api/revalidate?path=${encodeURIComponent(url)}`);\nsdk.post('/log?u=' + encodeURI(url));\n"
+        + _REQUEST,
+        "import sdk from 'sdk';",
+    ),
+    "a-post-to-search-params-of-the-url": _sender_client(
+        "sdk.post('/audit?' + new URLSearchParams({ url }));\n" + _REQUEST, "import sdk from 'sdk';"
+    ),
+    "a-post-with-a-path-after-the-url": _sender_client(
+        "sdk.post(`/audit/${encodeURIComponent(url)}/seen`);\n" + _REQUEST, "import sdk from 'sdk';"
+    ),
+    "a-delete-of-a-hash": _sender_client("sdk.delete(hash(url));\n" + _REQUEST, "import { sdk, hash } from 'sdk';"),
+    # An object with no method is not a request.
+    "objects-of-a-url-and-a-body": _sender_client(
+        "const r = await fetch(url, init);\nconst body = await r.text();\n"
+        "onDone({ url, body });\nsetState({ url, body });\nworker.postMessage({ url, body: init.body });\n"
+        "sign({ url, body: init.body });\nanalytics.track({ url, body });\ndispatch({ url, body });\n"
+        "history.pushState({ url, body }, '');\nreturn new Promise((resolve) => resolve({ url, body }));",
+        "import { onDone, setState, sign, analytics, dispatch, worker } from 'app';",
+    ),
+    # `put` and `delete` send only where the receiver is seen to.
+    "a-cache-class": _sender_client("LRUCache.delete(url);\n" + _REQUEST, _LRU),
+    "a-cache-instance": _sender_client("lru.delete(url);\n" + _REQUEST, _LRU + "\nconst lru = new LRUCache();"),
+    "an-unresolved-import": _sender_client("etags.delete(url);\n" + _REQUEST, "import { etags } from './etags';"),
+    "a-named-import-of-a-package": _sender_client("etags.delete(url);\n" + _REQUEST, "import { etags } from 'etags';"),
+    "a-ref-of-a-set": _sender_client(
+        "const seen = useRef(new Set());\nseen.current.delete(url);\nuseRef(new Set()).current.delete(url);\n"
+        + _REQUEST,
+        "import { useRef } from 'react';",
+    ),
+    "what-a-call-gives": _sender_client("reg().delete(url);\n" + _REQUEST, "import { reg } from './registry.js';"),
+    "a-map-handed-to-a-helper": _sender_client(
+        "forget(new Map(), url);\n" + _REQUEST, "function forget(map, key) { map.delete(key); }"
+    ),
+    "a-store-of-the-environment": _sender_client("env.KV.put(url, init.body);\n" + _REQUEST),
+    "a-map-of-requests": _sender_client(
+        "pendingRequests.delete(url);\nrequestMap.delete(url);\n" + _REQUEST,
+        "import { pendingRequests, requestMap } from './state.js';",
+    ),
+    "options-given-the-callers-method": _sender_client(
+        "return fetch(url, options(init.method || 'GET', init.body));", _OPTIONS
+    ),
+    "options-given-the-method-among-args": _sender_client(
+        "return fetch(args[0], options(args[1]?.method || 'GET'));", _OPTIONS, "...args"
+    ),
+    "an-action-that-is-no-forms": _sender_client("state.action = url;\nmenu.action = url;\n" + _REQUEST),
+}
 # What keeps no method for a caller that gives no init: `api('/a')` alone.
 _ONE_GET = {
     "an-injected-client": _sender_client("return window.http.get(url);", parameters="url"),
@@ -17170,7 +17235,6 @@ def test_an_injected_http_client_keeps_the_callers_method(scan_tree: Callable[..
 # one marked, is named.
 _SENDS = "/*sends*/ "
 _PUT_HELPER = "const put = (u, o) => " + _SENDS + "fetch(u, { ...o, method: 'PUT' });"
-_JQUERY = "import $ from 'jquery';"
 _FALLBACK = (
     "const create = (u, o) => " + _SENDS + "fetch(u, { ...o, method: 'POST' });\n"
     "async function send(u, o) { const r = await fetch(u, o); if (r.status === 405) return create(u, o); return r; }\n"
@@ -17293,7 +17357,8 @@ SECOND_SENDER = {
         "const worker = new Worker('w.js');",
     ),
     "a-constructed-uploader": _sender_client(
-        f"if (init.body) return {_SENDS}new Uploader({{ endpoint: url, body: init.body }});\n" + _REQUEST,
+        f"if (init.body) return {_SENDS}new Uploader({{ endpoint: url, method: 'POST', body: init.body }});\n"
+        + _REQUEST,
         "import Uploader from 'uploader';",
     ),
     "a-request-by-another-name": _sender_client(
@@ -17305,6 +17370,56 @@ SECOND_SENDER = {
         "import { client } from 'sdk';",
     ),
 }
+SECOND_SENDER |= {
+    "ajax-with-a-method-after-the-init": _sender_client(
+        f"if (init.body) return {_SENDS}$.ajax({{ url, ...init, method: 'POST' }});\n" + _REQUEST, _JQUERY
+    ),
+    "ajax-with-no-method": _sender_client(
+        f"if (init.body) return {_SENDS}$.ajax({{ url, data: init.body }});\n" + _REQUEST, _JQUERY
+    ),
+    "ajax-of-the-url-alone": _sender_client(f"if (init.body) return {_SENDS}$.ajax(url);\n" + _REQUEST, _JQUERY),
+    "options-given-the-body": _sender_client(
+        f"if (window.x) return {_SENDS}fetch(url, options('PUT', init.body));\n" + _REQUEST, _OPTIONS
+    ),
+    "options-given-a-const-of-the-body": _sender_client(
+        f"const {{ body }} = init;\nif (window.x) return {_SENDS}fetch(url, options('PUT', body));\n" + _REQUEST,
+        _OPTIONS,
+    ),
+    "options-given-the-body-in-a-helper": _sender_client(
+        f"if (window.x) return {_SENDS}send(url, init);\n" + _REQUEST,
+        _OPTIONS + f"\nconst send = (u, o) => {_SENDS}fetch(u, options('PUT', o.body));",
+    ),
+    "a-window-xhr": _sender_client(
+        "if (init.progress) { const x = new window.XMLHttpRequest();\n"
+        f"{_SENDS}x.open('PUT', url); return x.send(init.body); }}\n" + _REQUEST
+    ),
+    "a-made-form": _sender_client(
+        "if (init.body) { const f = document.createElement('form');\n"
+        f"{_SENDS}f.action = url; return f.submit(); }}\n" + _REQUEST
+    ),
+    "a-form-of-the-document": _sender_client(
+        f"if (init.body) {{ {_SENDS}document.forms[0].action = url; return; }}\n" + _REQUEST
+    ),
+    "a-put-of-a-package": _sender_client(
+        f"if (init.body) return {_SENDS}superagent.put(url);\n" + _REQUEST, "import superagent from 'superagent';"
+    ),
+    "a-put-of-a-package-instance": _sender_client(
+        f"if (init.body) return {_SENDS}remote.put(url);\n" + _REQUEST,
+        "import got from 'got';\nconst remote = got.create({});",
+    ),
+    "a-put-of-a-constructed-instance": _sender_client(
+        f"if (init.body) return {_SENDS}remote.put(url);\n" + _REQUEST,
+        "import Remote from 'remote';\nconst remote = new Remote();",
+    ),
+    "a-put-of-a-named-client": _sender_client(f"if (init.body) return {_SENDS}window.apiClient.put(url);\n" + _REQUEST),
+    "a-put-of-an-axios-instance-by-name": _sender_client(
+        f"if (init.body) return {_SENDS}axiosInstance.put(url);\n" + _REQUEST,
+        "import { axiosInstance } from './http.js';",
+    ),
+    "a-put-of-a-client-a-call-gives": _sender_client(
+        f"if (init.body) return {_SENDS}getClient().put(url);\n" + _REQUEST, "import { getClient } from 'sdk';"
+    ),
+}
 # The same of clients with no parameter for an init: `api('/a')`, listed `GET` if nothing is told.
 SECOND_SENDER_WITHOUT_AN_INIT = {
     "a-hook": _sender_client(
@@ -17314,21 +17429,23 @@ SECOND_SENDER_WITHOUT_AN_INIT = {
         f"return {_SENDS}deps.http.delete(url);", "const deps = { http: window.client };", "url"
     ),
     "a-setup-function": _sender_client(
-        f"return {_SENDS}make().put(url);", "function make() { return window.client; }", "url"
+        f"const client = make();\nreturn {_SENDS}client.put(url);", "function make() { return window.client; }", "url"
     ),
     "a-save-that-puts": _sender_client(f"const save = (u) => sdk.put(u);\nreturn {_SENDS}save(url);", "", "url"),
 }
 
 
-def _second_sender(scan_tree: Callable[..., Scan], wrapper: str, use: str, client: ClientSpec) -> None:
-    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+def _second_sender(
+    scan_tree: Callable[..., Scan], wrapper: str, use: str, client: ClientSpec, module_path: str = "lib/api.js"
+) -> None:
+    scan = scan_tree({module_path: wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
     methods = [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
     assert methods == ["UNKNOWN"] * len(methods), (methods, scan.problems)
     assert methods, scan.problems
     lines = [n for n, line in enumerate(wrapper.splitlines(), 1) if _SENDS in line]
     said = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
     assert len(said) == len(methods), scan.problems
-    assert all(any(f"at frontend/lib/api.js:{n}" in message for n in lines) for message in said), said
+    assert all(any(f"at frontend/{module_path}:{n}" in message for n in lines) for message in said), said
 
 
 @pytest.mark.parametrize("wrapper", SECOND_SENDER.values(), ids=SECOND_SENDER)
@@ -17399,3 +17516,15 @@ def test_a_second_sender_is_read_for_each_kind_of_client(
     client = ClientSpec(module="frontend/lib/api.js", export=export, **options)
     use = f"import {{ api }} from '../lib/api.js';\n{call}\n"
     _second_sender(scan_tree, "import sdk from 'sdk';\n" + module, use, client)
+
+
+def test_the_action_of_a_typed_form_makes_the_method_unknown(scan_tree: Callable[..., Scan]) -> None:
+    module = (
+        "declare const target: HTMLFormElement;\n"
+        "export function api(url: string, init: RequestInit = {}) {\n"
+        f"  if (init.body) {{ {_SENDS}target.action = url; return target.submit(); }}\n"
+        "  return fetch(url, init);\n}\n"
+    )
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api';\napi('/b', { method: 'DELETE', body: 'x' });\n"
+    _second_sender(scan_tree, module, use, client, module_path="lib/api.ts")
