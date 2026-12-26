@@ -471,22 +471,35 @@ BARE = "The list is at `/api/reports`."
 SENT = "Send `POST /api/reports`."
 
 
+ROUTED = 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/api")\n\n\n@router.get("/me")'
+
+
 @pytest.mark.parametrize(
-    ("path", "mention", "listed"),
+    ("declared", "mention", "listed"),
     [
-        ("/", "`GET /` shows the home page.", True),
-        ("/", "Call GET / to see it.", True),
-        ("/me", "`GET /me` returns the account.", True),
-        ("/{day}", "`GET /{id}` returns one.", True),
-        ("/{day}", "Then GET /:day, once.", True),
-        ("/", "`POST /` makes one.", False),
-        ("/me", "`GET /menu` lists the dishes.", False),
+        ('@app.get("/")', "`GET /` shows the home page.", True),
+        ('@app.get("/")', "To see it, call GET /.", True),
+        ('@app.get("/")', "**GET** / answers.", True),
+        ('@app.get("/me")', "`GET /me` returns the account.", True),
+        ('@app.get("/me")', "call GET /me.", True),
+        ('@app.get("/me")', "`GET .../me`", True),
+        ('@app.get("/{day}")', "`GET /{id}` returns one.", True),
+        ('@app.get("/{day}")', "Then GET /:day, once.", True),
+        # `docs.route_prefixes` is ["/api"]: a doc may leave it out, or write it.
+        (ROUTED, "`GET /me`", True),
+        ('@app.get("/{day}")', "`GET /api/{id}`", True),
+        ('@app.websocket("/ws")', "`WEBSOCKET /ws`", True),
+        ('@app.get("/v{n}/me")', "`GET /v1/me`", True),
+        ('@app.get("/")', "`POST /` makes one.", False),
+        ('@app.get("/me")', "`GET /menu` lists the dishes.", False),
     ],
 )
 def test_removing_a_route_whose_path_has_no_word_lists_its_mention(
-    repo: Path, path: str, mention: str, *, listed: bool
+    repo: Path, declared: str, mention: str, *, listed: bool
 ) -> None:
-    home = f'\n\n@app.get("{path}")\ndef home():\n    return 1\n'
+    home = f"\n\n{declared}\ndef home():\n    return 1\n"
+    if declared == ROUTED:
+        home += "\n\napp.include_router(router)\n"
     _put(repo, "backend/svc/main.py", MAIN + home)
     _put(repo, "docs/home.md", f"# Home\n\n{mention}\n")
     _commit(repo)

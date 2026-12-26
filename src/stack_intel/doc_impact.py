@@ -424,7 +424,7 @@ def _namespace_parts(mention: CommandMention) -> tuple[str, ...]:
 def _route_terms(fragments: Iterable[str]) -> set[str]:
     out: set[str] = set()
     for fragment in fragments:
-        segments = [s for s in fragment.split("/") if s and not s.startswith(("{", ":", "<", "["))]
+        segments = [s for s in fragment.split("/") if s and "{" not in s and not s.startswith((":", "<", "["))]
         long = [s for s in segments if len(s) >= _MIN_SEGMENT]
         if long:
             out.add(max(long, key=len))
@@ -477,15 +477,6 @@ def _route_mention_patterns() -> tuple[tuple[str, bool], ...]:
         (rf"({plain})[[:blank:]]+(\.\.\.|…)?/|`[[:blank:]]*(\.\.\.|…)?/", True),
         (rf"({plain}|WEBSOCKET)[^[:alnum:]]*(/|$)", False),
     )
-
-
-def _wordless_mention(method: str, path: str) -> str:
-    """The pattern of a mention ``METHOD path`` of a route whose path has no word to search by (``/``,
-    ``/{id}``): a parameter may be written in any form, and nothing may follow the path.
-    """
-    segments = ["[^/[:space:]`]+" if s.startswith(("{", ":", "<", "[")) else re.escape(s) for s in path.split("/")]
-    verb = "[A-Z]+" if method == "*" else method
-    return rf"{verb}[[:blank:]]+{'/'.join(segments)}($|[^[:alnum:]/_{{.~-])"
 
 
 def _may_declare_route(path: Path) -> bool:
@@ -639,19 +630,24 @@ class _Analysis:
                 literals.add(posixpath.basename(change.path))
         return words, literals
 
+    def _serves_wordless(self, delta: CodeDelta) -> bool:
+        """Whether a redeclared route's path, as a doc may write it, has no word to search by."""
+        from stack_intel.doc_rules import route_path_variants
+
+        prefixes = self.config.docs.route_prefixes if self.config.docs else ()
+        return any(
+            not _route_terms((written,))
+            for _, path in self.unnamed_served(delta)
+            for written in route_path_variants(path, prefixes)
+        )
+
     def _candidates(
         self, changed_docs: list[str], delta: CodeDelta, changed: list[Definition], changes: list[FileChange]
     ) -> list[str]:
         words, literals = self._terms(delta, changed, changes)
         # A redeclared route can break a mention in a doc told only by a name; a changed name alone cannot.
         handlers = {d.name for d in changed} - words if self.broken_only and _redeclares_route(delta) else set()
-        wordless = sorted(
-            {
-                _wordless_mention(method, path)
-                for method, path in self.unnamed_served(delta)
-                if not _route_terms((path,))
-            }
-        )
+        wordless = self._serves_wordless(delta)
         found = set(changed_docs)
         if not words and not literals and not handlers and not wordless:
             return sorted(found)
@@ -667,8 +663,9 @@ class _Analysis:
                 if routed is None:
                     return sorted(found | set(every))
                 found |= routed
-        for pattern in wordless:
-            matched = self._grep([pattern], every, regex=True)
+        # A route with no word to search by is one any route mention may mean.
+        for pattern, ignore_case in _route_mention_patterns() if wordless else ():
+            matched = self._grep([pattern], every, regex=True, ignore_case=ignore_case)
             if matched is None:
                 return sorted(found | set(every))
             found |= matched
