@@ -603,29 +603,38 @@ class _Analysis:
             return None
         return {change.path: lines.get(change.path, ()) for change in docs}
 
-    def _scope_docs(self) -> tuple[dict[str, list[str]], set[str]]:
-        """The docs ``doc-check`` reads as ``(searched, unsearchable)``: each file to ``git grep`` with the docs
-        it holds (a symlink's text is its target's), and the docs of a submodule, which no grep reaches.
+    def _scope_docs(self) -> dict[str, dict[str, list[str]]]:
+        """The docs ``doc-check`` reads, as ``{repository: {file to grep: the docs it holds}}``, the repository
+        being ``""`` or a submodule's directory: ``git grep`` reads a symlink's target path, not what it
+        points at, and stops at a submodule, so each file is searched where it is.
         """
+        from stack_intel.agent_files import instruction_scope
+        from stack_intel.config import AgentsConfig
         from stack_intel.repo_files import list_repo_files
 
         listed = list_repo_files(self.repo_root)
+        imported = instruction_scope(self.repo_root, listed, self.config.agents or AgentsConfig())
+        docs = {path for path in listed.files if self.relevance.is_doc(path)}.union(imported)
         root = Path(os.path.realpath(self.repo_root))
-        prefixes = tuple(f"{path}/" for path in listed.submodules)
-        searched: dict[str, list[str]] = {}
-        unsearchable: set[str] = set()
-        for doc in sorted(p for p in listed.files if self.relevance.is_doc(p)):
+
+        @functools.cache
+        def repository(directory: str) -> str:
+            if not directory or (root / directory / ".git").exists():
+                return directory
+            return repository(posixpath.dirname(directory))
+
+        searched: dict[str, dict[str, list[str]]] = {}
+        for doc in sorted(docs):
             path = doc
             if doc in listed.symlinks:
                 path = os.path.relpath(os.path.realpath(root / doc), root)
                 # A dangling link, or one that leaves the repository, is read as an absent doc.
                 if path.startswith("..") or not (root / path).is_file():
                     continue
-            if path.startswith(prefixes):
-                unsearchable.add(doc)
-            else:
-                searched.setdefault(path, []).append(doc)
-        return searched, unsearchable
+            owner = repository(posixpath.dirname(path))
+            inner = path.removeprefix(f"{owner}/") if owner else path
+            searched.setdefault(owner, {}).setdefault(inner, []).append(doc)
+        return searched
 
     def _terms(
         self, delta: CodeDelta, changed: Iterable[Definition], changes: Iterable[FileChange]
@@ -659,30 +668,40 @@ class _Analysis:
         found = set(changed_docs)
         if not words and not literals and not handlers:
             return sorted(found)
-        searched, unsearchable = self._scope_docs()
-        found |= unsearchable
-        files = sorted(searched)
-        if len(words) + len(literals) + len(handlers) <= _MAX_TERMS:
-            matched = self._matching(words, literals, handlers, files)
-            if matched is not None:
-                return sorted(found.union(*(searched[path] for path in matched)))
-        return sorted(found.union(*searched.values()))
+        from stack_intel.repo_files import RepoFilesError
 
-    def _matching(self, words: set[str], literals: set[str], handlers: set[str], files: list[str]) -> set[str] | None:
+        try:
+            searched = self._scope_docs()
+        except RepoFilesError as exc:
+            self.limitations.append(_note("analysis_unavailable", str(exc)))
+            return []
+        narrow = len(words) + len(literals) + len(handlers) <= _MAX_TERMS
+        for owner, files in searched.items():
+            matched = (
+                self._matching(words, literals, handlers, self.repo_root / owner, sorted(files)) if narrow else None
+            )
+            for path in files if matched is None else matched:
+                # `git grep` also names the files under a doc that a directory replaced on disk.
+                found.update(files.get(path, ()))
+        return sorted(found)
+
+    def _matching(
+        self, words: set[str], literals: set[str], handlers: set[str], repository: Path, files: list[str]
+    ) -> set[str] | None:
         """Those of ``files`` holding a term; None when the search fails."""
         found: set[str] = set()
         if handlers:
-            naming = self._grep(sorted(handlers), files, whole_words=True)
+            naming = self._grep(repository, sorted(handlers), files, whole_words=True)
             if naming is None:
                 return None
             for pattern, ignore_case in _route_mention_patterns():
-                routed = self._grep([pattern], sorted(naming), regex=True, ignore_case=ignore_case)
+                routed = self._grep(repository, [pattern], sorted(naming), regex=True, ignore_case=ignore_case)
                 if routed is None:
                     return None
                 found |= routed
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
-                matched = self._grep(terms[start : start + _GREP_CHUNK], files, whole_words=whole_words)
+                matched = self._grep(repository, terms[start : start + _GREP_CHUNK], files, whole_words=whole_words)
                 if matched is None:
                     return None
                 found |= matched
@@ -690,6 +709,7 @@ class _Analysis:
 
     def _grep(
         self,
+        repository: Path,
         terms: Sequence[str],
         docs: Sequence[str],
         *,
@@ -709,7 +729,7 @@ class _Analysis:
             argv += ["-e", term]
         found: set[str] = set()
         for start in range(0, len(docs), _PATH_CHUNK):
-            code, out = git_history.git_bytes(self.repo_root, *argv, "--", *docs[start : start + _PATH_CHUNK])
+            code, out = git_history.git_bytes(repository, *argv, "--", *docs[start : start + _PATH_CHUNK])
             if code not in (0, 1):
                 return None
             found.update(item.decode("utf-8", "surrogateescape") for item in out.split(b"\0") if item)

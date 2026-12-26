@@ -3422,25 +3422,79 @@ def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Ru
     assert not [line for line in _lines(out) if "broken" in line], out
 
 
-@pytest.mark.os_dependent
-def test_docs_git_grep_cannot_search_are_read_as_doc_check_reads_them(repo: Path, tmp_path: Path) -> None:
+_UNSEARCHABLE: dict[str, tuple[dict[str, str], str]] = {
+    "a link": ({"docs/link.md": "../notes/run.md"}, "docs/link.md"),
+    "a chain of links": ({"notes/hop.md": "run.md", "docs/link.md": "../notes/hop.md"}, "docs/link.md"),
+    "a link into a submodule": ({"docs/link.md": "library/guide.md"}, "docs/link.md"),
+    "a link to an ignored file": ({"docs/link.md": "../ignored/run.md"}, "docs/link.md"),
+    "a rules folder that is a link": ({".claude/rules": "../team"}, "team/run.md"),
+}
+
+
+def _library(repo: Path, tmp_path: Path, text: str) -> None:
     library = git_init(tmp_path / "library")
-    _put(library, "guide.md", "Run `python tools/mail.py`.\n")
+    _put(library, "guide.md", text)
     _commit(library)
     _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "docs/library")
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("form", _UNSEARCHABLE)
+def test_docs_git_grep_cannot_search_are_read_as_doc_check_reads_them(repo: Path, tmp_path: Path, form: str) -> None:
+    links, doc = _UNSEARCHABLE[form]
+    claim = "Run `python tools/mail.py`.\n"
+    _library(repo, tmp_path, claim)
     _put(repo, "tools/mail.py", "def send():\n    return 1\n")
-    _put(repo, "notes/run.md", "Run `python tools/mail.py`.\n")
-    _put(repo, "notes/quiet.md", "Nothing about the code here.\n")
-    (repo / "docs/link.md").symlink_to("../notes/run.md")
-    (repo / "docs/quiet.md").symlink_to("../notes/quiet.md")
+    _put(repo, "notes/run.md", claim)
+    _put(repo, "ignored/run.md", claim)
+    _put(repo, "team/run.md", claim)
+    _put(repo, ".gitignore", "ignored/\n")
+    (repo / ".claude").mkdir()
+    for link, target in links.items():
+        (repo / link).symlink_to(target)
+    (repo / "docs/loop.md").symlink_to("loop.md")
     (repo / "docs/dangling.md").symlink_to("../notes/gone.md")
+    (repo / "docs/outside.md").symlink_to("../../library/guide.md")
     _commit(repo)
     _git(repo, "mv", "tools/mail.py", "tools/post.py")
 
     config, head = _analysis(repo)
     report = doc_impact.analyze(repo, config, "base", "HEAD", head)
 
-    assert sorted((impact.doc, impact.cls) for impact in report.impacts) == [
-        ("docs/library/guide.md", "broken"),
-        ("docs/link.md", "broken"),
-    ]
+    broken = {impact.doc for impact in report.impacts if impact.cls == "broken"}
+    assert broken >= {doc, "docs/library/guide.md"}
+    assert not broken & {"docs/loop.md", "docs/dangling.md", "docs/outside.md"}
+
+
+def test_a_submodule_doc_that_names_nothing_the_change_touched_is_not_read(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _library(repo, tmp_path, "Nothing about the code here.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/util.py", "def helper():\n    return 1\n")
+    config, head = _analysis(repo)
+    read: list[str] = []
+    report = head.report
+
+    def recorded(docs: Sequence[str], **kwargs: Any) -> DocReportResult:
+        read.extend(docs)
+        return report(docs, **kwargs)
+
+    monkeypatch.setattr(head, "report", recorded)
+    doc_impact.analyze(repo, config, "base", "HEAD", head)
+
+    assert "docs/api.md" in read
+    assert "docs/library/guide.md" not in read
+
+
+def test_a_submodule_that_cannot_be_listed_is_a_limitation(repo: Path, tmp_path: Path) -> None:
+    _library(repo, tmp_path, "Nothing about the code here.\n")
+    _commit(repo)
+    (repo / "docs/library").rename(tmp_path / "moved")
+    _put(repo, "docs/api.md", DOC + "More.\n")
+
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+
+    assert not report.impacts
+    assert [limitation["kind"] for limitation in report.limitations] == ["analysis_unavailable"]
