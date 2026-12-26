@@ -161,6 +161,25 @@ def test_another_repository_s_head_is_not_checked_in_place_of_the_pushed_one(
     assert "checked the work tree, uncommitted changes included: git reads another repository's HEAD" in out
 
 
+def test_a_submodule_s_commit_is_checked_though_the_hook_names_the_superproject(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top = git_init(tmp_path / "top")
+    _git(top, "submodule", "add", "-q", str(repo), "vendor")
+    _commit(top)
+    _git(top / "vendor", "mv", "app/billing_rules.py", "app/billing_limits.py")
+    _commit(top / "vendor")
+    _put(top / "vendor", "docs/billing.md", "# Billing\n\nThe limits are in `app/billing_limits.py`.\n")
+    # The superproject pushed with ``git --git-dir=.git --work-tree=.``.
+    monkeypatch.setenv("GIT_DIR", str(top / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(top))
+
+    code, out = _check(top / "vendor", capsys, "--pushed")
+
+    assert code == 1, out
+    assert "checked commit " in out
+
+
 def test_a_linked_worktree_checks_its_own_commit(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

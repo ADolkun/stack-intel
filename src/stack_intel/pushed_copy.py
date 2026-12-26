@@ -94,7 +94,10 @@ def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
         head = git_history.head_commit(repo_root)
         if head is None:
             raise CopyFailed("git reads no HEAD commit from this folder")
-        if named not in (None, head):
+        # A superproject's variables name its own HEAD, which says nothing of a submodule's.
+        if named not in (None, head) and not git_history.run_git(
+            repo_root, "rev-parse", "--show-superproject-working-tree"
+        ):
             raise CopyFailed("git reads another repository's HEAD from this folder")
         if _work_tree_is_head(repo_root):
             yield None
