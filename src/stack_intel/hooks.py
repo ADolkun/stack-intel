@@ -12,7 +12,7 @@ standard input and prints nothing, or one JSON object the harness reads:
   ``additionalContext``, the doc references the edited file broke since the
   session started, each once per session. Claude Code reads it inside
   ``hookSpecificOutput``, Copilot CLI at the top level. After an edit of a
-  file a route or a call is read from, it starts the frontend's reader.
+  file a frontend call is read from, it starts the frontend's reader.
 - ``stop`` (Stop) checks what the session changed since it started, committed
   or not, made by any tool. A ``broken`` reference sends the turn back
   (``decision: block``), once for each; anything less certain says nothing. A
@@ -1119,8 +1119,8 @@ def _read_after_edit(config: Config, root: Path, rel: str) -> None:
     # `hook_calls` would load the comparison, which an edit does not run.
     from stack_intel import read_ahead, route_judgement
 
-    if route_judgement.read_from(config, rel):
-        read_ahead.start(root, backend=True)
+    if route_judgement.compares(config) and route_judgement.call_read_from(config, rel):
+        read_ahead.start(root, backend=False)
 
 
 def stop(config: Config, session: Session) -> dict[str, Any] | None:

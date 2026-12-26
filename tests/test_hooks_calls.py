@@ -498,12 +498,12 @@ def test_a_reading_that_fails_does_not_lose_a_newer_ask(repo: Path, monkeypatch:
 @pytest.mark.parametrize(
     ("file", "old", "new", "asked"),
     [
-        pytest.param(MAIN_FILE, "return 2", "return 3", [True], id="backend"),
-        pytest.param(API_FILE, "exportCsv", "exportAssets", [True], id="frontend"),
+        pytest.param(MAIN_FILE, "return 2", "return 3", [], id="backend"),
+        pytest.param(API_FILE, "exportCsv", "exportAssets", [False], id="frontend"),
         pytest.param("docs/api.md", "#", "##", [], id="a-doc"),
     ],
 )
-def test_an_edit_of_what_calls_are_read_from_starts_a_reader(
+def test_an_edit_of_what_a_frontend_call_is_read_from_starts_a_reader(
     repo: Path, session: str, monkeypatch: pytest.MonkeyPatch, file: str, old: str, new: str, asked: list[bool]
 ) -> None:
     started: list[bool] = []

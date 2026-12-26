@@ -99,16 +99,6 @@ def call_read_from(config: Config, path: str) -> bool:
     return path.endswith((*TS_SUFFIXES, ".json")) and any(within(path, root) for root in map(posixpath.normpath, roots))
 
 
-def read_from(config: Config, path: str) -> bool:
-    """Whether a backend route or a frontend call is read from ``path`` and the two are compared."""
-    if not compares(config):
-        return False
-    backend = config.backend
-    assert backend is not None
-    source = posixpath.normpath(backend.source_dir)
-    return path == backend.lock or (path.endswith(PY_SUFFIXES) and within(path, source)) or call_read_from(config, path)
-
-
 def added_text(repo_root: Path, base: str, added: Sequence[str], backend: BackendConfig) -> str:
     """The lines the change adds to what a mount could read: the backend's own modules and config
     files, the ``added`` ones whole.
