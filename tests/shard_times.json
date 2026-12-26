@@ -419,7 +419,7 @@
 "tests/test_doc_focus.py::test_a_reference_that_reads_a_table_the_report_was_not_given_fails_the_report[docs/forms.md-43-None]": 0.2,
 "tests/test_doc_focus.py::test_a_reference_that_reads_a_table_the_report_was_not_given_fails_the_report[docs/forms.md-6-routes]": 0.2,
 "tests/test_doc_focus.py::test_a_reference_that_reads_a_table_the_report_was_not_given_fails_the_report[docs/forms.md-7-routes]": 0.2,
-"tests/test_doc_focus.py::test_a_report_without_route_refs_builds_no_backend_model_and_resolves_everything_else": 0.3,
+"tests/test_doc_focus.py::test_a_report_without_route_references_builds_no_backend_model_and_resolves_everything_else": 0.3,
 "tests/test_doc_focus.py::test_a_whole_doc_report_refuses_the_same_way": 0.2,
 "tests/test_doc_focus.py::test_each_line_of_a_doc_gets_the_links_and_what_the_full_report_gives_that_line[.claude/settings.json]": 0.4,
 "tests/test_doc_focus.py::test_each_line_of_a_doc_gets_the_links_and_what_the_full_report_gives_that_line[AGENTS.md]": 0.3,

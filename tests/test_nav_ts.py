@@ -921,14 +921,14 @@ def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_che
         assert reason in text, text
 
 
+# Each cut-off sequence is counted differently by the compiler's own decoder, so what follows would not fit.
+_SHIFTING = b"// " + b"\xe2\x82" * 20 + b"\n"
 _BAD = "export function bad() { return s; }\nbad();\n"
 _UNPROVEN = {
     "invalid-bytes": (b'const s = "\xc3\x28"; ', "src/bad.ts", "is not in UTF-8"),
     # The compiler counts a cut-off sequence its own way, which moved the definition off its line.
     "cut-off-sequences-above": (b'const s = "\xe2\x82\xe2\x82";\n', "src/bad.ts", "is not in UTF-8"),
     "gbk-above": ("// \u4e2d\u6587\nconst s = 1;\n".encode("gbk"), "src/bad.ts", "is not in UTF-8"),
-    # Long enough that a count of its own would put the definition off its line.
-    "long-gbk-above": (("// " + "\u4e2d\u6587" * 20 + "\n").encode("gbk") * 5, "src/bad.ts", "is not in UTF-8"),
     "asked-inside": (b'const s = "\xc3\x28";\n', "src/bad.ts:3", "is not in UTF-8"),
     "syntax-error": (b"const s = 1; function (:\n", "src/bad.ts", "has a syntax error"),
 }
@@ -961,8 +961,7 @@ def test_a_definition_asked_for_through_a_link_says_why(fresh: Callable[..., Pat
 # The file that names the owner spells nothing of the method, and the compiler reads it all the same.
 _OWNER_UNSPELLED: dict[str, str | bytes] = {
     "src/base.ts": "export class Base { save(): void {} }\n",
-    "src/own.ts": ("// " + "\u4e2d\u6587" * 20 + "\n").encode("gbk") * 5
-    + b"import { Base } from './base';\nexport class Own extends Base {}\n",
+    "src/own.ts": _SHIFTING * 3 + b"import { Base } from './base';\nexport class Own extends Base {}\n",
     "src/go.ts": "import { Own } from './own';\nnew Own().save();\n",
 }
 

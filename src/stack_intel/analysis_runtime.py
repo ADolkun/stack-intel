@@ -81,7 +81,7 @@ if TYPE_CHECKING:
     from stack_intel.agent_files import AgentReport
     from stack_intel.app_routes import CapturedApp
     from stack_intel.backend_model import BackendModel
-    from stack_intel.doc_refs import DocIndex
+    from stack_intel.doc_refs import DocIndex, Loaded
     from stack_intel.doc_report import DocReport
     from stack_intel.doc_rules import DocRefsConfig
     from stack_intel.jsx_usage import JsxUsage
@@ -2353,7 +2353,7 @@ class AnalysisRuntime:
         lines: Mapping[str, Sequence[range]] | None = None,
         whole_reads: bool = False,
         prose_commands: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2407,10 +2407,11 @@ class AnalysisRuntime:
         that fails, or a stale captured table, reaches the caller as it does
         without ``lines``.
 
-        ``route_refs=False`` (with ``docs``) leaves out the route mentions and
-        ``routes`` regions, so the routes are not read (unless ``whole_reads``)
-        and the backend model is not built for them; every other reference is
-        resolved as without it.
+        ``wanted`` (with ``docs``; None: every reference) leaves references out
+        (`DocIndex.report`). Without ``wanted.routes`` the routes are not read
+        (unless ``whole_reads``) and the backend model is not built for them;
+        without ``wanted.symbols`` neither the symbol table (unless
+        ``symbols`` or ``whole_reads``) nor the code words are read for them.
 
         ``hints=False`` leaves out the search for the commit that removed a
         name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
@@ -2425,11 +2426,13 @@ class AnalysisRuntime:
         """
         if lines is not None and docs is None:
             raise ValueError("lines needs the docs it focuses")
-        if not route_refs and docs is None:
-            raise ValueError("route_refs=False needs the docs it leaves the route references out of")
+        if wanted is not None and docs is None:
+            raise ValueError("wanted needs the docs it leaves references out of")
         with self._lock, one_listing():
             from stack_intel import agent_files, agent_json, doc_refs
 
+            if wanted is None:
+                wanted = doc_refs.EVERYTHING
             config = self.config("doc_refs")
             files = self._repo_files("doc_refs")
             with self._step("doc_refs", STEP_READ_DOC_CONFIG):
@@ -2458,7 +2461,7 @@ class AnalysisRuntime:
                 else (
                     index.needs(files, doc_config, only, None)
                     if whole_reads
-                    else index.needs(files, doc_config, only, lines, route_refs=route_refs)
+                    else index.needs(files, doc_config, only, lines, wanted=wanted)
                 )
             )
             needs_symbols = needs_symbols or symbols
@@ -2514,7 +2517,7 @@ class AnalysisRuntime:
                         hints=hints,
                         index_problems=list(dict.fromkeys(p for p in symbol_problems if kept(p.file))),
                         prose_commands=prose_commands,
-                        route_refs=route_refs,
+                        wanted=wanted,
                         frontend_cause=None if unindexed is None else (unindexed.message, unindexed.fix),
                     )
                 except RepoFilesError as exc:

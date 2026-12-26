@@ -26,11 +26,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - Most git calls start without a fork, so a command that runs many, a hook above all, waits less on a busy machine (#442).
 - A docs check right after an edit keeps the routes it built, so the next check of the same files does not build them again (#442).
 - `doc-impact` and the hooks keep the routes of the base they compare with, so one base is analyzed once (#442).
+- A hook reads no symbol index when the change removed no definition and wrote no line of a doc (#442).
 
 ### Fixed
 
 - `refs` on a TypeScript name defined in a file that is not in UTF-8 says so and asks to save it as UTF-8, also where `at=` names a line of that file, where it said the helper did not prove the definition and left nothing to do ([#505](https://github.com/ADolkun/stack-intel/issues/505)). It also proves a name that a file in another encoding imports under another name, listing that file's sites as not checked, where it answered that the sites did not add up.
 - A TypeScript file that starts with two byte order marks no longer gives a call with the wrong column and callee, or a `refs` answer that proves nothing ([#506](https://github.com/ADolkun/stack-intel/issues/506)).
+- A TypeScript file that starts with two byte order marks no longer gives a call with the wrong column and callee, a component or declaration a column early with its name cut, or, where the file spells the name asked, a `refs` answer that proves nothing ([#506](https://github.com/ADolkun/stack-intel/issues/506)).
 - A call after bytes that are not valid UTF-8 is reported at the column an editor shows and with its own callee, where both could be a few characters off and `verify call-sites` flagged the row ([#433](https://github.com/ADolkun/stack-intel/issues/433)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
@@ -137,6 +139,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A segment with a `path` param and more, such as `{p:path}-{q}`, is no longer matched `exact` by any hole, which hid the routes after it ([#483](https://github.com/ADolkun/stack-intel/issues/483)). A hole that must hold the segment's own separator, as in `/f/${h}.json` on `/f/{a}-{b}`, now reaches it as `possible`.
 - `doc-impact` listed a mention the change itself wrote as `signature changed`, a new definition as a changed one, and a bare route prefix as changed on every change under it, which it now does only where the routes at the base cannot be read, as with a captured table (#445, #444).
 - `route-check` printed nothing when it lost no call, which could not be told from doing nothing. It says what it compared (#446).
+- A call after bytes that are not valid UTF-8 is reported at the column an editor shows and with its own callee, where both could be a few characters off and `verify call-sites` flagged the row ([#433](https://github.com/ADolkun/stack-intel/issues/433)).
+- A plugin that only `.claude-plugin/marketplace.json` declares is read from its `source` folder for a `${CLAUDE_PLUGIN_ROOT}/` link. It was read from the outer plugin's folder, so a link to a file that exists was reported as broken, and a link to a file only the outer plugin holds passed ([#457](https://github.com/ADolkun/stack-intel/issues/457)).
+- A call with a hole reaches a route such as `/f/{p:path}.json` over several URL segments, as `/f/a/${n}.json` does; it was reported as having no route ([#489](https://github.com/ADolkun/stack-intel/issues/489)).
 
 ## 0.3.0rc11 - 2026-12-25
 

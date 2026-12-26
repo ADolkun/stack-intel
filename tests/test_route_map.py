@@ -1295,17 +1295,21 @@ def test_a_call_after_bytes_that_are_not_utf8_is_where_python_reads_it(scan_tree
     assert (call["column"], call["callee"]) == (read.index("apiJson") + 1, "apiJson")
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize(
+    ("encoding", "before"),
+    [("utf-8", ""), ("utf-16", ""), ("utf-16", "/* \ud800 */ ")],
+    ids=["utf-8", "utf-16", "utf-16-lone-surrogate"],
+)
 def test_a_call_after_two_byte_order_marks_has_its_own_column_and_callee(
-    scan_tree: Callable[..., Scan], encoding: str
+    scan_tree: Callable[..., Scan], encoding: str, before: str
 ) -> None:
-    line = 'import { apiJson } from "@/lib/api"; apiJson("/x");\n'
+    line = before + 'import { apiJson } from "@/lib/api"; apiJson("/x");\n'
     mark = b"\xef\xbb\xbf" if encoding == "utf-8" else b""
     # The UTF-16 codec writes one mark itself.
-    source = mark + ("\ufeff" + line).encode(encoding)
+    source = mark + ("\ufeff" + line).encode(encoding, "surrogatepass")
     scan = scan_tree(base_tree(EXPORTED_CLIENTS, **{"app/marks.ts": source}))
     [call] = scan.at("app/marks.ts", 1)
-    read = source.decode("utf-8-sig" if encoding == "utf-8" else encoding)
+    read = source.decode("utf-8-sig" if encoding == "utf-8" else encoding, "replace")
     assert (call["column"], call["callee"]) == (read.index('apiJson("') + 1, "apiJson")
 
 

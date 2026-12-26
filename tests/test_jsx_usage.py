@@ -555,6 +555,7 @@ EDGES = {
     "edges/named_in_memo.tsx": "export const X11 = React.memo(function Inner11() {\n  return <A11 />;\n});\n",
     "edges/astral.tsx": "const s = '\U0001f600\U0001f600'; const \u00dc14 = () => <\u00dcn\u00ef14 />;\n",
     "edges/bom.tsx": "\ufeff<A16 />;\n",
+    "edges/double_bom.tsx": "\ufeff\ufeff<A25 />;\n",
     "edges/u2028.tsx": "const s17 = 'a\u2028b';\nconst X17 = () => <A17 />;\n",
     "edges/dynamic_loading.tsx": "const Map18 = dynamic(() => import('./m'), { loading: () => <Spin18 /> });\n",
     "edges/class_field.tsx": "function Outer20() {\n  class K { renderIt = () => <A20 />; }\n}\n",
@@ -693,6 +694,7 @@ def test_jsx_fixtures_equal_the_typescript_oracle(jsx_tree: JsxTree, tmp_path: P
         ("edges/named_in_memo.tsx", "A11", (2, 10, "Inner11")),
         ("edges/astral.tsx", "\u00dcn\u00ef14", (1, 35, "\u00dc14")),
         ("edges/bom.tsx", "A16", (1, 1, None)),
+        ("edges/double_bom.tsx", "A25", (1, 2, None)),
         # U+2028 inside a string does not end the line, as in editors and rg.
         ("edges/u2028.tsx", "A17", (2, 19, "X17")),
         ("edges/dynamic_loading.tsx", "Spin18", (1, 61, None)),
