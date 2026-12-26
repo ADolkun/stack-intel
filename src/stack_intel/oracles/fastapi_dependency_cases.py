@@ -1456,3 +1456,74 @@ DEPENDENCY_CASES["d31"] = _case(
     },
     allow=frozenset({"unresolved_dependency"}),
 )
+
+
+# d32_generic_base: a base written with its type arguments is still the class.
+DEPENDENCY_CASES["d32"] = _case(
+    "d32",
+    {
+        "main.py": """
+            from dataclasses import dataclass
+            from typing import Generic, NamedTuple, TypeVar
+            from fastapi import Depends, FastAPI
+            from APP_PKG.deps import get_db, get_user
+            app = FastAPI()
+            T = TypeVar("T")
+
+            class Repo(Generic[T]):
+                def __init__(self, db=Depends(get_db)):
+                    self.db = db
+
+            class UserRepo(Repo[int]):
+                pass
+
+            @dataclass
+            class Record(Generic[T]):
+                user: str = Depends(get_user)
+
+            @dataclass
+            class UserRecord(Record[int]):
+                db: str = Depends(get_db)
+
+            class Row(NamedTuple):
+                db: str = Depends(get_db)
+
+            class SubRow(Row):
+                pass
+
+            class Base:
+                def __init__(self, user=Depends(get_user)):
+                    self.user = user
+
+            class Mixin(Base, Generic[T]):
+                pass
+
+            class Concrete(Base):
+                def __init__(self, db=Depends(get_db)):
+                    self.db = db
+
+            class Service(Mixin[int], Concrete):
+                pass
+
+            @app.get("/row")
+            def row(found: Row = Depends(Row)):
+                return None
+
+            @app.get("/subrow")
+            def subrow(found: SubRow = Depends(SubRow)):
+                return None
+
+            @app.get("/diamond")
+            def diamond(found: Service = Depends(Service)):
+                return None
+
+            @app.get("/repo")
+            def repo(found: UserRepo = Depends(UserRepo)):
+                return None
+
+            @app.get("/record")
+            def record(found: UserRecord = Depends(UserRecord)):
+                return None
+            """,
+    },
+)

@@ -1615,3 +1615,104 @@ def test_a_class_whose_signature_is_not_its_init_is_reported(
     a = analyze({"pkg/a.py": "from fastapi import Depends\n" + source + "def f(k=Depends(K)):\n    pass\n"})
     a.params("pkg.a", "f")
     assert [p[0] for p in a.problems()] == (["unresolved_dependency"] if form in READ_ELSEWHERE else [])
+
+
+UNDER_A_GENERIC_BASE: dict[str, tuple[str, list[str], list[str]]] = {
+    "a nested dataclass named like its base": (
+        (
+            "@dataclass\nclass Q(Generic[T]):\n    db: str = Depends(get_db)\n"
+            "class Outer:\n    @dataclass\n    class Q(Q[int]):\n        user: str = Depends(get_user)\n"
+        ),
+        ["get_user"],
+        [],
+    ),
+    "a nested class named like its base": (
+        (
+            "class Q(Generic[T]):\n    def __init__(self, db=Depends(get_db)):\n        pass\n"
+            "class Outer:\n    class Q(Q[int]):\n        pass\n"
+        ),
+        [],
+        [],
+    ),
+    "a decorated base beside a plain one": (
+        (
+            "def register(c):\n    return c\n@register\nclass Tagged(Generic[T]):\n    pass\n"
+            "class Service:\n    def __init__(self, db=Depends(get_db)):\n        pass\n"
+            "class K(Tagged[int], Service):\n    pass\n"
+        ),
+        ["get_db"],
+        [],
+    ),
+    "a decorated base of a dataclass": (
+        (
+            "def register(c):\n    return c\n@register\nclass Tagged(Generic[T]):\n    pass\n"
+            "@dataclass\nclass K(Tagged[int]):\n    db: str = Depends(get_db)\n"
+        ),
+        ["get_db"],
+        ["unresolved_dependency"],
+    ),
+    "a diamond one level down": (
+        (
+            "class Base:\n    def __init__(self, a=Depends(get_user)):\n        pass\n"
+            "class Mixin(Base, Generic[T]):\n    pass\nclass Middle(Mixin[int]):\n    pass\n"
+            "class Concrete(Base):\n    def __init__(self, b=Depends(get_db)):\n        pass\n"
+            "class K(Middle, Concrete):\n    pass\n"
+        ),
+        ["get_db"],
+        [],
+    ),
+    "two nested classes that find each other": (
+        (
+            "@dataclass\nclass Q(Generic[T]):\n    db: str = Depends(get_db)\n"
+            "class Outer:\n    @dataclass\n    class A(Q[int]):\n        pass\n"
+            "    @dataclass\n    class Q(A):\n        pass\n"
+        ),
+        [],
+        [],
+    ),
+    "a NamedTuple replaced by __new__": (
+        ("class Row(NamedTuple):\n    db: str = Depends(get_db)\nclass K(Row):\n    def __new__(cls):\n        pass\n"),
+        [],
+        [],
+    ),
+    "a runtime_checkable protocol": (
+        (
+            "@runtime_checkable\nclass HasId(Protocol[T]):\n    id: int\n"
+            "@dataclass\nclass K(HasId[int]):\n    db: str = Depends(get_db)\n"
+        ),
+        ["get_db"],
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(UNDER_A_GENERIC_BASE))
+def test_a_base_with_type_arguments_takes_nothing_away(
+    analyze: Callable[[Mapping[str, str]], Analysis], form: str
+) -> None:
+    source, deps, problems = UNDER_A_GENERIC_BASE[form]
+    head = (
+        "from dataclasses import dataclass\nfrom typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable\nfrom fastapi import Depends\n"
+        "T = TypeVar('T')\ndef get_db():\n    pass\ndef get_user():\n    pass\n"
+    )
+    # In ``Outer``'s own body, ``Q`` is the nested class.
+    scope = "    " if "class Outer" in source else ""
+    named = "Q" if scope else "K"
+    handler = f"{scope}def f(k=Depends({named})):\n{scope}    pass\n"
+    a = analyze({"pkg/a.py": head + source + handler})
+    (use,) = a.params("pkg.a", "f")
+    assert [sub.target.name for sub in a.resolver.sub_deps(use.target)] == deps
+    assert [p[0] for p in a.problems()] == problems
+
+
+def test_a_member_asked_again_while_it_is_searched_for_ends(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
+    """In ``V2``, ``Filters.Base`` names a member of the class being given that base."""
+    source = (
+        "from typing import Generic, TypeVar\nfrom fastapi import Depends\nT = TypeVar('T')\n"
+        "class Filters:\n    class Base(Generic[T]):\n        def __init__(self, a=1):\n            pass\n"
+        "class V2:\n    class Filters(Filters.Base[int]):\n        pass\n"
+        "class K(V2.Filters):\n    pass\ndef f(k=Depends(K)):\n    pass\n"
+    )
+    a = analyze({"pkg/a.py": source})
+    (use,) = a.params("pkg.a", "f")
+    assert a.resolver.sub_deps(use.target) == []
