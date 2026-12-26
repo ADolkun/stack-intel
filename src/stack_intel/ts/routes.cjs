@@ -975,13 +975,8 @@ class RoutesAnalyzer {
 
   async resolveAlias(sym) {
     if (sym && sym.flags & this.ts.SymbolFlags.Alias) {
-      try {
-        const target = await this.checker.getAliasedSymbol(sym);
-        if (target && (await target.declarationNodes()).length) return target;
-      } catch {
-        return null;
-      }
-      return null;
+      const target = await this.checker.getAliasedSymbol(sym);
+      return target && (await target.declarationNodes()).length ? target : null;
     }
     return sym;
   }
