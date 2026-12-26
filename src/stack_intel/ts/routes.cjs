@@ -12112,8 +12112,7 @@ class RoutesAnalyzer {
     let target = this.propFlowTarget(fn);
     const helper = target === null;
     if (helper) {
-      // A configured client's own request is listed at its callers already.
-      const decl = whole && asked && !(await this.isInReadClient(asked.at, asked.url)) && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
+      const decl = whole && asked && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
       if (!decl) return null;
       target = { name: decl.name.text, key: decl.name.text };
     }
@@ -12129,6 +12128,8 @@ class RoutesAnalyzer {
     let omitted = false;
     for (const site of await this.sitesOf(fn, key)) {
       if (site.src.isTest && !src.isTest) continue;
+      // A configured client's call is listed where it is written, under whatever name it has there.
+      if (helper && (await this.isClientsUrl(site, index, propPath))) continue;
       // The parameter's default applies at a site that omits it.
       if (await this.collectSiteValue(site, index, propPath, name, acc, unreadable) === "omitted") omitted = true;
     }
@@ -12234,6 +12235,14 @@ class RoutesAnalyzer {
     if (isComponentName(name) || HOOK_NAME_RE.test(name || "")) return { name, key: name };
     if (name !== "default" || !containsJsxOutsideNestedFunctions(ts, ts.bodyOf(fn))) return null;
     return { name: "the default export", key: this.defaultKey(fn.getSourceFile().fileName) };
+  }
+
+  async isClientsUrl(site, index, propPath) {
+    const known = site.kind === "call" && (await this.knownClientCall(site.node));
+    if (!known || known.spec === UNRESOLVED) return false;
+    const url = await this.requestUrl(site.node, known.spec, known.verb);
+    const value = await this.siteValue(site, index, propPath);
+    return Boolean(url && value) && url.expr === value.expr;
   }
 
   // Adds one site's literal values to `acc`; "omitted" when the site does not pass the value.
