@@ -437,3 +437,20 @@ def test_a_record_git_ignores_names_the_newer_launchers_doc_sync(tmp_path: Path,
     code, _, err = sync(root)
     assert code == 0
     assert generated_record.ignored_note("run uvx stack-intel==0.4.0 doc-sync") in err
+
+
+def test_the_first_protocol_class_is_a_note_and_never_fails_the_docs_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_repo(tmp_path, {"pkg/a.py": "def run():\n    return 1\n"})
+    commit(root)
+    sync(root)
+    assert "protocol_implementers" not in (root / "AGENTS.md").read_text()
+    commit(root)
+    (root / "pkg/b.py").write_text("from typing import Protocol\n\n\nclass Store(Protocol):\n    pass\n")
+    commit(root)
+    code, out, err = doc_check(root, capsys)
+    assert (code, out) == (0, "")
+    assert f"AGENTS.md:3: {NOTE}" in notes(err)
+    sync(root)
+    assert "protocol_implementers" in (root / "AGENTS.md").read_text()

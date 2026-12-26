@@ -146,11 +146,11 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "HEAD has more commits than the docs check reads for deleted paths, so it reads the history as cut off"
     ),
     "history_timeout": (
-        "git did not list the paths the history deleted in time, so the docs check reads the history as cut off"
+        "git did not list the deleted paths in time, so the docs check reads what it asked for as unknown"
     ),
     "history_unreadable": (
-        "git failed to count the commits or list the paths the history deleted, so the docs check reads the "
-        "history as cut off"
+        "git failed to count the commits or list the deleted paths, so the docs check reads what it asked for "
+        "as unknown"
     ),
     "unparsable_code_file": (
         "the docs check could not parse a code file, so it sees none of its definitions and reads its words as plain "
@@ -311,6 +311,23 @@ def hidden_under(gap: Mapping[str, Any]) -> str | None:
     """The path prefix the routes a gap may hide lie under, or None when it is not known."""
     named = gap.get("prefix") if gap.get("kind") in PREFIXED_KINDS else None
     return named if isinstance(named, str) else None
+
+
+def diagnostic_text(row: Mapping[str, Any], *, named: bool = True) -> str:
+    """A diagnostic's file, message and fix. ``named=False`` where the caller shows the file itself."""
+    file, fix = row.get("file"), row.get("fix")
+    message = strip_fix(str(row.get("message")), fix)
+    if named and file and str(file) not in message:
+        message = f"{file}: {message}"
+    return f"{message.removesuffix('.')}. Fix: {fix}" if fix else message
+
+
+def why_no_app(diagnostics: Iterable[Mapping[str, Any]], *, named: bool = True) -> str | None:
+    """Why the static analysis serves no route since ``backend.app`` did not resolve, and the fix."""
+    for row in diagnostics:
+        if row.get("kind") == "unresolved_app":
+            return diagnostic_text(row, named=named)
+    return None
 
 
 @dataclass(frozen=True)
@@ -575,6 +592,12 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
     content_lost = any(_field(p, "category") == "content_lost" for p in diagnostics)
     tail = "counts may be undercounts" if content_lost else "results may be imprecise"
     return f"⚠ INCOMPLETE — {', '.join(parts) or 'no diagnostics recorded'}; {tail}."
+
+
+def diagnostic_rows(diagnostics: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One indented line per diagnostic, naming its file, with its fix when it has one."""
+    # Each row is escaped here: callers join rows into one text.
+    return [printable(f"  [{row['kind']}] {diagnostic_text(row)}") for row in diagnostics]
 
 
 def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None = None) -> str:

@@ -18,6 +18,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - `doc-check` exits 2, not 0, when `[docs] scope` names files and matches none, such as after the docs moved, and the `docs-*` checks of `verify` could not run there; both said nothing was wrong over zero docs (#352).
+- `capture` and `verify library-capture` on an incomplete static analysis, such as an app factory or a file that does not parse, list each cause with its file and fix under the `INCOMPLETE` line, which alone named neither (#302).
+- A check no longer passes over an app that did not resolve, such as an app factory (`app = "app.main:create_app()"`), where no route is read: every `verify` check that needs the backend could not run, and says why with the fix (some passed over zero routes), `route-check` exits 2 instead of 0, and `doc-impact` notes `unresolved_app` instead of printing nothing (#301).
+- `route-check` exits 2, not 0, when the frontend was not analyzed, such as without TypeScript (#301). `route-check --pushed`, which the pre-push script runs, says `not checked` and exits 0 there, so such a machine can still push.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
@@ -46,6 +49,16 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - **A check can now fail where it passed.** A route mention whose path, as written, a route serves with another method (`PATCH` in the doc, `PUT` in the code) is a `method_differs` finding even where a router it could not read, such as a plugin mounted by a name from the environment, could serve the path. One such call used to make it `not_checked`. A mount the analysis sees (`app.mount("/", legacy)`, or in a helper the app is passed to) still does.
 - `doc-check` no longer looks complete when it left route mentions or `routes` tables unchecked because routes were not read: it says how many and why before the findings and in its summary (`init` says it too), and `--json` reports `complete: false` with `routes_not_checked`. The exit code does not change.
 - The own `fetch` of a configured client that has a `base_path`, behind a base that cannot be read or with the prefix added only where the path lacks it, is no longer listed as a call that matches every route under the prefix, which hid every uncalled route there; it stays an `unresolved_frontend_path` at the client (#320).
+- The routing block, both agent cards and the MCP server's instructions name `protocol_implementers` only in a
+  repository where a class names `Protocol` as a base. In one without, `doc-check` prints a note until `doc-sync`
+  writes the texts again; nothing fails.
+- `init` places the global `fetch` in the file that calls it most, as the route helper reads the calls, not at the first
+  word like it: a comment, a string, a method or a local `fetch` could be named as the client's line. A `fetch` with no
+  call read is not named (#334).
+- The Claude Code Stop hook no longer ends a turn with a line about `changed` references: it was shown only to the person, after the agent had stopped, and named docs that were often still right. `doc-impact` still lists them. A `broken` reference is sent back to the agent once; one already sent back is not repeated when a later one joins it ([#340](https://github.com/ADolkun/stack-intel/issues/340)).
+- **A check can now fail where it passed.** A rename or deletion that is not committed yet counts as history, so a sentence cue no longer hides the old path from `doc-check` and `doc-impact` until the commit ([#328](https://github.com/ADolkun/stack-intel/issues/328)).
+- **A check can now fail where it passed.** Where the checked root is a subfolder of the git repository, deleted paths are now read relative to that folder, so its own committed renames count as history, and a file the parent folder deleted no longer does.
+- **A check can now fail where it passed.** In a skill file, a `~/` path that `[docs.home_paths]` maps to a file the repository no longer has, but once had, is reported instead of being `not_checked` as another project's ([#327](https://github.com/ADolkun/stack-intel/issues/327)).
 
 ## 0.3.0rc11 - 2026-12-25
 

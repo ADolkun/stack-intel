@@ -8,11 +8,14 @@ import hashlib
 import json
 import re
 import shlex
+import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
 import pytest
+from fixture_repo import git_init, write
 
 from stack_intel import agent_card, cli, doc_regions, launcher
 from stack_intel.agent_card import (
@@ -27,6 +30,7 @@ from stack_intel.agent_card import (
     Provider,
 )
 from stack_intel.config import Config, ConfigError, parse_config
+from stack_intel.repo_files import list_repo_files
 
 BACKEND = 'root = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
 FRONTEND_TABLE = 'root = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
@@ -812,3 +816,48 @@ def test_the_block_gives_inits_launcher_its_unlocked_fallback(tools: str) -> Non
     fallback = "If uv finds no solution for `stack-intel[locked]`, use `uvx -p 3.15 stack-intel@latest`.\n"
     assert fallback in block("uvx -p 3.15 'stack-intel[locked]@latest'")
     assert "no solution" not in block("uv run stack-intel")
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("from typing import Protocol\n\n\nclass Store(Protocol):\n    pass\n", True),
+        ("import typing\n\n\nclass Store(\n    typing.Protocol[T],\n):\n    pass\n", True),
+        ('from typing import Protocol\n\n\nclass Fake:\n    """Not a Protocol."""\n', False),
+        ("def run():\n    return 1\n", False),
+        ("class Repo[T: int](Protocol):\n    pass\n", True),
+        ("class A[\n    T,\n](Protocol):\n    pass\n", True),
+        ("from typing import Protocol as P\n\n\nclass A(P):\n    pass\n", True),
+        ("import asyncio\n\n\nclass A(asyncio.Protocol):\n    pass\n", False),
+        ("from asyncio import Protocol\n\n\nclass A(Protocol):\n    pass\n", False),
+        ("class Protocol:\n    def (:\n", True),
+        ("from asyncio import Protocol as A\nfrom typing import Protocol\n\n\nclass B(Protocol):\n    pass\n", True),
+        ("from typing import Protocol\nfrom asyncio import Protocol as A\n\n\nclass B(A):\n    pass\n", False),
+    ],
+)
+def test_the_protocol_row_is_only_for_a_repository_with_a_protocol_class(
+    tmp_path: Path, source: str, *, found: bool
+) -> None:
+    write(tmp_path / "pkg/a.py", source)
+    write(tmp_path / "venv/b.py", "class Vendored(Protocol):\n    pass\n")
+    git_init(tmp_path)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    assert list_repo_files(tmp_path).has_protocols is found
+    cfg = config("docs-only")
+    for text in (
+        agent_card.render_routing(cfg, python=True, protocols=found),
+        agent_card.render_instructions(cfg, python=True, protocols=found),
+        agent_card.card_text(cfg, "session", python=True, protocols=found),
+        agent_card.card_text(cfg, "subagent", python=True, protocols=found),
+    ):
+        assert ("rotocol" in text) is found
+    assert agent_card.inputs(cfg, python=True) == agent_card.generated(cfg, python=True, protocols=found).inputs
+
+
+def test_the_protocol_scan_prints_no_warning_about_the_code_it_parses(tmp_path: Path) -> None:
+    write(tmp_path / "pkg/a.py", 'PATTERN = "\\d"\n\n\nclass Store(Protocol):\n    pass\n')
+    git_init(tmp_path)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    script = "import pathlib, sys\nfrom stack_intel import repo_files\nprint(repo_files.has_protocols(pathlib.Path(sys.argv[1])))\n"
+    ran = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, check=True)
+    assert (ran.stdout, ran.stderr) == ("True\n", "")

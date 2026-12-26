@@ -6,6 +6,7 @@ import ast
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -215,7 +216,7 @@ def test_a_code_edit_that_cannot_break_a_route_reads_no_routes(repo: Path, monke
     assert "render_page" in text
     assert reads == []
     stop(repo)
-    assert len(reads) == 1
+    assert reads == []
 
 
 @pytest.mark.parametrize(
@@ -406,39 +407,79 @@ def test_work_found_at_session_start_and_left_alone_is_not_reported(repo: Path) 
     assert stop(repo) is None
 
 
-def test_the_same_finding_set_is_not_blocked_twice(repo: Path) -> None:
+def test_a_finding_is_blocked_once_and_a_later_one_comes_alone(repo: Path) -> None:
     start(repo)
     _remove_render_page(repo)
     assert stop(repo) is not None
     _put(repo, "docs/other.md", "# Other\n\nAn unrelated edit.\n")
     assert stop(repo, active=True) is None
+    _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
+    later = stop(repo, active=True)
+    assert later is not None
+    assert "render_list" in later["reason"]
+    assert "render_page" not in later["reason"]
 
 
-def test_a_changed_signature_only_tells_the_user(repo: Path) -> None:
-    start(repo)
-    _put(
-        repo, "backend/svc/models.py", MODELS.replace("force: bool = False", "force: bool = False, quiet: bool = True")
-    )
-    out = stop(repo)
-    assert out is not None
-    assert "decision" not in out
-    message = out["systemMessage"]
-    assert "docs/api.md:3" in message
-    assert "\n" not in message
-    assert len(message) <= hooks.MESSAGE_CHARS
-
-
-def test_the_changed_message_runs_doc_impact_through_the_launcher(repo: Path) -> None:
-    _put(repo, ".stack-intel/config.toml", f'{CONFIG}\n[agents]\nlauncher = "uv run stack-intel"\n')
+@pytest.mark.parametrize("names", [[f"render_{n}" for n in range(10)], ["render_a"] * 5 + ["render_b"] * 5])
+@pytest.mark.parametrize("fix_the_named", [True, False], ids=["fixed", "left"])
+def test_findings_a_block_had_no_room_for_come_at_the_next_stop(
+    repo: Path, names: list[str], fix_the_named: bool
+) -> None:
+    _put(repo, "backend/svc/pages.py", "".join(f"def {name}():\n    return 1\n\n\n" for name in dict.fromkeys(names)))
+    lines = [f"`{name}()` draws one." for name in names]
+    _put(repo, "docs/pages.md", "\n".join(lines) + "\n")
     _commit(repo)
-    base = _git(repo, "rev-parse", "HEAD")[:12]
+    start(repo)
+    _put(repo, "backend/svc/pages.py", "")
+
+    def named(out: dict[str, Any] | None) -> set[int]:
+        assert out is not None
+        return {int(n) for n in re.findall(r"docs/pages\.md:(\d+):", out["reason"])}
+
+    first = named(stop(repo))
+    assert 0 < len(first) < len(names)
+    if fix_the_named:
+        _put(
+            repo, "docs/pages.md", "\n".join("Gone." if n in first else line for n, line in enumerate(lines, 1)) + "\n"
+        )
+    else:
+        _put(repo, "docs/other.md", "# Other\n\nAn unrelated edit.\n")
+    assert named(stop(repo, active=True)) == set(range(1, len(names) + 1)) - first
+
+
+def test_a_failed_analysis_keeps_what_was_told(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel.doc_impact import ImpactReport
+
+    start(repo)
+    _remove_render_page(repo)
+    assert stop(repo) is not None
+    failed = ImpactReport("base", None, limitations=({"kind": "analysis_unavailable"},))
+    with monkeypatch.context() as patched:
+        patched.setattr(hooks, "_analyze", lambda *_: failed)
+        _put(repo, "docs/other.md", "# Other\n\nAn unrelated edit.\n")
+        assert stop(repo) is None
+    _put(repo, "docs/other.md", "# Other\n\nAnother.\n")
+    assert stop(repo) is None
+
+
+def test_a_finding_fixed_and_then_broken_again_is_told_again(repo: Path) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    assert stop(repo) is not None
+    _put(repo, "backend/svc/models.py", MODELS)
+    assert stop(repo) is None
+    _remove_render_page(repo)
+    again = stop(repo)
+    assert again is not None
+    assert "render_page" in again["reason"]
+
+
+def test_a_changed_signature_says_nothing(repo: Path) -> None:
     start(repo)
     _put(
         repo, "backend/svc/models.py", MODELS.replace("force: bool = False", "force: bool = False, quiet: bool = True")
     )
-    out = stop(repo)
-    assert out is not None
-    assert out["systemMessage"].endswith(f" (`uv run stack-intel doc-impact --base {base}`)")
+    assert stop(repo) is None
 
 
 def test_a_launcher_with_braces_keeps_the_hooks_speaking(repo: Path) -> None:
@@ -455,26 +496,10 @@ def test_a_launcher_with_braces_keeps_the_hooks_speaking(repo: Path) -> None:
     assert "render_list" in out["reason"]
 
 
-def test_a_long_launcher_keeps_the_changed_message_in_its_budget(repo: Path) -> None:
-    launcher = "uv run --project " + "x" * 400 + " stack-intel"
-    _put(repo, ".stack-intel/config.toml", f'{CONFIG}\n[agents]\nlauncher = "{launcher}"\n')
-    _commit(repo)
-    start(repo)
-    _put(
-        repo, "backend/svc/models.py", MODELS.replace("force: bool = False", "force: bool = False, quiet: bool = True")
-    )
-    out = stop(repo)
-    assert out is not None
-    message = out["systemMessage"]
-    assert len(message) <= hooks.MESSAGE_CHARS
-    assert "docs/api.md:3" in message
-    assert message.endswith("` through [agents] launcher)")
-    assert "doc-impact --base" in message
-
-
 def test_the_more_line_names_the_command_as_given() -> None:
     lines = [f"- line {n}" for n in range(5)]
-    text = hooks._fit("head", lines, 3, 1_000, "${X:-stack-intel} doc-impact")
+    text, shown = hooks._fit("head", lines, 3, 1_000, "${X:-stack-intel} doc-impact")
+    assert shown == 1
     assert text.splitlines()[-1] == "- … 4 more: `${X:-stack-intel} doc-impact` lists them"
 
 
