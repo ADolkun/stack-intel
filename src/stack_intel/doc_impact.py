@@ -49,7 +49,7 @@ from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_under
 from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
-from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE
+from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE, why_no_app
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -581,9 +581,7 @@ class _Analysis:
         )
         self._note_captured_routes(stale)
         self.limitations.extend(
-            _note(
-                problem.kind, f"{problem.message}. Fix: {problem.fix}" if problem.fix else problem.message, problem.file
-            )
+            _note(problem.kind, why_no_app([problem.as_dict()]) or problem.message, problem.file)
             for problem in result.report.problems
             # Route mentions under an app that did not resolve are unchecked, not unaffected.
             if problem.kind in (UNTRACKED_CODE_FILE, "unresolved_app")
