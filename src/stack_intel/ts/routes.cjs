@@ -9618,7 +9618,10 @@ class RoutesAnalyzer {
     if (await this.isOwnExportOf(node, spec)) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
-    const use = spec !== UNRESOLVED && spec.kind === "instance" ? await this.instanceMemberUse(target) : null;
+    // `const { get } = m.default` takes the members from the access, not from the name `default` in it.
+    const access = this.isMemberAccess(node) ? parentThroughTransparent(this.ts, node.parent) : null;
+    const apart = access && this.ts.isVariableDeclaration(access.parent) && this.ts.isObjectBindingPattern(access.parent.name);
+    const use = spec !== UNRESOLVED && spec.kind === "instance" ? await this.instanceMemberUse(apart ? node.parent : target) : null;
     if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
       if (name.text === "default" && this.isOnlyTested(node.parent)) return;

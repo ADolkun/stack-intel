@@ -15238,6 +15238,37 @@ def test_a_request_member_taken_from_a_required_instance_is_reported(
     assert all(f"({NOT_CALLED})" in m for m in messages), scan.problems
 
 
+_IN_PLACE = "{ get(u) { return fetch(u); } }"
+_REQUIRED = 'const m = require("../lib/api.js");\n'
+# A request member taken apart from the client a module object holds: (module, use, how often it is said)
+HELD_MEMBERS = {
+    "of exports.default": (f"exports.default = {_IN_PLACE};\n", _REQUIRED + "const { get } = m.default;\n", 1),
+    "of a literal's default": (
+        f"module.exports = {{ default: {_IN_PLACE} }};\n",
+        _REQUIRED + "const { get } = m.default;\n",
+        1,
+    ),
+    "of a namespace's default": (
+        f"export default {_IN_PLACE};\n",
+        'import * as m from "../lib/api.js";\nconst { get } = m.default;\n',
+        1,
+    ),
+    "by the rest": (f"export default {_IN_PLACE};\n", _REQUIRED + "let { ...held } = m.default;\n", 1),
+    "no request member": (f"export default {_IN_PLACE};\n", _REQUIRED + "const { defaults } = m.default;\n", 0),
+}
+
+
+@pytest.mark.parametrize(("module", "use", "said"), HELD_MEMBERS.values(), ids=list(HELD_MEMBERS))
+def test_a_request_member_taken_from_the_client_a_module_holds_is_reported(
+    scan_tree: Callable[..., Scan], module: str, use: str, said: int
+) -> None:
+    spec = ClientSpec(kind="instance", module="frontend/lib/api.js", export="default", base_path="")
+    scan = scan_tree({"lib/api.js": module, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    messages = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert len(messages) == said, scan.problems
+    assert all(f"({NOT_CALLED})" in m for m in messages), scan.problems
+
+
 _SEND = "export const api = (u) => fetch(u);\n"
 _BARREL = 'export { api } from "./api.js";\n'
 _API = _shape_client("call", "lib/api.js", "api", url_arg=0)
