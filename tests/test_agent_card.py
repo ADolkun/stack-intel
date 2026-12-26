@@ -8,11 +8,13 @@ import hashlib
 import json
 import re
 import shlex
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
 import pytest
+from fixture_repo import git_init, write
 
 from stack_intel import agent_card, cli, doc_regions, launcher
 from stack_intel.agent_card import (
@@ -27,6 +29,7 @@ from stack_intel.agent_card import (
     Provider,
 )
 from stack_intel.config import Config, ConfigError, parse_config
+from stack_intel.repo_files import list_repo_files
 
 BACKEND = 'root = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n'
 FRONTEND_TABLE = 'root = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
@@ -812,3 +815,31 @@ def test_the_block_gives_inits_launcher_its_unlocked_fallback(tools: str) -> Non
     fallback = "If uv finds no solution for `stack-intel[locked]`, use `uvx -p 3.15 stack-intel@latest`.\n"
     assert fallback in block("uvx -p 3.15 'stack-intel[locked]@latest'")
     assert "no solution" not in block("uv run stack-intel")
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("from typing import Protocol\n\n\nclass Store(Protocol):\n    pass\n", True),
+        ("import typing\n\n\nclass Store(\n    typing.Protocol[T],\n):\n    pass\n", True),
+        ('from typing import Protocol\n\n\nclass Fake:\n    """Not a Protocol."""\n', False),
+        ("def run():\n    return 1\n", False),
+    ],
+)
+def test_the_protocol_row_is_only_for_a_repository_with_a_protocol_class(
+    tmp_path: Path, source: str, *, found: bool
+) -> None:
+    write(tmp_path / "pkg/a.py", source)
+    write(tmp_path / "venv/b.py", "class Vendored(Protocol):\n    pass\n")
+    git_init(tmp_path)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    assert list_repo_files(tmp_path).has_protocols is found
+    cfg = config("docs-only")
+    for text in (
+        agent_card.render_routing(cfg, python=True, protocols=found),
+        agent_card.render_instructions(cfg, python=True, protocols=found),
+        agent_card.card_text(cfg, "session", python=True, protocols=found),
+        agent_card.card_text(cfg, "subagent", python=True, protocols=found),
+    ):
+        assert ("rotocol" in text) is found
+    assert agent_card.inputs(cfg, python=True) == agent_card.generated(cfg, python=True, protocols=found).inputs

@@ -23,6 +23,7 @@ import contextvars
 import dataclasses
 import os
 import posixpath
+import re
 import subprocess
 import threading
 from collections import deque
@@ -38,12 +39,13 @@ from stack_intel.code_paths import (
     GIT_CREATIONFLAGS,
     GIT_ERRORS,
     GIT_TIMEOUT_S,
+    SKIP_DIRS,
     directories_of,
     git_environment,
     is_under,
 )
 from stack_intel.doc_rules import STAGE
-from stack_intel.file_reads import one_root_resolution
+from stack_intel.file_reads import one_root_resolution, read_regular_file
 from stack_intel.problems import Problem, limitation
 
 _GITLINK_MODE = "160000"
@@ -53,6 +55,9 @@ _RECURSE_STAGED_UNSUPPORTED = "unsupported mode"
 _FIX = "run inside a git checkout; in a container, `git config --global --add safe.directory <repo>`"
 
 # Ignore rules match case-sensitively here, as on CI's Linux checkout.
+# A `class` statement whose bases name Protocol (`Protocol`, `typing.Protocol[T]`). Text is enough: a match
+# in a string only keeps the routing row that would otherwise be shown anyway.
+_PROTOCOL_CLASS = re.compile(rb"^[ \t]*class[ \t]+\w+[^(:\n]*\([^)]*?\bProtocol\b", re.MULTILINE)
 _CASE_SENSITIVE = ("-c", "core.ignorecase=false")
 # Every command this module runs. Callers name one, so no argv a caller builds
 # ever reaches `subprocess.run`.
@@ -206,6 +211,18 @@ class RepoFiles:
         """
         prefixes = tuple(f"{path}/" for path in self.submodules)
         return any(rel.endswith(".py") and not rel.startswith(prefixes) for rel in self.tracked)
+
+    @property
+    def has_protocols(self) -> bool:
+        """A class of a tracked ``.py`` file, as ``has_python`` counts them, that names ``Protocol`` as a base."""
+        prefixes = tuple(f"{path}/" for path in self.submodules)
+        return any(
+            rel.endswith(".py")
+            and not rel.startswith(prefixes)
+            and SKIP_DIRS.isdisjoint(rel.split("/")[:-1])
+            and _declares_protocol(self.repo_root, rel)
+            for rel in sorted(self.tracked)
+        )
 
     def on_disk(self, path: str) -> bool:
         """Something is at ``path`` in the work tree, whether git lists it or not. Raises ``OSError`` or ``ValueError``
@@ -455,6 +472,22 @@ def one_listing() -> Generator[None]:
             yield
     finally:
         _one_listing.reset(token)
+
+
+def _declares_protocol(repo_root: Path, rel: str) -> bool:
+    try:
+        data = read_regular_file(repo_root / rel, repo_root)
+    except OSError:
+        return False
+    return _PROTOCOL_CLASS.search(data) is not None
+
+
+def has_protocols(repo_root: Path) -> bool | None:
+    """`RepoFiles.has_protocols` of the checkout; None when it cannot be listed."""
+    try:
+        return list_repo_files(repo_root).has_protocols
+    except RepoFilesError:
+        return None
 
 
 def has_python(repo_root: Path) -> bool | None:
