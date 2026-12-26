@@ -15263,18 +15263,17 @@ def _api_of(body: str, head: str = _LOAD) -> str:
     return _ORIGIN_CONST + head + f"export function api(path, body) {{ {body} }}\n"
 
 
-# A client that requests behind an origin and also hands the URL to a call the scan does not read, in itself or in a
-# helper: what it sends is not known.
+def _method_of_api(scan_tree: Callable[..., Scan], wrapper: str) -> tuple[Scan, list[str]]:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a', { x: 1 });\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    return scan, [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
+
+
+# A client, or a helper of it, that requests behind an origin and also hands the URL to a call the scan does not read.
+# Without the origin the request is not found, so what is sent is not known, and reading the origin keeps that.
 SECOND_SENDERS = {
-    "ajax-beside-a-helper": _api_of(
-        "if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return load(path);"
-    ),
-    "ajax-with-a-type": _api_of(
-        "if (body) return $.ajax({ url: API + path, type: 'POST', data: body }); return load(path);"
-    ),
-    "ajax-beside-a-request": _api_of(
-        "if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return fetch(API + path);", ""
-    ),
+    "ajax": _api_of("if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return load(path);"),
     "ajax-options-in-a-const": _api_of(
         "const o = { url: API + path, method: 'POST', data: body }; if (body) return $.ajax(o); return load(path);"
     ),
@@ -15283,33 +15282,32 @@ SECOND_SENDERS = {
         "async function send(u, data) { if (data) return $.post(API + u, data); return fetch(API + u); }\n",
     ),
     "a-beacon": _api_of("if (body) return navigator.sendBeacon(API + path, body); return load(path);"),
-    "a-beacon-beside-a-request": _api_of(
-        "if (body) return navigator.sendBeacon(API + path, body); return fetch(API + path);", ""
-    ),
-    "umi": _api_of("if (body) return request.post(API + path, { data: body }); return load(path);", _UMI + _LOAD),
-    "umi-beside-a-request": _api_of(
-        "if (body) return request.post(API + path, { data: body }); return fetch(API + path);", _UMI
-    ),
     "umi-in-the-helper": _api_of(
         "return send(path, body);",
         _UMI + "function send(u, d) { if (d) return request.post(API + u, { data: d }); return fetch(API + u); }\n",
     ),
-    "a-helper-that-sends-with-another": _api_of(
-        "if (body) return post(API + path, body); return fetch(API + path);",
-        "const post = (u, b) => $.ajax({ url: u, method: 'POST', data: b });\n",
-    ),
-    "a-helper-that-also-passes-it-on": _api_of(
-        "return send(API + path, body);",
-        "function send(u, d) { if (d) $.post(u, d); return fetch(u, d); }\n",
-    ),
-    "an-origin-handed-to-the-helper": _api_of(
-        "if (body) return $.post(path, body); return send(API + path);", "const send = (u) => fetch(u);\n"
-    ),
-    "an-encoded-url": _api_of("if (body) return $.post(API + encodeURI(path), body); return load(path);"),
-    "an-encoded-url-to-axios": _api_of(
-        "if (body) return axios.post(API + encodeURI(path), body); return load(path);",
-        "import axios from 'axios';\n" + _LOAD,
-    ),
+}
+# Calls that name the URL their own way: `url` is the URL, `path` the part behind the origin.
+_OWN_WAYS = {
+    "tus": "new tus.Upload(body, {{ endpoint: {url} }})",
+    "a-uri": "request({{ uri: {url}, method: 'POST' }})",
+    "a-path": "send({{ path: {path}, method: 'POST' }})",
+    "a-worker": "worker.postMessage({{ url: {url}, method: 'POST' }})",
+    "a-match": "client.match({url}, {{ method: 'POST' }})",
+    "an-uploader": "new Uploader({{ url: {url}, method: 'POST' }})",
+}
+SECOND_SENDERS |= {
+    f"{name}-in-the-client": _api_of(
+        f"if (body) return {way.format(url='API + path', path='path')}; return load(path);"
+    )
+    for name, way in _OWN_WAYS.items()
+}
+SECOND_SENDERS |= {
+    f"{name}-in-the-helper": _api_of(
+        "return upload(path, body);",
+        f"function upload(u, body) {{ if (body) return {way.format(url='API + u', path='u')}; return fetch(API + u); }}\n",
+    )
+    for name, way in _OWN_WAYS.items()
 }
 
 
@@ -15317,35 +15315,56 @@ SECOND_SENDERS = {
 def test_a_second_sender_beside_a_request_behind_an_origin_is_unknown(
     scan_tree: Callable[..., Scan], wrapper: str
 ) -> None:
-    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
-    use = "import { api } from '../lib/api.js';\napi('/a', { x: 1 });\n"
-    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
-    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
+    scan, methods = _method_of_api(scan_tree, wrapper)
+    assert methods == ["UNKNOWN"], scan.problems
     said = [p.message for p in scan.problems if p.message.startswith("api call:")]
     assert len(said) == 1, scan.problems
     assert "at frontend/lib/api.js:" in said[0], said
 
 
-# Calls that take the URL and send nothing beside the request behind an origin.
-NO_SECOND_SENDER = {
-    "a-log": _api_of("console.log('get', path); return load(path);"),
-    "tests-of-the-url": _api_of(
-        "if (path.startsWith('/x') || ['/y'].includes(path)) throw new Error(path); return load(path);"
+# Reading an origin never turns UNKNOWN into a method: each answers as it does without reading one. A helper that
+# requests behind an origin is not found so. A request of the client's own stands whatever else takes the URL, and so does
+# one through a helper beside an object with no `method`, the init handed on, or an `axios` request.
+AS_WITHOUT_THE_ORIGIN = {
+    "a-helper-and-a-log": (_api_of("console.log('get', path); return load(path);"), "UNKNOWN"),
+    "a-helper-and-tests-of-the-url": (
+        _api_of("if (path.startsWith('/x')) throw new Error(path); return load(path);"),
+        "UNKNOWN",
     ),
-    "a-function-that-builds-it": _api_of("return fetch(API + clean(path));", "const clean = (u) => u;\n"),
-    "encoded": _api_of("return fetch(encodeURI(API + path));", ""),
-    "a-second-read-request": _api_of("if (body) return load(path); return fetch(API + path);"),
+    "a-function-that-builds-it": (
+        _api_of("return fetch(API + clean(path));", "const clean = (u) => u;\n"),
+        "GET",
+    ),
+    "encoded": (_api_of("return fetch(encodeURI(API + path));", ""), "GET"),
+    "an-object-that-names-its-method-type": (
+        _api_of("if (body) return $.ajax({ url: API + path, type: 'POST', data: body }); return load(path);"),
+        "GET",
+    ),
+    "an-object-with-no-method": (
+        _api_of("if (body) return request.post(API + path, { data: body }); return load(path);", _UMI + _LOAD),
+        "GET",
+    ),
+    "the-init-handed-on": (_api_of("if (body) return $.post(API + encodeURI(path), body); return load(path);"), "GET"),
+    "an-axios-request": (
+        _api_of(
+            "if (body) return axios.post(API + encodeURI(path), body); return load(path);",
+            "import axios from 'axios';\n" + _LOAD,
+        ),
+        "GET",
+    ),
+    "a-post-beside-a-request-of-its-own": (
+        _api_of("if (body) return $.post(API + path, body); return fetch(API + path);", ""),
+        "GET",
+    ),
 }
 
 
-@pytest.mark.parametrize("wrapper", NO_SECOND_SENDER.values(), ids=NO_SECOND_SENDER)
-def test_a_call_that_sends_nothing_leaves_the_method_behind_an_origin(
-    scan_tree: Callable[..., Scan], wrapper: str
+@pytest.mark.parametrize(("wrapper", "method"), AS_WITHOUT_THE_ORIGIN.values(), ids=AS_WITHOUT_THE_ORIGIN)
+def test_reading_an_origin_only_makes_a_method_stricter(
+    scan_tree: Callable[..., Scan], wrapper: str, method: str
 ) -> None:
-    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
-    use = "import { api } from '../lib/api.js';\napi('/a');\n"
-    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
-    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["GET"], scan.problems
+    scan, methods = _method_of_api(scan_tree, wrapper)
+    assert methods == [method], scan.problems
 
 
 # A test that asks whether there is an init, joined with one of its method, is read along each caller's branch.
