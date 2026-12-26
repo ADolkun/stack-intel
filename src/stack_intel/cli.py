@@ -322,6 +322,9 @@ def _run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 0
+        if handler is not None and args.command == "doc-check" and args.pushed:
+            # The config to read is the pushed commit's: the work tree's may be half edited.
+            return handler.run_pushed(args, repo_root)
         config = load_config(repo_root, args.config)
     except UsageError as exc:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)

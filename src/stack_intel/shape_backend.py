@@ -26,6 +26,8 @@ candidates and the reason:
   specific``, ``route not mounted``). Docs whose route mentions all pass without failing (``prefix``,
   ``framework``, ``frontend``, ``skipped``, ``not_checked``) count as docs that name no route, which no
   route can contradict.
+
+With a frontend, its calls decide where those do not (`_answering`).
 """
 
 from __future__ import annotations
@@ -66,6 +68,8 @@ if TYPE_CHECKING:
 
 LABEL = "backend"
 PREFIXES_LABEL = "route prefixes"
+# Fewer matched calls than this could be a coincidence of common paths.
+_ANSWERED_FLOOR = 5
 _CTOR_WORDS = (b"FastAPI", b"APIRouter")
 _REGISTERS = re.compile(
     rb"@\s*[\w.]+\.(?:get|post|put|patch|delete|head|options|trace|api_route|websocket|route)\s*\("
@@ -980,13 +984,25 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
     """Why the docs in scope disagree with ``config``: a route they name that it does not serve. None when
     they name no route or none fails; a mention that only names the start of its routes (``/api/*``) agrees.
     """
+    places = _missed_mentions(survey, config, prefixes)
+    if isinstance(places, str):
+        return places
+    if not places:
+        return None
+    missing = [f"{text} ({', '.join(places[text])})" for text in sorted(places)]
+    shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+    return f"the docs name routes it does not serve: {shown}"
+
+
+def _missed_mentions(survey: Survey, config: BackendConfig, prefixes: tuple[str, ...]) -> dict[str, list[str]] | str:
+    """The route mentions of the docs that fail under ``config``, each with its places; or why none was judged."""
     from stack_intel import doc_check
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.repo_shape import Proven, empty_config
 
     docs = next((r.finding.value for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
     if docs is None:
-        return None
+        return {}
     with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
         path = Path(scratch) / "config.toml"
         docs = replace(docs, route_prefixes=prefixes)
@@ -1001,11 +1017,7 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
     for found in result.findings:
         if found.kind == "route":
             places.setdefault(found.text, []).append(f"{found.file}:{found.line}")
-    if not places:
-        return None
-    missing = [f"{text} ({', '.join(places[text])})" for text in sorted(places)]
-    shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
-    return f"the docs name routes it does not serve: {shown}"
+    return places
 
 
 def _applied_prefix(model: BackendModel) -> str | None:
@@ -1101,11 +1113,136 @@ def _unproven(
             if ref.not_installed and ref.spec == module:
                 place += f" (not through an installed project: {ref.not_installed})"
             return f"{ref.where} runs {runs}{place}, which is not shown to be this app", ()
+    disagreement = _docs_against(survey, reading)
+    return (disagreement, ()) if disagreement is not None else None
+
+
+def _docs_against(survey: Survey, reading: _Reading) -> str | None:
+    return _doc_disagreement(survey, reading.config, _doc_prefixes(reading))
+
+
+def _doc_prefixes(reading: _Reading) -> tuple[str, ...]:
     model = reading.model
     prefix = _applied_prefix(model) if model is not None else None
     usable = prefix is not None and model is not None and _catch_all(model, prefix) is None
-    disagreement = _doc_disagreement(survey, reading.config, (prefix,) if usable and prefix else ())
-    return (disagreement, ()) if disagreement is not None else None
+    return (prefix,) if usable and prefix else ()
+
+
+_ROUTE_DECORATOR = re.compile(
+    r"""@(\w+)(?:\.\w+)*\.(get|post|put|patch|delete|head|options|route|api_route|websocket)\(\s*["']((?:/[^"'\n]*)?)["']"""
+)
+_ROUTER_PREFIX = re.compile(
+    r"""^[ \t]*(\w+)[ \t]*(?::[^=\n]+)?=[ \t]*(?:\w+\.)*APIRouter\((?:[^()]|\([^()]*\))*?\bprefix\s*=\s*["']([^"'\n]*)["']""",
+    re.MULTILINE,
+)
+
+
+def _route_shape(path: str) -> str:
+    return re.sub(r"\{[^}]*\}|<[^>]*>", "{}", path).rstrip("/")
+
+
+def _declared_elsewhere(files: _Files, model: BackendModel) -> set[tuple[str, str]]:
+    """The routes, ``(verb, path)`` with their router's prefix where the same file gives one, that decorators
+    outside ``model``'s route files declare: what another app, an old copy or code the analysis cannot read
+    serves. A path of parameters alone says nothing.
+    """
+    own = {route.file for route in (*model.routes, *model.unmounted_routes)}
+    declared = set()
+    for rel in files.python:
+        if rel in own:
+            continue
+        text, _problem = code_paths.read_python_source(files.root / rel, rel)
+        prefixes = dict(_ROUTER_PREFIX.findall(text or ""))
+        for name, verb, path in _ROUTE_DECORATOR.findall(text or ""):
+            shape = _route_shape(prefixes.get(name, "") + path)
+            if shape.replace("{}", "").strip("/"):
+                declared.add((verb, shape))
+    return declared
+
+
+def _also_declared(method: str, path: str, declared: set[tuple[str, str]]) -> bool:
+    """Whether one of ``declared`` can be the route ``method path``: the path ends with the one written, since a
+    router's prefix is not in its decorator. ``method``: "" for any.
+    """
+    method, path = method.lower().replace("ws", "websocket"), _route_shape(path)
+    return any(
+        path.endswith(written) and (method in ("", "any", verb) or verb in ("route", "api_route"))
+        for verb, written in declared
+    )
+
+
+def _caveat(survey: Survey, files: _Files, chosen: _Reading, apps: Sequence[_Reading]) -> tuple[str, ...]:
+    """What else could be the backend: the other apps, and what server commands run that is not shown to be
+    ``chosen``, so a wrong pick shows.
+    """
+    said = []
+    if rivals := [f"{r.config.app} in {r.config.root}/" for r in apps if r is not chosen]:
+        said.append(f"Other FastAPI apps here: {', '.join(rivals)}")
+    refs = _run_refs(survey)
+    others: dict[str, str] = {}
+    for ref in refs:
+        if ref.kind not in ("command", "fastapi-default", "code", "project", "unreadable") or not ref.evidence:
+            continue
+        # A name alone does not tie a command to the pick: two folders may hold a main:app.
+        only = _names(ref, chosen) and _only_file(files, ref) == chosen.file
+        if only or _runs(ref, chosen, refs) or _can_only_run(ref, chosen, files):
+            continue
+        target = f"{ref.spec}:{ref.attribute}" if ref.attribute and not ref.path else ref.spec or "an app"
+        others.setdefault(target, ref.where)
+    if others:
+        said.append("The repository also runs " + ", ".join(f"{t} ({where})" for t, where in others.items()))
+    return tuple(said)
+
+
+def _run_refs(survey: Survey) -> list[RunRef]:
+    tracked = survey.files
+    return run_refs(
+        survey.root, tracked.files, tracked.submodules, tracked.uninitialized_submodules, frozenset(tracked.symlinks)
+    )
+
+
+def _answering(
+    survey: Survey, files: _Files, readings: Sequence[_Reading], *, alone: bool
+) -> tuple[_Reading, str] | None:
+    """The reading that answers most of the frontend's calls while no other answers a tenth as many, with the
+    numbers; None where no reading stands out. ``[backend]`` exists to be matched against those calls. The calls
+    alone would pick a mock or an old copy where the real app cannot be read, so the pick must also be named by
+    a server command (with none in the repository, be its only app), and neither its routes nor the docs'
+    may be declared by other code.
+    """
+    # shape_frontend imports this module.
+    from stack_intel.shape_frontend import answered_calls
+
+    built = [
+        (reading, reading.model)
+        for reading in readings
+        if reading.model is not None and _not_the_backend(survey, reading.file) is None
+    ]
+    if not built or (counted := answered_calls(survey, [model for _, model in built])) is None:
+        return None
+    answered, calls = counted
+    best = max(range(len(answered)), key=answered.__getitem__)
+    most, rest = answered[best], answered[:best] + answered[best + 1 :]
+    if most < _ANSWERED_FLOOR or 2 * most <= calls or any(10 * other > most for other in rest):
+        return None
+    chosen = built[best][0]
+    commands = [ref for ref in _run_refs(survey) if ref.kind in ("command", "fastapi-default") and ref.evidence]
+    if not (any(_names(ref, chosen) for ref in commands) if commands else alone):
+        return None
+    model = built[best][1]
+    declared = _declared_elsewhere(files, model)
+    copies = sum(_also_declared(route.method, route.path, declared) for route in model.routes)
+    if copies > 1 and 10 * copies > len(model.routes):
+        return None
+    missed = _missed_mentions(survey, chosen.config, _doc_prefixes(chosen))
+    if not isinstance(missed, str) and any(
+        _also_declared(method, path, declared) for method, _, path in (text.rpartition(" ") for text in missed)
+    ):
+        return None
+    said = f"answers {most} of {calls} frontend calls"
+    if rest:
+        said += f", the others at most {max(rest)}" if any(rest) else ", the others none"
+    return chosen, said
 
 
 def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
@@ -1164,31 +1301,45 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         reason = f"{mounted} mounts it into another application, which the analysis cannot read"
         notes = (*notes, _capture_note())
     else:
-        refs = run_refs(
-            survey.root,
-            survey.files.files,
-            survey.files.submodules,
-            survey.files.uninitialized_submodules,
-            frozenset(survey.files.symlinks),
-        )
+        refs = _run_refs(survey)
         unproven = _unproven(survey, files, top[0], refs, stray=bool(stray))
         reason = unproven[0] if unproven is not None else None
         if unproven is not None:
             lines.extend(unproven[1])
+    chosen = None
     if reason is not None:
-        left_out = LeftOut(reason, tuple(r.config for r in shown))
-        return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
-    proven = top[0]
+        kept = survey.existing is not None and survey.existing.backend is not None
+        alone = len(top) == 1 and not others and not unreadable
+        if kept or blocked or (chosen := _answering(survey, files, top, alone=alone)) is None:
+            left_out = LeftOut(reason, tuple(r.config for r in shown))
+            return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
+    proven = chosen[0] if chosen is not None else top[0]
     config = proven.config
     routes = len(proven.model.routes) if proven.model is not None else 0
     layout = f"package {config.package}" if config.package else "no package"
+    proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
+    described = f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'}"
+    if chosen is not None:
+        said = chosen[1]
+        sites_note = next((line for line in lines if " created at " in line), None)
+        caveat = (*_caveat(survey, files, proven, top), *((sites_note,) if sites_note is not None else ()))
+        row = Row(
+            LABEL,
+            Proven(config),
+            _place_backend,
+            (f"{described} · {said}",),
+            proven_notes,
+            lines=caveat,
+            source=said,
+            comment=("Chosen by the frontend's calls.", *caveat) if caveat else (),
+        )
+        return row, proven
     running = sorted(
         (ref for ref in refs if _runs(ref, proven, refs) or _can_only_run(ref, proven, files)),
         key=lambda ref: (ref.file, ref.lines[:1], ref.where),
     )
     evidence = list(dict.fromkeys(ref.where for ref in running))
-    detail = (f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'} · run by {', '.join(evidence)}",)
-    proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
+    detail = (f"{described} · run by {', '.join(evidence)}",)
     source = f"run by {evidence[0]}"
     return Row(LABEL, Proven(config), _place_backend, detail, proven_notes, source=source), proven
 

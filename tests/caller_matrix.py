@@ -471,10 +471,27 @@ def cells() -> list[Cell]:
     return out + [each[turn % len(each)] for turn, each in enumerate(turns.values())]
 
 
+def product() -> list[Cell]:
+    """Every part, holder, change, way of reading that the holder offers, and request: what ``cells`` samples."""
+    return [
+        Cell(part, change, holder, how, request)
+        for part in (*OBJECT_PARTS, *PRIMITIVE_PARTS)
+        for holder, h in HOLDERS.items()
+        for change in changes(part, holder)
+        for how in (
+            *(OBJECT_READS if part in OBJECT_PARTS else PRIMITIVE_READS),
+            *(CONTAINER_READS if h.container else ()),
+        )
+        if (how != "template" or part == "url") and (how != "rest" or part != "method")
+        for request in REQUESTS[part]
+    ]
+
+
 @dataclass(frozen=True)
 class Outcome:
     # ``right``, ``unknown``, ``said`` (a diagnostic), ``wrong`` (a row that is no request), ``extra`` (beside one
-    # that is) or ``silent`` (neither a row nor a diagnostic).
+    # that is), ``silent`` (neither a row nor a diagnostic), ``crash`` (the scan failed on it) or ``invalid`` (the
+    # runtime does not make its one request).
     status: str
     # The program, what the runtime does and what the scan says, for a failure's message.
     shown: str
@@ -501,16 +518,19 @@ def judged(chosen: Sequence[Cell], toolchain: ts_bridge.Toolchain, source: Path,
         repo = trees.write(numbers, "run")
         ran = run_cases(root, repo, trees.table, toolchain)
         scanned = trees.scan(source, numbers, "scan")
-        assert not scanned.crashed, (scanned.crashed, scanned.together)
-        assert not scanned.together, (scanned.crashed, scanned.together)
         for number, program in enumerate(rendered):
             name = f"c{number}"
             truth = [(method, url) for method, url in ran["requests"].get(name, [])]
             shown = "".join(
                 [program.case.files["use.js"], *(text for path, text in program.files.items() if path not in MODULES)]
             )
-            assert name not in ran["errors"], (ran["errors"].get(name), truth, shown)
-            assert len(truth) == 1, (ran["errors"].get(name), truth, shown)
+            if name in ran["errors"] or len(truth) != 1:
+                out.append(Outcome("invalid", f"{shown}\nruntime: {truth} {ran['errors'].get(name, '')}"))
+                continue
+            if number in scanned.crashed or scanned.together:
+                why = scanned.crashed.get(number, scanned.together)
+                out.append(Outcome("crash", f"{shown}\nthe scan failed: {why}"))
+                continue
             rows = [
                 Row((call["file"], call["line"]), call["method"], tuple(url["parts"]))
                 for call in scanned.calls

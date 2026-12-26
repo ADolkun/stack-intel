@@ -123,8 +123,8 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
 
 def test_the_template_holds_back_a_clean_doc_check() -> None:
     line = wiring_git.script_text(Launcher()).splitlines()[-3]
-    assert '_si_out=$("$@" doc-check 2>&1); _si_rc=$?; ' in line
-    assert "[ $_si_rc -eq 0 ] && exit 0; printf '%s\\n' \"$_si_out\"; " in line
+    assert '_si_out=$("$@" doc-check --pushed 2>&1); _si_rc=$?; ' in line
+    assert "sed -n '/^doc-check: checked the work tree/p'; exit 0; }; printf '%s\\n' \"$_si_out\"; " in line
     assert yaml.safe_load(wiring_git._MAIN_TEXT)["output"] == ["failure", "execution_out"]
 
 
@@ -374,10 +374,18 @@ SUITES = {
 }
 
 
+def _reported(name: str) -> str:
+    """The check a gate reports when it runs: its name is an expression, so that a skipped one reports none."""
+    found = re.fullmatch(r"\$\{\{ .+ && '([^']+)' \|\| '[^']+' \}\}", name)
+    assert found, name
+    return found[1]
+
+
 def test_ci_job_names_are_the_required_checks() -> None:
     jobs = _jobs()
     assert set(jobs) == {
         "lint",
+        "linux-proof",
         *SUITES,
         *(gate for gate, _ in SUITES.values()),
         "macos-group",
@@ -388,9 +396,10 @@ def test_ci_job_names_are_the_required_checks() -> None:
         "wheel-macos-gate",
         "macos-tests",
     }
-    assert {gate: jobs[gate]["name"] for gate, _ in SUITES.values()} == dict(SUITES.values())
-    assert jobs["test-macos-gate"]["name"] == "test (macos-latest)"
-    assert jobs["wheel-macos-gate"]["name"] == "wheel (macos-latest)"
+    # A variant's gate takes another name when the short set leaves it out (test_ci_scope.py).
+    assert {gate: _reported(jobs[gate]["name"]) for gate, _ in SUITES.values()} == dict(SUITES.values())
+    assert _reported(jobs["test-macos-gate"]["name"]) == "test (macos-latest)"
+    assert _reported(jobs["wheel-macos-gate"]["name"]) == "wheel (macos-latest)"
     assert jobs["wheel"]["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
 
 
@@ -400,12 +409,16 @@ def test_a_gate_stands_for_every_shard_of_its_variant(suite: str) -> None:
     sharded, gate = jobs[suite], jobs[SUITES[suite][0]]
 
     assert set(sharded["strategy"]["matrix"]) == {"shard"}, "strategy.job-total must count only the shards"
-    assert "if" not in sharded
+    # A suite that is left out has its gate left out too.
+    assert sharded["needs"] == ["linux-proof"]
+    unproven = "${{ !cancelled() && needs.linux-proof.outputs.proven != 'true'"
+    assert sharded["if"].startswith(unproven)
+    assert sharded["if"] == (f"{unproven} }}}}" if suite == "suite" else jobs["suite-python315"]["if"])
     assert sharded["env"]["SHARD"] == "${{ matrix.shard }}/${{ strategy.job-total }}"
     assert sharded["env"]["SHARD_TIMES"] == "tests/shard_times.json"
     assert sharded["steps"] == jobs["suite"]["steps"]
     assert gate["needs"] == [suite]
-    assert gate["if"] == "${{ always() && (github.event_name != 'push' || !cancelled()) }}"
+    assert gate["if"] == f"${{{{ !cancelled() && needs.{suite}.result != 'skipped' }}}}"
     assert gate["env"] == {
         "RESULT": f"${{{{ needs.{suite}.result }}}}",
         "RECORDS": sharded["env"]["RECORDS"],

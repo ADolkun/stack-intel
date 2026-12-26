@@ -10003,7 +10003,41 @@ class RoutesAnalyzer {
     const property = ts.isMethodDeclaration(fn) ? fn : c && ts.isPropertyAssignment(c.parent) ? c.parent : null;
     if (property && property.parent === this.fileFacts(fn.getSourceFile()).wholeExports.at(-1)) return "a member of `module.exports`";
     const exported = this.commonJsExport(fn);
-    return exported && !exported.why ? "a CommonJS export written inside a function or a block" : null;
+    if (exported && !exported.why) return "a CommonJS export written inside a function or a block";
+    return this.isFactoryExport(fn) ? "an export that a UMD factory writes" : null;
+  }
+
+  // Whether `fn` is written to a member of the `exports` parameter of a factory passed to a function called in place,
+  // where a hand-written entry reads it: one plain write in a JavaScript file that assigns no whole `module.exports`.
+  isFactoryExport(fn) {
+    const ts = this.ts;
+    const c = parentThroughTransparent(ts, fn);
+    const assignment = c?.parent;
+    const writes = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    if (!assignment || !writes(assignment) || assignment.right !== c.node) return false;
+    const member = (node) => {
+      const at = this.accessPath(node);
+      return at?.root.text === "exports" && at.path.length === 1 ? at.path[0] : null;
+    };
+    const read = this.accessPath(assignment.left);
+    const name = member(assignment.left);
+    const sf = fn.getSourceFile();
+    const { isModule, wholeExports } = this.fileFacts(sf);
+    if (name === null || name === "default" || isModule || wholeExports.length > 0 || !/\.[cm]?jsx?$/.test(sf.fileName)) return false;
+    const factory = this.bindingScope(read.root.parent, "exports");
+    if (!factory || !factory.parameters?.some((p) => ts.isIdentifier(p.name) && p.name.text === "exports")) return false;
+    const passed = parentThroughTransparent(ts, factory);
+    const call = passed?.parent;
+    if (!call || !ts.isCallExpression(call) || !call.arguments.includes(passed.node)) return false;
+    if (!ts.isFunctionExpression(unwrap(ts, call.expression))) return false;
+    let written = 0;
+    const count = (node) => {
+      // `exports.f = void 0` is the placeholder tsc and Babel write, no value of its own.
+      if (writes(node) && member(node.left) === name && !isUndefinedValue(ts, assignedValue(ts, node.right))) written += 1;
+      ts.forEachChild(node, count);
+    };
+    count(factory);
+    return written === 1;
   }
 
   unnamedKind(fn) {
