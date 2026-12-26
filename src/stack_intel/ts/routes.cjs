@@ -678,17 +678,78 @@ class RoutesAnalyzer {
     if (await this.isReassigned(param.name, () => [[{ hole: "param" }]])) return false;
     seen.set(param, "open");
     let out = "none";
+    // Two requests of which the test runs one are read as one URL.
+    const choice = await this.requestChoice(fn);
+    const chosen = choice && (await this.choiceSendsOnce(choice, param, basePath));
+    if (chosen !== null) out = chosen;
     for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-      if (call.pos < fn.pos || call.end > fn.end) continue;
+      if (out === false) break;
+      if (call.pos < fn.pos || call.end > fn.end || (chosen !== null && choice.calls.includes(call))) continue;
       const sent = await this.callSendsOnce(call, param, basePath, seen);
-      if (sent === "once") out = sent;
-      else if (sent === false) {
-        out = sent;
-        break;
-      }
+      if (sent === "once" || sent === false) out = sent;
     }
     seen.set(param, out);
     return out;
+  }
+
+  // `T ? A : B` of a function that returns by `if (T) return A; return B;`, also with an `else`, and nowhere else;
+  // else null.
+  returnChoice(fn) {
+    const ts = this.ts;
+    const body = ts.bodyOf(fn);
+    if (!ts.isBlock(body)) return null;
+    const returned = (statement) => {
+      const [only, more] = statement && ts.isBlock(statement) ? statement.statements : [statement];
+      return (!more && only && ts.isReturnStatement(only) && only.expression) || null;
+    };
+    const last = body.statements.at(-1);
+    const test = last && ts.isIfStatement(last) ? last : body.statements.at(-2);
+    if (!test || !ts.isIfStatement(test)) return null;
+    const whenTrue = returned(test.thenStatement);
+    const whenFalse = returned(test === last ? test.elseStatement : !test.elseStatement && last);
+    let returns = 0;
+    walkNodes(ts, body, (n) => {
+      if (n !== body && ts.isFunctionLike(n)) return false;
+      if (ts.isReturnStatement(n)) returns += 1;
+      return true;
+    });
+    return whenTrue && whenFalse && returns === 2 ? { condition: test.expression, whenTrue, whenFalse } : null;
+  }
+
+  // returnChoice of a function that returns one of two requests, also after `then`: { condition, whenTrue and
+  // whenFalse, the URL of each, calls, requests }; else null.
+  async requestChoice(fn) {
+    const ts = this.ts;
+    const choice = this.returnChoice(fn);
+    if (!choice) return null;
+    const calls = [choice.whenTrue, choice.whenFalse].map((returned) => {
+      let e = this.unawaited(returned);
+      while (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ["then", "catch", "finally"].includes(e.expression.name.text)) {
+        e = this.unawaited(e.expression.expression);
+      }
+      return e;
+    });
+    const requests = [];
+    for (const call of calls) {
+      const request = ts.isCallExpression(call) && (await this.requestFrom(call));
+      if (!request?.url || request.url.env.size > 0) return null;
+      requests.push(request);
+    }
+    const [whenTrue, whenFalse] = [await this.urlOperand(requests[0].url.expr), await this.urlOperand(requests[1].url.expr)];
+    return { condition: choice.condition, whenTrue, whenFalse, calls, requests };
+  }
+
+  // callSendsOnce of the two requests of `choice`; null where its test is not of `basePath` or neither URL mentions
+  // `param`.
+  async choiceSendsOnce(choice, param, basePath) {
+    const mentions = async (url) => (await this.mentionedParams(url, new Set([param]), new Set(), new Set(), true)).size > 0;
+    if (!(await mentions(choice.whenTrue)) && !(await mentions(choice.whenFalse))) return null;
+    const ctx = this.newContext({ propFlow: false, record: false });
+    ctx.once = { basePath, params: new Set([param]) };
+    const variants = await this.prefixedWhereMissing(choice, new Map(), ctx, 0);
+    if (!variants) return null;
+    for (const request of choice.requests) if ((await this.pathUnder(request, new Map())).path !== "") return false;
+    return this.formOf(variants, param, ctx) === "once" && "once";
   }
 
   // sentOnce of what the one call `call` does with `param`.
@@ -739,7 +800,12 @@ class RoutesAnalyzer {
     if ((await this.mentionedParams(expr, new Set([param]), new Set(), new Set(), true)).size === 0) return null;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.once = { basePath, params: new Set([param]) };
-    const forms = (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).map((variant) => {
+    return this.formOf(await this.evalExpr(await this.urlOperand(expr), env, ctx, 0), param, ctx);
+  }
+
+  // urlForm of the values `variants` that mention `param`, read with `ctx`.
+  formOf(variants, param, ctx) {
+    const forms = variants.map((variant) => {
       const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param === param && !part.propPath?.length);
       if (at < 0) return false;
@@ -752,15 +818,19 @@ class RoutesAnalyzer {
 
   // The values of `p.startsWith(B) ? p : B + p`, also negated with the branches swapped, where B is the `base_path` of
   // ctx.once: each value of `p` as the test decides, both ways where it does not, and a URL parameter of ctx.once that
-  // is not read marked `once`. Null for any other choice.
-  async prefixedWhereMissing(e, env, ctx, depth) {
+  // is not read marked `once`. Null for any other choice. With `side`, of one of `e`'s branches alone, `whenTrue` for
+  // true: the values it runs for.
+  async prefixedWhereMissing(e, env, ctx, depth, side = null) {
     const ts = this.ts;
     const { basePath, params } = ctx.once;
     let test = unwrap(ts, e.condition);
     let [kept, added] = [e.whenTrue, e.whenFalse];
+    // Whether the branch asked for is `kept`.
+    let wantsKept = side;
     while (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
       test = unwrap(ts, test.operand);
       [kept, added] = [added, kept];
+      wantsKept = wantsKept === null ? null : !wantsKept;
     }
     const callee = ts.isCallExpression(test) && unwrap(ts, test.expression);
     if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || test.arguments.length !== 1) return null;
@@ -777,7 +847,7 @@ class RoutesAnalyzer {
       const parts = compress(v.parts);
       if (parts.length === 1 && params.has(parts[0].param)) return [{ ...v, parts: [{ ...parts[0], once: true }] }];
       const starts = startsWithText(parts, basePath);
-      return [...(starts === false ? [] : [v]), ...(starts === true ? [] : [prefixed(v)])];
+      return [...(starts === false || wantsKept === false ? [] : [v]), ...(starts === true || wantsKept === true ? [] : [prefixed(v)])];
     });
   }
 
@@ -5031,7 +5101,9 @@ class RoutesAnalyzer {
       if (!sent) continue;
       const { param, path, prefix } = sent;
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
-      if ((spec.basePath || "") + prefix !== owner.basePath) continue;
+      // A client that prefixes only where missing also requests the URL as it is, where its test says it has the path.
+      const asItIs = !spec.basePath && !prefix && (await this.prefixesWhereMissing(owner));
+      if ((spec.basePath || "") + prefix !== owner.basePath && !asItIs) continue;
       // Before call clients took a base_path, a prefixed call inside an instance was always a call of its own;
       // it stays one, so no request a config could describe before is lost.
       if (prefix !== "" && owner.kind !== "call" && owner.kind !== "method") continue;
@@ -5603,7 +5675,14 @@ class RoutesAnalyzer {
     ctx.asked = { at: call, url: urlExpr };
     // A private method client's own request, read at its callers, sends what its test makes of each URL.
     if (at) for (const { owner } of await this.clientsAround(call)) ctx.once ||= await this.onceOf(owner, new Set());
-    const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
+    let chosen = null;
+    if (ctx.once) {
+      // Of the two requests of a test, each is listed only for the URLs it runs for.
+      const choice = await this.requestChoice(this.enclosingFunction(call));
+      const side = choice ? choice.calls.indexOf(call) : -1;
+      if (side >= 0) chosen = await this.prefixedWhereMissing(choice, urlEnv, ctx, 0, side === 0);
+    }
+    const variants = await this.finishVariants(chosen || (await this.evalExpr(urlExpr, urlEnv, ctx, 0)), ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
       kind: spec.rowKind || spec.kind,
       client: spec.label,
@@ -12131,6 +12210,9 @@ class RoutesAnalyzer {
     if (written.length === 0) return null;
     const reached = [];
     for (const r of written) if (!(await this.isRuledOut(r, fn, env))) reached.push(r);
+    const choice = ctx.once && this.returnChoice(fn);
+    const chosen = choice && (await this.prefixedWhereMissing(choice, env, ctx, depth));
+    if (chosen) return chosen;
     const returns = reached.length > 0 ? reached : written;
     const lists = [];
     for (const r of returns) lists.push(await this.evalExpr(r, env, ctx, depth + 1));

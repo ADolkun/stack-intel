@@ -7003,6 +7003,43 @@ _PREFIXED_ONCE = {
     "two-requests": (_API_PATH, "return fetch(apiPath(path), init).catch(() => fetch(apiPath(path), init));"),
     "calls-itself": (_API_PATH, "return fetch(apiPath(path), init).catch(() => apiFetch(path, init));"),
     "logs-the-url": (_API_PATH, "console.log(path);\n  return fetch(apiPath(path), init);"),
+    "a-return-per-branch": (
+        'function apiPath(p: string) { if (p.startsWith("/api")) return p; return `/api${p}`; }\n',
+        "return fetch(apiPath(path), init);",
+    ),
+    "negated-returns-in-braces": (
+        'function apiPath(p: string) { if (!p.startsWith("/api")) { return `/api${p}`; } return p; }\n',
+        "return fetch(apiPath(path), init);",
+    ),
+    "returns-with-an-else": (
+        'function apiPath(p: string) {\n  const q = p;\n  if (q.startsWith("/api")) { return q; } else { return "/api" + q; }\n}\n',
+        "return fetch(apiPath(path), init);",
+    ),
+    "a-request-per-branch": (
+        "",
+        'if (path.startsWith("/api")) return fetch(path, init);\n  return fetch(`/api${path}`, init);',
+    ),
+    "negated-requests-with-an-else": (
+        "",
+        (
+            'if (!path.startsWith("/api")) {\n    return fetch(`/api${path}`, init);\n  } else {\n'
+            "    return fetch(path, init);\n  }"
+        ),
+    ),
+    "chained-requests-per-branch": (
+        "",
+        (
+            'if (path.startsWith("/api")) return fetch(path, init).then((r) => r);\n'
+            "  return fetch(`/api${path}`, init).then((r) => r);"
+        ),
+    ),
+    "a-request-per-branch-in-a-helper": (
+        (
+            "async function send(u: string, i?: RequestInit) {\n"
+            '  if (u.startsWith("/api")) return await fetch(u, i);\n  return await fetch(`/api${u}`, i);\n}\n'
+        ),
+        "return send(path, init);",
+    ),
 }
 _PREFIXED_ALWAYS = {
     "another-string": ("", 'return fetch(location.pathname.startsWith("/api") ? path : `/api${path}`, init);'),
@@ -7042,9 +7079,39 @@ _PREFIXED_ALWAYS = {
     ),
     # Not proven, though each adds the path only where it is missing.
     "held-in-a-let": (_API_PATH, "let url = apiPath(path);\n  return fetch(url, init);"),
-    "a-return-per-branch": (
-        'function apiPath(p: string) { if (p.startsWith("/api")) return p; return `/api${p}`; }\n',
+    "an-earlier-return": (
+        'function apiPath(p: string) { if (!p) return "/x"; if (p.startsWith("/api")) return p; return `/api${p}`; }\n',
         "return fetch(apiPath(path), init);",
+    ),
+    "returns-swapped": (
+        'function apiPath(p: string) { if (p.startsWith("/api")) return `/api${p}`; return p; }\n',
+        "return fetch(apiPath(path), init);",
+    ),
+    "an-earlier-bare-return": (
+        "",
+        (
+            'if (!init) return;\n  if (path.startsWith("/api")) return fetch(path, init);\n'
+            "  return fetch(`/api${path}`, init);"
+        ),
+    ),
+    "one-branch-without-a-request": (
+        "",
+        'if (path.startsWith("/api")) return fetch(path, init);\n  return mock(path);',
+    ),
+    "one-branch-without-a-return": (
+        "",
+        'if (path.startsWith("/api")) return fetch(path, init);\n  fetch(`/api${path}`, init);',
+    ),
+    "another-test-per-branch": (
+        "",
+        'if (path.startsWith("/apis")) return fetch(path, init);\n  return fetch(`/api${path}`, init);',
+    ),
+    "a-request-beside-the-branches": (
+        "",
+        (
+            'if (init) fetch(path);\n  if (path.startsWith("/api")) return fetch(path, init);\n'
+            "  return fetch(`/api${path}`, init);"
+        ),
     ),
 }
 _PASSED = ("/api/report", "/items", "/apiary", "/api/users/${id}", "/${id}")
@@ -7097,45 +7164,59 @@ def test_a_client_over_one_that_adds_the_base_path_where_missing_lists_it_once(
 
 
 @pytest.mark.parametrize("member", ["#request", "request"], ids=["private", "public"])
+# `reported`: the lines of the diagnostics for a public and a private member; behind a base a private one's request is
+# read at its callers, lines 3 and 4.
 @pytest.mark.parametrize(
-    ("sends", "listed"),
+    ("body", "reported"),
     [
-        ("fetch(apiPath(path))", [("GET", 3), ("GET", 4)]),
-        ("fetch(`${process.env.BASE}${apiPath(path)}`)", [("GET", 3), ("GET", 4)]),
+        ("return fetch(apiPath(path));", ([], [])),
+        ("return fetch(`${process.env.BASE}${apiPath(path)}`);", ([5], [3, 4])),
+        ('if (path.startsWith("/api")) return fetch(path); return fetch(`/api${path}`);', ([], [])),
     ],
-    ids=["as-given", "behind-a-base"],
+    ids=["as-given", "behind-a-base", "a-request-per-branch"],
 )
 def test_a_method_clients_own_request_adds_no_row_without_its_base_path(
-    scan_tree: Callable[..., Scan], member: str, sends: str, listed: list[tuple[str, int]]
+    scan_tree: Callable[..., Scan], member: str, body: str, reported: tuple[list[int], list[int]]
 ) -> None:
     api = (
         f"{_API_PATH}export class Api {{\n"
         f'  a() {{ return this.{member}("/items"); }}\n'
         f'  b() {{ return this.{member}("/api/items"); }}\n'
-        f"  {member}(path: string) {{ return {sends}; }}\n"
+        f"  {member}(path: string) {{ {body} }}\n"
         "}\n"
     )
     client = ClientSpec(
         kind="method", module="frontend/lib/api.ts", export="Api", member=member, url_arg=0, base_path="/api"
     )
     scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api}, replace(FRONTEND, clients=(FETCH_SPEC, client)))
-    assert [render(u) for c in scan.calls for u in c["urls"]] == ["/api/items"] * len(listed)
-    assert sorted((c["method"], c["line"]) for c in scan.calls) == listed
+    assert sorted((c["method"], c["line"], render(u)) for c in scan.calls for u in c["urls"]) == [
+        ("GET", 3, "/api/items"),
+        ("GET", 4, "/api/items"),
+    ]
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == reported[member == "#request"]
 
 
 @pytest.mark.parametrize(
-    "sends",
-    ["fetch(apiPath(path), { method })", 'fetch(apiPath(path), { method: "PUT" })'],
-    ids=["method-passed", "method-set"],
+    "body",
+    [
+        "return fetch(apiPath(path), { method });",
+        'return fetch(apiPath(path), { method: "PUT" });',
+        'if (path.startsWith("/api")) return fetch(path, { method }); return fetch(`/api${path}`, { method });',
+        (
+            'if (!path.startsWith("/api")) return fetch(`/api${path}`, { method: "PUT" }); '
+            'else return fetch(path, { method: "PUT" });'
+        ),
+    ],
+    ids=["method-passed", "method-set", "a-request-per-branch", "negated-requests-per-branch"],
 )
 def test_a_private_clients_request_read_at_its_callers_adds_the_base_path_where_missing(
-    scan_tree: Callable[..., Scan], sends: str
+    scan_tree: Callable[..., Scan], body: str
 ) -> None:
     api = (
         f"{_API_PATH}export class Api {{\n"
         '  a() { return this.#request("PUT", "/items"); }\n'
         '  b() { return this.#request("PUT", "/api/items"); }\n'
-        f"  #request(method: string, path: string) {{ return {sends}; }}\n"
+        f"  #request(method: string, path: string) {{ {body} }}\n"
         "}\n"
     )
     client = ClientSpec(
@@ -7148,9 +7229,9 @@ def test_a_private_clients_request_read_at_its_callers_adds_the_base_path_where_
         base_path="/api",
     )
     scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api}, replace(FRONTEND, clients=(FETCH_SPEC, client)))
-    rows = {(c["method"], c["line"], render(u)) for c in scan.calls for u in c["urls"]}
-    assert {path for _, _, path in rows} == {"/api/items"}
-    assert {(method, line) for method, line, _ in rows} >= {("PUT", 3), ("PUT", 4)}
+    assert {render(u) for c in scan.calls for u in c["urls"]} == {"/api/items"}
+    # The client's request, read at each of its callers.
+    assert sorted((c["line"], c["method"]) for c in scan.calls if c["kind"] == "global") == [(3, "PUT"), (4, "PUT")]
 
 
 def test_a_private_method_under_a_method_client_is_still_read_at_its_callers(scan_tree: Callable[..., Scan]) -> None:
