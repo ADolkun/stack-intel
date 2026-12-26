@@ -1697,6 +1697,7 @@ class _Run:
             [
                 *self.repo.submodule_limitations(STAGE),
                 *self.problems,
+                *self.ctx.problems,
                 *extra_problems,
                 *from_index,
                 *self._not_configured(scope),

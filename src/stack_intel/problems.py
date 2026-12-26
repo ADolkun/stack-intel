@@ -526,6 +526,7 @@ _STEP_PHRASES: Mapping[str, tuple[str, str]] = {
     "read member shapes": ("file changed while it was read", "files changed while they were read"),
     "extract calls": ("file could not be analyzed", "files could not be analyzed"),
     "read tsconfig": ("tsconfig could not be read", "tsconfigs could not be read"),
+    "resolve link": ("doc holds a link that could not be followed", "docs hold links that could not be followed"),
     "run typescript helper (facts mode)": (
         "TypeScript helper run failed",
         "TypeScript helper runs failed",

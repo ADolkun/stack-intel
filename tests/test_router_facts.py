@@ -46,6 +46,7 @@ from stack_intel import (
     fact_store,
     router_bases,
     router_facts,
+    router_graph,
 )
 from stack_intel.backend_model import BackendModel
 from stack_intel.oracles.fastapi_cases import CASES
@@ -808,19 +809,42 @@ def test_a_node_outside_the_module_is_not_stored(tmp_path: Path, monkeypatch: py
     assert not store_rows(f"extractor = '{router_facts.ANALYSIS} service_backend.api.items 0'")
 
 
-def test_a_summary_that_fails_leaves_its_module_to_the_path_without_one(
+def test_a_summary_that_fails_leaves_its_module_to_the_path_without_one_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = router_facts.summarize
 
     def failing(mod: Any, scope: Any) -> Any:
         if mod.name.endswith(".prefixes"):
-            raise RuntimeError("boom")
+            raise TypeError("planted")
         return real(mod, scope)
 
     monkeypatch.setattr(router_facts, "summarize", failing)
-    warm_equals_fresh(tmp_path, BACKEND, BASE)
+    empty_store()
+    root = write_tree(tmp_path / "tree", BASE)
+    expected = BACKEND.fresh(root)
+    model = BACKEND.builder(root, fact_store.shared(root)).build()
+
+    assert signature(dataclasses.replace(model, diagnostics=())) == expected
+    assert [(d["kind"], d["file"], d["exception"]) for d in (d.as_diagnostic() for d in model.diagnostics)] == [
+        ("analysis_failed", "backend/service_backend/api/prefixes.py", "TypeError")
+    ]
     assert not store_rows(f"extractor LIKE '{router_facts.SUMMARY} service_backend.api.prefixes %'")
+
+
+def test_an_error_that_no_parse_raises_leaves_the_cached_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    empty_store()
+    root = write_tree(tmp_path / "tree", BASE)
+    builder = BACKEND.builder(root, fact_store.shared(root))
+
+    def failing(self: Any, visible: Any, modules: Any) -> Any:
+        modules.failures += 1
+        raise TypeError("planted")
+
+    monkeypatch.setattr(router_graph.BackendBuilder, "_build", failing)
+
+    with pytest.raises(TypeError, match="planted"):
+        builder.build()
 
 
 def test_the_summary_of_a_relative_import_above_the_package_is_stored(tmp_path: Path) -> None:

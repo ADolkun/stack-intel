@@ -1147,19 +1147,21 @@ class _Classifier:
         if self._routes is None:
             backend = self.analysis.config.backend
             captured = backend is not None and backend.source == "capture"
-            found = (
-                base_routes(self.analysis.repo_root, backend, self._base, self.analysis.head.backend_at(backend))
-                if backend is not None and not captured
-                else None
-            )
+            found, error = None, ""
+            if backend is not None and not captured:
+                try:
+                    build_at = self.analysis.head.backend_at(backend)
+                    found = base_routes(self.analysis.repo_root, backend, self._base, build_at)
+                except Exception as exc:  # noqa: BLE001 - the base routes only ever prove a break
+                    error = f" ({type(exc).__name__})"
             if found is None:
                 found = ()
                 message = (
                     "the routes come from a captured table, which is not read at the base, so a failing route "
                     "mention is broken only as new text"
                     if captured
-                    else "the routes at the base could not be analyzed, so a failing route mention is broken only "
-                    "as new text"
+                    else f"the routes at the base could not be analyzed{error}, so a failing route mention is broken "
+                    "only as new text"
                 )
                 self.analysis.limitations.append(_note("base_routes_unavailable", message))
             prefixes = self.result.report.config.route_prefixes

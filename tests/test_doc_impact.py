@@ -1289,6 +1289,18 @@ def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(
     assert "base_routes_unavailable" in err
 
 
+def test_an_error_in_the_base_routes_is_named(repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(doc_impact_facts, "base_routes", failing)
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    _, _, err = run()
+
+    assert "base_routes_unavailable" in err
+    assert "could not be analyzed (TypeError)" in err
+
+
 def _mktree(repo: Path, entries: Sequence[str]) -> str:
     listing = "".join(f"{entry}\n" for entry in entries)
     return subprocess.run(

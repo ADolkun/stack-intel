@@ -19,6 +19,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- An unexpected error is no longer passed over in silence where a documentation site's reading of a link fails, or where a module's router summary fails: the report says which file and is incomplete, so a command that fails on an incomplete report now fails. `doc-impact` names the error where the routes at the base cannot be analyzed, and a helper bug while following an import alias is reported ([#267](https://github.com/ADolkun/stack-intel/issues/267)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
