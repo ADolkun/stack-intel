@@ -1374,6 +1374,18 @@ def scan_of(*calls: dict[str, object], problems: list[Problem] | None = None) ->
     return route_map.FrontendScan(calls=list(calls), problems=problems or [], files_scanned=1, typescript_version="6")
 
 
+@pytest.mark.parametrize(
+    ("versions", "reached"), [(("1.10.0",), "/files/{name}-{ver}"), (("1.11.2",), "/files/{rest}")]
+)
+def test_the_locked_starlette_decides_what_a_call_reaches(versions: tuple[str, ...], reached: str) -> None:
+    routes = (live("GET", "/files/{name}-{ver}", 0), live("GET", "/files/{rest}", 1))
+    result = route_map.build_routes(
+        replace(model(*routes), starlette=versions), scan_of(call([{"text": "/files/a--"}]))
+    )
+
+    assert [row["backend"]["path"] for row in result["matches"]] == [reached]
+
+
 def test_build_routes_names_the_app_and_its_include_model() -> None:
     m = replace(model(live("GET", "/a", 0)), include_model=_COPY)
     assert route_map.build_routes(m, scan_of())["app"] == {
@@ -7133,7 +7145,7 @@ _PREFIX_WHERE_MISSING = (
 
 @pytest.mark.parametrize(
     ("url", "reported"),
-    [("`${base}${apiPath(path)}`", [3]), ("apiPath(path)", []), ("`${base}/api${path}`", [3])],
+    [("`${base}${apiPath(path)}`", []), ("apiPath(path)", []), ("`${base}/api${path}`", [])],
     ids=["behind-a-base-and-prefix-where-missing", "prefix-where-missing", "behind-a-base"],
 )
 def test_a_clients_own_request_never_matches_every_route_under_its_prefix(
@@ -15061,6 +15073,278 @@ def test_the_scan_reads_no_request_from_a_dot_directory(scan_tree: Callable[...,
     files = {call["file"] for call in scan.calls}
     assert "frontend/lib/real.ts" in files
     assert not any("/." in file for file in files)
+
+
+_ENV = "`${process.env.API_URL}/api${path}`"
+_ENV_SENT = f"return fetch({_ENV}, init);"
+_ENV_BASE = "const base = process.env.API_URL;\n"
+# What stands before the client, and its body (with no body, the first is the whole module): every request of the
+# client's URL is `fetch` of what its callers are listed with, behind a value of the environment at most, with the
+# client's own init.
+_OWN_REQUESTS = {
+    "env-base": ("", _ENV_SENT),
+    "const-with-nullish-fallback": (
+        'const base = process.env.API_URL ?? "";\n',
+        "return fetch(`${base}/api${path}`, init);",
+    ),
+    "const-with-or-fallback": (
+        'const base = process.env.API_URL || "";\n',
+        "return fetch(`${base}/api${path}`, init);",
+    ),
+    "vite-env": ("", "return fetch(`${import.meta.env.VITE_API}/api${path}`, init);"),
+    "imported-base": ('import { base } from "./config";\n', "return fetch(`${base}/api${path}`, init);"),
+    "sum": ("", 'return fetch(process.env.API_URL + "/api" + path, init);'),
+    "constant-prefix": (_ENV_BASE + 'const API = "/api";\n', "return fetch(`${base}${API}${path}`, init);"),
+    "base-and-prefix-in-one-const": (
+        "const root = `${process.env.API_URL}/api`;\n",
+        "return fetch(`${root}${path}`, init);",
+    ),
+    "query-after": ("", "return fetch(`${process.env.API_URL}/api${path}?v=1`, init);"),
+    "url-in-a-const": ("", f"const url = {_ENV};\n  return fetch(url, init);"),
+    "url-built-by-a-function": (
+        "const url = (p: string) => `${process.env.API_URL}/api${p}`;\n",
+        "return fetch(url(path), init);",
+    ),
+    "copy-of-the-init": (
+        "",
+        f'return fetch({_ENV}, {{ ...init, headers: {{ ...init?.headers, a: "1" }}, credentials: "include" }});',
+    ),
+    "init-with-an-empty-default": (
+        f"export function apiFetch(path: string, init: RequestInit = {{}}) {{ {_ENV_SENT} }}\n",
+        "",
+    ),
+    "no-init": (f"export function apiFetch(path: string) {{ return fetch({_ENV}); }}\n", ""),
+    "reads-and-logs": ("", f"if (init?.signal?.aborted) console.log(path, init);\n  {_ENV_SENT}"),
+    "in-a-closure": (
+        "function retry(f: () => Promise<Response>) { return f().catch(f); }\n",
+        f"return retry(() => fetch({_ENV}, init));",
+    ),
+    "two-requests": ("", f"return fetch({_ENV}, init).catch(() => fetch({_ENV}, init));"),
+    "base-added-in-a-second-step": (
+        "",
+        "const url = `/api${path}`;\n  return fetch(`${process.env.API_URL}${url}`, init);",
+    ),
+    "base-added-by-a-helper": (
+        "const withHost = (u: string) => `${process.env.API_URL}${u}`;\n",
+        "return fetch(withHost(`/api${path}`), init);",
+    ),
+    "helper-that-only-logs": ("function note(u: string) { console.log(u); }\n", f"note(path);\n  {_ENV_SENT}"),
+    "without-a-base-too": ("", f"if (init?.signal) return fetch(`/api${{path}}`, init);\n  {_ENV_SENT}"),
+}
+_OWN_REQUESTS_WHERE_MISSING = {
+    "through-a-helper": (_PREFIX_WHERE_MISSING, "return fetch(`${base}${apiPath(path)}`, init);"),
+    "ternary": (_ENV_BASE, 'return fetch(`${base}${path.startsWith("/api") ? path : `/api${path}`}`, init);'),
+    "ternary-in-a-const": (
+        _ENV_BASE + 'const API = "/api";\n',
+        "const url = path.startsWith(API) ? path : API + path;\n  return fetch(`${base}${url}`, init);",
+    ),
+}
+
+
+def _behind_base_scan(
+    scan_tree: Callable[..., Scan], prelude: str, body: str, *clients: ClientSpec
+) -> tuple[Scan, str]:
+    api = f"{prelude}export function apiFetch(path: string, init?: RequestInit) {{\n  {body}\n}}\n" if body else prelude
+    use = 'import { apiFetch } from "./api";\n' + "".join(
+        f"export const c{i} = (id: string) => apiFetch(`{url}`);\n" for i, url in enumerate(_PASSED)
+    )
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/api.ts": api,
+        "lib/use.ts": use,
+        "lib/config.ts": "export const base = process.env.API_URL;\n",
+        "lib/a.ts": 'import { other } from "./b";\nexport const base = other ?? "";\n',
+        "lib/b.ts": 'import { base } from "./a";\nexport const other = base ?? "";\n',
+    }
+    frontend = replace(FRONTEND, clients=(FETCH_SPEC, _prefix_client("apiFetch"), *clients))
+    return scan_tree(tree, frontend), api
+
+
+@pytest.mark.parametrize(
+    ("prelude", "body", "listed"),
+    [(*case, _ALWAYS) for case in _OWN_REQUESTS.values()]
+    + [(*case, _ONCE) for case in _OWN_REQUESTS_WHERE_MISSING.values()],
+    ids=[*_OWN_REQUESTS, *(f"where-missing-{name}" for name in _OWN_REQUESTS_WHERE_MISSING)],
+)
+def test_a_clients_own_request_behind_a_base_is_not_reported(
+    scan_tree: Callable[..., Scan], prelude: str, body: str, listed: list[str]
+) -> None:
+    scan, _ = _behind_base_scan(scan_tree, prelude, body)
+    assert [(c["file"], render(c["urls"][0])) for c in scan.calls] == [("frontend/lib/use.ts", url) for url in listed]
+    assert not scan.kinds("unresolved_frontend_path")
+
+
+_MARKED = f"/* sent */ {_ENV_SENT}"
+_SEND_BARE = "function send(u: string, i?: RequestInit) { return fetch(`${process.env.API_URL}${u}`, i); }\n"
+_FORCE = 'function force(i: any) { i.method = "PUT"; }\n'
+_ENV_PATH_URL = "`${process.env.BASE_PATH}/api${path}`"
+_URL = "const url = (p: string) => `${process.env.BASE_PATH}/api${p}`;\n"
+_WITH_HOST = "const withHost = (u: string) => `${process.env.HOST}${u}`;\n"
+
+
+def _with_url(url: str) -> str:
+    return f"/* sent */ return fetch({url}, init);"
+
+
+def _with_init(init: str) -> str:
+    return f"/* sent */ return fetch({_ENV}, {init});"
+
+
+# As _OWN_REQUESTS, but the rows may not name what the request marked `sent` sends, so it stays reported.
+_NOT_OWN_REQUESTS = {
+    # The URL the client is given.
+    "assigned-again": ("", f'path = path.replace("a", "b");\n  {_MARKED}'),
+    "query-appended": ("", f'path += "?v=1";\n  {_MARKED}'),
+    "retried-without-the-prefix": (
+        "",
+        f"/* sent */ const first = fetch({_ENV}, init);\n  return first.catch(() => fetch(`${{process.env.API_URL}}${{path}}`, init));",
+    ),
+    "retried-through-a-helper": (_SEND_BARE, f"send(path);\n  {_MARKED}"),
+    "handed-to-an-unread-sender": ('import { ofetch } from "ofetch";\n', f"ofetch(path);\n  {_MARKED}"),
+    "handed-to-an-unknown-function": ("declare const track: any;\n", f"track(path);\n  {_MARKED}"),
+    "kept-in-an-object": ("declare const track: any;\n", f"const o = {{ path }};\n  track(o.path);\n  {_MARKED}"),
+    "read-through-arguments": ("declare const track: any;\n", f"track(arguments[0]);\n  {_MARKED}"),
+    "url-returned": ("", f"if (init?.signal) return {_ENV};\n  {_MARKED}"),
+    "url-to-a-constructor": ("", f"new EventSource({_ENV});\n  {_MARKED}"),
+    "url-held-twice": ("", f"const url = {_ENV};\n  const again = url;\n  {_with_url('again')}"),
+    "sent-through-call": ("", f"/* sent */ return fetch.call(window, {_ENV}, init);"),
+    "function-given-to-a-wrapper": (
+        (
+            "declare const wrap: any;\n"
+            f"export const apiFetch = wrap(async (path: string, init?: RequestInit) => {{ {_MARKED} }});\n"
+        ),
+        "",
+    ),
+    "calls-itself": ("", f"/* sent */ return fetch({_ENV}, init).catch(() => apiFetch(path));"),
+    "both-prefixes": (
+        _PREFIX_WHERE_MISSING,
+        f"/* sent */ const first = fetch(`${{base}}${{apiPath(path)}}`, init);\n  return first.catch(() => {_ENV_SENT[7:-1]});",
+    ),
+    "a-choice-not-proven": (
+        "",
+        _with_url('path.startsWith("/api") ? `${process.env.API_URL}${path}` : ' + _ENV),
+    ),
+    # What stands before it.
+    "unread-after-the-prefix": ("const v = process.env.V;\n", _with_url("`${process.env.API_URL}/api${v}${path}`")),
+    "prefix-of-a-parameter": (
+        "",
+        "const prefix = (init as any).prefix;\n  " + _with_url("`${process.env.API_URL}${prefix}${path}`"),
+    ),
+    "prefix-of-a-constructor-argument": (
+        'class Config { constructor(public prefix: string) {} }\nconst config = new Config("/api");\n',
+        _with_url("`${process.env.API_URL}${config.prefix}${path}`"),
+    ),
+    "base-of-a-parameter": (
+        (
+            "export function apiFetch(path: string, init?: RequestInit, base?: string) {\n"
+            f"  {_with_url('`${base}/api${path}`')}\n}}\n"
+        ),
+        "",
+    ),
+    "base-of-a-maker": (
+        (
+            "function make(base: string) {\n"
+            f"  return (path: string, init?: RequestInit) => {{ {_with_url('`${base}/api${path}`')} }};\n}}\n"
+            "export const apiFetch = make(process.env.API_URL!);\n"
+        ),
+        "",
+    ),
+    "base-of-a-constructor-argument": (
+        'class Config { constructor(public base: string) {} }\nconst config = new Config("/v2");\n',
+        _with_url("`${config.base}/api${path}`"),
+    ),
+    "base-of-a-call": ("declare const getBase: () => string;\n", _with_url("`${getBase()}/api${path}`")),
+    "base-of-a-let": ("let base = process.env.API_URL;\n", _with_url("`${base}/api${path}`")),
+    "two-bases": ("", _with_url("`${process.env.HOST}${process.env.STAGE}/api${path}`")),
+    "two-bases-in-two-steps": (
+        "",
+        f"const url = {_ENV_PATH_URL};\n  /* sent */ return fetch(`${{process.env.HOST}}${{url}}`, init);",
+    ),
+    "two-bases-through-a-helper-of-the-host": (
+        _WITH_HOST,
+        f"const url = {_ENV_PATH_URL};\n  /* sent */ return fetch(withHost(url), init);",
+    ),
+    "two-bases-into-a-helper-of-the-host": (_WITH_HOST, f"/* sent */ return fetch(withHost({_ENV_PATH_URL}), init);"),
+    "two-bases-through-a-helper-of-the-url": (_URL, "/* sent */ return fetch(process.env.HOST + url(path), init);"),
+    "two-bases-through-two-helpers": (_WITH_HOST + _URL, "/* sent */ return fetch(withHost(url(path)), init);"),
+    "two-bases-around-a-helper-that-hands-the-url-back": (
+        "function same(u: string) { return u; }\n" + _URL,
+        "/* sent */ return fetch(`${process.env.HOST}${same(url(path))}`, init);",
+    ),
+    "two-bases-where-only-missing": (
+        _PREFIX_WHERE_MISSING,
+        "const url = `${process.env.BASE_PATH}${apiPath(path)}`;\n  /* sent */ return fetch(`${base}${url}`, init);",
+    ),
+    "a-base-that-falls-back-to-itself": (
+        "",
+        f'const base = base || "";\n  {_with_url("`${base}/api${path}`")}',
+    ),
+    "bases-that-fall-back-to-each-other": ('import { base } from "./a";\n', _with_url("`${base}/api${path}`")),
+    "a-shadowed-process": (
+        "declare const settings: any;\nconst process = settings;\n",
+        _with_url(_ENV),
+    ),
+    # The init of the request.
+    "no-init-passed": ("", f"/* sent */ return fetch({_ENV});"),
+    "another-method": ("", _with_init('{ ...init, method: "POST" }')),
+    "a-method-before-the-init": ("", _with_init('{ method: "GET", ...init }')),
+    "a-computed-member": ("declare const k: string;\n", _with_init('{ ...init, [k]: "PUT" }')),
+    "a-second-spread": ("declare const extra: any;\n", _with_init("{ ...init, ...extra }")),
+    "an-init-of-its-own": ("", _with_init('{ credentials: "include" }')),
+    "init-from-a-function": ("declare const withAuth: any;\n", _with_init("withAuth(init)")),
+    "init-with-a-fallback": ("", _with_init("init ?? {}")),
+    "init-changed": ("", f'if (init) init.method = "PUT";\n  {_MARKED}'),
+    "init-changed-by-a-key": ("", f'(init as any)["method"] = "PUT";\n  {_MARKED}'),
+    "init-changed-by-a-function": (_FORCE, f"force(init);\n  {_MARKED}"),
+    "init-assigned": ("", f'init = {{ ...init, method: "PUT" }};\n  {_MARKED}'),
+    "init-changed-through-arguments": ("", f'arguments[1].method = "PUT";\n  {_MARKED}'),
+    "init-kept-in-an-object": (_FORCE, f"const o = {{ init }};\n  force(o.init);\n  {_MARKED}"),
+    "init-with-a-default-method": (
+        f'export function apiFetch(path: string, init: RequestInit = {{ method: "POST" }}) {{ {_MARKED} }}\n',
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize(("prelude", "body"), _NOT_OWN_REQUESTS.values(), ids=_NOT_OWN_REQUESTS)
+def test_a_request_behind_a_base_that_the_rows_may_not_name_stays_reported(
+    scan_tree: Callable[..., Scan], prelude: str, body: str
+) -> None:
+    scan, api = _behind_base_scan(scan_tree, prelude, body)
+    marked = next(n for n, line in enumerate(api.splitlines(), 1) if "/* sent */" in line)
+    assert marked in [p.line for p in scan.kinds("unresolved_frontend_path")]
+
+
+def test_a_request_behind_a_base_of_a_client_with_another_default_method_stays_reported(
+    scan_tree: Callable[..., Scan],
+) -> None:
+    client = replace(_prefix_client("apiFetch"), default_method="POST")
+    scan, _ = _behind_base_scan(scan_tree, "", _ENV_SENT, client)
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
+
+
+def test_a_request_behind_a_base_to_an_inner_client_with_another_base_path_keeps_both_reported(
+    scan_tree: Callable[..., Scan],
+) -> None:
+    prelude = "export function other(path: string) { return fetch(`/v2${path}`); }\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="other", url_arg=0, base_path="/v2")
+    scan, api = _behind_base_scan(scan_tree, prelude, f"other(path);\n  {_MARKED}", client)
+    marked = next(n for n, line in enumerate(api.splitlines(), 1) if "/* sent */" in line)
+    assert marked in [p.line for p in scan.kinds("unresolved_frontend_path")]
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        f'fetch({_ENV}, {{ method: "HEAD" }});',
+        f'fetch({_ENV}, {{ ...init, method: "OPTIONS" }});',
+        f"fetch({_ENV});",
+    ],
+    ids=["head", "options-copy", "no-init"],
+)
+def test_only_a_request_with_the_clients_own_init_is_not_reported(scan_tree: Callable[..., Scan], probe: str) -> None:
+    scan, _ = _behind_base_scan(scan_tree, "", f"{probe}\n  {_ENV_SENT}")
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
 
 
 # A client's module that requests the client's URL behind a base, each with a `PUT`.

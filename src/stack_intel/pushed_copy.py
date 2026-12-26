@@ -75,7 +75,8 @@ def link_interpreter(source: Path, root: Path, config: Config) -> None:
         exclude.parent.mkdir(exist_ok=True)
         line = f"/{link.relative_to(tree).as_posix()}\n"
         held = exclude.read_text(encoding="utf-8", errors="surrogateescape") if exclude.is_file() else ""
-        if line not in held:
+        # A whole line: `/.venv` is also the end of `/backend/.venv`.
+        if line.removesuffix("\n") not in held.splitlines():
             with exclude.open("a", encoding="utf-8", errors="surrogateescape") as file:
                 file.write(f"\n{line}")
     except OSError as exc:
