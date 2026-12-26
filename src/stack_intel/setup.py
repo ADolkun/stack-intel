@@ -62,7 +62,8 @@ class SetupError(RuntimeError):
 if sys.platform == "win32":
 
     @contextmanager
-    def exclusive(_path: Path) -> Generator[None]:
+    def exclusive(_path: Path, *, wait: bool = True) -> Generator[None]:
+        del wait
         # No flock here; the rename in `_build` still keeps the install whole.
         yield
 
@@ -70,11 +71,13 @@ else:
     import fcntl
 
     @contextmanager
-    def exclusive(path: Path) -> Generator[None]:
-        """Hold an exclusive lock on ``path`` (created when missing) until the block ends or the process dies."""
+    def exclusive(path: Path, *, wait: bool = True) -> Generator[None]:
+        """Hold an exclusive lock on ``path`` (created when missing) until the block ends or the process dies.
+        Without ``wait``, ``BlockingIOError`` where another holds it.
+        """
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
             yield
 
 
