@@ -519,23 +519,20 @@ def _read(url: FrontendUrl, compiled: CompiledRoute) -> tuple[Confidence, MatchR
     if reading is None:
         return None
     confidence, reason = _combine([result for _, result in reading])
-    if confidence == EXACT and all(result.total for _, result in reading):
-        # Such a reading holds for every value, so one that fails disproves it: from 1.11.2 a second ``path``
-        # param may not run over the text between the two, which the segments one by one do not see.
-        request = "/" + "/".join(_sample(segment, "1") for segment in url.segments)
-        if compiled.regex.fullmatch(request) is None:
-            confidence, reason = POSSIBLE, "mixed_segment"
+    if confidence == EXACT and compiled.regex.fullmatch(_filled(url, compiled, reading)) is None:
+        # From 1.11.2 a second ``path`` param may not run over the text between the two, which the segments
+        # one by one do not see.
+        confidence, reason = POSSIBLE, "mixed_segment"
     return confidence, reason, reading
 
 
-def _surely_read(url: FrontendUrl, compiled: CompiledRoute) -> bool:
-    """Whether the route's own exact reading stands against another of its readings, where a segment with more
-    beside its ``path`` param leaves room for both: ``{p:path}.json/{a}/{b}`` on ``${n}.json/${a}/${b}``.
-    """
-    if not any(s.kind == "path" and not _is_path_param(s) for s in compiled.segments):
-        return False
-    read = _read(url, compiled)
-    return read is not None and read[0] == EXACT
+def _filled(url: FrontendUrl, compiled: CompiledRoute, reading: _Reading) -> str:
+    """A request of the reading, each hole holding a value the param it faces takes."""
+    fillers = ["1"] * len(url.segments)
+    for (start, _), segment in zip(reading, compiled.segments, strict=True):
+        convertors = (m.group(2) or "str" for m in PARAM_RE.finditer(segment.text))
+        fillers[start] = next((_SAMPLE_VALUES[c] for c in convertors if c in _SAMPLE_VALUES), "1")
+    return "/" + "/".join(map(_sample, url.segments, fillers, strict=True))
 
 
 def _either(one: Sequence[Match], two: Sequence[Match]) -> list[Match]:
@@ -646,7 +643,10 @@ class CompiledRoutes:
             for c, conf, reason, reading in rows
             if exact and conf != EXACT and self._literal_reaches(url, c, [at for at, _ in reading])
         ]
-        spanned = self._spanned(url)
+        # `{p:path}.json/{a}/{b}` on `${n}.json/${a}/${b}` also reads with a hole over `{a}/{b}`, which
+        # does not weaken the exact reading the route already has.
+        sure = {c.route.order for c, *_ in exact if any(s.kind == "path" and not _is_path_param(s) for s in c.segments)}
+        spanned = [m for m in self._spanned(url) if m.route.order not in sure]
         if not spanned:
             return [Match(c.route, conf, reason) for c, conf, reason, _ in kept], earlier
         # An exact match is one reading among several now; a possible one keeps its reason.
@@ -688,7 +688,6 @@ class CompiledRoutes:
                 method_conf is not None
                 and (c.has_path_param or len(c.segments) > len(url.segments))
                 and _spans(url.segments, c.segments)
-                and not _surely_read(url, c)
             ):
                 out.append(
                     Match(c.route, POSSIBLE, "method_unknown" if method_conf == POSSIBLE else "multi_segment_hole")

@@ -556,6 +556,16 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
             [("/r/{o:path}", "exact")],
         ),
         (
+            ("/r/{p:path}/blob/{q:path}/{n:int}", "/r/{o:path}"),
+            [text("/r/"), hole("h"), text("/blob/a/blob/"), hole("n")],
+            [("/r/{o:path}", "exact")],
+        ),
+        (
+            ("/{w}/{x}/{y}/{z}", "/{p:path}.json/{a}/{b}/{r:path}"),
+            [text("/x.json/"), hole("h"), text("/y/z")],
+            [("/{w}/{x}/{y}/{z}", "possible"), ("/{p:path}.json/{a}/{b}/{r:path}", "possible")],
+        ),
+        (
             ("/{p:path}.j/{q:path}/{x}",),
             [text("/x.j/"), hole("h"), text(".j/"), hole("g")],
             [("/{p:path}.j/{q:path}/{x}", "possible")],
@@ -580,6 +590,8 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
         "own-sure-match",
         "own-sure-match-opened-by-text",
         "second-path-guarded",
+        "second-path-guarded-int",
+        "shadowed-span",
         "second-path-guarded-alone",
     ],
 )
