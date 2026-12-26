@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import fact_store, route_map, ts_bridge
+from stack_intel import fact_store, kept_scan, route_map, setup, ts_bridge
 from stack_intel.config import load_config
 
 pytestmark = pytest.mark.os_dependent
@@ -228,3 +228,25 @@ def test_scans_of_one_state_at_once_start_one_helper(repo: Path, typescript_tool
 
     assert helper.runs == 1
     assert [_answer(scan) for scan in found] == [_answer(found[0])] * 3
+
+
+def test_a_cache_that_cannot_be_locked_still_answers(
+    repo: Path, typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(*_: object) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(setup, "exclusive", refused)
+
+    assert _paths(_scan(repo, typescript_toolchain, Helper())) == {"/api/items", "/api/made", "/api/first"}
+
+
+@pytest.mark.parametrize(
+    ("row", "root", "named"),
+    [
+        ({"message": "cannot read /srv/dépôt/a.ts"}, "/srv/dépôt", True),
+        ({"file": "frontend/app/a.ts"}, "/app", False),
+    ],
+)
+def test_a_row_that_names_its_checkout_is_told_apart(row: dict[str, str], root: str, named: bool) -> None:
+    assert kept_scan._names(row, {Path(root)}) is named

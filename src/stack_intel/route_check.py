@@ -45,7 +45,7 @@ from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
-from functools import cache, cached_property
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -338,21 +338,83 @@ def analyze(
     compared = len(head["frontend_calls"])
     if not rows and not caught and not doubtful:
         return Report(base, notes=tuple(notes), compared=compared, set_aside=set_aside)
-    before = _base_of(runtime, config, base, change, scan)
+    # After a change that touched nothing a call is read from, the calls of the base are the work tree's.
+    shared = None if change.frontend or config.require_backend().source == "capture" else scan
+    before = _base_of(runtime, config, base, change, shared)
     if isinstance(before, str):
         calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in (*rows, *caught))
         if not rows and not caught:
             notes.append(f"not checked: the base could not be read: {before}")
         return Report(base, calls, tuple(notes), whole=False)
-    judge = _Judge(repo_root, head, before, base, config, change, scan)
+    judge = _Judge(repo_root, head, before, base, config, change)
     unrouted = frozenset(_key(row) for row in (*rows, *caught, *doubtful) if judge.was_unrouted(_key(row)))
     calls = [judge.without_route(row, caught=False) for row in rows]
     calls += [judge.without_route(row, caught=True) for row in caught]
     calls += [judge.replaced(row) for row in doubtful]
-    ordered = sorted(
-        {call for call in calls if call is not None}, key=lambda call: (call.cls, call.file, call.line, call.path)
-    )
+    found_calls = {call for call in calls if call is not None}
+    if shared is not None:
+        candidates = (*rows, *caught, *doubtful)
+        found_calls = _proven(runtime, config, base, change, shared, judge.files, candidates, found_calls)
+    ordered = sorted(found_calls, key=lambda call: (call.cls, call.file, call.line, call.path))
     return Report(base, tuple(ordered), tuple(notes), unrouted, compared=compared, set_aside=set_aside)
+
+
+def _proven(
+    runtime: AnalysisRuntime,
+    config: Config,
+    base: str,
+    change: _Change,
+    scan: FrontendScan,
+    visible: Sequence[str],
+    candidates: Sequence[Mapping[str, Any]],
+    calls: set[Call],
+) -> set[Call]:
+    """``calls``, judged with the work tree's reading standing for the base's. A file git does not show is as
+    the work tree has it there, such as a client generated from the API, which a change to the routes leaves
+    out of date until it is generated again. So where the program holds one and a call reads as lost, the base
+    is read without it: what that reading has is lost; of the rest, a call whose path may be written in such a
+    file is not proven, and one it only passes on is lost.
+    """
+    lost = {call for call in calls if call.cls == "lost"}
+    if not lost or not (unlisted := _unlisted_program(runtime.repo_root, scan, visible)):
+        return calls
+    without = _base_of(runtime, config, base, change, None)
+    if isinstance(without, str):
+        read = frozenset()
+    else:
+        read = frozenset((row["file"], row["line"], _key(row)) for row in without.routes["frontend_calls"])
+    written = {(row["file"], row["line"], row["method"], row["path"]): row["raw_path"] for row in candidates}
+    judged = set(calls - lost)
+    for call in lost:
+        row = {"method": call.method, "path": call.path}
+        raw = written[call.file, call.line, call.method, call.path]
+        if (call.file, call.line, _key(row)) not in read and (file := _may_be_written_in(call.path, raw, unlisted)):
+            why = (
+                f"its path may be written in {file}, which git does not track and may be out of date: generate it again"
+            )
+            judged.add(replace(call, cls="unproven", detail=why))
+        else:
+            judged.add(call)
+    return judged
+
+
+def _unlisted_program(repo_root: Path, scan: FrontendScan, visible: Sequence[str]) -> list[tuple[str, str]]:
+    """The files of the frontend's program that git does not show, with their text."""
+    if scan.program_reads is None:
+        return []
+    root, shown = repo_root.resolve(), set(visible)
+    found = []
+    for path, _ in scan.program_reads.files:
+        real = path.resolve()
+        if real.is_relative_to(root) and (rel := real.relative_to(root).as_posix()) not in shown:
+            found.append((rel, route_judgement.text(real)))
+    return found
+
+
+def _may_be_written_in(path: str, raw: str, unlisted: Sequence[tuple[str, str]]) -> str | None:
+    """The file of ``unlisted`` that holds a part of ``path`` which the call, ``raw``, does not write itself."""
+    pieces = [f"/{part}" for part in route_judgement.shape(path).split("/") if part and part != "{}"]
+    return next((file for piece in pieces if piece not in raw for file, text in unlisted if piece in text), None)
 
 
 def _overlapping(paths: Iterable[str], roots: Sequence[str]) -> tuple[str, ...]:
@@ -369,14 +431,14 @@ def _frontend_roots(config: Config) -> list[str]:
     return [posixpath.normpath(path) for path in (config.frontend.root, *modules)]
 
 
-def _gitlinks(repo_root: Path, base: str) -> set[str]:
-    """The submodules the base or the index holds."""
+def _gitlinks(repo_root: Path, base: str, mode: str = "160000") -> set[str]:
+    """The submodules, or what else has ``mode``, that the base or the index holds."""
     listings = (("ls-tree", "-r", "-z", base), ("ls-files", "-s", "-z"))
     return {
         entry.partition("\t")[2]
         for argv in listings
         for entry in (git_history.run_git(repo_root, *argv) or "").split("\0")
-        if entry.startswith("160000 ")
+        if entry.startswith(f"{mode} ")
     }
 
 
@@ -396,7 +458,8 @@ def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
     roots = [posixpath.normpath(backend.source_dir), *_frontend_roots(config)]
     submodules = _overlapping(_gitlinks(repo_root, base) & {*paths, *touched}, roots)
     moved = any(change.status in ("D", "R") for change in changes)
-    frontend = moved or any(path.endswith((*TS_SUFFIXES, ".json", ".toml")) for path in paths)
+    links = _gitlinks(repo_root, base, "120000") & {*paths, *touched}
+    frontend = moved or bool(links) or any(path.endswith((*TS_SUFFIXES, ".json", ".toml")) for path in paths)
     python = moved or any(path.endswith((*PY_SUFFIXES, ".toml")) or path in extras for path in paths)
     if not (frontend or python or submodules):
         return None
@@ -451,10 +514,8 @@ class _Judge:
         base: str,
         config: Config,
         change: _Change,
-        scan: FrontendScan,
     ) -> None:
         self.head, self.change = head, change
-        self.repo_root, self.scan = repo_root, scan
         self.served_now, self.served = _served(head, config), _served(before.routes, config)
         self.seen = {_key(row) for row in before.routes["frontend_calls"]}
         self.now_mounted, self.was_mounted = _mounts(head), _mounts(before.routes)
@@ -540,9 +601,7 @@ class _Judge:
         key = _key(row)
         had = self.served.get(key)
         if not had and key in self.seen:
-            # No route then and none now; a file git does not show may only be out of date.
-            file = self._may_be_written_in(row)
-            return None if file is None else _call("unproven", row, _out_of_date(file))
+            return None
         why = self._doubt(row, had=bool(had))
         if not had:
             why = why or self._why_not_new(row, caught=caught)
@@ -553,35 +612,7 @@ class _Judge:
         if not had:
             return _call("new", row, f"no backend route{_other(self.head, key)}")
         now = "; only a catch-all route takes it now" if caught else _other(self.head, key)
-        return self._lost(row, f"was served by {_where(had[0])}{now}{self._moved_to(had[0]['backend'])}")
-
-    def _lost(self, row: Mapping[str, Any], detail: str) -> Call:
-        if (file := self._may_be_written_in(row)) is not None:
-            return _call("unproven", row, _out_of_date(file))
-        return _call("lost", row, detail)
-
-    @cached_property
-    def _unlisted_program(self) -> list[tuple[str, str]]:
-        """The files of the frontend's program that git does not show, with their text."""
-        if self.scan.program_reads is None:
-            return []
-        root, visible = self.repo_root.resolve(), set(self.files)
-        found = []
-        for path, _ in self.scan.program_reads.files:
-            real = path.resolve()
-            if real.is_relative_to(root) and (rel := real.relative_to(root).as_posix()) not in visible:
-                found.append((rel, route_judgement.text(real)))
-        return found
-
-    def _may_be_written_in(self, row: Mapping[str, Any]) -> str | None:
-        """The file git does not show that may hold the path of this call, such as a client generated from the
-        API: a change to the routes leaves it as it was until it is generated again. Only for a path the call
-        does not write itself.
-        """
-        literals = [part for part in route_judgement.shape(row["path"]).split("/") if part and part != "{}"]
-        if not literals or (piece := f"/{literals[-1]}") in row["raw_path"]:
-            return None
-        return next((file for file, text in self._unlisted_program if piece in text), None)
+        return _call("lost", row, f"was served by {_where(had[0])}{now}{self._moved_to(had[0]['backend'])}")
 
     def _moved_to(self, route: Mapping[str, Any]) -> str:
         """Where the route's handler is served now, or else the one route the change added beside it."""
@@ -619,7 +650,7 @@ class _Judge:
                 if why is not None:
                     return _call("unproven", row, why)
                 took = f"{now[0]['backend']['method']} {now[0]['backend']['path']}"
-                return self._lost(row, f"was served by {_where(exact[0])}; {took} takes only some of it now")
+                return _call("lost", row, f"was served by {_where(exact[0])}; {took} takes only some of it now")
             backend = now[0]["backend"]
             return _call(
                 "unproven",
@@ -630,10 +661,6 @@ class _Judge:
         if static and all(self.now_mounted.get(route, set()) <= set(_CONDITIONAL) for route in takers):
             return _call("unproven", row, "only a route mounted under a condition serves it now")
         return None
-
-
-def _out_of_date(file: str) -> str:
-    return f"its path may be written in {file}, which git does not track and may be out of date: generate it again"
 
 
 def _where(match: Mapping[str, Any]) -> str:
@@ -731,9 +758,11 @@ def outside_the_hook() -> Generator[None]:
         os.environ.update(held)
 
 
-def _base_of(runtime: AnalysisRuntime, config: Config, base: str, change: _Change, scan: FrontendScan) -> _Base | str:
-    """The routes and calls of ``base``, or why they could not be read whole. After a change that touched nothing a
-    call is read from, the calls of ``base`` are those of the work tree's ``scan``, and only its backend is built.
+def _base_of(
+    runtime: AnalysisRuntime, config: Config, base: str, change: _Change, scan: FrontendScan | None
+) -> _Base | str:
+    """The routes and calls of ``base``, or why they could not be read whole. With a ``scan`` the calls are
+    taken from it, and only the backend of ``base`` is built.
     """
     from stack_intel.doc_impact_facts import write_inside
 
@@ -747,15 +776,13 @@ def _base_of(runtime: AnalysisRuntime, config: Config, base: str, change: _Chang
         return "git could not list its files"
     source = posixpath.normpath(backend.source_dir)
     captured = backend.source == "capture"
-    # A captured table is fresh only against every file its import read.
-    read_frontend = change.frontend or captured
     capture = backend.capture.file if backend.capture is not None else None
     extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
     wanted = [
         path
         for path in listed
         if captured
-        or (read_frontend and path.endswith(_READ_AT_BASE))
+        or (scan is None and path.endswith(_READ_AT_BASE))
         or path in extras
         or (path.endswith(PY_SUFFIXES) and (source == "." or path.startswith(f"{source}/")))
     ]
@@ -770,7 +797,7 @@ def _base_of(runtime: AnalysisRuntime, config: Config, base: str, change: _Chang
             for path, data in contents.items()
             if write_inside(root, path.removeprefix(prefix), data) is not None
         ]
-        if read_frontend:
+        if scan is None:
             made = _whole_copy(runtime, config, root, written)
             if isinstance(made, str):
                 return made

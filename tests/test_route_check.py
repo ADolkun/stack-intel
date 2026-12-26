@@ -650,7 +650,8 @@ def test_a_call_the_base_could_not_read_is_not_new(repo: Path, capsys: pytest.Ca
     _commit(repo, "reads a generated constant")
     _put(repo, "frontend/src/generated.ts", 'export const OLD = "/api/legacy";\n')
     _edit(repo, ITEMS_FILE, "return 1", "return 2")
-    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/legacy")])
+    # No route serves it, and none did before this change.
+    assert _calls(repo, capsys) == (0, [])
     _put(repo, "frontend/src/other.ts", "export const other = 1;\n")
     assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/legacy")])
 
@@ -899,26 +900,72 @@ def test_the_base_takes_the_reading_made_before_a_frontend_edit(
     assert scans == [(True, "read"), (True, "read"), (False, "kept")]
 
 
+def _one(imports: str, url: str) -> str:
+    return f"{imports}\n\nexport const one = () => fetch({url});\n"
+
+
+FROM_GENERATED = 'import { ITEM } from "./generated";'
+ITEM_URL = 'export const ITEM = "/api/items/1";\n'
+
+
+@pytest.mark.parametrize("edits_the_frontend", [False, True], ids=["backend-only", "with-a-frontend-edit"])
 @pytest.mark.parametrize(
-    ("generated", "expected"),
+    ("generated", "one", "expected"),
     [
-        pytest.param('export const ITEM = "/api/items/1";\n', "unproven", id="the-path-is-generated"),
-        pytest.param('export { ITEM } from "./paths";\n', "lost", id="passed-on-from-a-tracked-file"),
+        pytest.param(ITEM_URL, _one(FROM_GENERATED, "ITEM"), "unproven", id="the-path-is-generated"),
+        pytest.param(
+            'export const BASE = "/api/items";\n',
+            _one('import { BASE } from "./generated";', "`${BASE}/1`"),
+            "unproven",
+            id="the-prefix-is-generated",
+        ),
+        pytest.param(
+            'export { ITEM } from "./paths";\n',
+            _one(FROM_GENERATED, "ITEM"),
+            "lost",
+            id="passed-on-from-a-tracked-file",
+        ),
+        pytest.param(
+            'export type Paths = "/api/items/1";\n',
+            _one('import { ITEM } from "./paths";\nimport type { Paths } from "./generated";', "ITEM as Paths"),
+            "lost",
+            id="types-of-the-same-paths-beside-it",
+        ),
     ],
 )
 def test_a_call_through_a_file_git_does_not_show_is_lost_only_when_the_path_is_tracked(
-    repo: Path, capsys: pytest.CaptureFixture[str], generated: str, expected: str
+    repo: Path, capsys: pytest.CaptureFixture[str], generated: str, one: str, expected: str, edits_the_frontend: bool
 ) -> None:
     _put(repo, "frontend/.gitignore", "generated.ts\n")
-    _put(repo, "frontend/src/paths.ts", 'export const ITEM = "/api/items/1";\n')
-    _put(repo, "frontend/src/one.ts", 'import { ITEM } from "./generated";\n\nexport const one = () => fetch(ITEM);\n')
+    _put(repo, "frontend/src/paths.ts", ITEM_URL)
+    _put(repo, "frontend/src/one.ts", one)
     _put(repo, "frontend/src/generated.ts", generated)
     _commit(repo, "a call through a generated module")
     _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    if edits_the_frontend:
+        _put(repo, "frontend/src/other.ts", "export const other = 1;\n")
     _, out = _check(repo, capsys, "--json")
     found = {(call["file"], call["cls"]) for call in json.loads(out)["calls"]}
+    # A base read for itself lacks the ignored module, so what only passes through it is not read there.
+    if edits_the_frontend and "./generated" in one and "export {" in generated:
+        expected = "unproven"
 
     assert ("frontend/src/one.ts", expected) in found
+
+
+@pytest.mark.os_dependent
+def test_a_repointed_link_is_a_frontend_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "frontend/src/v1/paths.ts", ITEM_URL)
+    _put(repo, "frontend/src/v2/paths.ts", 'export const ITEM = "/api/item";\n')
+    link = repo / "frontend" / "src" / "paths"
+    link.symlink_to("v1", target_is_directory=True)
+    _put(repo, "frontend/src/one.ts", _one('import { ITEM } from "./paths/paths";', "ITEM"))
+    _commit(repo, "a call through a linked directory")
+    link.unlink()
+    link.symlink_to("v2", target_is_directory=True)
+
+    # The base copy holds a link as a plain file, so the call is not proven new; it is not silence either.
+    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/item")])
 
 
 BARREL = {
