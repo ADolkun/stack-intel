@@ -75,6 +75,8 @@ _MAX_TERMS = 300
 _GREP_CHUNK = 100
 _PATH_CHUNK = 500
 _MIN_SEGMENT = 3
+# How the docs check passes a path it takes to be somewhere it cannot look.
+_PASSED_AS_ELSEWHERE = frozenset({"local_only", "skipped"})
 
 AGENT_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md"})
 AGENT_FILE_PREFIXES = (
@@ -973,6 +975,8 @@ class _Classifier:
         )
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
+        if (cause := self._ignored_and_deleted(ref)) is not None:
+            return self._make(ref, "broken", cause.text, cause.fix)
         if not ref.broken:
             from stack_intel.doc_rules import is_dunder
 
@@ -1211,8 +1215,20 @@ class _Classifier:
         text = route_judgement.added_text(root, self._base, added, backend)
         return text, [route_judgement.text(root / path) for path in added]
 
+    def _ignored_and_deleted(self, ref: Reference) -> _Cause | None:
+        """A tracked file in an ignored directory, deleted or moved by the change. The docs check
+        passes its mention, as ``local_only``, or ``skipped`` when the directory went with it; the
+        change shows it was in the repository.
+        """
+        if ref.status not in _PASSED_AS_ELSEWHERE or (cause := self._vanished_path(ref)) is None:
+            return None
+        gone = ref.target is not None and not (self.analysis.repo_root / ref.target).exists()
+        return cause if gone and cause.proof() else None
+
     def _vanished_path(self, ref: Reference) -> _Cause | None:
-        if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
+        if ref.kind not in ("path", "link") or not ref.target:
+            return None
+        if not (ref.broken or ref.status in _PASSED_AS_ELSEWHERE):
             return None
         target = ref.target
         if target not in self.gone:
