@@ -3,17 +3,20 @@ name: CI
 on:
   push:
     branches: [main]
+  # `labeled`, so that adding `full-ci` starts the whole matrix, once the run already going has ended.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run. Every other run has a group of its own, so a push to main starts
+# A newer push to a pull request cancels its older run. A label's run waits instead: it is on the same commit, where
+# a cancelled run would leave cancelled checks behind. Every other run has a group of its own, so a push to main starts
 # at once, and only the macOS jobs of the older run are cancelled, by the groups of those jobs; a release commit's never.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
 
 env:
   UV_LINK_MODE: copy
@@ -201,6 +204,15 @@ jobs:
 
   suite-python315:
     name: suite (Python 3.15) ${{ matrix.shard }}/${{ strategy.job-total }}
+    # The owner's other pull requests run a short set: lint, the wheel and the Python 3.14 shards. Changes land from
+    # `land/` branches, which run everything, and a short run cannot merge: the gates below see to that.
+    if: &full >-
+      ${{ github.event_name != 'pull_request'
+      || startsWith(github.head_ref, 'land/')
+      || startsWith(github.head_ref, 'chore/release-')
+      || contains(github.event.pull_request.labels.*.name, 'full-ci')
+      || github.event.pull_request.user.login != github.repository_owner
+      || github.event.pull_request.head.repo.full_name != github.repository }}
     strategy:
       fail-fast: false
       matrix:
@@ -222,6 +234,7 @@ jobs:
 
   suite-fastapi-copy:
     name: suite (FastAPI copy model) ${{ matrix.shard }}/${{ strategy.job-total }}
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -245,6 +258,7 @@ jobs:
   # from differs, so no new compiler can fail an unrelated pull request.
   suite-node24:
     name: suite (Node 24) ${{ matrix.shard }}/${{ strategy.job-total }}
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -267,6 +281,7 @@ jobs:
   # No Node.js and no npm: Bun runs the helper and installs its TypeScript.
   suite-bun:
     name: suite (Bun 1.4.5 without Node) ${{ matrix.shard }}/${{ strategy.job-total }}
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -429,12 +444,16 @@ jobs:
     steps: *wheel-steps
 
   # The checks the main ruleset requires of Linux, one for each variant's shards. They run whatever happened to the
-  # shards, since GitHub counts a skipped required check as passed, and pass only when every shard passed and, by the
-  # shards' own records, they ran between them every test an unsplit run collects.
+  # shards and pass only when every shard passed and, by the shards' own records, they ran between them every test an
+  # unsplit run collects.
+  #
+  # GitHub counts a skipped required check as passed, and lists a skipped job by its unfilled `name` expression. So
+  # every gate's name is one, and a gate that is skipped reports no required check: that of a variant the short set
+  # leaves out, and every gate of a cancelled run, which must hold no machine after a newer push or a close.
   test:
-    name: test (ubuntu-latest)
+    name: "${{ needs.suite.result && 'test (ubuntu-latest)' || 'cancelled' }}"
     needs: [suite]
-    if: &gate-if ${{ always() && (github.event_name != 'push' || !cancelled()) }}
+    if: &gate-if ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -465,9 +484,9 @@ jobs:
         run: uv run --no-project scripts/check_shards.py "$RUNNER_TEMP/records" $WITHOUT
 
   test-python315:
-    name: test (ubuntu-latest, Python 3.15)
+    name: "${{ needs.suite-python315.result != 'skipped' && 'test (ubuntu-latest, Python 3.15)' || 'not in the short set: Python 3.15' }}"
     needs: [suite-python315]
-    if: *gate-if
+    if: ${{ !cancelled() && needs.suite-python315.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -477,9 +496,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-fastapi-copy:
-    name: test (ubuntu-latest, FastAPI copy model)
+    name: "${{ needs.suite-fastapi-copy.result != 'skipped' && 'test (ubuntu-latest, FastAPI copy model)' || 'not in the short set: FastAPI copy model' }}"
     needs: [suite-fastapi-copy]
-    if: *gate-if
+    if: ${{ !cancelled() && needs.suite-fastapi-copy.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -489,9 +508,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-node24:
-    name: test (ubuntu-latest, Node 24)
+    name: "${{ needs.suite-node24.result != 'skipped' && 'test (ubuntu-latest, Node 24)' || 'not in the short set: Node 24' }}"
     needs: [suite-node24]
-    if: *gate-if
+    if: ${{ !cancelled() && needs.suite-node24.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -501,9 +520,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-bun:
-    name: test (ubuntu-latest, Bun 1.4.5 without Node)
+    name: "${{ needs.suite-bun.result != 'skipped' && 'test (ubuntu-latest, Bun 1.4.5 without Node)' || 'not in the short set: Bun 1.4.5 without Node' }}"
     needs: [suite-bun]
-    if: *gate-if
+    if: ${{ !cancelled() && needs.suite-bun.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -512,16 +531,14 @@ jobs:
       WITHOUT: "--without slow"
     steps: *suite-gate-steps
 
-  # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, since
-  # GitHub counts a skipped required check as passed. They pass when every one of those did, or when `mac` was skipped
-  # because no GitHub Mac was wanted (tests/test_ci_gate.py).
+  # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, and pass
+  # when every one of those did, or when `mac` was skipped because no GitHub Mac was wanted (tests/test_ci_gate.py).
   #
   # On a push to main a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
-  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs, and on a push it
-  # must stop when the run is cancelled: under `always()` alone it would go on and end red. A Linux shard that never
-  # got a runner fails its gate, so that run stays red.
+  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs. A Linux shard
+  # that never got a runner fails its gate, so that run stays red.
   test-macos-gate:
-    name: test (macos-latest)
+    name: "${{ needs.mac.result && 'test (macos-latest)' || 'cancelled' }}"
     needs: &gate-needs [lint, suite, suite-python315, suite-fastapi-copy, suite-node24, suite-bun, test, test-python315,
       test-fastapi-copy, test-node24, test-bun, macos-group, test-macos, wheel, mac]
     if: *gate-if
@@ -570,7 +587,7 @@ jobs:
           test "$RESULT" = success
 
   wheel-macos-gate:
-    name: wheel (macos-latest)
+    name: "${{ needs.mac.result && 'wheel (macos-latest)' || 'cancelled' }}"
     needs: *gate-needs
     if: *gate-if
     runs-on: ubuntu-latest
@@ -583,12 +600,12 @@ jobs:
 
   # pr_land.py, outside this repository, asks for a job of this name on Dependabot's pull requests; no ruleset does.
   # It is skipped where no GitHub Mac is wanted, so it never says one ran. Its `if` repeats mac's condition after
-  # `always()`, which an anchor cannot do (tests/test_ci_gate.py holds the two equal).
+  # `!cancelled()`, which an anchor cannot do (tests/test_ci_gate.py holds the two equal).
   macos-tests:
-    name: macOS tests
+    name: "${{ needs.mac.result && 'macOS tests' || 'cancelled' }}"
     needs: *gate-needs
     if: >-
-      ${{ always() && (github.event_name != 'push' || !cancelled()) && (github.event_name != 'pull_request'
+      ${{ !cancelled() && (github.event_name != 'pull_request'
       || github.event.pull_request.user.login != github.repository_owner
       || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
