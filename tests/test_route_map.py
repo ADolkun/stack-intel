@@ -6646,6 +6646,237 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
     ]
 
 
+def _resource(base: str, sub: str = "", after: str = "") -> str:
+    subclass = f"class Items extends Resource {{ {sub} }}\n" if sub else ""
+    return f'import {{ requestJson }} from "../lib/api";\nclass Resource {{ {base} }}\n{subclass}{after}\n'
+
+
+_BASE_PATH = 'path() { return "/api/base"; } '
+_SUB_PATH = 'path() { return "/api/sub"; }'
+_SENDS_PATH = _BASE_PATH + "go() { return requestJson(this.path()); }"
+_OVERRIDDEN: dict[str, tuple[str, list[tuple[str, str]]]] = {
+    "whole-url": (_resource(_SENDS_PATH, _SUB_PATH), []),
+    "element-access": (_resource(_BASE_PATH + 'go() { return requestJson(this["path"]()); }', _SUB_PATH), []),
+    "this-by-another-name": (
+        _resource(_BASE_PATH + "go() { const me = this; return requestJson(me.path()); }", _SUB_PATH),
+        [],
+    ),
+    "prefix": (
+        _resource(
+            'root() { return "/api"; } go() { return requestJson(`${this.root()}/items`); }', 'root() { return "/v2"; }'
+        ),
+        [],
+    ),
+    "suffix": (
+        _resource(
+            'name() { return "base"; } go() { return requestJson(`/api/items/${this.name()}`); }',
+            'name() { return "sub"; }',
+        ),
+        [("GET", "/api/items/{param:this.name()}")],
+    ),
+    "method": (
+        _resource(
+            'verb() { return "GET"; } go() { return requestJson("/api/items", { method: this.verb() }); }',
+            'verb() { return "PUT"; }',
+        ),
+        [("UNKNOWN", "/api/items")],
+    ),
+    "static": (
+        _resource(
+            'static path() { return "/api/base"; } static go() { return requestJson(this.path()); }',
+            'static path() { return "/api/sub"; }',
+        ),
+        [],
+    ),
+    "beside-an-unrelated-mixin-class": (
+        _resource(
+            _SENDS_PATH,
+            after="type Ctor<T> = new (...a: any[]) => T;\n"
+            "function Sized<T extends Ctor<{}>>(B: T) { return class extends B { size() { return 1; } }; }\n"
+            'class Panel {}\nexport class Form extends Sized(Panel) { path() { return "/api/sub"; } }\n'
+            "export const providers = [Resource];",
+        ),
+        [("GET", "/api/base")],
+    ),
+    "super": (
+        _resource(_BASE_PATH, 'go() { return requestJson(super.path()); } path() { return "/api/sub"; }'),
+        [("GET", "/api/base")],
+    ),
+    "no-subclass": (_resource(_SENDS_PATH), [("GET", "/api/base")]),
+    "another-member-declared": (_resource(_SENDS_PATH, 'other() { return "/api/sub"; }'), [("GET", "/api/base")]),
+    "static-beside-an-instance-method": (
+        _resource(_SENDS_PATH, 'static path() { return "/api/sub"; }'),
+        [("GET", "/api/base")],
+    ),
+    "bound-to-itself": (
+        _resource(
+            _BASE_PATH + "constructor() { this.path = this.path.bind(this); } go() { return requestJson(this.path()); }"
+        ),
+        [("GET", "/api/base")],
+    ),
+    "unrelated-class": (_resource(_SENDS_PATH, after=f"class Other {{ {_SUB_PATH} }}"), [("GET", "/api/base")]),
+    "new-subclass": (_resource(_BASE_PATH, _SUB_PATH, "requestJson(new Items().path());"), [("GET", "/api/sub")]),
+    "new-base": (_resource(_BASE_PATH, _SUB_PATH, "requestJson(new Resource().path());"), [("GET", "/api/base")]),
+    "static-by-class-name": (
+        _resource(
+            'static path() { return "/api/base"; }',
+            'static path() { return "/api/sub"; }',
+            "requestJson(Resource.path());",
+        ),
+        [("GET", "/api/base")],
+    ),
+    "overridden-in-a-sibling": (
+        _resource(_BASE_PATH, _SUB_PATH, "class Good extends Resource { go() { return requestJson(this.path()); } }"),
+        [("GET", "/api/base")],
+    ),
+    "private": (
+        _resource(
+            '#path() { return "/api/base"; } go() { return requestJson(this.#path()); }',
+            '#path() { return "/api/sub"; }',
+        ),
+        [("GET", "/api/base")],
+    ),
+    "called-from-a-class-between": (
+        _resource(
+            _BASE_PATH,
+            after="class Mid extends Resource { go() { return requestJson(this.path()); } }\nclass Last extends Mid { "
+            + _SUB_PATH
+            + " }",
+        ),
+        [],
+    ),
+    "on-an-instance-beside-an-override": (
+        _resource(
+            _BASE_PATH, _SUB_PATH, "class Good extends Resource {}\nconst g = new Good();\nrequestJson(g.path());"
+        ),
+        [("GET", "/api/base")],
+    ),
+    "same-name-written-on-another-object": (
+        _resource(
+            _SENDS_PATH,
+            after="interface Config { path?: string }\nexport function rewrite(c: Config, p: string) { c.path = p; return c; }",
+        ),
+        [("GET", "/api/base")],
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "rows"), _OVERRIDDEN.values(), ids=_OVERRIDDEN)
+def test_a_url_or_method_from_an_overridden_method_is_not_the_base_class_value(
+    scan_tree: Callable[..., Scan], source: str, rows: list[tuple[str, str]]
+) -> None:
+    tree = {
+        "lib/api.ts": "export function requestJson(url: string, init?: RequestInit) { return fetch(url, init); }\n",
+        "src/use.ts": source,
+    }
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(FRONTEND, tsconfig=None, clients=(client,)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == rows
+    unread = ["unresolved_http_method"] if ("UNKNOWN", "/api/items") in rows else []
+    assert [p.kind for p in scan.problems] == (unread if rows else ["unresolved_frontend_path"])
+
+
+_DYNAMICALLY_IMPORTED = {
+    "destructured": 'async function f() { const { default: axios } = await import("axios"); return axios.get("/api/items"); }',
+    "written-in-place": 'async function f() { return (await import("axios")).default.get("/api/items"); }',
+    "held": 'async function f() { const ax = (await import("axios")).default; return ax.get("/api/items"); }',
+    "then-namespace": 'export const f = () => import("axios").then((m) => m.default.get("/api/items"));',
+    "then-destructured": 'export const f = () => import("axios").then(({ default: ax }) => ax.get("/api/items"));',
+    "namespace-held": 'async function f() { const m = await import("axios"); return m.get("/api/items"); }',
+    "namespace-in-place": 'async function f() { return (await import("axios")).get("/api/items"); }',
+}
+
+
+@pytest.mark.parametrize(
+    ("package", "source"),
+    [("axios", source) for source in _DYNAMICALLY_IMPORTED.values()]
+    + [("ky", 'async function f() { const { default: ky } = await import("ky"); return ky.get("/api/items"); }')],
+    ids=[*_DYNAMICALLY_IMPORTED, "ky"],
+)
+def test_a_call_on_a_package_loaded_with_import_is_listed(
+    scan_tree: Callable[..., Scan], package: str, source: str
+) -> None:
+    tree = {"app/use.js": f"{source}\n", "package.json": f'{{"dependencies":{{"{package}":"1"}}}}\n'}
+    client = ClientSpec(kind="instance", package=package, export="default")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == [("GET", "/api/items")]
+
+
+_IMPORTED_HOUSE_CLIENT = {
+    "namespace-default": ('const m = await import("@acme/api"); return m.default.get("/items");', True),
+    "written-in-place-default": ('return (await import("@acme/api")).default.get("/items");', True),
+    "then-default": ('return import("@acme/api").then((m) => m.default.get("/items"));', True),
+    "namespace": ('const m = await import("@acme/api"); return m.get("/items");', False),
+    "written-in-place": ('return (await import("@acme/api")).get("/items");', False),
+    "named-export": ('const { get } = await import("@acme/api"); return get("/items");', False),
+    "then-namespace": ('return import("@acme/api").then((m) => m.get("/items"));', False),
+}
+
+
+@pytest.mark.parametrize(("body", "read"), _IMPORTED_HOUSE_CLIENT.values(), ids=_IMPORTED_HOUSE_CLIENT)
+def test_an_imported_namespace_of_another_package_is_not_its_default_client(
+    scan_tree: Callable[..., Scan], body: str, read: bool
+) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"@acme/api":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="@acme/api", export="default", base_path="/api")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == ([("GET", "/api/items")] if read else [])
+    assert not scan.problems
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'const { ...api } = await import("@acme/api"); return api.get("/items");',
+        'return import("@acme/api").then(({ ...api }) => api.get("/items"));',
+        'const { ...api } = require("@acme/api"); return api.get("/items");',
+    ],
+    ids=["awaited", "in-then", "required"],
+)
+def test_the_rest_of_a_module_is_not_the_export_of_its_name(scan_tree: Callable[..., Scan], body: str) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"@acme/api":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="@acme/api", export="api", base_path="/api")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert not scan.calls
+
+
+def test_a_method_taken_from_an_imported_default_is_reported(scan_tree: Callable[..., Scan]) -> None:
+    source = (
+        'export async function f() { const { get } = (await import("axios")).default; return get("/api/items"); }\n'
+    )
+    tree = {"app/use.js": source, "package.json": '{"dependencies":{"axios":"1"}}\n'}
+    scan = scan_tree(
+        tree, replace(JS_FRONTEND, clients=(ClientSpec(kind="instance", package="axios", export="default"),))
+    )
+    assert not scan.calls
+    assert ["client_reference_not_called" in p.message for p in scan.problems] == [True]
+
+
+_UNNAMED_KEY = {
+    "of-the-namespace": 'const { ["get"]: send } = await import("axios"); return send("/api/items");',
+    "of-the-default": 'const { ["get"]: send } = (await import("axios")).default; return send("/api/items");',
+    "in-then": 'return import("axios").then(({ ["get"]: send }) => send("/api/items"));',
+    "numeric": 'const { 0: send } = await import("axios"); return send("/api/items");',
+}
+
+
+@pytest.mark.parametrize("body", _UNNAMED_KEY.values(), ids=_UNNAMED_KEY)
+def test_a_member_taken_by_a_computed_key_is_not_the_imported_client(scan_tree: Callable[..., Scan], body: str) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"axios":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="axios", export="default")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert not scan.calls
+
+
 _PREFIX_WHERE_MISSING = (
     'const base = process.env.NEXT_PUBLIC_BASE ?? "";\n'
     'function apiPath(path: string) { return path.startsWith("/api") ? path : `/api${path}`; }\n'
