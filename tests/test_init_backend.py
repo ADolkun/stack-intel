@@ -1532,6 +1532,11 @@ VENV_LEFT_OUT = {
         BUILDER + RUNTIME.replace('ENV PATH="/app/.venv/bin:$PATH"\n', ""),
         "uvicorn is not the one in /app/.venv/bin",
     ),
+    "bind-mounted-source": (
+        BUILDER.replace("RUN uv sync --locked --no-editable", "RUN --mount=type=bind,target=/app uv sync --no-editable")
+        + RUNTIME,
+        "a RUN, ENV or ARG of the image installs or configures in a way init cannot read",
+    ),
     "compose-volume": (
         BUILDER + RUNTIME.replace('CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n', ""),
         "the compose service api sets its working directory, volumes or import path",
@@ -1539,29 +1544,36 @@ VENV_LEFT_OUT = {
 }
 
 
-UNREAD_STEPS = {
-    "bind-mounted-source": BUILDER.replace(
-        "RUN uv sync --locked --no-editable", "RUN --mount=type=bind,target=/app uv sync --no-editable"
+def with_an_unread_step(dockerfile: str) -> str:
+    """``dockerfile`` whose builder also has an install init cannot read."""
+    return dockerfile.replace(
+        "FROM python:3.14-slim\n", "RUN $VENV/bin/pip install ./plugins\n\nFROM python:3.14-slim\n"
     )
-    + RUNTIME,
-    "installer-through-a-variable": BUILDER
-    + "RUN /app/.venv/bin/pip install . && $VENV/bin/pip install .\n\n"
-    + RUNTIME,
-}
 
 
-@pytest.mark.parametrize("dockerfile", UNREAD_STEPS.values(), ids=UNREAD_STEPS.keys())
-def test_an_unread_image_step_does_not_leave_out_the_only_module_of_the_name(isolated: Path, dockerfile: str) -> None:
+def test_an_unread_install_beside_a_read_one_leaves_the_only_module_of_the_name_proven(isolated: Path) -> None:
+    dockerfile = with_an_unread_step(BUILDER + RUNTIME)
     assert proven(venv_image(isolated / "repo", dockerfile)) == config("src", "pkg.main:app", "pkg", "uv.lock")
     rival = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
     finding, notes = left_out(venv_image(isolated / "rival", dockerfile, **rival))
     assert "installs or configures in a way init cannot read" in " ".join((finding.reason, *notes))
 
 
+@pytest.mark.parametrize("where", ["tests", "examples", "other"])
+def test_an_unread_image_elsewhere_proves_nothing(isolated: Path, where: str) -> None:
+    repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace('CMD ["uvicorn", "pkg.main:app"', 'CMD ["true"'))
+    (repo / where).mkdir(exist_ok=True)
+    (repo / where / "Dockerfile").write_text(with_an_unread_step(BUILDER + RUNTIME), encoding="utf-8")
+    commit(repo)
+    left_out(repo)
+
+
+@pytest.mark.parametrize("unread", [False, True], ids=["read", "unread-step"])
 @pytest.mark.parametrize(("dockerfile", "reason"), VENV_LEFT_OUT.values(), ids=VENV_LEFT_OUT.keys())
 def test_an_image_whose_venv_may_not_give_the_command_its_package_is_left_out(
-    isolated: Path, dockerfile: str, reason: str
+    isolated: Path, dockerfile: str, reason: str, *, unread: bool
 ) -> None:
+    dockerfile = with_an_unread_step(dockerfile) if unread else dockerfile
     extra = {"stub/__init__.py": ""}
     if "compose" in reason:
         extra["compose.yaml"] = (
@@ -1569,7 +1581,9 @@ def test_an_image_whose_venv_may_not_give_the_command_its_package_is_left_out(
         )
     repo = venv_image(isolated / "repo", dockerfile, **extra)
     finding, notes = left_out(repo)
-    assert reason in " ".join((finding.reason, *notes)), finding.reason
+    # The unread step may leave no install to judge, which is then the reason.
+    said = " ".join((finding.reason, *notes))
+    assert reason in said or (unread and "in a way init cannot read" in said), finding.reason
     assert finding.candidates == (config("src", "pkg.main:app", "pkg", "uv.lock"),)
 
 
@@ -1744,10 +1758,12 @@ MORE_VENV_LEFT_OUT |= {
 }
 
 
+@pytest.mark.parametrize("unread", [False, True], ids=["read", "unread-step"])
 @pytest.mark.parametrize(("dockerfile", "extra", "reason"), MORE_VENV_LEFT_OUT.values(), ids=MORE_VENV_LEFT_OUT.keys())
 def test_an_image_that_may_import_other_code_than_the_project_is_left_out(
-    isolated: Path, dockerfile: str, extra: dict[str, str], reason: str
+    isolated: Path, dockerfile: str, extra: dict[str, str], reason: str, *, unread: bool
 ) -> None:
+    dockerfile = with_an_unread_step(dockerfile) if unread else dockerfile
     # Other code of the same name, which the analysis does not take for an app.
     legacy = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
     repo = venv_image(isolated / "repo", dockerfile, **legacy, **extra)

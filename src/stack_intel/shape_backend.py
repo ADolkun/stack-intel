@@ -53,7 +53,6 @@ from stack_intel.backend_model import (
     RouteReg,
 )
 from stack_intel.config import BackendConfig, Config, ConfigFile
-from stack_intel.docker_stages import UNREAD_STEP
 from stack_intel.file_reads import read_regular_file
 from stack_intel.init_text import Item, docs_url
 from stack_intel.installed_project import importable_elsewhere
@@ -926,12 +925,14 @@ def _only_file(files: _Files, ref: RunRef) -> str | None:
 
 
 def _can_only_run(ref: RunRef, reading: _Reading, files: _Files) -> bool:
-    """Whether ``ref`` is a server command of an image with a step init cannot read, naming this reading's module when
-    no other file of the repository can be that module: nothing shows it serving anything else.
+    """Whether ``ref`` is a server command whose image only has a step init cannot read, naming this reading's module
+    when no other file of the repository can be that module.
     """
     return (
         ref.kind == "command"
-        and ref.not_installed == UNREAD_STEP
+        and ref.evidence
+        and ref.only_unread
+        and _at_or_above(_parent(ref.file), _root_dir(reading.config))
         and _names(ref, reading)
         and _only_file(files, ref) == reading.file
     )

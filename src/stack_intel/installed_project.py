@@ -86,10 +86,14 @@ class Env:
     project: str | None = None
     bin: str | None = None
     on_path: bool = True
+    # ``why`` is only a RUN init cannot read, beside an install it can: nothing else would give another module.
+    only_unread: bool = False
 
 
 def refused(env: Env | None, why: str) -> Env | None:
-    return replace(env, root=None, why=why) if env is not None and env.why is None else env
+    if env is None or (env.why is not None and not env.only_unread):
+        return env
+    return replace(env, root=None, why=why, only_unread=False)
 
 
 def dotted(data: object, path: str) -> object:
