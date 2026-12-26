@@ -17,7 +17,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- A dependency or handler that another branch of an `if` defines with other parameters is reported as `unresolved_dependency`, as are a `__new__` behind a shared base and a metaclass `__call__ = …`. All three listed the wrong dependencies, or none, with no limitation (#428, #430).\n- A class dependency that FastAPI reads from a metaclass's `__call__` or from `__new__` is reported as `unresolved_dependency`. The dependency map lists what `__init__` takes, and said that was complete (#230).
+- A dependency or handler that another branch of an `if` defines with other parameters is reported as `unresolved_dependency`, as are a `__new__` behind a shared base and a metaclass `__call__ = …`. All three listed the wrong dependencies, or none, with no limitation (#428, #430).
+- A class dependency that FastAPI reads from a metaclass's `__call__` or from `__new__` is reported as `unresolved_dependency`. The dependency map lists what `__init__` takes, and said that was complete (#230).
 - A class dependency under a base written with type arguments (`class UserRepo(Repo[int])`) keeps the parameters of that base, and a `NamedTuple` dependency those of its fields. Both lost them and said the map was complete (#414).
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

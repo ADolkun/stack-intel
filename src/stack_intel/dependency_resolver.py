@@ -311,6 +311,7 @@ class DependencyResolver:
         self._factories: dict[tuple[str, str, str | None], _Callable] = {}
         self._searching: set[tuple[ast.AST, str]] = set()
         self._twice_defined: set[ast.AST] = set()
+        self._checks_branches = True
         self._problems: list[Problem] = []
         self._problem_keys: set[tuple[str, str | None, int | None, str]] = set()
 
@@ -1078,18 +1079,25 @@ class DependencyResolver:
         return f"{target.qualname} is not a function or class"
 
     def _check_branches(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
-        """Report a definition that another branch of an ``if`` writes differently: which one the app reads
-        depends on the condition.
+        """Report a definition that another branch of an ``if`` gives other dependencies: which one the app
+        reads depends on the condition. A route's decorator registers the function under it, and a name read
+        only inside the ``if`` is read beside its definition, so neither is in doubt.
         """
         index = self._module_index(module)
-        if index is None or node in self._twice_defined:
+        if index is None or not self._checks_branches or node in self._twice_defined:
+            return
+        if any(id(dec) in self.route_decorators for dec in node.decorator_list):
             return
         child: ast.AST = node
         while isinstance(parent := index.parents.get(id(child)), ast.If):
             other = parent.orelse if child in parent.body else parent.body
             # What a type checker alone sees is not a second definition.
             found = None if "TYPE_CHECKING" in _text(parent.test) else _defined_in(other, node.name)
-            if found is not None and _signature(found) != _signature(node):
+            if (
+                found is not None
+                and not _read_only_inside(index.module.tree, parent, node.name)
+                and self._lists(module, found) != self._lists(module, node)
+            ):
                 self._twice_defined.add(node)
                 self._limit(
                     "unresolved_dependency",
@@ -1100,6 +1108,15 @@ class DependencyResolver:
                 )
                 return
             child = parent
+
+    def _lists(
+        self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+    ) -> list[tuple[str | None, str]]:
+        """What a definition would list, read apart so that nothing it reports or registers is kept."""
+        probe = DependencyResolver(self._resolver, self._sources, stage=self._stage, library=self._library)
+        probe.route_decorators = self.route_decorators
+        probe._checks_branches = False
+        return [(use.param, use.target.id) for use in probe.endpoint_deps(Located(module, node, None))]
 
     def _class_params(self, cls: Def) -> tuple[_Params, ...]:
         """What FastAPI reads from a class: its ``__init__``, or the one a
@@ -1131,7 +1148,7 @@ class DependencyResolver:
         """What comes before ``__init__`` in the signature of ``cls``, if something does."""
         if self._metaclass_call(cls, set()):
             return "its metaclass's __call__"
-        return "__new__" if self._new_comes_first(cls, set(), listed=listed) else None
+        return "__new__" if self._new_comes_first(cls, listed=listed) else None
 
     def _metaclass_call(self, cls: Def, seen: set[tuple[str, str]]) -> bool:
         """Whether an in-package metaclass of ``cls`` or of a base defines ``__call__``."""
@@ -1153,31 +1170,45 @@ class DependencyResolver:
             for target in _distinct(self._targets(cls.module, base, base, depth=0))
         )
 
-    def _new_comes_first(self, cls: Def, seen: set[tuple[str, str]], *, listed: bool) -> bool | None:
-        """Whether ``__new__`` may be read rather than ``__init__``: the class's own, or one under any base of
-        a class that defines neither; None when the package defines neither. A ``__new__`` that takes only its class differs
-        from nothing when no parameter is listed.
+    def _new_comes_first(self, cls: Def, *, listed: bool) -> bool:
+        """Whether ``__new__`` is what Python finds first, searching ``cls`` and its bases for it and
+        ``__init__``. A ``__new__`` that takes only its class differs from nothing when no parameter is listed.
         """
-        key = (cls.module, cls.qualname)
-        if key in seen or not isinstance(cls.node, ast.ClassDef):
-            return None
-        seen.add(key)
-        own = {stmt.name: stmt.args for stmt in cls.node.body if isinstance(stmt, _FUNCTION_NODES)}
-        if (new := own.get("__new__")) is not None:
-            bare = len(new.posonlyargs + new.args) == 1 and not (new.vararg or new.kwarg or new.kwonlyargs)
-            return listed or not bare
-        if "__init__" in own or (
-            self._dataclass_fields(cls, frozenset(), wide=False) is not None and self._generates_init(cls) is not False
-        ):
-            return False
-        found = [
-            self._new_comes_first(target, seen, listed=listed)
-            for base in cls.node.bases
+        for owner in self._search_order(cls, frozenset()):
+            assert isinstance(owner.node, ast.ClassDef)
+            own = {stmt.name: stmt.args for stmt in owner.node.body if isinstance(stmt, _FUNCTION_NODES)}
+            if (new := own.get("__new__")) is not None:
+                bare = len(new.posonlyargs + new.args) == 1 and not (new.vararg or new.kwarg or new.kwonlyargs)
+                return listed or not bare
+            if "__init__" in own or (
+                self._dataclass_fields(owner, frozenset(), wide=False) is not None
+                and self._generates_init(owner) is not False
+            ):
+                return False
+        return False
+
+    def _search_order(self, cls: Def, above: frozenset[ast.AST]) -> list[Def]:
+        """``cls`` and its in-package bases in the order Python searches them."""
+        node = cls.node
+        assert isinstance(node, ast.ClassDef)
+        above = above | {node}
+        bases = [
+            target
+            for base in node.bases
             for target in _distinct(self._targets(cls.module, base, base, depth=0))
-            if isinstance(target, Def)
+            if isinstance(target, Def) and isinstance(target.node, ast.ClassDef) and target.node not in above
         ]
-        # Python's order is not depth-first: a `__new__` under any base may be the one read.
-        return True if True in found else False if False in found else None
+        pending = [*(self._search_order(base, above) for base in bases), bases]
+        order = [cls]
+        while pending := [seq for seq in pending if seq]:
+            later = {found.node for seq in pending for found in seq[1:]}
+            head = next((seq[0] for seq in pending if seq[0].node not in later), None)
+            # An order Python rejects.
+            if head is None:
+                break
+            order.append(head)
+            pending = [seq[1:] if seq[0].node is head.node else seq for seq in pending]
+        return order
 
     def _constructor(self, cls: Def, seen: set[tuple[str, str]], *, wide: bool) -> tuple[_Params, ...] | str | None:
         """The ``__init__`` of ``cls`` or its nearest in-package base (depth-first,
@@ -1854,18 +1885,23 @@ def _binds(cls: ast.ClassDef, name: str) -> bool:
 
 
 def _defined_in(body: list[ast.stmt], name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    """The last definition of ``name`` in ``body``, which an ``@overload`` stub is not."""
+    found = None
     for stmt in body:
         if isinstance(stmt, _DEFINITIONS):
-            if stmt.name == name:
-                return stmt
-        elif isinstance(stmt, ast.If) and (found := _defined_in([*stmt.body, *stmt.orelse], name)) is not None:
-            return found
-    return None
+            found = stmt if stmt.name == name else found
+        elif isinstance(stmt, ast.If):
+            found = _defined_in([*stmt.body, *stmt.orelse], name) or found
+    return found
 
 
-def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> str:
-    """What FastAPI's reading of a definition depends on."""
-    return ast.dump(node if isinstance(node, ast.ClassDef) else node.args)
+def _read_only_inside(tree: ast.Module, block: ast.stmt, name: str) -> bool:
+    """Whether the module reads ``name``, and only inside ``block``."""
+    inside, everywhere = (
+        sum(isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load) for n in ast.walk(root))
+        for root in (block, tree)
+    )
+    return 0 < inside == everywhere
 
 
 def _key(target: DepTarget) -> _Key:
