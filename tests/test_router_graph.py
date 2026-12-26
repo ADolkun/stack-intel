@@ -3298,3 +3298,23 @@ def test_an_include_of_a_router_and_an_unresolved_candidate_lists_no_routes_and_
     (include,) = (p for p in model.limitations if p.kind == "unresolved_include")
     assert "listed" not in include.message
     assert "missing" in include.message
+
+
+@pytest.mark.parametrize("handed", ["Search", "found.Search"], ids=["a name", "a module attribute"])
+def test_a_class_handed_to_add_api_route_is_its_handler(tmp_path: Path, handed: str) -> None:
+    main = f"""
+    from fastapi import FastAPI
+    from pkg import found
+    from pkg.found import Search
+
+    app = FastAPI()
+    app.add_api_route("/search", {handed})
+    """
+    model = build(tmp_path, {"pkg/found.py": "class Search:\n    pass\n", "pkg/main.py": main})
+    (route,) = model.routes
+    assert (route.handler, route.handler_id, route.file, route.line) == (
+        "Search",
+        "pkg.found:Search",
+        "pkg/found.py",
+        1,
+    )

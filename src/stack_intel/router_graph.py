@@ -3264,7 +3264,9 @@ class _Emitter:
             )
         if local is None:
             for target in b.ev.resolve_expr(endpoint):
-                if isinstance(target, Def) and isinstance(target.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if isinstance(target, Def) and isinstance(
+                    target.node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                ):
                     tmod = b.sources.module(target.module)
                     tfile = tmod.rel if tmod else target.module
                     self._check_decorators(target.module, target.node, target.node.decorator_list, tfile)
