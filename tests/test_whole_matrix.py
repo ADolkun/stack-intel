@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -11,7 +12,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts/combine-wrappers.py"
 STATUSES = ("right", "unknown", "said", "wrong", "extra", "silent", "missing", "crash", "invalid")
-ALWAYS_FAIL = {"wrong", "extra", "silent", "missing", "crash"}
+ALWAYS_FAIL = {"wrong", "extra", "silent", "missing", "crash", "invalid"}
 UNDER_TEST, PRIOR = Path("head"), Path("base")
 
 
@@ -44,11 +45,15 @@ def test_a_status_against_the_base(now: str, before: str, capsys: pytest.Capture
 
     expected: list[str] = []
     if now in ALWAYS_FAIL:
-        expected = [now]
+        expected = [f"{now} (base: {before})"]
     elif before == "right" and now != "right":
         expected = [f"lost, right to {now}"]
-    assert _named(capsys.readouterr().out) == expected
-    assert code == bool(expected)
+    out, err = capsys.readouterr()
+    assert _named(out) == expected
+    assert f"base: {before}: 1" in out
+    # A base that fails to scan measures no loss, so the run is no pass and no plain failure either.
+    assert code == (2 if before == "crash" else int(bool(expected)))
+    assert ("not measured" in err) is (before == "crash")
 
 
 @pytest.mark.parametrize("now", STATUSES)
@@ -64,7 +69,7 @@ def test_a_status_with_no_base(now: str, capsys: pytest.CaptureFixture[str]) -> 
 def test_each_request_of_a_program_is_held_against_its_own(capsys: pytest.CaptureFixture[str]) -> None:
     code = _run(("right", "unknown", "wrong"), ("unknown", "right", "right"), base=True)
 
-    assert _named(capsys.readouterr().out) == ["lost, right to unknown", "wrong"]
+    assert _named(capsys.readouterr().out) == ["lost, right to unknown", "wrong (base: right)"]
     assert code == 1
 
 
@@ -86,3 +91,16 @@ def test_only_that_matches_no_program_is_no_pass(name: str, tmp_path: Path, caps
 
     assert COMBINE.whole_matrix(name, names, judged, UNDER_TEST, None, jobs=1) == 2
     assert "no program holds that" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("option", [["--only", "x"], ["--jobs", "2"]])
+def test_a_matrix_option_without_a_matrix_is_refused(
+    option: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["combine-wrappers.py", *option])
+
+    with pytest.raises(SystemExit) as stopped:
+        COMBINE.main()
+
+    assert stopped.value.code == 2
+    assert "need --matrix" in capsys.readouterr().err

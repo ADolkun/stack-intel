@@ -8,7 +8,7 @@ description: Change what the frontend route scan answers, a new inference or cli
 Rank answers, worst first: a row for a request that does not happen; a request with no row and no diagnostic; `UNKNOWN` or a diagnostic naming the line. The last is right wherever the method or URL cannot be proven, and often the simplest fix.
 
 1. **Repro.** A failing test (`tests/test_route_map.py`, or beside the code changed) and a control: the nearest input whose answer must stay.
-2. **Runtime oracle.** A new way of writing a wrapper is one `Piece` in `tests/combinations.py`; run `scripts/combine-wrappers.py` as `docs/development.md` shows. A form of holding or changing a value goes first into an axis of `tests/caller_matrix.py` or `tests/held_matrix.py`, whose full products `--matrix` runs against `--base`. Done when the random run exits 0 and the matrix names no program the base does not.
+2. **Runtime oracle.** A new way of writing a wrapper is one `Piece` in `tests/combinations.py`; run `scripts/combine-wrappers.py` as `docs/development.md` shows. A form of holding or changing a value goes first into an axis of `tests/caller_matrix.py` or `tests/held_matrix.py`, whose full products `--matrix` runs against `--base`. Done when the random run exits 0 and every program the matrix names fails the same way at the base, as in `wrong (base: wrong)`.
 3. **Audit.** Run `scripts/audit-routes.py` (`docs/development.md`) with `--base origin/main --head .` over real frontends. Read in this order, done when each line has a reason:
    - files newly failing analysis, and repositories only base could scan;
    - rows lost and methods that became `UNKNOWN`: a true answer given up, or a false one removed;

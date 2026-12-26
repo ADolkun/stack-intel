@@ -5,8 +5,10 @@ runtime.
     uv run python scripts/combine-wrappers.py --matrix held --base origin/main --jobs 3
 
 ``--matrix`` runs the full product of ``tests/caller_matrix.py`` or ``tests/held_matrix.py``, which CI samples, and
-names every program with a row that is no request, a request with no row or diagnostic, a failed scan or, with
-``--base``, a right row ``--base`` gives and the tree under test does not. It takes tens of minutes.
+names every program with a row that is no request, a request left without a row (in the caller matrix, without a
+diagnostic either), a failed scan, a program the runtime does not run as meant or, with ``--base``, a right row
+``--base`` gives and the tree under test does not; beside each name is what ``--base`` gives. It takes tens of
+minutes.
 
 Each program of ``tests/combinations.py`` fails as ``CRASH``, ``FALSE`` or, with ``--base``, ``LOST``. ``--base`` and
 ``--source`` (the tree under test, by default this checkout) each take a revision of this checkout or a directory
@@ -15,7 +17,7 @@ still fail. It runs in the project's environment, after ``uv run stack-intel set
 
 Exit status: 1 when a program fails, other than as the accepted limit of ``LOST`` (with ``--matrix``, when it names a
 program), 2 when the run itself could not be
-made or ``--only`` matches no program, 0 otherwise.
+made, ``--only`` matches no program or ``--base`` fails to scan one (what is lost there is not measured), 0 otherwise.
 """
 
 from __future__ import annotations
@@ -57,7 +59,7 @@ def sources(value: str, work: Path) -> Path:
 
 
 # What a matrix's judge says of a request that no program may get.
-FAILING = {"wrong", "extra", "silent", "missing", "crash"}
+FAILING = {"wrong", "extra", "silent", "missing", "crash", "invalid"}
 # Programs shown in full for each way of failing; every one is named.
 SHOWN = 2
 
@@ -88,6 +90,17 @@ def matrix(name: str, only: str, toolchain: ts_bridge.Toolchain, *, work: Path) 
     return [str(cell) for cell in held], judge_held
 
 
+def failures(now: tuple[str, ...], before: tuple[str, ...], *, based: bool) -> set[str]:
+    """The ways a program fails, of its requests' statuses under test and at the base."""
+    ways: set[str] = set()
+    for one, old in zip(now, before, strict=True):
+        if one in FAILING:
+            ways.add(f"{one} (base: {old})" if based else one)
+        elif old == "right" and one != "right":
+            ways.add(f"lost, right to {one}")
+    return ways
+
+
 def whole_matrix(name: str, names: list[str], judged: Judge, source: Path, base: Path | None, *, jobs: int) -> int:
     if not names:
         print(f"{name} matrix: no program holds that", file=sys.stderr)
@@ -100,24 +113,23 @@ def whole_matrix(name: str, names: list[str], judged: Judge, source: Path, base:
         prior = judged(part, base) if base else head
         found: list[tuple[str, str, str]] = []
         for cell, (now, shown), (before, _) in zip(names[part], head, prior, strict=True):
-            ways = {one for one in now if one in FAILING}
-            ways |= {
-                f"lost, right to {one}"
-                for one, old in zip(now, before, strict=True)
-                if old == "right" and one != "right" and one not in FAILING
-            }
-            found += [(way, cell, shown) for way in sorted(ways)]
+            found += [(way, cell, shown) for way in sorted(failures(now, before, based=base is not None))]
             tally.update(now)
+            if base:
+                priors.update(before)
         return found
 
     tally: Counter[str] = Counter()
+    priors: Counter[str] = Counter()
     failed: list[tuple[str, str, str]] = []
     with ThreadPoolExecutor(jobs) as pool:
         for number, found in enumerate(pool.map(judge, parts), start=1):
             failed += found
             if number % 20 == 0:
                 print(f"{number} of {len(parts)} chunks, {len(failed)} failures", file=sys.stderr, flush=True)
-    print("requests: " + ", ".join(f"{one}: {count}" for one, count in sorted(tally.items())))
+    for side, counts in (("requests", tally), ("base", priors)):
+        if counts:
+            print(f"{side}: " + ", ".join(f"{one}: {count}" for one, count in sorted(counts.items())))
     if base is None:
         print("lost: not measured without --base")
     ways = Counter(way for way, _, _ in failed)
@@ -127,6 +139,9 @@ def whole_matrix(name: str, names: list[str], judged: Judge, source: Path, base:
         print(f"\n== {way}: {count}")
         for _, cell, shown in [one for one in failed if one[0] == way][:SHOWN]:
             print(f"-- {cell}\n{shown}")
+    if priors["crash"]:
+        print(f"--base fails to scan {priors['crash']} requests: what is lost there is not measured", file=sys.stderr)
+        return 2
     return 1 if failed else 0
 
 
@@ -141,6 +156,8 @@ def main() -> int:
     parser.add_argument("--only", default="", help="with --matrix, the programs whose name holds this")
     parser.add_argument("--jobs", type=int, default=1, help="with --matrix, chunks judged at once")
     args = parser.parse_args()
+    if not args.matrix and (args.only or args.jobs != 1):
+        parser.error("--only and --jobs need --matrix")
 
     toolchain = ts_bridge.find_toolchain(ROOT)
     if not toolchain.available:
