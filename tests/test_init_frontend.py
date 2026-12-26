@@ -4106,3 +4106,47 @@ def test_fetch_is_placed_at_its_own_call(with_toolchain: Path, source: str) -> N
     assert clients(repo, backend).lines == (
         "Found fetch in web/src/a.ts:6, not proposed: its calls were not matched to routes",
     )
+
+
+def app_serving(*paths: str) -> str:
+    routes = "".join(f'\n\n@app.get("/{path}")\ndef route_{path}():\n    return []\n' for path in paths)
+    return f"from fastapi import FastAPI\n\napp = FastAPI()\n{routes}"
+
+
+SIX = ("items", "users", "orders", "teams", "files", "jobs")
+CALLS_SIX = "".join(f'export const {path} = () => fetch("/{path}");\n' for path in SIX)
+# case: (routes of the first app, routes of the second, frontend calls, the app written and its numbers)
+ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str] | None]] = {
+    "one-answers-all": (SIX, ("health",), CALLS_SIX, ("first", "answers 6 of 6 frontend calls, the others none")),
+    "the-second-answers": (("health",), SIX, CALLS_SIX, ("second", "answers 6 of 6 frontend calls, the others none")),
+    "both-answer": (SIX, SIX, CALLS_SIX, None),
+    "the-other-answers-some": (SIX, SIX[:1], CALLS_SIX, None),
+    "half": (SIX[:3], (), CALLS_SIX, None),
+    "too-few-calls": (SIX[:4], ("health",), "".join(CALLS_SIX.splitlines(keepends=True)[:4]), None),
+    "no-frontend": (SIX, ("health",), "", None),
+}
+
+
+@pytest.mark.parametrize(("first", "second", "calls", "written"), ANSWERING.values(), ids=ANSWERING.keys())
+def test_the_backend_that_answers_the_frontends_calls_is_written(
+    with_toolchain: Path,
+    first: tuple[str, ...],
+    second: tuple[str, ...],
+    calls: str,
+    written: tuple[str, str] | None,
+) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*first),
+        "second/__init__.py": "",
+        "second/main.py": app_serving(*second),
+        **(frontend_files(**{"src/api.ts": calls}) if calls else {}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    if written is None:
+        assert isinstance(row.finding, LeftOut), row.finding
+    else:
+        assert isinstance(row.finding, Proven), row.finding
+        assert row.finding.value.app == f"{written[0]}.main:app"
+        assert row.source == written[1]

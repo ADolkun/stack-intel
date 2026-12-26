@@ -66,6 +66,8 @@ if TYPE_CHECKING:
 
 LABEL = "backend"
 PREFIXES_LABEL = "route prefixes"
+# Fewer matched calls than this could be a coincidence of common paths.
+_ANSWERED_FLOOR = 5
 _CTOR_WORDS = (b"FastAPI", b"APIRouter")
 _REGISTERS = re.compile(
     rb"@\s*[\w.]+\.(?:get|post|put|patch|delete|head|options|trace|api_route|websocket|route)\s*\("
@@ -1094,6 +1096,27 @@ def _unproven(
     return (disagreement, ()) if disagreement is not None else None
 
 
+def _answering(survey: Survey, readings: Sequence[_Reading]) -> tuple[_Reading, str] | None:
+    """The reading that answers most of the frontend's calls while no other answers a tenth as many, with the
+    numbers; None where no reading stands out. ``[backend]`` exists to be matched against those calls.
+    """
+    # shape_frontend imports this module.
+    from stack_intel.shape_frontend import answered_calls
+
+    built = [(reading, reading.model) for reading in readings if reading.model is not None]
+    if not built or (counted := answered_calls(survey, [model for _, model in built])) is None:
+        return None
+    answered, calls = counted
+    best = max(range(len(answered)), key=answered.__getitem__)
+    most, rest = answered[best], answered[:best] + answered[best + 1 :]
+    if most < _ANSWERED_FLOOR or 2 * most <= calls or any(10 * other > most for other in rest):
+        return None
+    said = f"answers {most} of {calls} frontend calls"
+    if rest:
+        said += f", the others at most {max(rest)}" if any(rest) else ", the others none"
+    return built[best][0], said
+
+
 def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
     # repo_shape lists this detector, so its row types are imported when the detector runs.
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
@@ -1161,19 +1184,27 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         reason = unproven[0] if unproven is not None else None
         if unproven is not None:
             lines.extend(unproven[1])
+    chosen = None
     if reason is not None:
-        left_out = LeftOut(reason, tuple(r.config for r in shown))
-        return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
-    proven = top[0]
+        kept = survey.existing is not None and survey.existing.backend is not None
+        if kept or blocked or (chosen := _answering(survey, top)) is None:
+            left_out = LeftOut(reason, tuple(r.config for r in shown))
+            return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
+    proven = chosen[0] if chosen is not None else top[0]
     config = proven.config
     routes = len(proven.model.routes) if proven.model is not None else 0
     layout = f"package {config.package}" if config.package else "no package"
+    proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
+    described = f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'}"
+    if chosen is not None:
+        said = chosen[1]
+        row = Row(LABEL, Proven(config), _place_backend, (f"{described} · {said}",), proven_notes, source=said)
+        return row, proven
     running = sorted(
         (ref for ref in refs if _runs(ref, proven, refs)), key=lambda ref: (ref.file, ref.lines[:1], ref.where)
     )
     evidence = list(dict.fromkeys(ref.where for ref in running))
-    detail = (f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'} · run by {', '.join(evidence)}",)
-    proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
+    detail = (f"{described} · run by {', '.join(evidence)}",)
     source = f"run by {evidence[0]}"
     return Row(LABEL, Proven(config), _place_backend, detail, proven_notes, source=source), proven
 
