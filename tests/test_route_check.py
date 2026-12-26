@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -124,12 +125,16 @@ MOVED_ROUTE = '@router.get("/things/{item_id}")'
 CATCH_ALL = '\n\n@app.get("/{rest:path}")\ndef spa(rest: str):\n    return rest\n'
 LOST_READ = ("lost", "GET", "/api/items/{id}")
 LOST_CREATE = ("lost", "POST", "/api/items")
+CONDITIONAL = f"import os\n\nif os.environ.get('X'):\n    {INCLUDE}"
+SIBLING = '\n\n@router.get("/items/export")\ndef export():\n    return 1\n'
+INSTALL = 'from vendor import install\n\ninstall(app, ["svc.users"])\n'
 
 
 def _more(call: str) -> str:
     return f"{API}\nexport const more = (name: string) => {call};\n"
 
 
+GENERATED = 'import { OLD } from "./generated";\n' + API.replace('"/api/never"', "OLD")
 Edit = tuple[str, str, str] | tuple[str, str | None]
 Calls = list[tuple[str, str, str]]
 
@@ -205,8 +210,68 @@ def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, b
             calls=[("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")],
         ),
         _case(
-            "include under a condition",
-            (MAIN_FILE, INCLUDE, f"import os\n\nif os.environ.get('X'):\n    {INCLUDE}"),
+            "include now under a condition",
+            (MAIN_FILE, INCLUDE, CONDITIONAL),
+            calls=[("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")],
+        ),
+        _case(
+            "include under a condition already",
+            (ITEMS_FILE, "return 1", "return 2"),
+            before=((MAIN_FILE, INCLUDE, CONDITIONAL),),
+        ),
+        _case(
+            "route lost beside a literal sibling",
+            (ITEMS_FILE, READ_ROUTE, MOVED_ROUTE),
+            before=((ITEMS_FILE, ITEMS + SIBLING),),
+            code=1,
+            calls=[LOST_READ],
+        ),
+        _case(
+            "literal route lost to a parameter route",
+            (ITEMS_FILE, SIBLING, ""),
+            before=(
+                (ITEMS_FILE, READ_ROUTE, f"{SIBLING.lstrip()}\n\n{READ_ROUTE}"),
+                (API_FILE, _more('fetch("/api/items/export")')),
+            ),
+            calls=[("unproven", "GET", "/api/items/export")],
+        ),
+        _case(
+            "route lost to a catch-all under a prefix",
+            (ITEMS_FILE, READ_ROUTE, MOVED_ROUTE),
+            before=((MAIN_FILE, MAIN + CATCH_ALL.replace('"/{', '"/api/{')),),
+            code=1,
+            calls=[LOST_READ],
+        ),
+        _case(
+            "router moved behind a gap the base had",
+            (MAIN_FILE, INCLUDE, ""),
+            (MAIN_FILE, 'install(app, ["svc.users"])', 'install(app, ["svc.users", "svc.items"])'),
+            before=((MAIN_FILE, MAIN + INSTALL),),
+            calls=[("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")],
+        ),
+        _case(
+            "route dropped beside a gap the base had",
+            (ITEMS_FILE, READ_ROUTE, MOVED_ROUTE),
+            before=((MAIN_FILE, MAIN + INSTALL),),
+            code=1,
+            calls=[LOST_READ],
+        ),
+        _case(
+            "new call the frontend serves from a route file",
+            ("frontend/app/api/session/route.ts", "export const GET = () => new Response();\n"),
+            (API_FILE, _more('fetch("/api/session")')),
+            calls=[("unproven", "GET", "/api/session")],
+        ),
+        _case(
+            "new call the frontend serves from a public file",
+            ("frontend/public/config.json", "{}\n"),
+            (API_FILE, _more('fetch("/config.json")')),
+            calls=[("unproven", "GET", "/config.json")],
+        ),
+        _case(
+            "old call the base could not read",
+            (ITEMS_FILE, "return 1", "return 2"),
+            before=(("frontend/.gitignore", "generated.ts\n"), (API_FILE, GENERATED)),
         ),
         _case(
             "route lost to a catch-all the base had",
@@ -334,3 +399,84 @@ def test_pushed_compares_with_the_remote_s_default_branch(
 def test_a_base_that_cannot_be_read_is_a_usage_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["route-check", "--repo-root", str(repo), "--base", "nowhere"]) == 2
     assert "fetch-depth: 0" in capsys.readouterr().err
+
+
+def test_a_call_the_base_could_not_read_is_not_new(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, API_FILE, GENERATED)
+    _commit(repo, "reads a generated constant")
+    _put(repo, "frontend/src/generated.ts", 'export const OLD = "/api/legacy";\n')
+    _edit(repo, ITEMS_FILE, "return 1", "return 2")
+    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/legacy")])
+    _put(repo, "frontend/src/other.ts", "export const other = 1;\n")
+    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/legacy")])
+
+
+def test_run_from_a_git_hook_it_leaves_the_repository_alone(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    _commit(repo, "moved")
+    base = _git(repo, "rev-parse", "HEAD~1")
+    index, config = _git(repo, "ls-files", "-s"), (repo / ".git" / "config").read_bytes()
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(repo / ".git" / "index"))
+    assert _calls(repo, capsys, "--base", base) == (1, [LOST_READ])
+    assert os.environ["GIT_DIR"] == str(repo / ".git")
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_INDEX_FILE")
+    assert (_git(repo, "ls-files", "-s"), (repo / ".git" / "config").read_bytes()) == (index, config)
+
+
+def test_a_project_in_a_subfolder_is_compared(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    project = repo / "apps" / "one"
+    project.mkdir(parents=True)
+    for name in (".stack-intel", "backend", "frontend"):
+        (repo / name).rename(project / name)
+    _commit(repo, "moved under apps/one")
+    _edit(project, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    assert _calls(project, capsys) == (1, [LOST_READ])
+
+
+def test_a_moved_submodule_leaves_the_base_unread(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    library = git_init(tmp_path / "library")
+    for name in ("__init__.py", "main.py", "items.py"):
+        _put(library, f"svc/{name}", (repo / "backend" / "svc" / name).read_text(encoding="utf-8"))
+    _commit(library)
+    _git(repo, "rm", "-rq", "backend")
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "backend")
+    _commit(repo, "backend as a submodule")
+    _edit(repo / "backend", "svc/items.py", READ_ROUTE, MOVED_ROUTE)
+    _commit(repo / "backend", "moved")
+    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/items/{id}"), ("unproven", "GET", "/api/never")])
+
+
+def test_a_workspace_package_is_read_from_the_base(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    shared = "frontend/packages/shared/index.ts"
+    _put(repo, shared, 'export const LEGACY = "/api/never";\n')
+    _put(repo, "frontend/.gitignore", "node_modules\n")
+    _put(repo, API_FILE, 'import { LEGACY } from "@org/shared";\n' + API.replace('"/api/never"', "LEGACY"))
+    link = repo / "frontend" / "node_modules" / "@org" / "shared"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(Path("../../packages/shared"), target_is_directory=True)
+    _commit(repo, "a workspace package")
+    _put(repo, "frontend/src/other.ts", "export const other = 1;\n")
+    _edit(repo, ITEMS_FILE, "return 1", "return 2")
+    assert _calls(repo, capsys) == (0, [])
+    _edit(repo, shared, "/api/never", "/api/nothing")
+    assert _calls(repo, capsys) == (1, [("new", "GET", "/api/nothing")])
+
+
+def test_a_clone_that_lacks_the_base_s_files_fails_nothing(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _edit(repo, API_FILE, "export function missing", "export const extra = 1;\n\nexport function missing")
+    _commit(repo, "second")
+    _git(repo, "config", "uploadpack.allowFilter", "true")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--filter=blob:none", f"file://{repo}", str(clone)], check=True)
+    code, out = _check(clone, capsys, "--base", "HEAD~1")
+    assert code == 0
+    assert "the base could not be read: this clone lacks 1 of its files" in out

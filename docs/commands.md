@@ -77,18 +77,16 @@ What it checks and how to fix a finding: [Docs check](docs-check.md).
 
 **It runs by itself.** The pre-push script and the pull request workflow that `init` writes run it, and it fails them. It needs a `[backend]` table and a `[[frontend.clients]]` entry; without them it prints one line saying it is off and exits 0.
 
-It compares the frontend's calls in the work tree with those of a base revision: `--base REV` (the merge base with `REV`), `--pushed` (the merge base with the remote's default branch, or else the upstream), or without either the same as `--pushed`.
+It compares the frontend's calls in the work tree with those of a base revision: `--base REV` (the merge base with `REV`), `--pushed` (the newest commit a remote already has, so what the push adds), or without either `HEAD`, the uncommitted changes.
 
 It fails only on what the two analyses prove:
 
-- **lost**: a call that had a backend route at the base and has none now, such as a route removed or renamed, or a router no longer included.
-- **new**: a call the base did not have, with no route, while the backend analysis is complete.
-
-A root catch-all takes any path, so it does not count as a call's route: a call that lost its route to a catch-all the base already had is **lost**.
+- **lost**: a call that had a backend route at the base and has none now, such as a route removed or renamed, or a router no longer included. A route that served the call exactly and is gone leaves it without one, even where a sibling such as `/items/export` might take some of its requests, or a catch-all the base already had takes it.
+- **new**: a call the base did not have, with no route.
 
 A call whose path is now served for another method fails too, and the output says which. A call that had no route at the base already is not reported. Guards are not compared.
 
-Whatever the analysis could not read is named under `not proven, so not failed` and never fails: an include it cannot resolve, a library's router without [`[backend.capture]`](configuration.md#backendcapture), a conditional mount, a URL or method it can only partly read, a frontend request it could not read at all, a new call only a catch-all route takes, a route replaced by a catch-all the change added, and a new call while the backend analysis is incomplete.
+Whatever the analysis could not read is named under `not proven, so not failed` and never fails: an include it cannot resolve, a library's router without [`[backend.capture]`](configuration.md#backendcapture), a route now mounted only under a condition, a URL or method it can only partly read, a frontend request it could not read at all, a route another one replaced, a catch-all the change added, a new call only a catch-all takes, and a path the frontend may serve itself (`app/api/…/route.ts`, `public/…`). A call is **new** only where nothing else explains it: not while the backend analysis is incomplete, when no frontend file changed, when the base could not read every request in the call's file, or when the base lacks a configured client module. A base that cannot be read whole (a partial clone that lacks files, a submodule the change moved) fails nothing.
 
 To accept a call with no route on purpose, add a [`[[route_check.ignore]]`](configuration.md#route_check) entry with a reason.
 

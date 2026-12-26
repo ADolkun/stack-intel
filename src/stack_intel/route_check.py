@@ -1,25 +1,29 @@
 """``stack-intel route-check``: a change that leaves a frontend call with no backend route.
 
 The change is the work tree against the commit its branch forked from
-(``--base REV``, ``HEAD`` by default), or, with ``--pushed``, from the remote's
-default branch. A call is the method and path it requests, parameters aside, so
-moving it or renaming a variable changes nothing. It fails the check when
+(``--base REV``, ``HEAD`` by default), or, with ``--pushed``, against the newest
+commit a remote already has. A call is the method and path it requests,
+parameters aside, so moving it or renaming a variable changes nothing. It fails
+the check when
 
 - it had a route at the base and has none now (``lost``), or
-- it is new with the change and has no route, while nothing the backend
-  analysis could not read could serve it (``new``).
+- it is new with the change and has no route, while neither side holds
+  something the analysis could not read that would explain it (``new``).
 
-A root catch-all takes any path, so it is no call's route: a call that lost its
-route to a catch-all the base already had is ``lost``.
+A route that served a call exactly and is gone leaves the call without one, even
+where another route might take some of its requests: a sibling with a literal
+segment, or a catch-all the base already had.
 
 Everything else is named and does not fail: a method or URL the analysis does
-not know, a call site it could not read, a route a gap may hide, a new call
-only a catch-all takes, a base that could not be read. A call that had no route at the base already is
-silent. ``[[route_check.ignore]]`` accepts a call on purpose, with a reason.
+not know, a request it could not read, a route a gap may hide, a route now
+mounted only under a condition, a route that another one replaced, a path the
+frontend may serve itself, and anything a base that could not be read whole
+leaves open. A call that had no route at the base already is silent.
+``[[route_check.ignore]]`` accepts a call on purpose, with a reason.
 
 The base is analysed only when the change could matter and a call at the work
-tree has no route. Its files are written to a scratch repository; installed
-packages are the work tree's.
+tree may have lost its route. Its files are written to a scratch repository;
+installed packages are the work tree's.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
 ``--base`` revision cannot be read, or the analysis failed.
@@ -28,12 +32,15 @@ Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import os
 import posixpath
 import re
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,6 +65,18 @@ _HOLE = re.compile(r"\{[^{}]*\}")
 _FRONTEND_STAGES = frozenset({"frontend routes", "route strings"})
 _STATIC_METHODS = frozenset({"GET", "HEAD"})
 _UNREAD_CALLS = frozenset({"unparsed_frontend_callsite", "unresolved_frontend_path"})
+_CONDITIONAL = ("conditional", "deferred")
+# What git exports to a hook names this repository, so a git command meant for another would write into it.
+_HOOK_REPOSITORY = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
+)
 
 Key = tuple[str, str]  # method, path with its parameters unnamed
 Result = Mapping[str, Any]
@@ -74,6 +93,23 @@ class Call:
     line: int
     function: str | None
     detail: str
+
+
+@dataclass(frozen=True)
+class _Base:
+    """The routes and calls of the base, and what its backend could not read."""
+
+    routes: Result
+    gaps: frozenset[tuple[object, ...]]
+
+
+@dataclass(frozen=True)
+class _Change:
+    """``frontend``: whether the change touched what the frontend is read from."""
+
+    frontend: bool
+    backend: bool
+    submodules: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,7 +133,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     scope.add_argument(
         "--pushed",
         action="store_true",
-        help="compare with where this branch forked from the remote's default branch (for a pre-push hook)",
+        help="compare with the newest commit of this branch that a remote already has (for a pre-push hook)",
     )
     parser.add_argument("--json", action="store_true", help="print the result as one JSON document")
 
@@ -138,15 +174,20 @@ def run(args: argparse.Namespace, context: Context) -> int:
 
 
 def _pushed_base(repo_root: Path) -> str | None:
-    """Where ``HEAD`` forked from the remote's default branch, else from the branch's upstream."""
-    listed = (git_history.run_git(repo_root, "remote") or "").split()
-    remotes = sorted(listed, key=lambda name: name != "origin")
-    names = [f"{remote}/{branch}" for remote in remotes for branch in ("HEAD", "main", "master")]
-    for name in (*names, "@{upstream}"):
-        base = git_history.resolve_base(repo_root, name)
-        if base is not None:
-            return base
-    return None
+    """The newest commit under ``HEAD`` that a remote branch holds: what a push adds is what follows it."""
+    if not git_history.run_git(repo_root, "for-each-ref", "--count=1", "refs/remotes"):
+        return None
+    listed = git_history.run_git(repo_root, "rev-list", "--boundary", "HEAD", "--not", "--remotes")
+    if listed is None:
+        return None
+    if not listed:
+        return git_history.head_commit(repo_root)
+    edges = [line[1:] for line in listed.split() if line.startswith("-")]
+
+    def behind(commit: str) -> int:
+        return int(git_history.run_git(repo_root, "rev-list", "--count", f"{commit}..HEAD") or 0)
+
+    return min(edges, key=behind, default=None)
 
 
 def _matters(path: str, config: Config) -> bool:
@@ -158,8 +199,8 @@ def _matters(path: str, config: Config) -> bool:
 
 
 def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None) -> Report:
-    changes = git_history.changed_files(repo_root, git_history.Scope("base", base))
-    if changes is not None and not any(c.status in ("D", "R") or _matters(c.path, config) for c in changes):
+    change = _changed(repo_root, config, base)
+    if change is None:
         return Report(base)
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.config import ConfigFile
@@ -169,89 +210,219 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
     unavailable = [d for d in head["diagnostics"] if d["kind"] == "frontend_unavailable"]
     if unavailable:
         return Report(base, notes=(f"not checked: the frontend was not analyzed: {unavailable[0]['message']}",))
-    rows = list(head["frontend_only"])
     accepted = {(entry.method, _shape(entry.path)) for entry in config.route_ignore}
+    served = _served(head, config)
+    rows = list(head["frontend_only"])
+    # A call only a catch-all takes is not in `frontend_only`.
+    caught = [row for row in head["frontend_calls"] if served.get(_key(row)) == ()]
+    # Only a backend change takes a route away from a call another route still takes.
+    doubtful = [row for row in head["frontend_calls"] if change.backend and _doubtful(head, served.get(_key(row)), row)]
+    found = {_key(row) for row in (*rows, *caught, *doubtful)}
     notes = [
         f"[[route_check.ignore]] {entry.method} {entry.path} accepts no call without a route; remove it"
         for entry in config.route_ignore
-        if (entry.method, _shape(entry.path)) not in {_key(row) for row in rows}
+        if (entry.method, _shape(entry.path)) not in found
     ]
-    if unread := {(d.get("file"), d.get("line")) for d in head["diagnostics"] if d["kind"] in _UNREAD_CALLS}:
+    if unread := _unread(head):
         where = "place" if len(unread) == 1 else "places"
         notes.append(f"not checked: the frontend requests in {len(unread)} {where} that could not be read")
-    served_now = _served(head, config)
-    open_rows = [row for row in rows if _key(row) not in accepted]
-    # A call only a catch-all takes is not in `frontend_only`.
-    caught = [row for row in head["frontend_calls"] if served_now.get(_key(row)) == () and _key(row) not in accepted]
-    if not open_rows and not caught:
+    rows, caught, doubtful = ([row for row in group if _key(row) not in accepted] for group in (rows, caught, doubtful))
+    if not rows and not caught and not doubtful:
         return Report(base, notes=tuple(notes))
-    before = _routes_at(runtime, config, base)
+    before = _routes_at(runtime, config, base, change)
     if isinstance(before, str):
-        calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in open_rows)
+        calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in (*rows, *caught))
+        if not rows and not caught:
+            notes.append(f"not checked: the base could not be read: {before}")
         return Report(base, calls, tuple(notes))
-    return Report(base, _classify(head, before, open_rows, caught, config), tuple(notes))
+    judge = _Judge(repo_root, head, before, config, change)
+    calls = [judge.without_route(row, caught=False) for row in rows]
+    calls += [judge.without_route(row, caught=True) for row in caught]
+    calls += [judge.replaced(row) for row in doubtful]
+    ordered = sorted(
+        {call for call in calls if call is not None}, key=lambda call: (call.cls, call.file, call.line, call.path)
+    )
+    return Report(base, tuple(ordered), tuple(notes))
 
 
-def _classify(
-    head: Result,
-    before: Result,
-    open_rows: Sequence[Mapping[str, Any]],
-    caught: Sequence[Mapping[str, Any]],
-    config: Config,
-) -> tuple[Call, ...]:
-    served = _served(before, config)
-    seen = {_key(row) for row in before["frontend_calls"]}
-    gaps = _gaps(head)
-    old_gaps = {_gap_identity(gap) for gap in _gaps(before)}
-    broken_backend = [d for d in head["diagnostics"] if d.get("stage") not in _FRONTEND_STAGES]
-    guessed = {_key(row) for row in head["frontend_calls"] if row["confidence"] != "exact"}
-    catch_all = {_key(row) for row in caught}
-    base_routes = {(route["method"], route["path"]) for route in before["backend_routes"]}
-    out: list[Call] = []
-    for row in (*open_rows, *caught):
+def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
+    """What the change touches that a route or a call is read from; None for nothing."""
+    changes = git_history.changed_files(repo_root, git_history.Scope("base", base))
+    if changes is None:
+        return _Change(frontend=True, backend=True)
+    backend = config.backend
+    assert backend is not None
+    capture = backend.capture.file if backend.capture is not None else None
+    extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
+    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip()
+    paths = [change.path.removeprefix(prefix) for change in changes]
+    submodules = tuple(path for path in paths if (repo_root / path).is_dir())
+    moved = any(change.status in ("D", "R") for change in changes)
+    frontend = moved or any(path.endswith((*TS_SUFFIXES, ".json", ".toml")) for path in paths)
+    python = moved or any(path.endswith((*PY_SUFFIXES, ".toml")) or path in extras for path in paths)
+    if not (frontend or python or submodules):
+        return None
+    return _Change(frontend, python or bool(submodules), submodules)
+
+
+def _unread(result: Result) -> set[tuple[str | None, int | None]]:
+    return {(d.get("file"), d.get("line")) for d in result["diagnostics"] if d["kind"] in _UNREAD_CALLS}
+
+
+def _route_key(method: str, path: str) -> Key:
+    return method, _shape(path).rstrip("/")
+
+
+def _mounts(result: Result) -> dict[Key, set[str]]:
+    """Each route the app has, with how it is mounted."""
+    mounts: dict[Key, set[str]] = {}
+    for route in (*result["backend_routes"], *result["library_routes"]):
+        mounts.setdefault(_route_key(route["method"], route["path"]), set()).add(route["mount"])
+    return mounts
+
+
+def _doubtful(head: Result, served: Sequence[Mapping[str, Any]] | None, row: Mapping[str, Any]) -> bool:
+    """Whether a route takes the call now in a way that may hide that its own route is gone."""
+    if not served:
+        return False
+    mounts = _mounts(head)
+    routes = [match["backend"] for match in served]
+    if all(match["confidence"] != "exact" for match in served):
+        return True
+    if any(":path}" in route["path"] for route in routes):
+        return True
+    if all(mounts.get(_route_key(r["method"], r["path"]), set()) <= set(_CONDITIONAL) for r in routes):
+        return True
+    call = _shape(row["path"]).split("/")
+    return any(
+        ours != "{}" and theirs == "{}"
+        for route in routes
+        for ours, theirs in zip(call, _shape(route["path"]).split("/"), strict=False)
+    )
+
+
+class _Judge:
+    """What the base proves about a call of the work tree."""
+
+    def __init__(self, repo_root: Path, head: Result, before: _Base, config: Config, change: _Change) -> None:
+        self.head, self.change = head, change
+        self.served_now, self.served = _served(head, config), _served(before.routes, config)
+        self.seen = {_key(row) for row in before.routes["frontend_calls"]}
+        self.now_mounted, self.was_mounted = _mounts(head), _mounts(before.routes)
+        self.gaps = _gaps(head)
+        self.new_gaps = [gap for gap in self.gaps if _gap_identity(repo_root, gap) not in before.gaps]
+        self.broken_backend = [d for d in head["diagnostics"] if d.get("stage") not in _FRONTEND_STAGES]
+        self.guessed = {_key(row) for row in head["frontend_calls"] if row["confidence"] != "exact"}
+        self.base_unread = {file for file, _ in _unread(before.routes)}
+        self.base_lacks_module = any(
+            d["kind"] == "frontend_client_module_missing" for d in before.routes["diagnostics"]
+        )
+        listed = git_history.run_git(repo_root, "ls-files", "-z", "-co", "--exclude-standard") or ""
+        self.files = [path for path in listed.split("\0") if path]
+
+    def _doubt(self, row: Mapping[str, Any], *, had: bool) -> str | None:
+        """Why the analysis cannot say the call has no route now."""
         key = _key(row)
-        had = served.get(key)
-        if not had and key in seen:
-            continue
-        covering = [gap for gap in gaps if _covers(gap, key)]
-        if had:
-            # A gap the base already had, at no known path, did not stop the base from serving the call.
-            covering = [
-                gap for gap in covering if _gap_identity(gap) not in old_gaps or problems.hidden_under(gap) is not None
-            ]
-        why = None
         if row["method"] == "UNKNOWN":
-            why = "its method is not known"
-        elif key in guessed:
-            why = "its URL is one of several it may request"
-        elif covering:
-            why = f"a route the analysis could not read may serve it: {problems.gap_text(covering)}"
-        elif had and all(match["confidence"] != "exact" for match in had):
-            why = "the base only possibly served it"
-        elif not had and broken_backend:
-            why = f"the backend analysis is incomplete: {problems.gap_text(broken_backend)}"
-        elif key in catch_all and not had:
-            why = "only a catch-all route takes it"
-        elif key in catch_all and not _stood(head, key, base_routes):
+            return "its method is not known"
+        if key in self.guessed:
+            return "its URL is one of several it may request"
+        # A gap the base already had, at no known path, did not stop the base from serving the call.
+        gaps = [
+            gap
+            for gap in self.gaps
+            if _covers(gap, key) and (not had or gap in self.new_gaps or problems.hidden_under(gap) is not None)
+        ]
+        if gaps:
+            return f"a route the analysis could not read may serve it: {problems.gap_text(gaps)}"
+        if had and all(match["confidence"] != "exact" for match in self.served[key]):
+            return "the base only possibly served it"
+        return None
+
+    def _why_not_new(self, row: Mapping[str, Any], *, caught: bool) -> str | None:
+        if self.broken_backend:
+            return f"the backend analysis is incomplete: {problems.gap_text(self.broken_backend)}"
+        if caught:
+            return "only a catch-all route takes it"
+        if not self.change.frontend:
+            return "no frontend file changed, so the two readings of the frontend differ for another reason"
+        if row["file"] in self.base_unread:
+            return "the base could not read every request in its file, so it may not be new"
+        if self.base_lacks_module:
+            return "the base lacks a configured client module, so it may not be new"
+        if own := _served_by_frontend(self.files, row["path"]):
+            return f"the frontend may serve it itself: {own}"
+        return None
+
+    def without_route(self, row: Mapping[str, Any], *, caught: bool) -> Call | None:
+        key = _key(row)
+        had = self.served.get(key)
+        if not had and key in self.seen:
+            return None
+        why = self._doubt(row, had=bool(had))
+        if not had:
+            why = why or self._why_not_new(row, caught=caught)
+        elif why is None and caught and not self._stood(key):
             why = "only a catch-all route this change added takes it now"
         if why is not None:
-            out.append(_call("unproven", row, why))
-        elif had:
-            backend = had[0]["backend"]
-            now = "; only a catch-all route takes it now" if key in catch_all else _other(head, key)
-            out.append(_call("lost", row, f"was served by {backend['file']}:{backend['line']}{now}"))
-        else:
-            out.append(_call("new", row, f"no backend route{_other(head, key)}"))
-    return tuple(sorted(dict.fromkeys(out), key=lambda call: (call.cls, call.file, call.line, call.path)))
+            return _call("unproven", row, why)
+        if not had:
+            return _call("new", row, f"no backend route{_other(self.head, key)}")
+        now = "; only a catch-all route takes it now" if caught else _other(self.head, key)
+        return _call("lost", row, f"was served by {_where(had[0])}{now}")
+
+    def _stood(self, key: Key) -> bool:
+        """Whether the base had every route that takes the call now."""
+        return all(
+            _route_key(match["backend"]["method"], match["backend"]["path"]) in self.was_mounted
+            for match in self.head["matches"]
+            if _key(match["frontend"]) == key
+        )
+
+    def replaced(self, row: Mapping[str, Any]) -> Call | None:
+        """A call some route still takes: whether the one that served it is gone or only conditional."""
+        key = _key(row)
+        exact = [match for match in self.served.get(key, ()) if match["confidence"] == "exact"]
+        if not exact:
+            return None
+        routes = [_route_key(m["backend"]["method"], m["backend"]["path"]) for m in exact]
+        now = self.served_now[key]
+        takers = [_route_key(m["backend"]["method"], m["backend"]["path"]) for m in now]
+        if all(route not in self.now_mounted for route in routes):
+            broader = all(":path}" in m["backend"]["path"] for m in now) and self._stood(key)
+            if broader or all(match["confidence"] != "exact" for match in now):
+                why = self._doubt(row, had=True)
+                if why is not None:
+                    return _call("unproven", row, why)
+                took = f"{now[0]['backend']['method']} {now[0]['backend']['path']}"
+                return _call("lost", row, f"was served by {_where(exact[0])}; {took} takes only some of it now")
+            backend = now[0]["backend"]
+            return _call(
+                "unproven",
+                row,
+                f"the route that served it, {_where(exact[0])}, is gone; {backend['path']} takes it now",
+            )
+        static = any("static" in self.was_mounted[route] for route in routes)
+        if static and all(self.now_mounted.get(route, set()) <= set(_CONDITIONAL) for route in takers):
+            return _call("unproven", row, "only a route mounted under a condition serves it now")
+        return None
 
 
-def _stood(head: Result, key: Key, base_routes: set[tuple[str, str]]) -> bool:
-    """Whether the base had every route that takes the call now."""
-    return all(
-        (match["backend"]["method"], match["backend"]["path"]) in base_routes
-        for match in head["matches"]
-        if _key(match["frontend"]) == key
+def _where(match: Mapping[str, Any]) -> str:
+    return f"{match['backend']['file']}:{match['backend']['line']}"
+
+
+def _served_by_frontend(files: Sequence[str], path: str) -> str | None:
+    """A file a frontend framework may answer ``path`` with: a file-system route or a public file."""
+    segments = [segment for segment in _shape(path).split("/") if segment]
+    if not segments:
+        return None
+    route = "/".join(r"\[[^/]+\]" if "{}" in segment else re.escape(segment) for segment in segments)
+    pattern = re.compile(
+        rf"(?:^|/)(?:(?:app|pages|routes)/{route}(?:/route|/index|/\+server)?\.[cm]?[jt]sx?"
+        rf"|public/{'/'.join(map(re.escape, segments))})$"
     )
+    return next((file for file in files if pattern.search(file)), None)
 
 
 def _call(cls: str, row: Mapping[str, Any], detail: str) -> Call:
@@ -291,8 +462,25 @@ def _gaps(result: Result) -> list[Mapping[str, Any]]:
     ]
 
 
-def _gap_identity(gap: Mapping[str, Any]) -> tuple[object, ...]:
-    return gap.get("kind"), gap.get("file"), re.sub(r"\d+", "", str(gap.get("message", "")))
+def _gap_identity(root: Path, gap: Mapping[str, Any]) -> tuple[object, ...]:
+    """A gap with the statement it stands at, so that one whose call or arguments changed is another gap."""
+    message = re.sub(r"\d+", "", str(gap.get("message", "")))
+    return gap.get("kind"), gap.get("file"), message, _statement(root, gap.get("file"), gap.get("line"))
+
+
+def _statement(root: Path, file: object, line: object) -> str:
+    if not isinstance(file, str) or not isinstance(line, int):
+        return ""
+    try:
+        tree = ast.parse((root / file).read_bytes())
+    except OSError, SyntaxError, ValueError:
+        return ""
+    holding = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.stmt) and node.lineno <= line <= (node.end_lineno or node.lineno)
+    ]
+    return ast.dump(min(holding, key=lambda node: (node.end_lineno or node.lineno) - node.lineno)) if holding else ""
 
 
 def _covers(gap: Mapping[str, Any], key: Key) -> bool:
@@ -315,38 +503,62 @@ def _other(head: Result, key: Key) -> str:
     return f"; the path is served for {', '.join(methods)}" if methods else ""
 
 
-def _routes_at(runtime: AnalysisRuntime, config: Config, base: str) -> Result | str:
-    """The routes and calls of ``base``, or why they could not be read."""
+@contextmanager
+def _outside_the_hook() -> Generator[None]:
+    held = {name: os.environ.pop(name) for name in _HOOK_REPOSITORY if name in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(held)
+
+
+def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Change) -> _Base | str:
+    """The routes and calls of ``base``, or why they could not be read whole."""
     from stack_intel.doc_impact_facts import write_inside
 
     repo_root, backend, frontend = runtime.repo_root, config.backend, config.frontend
     assert backend is not None
     assert frontend is not None
+    if change.submodules:
+        return f"the change moves the submodule {change.submodules[0]}, whose files the base copy lacks"
     listed = git_history.tree_files(repo_root, base)
     if listed is None:
         return "git could not list its files"
     source = posixpath.normpath(backend.source_dir)
+    captured = backend.source == "capture"
     capture = backend.capture.file if backend.capture is not None else None
     extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
+    # A captured table is fresh only against every file its import read.
     wanted = [
         path
         for path in listed
-        if path.endswith(_READ_AT_BASE)
+        if captured
+        or path.endswith(_READ_AT_BASE)
         or path in extras
         or (path.endswith(PY_SUFFIXES) and (source == "." or path.startswith(f"{source}/")))
     ]
-    contents = git_history.blob_contents(repo_root, base, wanted)
-    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch:
+    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip()
+    contents = git_history.blob_contents(repo_root, base, [prefix + path for path in wanted])
+    if len(contents) != len(wanted):
+        return f"this clone lacks {len(wanted) - len(contents)} of its files"
+    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, _outside_the_hook():
         root = Path(scratch).resolve()
-        written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
+        written = [
+            path.removeprefix(prefix)
+            for path, data in contents.items()
+            if write_inside(root, path.removeprefix(prefix), data) is not None
+        ]
         stdin = "".join(f"{path}\0" for path in written).encode("utf-8", "surrogateescape")
         if (
             git_history.run_git(root, "init", "-q") is None
             or git_history.git_bytes(root, "update-index", "--add", "-z", "--stdin", stdin=stdin)[0] != 0
         ):
             return "git could not set up a scratch copy"
+        (root / ".git" / "info").mkdir(exist_ok=True)
+        (root / ".git" / "info" / "exclude").write_text("node_modules\n.venv\nvenv\n", encoding="utf-8")
         _link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
-        captured = backend.source == "capture"
+        if captured and backend.capture is not None:
+            _link_interpreter(repo_root, root, backend.capture.python)
         result = route_map.compute_routes(
             root,
             config,
@@ -355,11 +567,21 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str) -> Result | 
             if captured
             else lambda at, table: runtime.build_backend_at(table, at, route_map.list_repo_files(at).files),
         )
+        gaps = frozenset(_gap_identity(root, gap) for gap in _gaps(result))
     if any(d["kind"] == "frontend_unavailable" for d in result["diagnostics"]):
         return "its frontend could not be analyzed"
     if not result["frontend_calls"] or not result["backend_routes"]:
         return "it holds no frontend call or no backend route where the config looks"
-    return result
+    return _Base(result, gaps)
+
+
+def _link_interpreter(repo_root: Path, root: Path, python: str) -> None:
+    """The virtual environment the capture interpreter lives in, when it is inside the repository."""
+    environment = posixpath.dirname(posixpath.dirname(python))
+    installed, link = repo_root / environment, root / environment
+    if environment and git_history.safe_path(environment) and installed.is_dir() and not link.exists():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(installed, target_is_directory=True)
 
 
 def _link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> None:
@@ -368,7 +590,22 @@ def _link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> N
         installed = repo_root / directory / "node_modules"
         link = root / directory / "node_modules"
         if installed.is_dir() and link.parent.is_dir() and not link.exists():
-            link.symlink_to(installed, target_is_directory=True)
+            _link_each(repo_root.resolve(), root, installed, link)
+
+
+def _link_each(repo_root: Path, root: Path, installed: Path, link: Path) -> None:
+    """One link per package, so that a workspace package is the base's copy and not the work tree's."""
+    link.mkdir()
+    for entry in installed.iterdir():
+        if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
+            _link_each(repo_root, root, entry, link / entry.name)
+            continue
+        target = entry
+        if entry.is_symlink():
+            real = entry.resolve()
+            if real.is_relative_to(repo_root) and "node_modules" not in real.relative_to(repo_root).parts:
+                target = root / real.relative_to(repo_root)
+        (link / entry.name).symlink_to(target, target_is_directory=entry.is_dir())
 
 
 def text_lines(report: Report, config: str) -> list[str]:

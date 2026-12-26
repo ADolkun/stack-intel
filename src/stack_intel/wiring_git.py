@@ -118,7 +118,7 @@ def script_text(value: Launcher) -> str:
     return (
         f"#!/bin/sh\n{_LEFTHOOK_HEADER}\n"
         f"( {value.git_hook(CHECK_ARGS, quiet=True)} ); _si_docs=$?\n"
-        f"( {value.git_hook(ROUTE_PUSH_ARGS, quiet=True)} ) || exit $?\n"
+        f"( {value.git_hook(ROUTE_PUSH_ARGS, quiet=True, added=True)} ) || exit $?\n"
         "exit $_si_docs\n"
     )
 
@@ -392,7 +392,7 @@ def pre_commit_text(value: Launcher, language: str = "system", indent: str = "",
     for name, line, stage in (
         ("doc-impact", value.git_hook(IMPACT_ARGS), "pre-commit"),
         ("doc-check", value.git_hook(CHECK_ARGS, quiet=True), "pre-push"),
-        ("route-check", value.git_hook(ROUTE_PUSH_ARGS, quiet=True), "pre-push"),
+        ("route-check", value.git_hook(ROUTE_PUSH_ARGS, quiet=True, added=True), "pre-push"),
     ):
         lines += [
             f"    - id: stack-intel-{name}",
