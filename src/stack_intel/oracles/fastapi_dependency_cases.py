@@ -1391,10 +1391,11 @@ INEXACT_DEPENDENCIES: dict[str, frozenset[str]] = {
     "d05": frozenset({"opaque_decorator"}),
     "d08": frozenset({"opaque_decorator"}),
     "d28": frozenset({"shared_dependency_id"}),
+    "d31": frozenset({"unresolved_dependency"}),
 }
 
 
-# d31_class_signature: a metaclass's __call__ comes before __new__, which comes before __init__.
+# d31_class_signature: FastAPI reads a metaclass's __call__ or __new__ first, which the analyzer only reports.
 DEPENDENCY_CASES["d31"] = _case(
     "d31",
     {
@@ -1453,4 +1454,5 @@ DEPENDENCY_CASES["d31"] = _case(
                 return None
             """,
     },
+    allow=frozenset({"unresolved_dependency"}),
 )

@@ -1067,11 +1067,18 @@ class DependencyResolver:
         return f"{target.qualname} is not a function or class"
 
     def _class_params(self, cls: Def) -> tuple[_Params, ...]:
-        """What FastAPI reads from a class: its metaclass's ``__call__``, else its
-        ``__new__`` or ``__init__``, or the ``__init__`` a ``@dataclass`` decorator generates.
+        """What FastAPI reads from a class: its ``__init__``, or the one a
+        ``@dataclass`` decorator generates. Where it reads another signature, that is reported and the
+        ``__init__`` is still listed.
         """
-        if (call := self._metaclass_call(cls, set())) is not None:
-            return (_Params(call.module, call.node, skip_first=True),)
+        if (other := self._read_instead(cls)) is not None:
+            self._limit(
+                "unresolved_dependency",
+                cls.module,
+                getattr(cls.node, "lineno", None),
+                f"dependency class {cls.qualname}: FastAPI reads its parameters from {other}, "
+                "so the listed ones may differ",
+            )
         params = self._constructor(cls, set())
         if isinstance(params, str):
             self._limit(
@@ -1083,25 +1090,50 @@ class DependencyResolver:
             return ()
         return params if params is not None else ()
 
-    def _metaclass_call(self, cls: Def, seen: set[tuple[str, str]]) -> _Member | None:
-        """The ``__call__`` an in-package metaclass gives ``cls`` or one of its bases."""
+    def _read_instead(self, cls: Def) -> str | None:
+        """What comes before ``__init__`` in the signature of ``cls``, if something does."""
+        if self._metaclass_call(cls, set()):
+            return "its metaclass's __call__"
+        return "__new__" if self._new_comes_first(cls, set()) else None
+
+    def _metaclass_call(self, cls: Def, seen: set[tuple[str, str]]) -> bool:
+        """Whether an in-package metaclass of ``cls`` or of a base defines ``__call__``."""
+        key = (cls.module, cls.qualname)
+        if key in seen or not isinstance(cls.node, ast.ClassDef):
+            return False
+        seen.add(key)
+        for expr in [k.value for k in cls.node.keywords if k.arg == "metaclass"]:
+            for target in _distinct(self._targets(cls.module, expr, expr, depth=0)):
+                if isinstance(target, Def) and self._class_member(target, "__call__") is not None:
+                    return True
+        return any(
+            isinstance(target, Def) and self._metaclass_call(target, seen)
+            for base in cls.node.bases
+            for target in _distinct(self._targets(cls.module, base, base, depth=0))
+        )
+
+    def _new_comes_first(self, cls: Def, seen: set[tuple[str, str]]) -> bool | None:
+        """Whether the nearest of ``__new__`` and ``__init__``, searched as ``_constructor`` searches, is
+        ``__new__``; None when the package defines neither.
+        """
         key = (cls.module, cls.qualname)
         if key in seen or not isinstance(cls.node, ast.ClassDef):
             return None
         seen.add(key)
-        for expr in [k.value for k in cls.node.keywords if k.arg == "metaclass"]:
-            for target in _distinct(self._targets(cls.module, expr, expr, depth=0)):
-                if isinstance(target, Def) and (found := self._class_member(target, "__call__")) is not None:
-                    return found
+        own = {stmt.name for stmt in cls.node.body if isinstance(stmt, _FUNCTION_NODES)}
+        if "__new__" in own:
+            return True
+        if "__init__" in own or self._dataclass_params(cls) is not None:
+            return False
         for base in cls.node.bases:
             for target in _distinct(self._targets(cls.module, base, base, depth=0)):
-                if isinstance(target, Def) and (found := self._metaclass_call(target, seen)) is not None:
+                if isinstance(target, Def) and (found := self._new_comes_first(target, seen)) is not None:
                     return found
         return None
 
     def _constructor(self, cls: Def, seen: set[tuple[str, str]]) -> tuple[_Params, ...] | str | None:
-        """The ``__new__`` or ``__init__`` of ``cls`` or its nearest in-package base
-        (depth-first, left to right), where a class's own comes before the ``__init__`` its
+        """The ``__init__`` of ``cls`` or its nearest in-package base (depth-first,
+        left to right), where a class's own ``__init__`` comes before the one its
         ``@dataclass`` generates, which comes before a base's; None when none is
         in the package, the reason when the analysis cannot tell.
         """
@@ -1109,9 +1141,9 @@ class DependencyResolver:
         if key in seen or not isinstance(cls.node, ast.ClassDef):
             return None
         seen.add(key)
-        own = {stmt.name: stmt for stmt in cls.node.body if isinstance(stmt, _FUNCTION_NODES)}
-        if (stmt := own.get("__new__") or own.get("__init__")) is not None:
-            return (_Params(cls.module, stmt, skip_first=True),)
+        for stmt in cls.node.body:
+            if isinstance(stmt, _FUNCTION_NODES) and stmt.name == "__init__":
+                return (_Params(cls.module, stmt, skip_first=True),)
         fields = self._dataclass_params(cls)
         if isinstance(fields, str):
             return fields

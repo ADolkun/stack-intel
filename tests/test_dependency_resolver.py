@@ -1573,3 +1573,32 @@ def test_an_id_the_package_cannot_be_matched_to_is_not_found(
     """
     a = analyze({"pkg/things.py": THINGS})
     assert a.resolver.leaf(leaf_id) is None
+
+
+READ_ELSEWHERE = {
+    "its own __new__": "class K:\n    def __new__(cls, *args):\n        return super().__new__(cls)\n",
+    "an inherited __new__": (
+        "class Base:\n    def __new__(cls, *args):\n        return super().__new__(cls)\nclass K(Base):\n    pass\n"
+    ),
+    "a metaclass __call__ on a base": (
+        "class Meta(type):\n    def __call__(cls, *args):\n        return super().__call__()\n"
+        "class Base(metaclass=Meta):\n    pass\nclass K(Base):\n    pass\n"
+    ),
+}
+READ_FROM_INIT = {
+    "its own __init__ before an inherited __new__": (
+        "class Base:\n    def __new__(cls, *args):\n        return super().__new__(cls)\n"
+        "class K(Base):\n    def __init__(self):\n        pass\n"
+    ),
+    "a metaclass with no __call__": "class Meta(type):\n    pass\nclass K(metaclass=Meta):\n    pass\n",
+}
+
+
+@pytest.mark.parametrize("form", [*READ_ELSEWHERE, *READ_FROM_INIT])
+def test_a_class_whose_signature_is_not_its_init_is_reported(
+    analyze: Callable[[Mapping[str, str]], Analysis], form: str
+) -> None:
+    source = (READ_ELSEWHERE | READ_FROM_INIT)[form]
+    a = analyze({"pkg/a.py": "from fastapi import Depends\n" + source + "def f(k=Depends(K)):\n    pass\n"})
+    a.params("pkg.a", "f")
+    assert [p[0] for p in a.problems()] == (["unresolved_dependency"] if form in READ_ELSEWHERE else [])
