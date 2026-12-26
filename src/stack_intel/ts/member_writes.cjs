@@ -2068,36 +2068,13 @@ class MemberWrites {
     const literal = (e) => (e && (ts.isStringLiteralLike(unwrap(ts, e)) || ts.isNumericLiteral(unwrap(ts, e))) ? unwrap(ts, e).text : null);
     if (literal(expr) !== null) return [literal(expr)];
     const e = unwrap(ts, expr);
-    // Read from declarations alone, here and below: evaluating a key reads writes, which the caller may be indexing.
-    if (ts.isPropertyAccessExpression(e)) {
-      const [member] = await this.a.declsOf(e.name);
-      const constant = member && (ts.isEnumMember(member) || (ts.isPropertyAssignment(member) && this.isAsConst(member.parent)));
-      return constant && literal(member.initializer) !== null ? [literal(member.initializer)] : null;
-    }
     const d = ts.isIdentifier(e) ? await this.a.rawDeclOf(e) : null;
     if (!d || !(ts.isVariableDeclaration(d) || ts.isParameter(d))) return null;
     if (ts.isVariableDeclaration(d) && this.a.isConstDeclaration(d) && literal(d.initializer) !== null) return [literal(d.initializer)];
-    const typed = ts.isParameter(d) && d.type ? this.literalsTyped(d.type) : null;
-    if (typed) return typed;
     const list = this.goneOver(d);
     const array = list && unwrap(ts, list);
     if (!array || !ts.isArrayLiteralExpression(array) || (await this.a.isRewritten(d.name, d))) return null;
     const names = array.elements.map(literal);
-    return names.includes(null) ? null : names;
-  }
-
-  isAsConst(literal) {
-    const ts = this.ts;
-    let node = literal;
-    while (ts.isPropertyAssignment(node.parent) || ts.isObjectLiteralExpression(node.parent)) node = node.parent;
-    return ts.isAsExpression(node.parent) && node.parent.type.getText() === "const";
-  }
-
-  // The strings a type written as literals allows, `"a" | "b"`; null for any other type.
-  literalsTyped(type) {
-    const ts = this.ts;
-    const types = ts.isUnionTypeNode(type) ? [...type.types] : [type];
-    const names = types.map((t) => (ts.isLiteralTypeNode(t) && ts.isStringLiteralLike(t.literal) ? t.literal.text : null));
     return names.includes(null) ? null : names;
   }
 

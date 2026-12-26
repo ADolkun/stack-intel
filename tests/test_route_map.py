@@ -17044,6 +17044,11 @@ UNSEEN_WRITES = {
     "a-literal-chosen-among-others": _presets_case(
         'const box = on ? { held: presets[key] } : {}; box.held.method = "PUT";'
     ),
+    # The key is read from whichever entry of `TABS` is picked, so no one declaration of it says what it is.
+    "an-entry-a-picked-tabs-id-names": _presets_case(
+        'const TABS = { a: { id: "drop" }, b: { id: "save" } } as const; declare const n: "a" | "b";\n'
+        'const t = TABS[n]; presets[t.id].method = "PUT";'
+    ),
     "a-function-given-to-for-each": _presets_case(
         'function patch(o) { o.method = "PUT"; } Object.values(presets).forEach(patch);'
     ),
@@ -17128,10 +17133,6 @@ UNSEEN_WRITES = {
 }
 
 
-def _presets_two(write: str) -> str:
-    return 'const presets = { save: { method: "GET" }, drop: { method: "DELETE" } };\n' + write + "\n" + _PRESET_READ
-
-
 # Each writes a copy, or another object: the object the request is read from keeps its method.
 UNSEEN_COPIES = {
     "a-spread-copy": _presets_case('const c = { ...presets.save }; c.method = "PUT";'),
@@ -17172,11 +17173,6 @@ UNSEEN_COPIES = {
     "a-sibling-classes-field": _presets_case(
         "class Base {} class A extends Base { req = presets.save; } "
         'class B extends Base { req = { method: "x" }; arm() { this.req.method = "PUT"; } } new B().arm();'
-    ),
-    "an-entry-an-enum-picks": _presets_two('enum K { B = "drop" }\npresets[K.B].method = "PUT";'),
-    "an-entry-a-constant-object-picks": _presets_two('const K = { b: "drop" } as const; presets[K.b].method = "PUT";'),
-    "an-entry-a-literal-type-picks": _presets_two(
-        'function arm(all: any, name: "drop") { all[name].method = "PUT"; } arm(presets, "drop");'
     ),
     # Working out such a key by its value reads the writes of `cfg` while the arguments are still being indexed.
     "a-key-read-from-a-written-object": _presets_case(
@@ -17290,3 +17286,31 @@ def test_a_url_written_through_a_parameter_and_read_by_a_pattern_is_a_diagnostic
         "/api/items"
     ]
     assert not kept.kinds("unresolved_frontend_path")
+
+
+_TABBED = (
+    'const TABS = { one: { route: "list" }, two: { route: "detail" } } as const;\n'
+    'const ROUTES = { list: { url: "/api/list" }, detail: { url: "/api/detail" } };\n'
+    'declare const name: "one" | "two";\ndeclare const url: string;\n'
+)
+_TABBED_READ = "requestJson(ROUTES.list.url);\nrequestJson(ROUTES.detail.url);\n"
+# Each writes the URL of either entry of `ROUTES`, by a key that whichever entry of `TABS` is picked holds.
+UNSEEN_URL_WRITES = {
+    "a-key-a-picked-entry-holds": "const tab = TABS[name]; ROUTES[tab.route].url = url;\n",
+    "a-key-of-an-entry-read-in-place": "ROUTES[TABS[name].route].url = url;\n",
+    "a-key-of-either-of-two-entries": "ROUTES[(on ? TABS.one : TABS.two).route].url = url;\n",
+}
+
+
+@pytest.mark.parametrize("name", UNSEEN_URL_WRITES)
+def test_a_url_written_under_a_key_of_a_picked_entry_is_written_for_every_entry(
+    scan_tree: Callable[..., Scan], name: str
+) -> None:
+    body = _UNSEEN_HEAD + _TABBED + UNSEEN_URL_WRITES[name] + _TABBED_READ
+    written = _unseen(scan_tree, {name: {"use": body}})
+    limits = [p.message for p in written.kinds("unresolved_frontend_path")]
+    assert ["url_written" in message for message in limits] == [True, True]
+    assert not written.calls
+    read = _unseen(scan_tree, {name: {"use": body.replace(" = url;", ";")}})
+    assert [render(u) for c in read.calls for u in c["urls"]] == ["/api/list", "/api/detail"]
+    assert not read.kinds("unresolved_frontend_path")
