@@ -17,7 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `runtime-check` with an app interpreter older than Python 3.13 locates two same-named classes used as routes each at its own `class` line, where both got the first one's (#230).
+- `runtime-check` and `capture` with an app interpreter older than Python 3.13 locate a class that a module defines again under the same name, and registers as a route after each definition, at its own `class` line rather than the first one's (#230).
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).

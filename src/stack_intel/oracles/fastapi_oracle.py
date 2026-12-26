@@ -456,8 +456,9 @@ class _Registrations:
         routing.APIRouter.include_router = include_router
 
     def locate_class(self, cls: type, frame: types.FrameType | None) -> None:
-        """Keep the line of ``cls`` for Python before 3.13, where ``inspect`` finds a class by its name alone:
-        of the classes so named, the last that starts before the line of its module that is registering it.
+        """For Python before 3.13, where ``inspect`` answers the first of the classes a module defines under one
+        name: keep the line of the last that starts before the line registering ``cls``. Only the module's own
+        statements are redefinitions of each other; for any other class ``inspect``'s answer stands.
         """
         file = getattr(sys.modules.get(cls.__module__), "__file__", None)
         while frame is not None and frame.f_code.co_filename != file:
@@ -468,15 +469,10 @@ class _Registrations:
             tree = ast.parse(importlib.util.decode_source(Path(file).read_bytes()))
         except (OSError, SyntaxError, ValueError):
             return
-        lines = [
-            node.lineno
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ClassDef)
-            and node.name == cls.__name__
-            and min(one.lineno for one in (node, *node.decorator_list)) <= frame.f_lineno
-        ]
-        if lines:
-            self.class_lines[id(cls)] = (cls, max(lines))
+        named = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls.__qualname__]
+        before = [n.lineno for n in named if min(one.lineno for one in (n, *n.decorator_list)) <= frame.f_lineno]
+        if len(named) > 1 and before:
+            self.class_lines[id(cls)] = (cls, before[-1])
 
     def made(self, frame: types.FrameType, path: str) -> _Registration | None:
         if self.watched is None or self.depth:
