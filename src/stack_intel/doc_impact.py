@@ -75,8 +75,6 @@ _MAX_TERMS = 300
 _GREP_CHUNK = 100
 _PATH_CHUNK = 500
 _MIN_SEGMENT = 3
-# How the docs check passes a path it takes to be somewhere it cannot look.
-_PASSED_AS_ELSEWHERE = frozenset({"local_only", "skipped"})
 
 AGENT_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md"})
 AGENT_FILE_PREFIXES = (
@@ -975,8 +973,6 @@ class _Classifier:
         )
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
-        if (cause := self._ignored_and_deleted(ref)) is not None:
-            return self._make(ref, "broken", cause.text, cause.fix)
         if not ref.broken:
             from stack_intel.doc_rules import is_dunder
 
@@ -1215,20 +1211,20 @@ class _Classifier:
         text = route_judgement.added_text(root, self._base, added, backend)
         return text, [route_judgement.text(root / path) for path in added]
 
-    def _ignored_and_deleted(self, ref: Reference) -> _Cause | None:
-        """A tracked file in an ignored directory, deleted or moved by the change. The docs check
-        passes its mention, as ``local_only``, or ``skipped`` when the directory went with it; the
-        change shows it was in the repository.
+    def _deleted_but_passed(self, ref: Reference) -> bool:
+        """A tracked file in an ignored directory, deleted by the change, by its whole path. The docs check
+        passes its mention as ignored by git, or as a file a build may make, or, with its directory
+        gone, unread. ``changed``, never ``broken``: a commit that only untracks the file looks the same
+        in another checkout.
         """
-        if ref.status not in _PASSED_AS_ELSEWHERE or (cause := self._vanished_path(ref)) is None:
-            return None
-        gone = ref.target is not None and not (self.analysis.repo_root / ref.target).exists()
-        return cause if gone and cause.proof() else None
+        from stack_intel.doc_resolvers import MAY_BE_GENERATED, NO_FIRST_DIRECTORY
+
+        detail = ref.detail or ""
+        passed = ref.status == "local_only" or detail == NO_FIRST_DIRECTORY or detail.endswith(MAY_BE_GENERATED)
+        return passed and ref.target in self.gone
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
-        if ref.kind not in ("path", "link") or not ref.target:
-            return None
-        if not (ref.broken or ref.status in _PASSED_AS_ELSEWHERE):
+        if ref.kind not in ("path", "link") or not ref.target or not (ref.broken or self._deleted_but_passed(ref)):
             return None
         target = ref.target
         if target not in self.gone:
