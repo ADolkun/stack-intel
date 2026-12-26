@@ -5926,7 +5926,7 @@ class RoutesAnalyzer {
         if (handed) uses.sets.push(this.setAt(handed, null, false));
         for (const call of this.fileFacts(fn.getSourceFile()).calls) {
           if (call.pos < fn.pos || call.end > fn.end) continue;
-          await this.watchSent(call, k, spec, uses);
+          await this.watchSent(call, fn, k, spec, uses);
           const read = await this.requestUse(call, k, spec);
           if (!read || (await this.isPreflight(read.known?.call ?? call, read.made, k, spec))) continue;
           const { made, known } = read;
@@ -5942,32 +5942,51 @@ class RoutesAnalyzer {
     return uses;
   }
 
-  // Adds to `uses` what a write may reach the init of a request through, where `call` sends the client's URL with an
-  // init kept in an object or an array. Only the writes count; how the init is read does not change.
-  async watchSent(call, k, spec, uses) {
+  // A client may keep the init, or a copy of it, in an object or array it writes out, and send it from there:
+  // `req.init`, `list[0]`, or a name taken from one. Adds to `uses` what a write reaches that through. Only the writes
+  // count; how the init is read does not change.
+  async watchSent(call, fn, k, spec, uses) {
     const ts = this.ts;
     const known = await this.requestIn(call);
     if (!known || known.spec === UNRESOLVED) return;
     const arg = this.initArgument(known.call, known.spec, known.verb);
     const sent = arg && unwrap(ts, arg);
-    const access = sent && (ts.isPropertyAccessExpression(sent) || ts.isElementAccessExpression(sent));
-    if (!sent || (!access && !ts.isIdentifier(sent)) || !(await this.requestsOwnUrl(known.call, known, k, spec))) return;
-    const element = await this.arrayElement(sent);
-    for (const held of element ? [element] : await this.memberWrites.holdersOf(sent)) {
-      if (held.kind && ts.isObjectLiteralExpression(held)) uses.holders.push(held);
+    if (!sent || !(await this.requestsOwnUrl(known.call, known, k, spec))) return;
+    const paths = [];
+    for (const path of await this.memberWrites.pathsOf(sent)) {
+      const { base } = path;
+      const kept = base.pos >= fn.pos && base.end <= fn.end && this.isConstDeclaration(base.parent) && base.parent.initializer === base;
+      const held = kept ? this.writtenOut(base, path.keys) : null;
+      if (!held) continue;
+      const names = async (node) => ts.isIdentifier(node) && (await this.declsOf(node))[0] === k;
+      if (ts.isObjectLiteralExpression(held)) {
+        const spread = [];
+        for (const p of held.properties) if (ts.isSpreadAssignment(p)) spread.push(await names(unwrap(ts, p.expression)));
+        if (!spread.includes(true)) continue;
+        uses.holders.push(held);
+      } else if (!(await names(held))) continue;
+      paths.push(path);
     }
-    // `send(req.init)`: a function handed `req` may write on what is sent.
-    if (access) uses.handed.push(...(await this.memberWrites.handedWrites(sent, uses.property)));
+    // `send(req)`: a function handed the object may write on what is in it.
+    if (paths.length > 0) uses.handed.push(...(await this.memberWrites.handedWrites(sent, uses.property, paths)));
   }
 
-  // The object literal `list[0]` picks from a `const` array written out; null for anything else.
-  async arrayElement(e) {
+  // What stands under `keys` in an object or array literal as written; null where that is not certain.
+  writtenOut(literal, keys) {
     const ts = this.ts;
-    if (!ts.isElementAccessExpression(e) || !ts.isNumericLiteral(e.argumentExpression) || !ts.isIdentifier(e.expression)) return null;
-    const decl = (await this.declsOf(e.expression))[0];
-    const list = decl && this.isConstDeclaration(decl) && decl.initializer && unwrap(ts, decl.initializer);
-    const element = list && ts.isArrayLiteralExpression(list) ? list.elements[Number(e.argumentExpression.text)] : null;
-    return element && ts.isObjectLiteralExpression(unwrap(ts, element)) ? unwrap(ts, element) : null;
+    let value = literal;
+    for (const key of keys) {
+      if (ts.isArrayLiteralExpression(value)) value = value.elements[Number(key)];
+      else if (ts.isObjectLiteralExpression(value)) {
+        const at = value.properties.findLastIndex((p) => p.name && nameText(ts, p.name) === key);
+        const property = value.properties[at];
+        if (!property || value.properties.slice(at + 1).some((p) => ts.isSpreadAssignment(p))) return null;
+        value = ts.isShorthandPropertyAssignment(property) ? property.name : property.initializer;
+      } else return null;
+      if (!value) return null;
+      value = unwrap(ts, value);
+    }
+    return value;
   }
 
   // What `call`, in the client `spec` whose init is `k`, does to its method: { made, as initCopy answers; known, the

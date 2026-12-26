@@ -6570,6 +6570,8 @@ def test_a_write_to_an_init_the_client_holds_in_an_object_is_seen(
         'function build(o: RequestInit) { return { init: { ...o, credentials: "include" as const } }; }\n'
         "const cfg = { defaults: {} as RequestInit };\n"
         "export function configure(d: RequestInit) { cfg.defaults = d; }\n"
+        "export function post(url: string, init: RequestInit = {}) {\n"
+        '  const c = build(init); c.init.method = "POST"; return fetch(url, c.init);\n}\n'
     )
     tree = {"lib/api.ts": api, "src/use.ts": 'import { requestJson } from "../lib/api";\nrequestJson("/api/items");\n'}
     client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1)
