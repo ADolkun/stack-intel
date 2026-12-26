@@ -969,6 +969,12 @@ class _Classifier:
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
         if not ref.broken:
+            from stack_intel.doc_rules import is_dunder
+
+            # A doc's bare `__init__` means the idea or the package file, not one class's method.
+            target = ref.target or ""
+            if ref.kind == "symbol" and "." not in target and is_dunder(target):
+                return None
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)

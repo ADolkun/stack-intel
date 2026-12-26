@@ -341,6 +341,50 @@ def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) 
     assert _lines(out) == ["docs/other.md:3: changed: `render_list()` (added in backend/svc/models.py:18)"]
 
 
+@pytest.mark.parametrize(
+    ("mention", "listed"),
+    [
+        ("`__init__`", False),
+        ("`__init__()`", False),
+        ("`Printer.__init__`", True),
+    ],
+)
+def test_a_dunder_with_no_class_before_it_is_not_one_classs_method(
+    repo: Path, run: Run, mention: str, *, listed: bool
+) -> None:
+    _put(repo, "backend/svc/run.py", "class Printer:\n    def __init__(self) -> None:\n        self.a = 1\n")
+    _put(repo, "docs/other.md", f"# Other\n\nEach folder has an {mention} that only re-exports.\n")
+    _commit(repo, "a mention of the idea")
+    _put(
+        repo, "backend/svc/run.py", "class Printer:\n    def __init__(self, b: int = 0) -> None:\n        self.a = b\n"
+    )
+    _, out, _ = run()
+    assert any(line.startswith("docs/other.md:3: changed:") for line in _lines(out)) == listed
+
+
+def test_a_dunder_of_a_class_named_through_its_main_module_is_listed(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/__main__.py", "class Runner:\n    def __init__(self) -> None:\n        self.a = 1\n")
+    _put(repo, "docs/other.md", "# Other\n\nCall `__main__.Runner.__init__` first.\n")
+    _commit(repo, "a qualified mention")
+    _put(
+        repo,
+        "backend/svc/__main__.py",
+        "class Runner:\n    def __init__(self, b: int = 0) -> None:\n        self.a = b\n",
+    )
+    _, out, _ = run()
+
+    assert any(line.startswith("docs/other.md:3: changed:") for line in _lines(out)), out
+
+
+def test_a_removed_dunder_does_not_list_the_bare_name(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/run.py", "class Printer:\n    def __call__(self) -> None:\n        self.a = 1\n")
+    _put(repo, "docs/other.md", "# Other\n\nEvery handler may define `__call__`.\n")
+    _commit(repo, "a mention of the idea")
+    _put(repo, "backend/svc/run.py", "class Printer:\n    a = 1\n")
+
+    assert run() == (0, "", "")
+
+
 def test_a_mention_moved_to_a_new_doc_is_listed_when_what_it_names_changed(repo: Path, run: Run) -> None:
     moved = "Call `render_page()` with a.\n"
     _put(repo, "docs/other.md", "# Other\n\n" + moved)
