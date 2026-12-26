@@ -1815,6 +1815,16 @@ class _Classifier:
         return frozenset(out)
 
     @functools.cached_property
+    def _left_the_application(self) -> frozenset[str]:
+        """``_left_a_file``, of the files outside dot directories alone."""
+        out: set[str] = set()
+        for file, definitions in self.delta.base.items():
+            if not in_dot_dir(file):
+                kept = {d.key for d in self.delta.head.get(file, ())}
+                out.update(d.name for d in definitions if d.key not in kept)
+        return frozenset(out)
+
+    @functools.cached_property
     def _base_at(self) -> Mapping[_At, Sequence[Definition]]:
         return _by_place(self.delta.base)
 
@@ -1836,17 +1846,13 @@ class _Classifier:
         """
         if ref.kind != "symbol" or not (ref.text.isalpha() and ref.text.islower()):
             return False
-        if ref.text != "main" and not in_dot_dir(file):
+        hidden = in_dot_dir(file)
+        if not hidden and ref.text != "main":
             return False
         if posixpath.basename(file) in (self._line_of(ref.doc, ref.line) or ""):
             return False
-        # One of that name that left application code may be what the line meant.
-        return not any(
-            definition.name == ref.text and definition.key not in {d.key for d in self.delta.head.get(path, ())}
-            for path, definitions in self.delta.base.items()
-            if path != file and not in_dot_dir(path)
-            for definition in definitions
-        )
+        # One of that name that left application code may be what a line about a tool's word meant.
+        return not (hidden and ref.text in self._left_the_application)
 
     def _meant_an_older(self, ref: Reference, name: str) -> bool:
         """Whether the mention already meant a definition that is still there, so a new one of its name is

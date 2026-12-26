@@ -3870,3 +3870,16 @@ def test_a_name_moved_from_the_app_into_a_dot_directory_is_still_listed(repo: Pa
     _, out, _ = run()
 
     assert any("docs/api.md:3:" in line for line in _lines(out)), out
+
+
+def test_a_deleted_script_does_not_bring_back_the_rows_for_the_branch(repo: Path, run: Run) -> None:
+    for name in ("a", "b"):
+        _put(repo, f"scripts/{name}.py", "def main(argv):\n    return argv\n")
+    _put(repo, "docs/api.md", "# CI\n\nPush to `main`.\n")
+    _commit(repo)
+    (repo / "scripts/b.py").unlink()
+    _put(repo, "scripts/a.py", "def main(argv, env=None):\n    return argv\n")
+
+    _, out, _ = run()
+
+    assert not any("docs/api.md:3:" in line for line in _lines(out)), out
