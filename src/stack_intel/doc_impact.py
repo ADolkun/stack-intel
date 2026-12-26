@@ -423,6 +423,17 @@ def _route_terms(fragments: Iterable[str]) -> set[str]:
     return out
 
 
+def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
+    """The base definitions the change redeclared or removed that serve a route whose path, a parameter
+    alone, gives no segment to tell it by: a doc writes such a route with a prefix declared elsewhere.
+    """
+    now = {(file, d.key): d.decorators for file, definitions in delta.head.items() for d in definitions}
+    before = [
+        d for file, definitions in delta.base.items() for d in definitions if now.get((file, d.key)) != d.decorators
+    ]
+    return [d for d in (*before, *delta.removed) if any(not _route_terms((path,)) for _, path in d.routes)]
+
+
 def _intersects(header: range, lines: Iterable[range]) -> bool:
     return any(line.start < header.stop and header.start < line.stop for line in lines)
 
@@ -506,6 +517,7 @@ class _Analysis:
         """
         words = _identifier_words(delta, () if self.broken_only else changed)
         literals = _route_terms(delta.fragments)
+        literals |= {method for d in _unnamed_routes(delta) for method, _ in d.routes if method}
         for definition in changed:
             literals |= _route_terms(definition.paths)
         for change in changes:
@@ -901,7 +913,7 @@ class _Classifier:
                 # qualified one only through the symbol index, which lists the definition when indexed.
                 cause = f"{definition.qualified} was removed from {definition.file}"
                 return _Cause(cause, None, _settled(value=len(parts) == 1 or definition.indexed))
-        if ref.kind == "route" and ref.broken and ref.route is not None and self.delta.fragments:
+        if ref.kind == "route" and ref.broken and ref.route is not None:
             path = ref.route[1]
             tail = route_tail(path)
             mention = mention_segments(path if tail is None else tail)
@@ -915,6 +927,10 @@ class _Classifier:
                     continue
                 if any(_fits(mention, parsed, start, PARAM) for start in range(len(mention) - len(parsed) + 1)):
                     cause = f"the route path {fragment} was removed from {file}"
+                    return _Cause(cause, None, lambda: self._served_at_base(ref))
+            for definition in _unnamed_routes(self.delta):
+                if self._served(definition, ref.route):
+                    cause = f"the route of {definition.qualified} was removed from {definition.file}"
                     return _Cause(cause, None, lambda: self._served_at_base(ref))
         return None
 

@@ -407,6 +407,31 @@ def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run:
     assert code == 1
 
 
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param('@router.put("/{id}")\ndef update_place(id: int):\n    return id\n', id="method"),
+        pytest.param("def update_place(id: int):\n    return id\n", id="removed-decorator"),
+        pytest.param("", id="removed-handler"),
+    ],
+)
+def test_a_route_that_is_only_a_parameter_on_a_prefixed_router_is_connected_to_its_doc(
+    repo: Path, run: Run, after: str
+) -> None:
+    head = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
+    include = '\n\n@router.get("/all")\ndef all_places():\n    return []\n\n\napp.include_router(router)\n'
+    _put(
+        repo,
+        "backend/svc/main.py",
+        head + '@router.patch("/{id}")\ndef update_place(id: int):\n    return id\n' + include,
+    )
+    _put(repo, "docs/places.md", "`PATCH /places/{id}` updates a place.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", head + after + include)
+    _, out, _ = run()
+    assert any(line.startswith("docs/places.md:1: broken: ") for line in _lines(out)), out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")
