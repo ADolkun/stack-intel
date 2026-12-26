@@ -2162,3 +2162,74 @@ def test_a_mention_that_failed_at_the_base_is_not_broken_by_the_change(
     _put(repo, "backend/svc/main.py", TWO_ITEMS + after + tail)
     _, out, _ = run()
     assert not any("items.md" in line and ": broken: " in line for line in _lines(out)), out
+
+
+@pytest.mark.parametrize(
+    ("outer", "listed"),
+    [pytest.param("class Places:\n", ["3"], id="class"), pytest.param("def Places():\n", [], id="factory")],
+)
+def test_a_first_member_s_route_change_leaves_the_outer_name_unlisted(
+    repo: Path, run: Run, outer: str, listed: list[str]
+) -> None:
+    head = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
+    member = '    @router.patch("/{id}")\n    def update_place(id: int):\n        return id\n\n\n'
+    member += ("Places()\n" if outer.startswith("def") else "") + "app.include_router(router)\n"
+    _put(repo, "backend/svc/main.py", head + outer + member)
+    _put(repo, "docs/places.md", "`Places` holds the handlers.\n\n`PATCH /places/{id}` updates a place.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", head + outer + member.replace("patch", "put"))
+    _, out, _ = run()
+    found = [line.partition("docs/places.md:")[2].split(": ")[0] for line in _lines(out) if "places.md" in line]
+    assert found == listed, out
+
+
+CALLER = (
+    "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter({prefix})\n"
+    'ME, YOU = "/v1/me", "/v1/you"\n\n\n{outer}\n    @router.{method}({path})\n    def me(self):\n        return 1\n'
+    "{tail}\n\napp.include_router(router)\n"
+)
+
+
+FACTORY = {"outer": "def Places():", "tail": "\n    Places()\n", "prefix": ""}
+
+
+CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
+
+
+# The hooks' broken-only report misses some of these: #458.
+@pytest.mark.parametrize("head_report", ["scoped", "whole", "focused"], indirect=True)
+@pytest.mark.parametrize(
+    ("shape", "before", "after", "listed"),
+    [
+        pytest.param(FACTORY, {"path": '"/v1/me"'}, {"path": '"/v2/me"'}, ["3"], id="factory"),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "method": "put"}, ["3"], id="short-path"),
+        pytest.param(
+            CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "ME", "method": "put"}, ["3"], id="constant-path"
+        ),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "outer": "class Places(object):"}, ["1"], id="outer"),
+    ],
+)
+def test_a_first_member_s_route_change_still_opens_the_docs_of_its_path(
+    repo: Path, run: Run, shape: dict[str, str], before: dict[str, str], after: dict[str, str], listed: list[str]
+) -> None:
+    _put(repo, "backend/svc/main.py", CALLER.format_map({"method": "get"} | shape | before))
+    _put(repo, "docs/me.md", "`Places` serves the caller.\n\n`GET /v1/me` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", CALLER.format_map({"method": "get"} | shape | after))
+    _, out, _ = run()
+    found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
+    assert found == listed, out
+
+
+def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
+    text = (
+        "from fastapi import FastAPI\nfrom svc.tools import retry, twice\n\napp = FastAPI()\n\n\n"
+        '@app.{}("/things/{{id}}")\ndef thing(id: int):\n    @{}\n    def inner():\n        return id\n\n    return inner()\n'
+    )
+    _put(repo, "backend/svc/main.py", text.format("get", "retry"))
+    _put(repo, "docs/things.md", "`thing` reads one.\n\n`GET /things/{id}` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("post", "twice"))
+    _, out, _ = run()
+    assert not any("signature changed" in line for line in _lines(out)), out
+    assert any("docs/things.md:3" in line for line in _lines(out)), out

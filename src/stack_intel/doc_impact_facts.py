@@ -68,7 +68,9 @@ class Definition:
     ``decorators``: the source of its decorators; ``routes``: the ``(method or None,
     path)`` its route decorators declare. Two readings of a declaration to compare: ``method_free``,
     the signature and each decorator, a route's without its HTTP method, and ``route_free``, the same
-    without the route decorators. They differ in length by the number of route decorators.
+    without the route decorators. They differ in length by the number of route decorators. ``own_header``:
+    ``header`` without the first member's decorators, where those were in it; ``header`` picks the docs to
+    open and ``own`` what counts as changed.
     """
 
     name: str
@@ -84,6 +86,11 @@ class Definition:
     routes: tuple[tuple[str | None, str], ...] = ()
     method_free: tuple[str, ...] = ()
     route_free: tuple[str, ...] = ()
+    own_header: range | None = None
+
+    @property
+    def own(self) -> range:
+        return self.header if self.own_header is None else self.own_header
 
     @property
     def key(self) -> tuple[str | None, str]:
@@ -249,14 +256,20 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         node = nodes.get(symbol.node)
         if node is not None:
             start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
-            end = max(node.lineno, node.body[0].lineno - 1)
+            first = node.body[0]
+            end = max(node.lineno, first.lineno - 1)
+            begins = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", ()))])
+            own = range(start, max(node.lineno, begins - 1) + 1)
         else:
             start, end = symbol.line, symbol.end_line or symbol.line
+            own = None
         header = range(start, end + 1)
         paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
         decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
         found = _decorator_routes(node) if node is not None else ()
-        method_free, route_free = _without_routes(lines, node, end) if node is not None else ((), ())
+        method_free, route_free = (
+            _without_routes(lines, node, (own or header).stop - 1) if node is not None else ((), ())
+        )
         out.append(
             Definition(
                 symbol.name,
@@ -271,6 +284,7 @@ def python_file(rel: str, data: bytes) -> PythonFile:
                 routes=found,
                 method_free=method_free,
                 route_free=route_free,
+                own_header=own,
             )
         )
     return PythonFile(out, routes)

@@ -108,6 +108,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` no longer calls a mention broken by a change when it failed before it: a path the app serves with another method, which was read as the same path under a configured prefix ([#362](https://github.com/ADolkun/stack-intel/issues/362)).
 - **A check can now fail where it passed.** A route whose own path is only a parameter (`@router.patch("/{id}")` under a prefixed router) that changes method or is removed is connected to the doc naming it, so `doc-impact` and the hooks list it ([#362](https://github.com/ADolkun/stack-intel/issues/362)).
 - `route-check --pushed`, which the pre-push script runs, compared the work tree: an uncommitted change refused a push that did not carry it, and a fix not committed let a broken commit through. It reads `HEAD`, as `doc-check --pushed` does (#443).
+- `doc-impact` no longer lists a class or a factory function as changed when only the decorator of its first member changed ([#368](https://github.com/ADolkun/stack-intel/issues/368)). No check can now fail where it passed.
 
 ## 0.3.0rc11 - 2026-12-25
 

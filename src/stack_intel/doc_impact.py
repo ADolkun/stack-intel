@@ -529,7 +529,8 @@ class _Analysis:
             self._note_captured_routes(self._captured_stale())
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
         focus = self._focus(docs, source, lines) if self.focused else None
-        impacts = self._classify(candidates, docs, lines, delta, changed, focus)
+        own = [d for d in changed if _intersects(d.own, lines.get(d.file, ()))]
+        impacts = self._classify(candidates, docs, lines, delta, own, focus)
         if self.broken_only:
             impacts = [impact for impact in impacts if impact.cls == "broken"]
         return ImpactReport(kind, self.scope.base, tuple(impacts), tuple(self.limitations))
@@ -1417,7 +1418,7 @@ class _Classifier:
                 file, _, number = loc.rpartition(":")
                 if not number.isdigit() or file not in self.delta.head:
                     continue
-                definition = next((d for d in self.delta.head[file] if int(number) in d.header), None)
+                definition = next((d for d in self.delta.head[file] if int(number) in d.own), None)
                 if definition is None:
                     continue
                 before = next((d for d in self.delta.base.get(file, ()) if d.key == definition.key), None)
@@ -1452,7 +1453,7 @@ class _Classifier:
                 continue
             at = int(number)
             for definition in self.changed:
-                if definition.file != file or at not in definition.header:
+                if definition.file != file or at not in definition.own:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
