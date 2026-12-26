@@ -1488,44 +1488,82 @@ def _alias_classes(
     groups: dict[str, set[str]] = {}
     for name in list(parent):
         groups.setdefault(find(name), set()).add(name)
-    classes = {name: frozenset(group) for group in groups.values() for name in group if len(group) > 1}
+    # One set for each group, not for each name: a group can hold thousands.
+    classes = {
+        name: members for group in groups.values() if len(group) > 1 for members in [frozenset(group)] for name in group
+    }
     return classes, paths
 
 
-_SPELLINGS = 16
+_SPELLINGS = 256
 
 
-def _expand_receivers(
-    receivers: list[tuple[str, tuple[str, ...]]],
+def _looping_aliases(
+    classes: Mapping[str, frozenset[str]], paths: Mapping[str, list[tuple[str, tuple[str, ...]]]]
+) -> frozenset[tuple[str, str, tuple[str, ...]]]:
+    """The aliases ``name = base.path`` that a chain of aliases can come round to again."""
+    from stack_intel.module_changes import ImportCycles  # deferred: it imports this module
+
+    group: dict[str, str] = {}
+    for name, members in classes.items():
+        if name not in group:
+            group.update(dict.fromkeys(members, name))
+    edges: dict[str, set[str]] = {}
+    for name, found in paths.items():
+        edges.setdefault(group.get(name, name), set()).update(group.get(base, base) for base, _ in found)
+    cycles = ImportCycles(lambda node: edges.get(node, ()))
+    return frozenset(
+        (name, base, path)
+        for name, found in paths.items()
+        for base, path in found
+        if group.get(name, name) == group.get(base, base) or cycles.same(group.get(name, name), group.get(base, base))
+    )
+
+
+def _alias_spellings(
+    root: str,
     classes: Mapping[str, frozenset[str]],
     paths: Mapping[str, list[tuple[str, tuple[str, ...]]]],
-) -> list[tuple[str, tuple[str, ...]]]:
-    """Every receiver a change reaches through module-level aliases.
+    looping: frozenset[tuple[str, str, tuple[str, ...]]],
+) -> tuple[list[tuple[str, tuple[str, ...]]], list[str]]:
+    """Every ``(name, attrs)`` that spells the object ``root`` holds through
+    module-level aliases; and the names that object may be anywhere under.
 
-    A chain takes no alias twice: ``node = node.next`` would otherwise spell
-    ``node.next.next...`` without end. Aliases that do not loop can still
-    multiply, so a name is spelled at most ``_SPELLINGS`` ways. The walk is
-    breadth first, so every name reached keeps its shortest spellings.
+    A chain takes no looping alias twice: ``node = node.next`` would otherwise
+    spell ``node.next.next...`` without end. Aliases that do not loop can still
+    multiply, so past ``_SPELLINGS`` spellings of one name the rest are not
+    listed, and every name reached counts as a whole instead.
     """
+    start: tuple[str, tuple[str, ...]] = (root, ())
     out: list[tuple[str, tuple[str, ...]]] = []
-    seen: set[tuple[str, tuple[str, ...]]] = set()
-    spelled: Counter[str] = Counter()
-    todo = deque((found, frozenset[tuple[str, str, tuple[str, ...]]]()) for found in receivers)
+    seen = {start}
+    spelled = Counter((root,))
+    overflow = False
+    grouped: set[tuple[frozenset[str], tuple[str, ...]]] = set()
+    todo = deque([(start, frozenset[tuple[str, str, tuple[str, ...]]]())])
     while todo:
         found, taken = todo.popleft()
-        root, attrs = found
-        if found in seen or spelled[root] == _SPELLINGS:
-            continue
-        seen.add(found)
-        spelled[root] += 1
         out.append(found)
-        for name in classes.get(root, (root,)):
-            todo.append(((name, attrs), taken))
-            for base, path in paths.get(name, ()):
-                alias = (name, base, path)
-                if alias not in taken:
-                    todo.append(((base, (*path, *attrs)), taken | {alias}))
-    return out
+        name, attrs = found
+        steps: list[tuple[tuple[str, tuple[str, ...]], frozenset[tuple[str, str, tuple[str, ...]]]]] = []
+        members = classes.get(name)
+        if members is not None and (members, attrs) not in grouped:
+            grouped.add((members, attrs))
+            steps = [((other, attrs), taken) for other in members]
+        for base, path in paths.get(name, ()):
+            alias = (name, base, path)
+            if alias not in taken:
+                steps.append(((base, (*path, *attrs)), taken | {alias} if alias in looping else taken))
+        for step, chain in steps:
+            if step in seen:
+                continue
+            if spelled[step[0]] == _SPELLINGS:
+                overflow = True
+                continue
+            seen.add(step)
+            spelled[step[0]] += 1
+            todo.append((step, chain))
+    return out, list(spelled) if overflow else []
 
 
 def _function_locals(fn: FunctionNode) -> tuple[set[str], set[str]]:
@@ -1570,16 +1608,24 @@ def _collect_mutations(tree: ast.Module) -> _Mutations:
     at_import: dict[str, list[tuple[int, int]]] = {}
     receivers: dict[tuple[str, tuple[str, ...]], None] = {}
     classes, paths = _alias_classes(_module_aliases(tree))
-    expanded: dict[tuple[str, tuple[str, ...]], list[tuple[str, tuple[str, ...]]]] = {}
+    looping = _looping_aliases(classes, paths)
+    wanted: dict[str, set[tuple[str, ...]]] = {}
+    for (root, attrs), _, _ in changes:
+        wanted.setdefault(root, set()).add(attrs)
+    reached: dict[tuple[str, tuple[str, ...]], dict[str, None]] = {}
+    for root, chains in wanted.items():
+        spelled, whole = _alias_spellings(root, classes, paths, looping)
+        for attrs in chains:
+            added = [(name, (*prefix, *attrs)) for name, prefix in spelled]
+            added += [(name, ()) for name in whole]
+            receivers.update(dict.fromkeys(added))
+            reached[root, attrs] = dict.fromkeys(name for name, _ in added)
     for found_receiver, deferred, pos in changes:
-        if found_receiver not in expanded:
-            expanded[found_receiver] = _expand_receivers([found_receiver], classes, paths)
-        for root, attrs in expanded[found_receiver]:
-            receivers[root, attrs] = None
+        for name in reached[found_receiver]:
             if deferred:
-                anytime.add(root)
+                anytime.add(name)
             else:
-                at_import.setdefault(root, []).append(pos)
+                at_import.setdefault(name, []).append(pos)
     for positions in at_import.values():
         positions.sort()
     return _Mutations(at_import, frozenset(anytime), tuple(receivers), classes)

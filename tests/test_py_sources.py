@@ -5,7 +5,9 @@ module naming, the per-file parse cache, import resolution and ModuleScope.
 from __future__ import annotations
 
 import ast
+import json
 import os
+import subprocess
 import sys
 import textwrap
 from ast import Module
@@ -941,31 +943,74 @@ def test_a_change_through_a_second_name_or_setattr_changes_the_value(tmp_path: P
     assert ("config", ("PREFIX",)) in receivers
 
 
-def test_a_change_through_aliases_that_loop_is_spelled_once_round(tmp_path: Path) -> None:
-    scope = scope_of(
-        tmp_path,
-        """
-        import tree
-        node = tree.root
-        node = node.next
-        seen = node
-        node = seen.__context__
-        seen.value = 1
-        """,
+# A walk that does not end takes the machine's memory, so each runs where it can be ended.
+_RECEIVERS = """
+import ast, json, os, resource, sys, threading, time
+from stack_intel import py_sources
+
+def watch():
+    unit = 1 if sys.platform == "darwin" else 1024
+    while resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit < 10**9:
+        time.sleep(0.05)
+    os._exit(9)
+
+threading.Thread(target=watch, daemon=True).start()
+print(json.dumps(py_sources._collect_mutations(ast.parse(sys.stdin.read())).receivers))
+"""
+
+
+def _reused(times: int) -> str:
+    return "from pkg import config\n" + "".join(f"area = config.A{i}\narea.PREFIX = 'x'\n" for i in range(times))
+
+
+_ALIASED = {
+    "reused-name": (_reused(17), ("config", ("A16", "PREFIX"))),
+    "reused-past-the-limit": (_reused(600), ("config", ())),
+    "elif-ladder": (
+        "import config\nif x:\n    table = config.O0\n"
+        + "".join(f"elif x == {i}:\n    table = config.O{i}\n" for i in range(1, 18))
+        + "table.append(1)\n",
+        ("config", ("O17",)),
+    ),
+    "self-loop": (
+        "import tree\nnode = tree.root\nnode = node.next\nnode.value = 1\n",
+        ("tree", ("root", "next", "value")),
+    ),
+    "two-name-loop": (
+        "import tree\na = tree.root\nb = a.left\na = b.right\na.value = 1\n",
+        ("tree", ("root", "left", "right", "value")),
+    ),
+    "walk": (
+        "import pkg\nm = pkg\nm = m.a\nm = m.b\nm = m.c\nm = m.d\nm.LIMIT = 6\n",
+        ("pkg", ("a", "b", "c", "d", "LIMIT")),
+    ),
+    "multiplying": (
+        "import tree\na0 = tree.root\n"
+        + "".join(f"a{i} = a{i - 1}.{side}\n" for i in range(1, 25) for side in ("left", "right"))
+        + "a24.value = 1\n",
+        ("tree", ()),
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "changed"), _ALIASED.values(), ids=_ALIASED)
+def test_a_change_through_aliases_is_reported_in_bounded_memory(
+    source: str, changed: tuple[str, tuple[str, ...]]
+) -> None:
+    pytest.importorskip("resource")
+    done = subprocess.run(
+        [sys.executable, "-c", _RECEIVERS], input=source, capture_output=True, text=True, timeout=60, check=False
     )
-    receivers = scope.mutation_receivers()
-    assert ("tree", ("root", "value")) in receivers
-    assert ("tree", ("root", "next", "__context__", "value")) in receivers
-    assert len(receivers) == len(set(receivers)) <= 40
+
+    assert done.returncode == 0, done.stderr
+    assert changed in {(root, tuple(attrs)) for root, attrs in json.loads(done.stdout)}
 
 
-def test_aliases_that_multiply_are_spelled_a_bounded_number_of_ways(tmp_path: Path) -> None:
-    lines = ["import tree", "a0 = tree.root"]
-    lines += [f"a{i} = a{i - 1}.{side}" for i in range(1, 25) for side in ("left", "right")]
-    scope = scope_of(tmp_path, "\n".join([*lines, "a24.value = 1"]))
-    receivers = scope.mutation_receivers()
-    assert {root for root, _ in receivers} == {"tree", *(f"a{i}" for i in range(25))}
-    assert len(receivers) <= 26 * py_sources._SPELLINGS
+@pytest.mark.parametrize("times", [3, 600])
+def test_a_change_through_a_reused_second_name_is_found_from_another_module(tmp_path: Path, times: int) -> None:
+    sources = load(tmp_path, {"pkg/__init__.py": "", "pkg/config.py": "A0 = object()\n", "pkg/main.py": _reused(times)})
+
+    assert sources.changed_elsewhere("pkg.config", f"A{times - 1}")
 
 
 def test_a_change_through_another_modules_second_name_is_found(tmp_path: Path) -> None:
