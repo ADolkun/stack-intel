@@ -1255,13 +1255,31 @@ class _Run:
         return history is not None and history.had(path)
 
     def removed_paths(self) -> PathHistory | None:
-        """The paths this repository's history deleted, read in one git call on first use. Where the history may
-        be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known.
+        """The paths this repository's history deleted, and those the work tree or index deleted since ``HEAD``,
+        read on first use. Where the history may be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known.
         """
         if not self._removed_read:
             root = self.repo.repo_root
             removed = git_history.removed_paths(root, cache_dir=git_history.history_cache_dir(root))
-            self._removed = PathHistory(removed.paths) if removed.paths is not None else None
+            paths = removed.paths
+            if paths is not None:
+                uncommitted = git_history.uncommitted_deletions(root)
+                if uncommitted.unknown is None:
+                    paths |= uncommitted.paths or frozenset()
+                else:
+                    self.problems.append(
+                        limitation(
+                            uncommitted.unknown,
+                            stage=STAGE,
+                            file=None,
+                            line=None,
+                            message=(
+                                "git did not list what the work tree deleted: a rename or deletion not yet "
+                                "committed does not count"
+                            ),
+                        )
+                    )
+            self._removed = None if paths is None else PathHistory(paths)
             self._removed_read = True
             if removed.unknown is not None:
                 why = {
