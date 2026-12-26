@@ -6,7 +6,8 @@ standard input and prints nothing, or one JSON object the harness reads:
 
 - ``session-start`` records the session's start: ``HEAD``, then a snapshot of
   the files already changed then. A run cut before the snapshot leaves ``HEAD``
-  alone as the start, and Stop says what that includes. It prints nothing.
+  alone as the start: ``post-edit`` says nothing then, and Stop says what such a
+  start includes. It prints nothing.
 - ``post-edit`` (PostToolUse on Write and Edit) reports, as
   ``additionalContext``, the doc references the edited file broke since the
   session started, each once per session. Claude Code reads it inside
@@ -301,7 +302,7 @@ def respond(
         session = Session.open(payload.get("session_id"), repo)
     if session is not None:
         if event == "session-start":
-            session.start(config)
+            session.start(config, payload.get("source"))
         elif event == "post-edit":
             out = post_edit(payload, config, session)
         elif event == "stop":
@@ -432,11 +433,14 @@ class Session:
     def _start_path(self) -> Path:
         return self.folder / f"start-{self.tree}.json"
 
-    def start(self, config: Config) -> None:
+    def start(self, config: Config, source: object = None) -> None:
         """Record the start unless one exists (SessionStart fires again on resume and compaction),
         and delete the folders of sessions older than ``SESSION_DAYS``.
         """
         if self.read_start() is None:
+            if source in ("resume", "compact"):
+                # The session had begun before this: what it did until now is in the start taken here.
+                self.never_started()
             # `HEAD` alone first: a snapshot cut at the hook's limit then still leaves a start.
             self.record_head()
             self.record_start(config, replace=True)
@@ -506,8 +510,8 @@ class Session:
         for kind, value in deferred:
             self.append(kind, value)
 
-    def events(self, kind: str) -> list[Any]:
-        """The values written under ``kind`` for this work tree, oldest first."""
+    def events(self, kind: str, *, every_tree: bool = False) -> list[Any]:
+        """The values written under ``kind`` for this work tree (``every_tree``: for the session), oldest first."""
         try:
             text = (self.folder / "events.jsonl").read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -518,7 +522,7 @@ class Session:
                 event = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(event, dict) and event.get("tree") == self.tree and event.get("kind") == kind:
+            if isinstance(event, dict) and (every_tree or event.get("tree") == self.tree) and event.get("kind") == kind:
                 out.append(event.get("value"))
         return out
 
@@ -883,7 +887,8 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
             session.record_start(config, replace=False)
         return None
     start = _current_start(session, config)
-    if start is None or rel in start.out:
+    # Against `HEAD` alone, what was uncommitted at the start would read as this edit's; Stop says what it includes.
+    if start is None or start.head_only or rel in start.out:
         return None
     with view(session):
         changes = session_changes(session, config, start)
@@ -922,11 +927,10 @@ def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
 
 
 def stop(config: Config, session: Session) -> dict[str, Any] | None:
-    if session.never_started():
-        # No snapshot here: it can run past the limit, and then nothing would be said.
-        session.record_head()
-    if session.events("unchecked") and not session.events("unchecked_told"):
+    session.never_started()
+    if session.events("unchecked", every_tree=True) and not session.events("unchecked_told", every_tree=True):
         session.defer("unchecked_told", value=True)
+        # Before any snapshot, which can run past the limit, and then nothing would be said.
         return {"decision": "block", "reason": _unchecked_reason(config)}
     start = _current_start(session, config)
     if start is None:
