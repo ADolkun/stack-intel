@@ -3004,6 +3004,28 @@ def test_a_superproject_s_own_check_in_its_hook_reads_past_its_submodule(
     assert (cli.main(argv), *capsys.readouterr()) == outside
 
 
+def test_a_work_tree_the_hook_names_is_not_a_submodule_s(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, "lib.py", "X = 1\n")
+    # A second file, so the submodule still reads as checked out.
+    _put(library, "keep.py", "Y = 1\n")
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _put(repo, "docs/other.md", "# Other\n\nSee `vendor/lib.py`.\n")
+    _commit(repo, "a submodule")
+    (repo / "vendor" / "lib.py").unlink()
+    argv = ["doc-check", "--repo-root", str(repo)]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # ``git --work-tree=. commit`` exports it to the hook.
+    monkeypatch.setenv("GIT_WORK_TREE", ".")
+    monkeypatch.chdir(repo)
+
+    assert "vendor/lib.py" in outside[1], outside
+    assert (cli.main(argv), *capsys.readouterr()) == outside
+
+
 @pytest.mark.parametrize("index", ["absolute", "relative"])
 @pytest.mark.parametrize("checkout", ["main", "linked"])
 def test_a_superproject_s_hook_checks_its_submodule(
