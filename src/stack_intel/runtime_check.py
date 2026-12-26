@@ -617,5 +617,5 @@ def _refuse_incomplete(diagnostics: Sequence[Mapping[str, Any]]) -> int:
         file=sys.stderr,
     )
     for row in problems.diagnostic_rows(diagnostics):
-        print(printable(row), file=sys.stderr)
+        print(row, file=sys.stderr)
     return 2

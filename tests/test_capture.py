@@ -269,7 +269,10 @@ def test_check_exits_2_when_the_app_cannot_be_run(repo: Path) -> None:
 
 @pytest.mark.parametrize(
     ("app", "extra", "named"),
-    [("pkg.main:create_app()", None, ["create_app()", "Fix: "]), ("pkg.main:app", "def (\n", ["pkg/broken.py"])],
+    [
+        ("pkg.main:create_app()", None, ["pkg/main.py: ", "create_app()", "Fix: "]),
+        ("pkg.main:app", "def (\n", ["pkg/broken.py"]),
+    ],
     ids=["factory", "unparsable"],
 )
 def test_an_incomplete_analysis_names_each_cause(repo: Path, app: str, extra: str | None, named: list[str]) -> None:
@@ -289,6 +292,18 @@ def test_an_incomplete_analysis_names_each_cause(repo: Path, app: str, extra: st
     for text in named:
         assert text in err
         assert text in outcome.detail
+    assert err.count("pkg/broken.py") <= 1
+
+
+def test_each_line_of_a_capture_error_is_escaped(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise capture.CaptureError("the app printed:\n::error::planted")
+
+    monkeypatch.setattr(capture, "_analyze", fail)
+    code, _, err = run_capture(repo)
+    assert code == 2
+    assert "planted" in err
+    assert not any(line.startswith("::") for line in err.splitlines())
 
 
 PASS_THROUGH = """

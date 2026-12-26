@@ -936,7 +936,7 @@ def _run_app_routes(
             read = [*_digested(backend, config_file), *recorded.files, *recorded.project_files]
             warn = unstaged(index, files, read, recorded)
     except (CaptureError, runner.OracleRunError, RepoFilesError, app_routes.InputsUnknown) as exc:
-        print(printable(f"capture: {exc}"), file=sys.stderr)
+        print(printable_lines(f"capture: {exc}".split("\n")), file=sys.stderr)
         return 2
     routes = capture["app_routes"]["routes"] if "app_routes" in capture else []
     installed = sum(1 for route in routes if route["file"] is None)

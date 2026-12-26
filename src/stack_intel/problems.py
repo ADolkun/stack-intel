@@ -582,7 +582,8 @@ def diagnostic_rows(diagnostics: Sequence[Mapping[str, Any]]) -> list[str]:
         file, message = row.get("file"), str(row.get("message"))
         where = f"{file}: " if file and str(file) not in message else ""
         fix = f" Fix: {row['fix']}" if row.get("fix") else ""
-        rows.append(f"  [{row['kind']}] {where}{message}{fix}")
+        # Each row is escaped here: callers join rows into one text.
+        rows.append(printable(f"  [{row['kind']}] {where}{message}{fix}"))
     return rows
 
 
