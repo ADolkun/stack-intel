@@ -433,15 +433,20 @@ def _hanging_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return mark
 
 
+def _listed() -> list[str]:
+    # `-ww`: Linux cuts each line to COLUMNS without it, and the mark ends the line.
+    listed = subprocess.run(["ps", "-A", "-ww", "-o", "command="], capture_output=True, text=True, check=True).stdout
+    return listed.splitlines()
+
+
 def _marked(mark: str) -> int:
-    listed = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, check=True).stdout
-    return sum(line.endswith(mark) for line in listed.splitlines())
+    return sum(line.endswith(mark) for line in _listed())
 
 
 def _wait_for(done: Any, seconds: float = 30) -> None:
     deadline = time.monotonic() + seconds
     while not done():
-        assert time.monotonic() < deadline
+        assert time.monotonic() < deadline, [line for line in _listed() if "stack_intel" in line or "hangs-" in line]
         time.sleep(0.05)
 
 
