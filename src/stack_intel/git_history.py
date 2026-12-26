@@ -1702,7 +1702,7 @@ def batch_blobs(
     held: dict[str, bytes | None] = {}
     if not names:
         return held
-    request = "".join(f"{rev}:{path}\n" for path in names).encode("utf-8", "surrogateescape")
+    request = "".join(f"{rev}:./{path}\n" for path in names).encode("utf-8", "surrogateescape")
     code, out = git_bytes(repo_root, "cat-file", "--batch", stdin=request, budget=budget)
     if code != 0:
         return held
@@ -1817,7 +1817,7 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
     alike) and pairs an unstaged move by content; ``staged`` is the index against
     ``scope.base``. None when git cannot say.
     """
-    argv = ["diff", "--name-status", "-M", "-z", "--no-ext-diff"]
+    argv = ["diff", "--name-status", "-M", "-z", "--no-ext-diff", "--relative"]
     if scope.kind == "staged":
         argv.append("--cached")
     if scope.kind != "unstaged" and scope.base is not None:
@@ -1878,20 +1878,20 @@ def flag_chance_renames(
 
 def _dirty_paths(repo_root: Path, budget: Budget | None) -> frozenset[str]:
     """The paths whose file may differ from the index; git reads none of them to say so."""
-    code, out = git_bytes(repo_root, "diff-files", "--name-only", "-z", budget=budget)
+    code, out = git_bytes(repo_root, "diff-files", "--name-only", "--relative", "-z", budget=budget)
     return frozenset(_split_paths(out) if code == 0 else ())
 
 
 def _tree_ids(repo_root: Path, rev: str, budget: Budget | None) -> dict[str, str]:
     """The blob id of each path ``rev`` holds, or nothing where git did not answer."""
-    code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", "--full-tree", rev, budget=budget)
+    code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", rev, budget=budget)
     entries = (item.partition("\t") for item in _split_paths(out) if code == 0)
     return {path: meta.split()[2] for meta, tab, path in entries if tab}
 
 
 def _index_ids(repo_root: Path, budget: Budget | None) -> dict[str, str]:
     """The blob id of each path in the index, or nothing where git did not answer."""
-    code, out = git_bytes(repo_root, "ls-files", "-s", "-z", "--full-name", "--", ":/", budget=budget)
+    code, out = git_bytes(repo_root, "ls-files", "-s", "-z", budget=budget)
     entries = (item.partition("\t") for item in _split_paths(out) if code == 0)
     return {path: meta.split()[1] for meta, tab, path in entries if tab}
 
@@ -1916,11 +1916,23 @@ def _work_tree_ids(repo_root: Path, paths: Sequence[str], length: int, budget: B
         except OSError:
             continue
     if files:
-        asked = "".join(f"{path}\n" for path in files).encode("utf-8", "surrogateescape")
-        code, out = git_bytes(repo_root, "hash-object", "--stdin-paths", budget=budget, stdin=asked)
-        if code == 0:
-            found.update(zip(files, out.decode("ascii").split(), strict=False))
+        found.update(zip(files, hash_files(repo_root, files, budget=budget) or (), strict=False))
     return found
+
+
+def hash_files(repo_root: Path, paths: Sequence[str], *, budget: Budget | None = None) -> list[str] | None:
+    """The id git would store for each of ``paths``, files of the work tree below ``repo_root`` with no newline
+    in their names; None when git cannot say.
+    """
+    # ``--stdin-paths`` reads from the top of the git repository, which may lie above ``repo_root``.
+    code, prefix = git_bytes(repo_root, "rev-parse", "--show-prefix", budget=budget)
+    if code != 0:
+        return None
+    # git C-unquotes a line that starts with a double quote; `./` keeps each path literal.
+    start = b"./" + prefix.rstrip(b"\n")
+    asked = b"".join(start + f"{path}\n".encode("utf-8", "surrogateescape") for path in paths)
+    code, out = git_bytes(repo_root, "hash-object", "--stdin-paths", budget=budget, stdin=asked)
+    return out.decode("ascii", "replace").split() if code == 0 else None
 
 
 def _unquote(name: str) -> str:
@@ -2001,7 +2013,17 @@ def changed_lines(
             out[change.path] = _written_untracked(repo_root, scope, change, held)
     if not tracked:
         return out
-    argv = ["--literal-pathspecs", "-c", "core.quotepath=false", "diff", "-U0", "-M", "--no-color", "--no-ext-diff"]
+    argv = [
+        "--literal-pathspecs",
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "-U0",
+        "-M",
+        "--no-color",
+        "--no-ext-diff",
+        "--relative",
+    ]
     argv += ["--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"]
     if scope.kind == "staged":
         argv.append("--cached")
@@ -2032,7 +2054,7 @@ def show(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) 
     lacks the blob. Callers take None as no evidence, never as proof of absence: ``object_type`` says
     whether the path was there.
     """
-    code, data = git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}", budget=budget)
+    code, data = git_bytes(repo_root, "cat-file", "blob", f"{rev}:./{path}", budget=budget)
     return data if code == 0 else None
 
 
