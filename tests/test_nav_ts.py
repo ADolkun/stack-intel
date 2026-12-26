@@ -921,6 +921,74 @@ def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_che
         assert reason in text, text
 
 
+# Each cut-off sequence is counted differently by the compiler's own decoder, so what follows would not fit.
+_SHIFTING = b"// " + b"\xe2\x82" * 20 + b"\n"
+_BAD = "export function bad() { return s; }\nbad();\n"
+_UNPROVEN = {
+    "invalid-bytes": (b'const s = "\xc3\x28"; ', "src/bad.ts", "is not in UTF-8"),
+    # The compiler counts a cut-off sequence its own way, which moved the definition off its line.
+    "cut-off-sequences-above": (b'const s = "\xe2\x82\xe2\x82";\n', "src/bad.ts", "is not in UTF-8"),
+    "gbk-above": ("// \u4e2d\u6587\nconst s = 1;\n".encode("gbk"), "src/bad.ts", "is not in UTF-8"),
+    "asked-inside": (b'const s = "\xc3\x28";\n', "src/bad.ts:3", "is not in UTF-8"),
+    "syntax-error": (b"const s = 1; function (:\n", "src/bad.ts", "has a syntax error"),
+}
+
+
+@pytest.mark.parametrize("name", _UNPROVEN)
+def test_a_definition_in_a_file_nothing_is_proven_in_says_why(fresh: Callable[..., Path], name: str) -> None:
+    above, asked, why = _UNPROVEN[name]
+    root = fresh({"src/bad.ts": above + _BAD.encode()})
+    ask = asker(root)
+    answer = ask("bad", at=asked) if ":" in asked else ask("bad")
+    assert answer.status == "not_proven"
+    assert answer.detail == f"src/bad.ts {why}, so nothing in it is proven"
+
+
+def test_a_line_written_in_a_utf_16_file_is_not_called_unwritten(fresh: Callable[..., Path]) -> None:
+    answer = asker(fresh({"src/bad.ts": _BAD.encode("utf-16")}))("bad", at="src/bad.ts:1")
+    assert (answer.status, answer.detail) == ("not_proven", "src/bad.ts is not in UTF-8, so nothing in it is proven")
+
+
+@pytest.mark.os_dependent
+def test_a_definition_asked_for_through_a_link_says_why(fresh: Callable[..., Path]) -> None:
+    root = fresh({"src/bad.ts": _BAD})
+    (root / "src" / "linked.ts").symlink_to("bad.ts")
+    answer = asker(root)("bad", at="src/linked.ts:1")
+    assert answer.status == "not_proven"
+    assert answer.detail == "src/linked.ts is a symbolic link, so nothing in it is proven"
+
+
+# The file that names the owner spells nothing of the method, and the compiler reads it all the same.
+_OWNER_UNSPELLED: dict[str, str | bytes] = {
+    "src/base.ts": "export class Base { save(): void {} }\n",
+    "src/own.ts": _SHIFTING * 3 + b"import { Base } from './base';\nexport class Own extends Base {}\n",
+    "src/go.ts": "import { Own } from './own';\nnew Own().save();\n",
+}
+
+
+def test_an_owner_declared_in_another_encoding_that_never_spells_the_method(fresh: Callable[..., Path]) -> None:
+    root = fresh(_OWNER_UNSPELLED)
+    answer = asker(root)("Own.save")
+    assert (answer.status, places(answer.sites)) == ("proven", [("src/go.ts", 2, 11)])
+    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
+    answers = runtime.consumers([nav_ts.Definition("Base.save", "src/base.ts", 1)])
+    assert isinstance(answers, list)
+    (batched,) = answers
+    assert (batched.status, places(batched.sites)) == ("proven", [("src/go.ts", 2, 11)])
+
+
+def test_another_name_given_in_a_file_in_another_encoding_is_listed_unchecked(fresh: Callable[..., Path]) -> None:
+    other = b"// \xe9\nimport { target as made } from './def';\nmade();\n"
+    answer = asker(fresh({"src/other.ts": other}))("target")
+    assert answer.status == "proven"
+    assert places(answer.sites) == [("src/use.ts", 1, 10), ("src/use.ts", 2, 1)]
+    assert residual(answer, "not_checked", "encoding") == [
+        ("src/other.ts", 2, 10),
+        ("src/other.ts", 2, 20),
+        ("src/other.ts", 3, 1),
+    ]
+
+
 def test_a_type_from_a_package_is_proven_with_node_modules_and_said_to_be_missing_without(
     fresh: Callable[..., Path],
 ) -> None:
