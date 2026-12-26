@@ -750,7 +750,8 @@ async function openCompiler(ts, req, failures, readSource) {
     const ask = programLookups(callbacks);
     // Before the program is built, so that a target generated while it is being built is recorded as absent.
     for (const { path: file } of req.files) {
-      ask(file, [...readSource(file).text.matchAll(REFERENCE_LINE)].map((match) => match[1] ?? match[2]));
+      const text = readSource(file).text ?? ""; // unreadable: reported where the helper reads it
+      ask(file, [...text.matchAll(REFERENCE_LINE)].map((match) => match[1] ?? match[2]));
     }
     compiler = await Compiler.open(ts, options, source, req.files, { api: reader, fs: callbacks, ask });
   } catch (err) {
