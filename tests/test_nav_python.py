@@ -1241,3 +1241,189 @@ def test_the_command_exits_0_for_an_answer_1_without_one_and_2_for_a_usage_error
     code, out = refs("total_price")
     assert code == 0
     assert re.match(r"not proven: engine_version: ", out)
+
+
+WRAPPED = """\
+import functools
+
+
+@functools.cache
+def cached(kind):
+    return kind
+
+
+@functools.singledispatch
+def dispatched(kind):
+    return kind
+
+
+class Command:
+    def __init__(self, run):
+        self.run = run
+
+    def __call__(self, *args):
+        return self.run(*args)
+
+
+def command(run) -> Command:
+    return Command(run)
+
+
+@command
+def registered(kind):
+    return kind
+
+
+@command
+def unreferenced():
+    return 1
+
+
+def loaded(kind):
+    return kind
+
+
+public = functools.cache(loaded)
+
+
+def alone():
+    return 1
+
+
+def mentioned():
+    return 1
+
+
+NAMES = ["mentioned"]
+
+
+class Base:
+    def run(self):
+        return 1
+
+
+class Child(Base):
+    def run(self):
+        return 2
+
+
+def through_base(item: Base):
+    item.run()
+
+
+class Entered:
+    def __enter__(self):
+        return self
+
+
+class Matched:
+    pass
+
+
+def match(value):
+    match value:
+        case Matched():
+            return 1
+
+
+def use():
+    cached(1)
+    dispatched(1)
+    registered(1)
+    public(1)
+"""
+
+
+RENAMED = """\
+from wrapped import mentioned as other
+from wrapped import cached as again
+
+TABLE = [other]
+again(2)
+from wrapped import public; public(2)
+"""
+
+
+@pytest.fixture
+def wrapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., nav.NavAnswer]:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    return asker(nav_fixture.build(tmp_path / "wrapped", {"wrapped.py": WRAPPED, "renamed.py": RENAMED}).resolve())
+
+
+@pytest.mark.parametrize("name", ["cached", "dispatched", "registered"])
+def test_a_call_through_the_object_a_decorator_returns_is_a_call(
+    wrapped: Callable[..., nav.NavAnswer], name: str
+) -> None:
+    answer = wrapped(name, "callers")
+    assert "use" in [caller.name for caller in answer.callers]
+    assert answer.residuals == ()
+
+
+@pytest.mark.parametrize("name", ["unreferenced", "loaded", "public", "mentioned", "Child.run", "Entered.__enter__"])
+def test_a_function_that_may_be_called_elsewise_does_not_read_as_uncalled(
+    wrapped: Callable[..., nav.NavAnswer], name: str
+) -> None:
+    answer = wrapped(name, "callers")
+    assert not answer.callers
+    text = text_of(answer)
+    assert "no proven caller" in text
+    assert "0 callers" not in text
+    assert ("@command receives it" in text) == (name == "unreferenced")
+
+
+@pytest.mark.parametrize("name", ["alone", "Matched"])
+def test_what_nothing_can_call_reads_as_uncalled(wrapped: Callable[..., nav.NavAnswer], name: str) -> None:
+    text = text_of(wrapped(name, "callers"))
+    assert ("0 callers, 0 call sites" if name == "alone" else "no proven caller") in text
+    assert "may be a call" not in text
+
+
+def test_a_use_of_a_decorated_function_picks_it(wrapped: Callable[..., nav.NavAnswer]) -> None:
+    line = WRAPPED.splitlines().index("    cached(1)") + 1
+    answer = wrapped("cached", "callers", at=f"wrapped.py:{line}")
+    assert answer.status == "proven"
+    assert answer.callers
+
+
+def test_an_import_under_another_name_is_named(wrapped: Callable[..., nav.NavAnswer]) -> None:
+    assert "imported as `other`" in text_of(wrapped("mentioned", "callers"))
+
+
+@pytest.mark.parametrize(
+    ("source", "called"),
+    [
+        ("name()\n", True),
+        ("module.name()\n", True),
+        ("module.name\\\n    ()\n", True),
+        ("(module\n .name)()\n", True),
+        ('f"é {name()}"\n', True),
+        ("é = 1; name()\n", True),
+        ("case = name\n", False),
+        ("def name(): pass\n", False),
+        ("class name(Base): pass\n", False),
+        ("match v:\n    case name():\n        pass\n", False),
+        ("other(name)\n", False),
+    ],
+)
+def test_a_site_is_a_call_where_the_syntax_calls_it(source: str, called: bool) -> None:
+    lines = source.splitlines(keepends=True)
+    found = next(
+        (number, match.start()) for number, text in enumerate(lines, 1) if (match := re.search(r"\bname\b", text))
+    )
+    assert (found in nav_python._callee_names(lines)) == called
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from m import name as other\n",
+        "from m import (\n    name as other,\n)\n",
+        "from m import (\n    name\n    as other,\n)\n",
+        "from m import name \\\n    as other\n",
+    ],
+)
+def test_an_import_under_another_name_is_read_in_every_layout(source: str) -> None:
+    lines = source.splitlines(keepends=True)
+    line, column = next((number, text.index("name")) for number, text in enumerate(lines, 1) if "name" in text)
+    scanned = nav_python._FileScan(lines, import_lines={line})
+    assert nav_python._other_names({"m.py": scanned}, "name", [("m.py", (line, column))]) == ("other",)
