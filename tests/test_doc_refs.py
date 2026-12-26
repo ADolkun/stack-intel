@@ -650,7 +650,69 @@ def test_quoted_data_and_call_arguments_are_no_stale_paths(tmp_path: Path, markd
 def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
     files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
     found = refs(build(tmp_path, files), kind="path")
-    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a quoted JSON payload")}
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        'Send `{"method": "tools/list"}` now.',
+        'Send `POST /rpc {"params": {"method": "tools/list"}}` now.',
+        '```sh\ncurl -d @- x <<EOF\n{"method": "tools/list"}\nEOF\n```',
+        '```sh\ncurl -d @- x <<EOF\n{\n  "id": 1,\n  "method": "tools/list"\n}\nEOF\n```',
+        '```bash\necho {"method": "tools/list"}\n```',
+        '```\n{"method": "tools/list"}\n```',
+        '```console\n$ echo {"method": "tools/list"}\n```',
+        '```sh\ncat <<EOF\n{"id": $ID, "n": ${N}, "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"id": "$(uuidgen)", "at": `date +%s`, "method": "tools/list"}\nEOF\n```',
+        '```sh\nRESPONSE=$(curl -s -d @- x <<EOF\n{"method": "tools/list"}\nEOF\n)\n```',
+        '`id=$(rpc {"method": "tools/list"})`',
+        '```sh\nid=`rpc {"method": "tools/list"}`\n```',
+        '```sh\ncat <<EOF\n{"n": ' + "9" * 4400 + ', "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"n": $(jq -n ' + "x" * 4400 + '), "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": {"b": {"c": {"d": {"e": [' + '{"method": "tools/list"}, ' * 3 + "...\nEOF\n```",
+    ],
+    ids=[
+        "span",
+        "span-nested",
+        "heredoc",
+        "heredoc-lines",
+        "unquoted-word",
+        "no-language",
+        "console",
+        "spliced-variable",
+        "spliced-substitution",
+        "heredoc-in-substitution",
+        "substitution-span",
+        "backtick-command",
+        "long-number",
+        "long-substitution",
+        "cut-off-sample",
+    ],
+)
+def test_a_value_in_json_without_shell_quotes_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        'Run `{"a": 1} tools/gone.py`.',
+        'Run `{"a": tools/gone.py}`.',
+        '```sh\ncat <<EOF\n{"a": "$(cat tools/gone.py)"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": "`cat tools/gone.py`"}\nEOF\n```',
+        '```js\n{"main": "tools/gone.py"}\n```',
+        '```sh\ncat <<EOF\n["tools/gone.py"]\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": "$(cat $(ls) tools/gone.py)"}\nEOF\n```',
+    ],
+    ids=["beside", "not-json", "substitution", "backticks", "code-fence", "list", "nested-substitution"],
+)
+def test_a_path_that_unquoted_json_does_not_hold_stays_stale(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert [(r.status, r.target) for r in found if r.status == "missing"] == [("missing", "tools/gone.py")]
 
 
 @pytest.mark.parametrize(
@@ -4983,6 +5045,18 @@ def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, mark
     assert sum(r.detail == "the sentence says the route is gone" for r in found) == gone, found
 
 
+@pytest.mark.scaling
+def test_objects_nested_in_one_that_never_closes_are_read_in_linear_time() -> None:
+    import scaling_check
+
+    from stack_intel.doc_rules import json_payloads
+
+    def read(lines: list[str]) -> object:
+        return list(json_payloads(lines, unquoted=True))
+
+    scaling_check.assert_scales_linearly(lambda n: ['{"a":' * n], read, 2_000)
+
+
 @pytest.mark.parametrize("ignore", ["", "*~\n"])
 def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Path, ignore: str) -> None:
     files = {".gitignore": ignore, "docs/a.md": "[the plan](~/plans/tidy.md)\n"}
@@ -4992,3 +5066,44 @@ def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Pa
         "a ~/ link points outside the repository; GitHub reads this one as docs/~/plans/tidy.md",
     )
     assert found.fix == "write the path as a code span, or link a file of the repository by a relative path"
+
+
+@pytest.mark.parametrize(
+    ("doc", "href", "status"),
+    [
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "ok", id="skill"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md#steps", "ok", id="anchor"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin"),
+        pytest.param("plug/commands/c.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin-command"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/gone.md", "missing", id="skill-gone"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/gone.sh", "missing", id="plugin-gone"),
+        pytest.param(
+            "plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md#gone", "anchor_missing", id="anchor-gone"
+        ),
+        pytest.param("plug/skills/s/SKILL.md", "$CLAUDE_SKILL_DIR/pipeline.md", "missing", id="unbraced"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}pipeline.md", "missing", id="no-slash"),
+        pytest.param("plug/skills/s/r.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "not_checked", id="other-file"),
+        pytest.param("plug/commands/c.md", "${CLAUDE_SKILL_DIR}/x.md", "not_checked", id="command"),
+        pytest.param("docs/a.md", "${CLAUDE_PLUGIN_ROOT}/x.sh", "not_checked", id="no-plugin-above"),
+        pytest.param("plug/.claude/skills/p/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/x", "not_checked", id="project-skill"),
+        pytest.param("plug/more/n/commands/c.md", "${CLAUDE_PLUGIN_ROOT}/x", "not_checked", id="no-manifest"),
+        pytest.param("plug/README.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="readme"),
+        pytest.param("plug/docs/a.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="docs"),
+        pytest.param("plug/CLAUDE.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="claude-md"),
+        pytest.param("plug/skills/s/r.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="reference"),
+        pytest.param("plug/agents/a.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin-agent"),
+        pytest.param("plug/skills/o/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/gone.sh", "missing", id="skill-with-agents"),
+    ],
+)
+def test_a_link_through_a_folder_the_agent_fills_in(tmp_path: Path, doc: str, href: str, status: str) -> None:
+    files = {
+        "plug/.claude-plugin/plugin.json": '{"name": "plug"}\n',
+        "plug/scripts/x.sh": "true\n",
+        "plug/skills/s/SKILL.md": "# S\n",
+        "plug/skills/s/pipeline.md": "# Steps\n",
+        "plug/skills/o/agents/openai.yaml": "a: 1\n",
+        "docs/a.md": "# A\n",
+    }
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
+    report = build(tmp_path, files | {doc: f"[x]({href})\n"}, cfg=config)
+    assert [r.status for r in report.references() if r.kind == "link"] == [status]

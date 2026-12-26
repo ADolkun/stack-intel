@@ -17,6 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
 - A first route query builds the route graph faster: a module is walked for `del` and `global` statements only where its source has the keyword (#346).
 - `doc-check` names, in a note, each `[docs] scope` pattern that matches no file, so docs moved out of one pattern do not drop out of the check without a word. The exit code does not change ([#360](https://github.com/ADolkun/stack-intel/issues/360)).
+- `doc-impact` reads the changed files at the base through one git process instead of one for each ([#279](https://github.com/ADolkun/stack-intel/issues/279)).
 
 ### Fixed
 
@@ -100,6 +101,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` writes the frontend clients that match the backend's routes where only scripts or templates outside the frontend root stood in the way, and names those files; route answers and `dump routes` name them too, as possible callers, and no longer mark a backend-only list confirmed ([#415](https://github.com/ADolkun/stack-intel/issues/415)).
 - A `call` or `method` client that adds its `base_path` only where the URL lacks it (``path.startsWith("/api") ? path : `/api${path}` ``, or a function that gives the URL by an `if` with two returns) lists a caller that already passes the prefix with it once, not twice (`/api/api/report`), and no longer reports its own request where no base stands before it. In a private method client, such a request no longer adds a row without the prefix ([#333](https://github.com/ADolkun/stack-intel/issues/333)).
 - `init` no longer says it found no call of `fetch` where the calls are inside wrappers: the line names them ([#229](https://github.com/ADolkun/stack-intel/issues/229)).
+- A session whose start hook ended at its limit was never checked, and nothing said so. SessionStart records `HEAD` before the changed files, and Stop says once when a session has no start (#447).
+- A link through `${CLAUDE_SKILL_DIR}/` in a `SKILL.md`, or `${CLAUDE_PLUGIN_ROOT}/` in a `SKILL.md` or a plugin's `commands/` or `agents/` file, is no longer a broken link when the file is there ([#412](https://github.com/ADolkun/stack-intel/issues/412)). A check can now fail where it passed: a `[[docs.ignore]]` entry that silenced such a link is now unused (delete it), a `..` after the variable is followed, which may reach nothing, and `doc-impact --fail-on-broken` now fails when a change deletes, renames or moves what such a link reaches, or removes its heading.
+- A value in a JSON object that no shell quotes wrap, such as `{"method": "tools/list"}` in a code span or a heredoc, is no longer a stale path: a path that does not resolve there is `not_checked` ([#293](https://github.com/ADolkun/stack-intel/issues/293)).
 
 ## 0.3.0rc11 - 2026-12-25
 
