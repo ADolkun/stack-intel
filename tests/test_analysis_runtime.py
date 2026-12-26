@@ -1653,13 +1653,15 @@ def test_an_unlisted_module_written_just_before_the_scan_is_confirmed(
 
 
 @pytest.mark.usefixtures("module_git")
+# The compiler reads a backslash as a slash, as a reference written on Windows has it.
+@pytest.mark.parametrize("name", ["../gen/base.ts", "..\\gen\\base.ts", "..\\gen\\base"])
 def test_a_referenced_file_generated_later_shows_up_on_the_next_routes_call(
-    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, name: str
 ) -> None:
     repo = _e2e_repo(tmp_path / "repo")
     frontend = repo / "frontend"
     write(repo / ".gitignore", "frontend/gen/\n", 1000)
-    write(frontend / "lib" / "env.d.ts", '/// <reference path="../gen/base.ts" />\n', 1000)
+    write(frontend / "lib" / "env.d.ts", f'/// <reference path="{name}" />\n', 1000)
     write(frontend / "lib" / "c.ts", 'import { apiJson } from "./api";\nexport const c = () => apiJson(BASE);\n', 1000)
     rt, scans = _counting_runtime(repo, typescript_toolchain, Clock(LATE_NS))
     routes = rt.get_routes()
