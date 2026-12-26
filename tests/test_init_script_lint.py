@@ -15,7 +15,7 @@ from stack_intel.launcher import Launcher
 # What the script does on purpose, by shellcheck code.
 ACCEPTED = {
     1007: "`_si_v= _si_how=;` empties both",
-    2015: "in `a && b || c`, `c` is meant to run when `b` fails too, or `b` is an assignment",
+    2015: "in `a && b || c`, the temporary file is removed whichever step of writing the record failed",
     2030: "the background refresh sets the variables in its own subshell: it records the release for the next run",
     2031: "after that subshell the hook uses the values it read before it",
 }
@@ -37,4 +37,6 @@ def test_shellcheck_finds_nothing_but_what_the_script_means_to_do(tmp_path: Path
         f"SC{found['code']} line {found['line']} column {found['column']}: {found['message']}"
         for found in json.loads(done.stdout)
         if found["code"] not in ACCEPTED
+        # A variable lost in a subshell the script waits for would be a defect.
+        or (found["code"] == 2030 and "backgrounding &" not in found["message"])
     ]
