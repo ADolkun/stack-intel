@@ -298,3 +298,16 @@ def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
     # Said, so the same changes are not waited for again.
     monkeypatch.setattr(hook_calls, "compare", lambda *_: pytest.fail("compared again"))
     assert _stop(repo, session) == ""
+
+
+def test_a_change_of_the_same_size_in_the_second_it_was_staged_is_seen(repo: Path) -> None:
+    api, staged = repo / API_FILE, (1_700_000_000, 1_700_000_000)
+    subprocess.run(["git", "config", "core.trustctime", "false"], cwd=repo, check=True)
+    os.utime(api, staged)
+    subprocess.run(["git", "update-index", "--refresh"], cwd=repo, check=False, capture_output=True)
+    os.utime(repo / ".git" / "index", staged)
+    assert _hook(repo, "session-start", "same-size", source="startup") is None
+    _edit(repo, API_FILE, "/api/assets/export", "/api/assets/exprot")
+    os.utime(api, staged)
+
+    assert "GET /api/assets/exprot" in _stop(repo, "same-size")

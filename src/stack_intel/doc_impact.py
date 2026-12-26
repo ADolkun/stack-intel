@@ -36,6 +36,7 @@ import argparse
 import ast
 import functools
 import json
+import os
 import posixpath
 import re
 import sys
@@ -428,7 +429,7 @@ def _namespace_parts(mention: CommandMention) -> tuple[str, ...]:
 def _route_terms(fragments: Iterable[str]) -> set[str]:
     out: set[str] = set()
     for fragment in fragments:
-        segments = [s for s in fragment.split("/") if s and not s.startswith(("{", ":", "<", "["))]
+        segments = [s for s in fragment.split("/") if s and "{" not in s and not s.startswith((":", "<", "["))]
         long = [s for s in segments if len(s) >= _MIN_SEGMENT]
         if long:
             out.add(max(long, key=len))
@@ -602,14 +603,38 @@ class _Analysis:
             return None
         return {change.path: lines.get(change.path, ()) for change in docs}
 
-    def _scope_docs(self) -> list[str]:
-        code, listing = git_history.git_bytes(
-            self.repo_root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
-        )
-        if code != 0:
-            return []
-        paths = (item.decode("utf-8", "surrogateescape") for item in listing.split(b"\0") if item)
-        return sorted({p for p in paths if self.relevance.is_doc(p)})
+    def _scope_docs(self) -> dict[str, dict[str, list[str]]]:
+        """The docs ``doc-check`` reads, as ``{repository: {file to grep: the docs it holds}}``, the repository
+        being ``""`` or a submodule's directory: ``git grep`` reads a symlink's target path, not what it
+        points at, and stops at a submodule, so each file is searched where it is.
+        """
+        from stack_intel.agent_files import instruction_scope
+        from stack_intel.config import AgentsConfig
+        from stack_intel.repo_files import list_repo_files
+
+        listed = list_repo_files(self.repo_root)
+        imported = instruction_scope(self.repo_root, listed, self.config.agents or AgentsConfig())
+        docs = {path for path in listed.files if self.relevance.is_doc(path)}.union(imported)
+        root = Path(os.path.realpath(self.repo_root))
+
+        @functools.cache
+        def repository(directory: str) -> str:
+            if not directory or (root / directory / ".git").exists():
+                return directory
+            return repository(posixpath.dirname(directory))
+
+        searched: dict[str, dict[str, list[str]]] = {}
+        for doc in sorted(docs):
+            path = doc
+            if doc in listed.symlinks:
+                path = os.path.relpath(os.path.realpath(root / doc), root)
+                # A dangling link, or one that leaves the repository, is read as an absent doc.
+                if path.startswith("..") or not (root / path).is_file():
+                    continue
+            owner = repository(posixpath.dirname(path))
+            inner = path.removeprefix(f"{owner}/") if owner else path
+            searched.setdefault(owner, {}).setdefault(inner, []).append(doc)
+        return searched
 
     def _terms(
         self, delta: CodeDelta, changed: Iterable[Definition], changes: Iterable[FileChange]
@@ -634,37 +659,90 @@ class _Analysis:
                 literals.add(posixpath.basename(change.path))
         return words, literals
 
+    def _serves_wordless(self, delta: CodeDelta) -> bool:
+        """Whether a redeclared route's path, as a doc may write it, has no word to search by."""
+        if not (served := self.unnamed_served(delta)):
+            return False
+        # Imported here: a change that redeclares no route does not load the docs rules.
+        from stack_intel.doc_rules import route_path_variants
+
+        prefixes = self.config.docs.route_prefixes if self.config.docs else ()
+        return any(
+            not _route_terms((written,)) for _, path in served for written in route_path_variants(path, prefixes)
+        )
+
     def _candidates(
         self, changed_docs: list[str], delta: CodeDelta, changed: list[Definition], changes: list[FileChange]
     ) -> list[str]:
         words, literals = self._terms(delta, changed, changes)
         # A redeclared route can break a mention in a doc told only by a name; a changed name alone cannot.
         handlers = {d.name for d in changed} - words if self.broken_only and _redeclares_route(delta) else set()
+        # A removed prefix or `add_api_route` path is a fragment: no handler's decorators hold it. An edited
+        # handler's path only makes a mention `changed`.
+        edited = () if self.broken_only else tuple(path for definition in changed for path in definition.paths)
+        wordless = self._serves_wordless(delta) or any(
+            not _route_terms((path,)) for path in (*delta.fragments, *edited)
+        )
         found = set(changed_docs)
-        if not words and not literals and not handlers:
+        if not words and not literals and not handlers and not wordless:
             return sorted(found)
-        every = self._scope_docs()
-        if len(words) + len(literals) + len(handlers) > _MAX_TERMS:
-            return sorted(found | set(every))
+        from stack_intel.repo_files import RepoFilesError
+
+        try:
+            searched = self._scope_docs()
+        except RepoFilesError as exc:
+            self.limitations.append(_note("analysis_unavailable", str(exc)))
+            return []
+        narrow = len(words) + len(literals) + len(handlers) <= _MAX_TERMS
+        for owner, files in searched.items():
+            matched = (
+                self._matching(words, literals, handlers, self.repo_root / owner, sorted(files), wordless=wordless)
+                if narrow
+                else None
+            )
+            for path in files if matched is None else matched:
+                # `git grep` also names the files under a doc that a directory replaced on disk.
+                found.update(files.get(path, ()))
+        return sorted(found)
+
+    def _matching(
+        self,
+        words: set[str],
+        literals: set[str],
+        handlers: set[str],
+        repository: Path,
+        files: list[str],
+        *,
+        wordless: bool,
+    ) -> set[str] | None:
+        """Those of ``files`` holding a term; None when the search fails."""
+        found: set[str] = set()
         if handlers:
-            naming = self._grep(sorted(handlers), every, whole_words=True)
+            naming = self._grep(repository, sorted(handlers), files, whole_words=True)
             if naming is None:
-                return sorted(found | set(every))
+                return None
             for pattern, ignore_case in _route_mention_patterns():
-                routed = self._grep([pattern], sorted(naming), regex=True, ignore_case=ignore_case)
+                routed = self._grep(repository, [pattern], sorted(naming), regex=True, ignore_case=ignore_case)
                 if routed is None:
-                    return sorted(found | set(every))
+                    return None
                 found |= routed
+        # A route with no word to search by is one any route mention may mean.
+        for pattern, ignore_case in _route_mention_patterns() if wordless else ():
+            matched = self._grep(repository, [pattern], files, regex=True, ignore_case=ignore_case)
+            if matched is None:
+                return None
+            found |= matched
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
-                matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words=whole_words)
+                matched = self._grep(repository, terms[start : start + _GREP_CHUNK], files, whole_words=whole_words)
                 if matched is None:
-                    return sorted(found | set(every))
+                    return None
                 found |= matched
-        return sorted(found)
+        return found
 
     def _grep(
         self,
+        repository: Path,
         terms: Sequence[str],
         docs: Sequence[str],
         *,
@@ -684,7 +762,7 @@ class _Analysis:
             argv += ["-e", term]
         found: set[str] = set()
         for start in range(0, len(docs), _PATH_CHUNK):
-            code, out = git_history.git_bytes(self.repo_root, *argv, "--", *docs[start : start + _PATH_CHUNK])
+            code, out = git_history.git_bytes(repository, *argv, "--", *docs[start : start + _PATH_CHUNK])
             if code not in (0, 1):
                 return None
             found.update(item.decode("utf-8", "surrogateescape") for item in out.split(b"\0") if item)
@@ -877,7 +955,7 @@ def _preferred_makefiles(makefile: str) -> list[str]:
 class _Classifier:
     """Every way a reference becomes ``broken`` proves one of the two cases the rule allows: the
     reference resolved at the base (each ``_Cause.proof``, and ``_through_target``), or the change wrote
-    its text and no doc or agent file held that text at the base (``_new_text``).
+    its text and no doc or agent file held that text at the base (``_told_by_base_text``).
     """
 
     analysis: _Analysis
@@ -895,6 +973,7 @@ class _Classifier:
     touched_files: set[str] = field(init=False)
     unpaired: set[str] = field(init=False)
     pending: list[Impact] = field(init=False)
+    moved: list[Impact] = field(init=False)
     _blobs: dict[str, str | None] = field(init=False)
     _doc_lines: dict[str, list[str] | None] = field(init=False)
     _left_alone: dict[str, Sequence[Definition]] = field(init=False)
@@ -911,6 +990,7 @@ class _Classifier:
         self.touched_files = set()
         self.unpaired = {change.path for change in self.analysis.changes if change.unpaired}
         self.pending = []
+        self.moved = []
         self._blobs = {}
         self._doc_lines = {}
         self._left_alone = {}
@@ -947,7 +1027,7 @@ class _Classifier:
                 impact = self._impact(ref, removed, by_name)
                 if impact is not None:
                     out.append(impact)
-        out.extend(self._new_text(self.pending))
+        out.extend(self._told_by_base_text())
         out.sort(key=lambda i: (i.cls != "broken", i.doc, i.line, i.text))
         return out
 
@@ -1018,9 +1098,13 @@ class _Classifier:
                 return self._make(ref, "changed", why.text, None)
             # `broken_only` drops what is only changed, so it is not read for.
             moved = None if self.analysis.broken_only else self._changed_definition(ref)
-            if moved is None or self._written(ref):
+            if moved is None:
                 return None
-            return self._make(ref, "changed", moved, None)
+            impact = self._make(ref, "changed", moved, None)
+            if not self._on_changed_line(ref.doc, ref.line):
+                return impact
+            self.moved.append(impact)
+            return None
         unproven: _Cause | None = None
         for produce in producers:
             cause = produce()
@@ -1057,18 +1141,21 @@ class _Classifier:
         lines = self._doc_lines[doc]
         return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
 
-    def _new_text(self, pending: Sequence[Impact]) -> list[Impact]:
-        """The impacts whose text the change wrote: their line holds the text as written (a link written
-        percent-encoded is not, so it is dropped), and no doc or agent file held it at the base, wherever
-        it sits now (a paragraph moved or copied between docs keeps its old failures).
+    def _told_by_base_text(self) -> list[Impact]:
+        """What only the base's docs and agent files can tell, asked for every mention of the run at once. A
+        ``pending`` failure is listed where the change wrote its text: its line holds the text as written (a
+        link written percent-encoded is not, so it is dropped) and no such file held it, wherever it sits now
+        (a paragraph moved or copied between docs keeps its old failures). A ``moved`` mention, ``changed``
+        on a changed line, is left out where the change wrote it, and listed where its text moved there.
         """
-        written = [impact for impact in pending if impact.text in (self._line_of(impact.doc, impact.line) or "")]
-        if not written:
+        written = [i for i in self.pending if i.text in (self._line_of(i.doc, i.line) or "")]
+        texts = sorted({impact.text for impact in [*written, *self.moved]})
+        if not texts:
             return []
-        held = self._held_at_base(sorted({impact.text for impact in written}))
+        held = self._held_at_base(texts)
         if held is None:
-            return []
-        return [impact for impact in written if impact.text not in held]
+            return self.moved
+        return [*(i for i in written if i.text not in held), *(i for i in self.moved if i.text in held)]
 
     def _held_at_base(self, texts: Sequence[str]) -> set[str] | None:
         """Which of ``texts`` a doc or agent file held at the base, None when git cannot say."""
@@ -1257,8 +1344,20 @@ class _Classifier:
         text = route_judgement.added_text(root, self._base, added, backend)
         return text, [route_judgement.text(root / path) for path in added]
 
+    def _deleted_but_passed(self, ref: Reference) -> bool:
+        """A tracked file in an ignored directory, deleted by the change, by its whole path. The docs check
+        passes its mention as ignored by git, or as a file a build may make, or, with its directory
+        gone, unread. ``changed``, never ``broken``: a commit that only untracks the file looks the same
+        in another checkout.
+        """
+        from stack_intel.doc_resolvers import MAY_BE_GENERATED, NO_FIRST_DIRECTORY
+
+        detail = ref.detail or ""
+        passed = ref.status == "local_only" or detail == NO_FIRST_DIRECTORY or detail.endswith(MAY_BE_GENERATED)
+        return passed and ref.target in self.gone
+
     def _vanished_path(self, ref: Reference) -> _Cause | None:
-        if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
+        if ref.kind not in ("path", "link") or not ref.target or not (ref.broken or self._deleted_but_passed(ref)):
             return None
         target = ref.target
         if target not in self.gone:
@@ -1415,15 +1514,6 @@ class _Classifier:
 
     def _doc_at_base(self, doc: str) -> str | None:
         return None if doc in self.added else self.old_paths.get(doc, doc)
-
-    def _written(self, ref: Reference) -> bool:
-        """Whether the change wrote the mention itself: on a line it changed, in words no doc or agent
-        file held at the base, so that text moved between docs keeps its place in the listing.
-        """
-        if not self._on_changed_line(ref.doc, ref.line):
-            return False
-        held = self._held_at_base([ref.text])
-        return held is not None and ref.text not in held
 
     def _link_at_base(self, ref: Reference) -> bool:
         """Whether a link resolved at the base, read as the docs check reads it from where its doc was:
@@ -1614,7 +1704,7 @@ class _Classifier:
                 definition = next((d for d in self.delta.head[file] if int(number) in d.own), None)
                 if definition is None:
                     continue
-                before = next((d for d in self.delta.base.get(file, ()) if d.key == definition.key), None)
+                before = next(iter(self._base_at.get((file, definition.key), ())), None)
                 if before is not None and before.decorators == definition.decorators:
                     continue
                 where = f"{file}:{definition.line}"
@@ -1666,12 +1756,12 @@ class _Classifier:
             if not number.isdigit() or file not in self.delta.head:
                 continue
             at = int(number)
-            for definition in self.changed:
-                if definition.file != file or at not in definition.own:
+            for definition in self._changed_by_file.get(file, ()):
+                if at not in definition.own:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
-                if before is None and not self._key_at_base(definition):
+                if before is None and definition.key not in self._base_keys:
                     if ref.kind == "symbol":
                         if self._meant_an_older(ref, definition.name):
                             continue
@@ -1689,19 +1779,40 @@ class _Classifier:
                     return f"route declaration changed in {where}"
         return None
 
-    def _key_at_base(self, definition: Definition) -> bool:
-        return any(d.key == definition.key for ds in self.delta.base.values() for d in ds)
+    @functools.cached_property
+    def _base_keys(self) -> frozenset[object]:
+        return frozenset(d.key for definitions in self.delta.base.values() for d in definitions)
+
+    @functools.cached_property
+    def _left_a_file(self) -> frozenset[str]:
+        """Names of a definition that a compared file no longer has."""
+        # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
+        out: set[str] = set()
+        for file, definitions in self.delta.base.items():
+            kept = {d.key for d in self.delta.head.get(file, ())}
+            out.update(d.name for d in definitions if d.key not in kept)
+        return frozenset(out)
+
+    @functools.cached_property
+    def _base_at(self) -> Mapping[_At, Sequence[Definition]]:
+        return _by_place(self.delta.base)
+
+    @functools.cached_property
+    def _head_at(self) -> Mapping[_At, Sequence[Definition]]:
+        return _by_place(self.delta.head)
+
+    @functools.cached_property
+    def _changed_by_file(self) -> Mapping[str, Sequence[Definition]]:
+        out: dict[str, list[Definition]] = {}
+        for definition in self.changed:
+            out.setdefault(definition.file, []).append(definition)
+        return out
 
     def _meant_an_older(self, ref: Reference, name: str) -> bool:
         """Whether the mention already meant a definition that is still there, so a new one of its name is
         not what it was written about. One of that name that left its file may be what it meant: then it did not.
         """
-        # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
-        for file, definitions in self.delta.base.items():
-            kept = {d.key for d in self.delta.head.get(file, ())}
-            if any(d.name == name and d.key not in kept for d in definitions):
-                return False
-        return any(self._defined_at_base(loc, name) for loc in ref.defined_in)
+        return name not in self._left_a_file and any(self._defined_at_base(loc, name) for loc in ref.defined_in)
 
     def _defined_at_base(self, loc: str, name: str) -> bool:
         """True only where it can be proved: a compared file's own, or one in a Python file the change left
@@ -1713,8 +1824,10 @@ class _Classifier:
         if not number.isdigit():
             return False
         if file in self.delta.head:
-            kept = {d.key for d in self.delta.base.get(file, ())}
-            return any(d.line == int(number) and d.name == name and d.key in kept for d in self.delta.head[file])
+            return any(
+                d.line == int(number) and d.name == name and (file, d.key) in self._base_at
+                for d in self.delta.head[file]
+            )
         if not file.endswith(".py") or file in self.touched_files:
             return False
         if file not in self._left_alone:
@@ -1747,14 +1860,24 @@ class _Classifier:
 
     def _before_route_change(self, definition: Definition) -> Definition | None:
         """The base definition, when only route decorators differ from it."""
-        before, after = (
-            [d for d in side.get(definition.file, ()) if d.key == definition.key]
-            for side in (self.delta.base, self.delta.head)
-        )
+        place = definition.file, definition.key
+        before, after = self._base_at.get(place, ()), self._head_at.get(place, ())
         if len(before) != 1 or len(after) != 1 or before[0].decorators == definition.decorators:
             return None
         routed = _route_count(before[0]) or _route_count(definition)
         return before[0] if routed and before[0].route_free == definition.route_free else None
+
+
+_At = tuple[str, tuple[str | None, str]]
+
+
+def _by_place(side: Mapping[str, Sequence[Definition]]) -> Mapping[_At, Sequence[Definition]]:
+    """One side's definitions by file and key."""
+    out: dict[_At, list[Definition]] = {}
+    for file, definitions in side.items():
+        for definition in definitions:
+            out.setdefault((file, definition.key), []).append(definition)
+    return out
 
 
 def _unnamed(definition: Definition) -> tuple[str, ...]:
