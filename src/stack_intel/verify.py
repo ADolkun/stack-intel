@@ -690,9 +690,13 @@ class Subject:
         return self.read_lines(rel)[line - 1]
 
     def read_lines(self, rel: str) -> list[str]:
-        return code_paths.split_source_lines(
-            read_regular_text(self.repo_root / rel, self.repo_root, encoding="utf-8-sig")
-        )
+        path = self.repo_root / rel
+        # A Python file names its own encoding.
+        if path.suffix == ".py":
+            text = code_paths.decode_python(read_regular_file(path, self.repo_root))
+        else:
+            text = read_regular_text(path, self.repo_root, encoding="utf-8-sig")
+        return code_paths.split_source_lines(text)
 
 
 def check_backend_content(s: Subject) -> Verdict:
