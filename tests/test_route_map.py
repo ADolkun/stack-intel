@@ -6520,6 +6520,63 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
     ]
 
 
+_HELD_INITS = {
+    "handed-the-holder": (
+        "const request = { options: { ...init } }; sign(request); return fetch(url, request.options);",
+        "UNKNOWN",
+    ),
+    "written-in-place": (
+        'const req = { init: { ...init } }; req.init.method = "PUT"; return fetch(url, req.init);',
+        "UNKNOWN",
+    ),
+    "read-by-a-pattern": (
+        'const req = { init: { ...init } }; req.init.method = "PUT"; const { init: o } = req; return fetch(url, o);',
+        "UNKNOWN",
+    ),
+    "through-a-const": (
+        'const req = { init: { ...init } }; const o = req.init; o.method = "PUT"; return fetch(url, o);',
+        "UNKNOWN",
+    ),
+    "nested": ('const req = { a: { b: { ...init } } }; req.a.b.method = "PUT"; return fetch(url, req.a.b);', "UNKNOWN"),
+    "in-an-array": ('const list = [{ ...init }]; list[0].method = "PUT"; return fetch(url, list[0]);', "UNKNOWN"),
+    "no-copy": ("const req = { init }; force(req); return fetch(url, req.init);", "UNKNOWN"),
+    "only-read": ("const req = { init: { ...init } }; return fetch(url, req.init);", "GET"),
+    "another-member-written": (
+        'const req = { init: { ...init }, other: {} as any }; req.other.method = "PUT"; return fetch(url, req.init);',
+        "GET",
+    ),
+    "handed-and-only-read": ("const req = { init }; log(req); return fetch(url, req.init);", "GET"),
+    "built-by-a-helper": ("const r = build(init); return fetch(url, r.init);", "GET"),
+    "a-member-given-the-init-later": (
+        "const ref = { current: {} as RequestInit }; ref.current = init; return fetch(url, ref.current);",
+        "GET",
+    ),
+    "defaults-configured-elsewhere": (
+        "const { defaults } = cfg; return fetch(url, { ...defaults, ...init });",
+        "UNKNOWN",
+    ),
+}
+
+
+@pytest.mark.parametrize(("body", "method"), _HELD_INITS.values(), ids=_HELD_INITS)
+def test_a_write_to_an_init_the_client_holds_in_an_object_is_seen(
+    scan_tree: Callable[..., Scan], body: str, method: str
+) -> None:
+    api = (
+        f"export function requestJson(url: string, init: RequestInit = {{}}) {{ {body} }}\n"
+        'function sign(request: any) { request.options.method = "PUT"; }\n'
+        'function force(r: any) { r.init.method = "PUT"; }\n'
+        "function log(x: any) { console.log(x.init); }\n"
+        'function build(o: RequestInit) { return { init: { ...o, credentials: "include" as const } }; }\n'
+        "const cfg = { defaults: {} as RequestInit };\n"
+        "export function configure(d: RequestInit) { cfg.defaults = d; }\n"
+    )
+    tree = {"lib/api.ts": api, "src/use.ts": 'import { requestJson } from "../lib/api";\nrequestJson("/api/items");\n'}
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(FRONTEND, tsconfig=None, clients=(client,)))
+    assert [c["method"] for c in scan.calls] == [method]
+
+
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
     api = (
         "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"

@@ -5735,7 +5735,7 @@ class RoutesAnalyzer {
     for (const [each, given] of queue) {
       const uses = await this.initUses(each);
       const except = (write) => this.writePassedOver(write, each, given, uses);
-      const write = await this.memberWrites.findWrite(uses.holders, uses.property, { ...given, except });
+      const write = await this.memberWrites.findWrite(uses.holders, uses.property, { ...given, except, handed: uses.handed });
       if (write) return write;
       for (const set of uses.sets) {
         if (await this.passedOver(set, given, uses)) continue;
@@ -5904,7 +5904,7 @@ class RoutesAnalyzer {
   async readInitUses(spec) {
     const ts = this.ts;
     const property = spec.kind === "options" ? spec.methodProperty : "method";
-    const uses = { property, holders: [], sets: [], inner: [] };
+    const uses = { property, holders: [], sets: [], inner: [], handed: [] };
     const use = (made) => {
       uses.holders.push(...made.holders);
       uses.sets.push(...made.sets);
@@ -5926,6 +5926,7 @@ class RoutesAnalyzer {
         if (handed) uses.sets.push(this.setAt(handed, null, false));
         for (const call of this.fileFacts(fn.getSourceFile()).calls) {
           if (call.pos < fn.pos || call.end > fn.end) continue;
+          await this.watchSent(call, k, spec, uses);
           const read = await this.requestUse(call, k, spec);
           if (!read || (await this.isPreflight(read.known?.call ?? call, read.made, k, spec))) continue;
           const { made, known } = read;
@@ -5939,6 +5940,34 @@ class RoutesAnalyzer {
       this.makerArgs = outer;
     }
     return uses;
+  }
+
+  // Adds to `uses` what a write may reach the init of a request through, where `call` sends the client's URL with an
+  // init kept in an object or an array. Only the writes count; how the init is read does not change.
+  async watchSent(call, k, spec, uses) {
+    const ts = this.ts;
+    const known = await this.requestIn(call);
+    if (!known || known.spec === UNRESOLVED) return;
+    const arg = this.initArgument(known.call, known.spec, known.verb);
+    const sent = arg && unwrap(ts, arg);
+    const access = sent && (ts.isPropertyAccessExpression(sent) || ts.isElementAccessExpression(sent));
+    if (!sent || (!access && !ts.isIdentifier(sent)) || !(await this.requestsOwnUrl(known.call, known, k, spec))) return;
+    const element = await this.arrayElement(sent);
+    for (const held of element ? [element] : await this.memberWrites.holdersOf(sent)) {
+      if (held.kind && ts.isObjectLiteralExpression(held)) uses.holders.push(held);
+    }
+    // `send(req.init)`: a function handed `req` may write on what is sent.
+    if (access) uses.handed.push(...(await this.memberWrites.handedWrites(sent, uses.property)));
+  }
+
+  // The object literal `list[0]` picks from a `const` array written out; null for anything else.
+  async arrayElement(e) {
+    const ts = this.ts;
+    if (!ts.isElementAccessExpression(e) || !ts.isNumericLiteral(e.argumentExpression) || !ts.isIdentifier(e.expression)) return null;
+    const decl = (await this.declsOf(e.expression))[0];
+    const list = decl && this.isConstDeclaration(decl) && decl.initializer && unwrap(ts, decl.initializer);
+    const element = list && ts.isArrayLiteralExpression(list) ? list.elements[Number(e.argumentExpression.text)] : null;
+    return element && ts.isObjectLiteralExpression(unwrap(ts, element)) ? unwrap(ts, element) : null;
   }
 
   // What `call`, in the client `spec` whose init is `k`, does to its method: { made, as initCopy answers; known, the
