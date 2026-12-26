@@ -90,6 +90,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A class of Python's standard library or of the browser (`HTMLParser`, `IntersectionObserver`) that no code of the repository uses is `unresolved`, not `symbol not found` ([#373](https://github.com/ADolkun/stack-intel/issues/373)). No check can now fail where it passed.
 - A class dependency that FastAPI reads from a metaclass's `__call__` or from `__new__` is reported as `unresolved_dependency`. The dependency map lists what `__init__` takes, and said that was complete (#230).
 - A class dependency under a base written with type arguments (`class UserRepo(Repo[int])`) keeps the parameters of that base, and a `NamedTuple` dependency those of its fields. Both lost them and said the map was complete (#414).
+- A dependency or handler that another branch of an `if` defines with other parameters is reported as `unresolved_dependency`, as are a `__new__` behind a shared base and a metaclass `__call__ = …`. All three listed the wrong dependencies, or none, with no limitation (#428, #430).
 
 ## 0.3.0rc11 - 2026-12-25
 
