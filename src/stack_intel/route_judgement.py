@@ -23,6 +23,16 @@ _STATIC_METHODS = frozenset({"GET", "HEAD"})
 _HOLE = re.compile(r"\{[^{}]*\}")
 
 
+def other_apps(routers: Iterable[tuple[str, str, bool]]) -> frozenset[str]:
+    """The ids of the FastAPI apps in ``(id, kind, served)`` routers that the configured app does not
+    serve, or none when no app is served: then the configured one is not known.
+    """
+    apps = [(node, served) for node, kind, served in routers if kind == "FastAPI"]
+    if not any(served for _, served in apps):
+        return frozenset()
+    return frozenset(node for node, served in apps if not served)
+
+
 def shape(path: str) -> str:
     return _HOLE.sub("{}", path.partition("?")[0])
 
