@@ -1791,6 +1791,26 @@ _INNER_OTHER = "    def h(user=Depends(get_user)):\n        pass\n"
             id="each returned on its own path",
         ),
         pytest.param(_INNER_OTHER + _INNER + "    return h\n", 8, id="redefined"),
+        pytest.param(
+            "    if admin:\n        def one(user=Depends(get_user)):\n            pass\n"
+            "        def h(who=Depends(one)):\n            pass\n        return h\n"
+            "    def two(db=Depends(get_db)):\n        pass\n"
+            "    def h(who=Depends(two)):\n        pass\n    return h\n",
+            11,
+            id="differing one level down",
+        ),
+        pytest.param(
+            "    if admin:\n        class h:\n            def __call__(self, user=Depends(get_user)):\n                pass\n"
+            "        return h()\n"
+            "    class h:\n        def __call__(self, db=Depends(get_db)):\n            pass\n    return h()\n",
+            9,
+            id="instances of two classes",
+        ),
+        pytest.param(
+            _INNER + "    @app.get('/me')\n    def h(user=Depends(h)):\n        pass\n    return h\n",
+            None,
+            id="a route handler of the same name",
+        ),
         pytest.param(_INNER + _INNER + "    return h\n", None, id="with the same parameters"),
     ],
 )
@@ -1799,6 +1819,11 @@ def test_two_inner_functions_of_one_name_are_reported(
 ) -> None:
     head = "from fastapi import Depends\n" + _TWICE
     a = analyze({"pkg/a.py": head + "def make(admin):\n" + body + "def f(k=Depends(make(False))):\n    pass\n"})
+    module = a.sources.module("pkg.a")
+    assert module is not None
+    a.resolver.route_decorators.update(
+        id(dec) for node in ast.walk(module.tree) if isinstance(node, ast.FunctionDef) for dec in node.decorator_list
+    )
     (use,) = a.params("pkg.a", "f")
     a.resolver.sub_deps(use.target)
     assert [(p[0], p[2]) for p in a.problems()] == ([] if line is None else [("unresolved_dependency", line)])

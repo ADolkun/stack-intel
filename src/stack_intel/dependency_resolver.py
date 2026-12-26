@@ -309,7 +309,7 @@ class DependencyResolver:
         self._callables: dict[_Key, _Callable] = {}
         self._factories: dict[tuple[str, str, str | None], _Callable] = {}
         self._searching: set[tuple[ast.AST, str]] = set()
-        self._twice_defined: set[ast.AST] = set()
+        self._checked: set[tuple[ast.AST, bool]] = set()
         self._checks_branches = True
         self._problems: list[Problem] = []
         self._problem_keys: set[tuple[str, str | None, int | None, str]] = set()
@@ -1048,6 +1048,8 @@ class DependencyResolver:
             call_member = self._class_member(target.cls, "__call__")
             if call_member is None or not isinstance(call_member.node, _FUNCTION_NODES):
                 return f"instance of {target.cls.qualname} has no __call__ in the analyzed package"
+            if isinstance(target.cls.node, ast.ClassDef):
+                self._check_branches(target.cls.module, target.cls.node, instance=True)
             dep = self._target(target.cls.module, target.cls.qualname, "instance", target.cls.node, bound=True)
             params = (_Params(call_member.module, call_member.node, skip_first=True),)
             node = target.call.node
@@ -1077,14 +1079,17 @@ class DependencyResolver:
             return self._register(dep, (_Params(target.module, node, skip_first=False),)), dep.name
         return f"{target.qualname} is not a function or class"
 
-    def _check_branches(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+    def _check_branches(
+        self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, *, instance: bool = False
+    ) -> None:
         """Report a definition that another branch of an ``if``, or the same function, gives other
         dependencies: which one the app reads is not followed. A route's decorator registers the function under
         it, so that is not in doubt.
         """
         index = self._module_index(module)
-        if index is None or not self._checks_branches or node in self._twice_defined:
+        if index is None or not self._checks_branches or (node, instance) in self._checked:
             return
+        self._checked.add((node, instance))
         if any(id(dec) in self.route_decorators for dec in node.decorator_list):
             return
         child: ast.AST = node
@@ -1092,8 +1097,9 @@ class DependencyResolver:
             other = parent.orelse if child in parent.body else parent.body
             # What a type checker alone sees is not a second definition.
             found = None if "TYPE_CHECKING" in _text(parent.test) else _defined_in(other, node.name)
-            if found is not None and self._lists(module, found) != self._lists(module, node):
-                self._twice_defined.add(node)
+            if found is not None and self._lists(module, found, instance=instance) != self._lists(
+                module, node, instance=instance
+            ):
                 self._limit(
                     "unresolved_dependency",
                     module,
@@ -1104,8 +1110,7 @@ class DependencyResolver:
                 return
             child = parent
         for found in self._namesakes(index, node):
-            if self._lists(module, found) != self._lists(module, node):
-                self._twice_defined.add(node)
+            if self._lists(module, found, instance=instance) != self._lists(module, node, instance=instance):
                 self._limit(
                     "unresolved_dependency",
                     module,
@@ -1118,20 +1123,34 @@ class DependencyResolver:
     def _namesakes(
         self, index: _ModuleIndex, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
     ) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
-        """The other definitions of ``node``'s name in the function that defines it."""
+        """The other definitions of ``node``'s name in the function that defines it, route handlers aside."""
         scope = next(iter(self._scopes(index, node)), None)
         if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
             return
         for stmt in self._block_statements(scope.body):
-            if isinstance(stmt, _DEFINITIONS) and stmt is not node and stmt.name == node.name:
+            if (
+                isinstance(stmt, _DEFINITIONS)
+                and stmt is not node
+                and stmt.name == node.name
+                and not any(id(dec) in self.route_decorators for dec in stmt.decorator_list)
+            ):
                 yield stmt
 
-    def _lists(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> list[str]:
-        """What a definition would list, read apart so that nothing it reports or registers is kept."""
+    def _lists(
+        self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, *, instance: bool
+    ) -> list[str]:
+        """What a definition, or with ``instance`` an instance of the class, would list, with all that those
+        depend on, read apart so that nothing it reports or registers is kept.
+        """
+        if instance and isinstance(node, ast.ClassDef):
+            call = _defined_in(node.body, "__call__")
+            if call is None:
+                return []
+            node = call
         probe = DependencyResolver(self._resolver, self._sources, stage=self._stage, library=self._library)
         probe.route_decorators = self.route_decorators
         probe._checks_branches = False
-        return [use.target.id for use in probe.endpoint_deps(Located(module, node, None))]
+        return [target.id for target in probe.forms(probe.endpoint_deps(Located(module, node, None)))]
 
     def _class_params(self, cls: Def) -> tuple[_Params, ...]:
         """What FastAPI reads from a class: its ``__init__``, or the one a
