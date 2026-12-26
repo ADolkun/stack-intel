@@ -2130,11 +2130,12 @@ class AnalysisRuntime:
                 searched, _ = symbol_resolve.configured_side(config, side)
                 index = self._symbol_index(config)
                 visible = self._repo_files("symbol_refs").files
+                if place is not None and (
+                    outside := nav_python.unsearched(self.repo_root, visible, name, view, place, searched)
+                ):
+                    return outside
                 frontend = config.frontend
-                # A file of a kind the engine does not read is the TypeScript scan's to list.
-                at_typescript = place is not None and place[0].endswith(
-                    (*code_paths.TS_SUFFIXES, *nav_ts.UNREAD_SUFFIXES)
-                )
+                at_typescript = place is not None and place[0].endswith(code_paths.TS_SUFFIXES)
                 wants_typescript = searched == "frontend" or at_typescript
                 with self._step("symbol_refs", STEP_RESOLVE_SYMBOL):
                     if searched != "frontend":

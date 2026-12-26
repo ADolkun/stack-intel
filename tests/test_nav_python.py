@@ -1452,29 +1452,98 @@ _LATIN: dict[str, str | bytes] = {
 
 
 @pytest.mark.os_dependent
-@pytest.mark.parametrize("at", [None, "shop/latin.py:3", "shop/latin.py:4"])
+@pytest.mark.parametrize("at", [None, "shop/latin.py:3", "shop/latin.py:4", "shop/use.py:2"])
 def test_a_definition_in_a_file_that_is_not_utf8_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str | None
 ) -> None:
     hermetic_git(monkeypatch, tmp_path / "home")
     answer = asker(nav_fixture.build(tmp_path / "repo", _LATIN).resolve())("thing", at=at)
+    why = "shop/latin.py is not in UTF-8, or declares another encoding"
     if at == "shop/latin.py:4":
         assert (answer.status, answer.detail) == ("not_found", "`thing` is not written on shop/latin.py:4")
-    else:
-        assert (answer.status, answer.detail) == (
-            "not_proven",
-            "shop/latin.py is not in UTF-8, so nothing in it is proven",
+    elif at == "shop/use.py:2":
+        assert answer.status == "not_proven"
+        assert answer.detail == (
+            f"ty reads no definition of `thing` past the import on shop/use.py:1; {why}, and ty does not read it"
         )
+    else:
+        assert (answer.status, answer.detail) == ("not_proven", f"{why}, so nothing in it is proven")
 
 
 @pytest.mark.os_dependent
-def test_a_use_of_a_definition_in_a_file_with_a_syntax_error_says_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("head", "proven"),
+    [
+        (b"# -*- coding: utf8 -*-\n", True),
+        (b"# -*- coding: ascii -*-\n", True),
+        (b"# -*- coding: latin-1 -*-\n", True),
+        (b"# -*- coding: latin-1 -*-\n# \xc3\xa9\n", False),
+    ],
+    ids=["utf8", "ascii", "latin-1-of-ascii", "latin-1-of-utf-8-bytes"],
+)
+def test_a_file_is_proven_where_the_engine_reads_it_as_python_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, head: bytes, proven: bool
 ) -> None:
     hermetic_git(monkeypatch, tmp_path / "home")
-    files: dict[str, str | bytes] = _LATIN | {"shop/latin.py": "def thing():\n    pass\n\n\ndef (:\n"}
-    answer = asker(nav_fixture.build(tmp_path / "repo", files).resolve())("thing", at="shop/use.py:2")
-    assert (answer.status, answer.detail) == (
-        "not_proven",
-        "shop/latin.py has a syntax error, so nothing in it is proven",
-    )
+    files: dict[str, str | bytes] = _LATIN | {"shop/latin.py": head + b"def thing():\n    pass\n"}
+    answer = asker(nav_fixture.build(tmp_path / "repo", files).resolve())("thing")
+    assert answer.status == ("proven" if proven else "not_proven")
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("latin", "at", "why"),
+    [
+        ("def thing():\n    pass\n\n\ndef (:\n", "shop/use.py:2", "has a syntax error"),
+        ("def thing():\n    pass\n" + "# x\n" * 1_400_000, "shop/use.py:2", "is over the 5 MiB parse limit"),
+    ],
+    ids=["syntax-error", "over-the-parse-limit"],
+)
+def test_a_use_of_a_definition_in_a_file_nothing_is_proven_in_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, latin: str, at: str, why: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    answer = asker(nav_fixture.build(tmp_path / "repo", _LATIN | {"shop/latin.py": latin}).resolve())("thing", at=at)
+    assert (answer.status, answer.detail) == ("not_proven", f"shop/latin.py {why}, so nothing in it is proven")
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("at", ["shop/linked.py:1", "shop/use.py:2"])
+def test_a_definition_behind_a_link_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    files: dict[str, str | bytes] = {
+        "shop/__init__.py": "",
+        "real.txt": "def thing():\n    pass\n",
+        "shop/use.py": "from shop.linked import thing\nthing()\n",
+    }
+    root = nav_fixture.build(tmp_path / "repo", files).resolve()
+    (root / "shop" / "linked.py").symlink_to("../real.txt")
+    answer = asker(root)("thing", at=at)
+    assert answer.status == "not_proven"
+    assert answer.detail.startswith("shop/linked.py is a symbolic link")
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("at", "side", "detail"),
+    [
+        ("page.html:1", "both", "page.html is a kind of file the engine does not read, so nothing in it is proven"),
+        ("nb.ipynb:1", "backend", "nb.ipynb is a kind of file the engine does not read, so nothing in it is proven"),
+        ("doc.md:1", "both", "doc.md is a kind of file the engine does not read, so nothing in it is proven"),
+        ("c.ts:1", "backend", "`thing` on c.ts:1 is not searched: only the Python side is asked"),
+        ("doc.md:2", "both", "`thing` is not written on doc.md:2"),
+    ],
+    ids=["html-without-frontend", "notebook", "markdown", "the-other-side", "not-written"],
+)
+def test_a_place_the_search_does_not_read_is_not_called_unwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, side: str, detail: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    files: dict[str, str | bytes] = _LATIN | {
+        "page.html": "<script>thing()</script>\n",
+        "nb.ipynb": '{"cells": [{"source": ["thing()"]}]}\n',
+        "doc.md": "call thing\nnothing else\n",
+        "c.ts": "thing();\n",
+    }
+    answer = asker(nav_fixture.build(tmp_path / "repo", files).resolve())("thing", at=at, side=side)
+    assert answer.detail == detail

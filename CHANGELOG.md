@@ -30,8 +30,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `refs` on a Python name defined in a file that is not in UTF-8 says so and asks to save it as UTF-8, where it said the file changed while it was read ([#516](https://github.com/ADolkun/stack-intel/issues/516)).
-- `refs` with `at=` on a line of a `.vue`, `.html` or other file the engine does not read says so, where it said the name is not written there ([#519](https://github.com/ADolkun/stack-intel/issues/519)).
+- `refs` on a Python name defined in a file that is not in UTF-8 says so, where it said the file changed while it was read. A file with a `coding: utf8` or `ascii` line, or another line that reads it as UTF-8 does, is proven ([#516](https://github.com/ADolkun/stack-intel/issues/516)).
+- `refs` with `at=` on a line of a file the engine does not read (`.vue`, `.html`, a notebook and the like), or of the other language than the side asked, says so, where it said the name is not written there ([#519](https://github.com/ADolkun/stack-intel/issues/519)).
 - `refs` on a TypeScript name defined in a file that is not in UTF-8 says so and asks to save it as UTF-8, also where `at=` names a line of that file, where it said the helper did not prove the definition and left nothing to do ([#505](https://github.com/ADolkun/stack-intel/issues/505)). It also proves a name that a file in another encoding imports under another name, listing that file's sites as not checked, where it answered that the sites did not add up.
 - A TypeScript file that starts with two byte order marks no longer gives a call with the wrong column and callee, a component or declaration a column early with its name cut, or, where the file spells the name asked, a `refs` answer that proves nothing ([#506](https://github.com/ADolkun/stack-intel/issues/506)).
 - A call after bytes that are not valid UTF-8 is reported at the column an editor shows and with its own callee, where both could be a few characters off and `verify call-sites` flagged the row ([#433](https://github.com/ADolkun/stack-intel/issues/433)).

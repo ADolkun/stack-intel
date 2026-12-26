@@ -804,10 +804,12 @@ def test_an_at_where_the_name_is_not_written_starts_no_helper(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     requests = tamper(monkeypatch)
-    for place in ("web/src/lib/uses.ts:1", "web/src/widget.vue:1", "web/src/widget.vue:3", "web/nowhere.ts:1"):
+    for place in ("web/src/lib/uses.ts:1", "web/src/widget.vue:1", "web/nowhere.ts:1"):
         nowhere = ask("list", at=place)
         assert nowhere.status == "not_found"
         assert nowhere.detail == f"`list` is not written on {place}"
+    # Written there, and in a kind of file no engine reads.
+    assert ask("list", at="web/src/widget.vue:3").status == "not_proven"
     assert requests == []
 
 

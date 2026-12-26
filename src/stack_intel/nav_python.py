@@ -41,8 +41,8 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from stack_intel import nav
-from stack_intel.code_paths import parse_python
-from stack_intel.file_reads import read_regular_text
+from stack_intel.code_paths import TS_SUFFIXES, parse_python
+from stack_intel.file_reads import read_regular_file, read_regular_text
 from stack_intel.lsp_session import (
     POSITION_ENCODINGS,
     LspDied,
@@ -87,7 +87,6 @@ _CLOSERS = frozenset(")]}")
 _BOM = b"\xef\xbb\xbf"
 _SHEBANG = re.compile(rb"#!.*python")
 _WORD = re.compile(r"\w+")
-_UTF8 = ("utf-8", "utf-8-sig")
 
 _engines = threading.BoundedSemaphore(MAX_ENGINES)
 
@@ -153,12 +152,18 @@ UNPROVABLE: Mapping[nav.Reason, tuple[str, str]] = {
     "encoding": ("is not in UTF-8", "save it as UTF-8"),
     "symlink": ("is a symbolic link", "check the sites below by hand"),
     "syntax_error": ("has a syntax error", "fix the syntax error"),
-    "unsupported_file": ("is a kind of file the engine does not read", "check the sites below by hand"),
 }
 
 
+def _why_unproven(rel: str, reason: nav.Reason) -> tuple[str, str]:
+    # A Python file may be UTF-8 and declare another encoding.
+    if reason == "encoding" and not rel.endswith(TS_SUFFIXES):
+        return "is not in UTF-8, or declares another encoding", "save it as UTF-8 with no coding line"
+    return UNPROVABLE[reason]
+
+
 def unprovable(rel: str, reason: nav.Reason) -> EngineProblem:
-    is_, fix = UNPROVABLE[reason]
+    is_, fix = _why_unproven(rel, reason)
     return EngineProblem("engine_failed", f"{rel} {is_}, so nothing in it is proven", fix)
 
 
@@ -208,12 +213,12 @@ def _lines(text: str) -> list[str]:
     return re.findall(r"[^\n]*\n|[^\n]+", text)
 
 
-def _decodes(source: bytes) -> bool:
+def _reads_as_utf8(source: bytes, encoding: str) -> bool:
+    """Whether the engine, which reads UTF-8 whatever a file declares, reads the text Python does."""
     try:
-        source.decode("utf-8")
+        return source.decode("utf-8") == source.decode(encoding)
     except UnicodeDecodeError:
         return False
-    return True
 
 
 def _same_identifier(written: str, leaf: str) -> bool:
@@ -293,8 +298,8 @@ def _scan_tokens(source: bytes, leaf: str, word: re.Pattern[str]) -> _FileScan:
             string_spans.append((token.start, token.end))
         after_dot = kind == tokenize.OP and token.string == "."
     found.lines = [line.decode(encoding, "replace") for line in raw]
-    # The tokenizer passes bytes that are not UTF-8 inside a string or a comment; the engine does not read them.
-    if encoding not in _UTF8 or not _decodes(source):
+    # The tokenizer passes bytes that are not UTF-8 inside a string or a comment.
+    if not _reads_as_utf8(source, encoding):
         found.unchecked = "encoding"
     for (first, start), (last, end) in string_spans:
         for number in range(first, last + 1):
@@ -739,6 +744,45 @@ NOT_PARSED = "could not be parsed"
 _NONE_UNPARSED: Mapping[str, str] = MappingProxyType({})
 
 
+def unsearched(
+    root: Path, visible: Collection[str], name: str, view: nav.View, at: tuple[str, int], searched: str
+) -> nav.NavAnswer | None:
+    """The answer for a place in a file the search does not read, where the name is written there. None
+    for a file it reads and for a line without the name, which the search answers itself.
+    """
+    rel, line = PurePosixPath(at[0]).as_posix().removeprefix("./"), at[1]
+    suffix = PurePosixPath(rel).suffix
+    # A file without a suffix may be a Python script.
+    if not suffix or rel not in visible:
+        return None
+    language = "backend" if suffix in SOURCE_SUFFIXES else "frontend" if suffix in TS_SUFFIXES else None
+    if language is not None and searched in (language, "both"):
+        return None
+    leaf = nav.split_name(name)[1]
+    try:
+        lines = _lines(read_regular_file(root / rel, root).decode("utf-8", "replace"))
+    except OSError:
+        return None
+    if not (0 < line <= len(lines) and re.search(rf"(?<![\w$]){re.escape(leaf)}(?![\w$])", lines[line - 1])):
+        return None
+    if language is not None:
+        only = "Python" if searched == "backend" else "TypeScript"
+        detail = f"`{leaf}` on {rel}:{line} is not searched: only the {only} side is asked"
+        return nav.NavAnswer(name=name, view=view, status="not_found", detail=detail)
+    return nav.failure(
+        name,
+        view,
+        "engine_failed",
+        f"{rel} is a kind of file the engine does not read, so nothing in it is proven",
+        "give at= a line of a Python or TypeScript file",
+        target=None,
+        engine="",
+        identifiers=(),
+        strings=(),
+        comments=0,
+    )
+
+
 def navigate(
     root: Path,
     name: str,
@@ -880,7 +924,7 @@ def navigate(
                     engine.start()
                     engine_label = f"{ENGINE} {engine.version}"
                     if use is not None:
-                        found = _target_at_use(engine, use, name, view, candidates, scans)
+                        found = _target_at_use(engine, use, name, view, candidates, scans, unparsed)
                         if isinstance(found, nav.NavAnswer):
                             return found
                         target = found
@@ -921,6 +965,7 @@ def _target_at_use(
     view: nav.View,
     candidates: Sequence[nav.Candidate],
     scans: Mapping[str, _FileScan],
+    unparsed: Mapping[str, str],
 ) -> nav.Target | nav.NavAnswer:
     """The definition of the name used at ``use``: an indexed one with its header, or the place the
     engine names, when the name is written there.
@@ -954,6 +999,9 @@ def _target_at_use(
         return not_found(f"`{leaf}` on {rel}:{position[0]} is the module {file}, not a name defined in a file")
     scanned = scans.get(file)
     if scanned is not None and scanned.unchecked in UNPROVABLE and (line, column) in scanned.identifiers:
+        # A file left out of the index is marked as one with a syntax error, whatever kept it out.
+        if (why := unparsed.get(file, NOT_PARSED)) != NOT_PARSED:
+            raise EngineProblem("engine_failed", f"{file} {why}, so nothing in it is proven", FIX_NONE)
         raise unprovable(file, scanned.unchecked)
     if scanned is None or scanned.unchecked is not None or (line, column) not in scanned.identifiers:
         return not_found(f"`{leaf}` on {rel}:{position[0]} is defined at {file}:{line} under another name")
@@ -1019,6 +1067,17 @@ def _prove(
         else:
             unspelled.add((file, position))
     if at_target not in listed:
+        held = scans.get(target.file)
+        if held is not None and target.line in held.import_lines:
+            for candidate in candidates:
+                found = scans.get(candidate.file)
+                if found is not None and found.unchecked == "encoding":
+                    is_, fix = _why_unproven(candidate.file, "encoding")
+                    detail = (
+                        f"ty reads no definition of `{leaf}` past the import on {target.file}:{target.line}; "
+                        f"{candidate.file} {is_}, and ty does not read it"
+                    )
+                    raise EngineProblem("engine_failed", detail, fix)
         raise EngineProblem(
             "engine_failed", f"ty's references of `{leaf}` lack its definition at {target.file}:{target.line}"
         )
