@@ -1517,3 +1517,6 @@ def test_a_route_change_under_an_app_that_does_not_resolve_is_not_silent(repo: P
     assert code == 0
     assert "unresolved_app" in err
     assert err.count("Fix: ") == 1
+    assert err.count("backend/svc/main.py") == 1
+    note = json.loads(run("--base", "HEAD", "--json")[1])["limitations"][0]
+    assert (note["file"], "backend/svc/main.py" in note["message"]) == ("backend/svc/main.py", False)
