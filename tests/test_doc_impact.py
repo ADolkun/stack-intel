@@ -333,12 +333,32 @@ def test_a_removed_definition_is_broken_although_the_platform_has_one_of_its_nam
     assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
 
 
+@pytest.mark.parametrize("setting", ["grep.lineNumber", "grep.column", "color.grep", "color.ui"])
+def test_a_git_setting_does_not_hide_the_definition_head_holds(repo: Path, run: Run, setting: str) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs, not `asyncio.TaskGroup`.\n")
+    _commit(repo)
+    _git(repo, "config", setting, "always" if setting.startswith("color.") else "true")
+    _put(repo, "backend/svc/groups.py", "")
+    broken = [line for line in _lines(run()[1]) if ": broken: " in line]
+    assert [line.split(": ")[2].split()[0] for line in broken] == ["`TaskGroup`"], broken
+
+
 def test_a_removed_typescript_constant_is_not_excused_by_the_platform_class_of_its_name(repo: Path) -> None:
     _put(repo, "web/files.ts", "export const FileType = { a: 1 } as const\n")
     _put(repo, "docs/files.md", "`FileType` lists the kinds.\n")
     _commit(repo)
     _put(repo, "web/files.ts", "")
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
+def test_a_platform_class_by_its_full_name_is_not_the_repository_s_removed_one(repo: Path) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "The jobs run in `asyncio.TaskGroup`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _commit(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
 
 
 def test_a_comment_naming_a_platform_class_declares_nothing(repo: Path) -> None:

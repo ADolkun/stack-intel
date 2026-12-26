@@ -3029,17 +3029,27 @@ class SymbolResolver:
         return any(rel.endswith(PY_SUFFIXES) for rel in self.ctx.repo.tracked)
 
     def _platform_class(self, mention: SymbolMention) -> bool:
-        """A class Python's standard library or a browser has, bare or, for Python, under its module, and
-        that this repository's history never defined.
+        """A class Python's standard library or a browser has, bare or, for Python, under its module, that
+        is not this repository's own.
         """
         parts = mention.parts
         if mention.jsx:
             return False
         if len(parts) == 1:
             found = (self._python and parts[0] in PYTHON_CLASSES) or (self._javascript and parts[0] in BROWSER_CLASSES)
-        else:
-            found = self._python and ".".join(parts) in PYTHON_DOTTED
-        return found and not self.once_defined(parts[-1])
+            return found and not self.once_defined(parts[0])
+        if not (self._python and ".".join(parts) in PYTHON_DOTTED):
+            return False
+        # The full name means Python's class, unless the repository has a module of its own by that name.
+        return parts[0] not in self._python_names or not self.once_defined(parts[-1])
+
+    @functools.cached_property
+    def _python_names(self) -> set[str]:
+        """The names an import could find a module or package of this repository under."""
+        paths = (
+            rel.removesuffix(".py").removesuffix(".pyi") for rel in self.ctx.repo.tracked if rel.endswith(PY_SUFFIXES)
+        )
+        return {part for path in paths for part in path.split("/")}
 
     def _platform(self, mention: SymbolMention) -> bool:
         """A JavaScript global, or a member of a global or Node.js core module whose members the

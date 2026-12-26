@@ -17,6 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- With git's `color.ui` or `color.grep` set to `always`, `doc-impact` no longer misses every doc that a change touches. A check can now fail where it passed on such a machine.
 - A class of Python's standard library or of the browser (`HTMLParser`, `IntersectionObserver`) that no code of the repository uses is `unresolved`, not `symbol not found` ([#373](https://github.com/ADolkun/stack-intel/issues/373)). No check can now fail where it passed.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
