@@ -170,6 +170,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A `/// <reference>` to an installed type package no longer lets the package change a route answer, which made a machine with `node_modules` and one without answer differently.
 - A lone surrogate in a UTF-16 config file or in a module name such as `"\ud800"` no longer loses the whole route scan or fails `refs`, nor does a class member named with one, and `verify declaration-oracle` no longer reports a name that holds one as found by the oracle alone ([#544](https://github.com/ADolkun/stack-intel/issues/544)).
 - `doc-impact` lists a doc that names a removed or redeclared route whose path has no word to search by, such as `GET /` or `GET /{id}`, when the doc does not name its handler, and a doc naming such a route whose handler the change edited. **`--fail-on-broken` can now fail where it passed** ([#533](https://github.com/ADolkun/stack-intel/issues/533)).
+- `doc-impact` lists as changed a mention of a tracked file, in an ignored or wholly removed directory, that the change deleted or moved; it listed nothing, as the docs check passes such a mention. It never fails `--fail-on-broken` ([#546](https://github.com/ADolkun/stack-intel/issues/546)).
 
 ## 0.3.0rc11 - 2026-12-25
 
