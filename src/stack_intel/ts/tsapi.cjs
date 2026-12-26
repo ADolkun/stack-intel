@@ -716,6 +716,10 @@ class CheckerView {
     return this.view(await this.checker.getShorthandAssignmentValueSymbol(node));
   }
 
+  async getPropertyOfType(type, name) {
+    return this.view(await this.checker.getPropertyOfType(type, name));
+  }
+
   // The target of an alias; the checker's unknown symbol has no declarations.
   async getAliasedSymbol(view) {
     let target = this.aliased.get(view);

@@ -20,18 +20,20 @@ from markdown_it import MarkdownIt
 
 from stack_intel import (
     agent_json,
+    cli,
     doc_sync,
     launcher,
     repo_init,
+    repo_shape,
     repo_wiring,
     template_snapshots,
     ts_bridge,
     wiring_json,
 )
-from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel.config import CONFIG_REL, AgentsConfig, parse_config
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
-from stack_intel.repo_files import list_repo_files
+from stack_intel.repo_files import RepoFiles, list_repo_files
 
 L = Launcher()
 NEW = Launcher("3.15")
@@ -1666,3 +1668,98 @@ def test_an_unclosed_block_still_stops_init(
     assert init(repo, "--yes") == 2
     assert "already says" not in capsys.readouterr().out
     assert read(repo, "AGENTS.md") == text
+
+
+# tracked file: the folder init takes for skills, or None
+SKILL_FILES: dict[str, str | None] = {
+    "skills/tidy/SKILL.md": "skills",
+    "plugins/notes/skills/tidy/SKILL.md": "plugins/notes/skills",
+    "my skills/tidy/SKILL.md": "my skills",
+    "skills/group/tidy/SKILL.md": "skills/group",
+    "SKILL.md": None,
+    "tidy/SKILL.md": None,
+    "skills/SKILL.md": None,
+    "skills/tidy/skill.md": None,
+    "skills/tidy/README.md": None,
+    ".claude/skills/tidy/SKILL.md": None,
+    ".agents/skills/tidy/SKILL.md": None,
+    "tool/.hidden/tidy/SKILL.md": None,
+    "tests/fixtures/skills/tidy/SKILL.md": None,
+    "examples/skills/tidy/SKILL.md": None,
+    "vendor/pack/skills/tidy/SKILL.md": None,
+    "node_modules/pack/skills/tidy/SKILL.md": None,
+    "templates/skills/tidy/SKILL.md": None,
+    "docs/skills/tidy/SKILL.md": None,
+    "lib/theirs/skills/tidy/SKILL.md": None,
+}
+
+
+@pytest.mark.parametrize(("rel", "folder"), SKILL_FILES.items(), ids=SKILL_FILES.keys())
+def test_which_folders_hold_skills(rel: str, folder: str | None) -> None:
+    files = RepoFiles(
+        repo_root=Path(),
+        files=frozenset({rel}),
+        tracked=frozenset({rel}),
+        dirs=frozenset(),
+        submodules=frozenset({"lib/theirs"}),
+    )
+    assert repo_shape.skill_folders(files, AgentsConfig()) == ((folder,) if folder else ())
+    assert repo_shape.skill_folders(files, AgentsConfig(skill_dirs=(folder,) if folder else ())) == ()
+
+
+def shown(out: str, first: str, count: int) -> str:
+    lines = [line.strip() for line in out.splitlines()]
+    start = next(index for index, line in enumerate(lines) if line.startswith(first))
+    return "".join(f"{line}\n" for line in lines[start : start + count])
+
+
+def test_a_skill_folder_is_proposed_as_skills(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    skill = "---\nname: tidy\ndescription: Tidy up.\n---\n\nRun [it](../../src/missing.py).\n"
+    repo = repo_with(
+        tmp_path, {"skills/tidy/SKILL.md": skill, "examples/skills/demo/SKILL.md": skill, "scripts/real.py": ""}
+    )
+    out = set_up_twice(repo, capsys, "--yes")
+    config = read(repo, CONFIG_REL)
+    assert "skill_dirs" not in config
+    assert "Not checked as skills: skills/" in flat(out)
+    assert "outside the docs scope: examples/" in flat(out)
+    pasted = config.replace("[agents]\n", "[agents]\n" + shown(out, "skill_dirs", 1))
+    write(repo / CONFIG_REL, f"{pasted}\n{shown(out, '[[docs.rules]]', 4)}")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "src/missing.py" in capsys.readouterr().out
+
+
+def test_skills_the_docs_scope_covers_are_not_proposed(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"skills/tidy/SKILL.md": "x\n", CONFIG_REL: '[docs]\nscope = ["skills/**/*.md"]\n'})
+    assert init(repo, "--yes") == 0
+    assert "Not checked as skills" not in flat(capsys.readouterr().out)
+
+
+def test_a_folder_the_docs_scope_covers_in_part_is_proposed(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = '[docs]\nscope = ["**/README.md", "skills/tidy/**"]\n'
+    files = {"skills/README.md": "x\n", "skills/tidy/SKILL.md": "x\n", "skills/other/SKILL.md": "x\n"}
+    repo = repo_with(tmp_path, {**files, CONFIG_REL: config})
+    assert init(repo, "--yes") == 0
+    assert "Not checked as skills: skills/" in flat(capsys.readouterr().out)
+
+
+def test_a_template_inside_a_skill_is_not_a_skill_folder() -> None:
+    rels = frozenset({"skills/maker/SKILL.md", "skills/maker/assets/start/SKILL.md"})
+    files = RepoFiles(repo_root=Path(), files=rels, tracked=rels, dirs=frozenset())
+    assert repo_shape.skill_folders(files, AgentsConfig()) == ("skills",)
+
+
+def test_a_kept_agents_table_is_told_of_a_skill_folder(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"skills/tidy/SKILL.md": "x\n", CONFIG_REL: "[agents]\n"})
+    assert init(repo, "--yes") == 0
+    out = capsys.readouterr().out
+    assert "Not checked as skills: skills/" in flat(out)
+    assert 'skill_dirs = ["skills"]' in out

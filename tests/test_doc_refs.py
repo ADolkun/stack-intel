@@ -650,7 +650,69 @@ def test_quoted_data_and_call_arguments_are_no_stale_paths(tmp_path: Path, markd
 def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
     files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
     found = refs(build(tmp_path, files), kind="path")
-    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a quoted JSON payload")}
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        'Send `{"method": "tools/list"}` now.',
+        'Send `POST /rpc {"params": {"method": "tools/list"}}` now.',
+        '```sh\ncurl -d @- x <<EOF\n{"method": "tools/list"}\nEOF\n```',
+        '```sh\ncurl -d @- x <<EOF\n{\n  "id": 1,\n  "method": "tools/list"\n}\nEOF\n```',
+        '```bash\necho {"method": "tools/list"}\n```',
+        '```\n{"method": "tools/list"}\n```',
+        '```console\n$ echo {"method": "tools/list"}\n```',
+        '```sh\ncat <<EOF\n{"id": $ID, "n": ${N}, "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"id": "$(uuidgen)", "at": `date +%s`, "method": "tools/list"}\nEOF\n```',
+        '```sh\nRESPONSE=$(curl -s -d @- x <<EOF\n{"method": "tools/list"}\nEOF\n)\n```',
+        '`id=$(rpc {"method": "tools/list"})`',
+        '```sh\nid=`rpc {"method": "tools/list"}`\n```',
+        '```sh\ncat <<EOF\n{"n": ' + "9" * 4400 + ', "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"n": $(jq -n ' + "x" * 4400 + '), "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": {"b": {"c": {"d": {"e": [' + '{"method": "tools/list"}, ' * 3 + "...\nEOF\n```",
+    ],
+    ids=[
+        "span",
+        "span-nested",
+        "heredoc",
+        "heredoc-lines",
+        "unquoted-word",
+        "no-language",
+        "console",
+        "spliced-variable",
+        "spliced-substitution",
+        "heredoc-in-substitution",
+        "substitution-span",
+        "backtick-command",
+        "long-number",
+        "long-substitution",
+        "cut-off-sample",
+    ],
+)
+def test_a_value_in_json_without_shell_quotes_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        'Run `{"a": 1} tools/gone.py`.',
+        'Run `{"a": tools/gone.py}`.',
+        '```sh\ncat <<EOF\n{"a": "$(cat tools/gone.py)"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": "`cat tools/gone.py`"}\nEOF\n```',
+        '```js\n{"main": "tools/gone.py"}\n```',
+        '```sh\ncat <<EOF\n["tools/gone.py"]\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": "$(cat $(ls) tools/gone.py)"}\nEOF\n```',
+    ],
+    ids=["beside", "not-json", "substitution", "backticks", "code-fence", "list", "nested-substitution"],
+)
+def test_a_path_that_unquoted_json_does_not_hold_stays_stale(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert [(r.status, r.target) for r in found if r.status == "missing"] == [("missing", "tools/gone.py")]
 
 
 @pytest.mark.parametrize(
@@ -1443,6 +1505,40 @@ def test_javascript_platform_names_are_never_missing(tmp_path: Path, span: str, 
     if status == "unresolved":
         assert symbol.detail is not None
         assert symbol.detail.startswith("a JavaScript, Web or Node.js global")
+
+
+@pytest.mark.parametrize(
+    ("span", "status"),
+    [
+        ("HTMLParser", "unresolved"),
+        ("ThreadPoolExecutor", "unresolved"),
+        ("asyncio.TaskGroup", "unresolved"),
+        ("IntersectionObserver", "unresolved"),
+        ("GoneParser", "missing"),
+        ("logging.HTMLParser", "missing"),
+        ("GoneWidget.HTMLParser", "missing"),
+        ("<IntersectionObserver />", "missing"),
+    ],
+)
+def test_platform_classes_of_two_words_are_never_missing(tmp_path: Path, span: str, status: str) -> None:
+    assert one(build(tmp_path, {"docs/a.md": f"`{span}`\n"}), "symbol").status == status
+
+
+@pytest.mark.parametrize(
+    ("files", "span"),
+    [
+        ({"frontend/lib/a.ts": "export const a = 1;\n"}, "HTMLParser"),
+        ({"backend/app.py": APP_PY}, "IntersectionObserver"),
+    ],
+)
+def test_platform_classes_count_only_where_the_repository_has_the_language(
+    tmp_path: Path, files: dict[str, str], span: str
+) -> None:
+    repo = make_repo(tmp_path / "repo", {**files, "docs/a.md": f"`{span}`\n"})
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
+    assert _symbol_results(report) == [(span, "missing", NO_DEFINITION)]
 
 
 def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path: Path) -> None:
@@ -4872,3 +4968,142 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
         "## Use\n\n`GET /nope`\n\n# Next\n\n```sh\ncurl https://api.example.org/v1/x\n```\n\n`POST /v1/x`\n"
     )
     assert route_statuses(build(tmp_path, {"docs/a.md": docs})) == {"GET /nope": "missing", "POST /v1/x": "not_checked"}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "gone"),
+    [
+        ("The old `POST /api/members` is gone; listing is unchanged.", 1),
+        ("`POST /api/members` was removed.", 1),
+        ("`POST /api/members` no longer exists.", 1),
+        ("`POST /api/members` does not exist.", 1),
+        ("We removed the old `POST /api/members` endpoint.", 1),
+        ("There is no `POST /api/members`.", 1),
+        ("The old POST /api/members is gone.", 0),
+        ("`POST /api/members` removed in v2.", 1),
+        ("`POST /api/members` endpoint was removed.", 1),
+        ("The `POST /api/members` route no longer exists.", 1),
+        ("There is no longer a `POST /api/members` endpoint.", 1),
+        ("`POST /api/members` was renamed to `POST /api/invites`.", 1),
+        ("`POST /api/members` isn’t served.", 1),
+        ("- `POST /api/members` has been removed.", 1),
+        ("The DELETE `/articles/{id}/nope` endpoint was removed.", 1),
+        ("The old `POST /articles/{id}` is gone.", 1),
+        ("`POST /api/members` adds a member.", 0),
+        ("`POST /api/members` no longer requires a token.", 0),
+        ("`POST /api/members` does not require a token.", 0),
+        ("`POST /api/members` removed members are kept for a day.", 0),
+        ("The token is gone after `POST /api/members`.", 0),
+        ("Removed: nothing. Call `POST /api/members`.", 0),
+        ("Without a token `POST /api/members` answers 401.", 0),
+        ("To remove a member, call DELETE `/articles/{id}/nope`.", 0),
+        ("**DELETE** `/articles/{id}/nope` removes a member.", 0),
+        ("- DELETE `/articles/{id}/nope`", 0),
+        ("### DELETE `/articles/{id}/nope`", 0),
+        ("Delete `/articles/{id}/nope` to remove a member.", 0),
+        ("`POST /api/members` is not available to guests.", 0),
+        ("`POST /api/members` is not available in the sandbox.", 0),
+        ("`POST /api/members` is not available and answers 403 for guests.", 0),
+        ("`POST /api/members` is not available in version 1 clients.", 0),
+        ("`POST /api/members` is no longer available without a token.", 0),
+        ("`POST /api/members` is not served over plain HTTP.", 0),
+        ("`POST /api/members` is removed from the cache after a minute.", 0),
+        ("`POST /api/members` was renamed from `POST /api/old`.", 0),
+        ("There is no `POST /api/members` rate limit.", 0),
+        ("We removed the `POST /api/members` token parameter.", 0),
+        ("Remove the `POST /api/members` cache entry first.", 0),
+        ("The rate limit on `POST /api/members` was removed.", 0),
+        ("The token check for POST /api/members was removed in v2.", 0),
+        ("The `role` field of `POST /api/members` was removed.", 0),
+        ("The cache in front of `POST /api/members` is gone.", 0),
+        ("The member created with `POST /api/members` is deleted.", 0),
+        ("After `POST /api/members`, `member.avatar` is gone.", 0),
+        ("On `POST /api/members`, `member.avatar` is deleted.", 0),
+        ("We kept `POST /api/members` and `POST /api/old` was removed.", 0),
+        ("If `POST /api/members` is not available, the client uses its cache.", 0),
+        ("When `POST /api/members` does not exist, the client falls back.", 0),
+        ("If `POST /api/members` does not exist, the client falls back.", 0),
+        ("- Deleted: `POST /api/members`", 0),
+        ("- Restore deleted: `POST /api/members`", 0),
+        ("To get a member removed: `POST /api/members`.", 0),
+        ("There is no POST /api/members/bulk. Send POST /api/members for each member.", 0),
+        ("There is no POST /api/members. Send POST /api/members for each member.", 0),
+        ("The rate limit on\nPOST /api/members was removed.", 0),
+        ("The client falls back to its cache if\nGET /api/nope is not available.", 0),
+        ("The cache in front of the\nPOST /api/members endpoint is gone.", 0),
+        ("- The rate limit on\n  POST /api/members was removed.", 0),
+        ("The rate limit on\n`POST /api/members` was removed.", 0),
+        ("The limit `x` POST /api/members was removed.", 0),
+        ("`POST /api/members` is not available in v1.", 0),
+        ("`POST /api/members` does not exist in v1 clients.", 0),
+        ("`POST /api/members` was removed in v2 clients only.", 0),
+    ],
+)
+def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, markdown: str, gone: int) -> None:
+    found = [r for r in build(tmp_path, {"docs/a.md": f"{markdown}\n"}).references() if r.kind == "route"]
+    assert {r.status for r in found} <= {"missing", "method_differs", "not_checked"}, found
+    assert sum(r.detail == "the sentence says the route is gone" for r in found) == gone, found
+
+
+@pytest.mark.scaling
+def test_objects_nested_in_one_that_never_closes_are_read_in_linear_time() -> None:
+    import scaling_check
+
+    from stack_intel.doc_rules import json_payloads
+
+    def read(lines: list[str]) -> object:
+        return list(json_payloads(lines, unquoted=True))
+
+    scaling_check.assert_scales_linearly(lambda n: ['{"a":' * n], read, 2_000)
+
+
+@pytest.mark.parametrize("ignore", ["", "*~\n"])
+def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Path, ignore: str) -> None:
+    files = {".gitignore": ignore, "docs/a.md": "[the plan](~/plans/tidy.md)\n"}
+    found = one(build(tmp_path, files), "link")
+    assert (found.status, found.detail) == (
+        "missing",
+        "a ~/ link points outside the repository; GitHub reads this one as docs/~/plans/tidy.md",
+    )
+    assert found.fix == "write the path as a code span, or link a file of the repository by a relative path"
+
+
+@pytest.mark.parametrize(
+    ("doc", "href", "status"),
+    [
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "ok", id="skill"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md#steps", "ok", id="anchor"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin"),
+        pytest.param("plug/commands/c.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin-command"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/gone.md", "missing", id="skill-gone"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/gone.sh", "missing", id="plugin-gone"),
+        pytest.param(
+            "plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md#gone", "anchor_missing", id="anchor-gone"
+        ),
+        pytest.param("plug/skills/s/SKILL.md", "$CLAUDE_SKILL_DIR/pipeline.md", "missing", id="unbraced"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}pipeline.md", "missing", id="no-slash"),
+        pytest.param("plug/skills/s/r.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "not_checked", id="other-file"),
+        pytest.param("plug/commands/c.md", "${CLAUDE_SKILL_DIR}/x.md", "not_checked", id="command"),
+        pytest.param("docs/a.md", "${CLAUDE_PLUGIN_ROOT}/x.sh", "not_checked", id="no-plugin-above"),
+        pytest.param("plug/.claude/skills/p/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/x", "not_checked", id="project-skill"),
+        pytest.param("plug/more/n/commands/c.md", "${CLAUDE_PLUGIN_ROOT}/x", "not_checked", id="no-manifest"),
+        pytest.param("plug/README.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="readme"),
+        pytest.param("plug/docs/a.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="docs"),
+        pytest.param("plug/CLAUDE.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="claude-md"),
+        pytest.param("plug/skills/s/r.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="reference"),
+        pytest.param("plug/agents/a.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin-agent"),
+        pytest.param("plug/skills/o/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/gone.sh", "missing", id="skill-with-agents"),
+    ],
+)
+def test_a_link_through_a_folder_the_agent_fills_in(tmp_path: Path, doc: str, href: str, status: str) -> None:
+    files = {
+        "plug/.claude-plugin/plugin.json": '{"name": "plug"}\n',
+        "plug/scripts/x.sh": "true\n",
+        "plug/skills/s/SKILL.md": "# S\n",
+        "plug/skills/s/pipeline.md": "# Steps\n",
+        "plug/skills/o/agents/openai.yaml": "a: 1\n",
+        "docs/a.md": "# A\n",
+    }
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
+    report = build(tmp_path, files | {doc: f"[x]({href})\n"}, cfg=config)
+    assert [r.status for r in report.references() if r.kind == "link"] == [status]

@@ -384,13 +384,14 @@ def parse_route_text(text: str) -> tuple[str | None, str] | None:
 class RouteMention:
     """``text`` is the mention as written (method word kept), ``method`` canonical.
     ``gated``: the path must start under a route root to be checked, as a bare
-    ``/path`` must (R2).
+    ``/path`` must (R2). ``gone``: its sentence says the route is not there.
     """
 
     text: str
     method: str | None
     path: str
     gated: bool = False
+    gone: bool = False
 
 
 def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention]:
@@ -1083,24 +1084,69 @@ _JSON_WORD = re.compile(
     r"""(?:(?<![^\s=(\[,])|(?<=\s-[A-Za-z]))\$?(?='\s*[\[{])"""
     r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\$\{\w+\}|\$\([^()'"]*\)|\$\w+)+"""
 )
+_OBJECT_START = re.compile(r'\{(?=\s*")')
+# A variable or a command substitution, as a heredoc splices one into the text.
+_SPLICE = re.compile(r"\$\{\w+\}|\$\w+|\$\([^()]*\)|`[^`\n]*`")
+_UNREAD_TIMES = 4
+# A sample cut off several levels deep reads its open levels over again, which a short text must have room for.
+_UNREAD_FLOOR = 100_000
 _SHELL_PIECE = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\$\{\w+\}|\$\([^()'"]*\)|\$\w+)""")
 _EXPANSION = re.compile(r"\$\{\w+\}|\$\([^()]*\)|\$\w+|\\(.)")
 
 
-def json_payloads(lines: Sequence[str]) -> list[list[range]]:
+def json_payloads(lines: Sequence[str], *, unquoted: bool) -> list[list[range]]:
     """For each of ``lines``, the columns that a quoted JSON object or list covers, over several lines as
-    ``curl -d '{`` writes one.
+    ``curl -d '{`` writes one, and with ``unquoted`` those of an object no quotes wrap.
     """
     covered: list[list[range]] = [[] for _ in lines]
     starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
-    for match in _JSON_WORD.finditer("\n".join(lines)):
-        if not _is_json("".join(_piece_value(piece) for piece in _SHELL_PIECE.finditer(match[0]))):
-            continue
-        for begin, end in _data_spans(match[0]):
-            first, last = match.start() + begin, match.start() + end
-            for index in range(bisect_right(starts, first) - 1, bisect_right(starts, last - 1)):
-                covered[index].append(range(first - starts[index], last - starts[index]))
+    text = "\n".join(lines)
+    spans = list(_objects(text)) if unquoted else []
+    for match in _JSON_WORD.finditer(text):
+        if _is_json("".join(_piece_value(piece) for piece in _SHELL_PIECE.finditer(match[0]))):
+            spans += [(match.start() + begin, match.start() + end) for begin, end in _data_spans(match[0])]
+    for first, last in spans:
+        for index in range(bisect_right(starts, first) - 1, bisect_right(starts, last - 1)):
+            covered[index].append(range(first - starts[index], last - starts[index]))
     return covered
+
+
+def _objects(text: str) -> Iterator[tuple[int, int]]:
+    """The parts of ``text`` that a JSON object with a member holds, one no quotes wrap. A value the shell splices in
+    is read as a value of its length; what a command substitution names is left out, since the shell runs it, and so
+    is the whole object of a substitution with parentheses of its own.
+    """
+    read = _SPLICE.sub(lambda found: "1" * len(found[0]), text)
+    # A spliced value becomes digits, more of them than int() takes when it is long.
+    decoder = json.JSONDecoder(parse_int=str)
+    end = unread = 0
+    for match in _OBJECT_START.finditer(read):
+        if match.start() < end:
+            continue
+        try:
+            _, stop = decoder.raw_decode(read, match.start())
+        except json.JSONDecodeError as exc:
+            # Objects nested in one that never closes are each read up to where it fails: a bound keeps that linear.
+            unread += exc.pos - match.start()
+            if unread > max(_UNREAD_TIMES * len(text), _UNREAD_FLOOR):
+                return
+            continue
+        except RecursionError:
+            return
+        end = stop
+        if "$(" in read[match.start() : stop] or "`" in read[match.start() : stop]:
+            continue
+        start = match.start()
+        for run in _SPLICE.finditer(text, match.start(), stop):
+            if run[0].startswith(("$(", "`")):
+                yield start, run.start()
+                start = run.end()
+        yield start, stop
+    # A substitution's command can hold an object of its own, as a heredoc inside `$(…)` does.
+    for run in _SPLICE.finditer(text):
+        if run[0].startswith(("$(", "`")) and _OBJECT_START.search(run[0]):
+            begin = run.start() + (2 if run[0].startswith("$(") else 1)
+            yield from ((begin + first, begin + last) for first, last in _objects(run[0][begin - run.start() : -1]))
 
 
 def _data_spans(word: str) -> Iterator[tuple[int, int]]:

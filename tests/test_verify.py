@@ -284,7 +284,6 @@ UNREAD = [
     "functools.partial(base, q=2)",
     "functools.partial(base, q=10000000000000000000000000000000000000)",
     "other.instance",
-    "Plain",
 ]
 # Endpoints it reads to a `def`, by the file and the line of it.
 READ = {
@@ -293,6 +292,7 @@ READ = {
     "k.__call__": ("main.py", "    def __call__(self):"),
     "other.imported": ("other.py", "def imported():"),
     "decorated": ("main.py", "def decorated():"),
+    "Plain": ("main.py", "class Plain:"),
 }
 WAYS = ['app.add_api_route("/add{n}", {e})', 'app.get("/get{n}")({e})']
 # Other ways to write a registration, by the endpoint the route map names.
@@ -401,6 +401,49 @@ def test_a_route_passes_only_where_its_endpoint_is_defined_or_registered(
         else:
             assert (name, texts[name][live.line - 1]) in READ.values(), live.path
             assert accepted == {live.line}, live.path
+
+
+def test_handler_locations_reads_a_module_once_however_many_routes_it_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    handlers = "".join(f"def h{n}():\n    return {n}\n\n\napp.add_api_route('/r{n}', h{n})\n" for n in range(20))
+    unread = "\n\nclass Held:\n    def __call__(self):\n        return 1\n\n\napp.add_api_route('/held', Held())\n"
+    source = "from fastapi import FastAPI\n\napp = FastAPI()\n" + handlers + unread
+    write(root / "backend" / "service_backend" / "main.py", source)
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+    assert len(subject.model.routes) == 21
+    assert any(found.handler_id.startswith("unresolved:") for found in subject.model.routes)
+    split: list[str] = []
+    read_lines = subject.read_lines
+    monkeypatch.setattr(subject, "read_lines", lambda rel: split.append(rel) or read_lines(rel))
+    parse = code_paths.parse_python
+    parsed: list[str] = []
+    monkeypatch.setattr(code_paths, "parse_python", lambda source: parsed.append(source) or parse(source))
+    assert verify.check_handler_locations(subject).rows == []
+    assert (len(parsed), len(split)) == (1, 1)
+
+
+def test_handler_locations_reads_a_module_in_the_encoding_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    source = "# -*- coding: latin-1 -*-\r\nfrom fastapi import FastAPI\r\n\r\napp = FastAPI()\r\n\r\n\r\n"
+    source += '@app.get("/a")\r\ndef a():\r\n    return "\u00e9"\r\n'
+    (root / "backend" / "service_backend" / "main.py").write_bytes(source.encode("latin-1"))
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+    assert verify.check_handler_locations(subject).rows == []
+
+    (root / "page.tsx").write_bytes('fetch("/a");\n'.encode("utf-16"))
+    assert subject.read_lines("page.tsx")[0] == 'fetch("/a");'
+    (root / "doc.py").write_bytes("# coding: nosuch\ncaf\u00e9\n".encode())
+    assert subject.read_doc_lines("doc.py")[1] == "caf\u00e9"
 
 
 TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"

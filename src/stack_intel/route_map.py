@@ -776,8 +776,12 @@ def compute_routes(
     result = build_routes(model, scan)
     if any(d["kind"] == "frontend_unavailable" for d in result["diagnostics"]):
         return result
-    visible = list_repo_files(repo_root).files
-    return cast("RoutesResult", route_strings.name_orphans(result, repo_root, config, visible).result)
+    # shape_frontend imports this module.
+    from stack_intel.shape_frontend import name_unread
+
+    files = list_repo_files(repo_root)
+    named = route_strings.name_orphans(result, repo_root, config, files.files).result
+    return cast("RoutesResult", name_unread(named, repo_root, config, files))
 
 
 def _fmt_front(side: MatchFrontendSide) -> str:

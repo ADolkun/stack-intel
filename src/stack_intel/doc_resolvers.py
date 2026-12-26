@@ -30,7 +30,7 @@ from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_direct
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.bun_declared import BUN_VERSION_FILES, BunDeclaration, era_of
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import TS_SUFFIXES, directories_of, in_dot_dir, is_under
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, directories_of, in_dot_dir, is_under
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     EMPTY,
@@ -160,6 +160,7 @@ from stack_intel.native_symbols import (
     tracks_rust,
 )
 from stack_intel.package_manifest import Workspaces
+from stack_intel.platform_classes import BROWSER_CLASSES, PYTHON_CLASSES, PYTHON_DOTTED
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
@@ -173,6 +174,9 @@ _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 # A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
 # A bracket holds no `[`, so a run of `[` is scanned once, not once per bracket.
 _OTHER_USER_HOME_RE = re.compile(r"~[A-Za-z_][A-Za-z0-9_.-]*/")
+# The folders Claude Code fills into a path, written only this way.
+_AGENT_FOLDER = re.compile(r"\A\$\{(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\}(?=/|\Z)")
+_PLUGIN_PARTS = ("commands", "skills", "agents", "hooks")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
@@ -804,6 +808,42 @@ def _repo_path(path: str) -> str | None:
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
 
 
+def link_target(doc: str, path_part: str, exists: Callable[[str], bool]) -> str | None:
+    """The repository path a link in ``doc`` reaches: ``""`` the root, None when it escapes it, or starts
+    with a folder the agent fills in that cannot be told. ``exists``: whether the tree holds a path.
+    """
+    if (variable := _AGENT_FOLDER.match(path_part)) is None:
+        base = "" if path_part.startswith("/") else posixpath.dirname(doc)
+    else:
+        # Claude Code fills them into skills, the plugin's folder into its commands and agents too.
+        skill = posixpath.basename(doc) == "SKILL.md"
+        if variable[1] == "CLAUDE_SKILL_DIR":
+            found = posixpath.dirname(doc) if skill else None
+        else:
+            found = _plugin_root(doc, exists)
+            if found is not None and not skill:
+                below = posixpath.relpath(doc, found or ".").split("/")[0]
+                found = found if below in ("commands", "agents") else None
+        if found is None:
+            return None
+        base, path_part = found, path_part[variable.end() :]
+    return _repo_path(posixpath.join(base, path_part.lstrip("/")))
+
+
+def _plugin_root(doc: str, exists: Callable[[str], bool]) -> str | None:
+    """The nearest folder above ``doc`` with a plugin manifest; None past a folder laid out as a plugin
+    without one, which may be the plugin's own, or a project's ``.claude``.
+    """
+    folder = posixpath.dirname(doc)
+    # A skill's own folder may hold `agents/` or `hooks/` without being laid out as a plugin.
+    own = folder if posixpath.basename(doc) == "SKILL.md" else None
+    while not exists(posixpath.join(folder, ".claude-plugin/plugin.json")):
+        if not folder or (folder != own and any(exists(posixpath.join(folder, part)) for part in _PLUGIN_PARTS)):
+            return None
+        folder = posixpath.dirname(folder)
+    return folder
+
+
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
 
 
@@ -834,8 +874,7 @@ class LinkResolver:
         """The repository path a link reaches; ``""`` is the repository root
         (``/``, or ``../`` from a top-level directory), None when it escapes.
         """
-        joined = posixpath.join("" if path_part.startswith("/") else posixpath.dirname(doc), path_part.lstrip("/"))
-        return _repo_path(joined)
+        return link_target(doc, path_part, lambda rel: rel in self.ctx.repo.files or self._is_dir(rel))
 
     def _is_dir(self, target: str) -> bool:
         return target == "" or target in self.ctx.repo.dirs
@@ -873,6 +912,9 @@ class LinkResolver:
             draft.target = doc
             return self.anchor(draft, doc, fragment, plain=_is_plain_view(raw_path)) if has_fragment else draft
         target = self._resolve_href(doc, path_part)
+        if target is None and _AGENT_FOLDER.match(path_part):
+            why = "a folder the agent fills in, which could not be told from the files here"
+            return draft.set("not_checked", why, checked=False)
         if target is None:
             # GitHub resolves a README's links against /<owner>/<repo>/blob/<branch>/, so a climb above
             # the root reaches the repository's own pages (`../../actions`, `../../issues`).
@@ -881,6 +923,10 @@ class LinkResolver:
         is_dir = self._is_dir(target)
         if not (is_dir or (target in self.ctx.repo.files and not path_part.endswith("/"))):
             missed = mark_missing(self.ctx, draft, [target], f"{target} does not exist")
+            if missed.status == "missing" and path_part.startswith("~/"):
+                missed.set("missing", f"a ~/ link points outside the repository; GitHub reads this one as {target}")
+                # ``~`` ends in ``~``, so the usual ``*~`` rule of a .gitignore would excuse every such link.
+                missed.pending = ()
             linked = through_directory_link(self.ctx.repo, target, directory=path_part.endswith("/"))
             if missed.status == "missing" and linked is not None:
                 symlink, found = linked
@@ -1092,7 +1138,7 @@ class PathResolver:
                         offset + start + max(word.find(token), 0) in r for r in payload
                     ):
                         draft.pending = ()
-                        draft.set("not_checked", "a value in a quoted JSON payload", checked=False)
+                        draft.set("not_checked", "a value in a JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
                     elif draft.status in BROKEN_STATUSES:
@@ -2217,6 +2263,8 @@ class RouteResolver:
         """
         draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
         ctx = self.ctx
+        if mention.gone and draft.status in BROKEN_STATUSES:
+            return draft.set("not_checked", "the sentence says the route is gone", checked=False)
         if draft.status not in BROKEN_STATUSES or not (
             ctx.untracked_routes or ctx.untracked_unmounted or ctx.untracked_pages
         ):
@@ -2735,8 +2783,10 @@ class SymbolResolver:
         remotes: RemotesReader = frozenset,
         sites: SiteReader = _no_site,
         untracked_words: UntrackedWordsReader = lambda: MappingProxyType({}),
+        once_defined: Callable[[str], bool] = lambda _name: False,
     ) -> None:
         self.ctx = ctx
+        self.once_defined = once_defined
         self.untracked_words = untracked_words
         self._with_untracked: SymbolResolver | None = None
         self.words = words
@@ -2802,6 +2852,7 @@ class SymbolResolver:
                 facts=self.facts,
                 remotes=self.remotes,
                 sites=self.sites,
+                once_defined=self.once_defined,
             )
         seen = self._with_untracked._symbol(doc, mention, line, context, lead, trail, span)
         if seen.status in BROKEN_STATUSES:
@@ -2995,7 +3046,7 @@ class SymbolResolver:
                 return served
             found = self._scope_pages.get(_page_stem(path.strip("/")), ())
             return list(found) if len(found) == 1 else []
-        target = _repo_path(posixpath.join(posixpath.dirname(doc), path))
+        target = link_target(doc, path, lambda rel: rel in self.ctx.repo.files or rel in self.ctx.repo.dirs)
         if not target:
             return self._site_page(doc, path)
         files = self.ctx.repo.files
@@ -3019,6 +3070,33 @@ class SymbolResolver:
     @functools.cached_property
     def _javascript(self) -> bool:
         return bool(self.ctx.manifest_dirs) or any(rel.endswith(TS_SUFFIXES) for rel in self.ctx.repo.tracked)
+
+    @functools.cached_property
+    def _python(self) -> bool:
+        return any(rel.endswith(PY_SUFFIXES) for rel in self.ctx.repo.tracked)
+
+    def _platform_class(self, mention: SymbolMention) -> bool:
+        """A class Python's standard library or a browser has, bare or, for Python, under its module, that
+        is not this repository's own.
+        """
+        parts = mention.parts
+        if mention.jsx:
+            return False
+        if len(parts) == 1:
+            found = (self._python and parts[0] in PYTHON_CLASSES) or (self._javascript and parts[0] in BROWSER_CLASSES)
+            return found and not self.once_defined(parts[0])
+        if not (self._python and ".".join(parts) in PYTHON_DOTTED):
+            return False
+        # The full name means Python's class, unless the repository has a module of its own by that name.
+        return parts[0] not in self._python_names or not self.once_defined(parts[-1])
+
+    @functools.cached_property
+    def _python_names(self) -> set[str]:
+        """The names an import could find a module or package of this repository under."""
+        paths = (
+            rel.removesuffix(".py").removesuffix(".pyi") for rel in self.ctx.repo.tracked if rel.endswith(PY_SUFFIXES)
+        )
+        return {part for path in paths for part in path.split("/")}
 
     def _platform(self, mention: SymbolMention) -> bool:
         """A JavaScript global, or a member of a global or Node.js core module whose members the
@@ -3225,6 +3303,8 @@ class SymbolResolver:
             )
         if self._platform(mention):
             return draft.set("unresolved", _PLATFORM, checked=False)
+        if self._platform_class(mention):
+            return draft.set("unresolved", "a class of Python's standard library or of the browser", checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
         # No submodule exemption: backend code imports and names what it uses

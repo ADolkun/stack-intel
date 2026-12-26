@@ -12,13 +12,14 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, override
 
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 
-from stack_intel import cli, doc_impact, doc_impact_facts, git_history, ts_bridge
+from stack_intel import cli, doc_impact, doc_impact_facts, git_history, hooks, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import load_config
 
@@ -311,6 +312,75 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize(
+    ("file", "source", "name"),
+    [
+        pytest.param("backend/svc/groups.py", "class TaskGroup:\n    pass\n", "TaskGroup", id="class"),
+        pytest.param("backend/svc/groups.py", 'EventType = Literal["a", "b"]\n', "EventType", id="alias"),
+        pytest.param("backend/svc/groups.py", 'FileType = {"a": 1}\n', "FileType", id="constant"),
+    ],
+)
+def test_a_removed_definition_is_broken_although_the_platform_has_one_of_its_name(
+    repo: Path, run: Run, file: str, source: str, name: str, *, committed: bool
+) -> None:
+    _put(repo, file, source)
+    _put(repo, "docs/groups.md", f"`{name}` runs the jobs.\n")
+    _commit(repo)
+    _put(repo, file, "")
+    if committed:
+        _commit(repo)
+    _, out, _ = run("--base", "HEAD~1") if committed else run()
+    assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+
+
+@pytest.mark.parametrize("setting", ["grep.lineNumber", "grep.column", "color.grep", "color.ui"])
+def test_a_git_setting_does_not_hide_the_definition_head_holds(repo: Path, run: Run, setting: str) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs, not `asyncio.TaskGroup`.\n")
+    _commit(repo)
+    _git(repo, "config", setting, "always" if setting.startswith("color.") else "true")
+    _put(repo, "backend/svc/groups.py", "")
+    broken = [line for line in _lines(run()[1]) if ": broken: " in line]
+    assert [line.split(": ")[2].split()[0] for line in broken] == ["`TaskGroup`"], broken
+
+
+def test_a_removed_typescript_constant_is_not_excused_by_the_platform_class_of_its_name(repo: Path) -> None:
+    _put(repo, "web/files.ts", "export const FileType = { a: 1 } as const\n")
+    _put(repo, "docs/files.md", "`FileType` lists the kinds.\n")
+    _commit(repo)
+    _put(repo, "web/files.ts", "")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
+def test_a_platform_class_by_its_full_name_is_not_the_repository_s_removed_one(repo: Path) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "The jobs run in `asyncio.TaskGroup`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _commit(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
+
+
+def test_a_comment_naming_a_platform_class_declares_nothing(repo: Path) -> None:
+    _put(repo, "backend/svc/parse.py", "# We do not subclass HTMLParser here.\n")
+    _put(repo, "docs/parse.md", "Pages are read with `HTMLParser`.\n")
+    _commit(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
+
+
+def test_an_untracked_file_does_not_excuse_a_committed_removal_of_a_platform_named_class(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _commit(repo)
+    _put(repo, "backend/svc/scratch.py", "def helper():\n    return 1\n")
+    _, out, _ = run("--base", "HEAD~1")
+    assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
 def test_a_changed_route_method_flags_no_doc_that_only_names_the_handler(repo: Path, run: Run) -> None:
     _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
     _put(repo, "docs/url.md", "`/api/printers/{id}/test`\n")
@@ -407,73 +477,316 @@ def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run:
     assert code == 1
 
 
-@pytest.mark.parametrize("renamed_before", [False, True])
-def test_the_docs_check_names_a_rename_not_committed_yet(
-    repo: Path, capsys: pytest.CaptureFixture[str], *, renamed_before: bool
+@pytest.mark.parametrize(
+    ("doc", "text"),
+    [
+        (".claude/skills/jobs/SKILL.md", "Use `TaskGroup` for jobs.\n"),
+        ("docs/groups.md", "[`TaskGroup`](https://docs.python.org/3/library/asyncio-task.html)\n"),
+        ("docs/groups.md", "```python\nclass TaskGroup: ...\n```\n\n`TaskGroup` runs.\n"),
+    ],
+    ids=["skill", "linked", "declared"],
+)
+def test_a_platform_named_mention_the_docs_check_excuses_is_not_broken(
+    repo: Path, run: Run, doc: str, text: str
 ) -> None:
-    _put(repo, "app/rules.py", "def rules():\n    return 1\n")
-    _put(repo, "docs/billing.md", "Rules live in `app/rules.py`.\n")
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, doc, text)
     _commit(repo)
-    held = "app/rules.py"
-    if renamed_before:
-        _git(repo, "mv", held, "app/terms.py")
-        _commit(repo)
-        held = "app/terms.py"
-    _git(repo, "mv", held, "app/limits.py")
-    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
-    assert "Fix: renamed to app/limits.py, not committed yet; point the mention at app/limits.py" in (
-        capsys.readouterr().out
-    )
+    _put(repo, "backend/svc/groups.py", "")
+    _, out, _ = run()
+    assert not any(line.startswith(f"{doc}:") and ": broken: " in line for line in _lines(out)), out
 
 
-def test_a_staged_move_of_files_with_the_same_content_names_no_new_path(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    for package in ("p", "q"):
-        _put(repo, f"app/{package}/__init__.py", '"""Package."""\n')
-        _put(repo, f"app/{package}/{package}.py", f"def {package}():\n    return 1\n")
-    _put(repo, "docs/packages.md", "See `app/p/__init__.py` and `app/q/__init__.py`.\n")
-    _commit(repo)
-    _git(repo, "mv", "app/p", "app/z")
-    _git(repo, "mv", "app/q", "app/y")
-    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
-    out = capsys.readouterr().out
-    assert "not committed yet" not in out, out
-    assert "restore app/p/__init__.py" in out, out
+AUTH = """\
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.post("/reset")
+def reset():
+    return 1
+"""
+GONE = AUTH.replace('@router.post("/reset")\n', "")
+RENAMED = AUTH.replace('"/reset"', '"/reset-confirm"')
+WIRED = """\
+from fastapi import APIRouter, FastAPI
+from vendor_auth import library
+
+from svc import auth
+
+app = FastAPI()
+app.include_router(library.router(), prefix="/api/auth")
+app.include_router(auth.router, prefix="/api/auth")
+"""
+READ = WIRED.replace('app.include_router(library.router(), prefix="/api/auth")\n', "")
+CALLED = WIRED.replace('app.include_router(library.router(), prefix="/api/auth")\n', "library.wire(app)\n")
+MOUNTED = WIRED.replace("include_router(library.router(), prefix=", "mount(path=").replace(
+    'path="/api/auth")', 'path="/api/auth", app=library.site)'
+)
+LOWER = WIRED.replace("app = FastAPI()\n", "# Sessions.\n\n\napp = FastAPI()\n")
+MOVED = WIRED.replace(
+    "app.include_router(auth.router",
+    'app.include_router(tokens.router, prefix="/api/auth")\napp.include_router(auth.router',
+).replace("from svc import auth", "from svc import auth, tokens")
+BOTH = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
+FULL = AUTH.replace('"/reset"', '"/api/auth/reset"')
+INCLUDED = WIRED.replace(
+    'app.include_router(auth.router, prefix="/api/auth")\n',
+    'app.include_router(auth.router, prefix="/api/auth")\napp.include_router(tokens.router)\n',
+).replace("from svc import auth", "from svc import auth, tokens")
+WIRE = CALLED.replace("library.wire(app)", 'library.wire(app, features=["login"])')
+OWN = (
+    WIRED.replace("app = FastAPI()\n", 'app = FastAPI()\nsecure = APIRouter(prefix="/api/auth")\n')
+    + 'app.include_router(library.limited(secure))\n\n\n@app.post("/api/auth/reset")\ndef own_reset():\n    return 1\n'
+)
+VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = library.router()\n").replace(
+    "library.router(), prefix", "sessions, prefix"
+)
 
 
 @pytest.mark.parametrize(
-    ("edited", "fix"),
+    ("base", "head", "broken"),
     [
+        pytest.param({"main": WIRED}, {"auth": RENAMED}, True, id="renamed"),
+        pytest.param({"main": WIRED}, {"auth": GONE}, True, id="removed"),
+        pytest.param({"main": CALLED}, {"auth": RENAMED}, True, id="opaque-call"),
+        pytest.param({"main": WIRED}, {"main": LOWER, "auth": RENAMED}, True, id="two-modules-edited"),
         pytest.param(
-            "".join(f"LINE_{i} = {i}\n" for i in range(9)) + "LINE_9 = 0\n",
-            "possibly renamed to app/limits.py, not committed yet (",
-            id="edited",
+            {"main": WIRED},
+            {
+                "main": WIRED.replace('prefix="/api/auth")\n', 'prefix="/api/session")\n').replace(
+                    'library.router(), prefix="/api/session"', 'library.router(), prefix="/api/auth"'
+                )
+            },
+            True,
+            id="own-prefix-changed-beside-the-unread-include",
+        ),
+        pytest.param({"main": MOUNTED}, {"auth": RENAMED}, False, id="mount"),
+        pytest.param({"main": READ}, {"main": WIRED, "auth": RENAMED}, False, id="include-added"),
+        pytest.param(
+            {"main": WIRED},
+            {"main": WIRED.replace("library.router()", "library.router(tokens=True)"), "auth": RENAMED},
+            False,
+            id="include-reworded",
         ),
         pytest.param(
-            "".join(f"LINE_{i} = {i}\n" for i in reversed(range(10))),
-            "possibly renamed to app/limits.py, not committed yet (99% similar)",
-            id="reordered",
+            {"main": READ},
+            {"main": READ.replace("auth.router", "library.router()")},
+            False,
+            id="include-stops-resolving",
         ),
-        pytest.param(None, "remove the mention, or restore app/rules.py", id="deleted"),
+        pytest.param({"main": WIRED}, {"main": MOVED, "auth": GONE, "tokens": AUTH}, False, id="moved-to-a-file"),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": AUTH.replace('@router.post("/reset")', '@router.api_route("/reset", methods=["POST"])')},
+            False,
+            id="api-route-form",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE + 'router.add_api_route("/reset", reset, methods=["POST"])\n'},
+            False,
+            id="add-api-route-form",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {
+                "main": WIRED.replace('auth.router, prefix="/api/auth"', 'auth.router, prefix="/api"'),
+                "auth": AUTH.replace('"/reset"', '"/auth/reset"'),
+            },
+            False,
+            id="prefix-moved-into-the-path",
+        ),
+        pytest.param(
+            {"main": INCLUDED}, {"auth": GONE, "tokens": FULL}, False, id="moved-to-a-handler-in-another-file"
+        ),
+        pytest.param(
+            {"main": WIRED}, {"main": INCLUDED, "auth": GONE, "moved": FULL}, False, id="moved-to-an-untracked-file"
+        ),
+        pytest.param(
+            {"main": WIRED, "auth": AUTH + '\n\n@router.post("/{action}")\ndef act(action: str):\n    return 2\n'},
+            {"auth": GONE + '\n\n@router.post("/{action}")\ndef act(action: str):\n    return 2\n'},
+            False,
+            id="a-parameter-route-still-fits",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"main": WIRED + 'app.mount("/api/auth", library.site)\n', "auth": GONE},
+            False,
+            id="mount-added",
+        ),
+        pytest.param(
+            {"main": WIRED.replace('library.router(), prefix="/api/auth"', 'library.router(), prefix="/api/v2"')},
+            {"main": WIRED, "auth": GONE},
+            False,
+            id="unread-include-moved-onto-the-path",
+        ),
+        pytest.param(
+            {"main": WIRE},
+            {"main": WIRE.replace('["login"]', '["login", "reset"]'), "auth": GONE},
+            False,
+            id="unread-call-arguments-changed",
+        ),
+        pytest.param(
+            {"main": WIRED, "wiring": "FEATURES = [1]\n"},
+            {"wiring": "FEATURES = [1, 2]\n", "auth": GONE},
+            True,
+            id="settings-in-another-file",
+        ),
+        pytest.param(
+            {"main": INCLUDED},
+            {
+                "auth": GONE,
+                "tokens": 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/api/auth/reset")\n'
+                '\n\n@router.post("")\ndef reset():\n    return 1\n',
+            },
+            False,
+            id="moved-to-an-empty-path",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../pyproject.toml": '[project]\nname = "x"\n'},
+            True,
+            id="dependency-file-changed",
+        ),
+        pytest.param(
+            {"main": OWN, "auth": GONE},
+            {"main": OWN.replace('"/api/auth/reset")', '"/api/auth/again")')},
+            True,
+            id="repathed-on-the-app",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../tests/test_auth.py": "AUTH = 1\n", "../web/api.ts": "export {};\n"},
+            True,
+            id="tests-and-frontend-changed",
+        ),
     ],
 )
-def test_the_fix_of_a_staged_change_says_only_what_git_shows(
-    repo: Path, capsys: pytest.CaptureFixture[str], edited: str | None, fix: str
+def test_a_removed_route_under_an_unread_router(
+    repo: Path, run: Run, base: dict[str, str], head: dict[str, str], *, broken: bool
 ) -> None:
-    _put(repo, "app/rules.py", "".join(f"LINE_{i} = {i}\n" for i in range(10)))
-    _put(repo, "app/other.py", "OTHER = 1\n")
-    _put(repo, "docs/billing.md", "Rules live in `app/rules.py`.\n")
+    for name, text in {"auth": AUTH, "tokens": BOTH, **base}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
     _commit(repo)
-    if edited is None:
-        _git(repo, "rm", "-q", "app/rules.py")
+    for name, text in head.items():
+        _put(repo, f"backend/{name[3:]}" if name[0] == "." else f"backend/svc/{name}.py", text)
+    _, out, _ = run()
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
+
+
+def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_about(repo: Path) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": WIRED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    config, head = _analysis(repo)
+    asked = [git_history.FileChange("M", "backend/svc/auth.py")]
+    broken = doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).impacts
+    assert [impact.cls for impact in broken] == ["broken"]
+    _put(repo, "backend/svc/moved.py", AUTH)
+    assert doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).silent
+
+
+@pytest.mark.parametrize(
+    ("new_file", "reported"),
+    [
+        pytest.param(FULL.replace("def reset", "def request_reset"), False, id="literal-path"),
+        pytest.param('@router.post("")\ndef create():\n    return 1\n', False, id="empty-path"),
+        pytest.param("@router.post(PATH)\ndef create():\n    return 1\n", False, id="constant-path"),
+        pytest.param('api.add_api_route("", create)\n', False, id="add-api-route"),
+        pytest.param("def half_typed(:\n", False, id="syntax-error"),
+        pytest.param("def helper():\n    return 1\n", True, id="no-route"),
+    ],
+)
+def test_a_removed_route_an_untracked_file_may_declare_is_not_broken(
+    repo: Path, run: Run, new_file: str, *, reported: bool
+) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    session = {"session_id": "s1", "cwd": str(repo)}
+    hooks.respond("session-start", session | {"hook_event_name": "SessionStart", "source": "startup"})
+    _put(repo, "backend/svc/auth.py", GONE)
+    _put(repo, "backend/svc/moved.py", new_file)
+    assert any(": broken: " in line for line in _lines(run()[1])) is reported
+    stopped = hooks.respond("stop", session | {"hook_event_name": "Stop", "stop_hook_active": False})
+    assert ("POST /api/auth/reset" in str(stopped)) is reported
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("locked", "reported"),
+    [pytest.param(True, False, id="unreadable"), pytest.param(False, True, id="editor-lock-link")],
+)
+def test_an_untracked_path_that_cannot_be_read_does_not_end_the_report(
+    repo: Path, run: Run, *, locked: bool, reported: bool
+) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    if locked:
+        _put(repo, "backend/svc/moved.py", "def helper():\n    return 1\n")
+        (repo / "backend/svc/moved.py").chmod(0)
     else:
-        _git(repo, "mv", "app/rules.py", "app/limits.py")
-        _put(repo, "app/limits.py", edited)
-        _git(repo, "add", "app/limits.py")
-    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
-    out = capsys.readouterr().out
-    assert fix in out, out
+        (repo / "backend/svc/.#auth.py").symlink_to("someone@host.1234")
+    assert any(": broken: " in line for line in _lines(run()[1])) is reported
+
+
+@pytest.mark.os_dependent
+def test_a_page_mention_is_not_broken_because_the_pages_could_not_be_read(repo: Path, run: Run) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, ".stack-intel/config.toml", FRONTEND_CONFIG + '\n[frontend.pages]\nkind = "next-app"\n')
+    _put(repo, "web/tsconfig.json", "{}\n")
+    _put(repo, "web/routes/settings/page.tsx", "export default function Settings() { return null }\n")
+    (repo / "web/app").symlink_to("routes")
+    _put(repo, "docs/auth.md", "The call is `POST /api/auth/reset`.\n\nThe page is `/api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    broken = [line for line in _lines(run()[1]) if ": broken: " in line]
+    assert [line.split(":")[1] for line in broken] == ["1"], broken
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(("rm", "-q", "skills/s/pipeline.md"), id="deleted"),
+        pytest.param(("mv", "skills/s/pipeline.md", "skills/s/flow.md"), id="renamed"),
+        pytest.param(None, id="heading-removed"),
+        pytest.param(("mv", "skills/s/SKILL.md", "skills/t/SKILL.md"), id="doc-moved"),
+    ],
+)
+def test_a_break_of_a_link_through_the_skill_folder_is_listed(
+    repo: Path, run: Run, change: tuple[str, ...] | None
+) -> None:
+    _put(repo, "skills/s/SKILL.md", "---\nname: s\n---\n[steps](${CLAUDE_SKILL_DIR}/pipeline.md#steps)\n")
+    _put(repo, "skills/s/pipeline.md", "## Steps\n\nRun them in order, one after another.\n")
+    _put(repo, "skills/t/other.md", "Other.\n")
+    _put(repo, ".stack-intel/config.toml", CONFIG.replace("scope = [", 'scope = ["skills/**", '))
+    _commit(repo)
+    if change is None:
+        _put(repo, "skills/s/pipeline.md", "Run them in order, one after another.\n")
+        _git(repo, "add", "-A")
+    else:
+        _git(repo, *change)
+    _, out, _ = run("--staged")
+    assert any(": broken: " in line and "SKILL.md" in line for line in _lines(out)), out
+
+
+def test_a_link_to_a_name_that_holds_a_percent_sign_is_read_once(repo: Path, run: Run) -> None:
+    _put(repo, "docs/a%20b.md", "A.\n")
+    _put(repo, "docs/i.md", "See `a%20b.md` and [a](a%2520b.md).\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "docs/a%20b.md")
+    _, out, _ = run("--staged")
+    assert any(line.startswith("docs/i.md:1: broken: a%20b.md") for line in _lines(out)), out
 
 
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
@@ -1685,3 +1998,126 @@ def test_a_route_change_under_an_app_that_does_not_resolve_is_not_silent(repo: P
     assert err.count("backend/svc/main.py") == 1
     note = json.loads(run("--base", "HEAD", "--json")[1])["limitations"][0]
     assert (note["file"], "backend/svc/main.py" in note["message"]) == ("backend/svc/main.py", False)
+
+
+def _moved(repo: Path, name: str, *, staged: bool) -> None:
+    moved = name.replace(".py", "_new.py")
+    if staged:
+        _git(repo, "mv", name, moved)
+    else:
+        (repo / name).rename(repo / moved)
+    path = repo / moved
+    path.write_text(path.read_text(encoding="utf-8") + "\n\ndef more():\n    return 2\n", encoding="utf-8")
+
+
+_PART = "def one():\n    return 1\n\n\ndef two():\n    return 2\n\n\ndef three():\n    return 3\n"
+
+# Each kind of change: the file of a number, what it holds, and what is done to it.
+_KINDS: dict[str, tuple[str, str, Callable[[Path, str], object]]] = {
+    "modify": ("backend/svc/part{}.py", _PART, lambda repo, name: _put(repo, name, _PART + "X = 1\n")),
+    "delete": ("backend/svc/part{}.py", _PART, lambda repo, name: (repo / name).unlink()),
+    "git-mv": ("backend/svc/part{}.py", _PART, partial(_moved, staged=True)),
+    "mv": ("backend/svc/part{}.py", _PART, partial(_moved, staged=False)),
+    "makefile": ("part{}/Makefile", "build:\n\ttrue\n\nlint:\n\ttrue\n", lambda r, n: _put(r, n, "build:\n\ttrue\n")),
+    "cargo": (
+        "part{}/Cargo.toml",
+        '[package]\nname = "part"\n',
+        lambda repo, name: _put(repo, name, '[package]\nname = "other"\n'),
+    ),
+    "rust": ("part{}/src/bin/tool.rs", "fn main() {{}}\n", lambda repo, name: (repo / name).unlink()),
+}
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_git_starts_do_not_grow_with_the_changed_files(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    pattern, held, change = _KINDS[kind]
+    names = [pattern.format(number) for number in range(4)]
+    for name in names:
+        _put(repo, name, held)
+    _put(repo, "docs/run.md", "".join(f"Run `make -C part{number} lint`.\n" for number in range(4)))
+    _commit(repo, "parts")
+
+    def starts(changed: int) -> list[str]:
+        _git(repo, "reset", "-q", "--hard")
+        _git(repo, "clean", "-qfd")
+        for name in names[:changed]:
+            change(repo, name)
+        trace = tmp_path / f"trace-{changed}"
+        monkeypatch.setenv("GIT_TRACE", str(trace))
+        code, _, err = run("--base", "HEAD")
+        monkeypatch.delenv("GIT_TRACE")
+        assert code == 0, err
+        return sorted(re.findall(r"trace: built-in: git (\S+)", trace.read_text(encoding="utf-8")))
+
+    assert starts(4) == starts(1)
+
+
+@pytest.mark.parametrize("renamed_before", [False, True])
+def test_the_docs_check_names_a_rename_not_committed_yet(
+    repo: Path, capsys: pytest.CaptureFixture[str], *, renamed_before: bool
+) -> None:
+    _put(repo, "app/rules.py", "def rules():\n    return 1\n")
+    _put(repo, "docs/billing.md", "Rules live in `app/rules.py`.\n")
+    _commit(repo)
+    held = "app/rules.py"
+    if renamed_before:
+        _git(repo, "mv", held, "app/terms.py")
+        _commit(repo)
+        held = "app/terms.py"
+    _git(repo, "mv", held, "app/limits.py")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "Fix: renamed to app/limits.py, not committed yet; point the mention at app/limits.py" in (
+        capsys.readouterr().out
+    )
+
+
+def test_a_staged_move_of_files_with_the_same_content_names_no_new_path(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for package in ("p", "q"):
+        _put(repo, f"app/{package}/__init__.py", '"""Package."""\n')
+        _put(repo, f"app/{package}/{package}.py", f"def {package}():\n    return 1\n")
+    _put(repo, "docs/packages.md", "See `app/p/__init__.py` and `app/q/__init__.py`.\n")
+    _commit(repo)
+    _git(repo, "mv", "app/p", "app/z")
+    _git(repo, "mv", "app/q", "app/y")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "not committed yet" not in out, out
+    assert "restore app/p/__init__.py" in out, out
+
+
+@pytest.mark.parametrize(
+    ("edited", "fix"),
+    [
+        pytest.param(
+            "".join(f"LINE_{i} = {i}\n" for i in range(9)) + "LINE_9 = 0\n",
+            "possibly renamed to app/limits.py, not committed yet (",
+            id="edited",
+        ),
+        pytest.param(
+            "".join(f"LINE_{i} = {i}\n" for i in reversed(range(10))),
+            "possibly renamed to app/limits.py, not committed yet (99% similar)",
+            id="reordered",
+        ),
+        pytest.param(None, "remove the mention, or restore app/rules.py", id="deleted"),
+    ],
+)
+def test_the_fix_of_a_staged_change_says_only_what_git_shows(
+    repo: Path, capsys: pytest.CaptureFixture[str], edited: str | None, fix: str
+) -> None:
+    _put(repo, "app/rules.py", "".join(f"LINE_{i} = {i}\n" for i in range(10)))
+    _put(repo, "app/other.py", "OTHER = 1\n")
+    _put(repo, "docs/billing.md", "Rules live in `app/rules.py`.\n")
+    _commit(repo)
+    if edited is None:
+        _git(repo, "rm", "-q", "app/rules.py")
+    else:
+        _git(repo, "mv", "app/rules.py", "app/limits.py")
+        _put(repo, "app/limits.py", edited)
+        _git(repo, "add", "app/limits.py")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert fix in out, out

@@ -97,6 +97,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "analysis counts may be moved or removed"
     ),
     "asgi_mount": "mount() of a non-FastAPI ASGI app; its routes are not analyzed",
+    "unread_caller": (
+        "scripts or templates outside frontend.root are not read, so a route with no caller may be called from one "
+        "of them; the message names them"
+    ),
     "router_include_cycle": "routers include each other in a cycle; the edge closing the cycle is cut",
     "unsupported_route_registration": (
         "a Starlette-level route registration (route, add_route, websocket_route, add_websocket_route) or host"

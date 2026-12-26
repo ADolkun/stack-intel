@@ -1,0 +1,23 @@
+# A closed pull request's CI stops: this run joins the group of ci.yml's run for the pull request, so GitHub cancels
+# that one. Its job is always skipped, so it takes no machine and reports no check a ruleset asks for. Kept out of
+# ci.yml, where a `closed` run would skip jobs that bear required names, and a skipped one counts as passed.
+name: Closed pull request
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: CI-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    name: cancel CI
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: exit 0

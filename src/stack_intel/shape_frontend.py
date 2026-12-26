@@ -43,7 +43,17 @@ from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
-from stack_intel import app_routes, code_paths, config_text, provision, queries, route_map, ts_bridge
+from stack_intel import (
+    app_routes,
+    code_paths,
+    config_text,
+    problems,
+    provision,
+    queries,
+    route_map,
+    route_strings,
+    ts_bridge,
+)
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
@@ -65,7 +75,10 @@ from stack_intel.result_types import MatchRow
 from stack_intel.shape_backend import app_problem
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from stack_intel.app_routes import CapturedApp
+    from stack_intel.repo_files import RepoFiles
     from stack_intel.repo_shape import Row, Survey
 
 LABEL = "frontend"
@@ -84,14 +97,18 @@ _TOOL_CONFIG = re.compile(r"\.config\.[mc]?[jt]s$")
 _TOOLING = re.compile(r"\.d\.[mc]?ts$|\.config\.[mc]?ts$")
 _PAGE_FILE = re.compile(r"(?:^|/)page\.(?:tsx|ts|jsx|js)$")
 # A TypeScript project here is an example, a script or vendored code, not the repository's frontend.
-_AUXILIARY_DIRS = NOT_RUN_DIRS | {"scripts", "script", "tools", "tool"}
+_TOOL_DIRS = frozenset({"scripts", "script", "tools", "tool"})
+_AUXILIARY_DIRS = NOT_RUN_DIRS | _TOOL_DIRS
+_SERVED_DIRS = frozenset({"static", "templates", "public"})
 _SOLUTION_APP = "tsconfig.app.json"
 _PROXY_NOTE = "a dev proxy or gateway may rewrite the path"
 # A backend gap (a library-built router) leaves every call with no route unconfirmed, so a wrong base_path would
 # pass as unconfirmed calls alone; most of a client's calls that fetch no public file must still match exactly.
 _EXACT_SHARE = 0.9
+NEEDS_BACKEND = "init proposes clients only beside a proven [backend]"
 _UI_PACKAGES = frozenset(
     {"react", "react-dom", "vue", "svelte", "solid-js", "preact", "next", "nuxt", "vite", "astro", "@angular/core"}
+    | {"lit", "ember-source", "mithril", "@builder.io/qwik", "@stencil/core"}
 )
 _UI_PREFIXES = ("@remix-run/", "@sveltejs/")
 # Frameworks that serve ``public/`` at the site root.
@@ -146,6 +163,8 @@ _VITE_VALUE_OPTIONS = frozenset({"--mode", "-m", "--base", "--logLevel", "-l", "
 _VITE_SCHEMA = 1
 _TEMPLATES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".njk")
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
+_TYPESCRIPT = (".ts", ".tsx", ".mts", ".cts")
+SCRIPT_SUFFIXES = (*_PLAIN_JS, *_TEMPLATES, *_COMPONENT_SUFFIXES, *_TYPESCRIPT)
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
 _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
 
@@ -568,8 +587,10 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     configured = survey.existing is not None and survey.existing.frontend is not None
 
     def left_out(reason: str, choices: tuple[FrontendConfig, ...]) -> tuple[Row[FrontendConfig], None]:
+        # A step that asks for a frontend is moot when no candidate has a sign of a UI.
+        unasked = bool(choices) and not any(_names_ui(survey, "" if c.root == "." else c.root) for c in choices)
         # A kept [frontend] names the project, so a reading left out is moot.
-        finding = Absent() if configured else LeftOut(reason, choices)
+        finding = Absent() if configured else LeftOut(reason, choices, unasked)
         return Row(LABEL, finding, _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
 
     readings = [_reading(survey, directory) for directory in sorted(owners)]
@@ -753,7 +774,9 @@ def _vite_flags_override(survey: Survey, root: str) -> bool:
         if rel in survey.files.files:
             data, _ = _read_json(survey, rel)
             scripts = data.get("scripts") if isinstance(data, dict) else None
-            if any(isinstance(c, str) and _script_moves_the_build(c) for c in (scripts or {}).values()):
+            if isinstance(scripts, dict) and any(
+                isinstance(c, str) and _script_moves_the_build(c) for c in scripts.values()
+            ):
                 return True
         if not directory:
             return False
@@ -804,7 +827,7 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
     """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
     template with a ``<script>`` element.
     """
-    if _auxiliary(survey, _dir(rel)) is not None or _TOOL_FILE.search(rel):
+    if _auxiliary(survey, _served_dir(rel)) is not None or _TOOL_FILE.search(rel):
         return None
     why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
@@ -1155,6 +1178,33 @@ def _placed_fetch(
     return [replace(client, where=where) if client is fetch else client for client in found]
 
 
+def answered_calls(survey: Survey, models: Sequence[BackendModel]) -> tuple[list[int], int] | None:
+    """For each model, how many of the frontend's calls a route of it answers, and how many calls there are;
+    None when no frontend is detected or its calls cannot be read.
+    """
+    from stack_intel.repo_shape import Proven
+
+    frontend = survey.existing.frontend if survey.existing is not None else None
+    if frontend is None:
+        finding = _frontend_finding(survey)[0].finding
+        if not isinstance(finding, Proven):
+            return None
+        frontend = finding.value
+    specs = [client.spec for client in _found_clients(survey, frontend) if client.spec is not None]
+    toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
+    if not specs or not toolchain.available:
+        return None
+    scan = _scan(survey, frontend, specs, toolchain, propose_wrappers=True)
+    if not isinstance(scan, str) and scan.wrappers:
+        specs = [*specs, *(_wrapper_spec(wrapper) for wrapper in scan.wrappers)]
+        scan = _scan(survey, frontend, specs, toolchain)
+    if isinstance(scan, str):
+        return None
+    tallies = [_tallies(survey, frontend, model, scan).values() for model in models]
+    calls = max((sum(t.calls - t.assets for t in each) for each in tallies), default=0)
+    return [sum(t.exact for t in each) for each in tallies], calls
+
+
 def _clients_row(
     survey: Survey,
     frontend: FrontendConfig,
@@ -1264,7 +1314,17 @@ def _clients_row(
                 f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
             )
         if not tally.calls:
-            dropped.append(f"{what}: no call of it found in tracked files, so init does not propose it")
+            # A wrapper's own request is not counted, so a client may have calls only inside wrappers.
+            over = [
+                name
+                for other, name in zip(specs, labels, strict=True)
+                if (outer := wrappers.get(other)) and outer.via[-1] == proposing.get(spec)
+            ]
+            dropped.append(
+                f"{what}: called through {_names(over)}"
+                if over
+                else f"{what}: init counted no call of it in tracked non-test files, so does not propose it"
+            )
         elif not tally.exact:
             unmatched = f"none of its {_calls(tally.calls)} matches a route"
             if reached := _reached(tally):
@@ -1296,7 +1356,7 @@ def _clients_row(
     kept_names = {proposing[spec] for spec in kept if spec in proposing}
     linked = [spec for _what, spec, wrapper in links if wrapper.via[-1] in kept_names]
     dropped.extend(
-        f"{what}: no call of it found in tracked files, so init does not propose it"
+        f"{what}: init counted no call of it in tracked non-test files, so does not propose it"
         for what, spec, wrapper in links
         if spec not in linked and wrapper.endpoint_calls
     )
@@ -1329,8 +1389,8 @@ def _clients_row(
 def _clients_beside(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
-    """The clients row, with the frontend's own clients still offered where only files outside it are in the way:
-    init cannot tell whose those files are, so it names them and leaves the choice.
+    """The clients row, written where only files outside the frontend stand in the way and the matches prove its
+    own clients: route answers then name those files as possible callers.
     """
     from stack_intel.repo_shape import LeftOut, Proven
 
@@ -1342,41 +1402,72 @@ def _clients_beside(
     offered = _clients_row(survey, frontend, backend, toolchain, inside)
     if not isinstance(offered.finding, Proven):
         return row
-    unread = _unread_outside(survey, frontend)
-    reason = (
-        f"the route analysis does not read {unread}, outside the frontend root; take the clients below when none "
-        "of those files calls the backend"
+    sites = unread_sites(survey, frontend)
+    more = f" and {len(sites) - _NAMED} more" if len(sites) > _NAMED else ""
+    said = (
+        f"The route analysis does not read {', '.join(sites[:_NAMED])}{more}, outside the frontend root: "
+        "route answers name them as possible callers"
     )
-    return replace(
-        row,
-        finding=LeftOut(reason, (offered.finding.value,)),
-        lines=(
-            # The outside files only: the rest of ``row`` says the clients were never matched.
-            *(client.text() for client in found if client.outside),
-            "These clients match the backend's routes:",
-            *offered.detail,
-            *offered.lines,
-        ),
-        notes=(*row.notes, *offered.notes),
-    )
+    return replace(offered, lines=(said, *offered.lines))
 
 
-def _unread_outside(survey: Survey, frontend: FrontendConfig) -> str:
-    """Every script and template outside the frontend root that is no build output of it: the first ones by name,
-    then how many more.
-    """
+def unread_sites(survey: Survey, frontend: FrontendConfig) -> list[str]:
+    """Every script, template and component outside the frontend root that is no build output of it."""
+    frontend = replace(frontend, root=posixpath.normpath(frontend.root))
     root = "" if frontend.root == "." else frontend.root
-    built = _build_output(survey, frontend)
-    names = [
-        client.where
+    outside = [
+        rel
         for rel in sorted(survey.files.files)
-        if not code_paths.is_test_path(rel)
-        and not _under(rel, root)
-        and (built is None or not _under(rel, built))
-        and (client := _outside_script(survey, rel)) is not None
+        if rel.endswith(SCRIPT_SUFFIXES) and not code_paths.is_test_path(rel) and not _under(rel, root)
     ]
-    more = f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
-    return ", ".join(names[:_NAMED]) + more
+    built = _build_output(survey, frontend) if outside else None
+    return [
+        where
+        for rel in outside
+        if (built is None or not _under(rel, built)) and (where := _unread_site(survey, rel)) is not None
+    ]
+
+
+def _unread_site(survey: Survey, rel: str) -> str | None:
+    if rel.endswith((*_COMPONENT_SUFFIXES, *_TYPESCRIPT)):
+        if _auxiliary(survey, _served_dir(rel)) is not None or _TOOL_FILE.search(rel):
+            return None
+        try:
+            text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
+        except OSError:
+            return None
+        return f"{rel}:{_line(text, found.start())}" if (found := _REQUESTS.search(text)) else None
+    client = _outside_script(survey, rel)
+    return client.where if client is not None else None
+
+
+def _served_dir(rel: str) -> str:
+    """The directory of ``rel``, less any ``scripts`` or ``tools`` folder below one an app serves from: a
+    page's ``static/scripts`` is no tooling.
+    """
+    parts = _dir(rel).split("/")
+    served = next((at for at, part in enumerate(parts) if part.lower() in _SERVED_DIRS), None)
+    if served is None:
+        return _dir(rel)
+    return "/".join((*parts[: served + 1], *(p for p in parts[served + 1 :] if p.lower() not in _TOOL_DIRS)))
+
+
+def name_unread(result: dict[str, Any], repo_root: Path, config: Config, files: RepoFiles) -> dict[str, Any]:
+    """``result`` with one limitation naming the files outside the frontend root that may call the backend."""
+    from stack_intel.repo_shape import Survey
+
+    sites = unread_sites(Survey(repo_root, files, (), None), config.require_frontend())
+    if not sites:
+        return result
+    more = f" and {len(sites) - _NAMED} more" if len(sites) > _NAMED else ""
+    found = problems.limitation(
+        "unread_caller",
+        stage=route_strings.STAGE,
+        file=None,
+        line=None,
+        message=f"not read, outside the frontend root, and may call the backend: {', '.join(sites[:_NAMED])}{more}",
+    )
+    return {**result, "analysis_limitations": [*result["analysis_limitations"], found.as_limitation()]}
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
@@ -1427,7 +1518,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
         return
     found = _found_clients(survey, frontend)
     if found:
-        reason = "init proposes clients only beside a proven [backend]"
+        reason = NEEDS_BACKEND
         toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
         lines = tuple(
             client.unmatched() for client in _placed_fetch(survey, frontend, found, toolchain) if client.where
