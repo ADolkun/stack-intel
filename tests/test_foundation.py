@@ -566,6 +566,7 @@ EXPECTED_DIAGNOSTICS = {
     "unparsed_frontend_callsite",
     "unresolved_frontend_path",
     "routes_capture_absent",
+    "docs_scope_empty",
 }
 REMOVED_KINDS = {"duplicate_router_mount", "ambiguous_router_binding", "unresolved_guarded_mount", "invalid_annotation"}
 
@@ -687,6 +688,7 @@ _KIND_PHRASED_STEPS = {
     "analyze frontend": "frontend_unavailable",
     "resolve client": "frontend_client_module_missing",
     "resolve app": "unresolved_app",
+    "list docs": "docs_scope_empty",
     "evaluate url": "unresolved_frontend_path",
     "read written url": "unresolved_frontend_path",
     "read base_path": "unresolved_frontend_path",
