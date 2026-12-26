@@ -362,7 +362,9 @@ def check(
             print(line, file=err)
         if files is None and result.findings:
             docs = runtime.config().docs
-            for line in doc_records.note_lines(runtime.repo_root, result.findings, docs.rules if docs else ()):
+            rules = docs.rules if docs else ()
+            config = runtime.config_file.display
+            for line in doc_records.note_lines(runtime.repo_root, result.findings, rules, config):
                 print(printable(f"{PROG}: {line}" if line[0].isdigit() else line), file=err)
     print(summary(result), file=err)
     if not result.complete:
