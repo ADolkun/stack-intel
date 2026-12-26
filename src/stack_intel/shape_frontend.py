@@ -844,7 +844,7 @@ def _creates_app(survey: Survey, rel: str) -> bool:
         return False
 
 
-def _found_clients(survey: Survey, frontend: FrontendConfig, backend: BackendConfig | None = None) -> list[_Client]:
+def _found_clients(survey: Survey, frontend: FrontendConfig, backend: BackendConfig | None = None) -> list[_Client]:  # noqa: C901 -- one branch for each kind of client
     """Every client the frontend's non-test source names, the first site of each. With a ``backend``, the first
     site that is not the app's is kept beside the first that may be.
     """
