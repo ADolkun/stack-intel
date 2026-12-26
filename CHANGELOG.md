@@ -8,6 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Added
 
+- A class of Python's standard library or of the browser (`HTMLParser`, `IntersectionObserver`) that no code of the repository uses is `unresolved`, not `symbol not found` ([#373](https://github.com/ADolkun/stack-intel/issues/373)). No check can now fail where it passed.
 - `route-check` fails a change that leaves a frontend call with no backend route, compared with a base revision: a call that had a route and has none, or a new call with no route while the backend analysis is complete. What the analysis could not read is named and never fails. `[[route_check.ignore]]` accepts one call, with a reason. The pre-push script and the pull request workflow `init` writes run it ([#305](https://github.com/ADolkun/stack-intel/issues/305)).
 
 ### Changed

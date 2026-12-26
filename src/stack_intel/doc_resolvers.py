@@ -19,6 +19,7 @@ import functools
 import json
 import posixpath
 import re
+import sys
 import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -30,7 +31,7 @@ from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_direct
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.bun_declared import BUN_VERSION_FILES, BunDeclaration, era_of
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import TS_SUFFIXES, directories_of, in_dot_dir, is_under
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, directories_of, in_dot_dir, is_under
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     EMPTY,
@@ -160,6 +161,7 @@ from stack_intel.native_symbols import (
     tracks_rust,
 )
 from stack_intel.package_manifest import Workspaces
+from stack_intel.platform_classes import BROWSER_CLASSES, PYTHON_CLASSES
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
@@ -3020,6 +3022,19 @@ class SymbolResolver:
     def _javascript(self) -> bool:
         return bool(self.ctx.manifest_dirs) or any(rel.endswith(TS_SUFFIXES) for rel in self.ctx.repo.tracked)
 
+    @functools.cached_property
+    def _python(self) -> bool:
+        return any(rel.endswith(PY_SUFFIXES) for rel in self.ctx.repo.tracked)
+
+    def _platform_class(self, mention: SymbolMention) -> bool:
+        """A class Python's standard library or a browser has, bare or, for Python, under its module."""
+        parts = mention.parts
+        if mention.jsx:
+            return False
+        if len(parts) == 1:
+            return (self._python and parts[0] in PYTHON_CLASSES) or (self._javascript and parts[0] in BROWSER_CLASSES)
+        return self._python and parts[0] in sys.stdlib_module_names and parts[-1] in PYTHON_CLASSES
+
     def _platform(self, mention: SymbolMention) -> bool:
         """A JavaScript global, or a member of a global or Node.js core module whose members the
         platform fixes (``URL.createObjectURL``, ``https.ServerOptions``); never a member of an open
@@ -3225,6 +3240,8 @@ class SymbolResolver:
             )
         if self._platform(mention):
             return draft.set("unresolved", _PLATFORM, checked=False)
+        if self._platform_class(mention):
+            return draft.set("unresolved", "a class of Python's standard library or of the browser", checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
         # No submodule exemption: backend code imports and names what it uses

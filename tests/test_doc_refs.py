@@ -1445,6 +1445,40 @@ def test_javascript_platform_names_are_never_missing(tmp_path: Path, span: str, 
         assert symbol.detail.startswith("a JavaScript, Web or Node.js global")
 
 
+@pytest.mark.parametrize(
+    ("span", "status"),
+    [
+        ("HTMLParser", "unresolved"),
+        ("ThreadPoolExecutor", "unresolved"),
+        ("asyncio.TaskGroup", "unresolved"),
+        ("IntersectionObserver", "unresolved"),
+        ("GoneParser", "missing"),
+        ("logging.HTMLParser", "unresolved"),
+        ("GoneWidget.HTMLParser", "missing"),
+        ("<IntersectionObserver />", "missing"),
+    ],
+)
+def test_platform_classes_of_two_words_are_never_missing(tmp_path: Path, span: str, status: str) -> None:
+    assert one(build(tmp_path, {"docs/a.md": f"`{span}`\n"}), "symbol").status == status
+
+
+@pytest.mark.parametrize(
+    ("files", "span"),
+    [
+        ({"frontend/lib/a.ts": "export const a = 1;\n"}, "HTMLParser"),
+        ({"backend/app.py": APP_PY}, "IntersectionObserver"),
+    ],
+)
+def test_platform_classes_count_only_where_the_repository_has_the_language(
+    tmp_path: Path, files: dict[str, str], span: str
+) -> None:
+    repo = make_repo(tmp_path / "repo", {**files, "docs/a.md": f"`{span}`\n"})
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
+    assert _symbol_results(report) == [(span, "missing", NO_DEFINITION)]
+
+
 def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo", {"backend/app.py": APP_PY, "docs/a.md": "`BigInt`\n"})
     report = DocIndex(repo.repo_root).report(
