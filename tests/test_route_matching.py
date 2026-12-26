@@ -413,7 +413,7 @@ _REQUESTS = (
 @pytest.mark.parametrize("path", _GUARDED_PATHS)
 def test_a_path_matches_as_the_installed_starlette_matches_it(path: str) -> None:
     installed = tuple(int(n) for n in importlib.metadata.version("starlette").split(".")[:3])
-    ours = rmatch.compile_path(path, guarded=installed >= (1, 11, 2))
+    ours = rmatch.compile_path(path, era=sum(installed >= change for change in ((0, 43, 0), (1, 11, 2))))
     theirs = starlette.routing.compile_path(path)[0]
 
     assert [bool(ours.fullmatch(r)) for r in _REQUESTS] == [bool(theirs.match(r)) for r in _REQUESTS]
@@ -432,9 +432,81 @@ def test_a_path_matches_as_the_installed_starlette_matches_it(path: str) -> None
     ],
 )
 def test_each_way_of_matching_reaches(path: str, request_path: str, reaches: tuple[bool, bool]) -> None:
-    both = (rmatch.compile_path(path), rmatch.compile_path(path, guarded=True))
+    both = (rmatch.compile_path(path), rmatch.compile_path(path, era=2))
 
     assert tuple(bool(pattern.fullmatch(request_path)) for pattern in both) == reaches
+
+
+@pytest.mark.parametrize(
+    ("versions", "key", "confidence"),
+    [
+        (("0.42.0",), "123e4567-e89b-12d3-a456-426614174000", "exact"),
+        (("0.42.0",), "123E4567-E89B-12D3-A456-426614174000", None),
+        (("0.43.0",), "123E4567-E89B-12D3-A456-426614174000", "exact"),
+        (("1.11.2",), "123e4567e89b12d3a456426614174000", "exact"),
+        ((), "123E4567-E89B-12D3-A456-426614174000", "possible"),
+        (("0.42.0", "1.10.0"), "123e4567e89b12d3a456426614174000", "possible"),
+    ],
+    ids=["strict", "strict-upper", "wide-upper", "wide-undashed", "unknown", "forked"],
+)
+def test_the_starlette_version_decides_which_uuids_a_route_takes(
+    versions: tuple[str, ...], key: str, confidence: str | None
+) -> None:
+    compiled = rmatch.compile_backend(routes(("GET", "/a/{x:uuid}")), redirect_slashes=True, starlette=versions)
+
+    assert [m[2] for m in found(compiled, lit(f"/a/{key}"))] == ([confidence] if confidence else [])
+
+
+_GLUED = "/f/{p:path}-{q}"
+
+
+# Each row: the routes, the URL, and what it reaches before and from the guarded Starlette.
+@pytest.mark.parametrize(
+    ("paths", "parts", "before", "guarded"),
+    [
+        ((_GLUED, "/f/{rest}"), [text("/f/"), hole("h"), text("-")], [("/f/{rest}", "exact")], None),
+        ((_GLUED, "/f/{rest}"), [text("/f/"), hole("h")], [("/f/{rest}", "exact")], None),
+        ((_GLUED,), [text("/f/"), hole("h")], [(_GLUED, "possible")], None),
+        ((_GLUED,), [text("/f/"), hole("h"), text("-")], [(_GLUED, "possible")], []),
+        (
+            ("/f/{p:path}.json", "/f/{rest}"),
+            [text("/f/"), hole("h"), text(".json")],
+            [("/f/{p:path}.json", "exact")],
+            None,
+        ),
+    ],
+    ids=["before-a-later-route", "whole-hole", "alone", "separator-after", "same-shape"],
+)
+def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
+    paths: tuple[str, ...],
+    parts: list[dict[str, str]],
+    before: list[tuple[str, str]],
+    guarded: list[tuple[str, str]] | None,
+) -> None:
+    for version, reached in (("1.10.0", before), ("1.11.2", before if guarded is None else guarded)):
+        rs = routes(*(("GET", path) for path in paths))
+        compiled = rmatch.compile_backend(rs, redirect_slashes=True, starlette=(version,))
+
+        assert [(m[1], m[2]) for m in found(compiled, url(*parts))] == reached, version
+
+
+@pytest.mark.parametrize(
+    ("path", "tail"),
+    [
+        (_GLUED, ".json"),
+        ("/f/v-{p:path}", ".json"),
+        ("/f/{p:path}.tar.json", ".json"),
+        ("/f/{id:uuid}-{p:path}", "-notes"),
+        ("/f/{a}@{p:path}", ".json"),
+        ("/f/{p:path}.{ext}", "-notes"),
+        ("/f/{a}-{b}", ".json"),
+    ],
+)
+def test_a_hole_that_holds_the_start_of_what_a_segment_takes_reaches_it(path: str, tail: str) -> None:
+    for version in ("0.42.0", "1.11.2"):
+        compiled = rmatch.compile_backend(routes(("GET", path)), redirect_slashes=True, starlette=(version,))
+
+        assert [m[1:3] for m in found(compiled, url(text("/f/"), hole("h"), text(tail)))] == [(path, "possible")]
 
 
 @pytest.mark.parametrize(

@@ -67,8 +67,11 @@ CONVERTOR_REGEX = {
 }
 # A convertor Starlette does not know fails at registration, so the route can never match.
 _NEVER = "(?!)"
-# The Starlette from which `{x}-{y}` no longer lets `y` hold a "-" (`compile_path` there).
-_GUARDED_FROM = (1, 11, 2)
+# The Starlette versions that changed what a path matches (`compile_path` there): from the first a `uuid` may be
+# uppercase or undashed, from the second `{x}-{y}` no longer lets `y` hold a "-". An era counts those a version has.
+_CHANGES = ((0, 43, 0), (1, 11, 2))
+_WIDE_UUID_ERA, _GUARDED_ERA = 1, 2
+_WIDE_UUID = "[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
 
 EXACT: Confidence = "exact"
 POSSIBLE: Confidence = "possible"
@@ -222,14 +225,17 @@ class CompiledRoute:
     has_path_param: bool
 
 
-def _param_regex(convertor: str | None) -> str:
+def _param_regex(convertor: str | None, era: int) -> str:
+    if convertor == "uuid" and era >= _WIDE_UUID_ERA:
+        return _WIDE_UUID
     return CONVERTOR_REGEX.get(convertor or "str", _NEVER)
 
 
-def _pattern(path: str, *, guarded: bool) -> str:
-    """Starlette's regex of ``path``. A ``guarded`` one, as from ``_GUARDED_FROM``, keeps a ``str`` or ``path``
-    param that follows another from running over the text between them.
+def _pattern(path: str, *, era: int) -> str:
+    """Starlette's regex of ``path`` in ``era``. A guarded one keeps a ``str`` or ``path`` param that follows
+    another from running over the text between them.
     """
+    guarded = era >= _GUARDED_ERA
     pieces: list[str] = []
     last = 0
     in_segment = after_path = False
@@ -237,7 +243,7 @@ def _pattern(path: str, *, guarded: bool) -> str:
         literal = path[last : m.start()]
         if "/" in literal:
             in_segment = False
-        regex = convertor = _param_regex(m.group(2))
+        regex = convertor = _param_regex(m.group(2), era)
         if guarded and in_segment and convertor == CONVERTOR_REGEX["str"]:
             regex = f"(?:(?!{re.escape(literal)})[^/])+" if literal else "[^/]"
         elif guarded and after_path and convertor == CONVERTOR_REGEX["path"]:
@@ -250,7 +256,7 @@ def _pattern(path: str, *, guarded: bool) -> str:
     return "".join(pieces)
 
 
-def _compile_segment(text: str, *, guarded: bool) -> BackendSegment:
+def _compile_segment(text: str, *, era: int) -> BackendSegment:
     params = list(PARAM_RE.finditer(text))
     if not params:
         return BackendSegment(text, "literal", re.compile(re.escape(text)), None, (text,))
@@ -263,7 +269,7 @@ def _compile_segment(text: str, *, guarded: bool) -> BackendSegment:
         last = m.end()
     if last < len(text):
         shape.append(text[last:])
-    regex = re.compile(_pattern(text, guarded=guarded))
+    regex = re.compile(_pattern(text, era=era))
     total = all((m.group(2) or "str") in _TOTAL_CONVERTORS for m in params)
     if any(m.group(2) == "path" for m in params):
         return BackendSegment(text, "path", regex, "path", tuple(shape), total)
@@ -272,47 +278,50 @@ def _compile_segment(text: str, *, guarded: bool) -> BackendSegment:
     return BackendSegment(text, "mixed", regex, None, tuple(shape), total)
 
 
-def compile_path(path: str, *, guarded: bool = False) -> re.Pattern[str]:
+def compile_path(path: str, *, era: int = _WIDE_UUID_ERA) -> re.Pattern[str]:
     """Starlette's path regex: each param replaced by its convertor's regex (``_pattern``)."""
-    return re.compile(_pattern(path, guarded=guarded))
+    return re.compile(_pattern(path, era=era))
 
 
-def _guarded(versions: Sequence[str]) -> bool | None:
-    """Whether the Starlette ``versions`` guard a path's later params; None unless all say the same."""
-    sides: set[bool | None] = set()
+def _eras(versions: Sequence[str]) -> tuple[int, int]:
+    """The oldest and newest era the Starlette ``versions`` may run; every one where they say nothing."""
+    every = {0, len(_CHANGES)}
+    eras: set[int] = set()
     for version in versions:
         numbers = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\.post\d+)?", version)
-        sides.add(None if numbers is None else tuple(int(n) for n in numbers.groups()) >= _GUARDED_FROM)
-    return sides.pop() if len(sides) == 1 else None
+        if numbers is None:
+            eras |= every
+        else:
+            release = tuple(int(n) for n in numbers.groups())
+            eras.add(sum(release >= change for change in _CHANGES))
+    eras = eras or every
+    return min(eras), max(eras)
 
 
 def compile_backend(
     routes: Iterable[LiveRoute], *, redirect_slashes: bool, starlette: Sequence[str] = ()
 ) -> CompiledRoutes:
     """Compile live routes for matching, kept in dispatch order, as the ``starlette`` versions match them; where
-    they do not say one way, as both ways of matching, where those differ.
+    they do not say one way, as the oldest and the newest they may be, where those differ.
     """
     ordered = sorted(routes, key=lambda r: r.order)
-    guarded = _guarded(starlette)
-    if guarded is not None:
-        return _compile(ordered, redirect_slashes=redirect_slashes, guarded=guarded)
-    loose = _compile(ordered, redirect_slashes=redirect_slashes, guarded=False)
+    oldest, newest = _eras(starlette)
+    one = _compile(ordered, redirect_slashes=redirect_slashes, era=oldest)
     if all(
-        compile_path(r.path, guarded=True).pattern == c.regex.pattern
-        for r, c in zip(ordered, loose.routes, strict=True)
+        compile_path(r.path, era=newest).pattern == c.regex.pattern for r, c in zip(ordered, one.routes, strict=True)
     ):
-        return loose
-    return replace(loose, other=_compile(ordered, redirect_slashes=redirect_slashes, guarded=True))
+        return one
+    return replace(one, other=_compile(ordered, redirect_slashes=redirect_slashes, era=newest))
 
 
-def _compile(ordered: Sequence[LiveRoute], *, redirect_slashes: bool, guarded: bool) -> CompiledRoutes:
+def _compile(ordered: Sequence[LiveRoute], *, redirect_slashes: bool, era: int) -> CompiledRoutes:
     compiled = []
     for route in ordered:
-        segments = tuple(_compile_segment(s, guarded=guarded) for s in route.path.removeprefix("/").split("/"))
+        segments = tuple(_compile_segment(s, era=era) for s in route.path.removeprefix("/").split("/"))
         compiled.append(
             CompiledRoute(
                 route=route,
-                regex=compile_path(route.path, guarded=guarded),
+                regex=compile_path(route.path, era=era),
                 segments=segments,
                 has_path_param=any(s.kind == "path" for s in segments),
             )
@@ -345,13 +354,19 @@ def _shape(parts: Sequence[Part]) -> tuple[str | None, ...]:
     return tuple(p if isinstance(p, str) else None for p in parts)
 
 
+_SAMPLE_VALUES = {"int": "1", "float": "1", "uuid": "00000000-0000-0000-0000-000000000000"}
+
+
 def _sample(parts: Sequence[Part], filler: str) -> str:
     return "".join(p if isinstance(p, str) else filler for p in parts)
 
 
-def _fits(regex: re.Pattern[str], parts: Sequence[Part]) -> bool:
+def _fits(back: BackendSegment, parts: Sequence[Part]) -> bool:
     """Whether some value of the holes makes the segment match (sampled, not proven)."""
-    return any(regex.fullmatch(_sample(parts, filler)) for filler in ("1", "x", "0a"))
+    # The hole of a mixed segment opens it, so it may hold any start of what the route takes: `a-b` in `${h}.json`.
+    taken = PARAM_RE.sub(lambda m: _SAMPLE_VALUES.get(m.group(2) or "str", "0"), back.text)
+    fillers = ("1", "x", "0a", *(taken[:end] for end in range(1, len(taken) + 1)))
+    return any(back.regex.fullmatch(_sample(parts, filler)) for filler in fillers)
 
 
 def _match_segment(front: Sequence[Part], back: BackendSegment) -> _SegmentResult | None:
@@ -363,24 +378,26 @@ def _match_segment(front: Sequence[Part], back: BackendSegment) -> _SegmentResul
         if back.kind == "literal":
             return _SegmentResult(EXACT, "literal", total=True) if text == back.text else None
         return _SegmentResult(EXACT, "literal_on_param", total=True) if back.regex.fullmatch(text) else None
+    # A path param with more beside it, as `{p:path}-{q}`, takes only what fits, as any mixed segment does.
+    whole = back.kind == "param" or _is_path_param(back)
     if len(front) == 1:  # one param hole fills the segment
-        if back.kind in ("param", "path"):
+        if whole:
             return _SegmentResult(EXACT, "param", back.total)
         if back.kind == "literal":
             return _SegmentResult(POSSIBLE, "hole_on_literal", total=False)
         return _SegmentResult(POSSIBLE, "mixed_segment", total=False)
     # A mixed frontend segment: text and holes, e.g. `${y}-${m}` or `${id}.csv`.
-    if back.kind in ("param", "path"):
+    if whole:
         if back.convertor in (None, "str", "path"):
             return _SegmentResult(EXACT, "mixed_segment", total=True)
-        return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back.regex, front) else None
-    if back.kind == "mixed" and _shape(front) == back.shape:
+        return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back, front) else None
+    if back.kind in ("mixed", "path") and _shape(front) == back.shape:
         return _SegmentResult(EXACT, "mixed_segment", back.total)
     if back.kind == "literal":
         return (
             _SegmentResult(POSSIBLE, "mixed_segment", total=False) if re.fullmatch(front_pattern, back.text) else None
         )
-    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back.regex, front) else None
+    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back, front) else None
 
 
 def _path_param_tail(front: Sequence[Sequence[Part]], back: BackendSegment) -> _SegmentResult | None:
@@ -687,23 +704,24 @@ class CompiledRoutes:
 _Token = tuple[str, int, int | None]
 _ANY, _NOT_SLASH, _DIGIT, _HEX = "any", "not_slash", "digit", "hex"
 _CLASS_NAMES = frozenset({_ANY, _NOT_SLASH, _DIGIT, _HEX})
-_HEX_CHARS = frozenset("0123456789abcdef")
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 # Starlette's convertors as token sequences; float's optional fraction gives two.
 _CONVERTOR_TOKENS: dict[str, tuple[tuple[_Token, ...], ...]] = {
     "str": (((_NOT_SLASH, 1, None),),),
     "path": (((_ANY, 0, None),),),
     "int": (((_DIGIT, 1, None),),),
     "float": (((_DIGIT, 1, None),), ((_DIGIT, 1, None), (".", 1, 1), (_DIGIT, 1, None))),
+    # As wide as any era takes it: a match made character by character is only ever possible.
     "uuid": (
         (
             (_HEX, 8, 8),
-            ("-", 1, 1),
+            ("-", 0, 1),
             (_HEX, 4, 4),
-            ("-", 1, 1),
+            ("-", 0, 1),
             (_HEX, 4, 4),
-            ("-", 1, 1),
+            ("-", 0, 1),
             (_HEX, 4, 4),
-            ("-", 1, 1),
+            ("-", 0, 1),
             (_HEX, 12, 12),
         ),
     ),
