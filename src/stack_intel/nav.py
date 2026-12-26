@@ -276,7 +276,7 @@ def split_name(name: str) -> tuple[str | None, str]:
 
 def parse_at(at: str) -> tuple[str, int] | None:
     """``path:line`` as (path, line); None when it is not of that form."""
-    match = _AT_RE.fullmatch(at.strip())
+    match = None if "\0" in at else _AT_RE.fullmatch(at.strip())
     return (match["path"], int(match["line"])) if match else None
 
 
