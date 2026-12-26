@@ -13,6 +13,7 @@ import io
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import tokenize
 from collections.abc import Iterable, Mapping
@@ -68,6 +69,32 @@ def git_environment(overrides: Mapping[str, str] | None = None) -> dict[str, str
     clone is also treated as limited history (``git_history.history_state``).
     """
     return {**os.environ, **(overrides or {}), "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1"}
+
+
+def spawn_git(
+    directory: Path,
+    *args: str,
+    env: Mapping[str, str] | None = None,
+    stdin: bytes | None = None,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """``git`` in ``directory``, in ``git_environment(env)``, its output captured; raises ``GIT_ERRORS``.
+
+    Called so that Python starts it with ``posix_spawn``: the program by its path, ``-C`` for ``cwd``
+    and descriptors left open (Python's own are not inherited). A forked child has to be scheduled
+    before its parent goes on, which cost a hook seconds on a busy machine.
+    """
+    return subprocess.run(
+        [shutil.which("git") or "git", "-C", str(directory), *args],
+        env=git_environment(env),
+        input=stdin,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+        creationflags=GIT_CREATIONFLAGS,
+        # On Windows a process started at the same time would inherit this one's pipes.
+        close_fds=os.name == "nt",
+    )
 
 
 _TEST_DIR_SEGMENTS = frozenset({"__tests__", "__mocks__", "test", "tests", "e2e"})
