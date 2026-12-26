@@ -6554,13 +6554,46 @@ def test_the_url_handed_to_a_helper_is_followed_to_its_calls(
 ) -> None:
     scan = _helper_scan(scan_tree, helper, call)
     assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
-
-
-def test_a_helper_also_used_as_a_value_keeps_its_unresolved_call(scan_tree: Callable[..., Scan]) -> None:
-    helper = "function get(url: string) { return apiFetch(url); }"
-    scan = _helper_scan(scan_tree, helper, 'get("/export");\nexport const all = ["/a", "/b"].map(get);')
-    assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
+    # Not every caller of a plain function can be told, so the helper's own call stays named.
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
+
+
+# (a helper and its calls; the URLs listed for them), each a case where following would state more than is sent
+_HELPERS_NOT_FOLLOWED = {
+    "two-parameters": (
+        "function act(base: string, op: string) { return apiFetch(`${base}${op}`); }",
+        'act("/users", "/list"); act("/things", "/mine");',
+    ),
+    "a-branch-on-another-parameter": (
+        "function send(url: string, body?: object) { if (body) return apiFetch(url); return null; }",
+        'send("/a"); send("/b", {});',
+    ),
+    "after-an-early-return": (
+        'function get(url: string) { if (url === "/a") return null; return apiFetch(url); }',
+        'get("/a");',
+    ),
+    "a-method": ("class Api { get(url: string) { return apiFetch(url); } }", 'new Api().get("/a");'),
+    "a-member-of-an-object": ("const api = { get: (url: string) => apiFetch(url) };", 'api.get("/a");'),
+    "a-hook-that-spreads-over-it": (
+        "function useGet(over: object) { const run = (url: string) => apiFetch(url); return { run, ...over }; }",
+        'export function useA(o: object) { const { run } = useGet(o); return run("/a"); }',
+    ),
+}
+
+
+@pytest.mark.parametrize(("helper", "call"), _HELPERS_NOT_FOLLOWED.values(), ids=_HELPERS_NOT_FOLLOWED)
+def test_a_url_is_not_followed_where_a_call_may_not_request_it(
+    scan_tree: Callable[..., Scan], helper: str, call: str
+) -> None:
+    scan = _helper_scan(scan_tree, helper, call)
+    assert [render(c["urls"][0]) for c in scan.calls] == []
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
+
+
+def test_a_path_segment_handed_to_a_helper_stays_a_hole(scan_tree: Callable[..., Scan]) -> None:
+    helper = "function thing(id: string) { return apiFetch(`/things/${id}`); }"
+    scan = _helper_scan(scan_tree, helper, 'thing("a");')
+    assert [(render(c["urls"][0]), c["urls"][0]["confidence"]) for c in scan.calls] == [("/things/{param:id}", "exact")]
 
 
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:

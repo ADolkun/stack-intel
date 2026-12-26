@@ -583,7 +583,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `shared_dependency_id` | callables FastAPI reads with different parameters share one dependency id (a `functools.partial` and its function, a factory and the closure it returns, two definitions of one name). The id's `dependency_functions` entry lists one form's sub-dependencies; the message names the id and both lists |
 | `unresolved_http_method` | a frontend call's HTTP method could not be evaluated; it is reported as `UNKNOWN` |
 | `url_variants_truncated` | a frontend URL has more variants than the evaluator keeps |
-| `unresolved_prop_value` | a component prop or function parameter that feeds a URL receives a non-literal value at some call site, or not every call site is seen |
+| `unresolved_prop_value` | a component prop or function parameter that feeds a URL receives a non-literal value at some call site |
 | `history_too_long` | HEAD has more than 50,000 commits, so the docs check does not list the paths the history deleted and reads the history as cut off, as in a shallow clone: a removal sentence and the never-in-history rules do not apply, and a missing path stays `missing` ([paths in the reader's project](docs-check.md)) |
 | `history_timeout` | the one `git log` that lists the paths the history deleted ran past 10 seconds (a hang guard), so the docs check reads the history as cut off, as for `history_too_long`; the only case in which the same commit can get different path verdicts on two machines |
 | `history_unreadable` | git failed to count HEAD's commits or to list the paths the history deleted, in a clone that is not shallow; the docs check reads the history as cut off, as for `history_too_long` |
