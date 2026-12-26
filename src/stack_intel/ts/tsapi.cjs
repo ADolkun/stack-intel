@@ -26,7 +26,7 @@ function wellFormed(s) {
 }
 
 // Whether the compiler's server can be asked to resolve a specifier: it refuses an
-// empty one, and a lone surrogate breaks the request. Neither names a file.
+// empty one, and a lone surrogate breaks the request. Both are taken to name no file.
 const isResolvable = (specifier) => specifier !== "" && specifier === wellFormed(specifier);
 
 class LoadError extends Error {}

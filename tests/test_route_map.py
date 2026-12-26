@@ -1319,8 +1319,12 @@ def test_a_call_after_two_byte_order_marks_has_its_own_column_and_callee(
         {"tsconfig.json": ("\ufeff// \ud800\n" + TSCONFIG).encode("utf-16-le", "surrogatepass")},
         {"app/odd.ts": 'import a from "\\ud800";\nexport * from "\\ud800";\n'},
         {"app/odd.ts": 'export const b = require("\\ud800");\nexport const c = () => import("\\ud800");\n'},
+        {
+            "app/odd.ts": 'import { apiJson } from "@/lib/api";\nclass A { "\\ud83d"() { return "a" } }\n'
+            'export const f = (c: boolean) => apiJson(`/x/${(c ? new A() : new A())["\\ud83d"]()}`);\n'
+        },
     ],
-    ids=["a-config", "an-imported-name", "a-required-name"],
+    ids=["a-config", "an-imported-name", "a-required-name", "a-member-name"],
 )
 def test_a_lone_surrogate_outside_the_calls_does_not_lose_the_scan(
     scan_tree: Callable[..., Scan], files: dict[str, str | bytes]

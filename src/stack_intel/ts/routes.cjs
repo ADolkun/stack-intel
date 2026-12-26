@@ -7643,6 +7643,8 @@ class RoutesAnalyzer {
     const decls = [...declared];
     // The checker types `c ? new A() : new Sub()` as `A` alone, so each value is asked too.
     if ((await this.wayTo(e.expression)).several) {
+      // The compiler dies on a name with a lone surrogate, so which declarations it has is not known.
+      if (!isWellFormed(nameNode.text)) return [];
       const checker = this.checker.checker;
       for (const object of await this.objectChoices(e.expression, new Map())) {
         if (!object?.expr) continue;
