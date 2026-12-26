@@ -523,6 +523,22 @@ def test_an_oracle_pings_its_stalled_compiler_awake(
     assert pinged == unwrapped
 
 
+def test_the_declaration_oracle_writes_no_lone_surrogate(
+    runtime: str, typescript_toolchain: ts_bridge.Toolchain, real_typescript: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "o.ts").write_text('export const o = { "\\ud800": () => 1 };\n', encoding="utf-8")
+    out = tmp_path / "out.json"
+    toolchain = _toolchain_under(runtime, typescript_toolchain, real_typescript)
+    verify.run_oracle(
+        toolchain.runtime_argv(), verify.ORACLES_DIR / "decl_oracle.cjs", [str(real_typescript), str(source), str(out)]
+    )
+
+    rows = json.loads(out.read_text(encoding="utf-8"))["decls"]
+    assert "\ufffd" in {row["name"] for row in rows}, rows
+
+
 # The Python process that starts a script the way the tool does, and waits for it.
 _BRIDGE = """
 import pickle, sys

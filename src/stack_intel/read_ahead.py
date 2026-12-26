@@ -1,8 +1,10 @@
 """Reads the frontend into the fact store, and the backend where asked, in a process of its own, in a session
 of its own, which a hook's time limit does not end (``hooks``). It ends after ``LIMIT_S`` at the latest, with
-what it started, and runs at a lower priority than the hooks. A work tree has one reader at a time: whoever
-asks while it reads leaves a mark, and it reads once more for the newest state, so a burst of edits costs one
-reading beyond the one under way. Where nothing it reads could be kept, it ends at once.
+what it started, runs at a lower priority than the hooks, and gives way to a reading of the same state that
+already runs (``kept_scan``). A work tree has one reader at a time: whoever asks while it reads leaves a mark,
+and it reads once more for the newest state, so a burst of edits costs one reading beyond the one under way.
+It notes how long the frontend took it, which is what an edit starts one by (``took``). Where nothing it reads
+could be kept, it ends at once.
 """
 
 from __future__ import annotations
@@ -51,6 +53,22 @@ def _lock(store: Path, root: Path) -> Path:
     return store.parent / f"reader-{hashlib.sha256(os.fsencode(root)).hexdigest()[:16]}.lock"
 
 
+def _took_file(store: Path, root: Path) -> Path:
+    return _lock(store, root).with_suffix(".took")
+
+
+def took(root: Path) -> float:
+    """How long the last reading of the work tree's frontend took a reader, in seconds; 0 where none is known."""
+    # A hook asks this after an edit, and loads no more for it than the store's place.
+    from stack_intel import fact_store  # noqa: PLC0415 -- as above
+
+    store = fact_store.shared(root)
+    if store.state != "off":
+        with suppress(OSError, ValueError):
+            return float(_took_file(cast("Path", store.path), root).read_text(encoding="ascii"))
+    return 0.0
+
+
 def _ask(mark: Path, *, backend: bool) -> None:
     # Replaced whole, so that the reader never takes a half-written mark for another one.
     written = mark.with_name(f"{mark.name}.{os.getpid()}")
@@ -58,35 +76,39 @@ def _ask(mark: Path, *, backend: bool) -> None:
     written.replace(mark)
 
 
-def _read(root: Path, *, backend: bool) -> None:
+def _read(root: Path, *, backend: bool) -> bool:
+    """False where the newest state asked for was not read here: another reader is at it, or the reading failed."""
     # The hooks import this module to start a reader, and load none of this.
     from stack_intel import fact_store, setup  # noqa: PLC0415 -- as above
 
     store = fact_store.shared(root)
     if store.state == "off":
-        return
+        return True
     lock = _lock(cast("Path", store.path), root)
     lock.parent.mkdir(parents=True, exist_ok=True)
-    mark, served = lock.with_suffix(".wanted"), None
+    mark, served, read = lock.with_suffix(".wanted"), None, True
     _ask(mark, backend=backend)
     # Looked at again after the lock is let go, for what was asked in between.
     while mark.read_text(encoding="ascii") != served:
         try:
             with setup.exclusive(lock, wait=False):
-                served = _serve(root, mark, backend=backend)
+                served, read = _serve(root, mark, backend=backend)
         except BlockingIOError:
-            return
+            return False
+    return read
 
 
-def _serve(root: Path, mark: Path, *, backend: bool) -> str:
-    """Read until nothing was asked during the last reading, and return what that one was asked."""
+def _serve(root: Path, mark: Path, *, backend: bool) -> tuple[str, bool]:
+    """Read until nothing was asked during the last reading. What that one was asked, and whether it was read."""
     while True:
         asked = mark.read_text(encoding="ascii")
         # A state that cannot be read, such as a half-edited config, must not lose a newer one.
+        read = False
         with suppress(Exception):
             _read_once(root, mark, asked, backend=backend or asked.startswith("both"))
+            read = True
         if mark.read_text(encoding="ascii") == asked:
-            return asked
+            return asked, read
 
 
 def _read_once(root: Path, mark: Path, asked: str, *, backend: bool) -> None:
@@ -101,7 +123,14 @@ def _read_once(root: Path, mark: Path, asked: str, *, backend: bool) -> None:
     if not toolchain.pinned:
         return
     # On this thread, so that the limit ends the helper and its compiler with it.
-    route_map.scan_frontend(root, frontend, toolchain, store=fact_store.shared(root))
+    store = fact_store.shared(root)
+    scan = route_map.scan_frontend(root, frontend, toolchain, store=store, wait=False)
+    # A kept scan carries no timings, and these leave out what was waited for.
+    if isinstance(scan, route_map.FrontendScan) and scan.timings_ms:
+        with suppress(OSError):
+            _took_file(cast("Path", store.path), root).write_text(
+                str(sum(scan.timings_ms.values()) / 1000), encoding="ascii"
+            )
     # Where more was asked meanwhile, the next reading builds the backend of what is there then.
     if backend and mark.read_text(encoding="ascii") == asked:
         runtime.route_matches()
@@ -115,8 +144,13 @@ def main(argv: Sequence[str]) -> None:
     with suppress(OSError):
         os.nice(_NICE)
     # Nothing reads what it says, and a reading it could not make is made by whoever needs it.
-    with suppress(Exception, _Expired):
-        _read(Path(root), backend=sides == "both")
+    from stack_intel import reading_turns  # noqa: PLC0415 -- the hooks import this module to start a reader
+
+    with suppress(Exception, _Expired), reading_turns.nobody_asked():
+        if _read(Path(root), backend=sides == "both"):
+            return
+    # It gave way to another reader of the state or did not finish: the Stop that started it tells by this.
+    sys.exit(1)
 
 
 if __name__ == "__main__":

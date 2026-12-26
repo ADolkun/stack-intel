@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
-import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import fact_store, hooks, read_ahead, route_map, ts_bridge
+from stack_intel import fact_store, hooks, read_ahead, reading_turns, route_map, setup, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
@@ -384,6 +385,7 @@ def _helper_runs(monkeypatch: pytest.MonkeyPatch, repo: Path) -> list[bool]:
     return ran
 
 
+@pytest.mark.usefixtures("kept_toolchain")
 def test_a_session_starts_without_waiting_for_the_reader_which_keeps_the_reading(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -399,6 +401,7 @@ def test_a_session_starts_without_waiting_for_the_reader_which_keeps_the_reading
     assert ran == [False]
 
 
+@pytest.mark.usefixtures("kept_toolchain")
 def test_after_a_frontend_edit_stop_takes_the_reading_of_its_reader(
     repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -412,15 +415,13 @@ def test_after_a_frontend_edit_stop_takes_the_reading_of_its_reader(
     assert ran == [False]
 
 
-def _hanging_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+def _hanging_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real: str) -> str:
     """A runtime whose helper never answers and has a child of its own, both marked with what this returns."""
-    node = shutil.which("node")
-    assert node is not None
     mark = f"hangs-{tmp_path.name}-{os.getpid()}"
-    hang = f"'{node}' -e 'setInterval(()=>{{}}, 1000)' {mark}"
+    hang = f"'{sys.executable}' -c 'import time; time.sleep(1000)' {mark}"
     runtime = tmp_path / "node"
     runtime.write_text(
-        f'#!/bin/sh\ncase "$*" in *helper.cjs*) {hang} & exec {hang} ;; esac\nexec \'{node}\' "$@"\n', encoding="utf-8"
+        f'#!/bin/sh\ncase "$*" in *helper.cjs*) {hang} & exec {hang} ;; esac\nexec \'{real}\' "$@"\n', encoding="utf-8"
     )
     runtime.chmod(0o755)
     monkeypatch.setenv(ts_bridge.NODE_ENV, str(runtime))
@@ -445,9 +446,10 @@ def _wait_for(done: Any, seconds: float = 30) -> None:
 
 
 def test_nothing_of_a_reader_is_left_after_its_limit(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept_toolchain: ts_bridge.Toolchain
 ) -> None:
-    mark = _hanging_runtime(tmp_path, monkeypatch)
+    assert kept_toolchain.runtime is not None
+    mark = _hanging_runtime(tmp_path, monkeypatch, kept_toolchain.runtime)
     reader = START_READER(repo, backend=True, limit_s=10)
     assert reader is not None
     _wait_for(lambda: _marked(mark) == 2)
@@ -455,10 +457,10 @@ def test_nothing_of_a_reader_is_left_after_its_limit(
     # One state, one reading: a second reader leaves it to the first.
     second = START_READER(repo, backend=True)
     assert second is not None
-    assert second.wait(8) == 0
+    assert second.wait(8) == 1
     assert _marked(mark) == 2
 
-    assert reader.wait(20) == 0
+    assert reader.wait(20) == 1
     _wait_for(lambda: _marked(mark) == 0, 5)
 
 
@@ -496,22 +498,49 @@ def test_a_reading_that_fails_does_not_lose_a_newer_ask(repo: Path, monkeypatch:
 
 
 @pytest.mark.parametrize(
-    ("file", "old", "new", "asked"),
+    ("file", "old", "new", "took", "asked"),
     [
-        pytest.param(MAIN_FILE, "return 2", "return 3", [], id="backend"),
-        pytest.param(API_FILE, "exportCsv", "exportAssets", [False], id="frontend"),
-        pytest.param("docs/api.md", "#", "##", [], id="a-doc"),
+        pytest.param(API_FILE, "exportCsv", "exportAssets", 4.5, [False], id="a-slow-frontend"),
+        pytest.param(API_FILE, "exportCsv", "exportAssets", 3.5, [], id="one-stop-can-read"),
+        pytest.param(API_FILE, "exportCsv", "exportAssets", 0.0, [], id="none-known"),
+        pytest.param(MAIN_FILE, "return 2", "return 3", 4.5, [], id="backend"),
+        pytest.param("docs/api.md", "#", "##", 4.5, [], id="a-doc"),
     ],
 )
-def test_an_edit_of_what_a_frontend_call_is_read_from_starts_a_reader(
-    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch, file: str, old: str, new: str, asked: list[bool]
+def test_an_edit_starts_a_reader_only_where_stop_could_not_make_the_reading(
+    repo: Path,
+    session: str,
+    monkeypatch: pytest.MonkeyPatch,
+    file: str,
+    old: str,
+    new: str,
+    took: float,
+    asked: list[bool],
 ) -> None:
     started: list[bool] = []
     monkeypatch.setattr(read_ahead, "start", lambda _, *, backend: started.append(backend))
+    monkeypatch.setattr(read_ahead, "took", lambda _: took)
     _edit(repo, file, old, new)
     _hook(repo, "post-edit", session, tool_name="Edit", tool_input={"file_path": str(repo / file)})
 
     assert started == asked
+
+
+@pytest.mark.usefixtures("kept_toolchain")
+def test_a_reader_notes_how_long_the_frontend_took_it(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started = _started(monkeypatch)
+    assert read_ahead.took(repo) == 0
+
+    read_ahead.start(repo, backend=False)
+    (reader,) = started
+    assert reader.wait(60) == 0
+    noted = read_ahead.took(repo)
+    assert noted > 0
+
+    # A reading taken from the store says nothing about how long one takes.
+    read_ahead.start(repo, backend=False)
+    assert started[-1].wait(60) == 0
+    assert read_ahead.took(repo) == noted
 
 
 def test_a_reader_whose_reading_could_not_be_kept_reads_nothing(
@@ -521,3 +550,94 @@ def test_a_reader_whose_reading_could_not_be_kept_reads_nothing(
     monkeypatch.setattr(route_map, "scan_frontend", lambda *_, **__: pytest.fail("read for nothing"))
 
     read_ahead._read(repo, backend=True)
+
+
+def test_a_hook_reads_the_frontend_as_one_nobody_asked_for(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, asked = route_map.scan_frontend, list[bool]()
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        asked.append(not reading_turns._unasked)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(route_map, "scan_frontend", spy)
+    _rename_route(repo)
+    _stop(repo, session)
+
+    assert asked
+    assert not any(asked)
+
+
+@pytest.mark.usefixtures("kept_toolchain")
+def test_a_reader_waits_for_a_place(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started = _started(monkeypatch)
+    short = read_ahead.start
+    monkeypatch.setattr(read_ahead, "start", lambda root, **kwargs: short(root, limit_s=10, **kwargs))
+    places = ts_bridge.cache_dir({}) / "places"
+    with contextlib.ExitStack() as held:
+        for number in range(reading_turns.AT_ONCE):
+            held.enter_context(setup.exclusive(places / f"reading-place-{number}.lock", wait=False))
+        _hook(repo, "session-start", "s", source="startup")
+        (reader,) = started
+        assert reader.wait(30) == 1
+    ran = _helper_runs(monkeypatch, repo)
+    _rename_route(repo)
+
+    assert "download.ts:4" in _stop(repo, "s")
+    assert ran == [True]
+
+
+@pytest.mark.parametrize(
+    ("queued", "compared_again"), [pytest.param(True, True, id="queued"), pytest.param(False, False, id="read")]
+)
+def test_two_cuts_are_the_last_word_only_once_the_reader_is_done(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued: bool, compared_again: bool
+) -> None:
+    class Reader:
+        def wait(self) -> int:
+            if queued:
+                time.sleep(60)
+            return 0
+
+    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
+    _rename_route(repo)
+    with monkeypatch.context() as patch:
+        patch.setattr(read_ahead, "start", lambda *_, **__: Reader())
+        _cut_stop(repo, session, tmp_path, monkeypatch)
+        _cut_stop(repo, session, tmp_path, monkeypatch)
+
+    assert ("download.ts:4" in _stop(repo, session)) is compared_again
+
+
+@pytest.mark.parametrize(
+    ("cuts", "compared_again"), [pytest.param(2, True, id="two"), pytest.param(hooks.STOP_CUTS, False, id="the-last")]
+)
+def test_a_reader_that_gave_way_leaves_the_changes_open_until_the_last_cut(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuts: int, compared_again: bool
+) -> None:
+    class GaveWay:
+        def wait(self) -> int:
+            return 1
+
+    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
+    _rename_route(repo)
+    with monkeypatch.context() as patch:
+        patch.setattr(read_ahead, "start", lambda *_, **__: GaveWay())
+        for _ in range(cuts):
+            _cut_stop(repo, session, tmp_path, monkeypatch)
+
+    assert ("download.ts:4" in _stop(repo, session)) is compared_again
+
+
+def test_a_change_of_the_same_size_in_the_second_it_was_staged_is_seen(repo: Path) -> None:
+    api, staged = repo / API_FILE, (1_700_000_000, 1_700_000_000)
+    subprocess.run(["git", "config", "core.trustctime", "false"], cwd=repo, check=True)
+    os.utime(api, staged)
+    subprocess.run(["git", "update-index", "--refresh"], cwd=repo, check=False, capture_output=True)
+    os.utime(repo / ".git" / "index", staged)
+    assert _hook(repo, "session-start", "same-size", source="startup") is None
+    _edit(repo, API_FILE, "/api/assets/export", "/api/assets/exprot")
+    os.utime(api, staged)
+
+    assert "GET /api/assets/exprot" in _stop(repo, "same-size")

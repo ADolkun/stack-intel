@@ -223,6 +223,25 @@ def typescript_toolchain() -> ts_bridge.Toolchain:
     return toolchain
 
 
+@pytest.fixture(scope="session")
+def installed_typescript() -> ts_bridge.Toolchain:
+    """The install ``stack-intel setup`` made, even where ``STACK_INTEL_TYPESCRIPT_DIR`` names another."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
+        toolchain = ts_bridge.find_toolchain(Path(__file__).resolve().parent.parent)
+    if not (toolchain.available and toolchain.pinned):
+        why = toolchain.problem.message if toolchain.problem else "`stack-intel setup` has not installed it"
+        unavailable(f"the pinned TypeScript toolchain is unavailable: {why}")
+    return toolchain
+
+
+@pytest.fixture
+def kept_toolchain(installed_typescript: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch) -> ts_bridge.Toolchain:
+    """For a test of the kept scan: only what the installed TypeScript reads is kept."""
+    monkeypatch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
+    return installed_typescript
+
+
 @pytest.fixture(scope="module")
 def module_git(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Hermetic git for a module whose trees are git work trees (``fixture_repo.git_init``).

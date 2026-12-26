@@ -405,6 +405,10 @@ def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) 
         ("`__init__`", False),
         ("`__init__()`", False),
         ("`Printer.__init__`", True),
+        ("`mypackage.__init__`", False),
+        ("`self.__init__`", False),
+        ("`self.__init__()`", False),
+        ("`mp.Printer.__init__`", True),
     ],
 )
 def test_a_dunder_with_no_class_before_it_is_not_one_classs_method(
@@ -472,6 +476,80 @@ GET_RENAMED = LIST_ROUTE.replace("def reports():", "def list_reports():")
 POST_CHANGED = POSTED.replace("def add_report():", "def add_report(day: str):")
 BARE = "The list is at `/api/reports`."
 SENT = "Send `POST /api/reports`."
+
+
+ROUTED = 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/api")\n\n\n@router.get("/me")'
+
+
+@pytest.mark.parametrize(
+    ("declared", "mention", "listed"),
+    [
+        ('@app.get("/")', "`GET /` shows the home page.", True),
+        ('@app.get("/")', "To see it, call GET /.", True),
+        ('@app.get("/")', "**GET** / answers.", True),
+        ('@app.get("/me")', "`GET /me` returns the account.", True),
+        ('@app.get("/me")', "call GET /me.", True),
+        ('@app.get("/me")', "`GET .../me`", True),
+        ('@app.get("/{day}")', "`GET /{id}` returns one.", True),
+        ('@app.get("/{day}")', "Then GET /:day, once.", True),
+        # `docs.route_prefixes` is ["/api"]: a doc may leave it out, or write it.
+        (ROUTED, "`GET /me`", True),
+        ('@app.get("/{day}")', "`GET /api/{id}`", True),
+        ('@app.websocket("/ws")', "`WEBSOCKET /ws`", True),
+        ('@app.get("/v{n}/me")', "`GET /v1/me`", True),
+        ('@app.get("/")', "`POST /` makes one.", False),
+        ('@app.get("/me")', "`GET /menu` lists the dishes.", False),
+    ],
+)
+def test_removing_a_route_whose_path_has_no_word_lists_its_mention(
+    repo: Path, declared: str, mention: str, *, listed: bool
+) -> None:
+    home = f"\n\n{declared}\ndef home():\n    return 1\n"
+    if declared == ROUTED:
+        home += "\n\napp.include_router(router)\n"
+    _put(repo, "backend/svc/main.py", MAIN + home)
+    _put(repo, "docs/home.md", f"# Home\n\n{mention}\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN)
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [impact.doc for impact in report.impacts] == (["docs/home.md"] if listed else []), report.limitations
+
+
+PREFIXED_ROUTER = (
+    'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/v{n}/ai")\n\n\n'
+    '@router.get("/reports")\ndef reports():\n    return 1\n\n\napp.include_router(router)\n'
+)
+ADDED_ROUTE = 'def reports():\n    return 1\n\n\napp.add_api_route("/v{n}/me", reports)\n'
+
+
+@pytest.mark.parametrize(
+    ("before", "mention"),
+    [(PREFIXED_ROUTER, "`GET /v{n}/ai/reports`"), (ADDED_ROUTE, "`GET /v{n}/me`")],
+    ids=["a router prefix", "an added route"],
+)
+def test_a_removed_route_fragment_with_no_word_lists_its_mention(repo: Path, before: str, mention: str) -> None:
+    _put(repo, "backend/svc/main.py", f"{MAIN}\n\n{before}")
+    _put(repo, "docs/home.md", f"# Home\n\n{mention}\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", f"{MAIN}\n\n{before}".replace("/v{n}", "/v{n}/new"))
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [impact.doc for impact in report.impacts] == ["docs/home.md"], report.limitations
+
+
+@pytest.mark.parametrize("path", ["/", "/me", "/{n}.csv", "/v{n}/me"])
+@pytest.mark.parametrize("edit", ["a new signature", "a new handler"])
+def test_an_edited_route_with_no_word_lists_its_mention_as_changed(repo: Path, path: str, edit: str) -> None:
+    home = f'\n\n@app.get("{path}")\ndef home():\n    return 1\n'
+    before = MAIN + home if edit == "a new signature" else MAIN
+    _put(repo, "backend/svc/main.py", before)
+    _put(repo, "docs/home.md", f"# Home\n\n`GET {path}`\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN + home.replace("home()", "home(day: str = '')"))
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert [(impact.doc, impact.cls) for impact in report.impacts] == [("docs/home.md", "changed")], report
 
 
 @pytest.mark.parametrize(
@@ -3191,6 +3269,86 @@ def test_a_git_hook_of_a_linked_worktree_reads_a_subfolder(
     assert "app/rules.py was renamed to app/limits.py" in out, out
 
 
+def test_a_superproject_s_own_check_in_its_hook_reads_past_its_submodule(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, "lib.py", "X = 1\n")
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _commit(repo, "a submodule")
+    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    argv = ["doc-impact", "--repo-root", str(repo), "--staged"]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # A plain commit in the main checkout gets the index by a relative path.
+    monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
+    monkeypatch.chdir(repo)
+
+    assert (cli.main(argv), *capsys.readouterr()) == outside
+
+
+def test_a_work_tree_the_hook_names_is_not_a_submodule_s(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, "lib.py", "X = 1\n")
+    # A second file, so the submodule still reads as checked out.
+    _put(library, "keep.py", "Y = 1\n")
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _put(repo, "docs/other.md", "# Other\n\nSee `vendor/lib.py`.\n")
+    _commit(repo, "a submodule")
+    (repo / "vendor" / "lib.py").unlink()
+    argv = ["doc-check", "--repo-root", str(repo)]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # ``git --work-tree=. commit`` exports it to the hook.
+    monkeypatch.setenv("GIT_WORK_TREE", ".")
+    monkeypatch.chdir(repo)
+
+    assert "vendor/lib.py" in outside[1], outside
+    assert (cli.main(argv), *capsys.readouterr()) == outside
+
+
+@pytest.mark.parametrize("index", ["absolute", "relative"])
+@pytest.mark.parametrize("checkout", ["main", "linked"])
+def test_a_superproject_s_hook_checks_its_submodule(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    checkout: str,
+    index: str,
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    _put(library, "app/rules.py", "def helper():\n    return 1\n")
+    _put(library, "docs/a.md", "See `app/rules.py` and `app/gone.py`.\n")
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _commit(repo, "a submodule")
+    top = repo
+    if checkout == "linked":
+        top = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-q", str(top), "-b", "other")
+        _git(top, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+    argv = ["doc-check", "--repo-root", str(top / "vendor")]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # What git exports to the superproject's pre-commit hook: its index, and in a linked worktree its git directory.
+    git_dir = _git(top, "rev-parse", "--absolute-git-dir")
+    if checkout == "linked":
+        monkeypatch.setenv("GIT_DIR", git_dir)
+    # A linked worktree's index is always given in full; a subfolder is where the relative one misleads.
+    exported = ".git/index" if index == "relative" and checkout == "main" else f"{git_dir}/index"
+    monkeypatch.setenv("GIT_INDEX_FILE", exported)
+    monkeypatch.chdir(top / "docs" if index == "relative" else top)
+
+    inside = (cli.main(argv), *capsys.readouterr())
+
+    assert outside[0] == 1, outside
+    assert inside == outside
+    assert os.environ["GIT_INDEX_FILE"] == exported
+
+
 def test_a_removed_current_folder_is_no_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -3420,3 +3578,229 @@ def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Ru
     code, out, err = run("--base", "HEAD")
     assert code == 0, err
     assert not [line for line in _lines(out) if "broken" in line], out
+
+
+_ROUTERS = (
+    "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter()\n\n\n"
+    '@router.get("/v1/me")\ndef me():\n    return 1\n\n\n'
+)
+_UNROUTED: dict[str, tuple[str, tuple[str, str], str]] = {
+    "a short module constant": (
+        'ME = "/v1/me"\n\n\n@app.get(ME)\ndef me():\n    return 1\n',
+        ('"/v1/me"', '"/v1/zz"'),
+        "GET /v1/me",
+    ),
+    "a prefix on a settings class": (
+        (
+            'class Settings:\n    prefix: str = "/v1"\n\n\nrouter = APIRouter(prefix=Settings.prefix)\n\n\n'
+            '@router.get("/users")\ndef users():\n    return 1\n\n\napp.include_router(router)\n'
+        ),
+        ('"/v1"', '"/v2"'),
+        "GET /v1/users",
+    ),
+    "an include that is gone": (
+        _ROUTERS + "app.include_router(router)\n",
+        ("app.include_router(router)\n", ""),
+        "GET /v1/me",
+    ),
+    "a removed route whose path is kept in a name": (
+        '@app.get("/v1/me")\ndef me():\n    return 1\n',
+        ('@app.get("/v1/me")\ndef me():\n    return 1\n', 'OLD = "/v1/me"\n'),
+        "GET /v1/me",
+    ),
+    "an added route that is gone": (
+        'def me():\n    return 1\n\n\napp.add_api_route("/v1" + "/me", me)\n',
+        ('app.add_api_route("/v1" + "/me", me)\n', ""),
+        "GET /v1/me",
+    ),
+}
+_UNREAD = '\n\nfrom svc import plugins\n\napp.include_router(getattr(plugins, "extra"))\n'
+
+
+@pytest.mark.parametrize("edit", ["", "the app partly unread", "the mention's line reworded"])
+@pytest.mark.parametrize("form", _UNROUTED)
+def test_a_route_the_change_takes_away_is_broken(repo: Path, run: Run, form: str, edit: str) -> None:
+    source, (old, new), mention = _UNROUTED[form]
+    main = "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\n" + source
+    if edit == "the app partly unread":
+        main += _UNREAD
+        _put(repo, "backend/svc/plugins.py", "")
+    _put(repo, "backend/svc/main.py", main)
+    _put(repo, "docs/api.md", f"# API\n\nCall `{mention}`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", main.replace(old, new))
+    if edit == "the mention's line reworded":
+        _put(repo, "docs/api.md", f"# API\n\nPlease call `{mention}` now.\n")
+
+    code, out, _ = run("--fail-on-broken")
+
+    assert code == 1
+    assert [line.split(" (")[0] for line in _lines(out)] == [f"docs/api.md:3: broken: {mention}"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [('ME = "/api/me"\n', "from svc.paths import ME\n"), ('DATA = "/srv/data"\n', "")],
+    ids=["a constant that moved", "a file path constant removed"],
+)
+def test_a_route_still_served_is_not_broken_by_a_removed_path_constant(
+    repo: Path, run: Run, old: str, new: str
+) -> None:
+    main = (
+        'from fastapi import FastAPI\n\napp = FastAPI()\nME = "/api/me"\nDATA = "/srv/data"\n\n\n'
+        "@app.get(ME)\ndef me():\n    return 1\n"
+    )
+    _put(repo, "backend/svc/main.py", main)
+    _put(repo, "docs/api.md", "# API\n\nCall `GET /api/me`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/paths.py", 'ME = "/api/me"\n')
+    _put(repo, "backend/svc/main.py", main.replace(old, new))
+
+    assert run("--fail-on-broken") == (0, "", "")
+
+
+_UNSEARCHABLE: dict[str, tuple[dict[str, str], str]] = {
+    "a link": ({"docs/link.md": "../notes/run.md"}, "docs/link.md"),
+    "a chain of links": ({"notes/hop.md": "run.md", "docs/link.md": "../notes/hop.md"}, "docs/link.md"),
+    "a link into a submodule": ({"docs/link.md": "library/guide.md"}, "docs/link.md"),
+    "a link to an ignored file": ({"docs/link.md": "../ignored/run.md"}, "docs/link.md"),
+    "a rules folder that is a link": ({".claude/rules": "../team"}, "team/run.md"),
+}
+
+
+def _library(repo: Path, tmp_path: Path, text: str) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, "guide.md", text)
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "docs/library")
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("form", _UNSEARCHABLE)
+def test_docs_git_grep_cannot_search_are_read_as_doc_check_reads_them(repo: Path, tmp_path: Path, form: str) -> None:
+    links, doc = _UNSEARCHABLE[form]
+    claim = "Run `python tools/mail.py`.\n"
+    _library(repo, tmp_path, claim)
+    _put(repo, "tools/mail.py", "def send():\n    return 1\n")
+    _put(repo, "notes/run.md", claim)
+    _put(repo, "ignored/run.md", claim)
+    _put(repo, "team/run.md", claim)
+    _put(repo, ".gitignore", "ignored/\n")
+    (repo / ".claude").mkdir()
+    for link, target in links.items():
+        (repo / link).symlink_to(target)
+    (repo / "docs/loop.md").symlink_to("loop.md")
+    (repo / "docs/dangling.md").symlink_to("../notes/gone.md")
+    (repo / "docs/outside.md").symlink_to("../../library/guide.md")
+    _commit(repo)
+    _git(repo, "mv", "tools/mail.py", "tools/post.py")
+
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+
+    broken = {impact.doc for impact in report.impacts if impact.cls == "broken"}
+    assert broken >= {doc, "docs/library/guide.md"}
+    assert not broken & {"docs/loop.md", "docs/dangling.md", "docs/outside.md"}
+
+
+def test_a_submodule_doc_that_names_nothing_the_change_touched_is_not_read(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _library(repo, tmp_path, "Nothing about the code here.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/util.py", "def helper():\n    return 1\n")
+    config, head = _analysis(repo)
+    read: list[str] = []
+    report = head.report
+
+    def recorded(docs: Sequence[str], **kwargs: Any) -> DocReportResult:
+        read.extend(docs)
+        return report(docs, **kwargs)
+
+    monkeypatch.setattr(head, "report", recorded)
+    doc_impact.analyze(repo, config, "base", "HEAD", head)
+
+    assert "docs/api.md" in read
+    assert "docs/library/guide.md" not in read
+
+
+def test_a_submodule_that_cannot_be_listed_is_a_limitation(repo: Path, tmp_path: Path) -> None:
+    _library(repo, tmp_path, "Nothing about the code here.\n")
+    _commit(repo)
+    (repo / "docs/library").rename(tmp_path / "moved")
+    _put(repo, "docs/api.md", DOC + "More.\n")
+
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+
+    assert not report.impacts
+    assert [limitation["kind"] for limitation in report.limitations] == ["analysis_unavailable"]
+
+
+def test_git_searches_and_definition_reads_do_not_grow_with_the_mentions(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = "".join(f"def old_{i}():\n    return {i}\n\n\n" for i in range(200))
+    _put(repo, "backend/svc/many.py", old)
+    _commit(repo)
+    _put(repo, "backend/svc/many.py", old + "".join(f"def new_{i}():\n    return {i}\n\n\n" for i in range(40)))
+    commands: list[str] = []
+    reads: list[None] = []
+    git_bytes = git_history.git_bytes
+    key = doc_impact_facts.Definition.key.fget
+    assert key is not None
+
+    def counted_git(*args: Any, **kwargs: Any) -> tuple[int | None, bytes]:
+        commands.append(args[1])
+        return git_bytes(*args, **kwargs)
+
+    def counted_key(definition: doc_impact_facts.Definition) -> object:
+        reads.append(None)
+        return key(definition)
+
+    monkeypatch.setattr(git_history, "git_bytes", counted_git)
+    monkeypatch.setattr(doc_impact_facts.Definition, "key", property(counted_key))
+
+    def cost(mentions: int) -> tuple[list[str], int]:
+        _put(repo, "docs/api.md", DOC + "".join(f"- Call `new_{i}()` after `old_{i}()`.\n" for i in range(mentions)))
+        commands.clear()
+        reads.clear()
+        config, head = _analysis(repo)
+        doc_impact.analyze(repo, config, "base", "HEAD", head)
+        return sorted(commands), len(reads)
+
+    few, many = cost(5), cost(40)
+
+    assert many[0] == few[0]
+    assert many[1] - few[1] < 35 * 20
+
+
+@pytest.mark.parametrize(
+    ("change", "cause"),
+    [
+        (("rm", "-q", "gen/table.py"), "gen/table.py was deleted"),
+        (("mv", "gen/table.py", "gen/rows.py"), "gen/table.py was renamed to gen/rows.py"),
+        # Untracked and deleted are one thing to any other checkout.
+        (("rm", "-q", "--cached", "gen/table.py"), "gen/table.py was deleted"),
+        # Only the path as written: a deeper file of the same name is another file.
+        (("rm", "-q", "deep/gen/other.py"), None),
+    ],
+    ids=["deleted", "renamed", "untracked", "another file"],
+)
+@pytest.mark.parametrize("alone", [True, False], ids=["the only file", "beside another"])
+def test_a_tracked_file_deleted_from_an_ignored_directory_is_listed_and_never_fails(
+    repo: Path, change: tuple[str, ...], cause: str | None, *, alone: bool
+) -> None:
+    _put(repo, ".gitignore", "gen/\n")
+    tracked = ["gen/table.py", "deep/gen/other.py", *([] if alone else ["gen/kept.py"])]
+    for rel in tracked:
+        _put(repo, rel, f"ROWS = {rel!r}\n")
+    _put(repo, "docs/gen.md", "# Generated\n\nThe table is in `gen/table.py`, and `gen/other.py` is local.\n")
+    _git(repo, "add", "-f", *tracked)
+    _commit(repo)
+    _git(repo, *change)
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    found = [(impact.doc, impact.text, impact.cls, impact.cause) for impact in report.impacts]
+    assert found == ([] if cause is None else [("docs/gen.md", "gen/table.py", "changed", cause)])
+    assert doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True).impacts == ()
