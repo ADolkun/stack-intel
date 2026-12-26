@@ -115,7 +115,9 @@ def _block_files(setup: Setup) -> list[str]:
     claude = [rel for rel in CLAUDE_FILES if _seen(setup, rel)]
     has_agents = _seen(setup, AGENTS_REL)
     if has_agents and any(_loads_agents(setup, rel) for rel in claude):
-        return [AGENTS_REL]
+        # A block in another file the session loads stays the only one.
+        elsewhere = _claude_has_block(setup, claude) and AGENTS_REL not in _region_files(setup)
+        return [] if elsewhere else [AGENTS_REL]
     for_claude = [] if _claude_has_block(setup, claude) else claude[:1] or [AGENTS_REL]
     return list(dict.fromkeys([*([AGENTS_REL] if has_agents else []), *for_claude]))
 
@@ -126,22 +128,27 @@ def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
     ``CLAUDE.md`` loads only once Claude reads a file below it, a rule with ``paths`` only once it reads a file
     they match, and a nested ``AGENTS.md`` never, so none of them serves a session at the root.
     """
-    imported = {
+    loaded = _claude_loads(setup, claude)
+    return any(rel in loaded for rel in _region_files(setup))
+
+
+def _claude_loads(setup: Setup, claude: Sequence[str]) -> list[str]:
+    """The Claude files, what they import and the rules without ``paths``."""
+    imported = [
         target
         for rel in claude
         if (text := setup.text(rel)) is not None
         for target in agent_imports.claude_imports(rel, text)
-    }
-    for rel in _region_files(setup):
-        if rel in claude or rel in imported:
-            return True
-        if (
-            rel.startswith(f"{agent_files.RULES_DIR}/")
-            and (text := setup.text(rel)) is not None
-            and _loaded_always(text)
-        ):
-            return True
-    return False
+    ]
+    rules = [
+        rel
+        for rel in setup.files.files
+        if rel.startswith(f"{agent_files.RULES_DIR}/")
+        and rel.endswith(".md")
+        and (text := setup.text(rel)) is not None
+        and _loaded_always(text)
+    ]
+    return list(dict.fromkeys((*claude, *imported, *sorted(rules))))
 
 
 def _loaded_always(rule: str) -> bool:
@@ -187,44 +194,42 @@ def _claude_notes(setup: Setup, targets: Sequence[str]) -> None:
         )
 
 
-def _own_routing(rel: str, text: str) -> int | None:
-    """The line of a section ``rel`` writes itself under the routing block's title, outside the block."""
-    facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
-    if facts is None:
-        return None
-    blocks = [(r.begin, r.end) for r in facts.regions if r.kind == agent_card.ROUTING_KIND]
-    title = agent_card.ROUTING_TITLE.lstrip("# ").casefold()
-    return next(
-        (h.line for h in facts.headings if h.text.casefold() == title and not any(a < h.line < b for a, b in blocks)),
-        None,
-    )
-
-
 def _hand_written_routing(setup: Setup) -> bool:
-    """Whether an instruction file routes agents to tools in its own words, noted with how to hand the section
-    over: a block beside it would give one question two answers.
+    """Whether an instruction file routes agents to tools in its own words, noted with how to leave one answer:
+    a block beside it would give one question two.
     """
+    claude = [rel for rel in CLAUDE_FILES if _seen(setup, rel)]
     own: dict[str, tuple[str, int]] = {}
-    for rel in (AGENTS_REL, *CLAUDE_FILES):
+    for rel in (AGENTS_REL, *_claude_loads(setup, claude)):
         if (
             _seen(setup, rel)
             and (text := setup.text(rel)) is not None
-            and (line := _own_routing(rel, text)) is not None
+            and (line := doc_sync.own_routing(rel, text)) is not None
         ):
             own.setdefault(os.path.realpath(setup.root / rel), (rel, line))
     if not own:
         return False
     where = " and ".join(f"{rel}:{line}" for rel, line in own.values())
-    rel = next(iter(own.values()))[0]
-    served = _other_servers(setup)
-    also = f" .mcp.json also serves {', '.join(served)}." if served else ""
+    says = "say" if len(own) > 1 else "says"
     begin, end = _MARKERS
+    if held := _region_files(setup):
+        setup.notes.append(
+            Item(
+                f"{where} {says} which tool answers what, and so does the stack-intel block in {' and '.join(held)}.",
+                after=f"Keep one: delete your own section, or the block from `{begin}` to `{end}`.",
+            )
+        )
+        return True
+    served = _other_servers(setup)
+    also = f" .mcp.json also serves {', '.join(served)}, which the stack-intel block would not name." if served else ""
+    each = " in one of them" if len(own) > 1 else ""
     setup.notes.append(
         Item(
-            f"{where} already says which tool answers what, so init adds no second section.{also}",
+            f"{where} already {says} which tool answers what, so init adds no second section.{also}",
             after=(
-                f"To have stack-intel keep its lines, put `{begin}` and `{end}` in place of the lines they replace, "
-                f"under another heading, then run `stack-intel doc-sync {rel}`."
+                f"To have stack-intel keep this section instead, replace all of it{each}, heading included, with "
+                f"`{begin}` and `{end}` on lines of their own, {'delete the other, ' if each else ''}then run "
+                "init again."
             ),
         )
     )
@@ -243,14 +248,17 @@ def _agents_marked(setup: Setup) -> list[Change]:
     """The routing block's markers in each file it goes into. ``doc_sync`` fills the regions later."""
     changes: list[Change] = []
     targets = _block_files(setup)
-    if _hand_written_routing(setup):
-        targets = [rel for rel in targets if (text := setup.text(rel)) is not None and _has_region(rel, text)]
     for rel in targets:
         if _unreadable(setup, rel):
             raise Stop(f"{rel} is not a UTF-8 text file inside the repository, so init does not change it")
+        # Before the sections are read: an unclosed block is not a section of the user's own.
+        if (text := setup.text(rel)) is not None:
+            _check_regions(rel, text)
+    if _hand_written_routing(setup):
+        targets = [rel for rel in targets if (text := setup.text(rel)) is not None and _has_region(rel, text)]
+    for rel in targets:
         text = setup.text(rel)
         if text is not None and _has_region(rel, text):
-            _check_regions(rel, text)
             continue
         new = appended(text, _MARKERS) if text is not None else _NEW_AGENTS + "".join(f"{m}\n" for m in _MARKERS)
         _check_regions(rel, new)

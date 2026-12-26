@@ -557,6 +557,39 @@ def budget_warnings(config: Config, *, python: bool | None) -> list[str]:
     return out
 
 
+def own_routing(rel: str, text: str) -> int | None:
+    """The line of a section ``rel`` writes itself under the routing block's title, outside the block."""
+    facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
+    if facts is None:
+        return None
+    blocks = [(r.begin, r.end) for r in facts.regions if r.kind == agent_card.ROUTING_KIND]
+    title = _plain_title(agent_card.ROUTING_TITLE.lstrip("# "))
+    return next(
+        (
+            h.line
+            for h in facts.headings
+            if _plain_title(h.text) == title and not any(a < h.line < b for a, b in blocks)
+        ),
+        None,
+    )
+
+
+def _plain_title(heading: str) -> str:
+    return " ".join(heading.split()).rstrip("?:. ").casefold()
+
+
+def _routes_by_hand(root: Path) -> bool:
+    """Whether a root instruction file has its own routing section, beside which no block belongs."""
+    for rel in ("AGENTS.md", "CLAUDE.md"):
+        try:
+            text = (root / rel).read_text(encoding="utf-8")
+        except OSError, UnicodeDecodeError:
+            continue
+        if own_routing(rel, text) is not None:
+            return True
+    return False
+
+
 def sync(
     root: Path,
     config: Config,
@@ -611,7 +644,7 @@ def sync(
             print(f"{PROG}: {warning}", file=err)
         if plans and not docs and not check and not planned.has_agents_region and not refused:
             root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)
-            if root_doc is not None:
+            if root_doc is not None and not _routes_by_hand(root):
                 begin, end = (f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for verb in ("begin", "end"))
                 print(
                     f"{PROG}: {root_doc} has no agents region; add `{begin}` and `{end}` on lines of their own "

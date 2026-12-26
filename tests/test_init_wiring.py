@@ -1573,10 +1573,19 @@ def test_the_mcp_piece_asks_for_the_approval_when_this_run_adds_the_server(tmp_p
 HAND_ROUTING = "# Agent instructions\n\n## Which tool answers what\n\n- Anything: `grep`.\n"
 
 
+BLOCK = "<!-- stack-intel:begin agents -->\n<!-- stack-intel:end agents -->\n"
+
+
 @pytest.mark.parametrize(
     "files",
-    [{"AGENTS.md": HAND_ROUTING}, {"CLAUDE.md": HAND_ROUTING + "\n@AGENTS.md\n", "AGENTS.md": "# Notes\n"}],
-    ids=["agents", "claude-that-imports-agents"],
+    [
+        {"AGENTS.md": HAND_ROUTING},
+        {"AGENTS.md": HAND_ROUTING.replace("what\n", "what?\n")},
+        {"CLAUDE.md": HAND_ROUTING + "\n@AGENTS.md\n", "AGENTS.md": "# Notes\n"},
+        {"CLAUDE.md": "@docs/routing.md\n", "docs/routing.md": HAND_ROUTING},
+        {"CLAUDE.md": "# C\n", ".claude/rules/tools.md": HAND_ROUTING},
+    ],
+    ids=["agents", "question-mark", "claude-that-imports-agents", "imported-file", "rule"],
 )
 def test_a_hand_written_routing_section_gets_no_second_one(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
@@ -1587,4 +1596,39 @@ def test_a_hand_written_routing_section_gets_no_second_one(
     assert {rel: read(repo, rel) for rel in files} == files
     held = next(rel for rel, text in files.items() if "Which tool" in text)
     assert f"{held}:3 already says which tool answers what" in " ".join(out.split())
-    assert ".mcp.json also serves other-docs." in " ".join(out.split())
+    assert ".mcp.json also serves other-docs, which the stack-intel block would not name." in " ".join(out.split())
+
+
+def test_a_block_already_beside_a_hand_written_section_is_said(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": HAND_ROUTING + "\n" + BLOCK})
+    said = " ".join(set_up_twice(repo, capsys, "--yes").split())
+    assert "AGENTS.md:3 says which tool answers what, and so does the stack-intel block in AGENTS.md" in said
+    assert "Keep one: delete your own section, or the block" in said
+    assert read(repo, "AGENTS.md").count("stack-intel:begin agents") == 1
+
+
+@pytest.mark.parametrize("held", ["AGENTS.md", "CLAUDE.md"])
+def test_a_handed_over_section_becomes_the_only_block(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    files = {"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "# Notes\n"}
+    files[held] = HAND_ROUTING + "\n" + files[held]
+    repo = repo_with(tmp_path, files)
+    set_up_twice(repo, capsys, "--yes")
+    (repo / held).write_text(files[held].replace(HAND_ROUTING, "# Agent instructions\n\n" + BLOCK), encoding="utf-8")
+    set_up_twice(repo, capsys, "--yes")
+    both = read(repo, "AGENTS.md") + read(repo, "CLAUDE.md")
+    assert both.count("stack-intel:begin agents") == 1
+    assert both.count("## Which tool answers what") == 1
+
+
+def test_an_unclosed_block_still_stops_init(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "<!-- stack-intel:begin agents -->\n## Which tool answers what\n"
+    repo = repo_with(tmp_path, {"AGENTS.md": text})
+    assert init(repo, "--yes") == 2
+    assert "already says" not in capsys.readouterr().out
+    assert read(repo, "AGENTS.md") == text
