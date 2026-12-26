@@ -6685,6 +6685,18 @@ _HELD_INITS = {
         "const { defaults } = cfg; return fetch(url, { ...defaults, ...init });",
         "UNKNOWN",
     ),
+    "sent-by-a-helper": (
+        'const req = { init: { ...init } }; req.init.method = "PUT"; return send(url, req.init);',
+        "UNKNOWN",
+    ),
+    "with-a-transformed-url": (
+        'const req = { init: { ...init } }; req.init.method = "PUT"; return fetch(url.replace("a", "b"), req.init);',
+        "UNKNOWN",
+    ),
+    "only-read-and-transformed": (
+        'const req = { init: { ...init } }; return fetch(url.replace("a", "b"), req.init);',
+        "GET",
+    ),
 }
 
 
@@ -6699,6 +6711,7 @@ def test_a_write_to_an_init_the_client_holds_in_an_object_is_seen(
         "function log(x: any) { console.log(x.init); }\n"
         'function build(o: RequestInit) { return { init: { ...o, credentials: "include" as const } }; }\n'
         "const cfg = { defaults: {} as RequestInit };\n"
+        "function send(u: string, i: RequestInit) { return fetch(`/v1${u}`, i); }\n"
         "export function configure(d: RequestInit) { cfg.defaults = d; }\n"
         "export function post(url: string, init: RequestInit = {}) {\n"
         '  const c = build(init); c.init.method = "POST"; return fetch(url, c.init);\n}\n'

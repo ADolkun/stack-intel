@@ -5997,12 +5997,17 @@ class RoutesAnalyzer {
   // count; how the init is read does not change.
   async watchSent(call, fn, k, spec, uses) {
     const ts = this.ts;
-    const known = await this.requestIn(call);
-    if (!known || known.spec === UNRESOLVED) return;
+    const named = spec.kind === "call" || spec.kind === "method";
+    const url = named ? fn.parameters[spec.urlArg] : k;
+    let known = await this.requestIn(call);
+    if (!known || known.spec === UNRESOLVED) {
+      const through = await this.helperClientRequest(call, k, spec, (arg) => this.namesParam(arg, url));
+      known = through?.known || (await this.packageRequest(call));
+    }
+    if (!known) return;
     const arg = this.initArgument(known.call, known.spec, known.verb);
     const sent = arg && unwrap(ts, arg);
-    const url = spec.kind === "call" || spec.kind === "method" ? fn.parameters[spec.urlArg] : k;
-    if (!sent || !(await this.requestsOwnUrl(known.call, known, url, spec))) return;
+    if (!sent || !(named ? await this.requestsItsUrl(call, k, fn, spec) : await this.requestsOwnUrl(known.call, known, url, spec))) return;
     const paths = [];
     for (const path of await this.memberWrites.pathsOf(sent)) {
       const { base } = path;
