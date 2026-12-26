@@ -4229,7 +4229,7 @@ def caller(name: str, client: str, path: str = "/items") -> str:
 
 
 AXIOS = 'import axios from "axios";\n'
-UNUSED = "no call to this app through it found in tracked files, so init does not propose it"
+UNUSED = "init counted no call of it in tracked non-test files, so does not propose it"
 UNCALLED_CLIENTS = {
     "one-wrapper": (
         {"src/api.ts": wrapper("requestJson") + caller("items", "requestJson")},

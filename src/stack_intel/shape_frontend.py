@@ -1304,7 +1304,7 @@ def _clients_row(
             dropped.append(
                 f"{what}: called through {_names(over)}"
                 if over
-                else f"{what}: no call to this app through it found in tracked files, so init does not propose it"
+                else f"{what}: init counted no call of it in tracked non-test files, so does not propose it"
             )
         elif not tally.exact:
             unmatched = f"none of its {_calls(tally.calls)} matches a route"
@@ -1337,7 +1337,7 @@ def _clients_row(
     kept_names = {proposing[spec] for spec in kept if spec in proposing}
     linked = [spec for _what, spec, wrapper in links if wrapper.via[-1] in kept_names]
     dropped.extend(
-        f"{what}: no call to this app through it found in tracked files, so init does not propose it"
+        f"{what}: init counted no call of it in tracked non-test files, so does not propose it"
         for what, spec, wrapper in links
         if spec not in linked and wrapper.endpoint_calls
     )
