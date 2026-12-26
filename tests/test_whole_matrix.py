@@ -12,7 +12,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts/combine-wrappers.py"
 STATUSES = ("right", "unknown", "said", "wrong", "extra", "silent", "missing", "crash", "invalid")
 ALWAYS_FAIL = {"wrong", "extra", "silent", "missing", "crash"}
-HEAD, BASE = Path("head"), Path("base")
+UNDER_TEST, PRIOR = Path("head"), Path("base")
 
 
 def _script() -> ModuleType:
@@ -29,9 +29,9 @@ COMBINE = _script()
 
 def _run(now: tuple[str, ...], before: tuple[str, ...], *, base: bool) -> int:
     def judged(part: slice, source: Path) -> list[tuple[tuple[str, ...], str]]:
-        return [(before if source == BASE else now, "shown")][part]
+        return [(before if source == PRIOR else now, "shown")][part]
 
-    return COMBINE.whole_matrix("held", ["cell"], judged, HEAD, BASE if base else None, jobs=1)
+    return COMBINE.whole_matrix("held", ["cell"], judged, UNDER_TEST, PRIOR if base else None, jobs=1)
 
 
 def _named(out: str) -> list[str]:
@@ -42,12 +42,11 @@ def _named(out: str) -> list[str]:
 def test_a_status_against_the_base(now: str, before: str, capsys: pytest.CaptureFixture[str]) -> None:
     code = _run((now,), (before,), base=True)
 
+    expected: list[str] = []
     if now in ALWAYS_FAIL:
         expected = [now]
     elif before == "right" and now != "right":
         expected = [f"lost, right to {now}"]
-    else:
-        expected = []
     assert _named(capsys.readouterr().out) == expected
     assert code == bool(expected)
 
@@ -85,5 +84,5 @@ def test_only_keeps_the_programs_that_hold_it(name: str, tmp_path: Path) -> None
 def test_only_that_matches_no_program_is_no_pass(name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     names, judged = COMBINE.matrix(name, "no such program", None, work=tmp_path)
 
-    assert COMBINE.whole_matrix(name, names, judged, HEAD, None, jobs=1) == 2
+    assert COMBINE.whole_matrix(name, names, judged, UNDER_TEST, None, jobs=1) == 2
     assert "no program holds that" in capsys.readouterr().err
