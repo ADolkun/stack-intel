@@ -6,11 +6,12 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, route_check, ts_bridge
+from stack_intel import cli, route_check, route_map, ts_bridge
 
 CONFIG = """\
 [backend]
@@ -852,3 +853,98 @@ def test_a_side_that_cannot_be_analyzed_is_not_passed(
     # A push waits for no tool the machine lacks; a fault of the repository still stops it.
     assert cli.main(["route-check", "--repo-root", str(repo), "--pushed"]) == (2 if cannot == "app" else 0)
     assert ("could not run" if cannot == "app" else "not checked") in capsys.readouterr().err
+
+
+def _scans(monkeypatch: pytest.MonkeyPatch) -> list[set[str] | None]:
+    """The files each frontend scan from here on is restricted to."""
+    seen: list[set[str] | None] = []
+    real = route_map.scan_frontend
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        only = kwargs.get("only")
+        seen.append(None if only is None else set(only))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(route_map, "scan_frontend", spy)
+    return seen
+
+
+def test_the_base_is_scanned_only_where_the_judgement_reads(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "frontend/src/plain.ts", "export const plain = 1;\n")
+    _commit(repo, "a file without a call")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    scans = _scans(monkeypatch)
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [None, {API_FILE}]
+
+
+def test_a_value_changed_in_another_file_scans_the_whole_base(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "frontend/src/base.ts", 'export const BASE = "/api/items";\n')
+    _put(
+        repo, "frontend/src/one.ts", 'import { BASE } from "./base";\n\nexport const one = () => fetch(`${BASE}/1`);\n'
+    )
+    _commit(repo, "a constant another file reads")
+    _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
+    scans = _scans(monkeypatch)
+    assert _calls(repo, capsys) == (1, [("new", "GET", "/api/item/1")])
+    assert scans == [None, None]
+
+
+BARREL = {
+    "frontend/src/client.ts": 'export const api = { get: (url: string) => fetch(url) };\nexport const made = () => api.get("/api/items/1");\n',
+    "frontend/src/index.ts": 'export { api as http } from "./client";\n',
+    "frontend/src/T.ts": 'import { http } from "./index";\n\nexport const t = () => http.get("/api/never");\n',
+}
+BASE_VALUE = {
+    "frontend/src/base.ts": 'export const BASE = "/api/item";\nexport const made = () => fetch("/api/items", { method: "POST" });\n',
+    "frontend/src/one.ts": 'import { BASE } from "./base";\n\nexport const one = () => fetch(BASE);\n',
+}
+
+
+@pytest.mark.parametrize(
+    ("config", "files", "rel", "old", "new", "added"),
+    [
+        (
+            CONFIG.replace("url_arg = 0\ninit_arg = 1\n", "").replace(
+                'kind = "global"\nname = "fetch"',
+                'kind = "instance"\nmodule = "frontend/src/client.ts"\nexport = "api"',
+            ),
+            BARREL,
+            "frontend/src/T.ts",
+            "export const t",
+            "export const u",
+            None,
+        ),
+        (
+            CONFIG,
+            BASE_VALUE,
+            "frontend/src/base.ts",
+            '"/api/item"',
+            '"/api/items/1"',
+            'export const two = () => fetch("/api/item");\n',
+        ),
+    ],
+    ids=["client-through-a-barrel", "a-value-corrected-and-used-anew"],
+)
+def test_a_call_the_base_had_without_a_route_is_never_new(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    config: str,
+    files: dict[str, str],
+    rel: str,
+    old: str,
+    new: str,
+    added: str | None,
+) -> None:
+    _put(repo, ".stack-intel/config.toml", config)
+    for path, text in files.items():
+        _put(repo, path, text)
+    _commit(repo, "a call without a route")
+    _edit(repo, rel, old, new)
+    if added is not None:
+        _put(repo, "frontend/src/two.ts", added)
+    assert _calls(repo, capsys) == (0, [])

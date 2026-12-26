@@ -1335,3 +1335,14 @@ def test_a_scope_pattern_into_a_submodule_that_is_not_checked_out_says_so(
     assert note.endswith(
         "vendor/sub/**/*.md (its submodule is not checked out: git submodule update --init --recursive)"
     )
+
+
+def test_a_full_run_ends_with_the_rule_for_records_and_a_run_on_named_files_does_not(repo: Path) -> None:
+    write(repo / "docs" / "plans" / "cache.md", "".join(f"Old code was in `backend/gone_{n}.py`.\n" for n in range(10)))
+    code, out, err = check(repo, fixture_fakes())
+    assert code == 1
+    assert out.count("stale path:") == 10
+    assert '\npaths = ["docs/plans/**"]\nchecks = ["links"]\n' in err
+    named = io.StringIO()
+    doc_check.check(make_runtime(repo, fixture_fakes()), io.StringIO(), named, files=["docs/plans/cache.md"])
+    assert "[[docs.rules]]" not in named.getvalue()
