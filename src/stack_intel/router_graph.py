@@ -3263,8 +3263,13 @@ class _Emitter:
                 Located(module, nested),
             )
         if local is None:
-            for target in b.ev.resolve_expr(endpoint):
-                if isinstance(target, Def) and isinstance(target.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            targets = b.ev.resolve_expr(endpoint)
+            for target in targets:
+                # A class only where nothing else may be bound: otherwise which one is served is not known.
+                if isinstance(target, Def) and (
+                    isinstance(target.node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    or (isinstance(target.node, ast.ClassDef) and len(targets) == 1)
+                ):
                     tmod = b.sources.module(target.module)
                     tfile = tmod.rel if tmod else target.module
                     self._check_decorators(target.module, target.node, target.node.decorator_list, tfile)

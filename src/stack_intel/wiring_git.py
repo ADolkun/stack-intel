@@ -55,6 +55,7 @@ _LEFTHOOK_HEADER = (
 )
 IMPACT_ARGS = "doc-impact --staged --fail-on-broken"
 CHECK_ARGS = "doc-check"
+CHECK_PUSH_ARGS = "doc-check --pushed"
 ROUTE_PUSH_ARGS = "route-check --pushed"
 ROUTE_CI_ARGS = 'route-check --base "origin/$BASE_REF"'
 IMPACT_SUMMARY = 'doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"'
@@ -118,7 +119,7 @@ def script_text(value: Launcher) -> str:
     """
     return (
         f"#!/bin/sh\n{_LEFTHOOK_HEADER}\n"
-        f"( {value.git_hook(CHECK_ARGS, quiet=True)} ); _si_docs=$?\n"
+        f"( {value.git_hook(CHECK_PUSH_ARGS, quiet=True)} ); _si_docs=$?\n"
         f"( {value.git_hook(ROUTE_PUSH_ARGS, quiet=True, added=True)} ) || exit $?\n"
         "exit $_si_docs\n"
     )
@@ -392,7 +393,7 @@ def pre_commit_text(value: Launcher, language: str = "system", indent: str = "",
     lines = ["- repo: local", "  hooks:"]
     for name, line, stage in (
         ("doc-impact", value.git_hook(IMPACT_ARGS), "pre-commit"),
-        ("doc-check", value.git_hook(CHECK_ARGS, quiet=True), "pre-push"),
+        ("doc-check", value.git_hook(CHECK_PUSH_ARGS, quiet=True), "pre-push"),
         ("route-check", value.git_hook(ROUTE_PUSH_ARGS, quiet=True, added=True), "pre-push"),
     ):
         lines += [
@@ -407,6 +408,9 @@ def pre_commit_text(value: Launcher, language: str = "system", indent: str = "",
             "      pass_filenames: false",
             f"      stages: [{stage}]",
         ]
+        if name == "doc-check":
+            # A passing run says here that it read the work tree; pre-commit would drop it.
+            lines.append("      verbose: true")
     return "".join(f"{indent}{line}{newline}" for line in lines)
 
 
@@ -876,6 +880,21 @@ def _own_files(setup: Setup) -> list[Change]:
     ]
 
 
+def checks_before_push(setup: Setup) -> bool:
+    """Whether the hooks the run leaves run the whole docs check before a push."""
+    if _uses_pre_commit(setup):
+        data = _pre_commit_data(setup.text(PRE_COMMIT_REL)) or {}
+        return any(
+            hook.get("id") == SCRIPT_NAME or _runs(_command(hook), "doc-check")
+            for item in _repos(data)
+            for hook in _hooks(item)
+            if "pre-push" in str(hook.get("stages"))
+        )
+    main = _main_config(setup)
+    text = setup.text(main) if main is not None else None
+    return main is not None and text is not None and (_extends_ours(main, text) or _skipped_check(main, text))
+
+
 @dataclass
 class GitHooksPiece:
     """Two git hooks, through lefthook or pre-commit: ``doc-impact --staged`` before a commit, ``doc-check``
@@ -893,7 +912,7 @@ class GitHooksPiece:
         shown = _shown(setup.launcher)
         return Item(
             f"{manager} runs this repository's git hooks. Add these two commands there:",
-            block=(f"before a commit: {shown} {IMPACT_ARGS}", f"before a push:   {shown} {CHECK_ARGS}"),
+            block=(f"before a commit: {shown} {IMPACT_ARGS}", f"before a push:   {shown} {CHECK_PUSH_ARGS}"),
         )
 
     def present(self, setup: Setup) -> bool:
@@ -1196,6 +1215,12 @@ def _other_workflow(setup: Setup) -> str | None:
         if (text := setup.text(rel)) is not None and _runs(text, "doc-check"):
             return rel
     return None
+
+
+def ci_checks(setup: Setup) -> bool:
+    """Whether a workflow the run leaves runs the whole docs check."""
+    text = setup.text(WORKFLOW_REL)
+    return _other_workflow(setup) is not None or (text is not None and _runs(text, "doc-check"))
 
 
 @dataclass

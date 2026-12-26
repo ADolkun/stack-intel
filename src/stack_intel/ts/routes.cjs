@@ -102,6 +102,8 @@ const WRITES_BASE_URL = /\.baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))/;
 // certainly put there. OPEN stands for one that is being read.
 const PATH_NOT_KNOWN = Object.freeze({ adds: false, path: null });
 const OPEN = Symbol("open");
+// The methods of a string that read it and give no part of it.
+const STRING_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "search", "charAt", "charCodeAt"]);
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -330,6 +332,9 @@ async function run(ts, request) {
   }
 }
 
+// The options by which axios and ky take a prefix with the request.
+const BASE_URL_KEYS = new Set(["baseURL", "prefix", "prefixUrl"]);
+
 class RoutesAnalyzer {
   constructor(ts, compiler, req, failures) {
     this.ts = ts;
@@ -417,6 +422,7 @@ class RoutesAnalyzer {
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
     this.helperClients = new Map(); // helper -> (its URL and init parameters and base path -> the client spec it is read as)
+    this.prefixedOnce = new Map(); // client spec -> prefixesWhereMissing
     this.packageRequests = new Map(); // "axios" or "ky" -> the spec of its requests where no config names it
     // Of boundedInit's walk, else null: `steps` read, `deepest` (the most links it has been asked to follow since
     // perVariable last reset it), `deep` (that was more than it follows), `made` (declaration -> what perVariable kept
@@ -644,6 +650,246 @@ class RoutesAnalyzer {
     if (found.length === 0 || !this.assignmentTo(param.parent, new Set([param.name.text]))) return found;
     const assigned = await this.assignedPrefix(url.expr, param);
     return assigned === null ? [null] : found.map((prefix) => (prefix === null ? null : assigned + prefix));
+  }
+
+  // Whether the `call` or `method` client `spec` puts its `base_path` before the URL it is given only where that lacks
+  // it, in every request it makes of that URL.
+  async prefixesWhereMissing(spec) {
+    const entry = spec.of || spec;
+    if ((entry.kind !== "call" && entry.kind !== "method") || !entry.basePath) return false;
+    let proven = this.prefixedOnce.get(entry);
+    if (proven === undefined) {
+      const decls = this.declarationsOf(entry);
+      proven = decls.length > 0;
+      for (const decl of decls) {
+        const fn = this.clientFunction(decl);
+        // A function written as an argument of a call, as in `wrap(fn)`, is given what that makes of the caller's URL.
+        const uses = fn && !this.ts.isCallExpression(parentThroughTransparent(this.ts, fn).parent) && (await this.guardedAt(decl, () => this.urlUses(fn, entry.urlArg, false, entry.basePath, [new Map(), new Map()])));
+        proven &&= Boolean(uses?.sends);
+      }
+      this.prefixedOnce.set(entry, proven);
+    }
+    return proven;
+  }
+
+  // How `fn` uses its parameter `index`, the URL as a client is given it or, `done`, with `basePath` already put before
+  // it where it lacked it: { sends, done } where the proof allows every use of it, `sends` where one requests it and
+  // `done` where `fn` returns it prefixed; else null. `seen`: each parameter's answer, for either of the two.
+  async urlUses(fn, index, done, basePath, seen) {
+    const ts = this.ts;
+    const param = fn.parameters[index];
+    if (!param || !ts.isIdentifier(param.name) || !ts.bodyOf(fn)) return null;
+    const answers = seen[Number(done)];
+    if (answers.has(param)) return answers.get(param);
+    answers.set(param, { sends: false, done: false });
+    const use = { fn, param, basePath, seen, sends: false, returned: new Set() };
+    let allowed = true;
+    for (const ref of await this.refsOf(param, fn)) allowed &&= await this.allowsUse(ref, done ? "done" : "raw", use);
+    const whole = use.returned.size === 0 || this.returnsOf(fn).every((returned) => use.returned.has(returned));
+    const answer = allowed && whole ? { sends: use.sends, done: use.returned.size > 0 } : null;
+    answers.set(param, answer);
+    return answer;
+  }
+
+  // The names in `fn` that read what `decl` declares, or may, as `arguments` does.
+  async refsOf(decl, fn) {
+    const ts = this.ts;
+    const named = [];
+    walkNodes(ts, fn, (n) => {
+      if (n !== decl.name && ts.isIdentifier(n) && (n.text === decl.name.text || n.text === "arguments")) named.push(n);
+      return true;
+    });
+    const refs = [];
+    for (const id of named) if (id.text === "arguments" || (await this.declsOf(id))[0] === decl) refs.push(id);
+    return refs;
+  }
+
+  // Whether the proof allows what `node` holds to go where it goes. `state`: "raw", the URL as given; "added", it behind
+  // the `base_path` or another text; "done", prefixed where it lacked it. `held`: it was read from a `const`, from where
+  // only a request takes it.
+  async allowsUse(node, state, use, held = false) {
+    const ts = this.ts;
+    if (this.isLogged(node)) return true;
+    const { node: at, parent } = parentThroughTransparent(ts, node);
+    const joined = await this.allowsJoined(at, state, use, held);
+    if (joined !== null) return joined;
+    if (ts.isConditionalExpression(parent) && parent.condition !== at) {
+      return state !== "done" && (await this.testedUrl(parent, use.basePath))?.param === use.param && (await this.allowsUse(parent, "done", use, held));
+    }
+    if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === at)) {
+      const fn = ts.isArrowFunction(parent) ? parent : this.enclosingFunction(parent);
+      if (fn !== use.fn) return false;
+      if (state !== "done") {
+        const choice = this.returnChoice(fn);
+        if ((at !== choice?.whenTrue && at !== choice?.whenFalse) || (await this.testedUrl(choice, use.basePath))?.param !== use.param) return false;
+      }
+      use.returned.add(at);
+      return true;
+    }
+    if (state === "added") return false;
+    if (ts.isCallExpression(parent) && parent.expression !== at) return this.allowsArgument(parent, at, state, use, held);
+    if (state === "raw") {
+      if (ts.isPropertyAccessExpression(parent)) return this.isConditionRead(parent);
+      // `url += "?v=1"`
+      const appends = ts.isBinaryExpression(parent) && parent.left === at && parent.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken;
+      // Inside another expression its value is the URL, going who knows where.
+      return appends && ts.isExpressionStatement(parent.parent) && (await this.isQuery([{ expr: parent.right }]));
+    }
+    if (held || !ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name) || !this.isConstDeclaration(parent)) return false;
+    for (const ref of await this.refsOf(parent, use.fn)) if (!(await this.allowsUse(ref, state, use, true))) return false;
+    return true;
+  }
+
+  // allowsUse of a value handed to `call`: a request of it where it is prefixed, or a helper that uses it as allowed.
+  async allowsArgument(call, at, state, use, held) {
+    const ts = this.ts;
+    // Options beside the URL may give it a base of its own, which would come on top.
+    for (const arg of call.arguments) if (await this.namesBaseUrl(arg, 0)) return false;
+    const request = state === "done" && (await this.requestFrom(call));
+    const requested = Boolean(request) && Boolean(request.url) && unwrap(ts, request.url.expr) === unwrap(ts, at);
+    // What the client under it puts before the URL would come on top.
+    if (requested && (await this.pathUnder(request, new Map())).path !== "") return false;
+    use.sends ||= requested;
+    const helper = !held && (await this.helperOf(call));
+    if (!helper) return requested;
+    const index = call.arguments.indexOf(at);
+    if (call.arguments.slice(0, index).some((arg) => ts.isSpreadElement(arg))) return false;
+    const under = await this.urlUses(helper.fn, index, state === "done", use.basePath, use.seen);
+    if (!under) return false;
+    use.sends ||= under.sends;
+    return !under.done || (await this.allowsUse(call, "done", use));
+  }
+
+  // Whether `expr` is an object literal that names a `baseURL`, also in a spread.
+  async namesBaseUrl(expr, depth, seen = new Set()) {
+    const ts = this.ts;
+    const literal = await this.objectLiteralOf(expr, new Map(), depth);
+    // Spreads that lead back into each other are followed once.
+    if (!literal || seen.has(literal.object)) return false;
+    seen.add(literal.object);
+    for (const p of literal.object.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        if (await this.namesBaseUrl(p.expression, depth + 1, seen)) return true;
+      } else if (BASE_URL_KEYS.has(await this.propertyName(p))) return true;
+    }
+    return false;
+  }
+
+  // allowsUse of the templates and sums that `at` is a piece of, read as one: a query may be joined on in steps.
+  async allowsJoined(at, state, use, held) {
+    const ts = this.ts;
+    const isSum = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken;
+    let whole = at;
+    for (let up = parentThroughTransparent(ts, at).parent; isSum(up) || ts.isTemplateSpan(up); up = parentThroughTransparent(ts, whole).parent) {
+      whole = isSum(up) ? up : up.parent;
+    }
+    if (whole === at) return null;
+    const pieces = (expr) => {
+      const e = unwrap(ts, expr);
+      if (isSum(e)) return [...pieces(e.left), ...pieces(e.right)];
+      if (!ts.isTemplateExpression(e)) return [{ expr: e }];
+      return [{ text: e.head.text }, ...e.templateSpans.flatMap((span) => [...pieces(span.expression), { text: span.literal.text }])];
+    };
+    const items = pieces(whole);
+    const own = items.findIndex((item) => item.expr === unwrap(ts, at));
+    if (!(await this.isQuery(items.slice(own + 1)))) return false;
+    const read = await this.readPieces(items.slice(0, own));
+    if (read.every((parts) => parts.length === 0)) return this.allowsUse(whole, state, use, held);
+    // Behind a base that cannot be read a prefixed URL is still that. What stands before one as given is for the test.
+    if (state !== "done") return this.allowsUse(whole, "added", use, held);
+    return read.every((parts) => parts.every((part) => part.text === undefined)) && (await this.allowsUse(whole, state, use, held));
+  }
+
+  // The values of the pieces of a template or a sum, each as compressed parts.
+  async readPieces(items) {
+    const ctx = this.newContext({ propFlow: false, record: false });
+    return (await this.itemsValue(items, new Map(), ctx, 0)).map((v) => compress(v.parts));
+  }
+
+  // Whether these pieces add at most a query.
+  async isQuery(items) {
+    return (await this.readPieces(items)).every((parts) => parts.length === 0 || addsNoPath(parts[0]));
+  }
+
+  // Whether `node` is only reported: in an argument of `console.*` or of the built-in `Error`, with no other call, `new`
+  // or function between.
+  isLogged(node) {
+    const ts = this.ts;
+    for (let at = node; at.parent && !ts.isStatement(at.parent) && !ts.isFunctionLike(at); at = at.parent) {
+      const up = at.parent;
+      if (!ts.isCallExpression(up) && !ts.isNewExpression(up)) continue;
+      const error = ts.isIdentifier(up.expression) && up.expression.text === "Error" && !this.isBound(up.expression);
+      return at !== up.expression && (error || (ts.isCallExpression(up) && up.expression.getText().startsWith("console.")));
+    }
+    return false;
+  }
+
+  // Whether `access` calls a method that only reads a string, in a condition.
+  isConditionRead(access) {
+    const ts = this.ts;
+    if (!STRING_TESTS.has(access.name.text) || !ts.isCallExpression(access.parent) || access.parent.expression !== access) return false;
+    for (let at = access.parent; at.parent; at = at.parent) {
+      const up = at.parent;
+      if ((ts.isIfStatement(up) && up.expression === at) || (ts.isConditionalExpression(up) && up.condition === at)) return true;
+      if (!ts.isParenthesizedExpression(up) && !ts.isPrefixUnaryExpression(up) && !ts.isBinaryExpression(up)) return false;
+    }
+    return false;
+  }
+
+  // `T ? A : B` of a function that returns by `if (T) return A; return B;`, also with an `else`, and nowhere else;
+  // else null.
+  returnChoice(fn) {
+    const ts = this.ts;
+    const body = ts.bodyOf(fn);
+    if (!ts.isBlock(body)) return null;
+    const returned = (statement) => {
+      const [only, more] = statement && ts.isBlock(statement) ? statement.statements : [statement];
+      return (!more && only && ts.isReturnStatement(only) && only.expression) || null;
+    };
+    const last = body.statements.at(-1);
+    const test = last && ts.isIfStatement(last) ? last : body.statements.at(-2);
+    if (!test || !ts.isIfStatement(test)) return null;
+    const whenTrue = returned(test.thenStatement);
+    const whenFalse = returned(test === last ? test.elseStatement : !test.elseStatement && last);
+    let returns = 0;
+    walkNodes(ts, body, (n) => {
+      if (n !== body && ts.isFunctionLike(n)) return false;
+      if (ts.isReturnStatement(n)) returns += 1;
+      return true;
+    });
+    return whenTrue && whenFalse && returns === 2 ? { condition: test.expression, whenTrue, whenFalse } : null;
+  }
+
+  // { expr, param } of the `p` of `p.startsWith(B) ? p : B + p`, also negated with the branches swapped, where B is
+  // `basePath`; else null, as for no choice.
+  async testedUrl(choice, basePath) {
+    if (!choice) return null;
+    const ts = this.ts;
+    let test = unwrap(ts, choice.condition);
+    let [kept, added] = [choice.whenTrue, choice.whenFalse];
+    while (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
+      test = unwrap(ts, test.operand);
+      [kept, added] = [added, kept];
+    }
+    const callee = ts.isCallExpression(test) && unwrap(ts, test.expression);
+    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || test.arguments.length !== 1) return null;
+    const literal = await this.constValue(test.arguments[0]);
+    const [tested, same] = [unwrap(ts, callee.expression), unwrap(ts, kept)];
+    if (!ts.isStringLiteralLike(literal) || literal.text !== basePath || !ts.isIdentifier(tested) || !ts.isIdentifier(same)) return null;
+    const param = (await this.declsOf(tested))[0];
+    const [parts, more] = await this.readPieces([{ expr: added }]);
+    const prefixed = !more && parts.length === 2 && parts[0].text === basePath && parts[1].param === param && !parts[1].propPath?.length;
+    return prefixed && (await this.declsOf(same))[0] === param ? { expr: tested, param } : null;
+  }
+
+  // The values of such a choice where B is ctx.once: those of `p`, behind B where they are not known to start with it,
+  // as `/${id}` is not. Null for any other choice.
+  async prefixedWhereMissing(choice, env, ctx, depth) {
+    const tested = await this.testedUrl(choice, ctx.once);
+    if (!tested) return null;
+    return (await this.evalExpr(tested.expr, env, ctx, depth + 1)).map((v) =>
+      startsWithText(compress(v.parts), ctx.once) === true ? v : { ...v, parts: [{ text: ctx.once }, ...v.parts] },
+    );
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -4904,7 +5150,9 @@ class RoutesAnalyzer {
       return found.size > 0;
     }
     for (const { owner, decl, params } of owners) {
-      const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args);
+      // A client that prefixes only where missing sends its URL behind the `base_path`, as written or not.
+      const once = (await this.prefixesWhereMissing(owner)) ? owner.basePath : null;
+      const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args, once);
       if (!sent) continue;
       const { param, path, prefix } = sent;
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
@@ -4976,11 +5224,12 @@ class RoutesAnalyzer {
   // { param, path, prefix } where `url`, as requestUrl gives it, is in every value a parameter or a property of one
   // after the text `prefix`, with at most a query added, the client's maker having been given `made`; else null.
   // `params`: the client's URL parameters.
-  async ownUrlParam(url, params, made = new Map()) {
+  async ownUrlParam(url, params, made = new Map(), once = null) {
     const ts = this.ts;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     ctx.ownUrl = params;
+    ctx.once = once;
     const read = (await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0)).map((v) => {
       const parts = compress(v.parts);
       const at = parts.length > 1 && parts[0].text !== undefined ? 1 : 0;
@@ -5476,6 +5725,10 @@ class RoutesAnalyzer {
     const site = at ? at.site : call;
     const ctx = this.newContext({ propFlow: true, record: true, src });
     ctx.asked = { at: call, url: urlExpr };
+    // A private method client's own request, read at its callers, sends what its test makes of each URL.
+    if (at) {
+      for (const { owner } of await this.clientsAround(call)) if (await this.prefixesWhereMissing(owner)) ctx.once = owner.basePath;
+    }
     const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
       kind: spec.rowKind || spec.kind,
@@ -5484,12 +5737,14 @@ class RoutesAnalyzer {
       method,
       unresolvedClient: spec.label,
       basePath: spec.basePath,
+      whereMissing: await this.prefixesWhereMissing(spec),
       sameOriginOnly: spec.sameOriginOnly,
     });
   }
 
   emitCall(src, node, urlExpr, allVariants, info) {
-    let variants = info.basePath ? allVariants.map((v) => withBasePath(v, info.basePath)) : allVariants;
+    const keeps = (v) => info.whereMissing && startsWithText(compress(v.parts), info.basePath) === true;
+    let variants = info.basePath ? allVariants.map((v) => (keeps(v) ? v : withBasePath(v, info.basePath))) : allVariants;
     if (info.sameOriginOnly) variants = variants.filter((v) => !isAbsoluteUrl(v.parts));
     const paths = variants.filter((v) => startsWithPath(v.parts));
     // A variant that starts with a value the evaluator cannot read is not
@@ -9743,7 +9998,41 @@ class RoutesAnalyzer {
     const property = ts.isMethodDeclaration(fn) ? fn : c && ts.isPropertyAssignment(c.parent) ? c.parent : null;
     if (property && property.parent === this.fileFacts(fn.getSourceFile()).wholeExports.at(-1)) return "a member of `module.exports`";
     const exported = this.commonJsExport(fn);
-    return exported && !exported.why ? "a CommonJS export written inside a function or a block" : null;
+    if (exported && !exported.why) return "a CommonJS export written inside a function or a block";
+    return this.isFactoryExport(fn) ? "an export that a UMD factory writes" : null;
+  }
+
+  // Whether `fn` is written to a member of the `exports` parameter of a factory passed to a function called in place,
+  // where a hand-written entry reads it: one plain write in a JavaScript file that assigns no whole `module.exports`.
+  isFactoryExport(fn) {
+    const ts = this.ts;
+    const c = parentThroughTransparent(ts, fn);
+    const assignment = c?.parent;
+    const writes = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    if (!assignment || !writes(assignment) || assignment.right !== c.node) return false;
+    const member = (node) => {
+      const at = this.accessPath(node);
+      return at?.root.text === "exports" && at.path.length === 1 ? at.path[0] : null;
+    };
+    const read = this.accessPath(assignment.left);
+    const name = member(assignment.left);
+    const sf = fn.getSourceFile();
+    const { isModule, wholeExports } = this.fileFacts(sf);
+    if (name === null || name === "default" || isModule || wholeExports.length > 0 || !/\.[cm]?jsx?$/.test(sf.fileName)) return false;
+    const factory = this.bindingScope(read.root.parent, "exports");
+    if (!factory || !factory.parameters?.some((p) => ts.isIdentifier(p.name) && p.name.text === "exports")) return false;
+    const passed = parentThroughTransparent(ts, factory);
+    const call = passed?.parent;
+    if (!call || !ts.isCallExpression(call) || !call.arguments.includes(passed.node)) return false;
+    if (!ts.isFunctionExpression(unwrap(ts, call.expression))) return false;
+    let written = 0;
+    const count = (node) => {
+      // `exports.f = void 0` is the placeholder tsc and Babel write, no value of its own.
+      if (writes(node) && member(node.left) === name && !isUndefinedValue(ts, assignedValue(ts, node.right))) written += 1;
+      ts.forEachChild(node, count);
+    };
+    count(factory);
+    return written === 1;
   }
 
   unnamedKind(fn) {
@@ -10898,6 +11187,8 @@ class RoutesAnalyzer {
     if (ts.isTemplateExpression(e)) return await this.evalTemplate(e, env, ctx, depth);
     if (ts.isBinaryExpression(e)) return await this.evalBinary(e, env, ctx, depth);
     if (ts.isConditionalExpression(e)) {
+      const prefixed = ctx.once && (await this.prefixedWhereMissing(e, env, ctx, depth));
+      if (prefixed) return prefixed;
       const branch = async (value, holds) => {
         const out = await this.evalExpr(value, env, ctx, depth + 1);
         return ctx.propFlow ? out.map((v) => ({ ...v, tests: [...(v.tests || []), { condition: e.condition, holds }] })) : out;
@@ -12070,6 +12361,9 @@ class RoutesAnalyzer {
     if (written.length === 0) return null;
     const reached = [];
     for (const r of written) if (!(await this.isRuledOut(r, fn, env))) reached.push(r);
+    const choice = ctx.once && this.returnChoice(fn);
+    const prefixed = choice && (await this.prefixedWhereMissing(choice, env, ctx, depth));
+    if (prefixed) return prefixed;
     const returns = reached.length > 0 ? reached : written;
     const lists = [];
     for (const r of returns) lists.push(await this.evalExpr(r, env, ctx, depth + 1));
