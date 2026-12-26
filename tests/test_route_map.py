@@ -7097,6 +7097,124 @@ def test_a_configured_clients_own_request_is_not_listed_again_at_its_callers(
     assert [(c["callee"], render(c["urls"][0])) for c in scan.calls] == [("api", "/export")]
 
 
+_HELPERS_HANDED_A_TEMPLATE = {
+    "a-parameter": ("function get(url: string) { return apiFetch(url); }", "get(`/export/${id}`);"),
+    "a-destructured-parameter": (
+        "const save = ({ url }: { url: string }) => apiFetch(url);",
+        "save({ url: `/export/${id}` });",
+    ),
+    "a-member-of-a-parameter": (
+        "function download(o: { url: string }) { return apiFetch(o.url); }",
+        "download({ url: `/export/${id}` });",
+    ),
+}
+
+
+@pytest.mark.parametrize(("helper", "call"), _HELPERS_HANDED_A_TEMPLATE.values(), ids=_HELPERS_HANDED_A_TEMPLATE)
+def test_a_template_under_a_path_handed_to_a_helper_is_followed(
+    scan_tree: Callable[..., Scan], helper: str, call: str
+) -> None:
+    scan = _helper_scan(scan_tree, helper, "declare const id: string;\n" + call)
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export/{param:id}"]
+
+
+_FIVE_CHOICES = "".join(f'/${{{name} ? "1" : "2"}}' for name in "abcde")
+# (the components after `Panel`, the URLs listed, whether a site is named as unread)
+_TEMPLATES_BUILT_FROM_A_PROP: dict[str, tuple[str, list[str], bool]] = {
+    "of-an-outer-component": (
+        (
+            "function Outer({ kind }: { kind: string }) { return <Panel url={`/x/${kind}`} />; }\n"
+            'export const A = () => <><Outer kind="alpha" /><Outer kind="a/b" /></>;\n'
+        ),
+        ["/x/a/b", "/x/alpha"],
+        False,
+    ),
+    "of-two-components-with-one-name": (
+        (
+            "function One({ kind }: { kind: string }) { return <Panel url={`/x/${kind}`} />; }\n"
+            "function Two({ kind }: { kind: string }) { return <Panel url={`/x/${kind}`} />; }\n"
+            'export const A = () => <><One kind="one" /><Two kind="two" /></>;\n'
+        ),
+        ["/x/one", "/x/two"],
+        False,
+    ),
+    "of-the-component-itself": (
+        (
+            "export function Tree({ path }: { path: string }) {\n"
+            "  return <><Panel url={`/x/${path}`} /><Tree path={`/y/${path}`} /></>;\n"
+            "}\n"
+            'export const A = () => <Tree path="root" />;\n'
+        ),
+        ["/x//y/{param:path}", "/x/root"],
+        False,
+    ),
+    "of-a-prop-read-before-and-after-it-is-assigned": (
+        (
+            "function Outer({ kind }: { kind: string }) {\n"
+            "  const first = <Panel url={`/x/${kind}`} />;\n"
+            '  kind = "b";\n'
+            "  return <>{first}<Panel url={`/x/${kind}`} /></>;\n"
+            "}\n"
+            'export const A = () => <Outer kind="a" />;\n'
+        ),
+        ["/x/a", "/x/{param:kind}"],
+        False,
+    ),
+    "with-more-values-than-are-listed": (
+        (
+            "declare const a: boolean, b: boolean, c: boolean, d: boolean, e: boolean, id: string;\n"
+            f"export const A = () => <Panel url={{`/x{_FIVE_CHOICES}/${{id}}`}} />;\n"
+        ),
+        [],
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("components", "urls", "unread"), _TEMPLATES_BUILT_FROM_A_PROP.values(), ids=_TEMPLATES_BUILT_FROM_A_PROP
+)
+def test_a_template_built_from_a_prop_reads_the_values_of_the_prop(
+    scan_tree: Callable[..., Scan], components: str, urls: list[str], unread: bool
+) -> None:
+    use = (
+        'import { apiFetch } from "./api";\n'
+        f"function Panel({{ url }}: {{ url: string }}) {{ apiFetch(url); return null; }}\n{components}"
+    )
+    api = "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/use.tsx": use}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert sorted(render(url) for c in scan.calls for url in c["urls"]) == urls
+    assert bool(scan.kinds("unresolved_prop_value")) is unread
+
+
+def test_a_template_under_a_path_handed_to_a_component_prop_is_followed(scan_tree: Callable[..., Scan]) -> None:
+    use = (
+        'import { apiFetch } from "./api";\ndeclare const id: string;\n'
+        "export function Panel({ url }: { url: string }) { apiFetch(url); return null; }\n"
+        "export const P = () => <Panel url={`/export/${id}`} />;\n"
+    )
+    api = "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/use.tsx": use}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export/{param:id}"]
+    assert not scan.kinds("unresolved_prop_value")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["`${base}/export`", "`export/${id}`", "`https://host/${id}`", "`/export/${id}` || base"],
+    ids=["no-leading-text", "not-rooted", "another-host", "or-an-unread-value"],
+)
+def test_a_template_that_is_no_path_of_this_app_stays_unread(scan_tree: Callable[..., Scan], value: str) -> None:
+    helper = "function get(url: string) { return apiFetch(url); }"
+    scan = _helper_scan(scan_tree, helper, f"declare const id: string, base: string;\nget({value});")
+    assert not scan.calls
+    assert [p.line for p in scan.kinds("unresolved_prop_value")] == [4]
+
+
 _DECLARED = "export function get(url: string) { return apiFetch(url); }"
 _DEFAULT = "export default function get(url: string) { return apiFetch(url); }"
 _ARROW = "export const get = (url: string) => apiFetch(url);"
