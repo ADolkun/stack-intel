@@ -17067,7 +17067,7 @@ def _sender_client(body: str, head: str = "", parameters: str = "url, init = {}"
 
 _REQUEST = "return fetch(url, init);"
 _JQUERY = "import $ from 'jquery';"
-_AXIOS = "import axios from 'axios';"
+_AXIOS_DEFAULT = "import axios from 'axios';"
 _DEDUPE = (
     "const pending = new Map();\n"
     "const dedupe = (key, run) => { if (!pending.has(key)) pending.set(key, run().finally(() => pending.delete(key))); "
@@ -17172,13 +17172,13 @@ ONE_SENDER = {
         "import sdk from 'sdk';\nconst queue = [];",
     ),
     "the-url-in-another-requests-body": _sender_client(
-        "axios.post('/log', { url });\nnavigator.sendBeacon('/log', url);\n" + _REQUEST, _AXIOS
+        "axios.post('/log', { url });\nnavigator.sendBeacon('/log', url);\n" + _REQUEST, _AXIOS_DEFAULT
     ),
     "the-url-in-a-query-or-before-more-path": _sender_client(
         "navigator.sendBeacon('/log?u=' + encodeURIComponent(url));\n"
         "axios.post(`/api/revalidate?path=${encodeURI(url)}`);\naxios.post('/audit?' + new URLSearchParams({ url }));\n"
         "axios.post(`/audit/${url}/seen`);\naxios.delete(hash(url));\n" + _REQUEST,
-        _AXIOS + "\nimport { hash } from 'hash';",
+        _AXIOS_DEFAULT + "\nimport { hash } from 'hash';",
     ),
     "a-key-of-the-url": _sender_client(
         "const key = JSON.stringify({ url, method: 'GET' });\nreturn dedupe(key, () => fetch(url, init));", _DEDUPE
@@ -17322,15 +17322,15 @@ SECOND_SENDER = {
     ),
     "a-request-by-another-name": _beside("request({ uri: url, method: 'POST' })", "import request from 'request';"),
     "a-url-and-a-written-method": _beside("client.match(url, { method: 'POST' })", "import { client } from 'sdk';"),
-    "a-verb-of-axios": _beside("axios.put(url, init.body)", _AXIOS),
-    "a-member-named-by-a-text": _beside("axios['put'](url)", _AXIOS),
-    "a-form-post-of-axios": _beside("axios.postForm(url, init.body)", _AXIOS),
-    "a-get-of-axios": _beside("axios.get(url)", _AXIOS),
+    "a-verb-of-axios": _beside("axios.put(url, init.body)", _AXIOS_DEFAULT),
+    "a-member-named-by-a-text": _beside("axios['put'](url)", _AXIOS_DEFAULT),
+    "a-form-post-of-axios": _beside("axios.postForm(url, init.body)", _AXIOS_DEFAULT),
+    "a-get-of-axios": _beside("axios.get(url)", _AXIOS_DEFAULT),
     "a-verb-of-ky": _beside("ky.patch(url)", "import ky from 'ky';"),
     "a-verb-of-got": _beside("got.put(url)", "import { got } from 'got';"),
     "a-verb-of-superagent": _beside("superagent.put(url)", "const superagent = require('superagent');"),
     "a-verb-of-umi": _beside("request.post(url)", "import request from 'umi-request';"),
-    "a-verb-of-an-axios-instance": _beside("http.put(url)", _AXIOS + "\nconst http = axios.create();"),
+    "a-verb-of-an-axios-instance": _beside("http.put(url)", _AXIOS_DEFAULT + "\nconst http = axios.create();"),
     "a-verb-of-a-ky-extension": _beside("http.put(url)", "import ky from 'ky';\nconst http = ky.extend({});"),
     "a-verb-of-a-umi-extension": _beside(
         "request.put(url)", "import { extend } from 'umi-request';\nconst request = extend({});"
@@ -17338,17 +17338,17 @@ SECOND_SENDER = {
     "a-verb-of-an-instance-of-another-module": _beside("api.put(url)", "import api from './http.js';"),
     "a-verb-of-an-instance-in-a-field": _sender_client(
         "return client.save(url, init);",
-        _AXIOS + "\nclass Client {\n  http = axios.create();\n"
+        _AXIOS_DEFAULT + "\nclass Client {\n  http = axios.create();\n"
         f"  save(u, o) {{ if (o.body) return {_MARK}this.http.put(u); return fetch(u, o); }}\n}}\n"
         "const client = new Client();",
     ),
     "a-verb-behind-a-path": _sender_client(
-        f"const u = `/v1${{url}}`;\nif (init.body) return {_MARK}axios.put(u);\nreturn fetch(u, init);", _AXIOS
+        f"const u = `/v1${{url}}`;\nif (init.body) return {_MARK}axios.put(u);\nreturn fetch(u, init);", _AXIOS_DEFAULT
     ),
     "a-verb-of-a-trimmed-url": _sender_client(
-        f"const u = url.replace(/^\\/+/, '');\nif (init.body) return {_MARK}axios.put(u);\n" + _REQUEST, _AXIOS
+        f"const u = url.replace(/^\\/+/, '');\nif (init.body) return {_MARK}axios.put(u);\n" + _REQUEST, _AXIOS_DEFAULT
     ),
-    "a-verb-of-an-encoded-url": _beside("axios.put(window.API + encodeURI(url))", _AXIOS),
+    "a-verb-of-an-encoded-url": _beside("axios.put(window.API + encodeURI(url))", _AXIOS_DEFAULT),
 }
 # The same of clients with no parameter for an init: `api('/a')`, listed `GET` if nothing is told.
 SECOND_SENDER_WITHOUT_AN_INIT = {
@@ -17357,14 +17357,18 @@ SECOND_SENDER_WITHOUT_AN_INIT = {
         "import superagent from 'superagent';",
         "url",
     ),
-    "a-delete-of-axios": _sender_client(f"return {_MARK}axios.delete(url);", _AXIOS, "url"),
+    "a-delete-of-axios": _sender_client(f"return {_MARK}axios.delete(url);", _AXIOS_DEFAULT, "url"),
 }
 
 
 def _second_sender(
     scan_tree: Callable[..., Scan], wrapper: str, use: str, client: ClientSpec, module_path: str = "lib/api.js"
 ) -> None:
-    tree = {module_path: wrapper, "lib/http.js": f"{_AXIOS}\nexport default axios.create();\n", "app/use.js": use}
+    tree = {
+        module_path: wrapper,
+        "lib/http.js": f"{_AXIOS_DEFAULT}\nexport default axios.create();\n",
+        "app/use.js": use,
+    }
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
     methods = [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
     assert methods == ["UNKNOWN"] * len(methods), (methods, scan.problems)
@@ -17397,7 +17401,7 @@ def test_a_second_sender_in_a_client_with_no_init_makes_the_method_unknown(
 
 # A caller that cannot reach the sender keeps its method.
 def test_a_second_sender_a_caller_cannot_reach_leaves_its_method(scan_tree: Callable[..., Scan]) -> None:
-    wrapper = _beside("axios.put(url, init.body)", _AXIOS)
+    wrapper = _beside("axios.put(url, init.body)", _AXIOS_DEFAULT)
     client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
     use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\n"
     scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
