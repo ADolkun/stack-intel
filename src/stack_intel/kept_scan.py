@@ -8,7 +8,6 @@ checkout finds it too.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import hashlib
 import json
@@ -19,7 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from stack_intel import code_paths, fact_store, setup, ts_bridge
+from stack_intel import code_paths, fact_store, reading_turns, ts_bridge
 from stack_intel.route_map import FrontendScan, FrontendUnavailable, ScanReads
 
 if TYPE_CHECKING:
@@ -51,29 +50,34 @@ def kept(
     or without ``wait``, ``BlockingIOError``.
     """
     sources = {file.rel: code_paths.file_digest(file.path) for file in files}
+    # One set for the user, whichever cache this process was given.
+    places = ts_bridge.cache_dir({}) / "places"
     # Another TypeScript than the pinned one is not told apart by its version.
     if not toolchain.pinned or None in sources.values():
-        return read()[0]
+        with reading_turns.turn(None, places, _never):
+            return read()[0]
     key = _key(repo_root, request, files, sources, toolchain)
     if (scan := _load(store, key, repo_root)) is not None:
         return scan
     if store.state == "off":
-        return read()[0]
-    # One reader of a state at a time, in this process or another, so that the others take its scan. Without this
-    # they pile up, and a hook that would have found the scan reads beside them.
-    with contextlib.ExitStack() as held:
-        try:
-            held.enter_context(setup.exclusive(cast("Path", store.path).parent / f"reading-{key[:2]}.lock", wait=wait))
-        except OSError as error:
-            # A sandbox may not write the cache another process writes: then it reads without the lock.
-            if isinstance(error, BlockingIOError):
-                raise
-        if (scan := _load(store, key, repo_root)) is not None:
-            return scan
+        with reading_turns.turn(None, places, _never):
+            return read()[0]
+    # Without this the readers of one state pile up, and a hook that would have found the scan reads beside them.
+    state = cast("Path", store.path).parent / f"reading-{key[:2]}.lock"
+    with reading_turns.turn(state, places, lambda: _load(store, key, repo_root), wait=wait) as made:
+        if made is not None or (made := _load(store, key, repo_root)) is not None:
+            return made
+        # What a reader reads is only to be kept, and cannot be once a file changed while it waited.
+        if not wait and any(code_paths.file_digest(file.path) != sources[file.rel] for file in files):
+            raise BlockingIOError
         scan, response = read()
         if response is not None and isinstance(scan, FrontendScan):
             _keep(store, key, repo_root, scan, response, sources)
     return scan
+
+
+def _never() -> None:
+    """Nothing to take in place of a reading that is not kept."""
 
 
 def _key(
