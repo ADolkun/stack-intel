@@ -145,11 +145,13 @@ def path_in(root: Path, path: str) -> str | None:
     """``path``, absolute or relative to ``root``, as a path below it; None where it leads outside. The file
     need not exist, and ``root`` may be spelled through a symbolic link above it.
     """
-    normalized = Path(os.path.normpath(path))
-    if not normalized.is_absolute():
-        return None if normalized.parts[:1] == ("..",) else normalized.as_posix()
-    # A link inside the repository is kept as typed: only the folder of the path is resolved, and only here.
-    for spelled in (normalized, normalized.parent.resolve() / normalized.name):
+    typed = root / path
+    followed = typed.resolve()
+    spellings = [followed if typed.name == ".." else typed.parent.resolve() / typed.name, followed]
+    # A link below the root is kept as typed. Not with a `..`, which after a link leads where the link does.
+    if ".." not in typed.parts:
+        spellings.insert(0, typed)
+    for spelled in spellings:
         for base in (root, root.resolve()):
             if spelled.is_relative_to(base):
                 return spelled.relative_to(base).as_posix()

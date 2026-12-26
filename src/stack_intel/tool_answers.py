@@ -253,8 +253,8 @@ def _check_dep_function(value: str) -> presenters.Body | None:
 
 def _repo_path(argument: str, value: str) -> tuple[str | None, presenters.Body | None]:
     """``value`` as a repository-relative POSIX path; an absolute path inside
-    the repository is converted. The path need not exist (a lookup after a
-    deletion still finds the docs naming it), so nothing is resolved on disk.
+    the repository is converted. The path need not exist: a lookup after a
+    deletion still finds the docs naming it.
     """
 
     def invalid(reason: str) -> tuple[None, presenters.Body]:

@@ -2087,6 +2087,19 @@ class AnalysisRuntime:
         """
         from stack_intel import nav_python, nav_ts, symbol_resolve
 
+        owner, leaf = nav.split_name(name)
+        place = nav.parse_at(at) if at is not None else None
+        beyond: str | None = None
+        if place is not None:
+            # Every side reads a place by its path in the repository, however it was typed.
+            inside = code_paths.path_in(self.repo_root, place[0])
+            if inside is None:
+                beyond = f"`{leaf}` on {at} is not searched: {place[0]} is outside the repository"
+                if not Path(place[0]).is_absolute():
+                    beyond += "; a relative path is read from the repository root"
+            else:
+                place = (inside, place[1])
+                at = f"{place[0]}:{place[1]}"
         seconds = nav_python.DEADLINE_S
         until = time.monotonic() + seconds
         if not self._lock.acquire(blocking=False):
@@ -2105,17 +2118,6 @@ class AnalysisRuntime:
                     strings=(),
                     comments=0,
                 )
-        owner, leaf = nav.split_name(name)
-        place = nav.parse_at(at) if at is not None else None
-        beyond: str | None = None
-        if place is not None:
-            # Every side reads a place by its path in the repository, however it was typed.
-            inside = code_paths.path_in(self.repo_root, place[0])
-            if inside is None:
-                beyond = f"`{leaf}` on {at} is not searched: {place[0]} is outside the repository"
-            else:
-                place = (inside, place[1])
-                at = f"{place[0]}:{place[1]}"
         problems: list[Any] = []
         python: list[nav.Candidate] = []
         in_python: list[nav.Candidate] = []
