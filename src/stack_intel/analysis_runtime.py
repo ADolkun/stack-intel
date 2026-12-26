@@ -1691,7 +1691,6 @@ class AnalysisRuntime:
             and self._scan_reads_settled()
         ):
             return self._backend_model("route_map", config, backend, visible), self._scan, False
-        began = self._clock()
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
                 contextvars.copy_context().run,
@@ -1706,7 +1705,7 @@ class AnalysisRuntime:
                 scan = future.result()
         self._scan, self._scan_key, self._scan_built = scan, key, frontend
         config_reads, program_reads = getattr(scan, "config_reads", None), getattr(scan, "program_reads", None)
-        self._scan_reads = route_map.ScanReads(config_reads, program_reads, began)
+        self._scan_reads = route_map.ScanReads(self.repo_root, config_reads, program_reads)
         return model, scan, True
 
     def get_routes(self) -> dict[str, Any]:
