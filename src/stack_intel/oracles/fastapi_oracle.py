@@ -233,6 +233,11 @@ class _Registration(NamedTuple):
     path: str  # as registered: the router's prefix and each include's go in front of it
 
 
+class _Displaced(NamedTuple):
+    lost: list[_Registration]  # through a watched line, and the entry was then taken out of its router
+    moved: list[_Registration]  # in a watched file, and the entry is now behind one the router added later
+
+
 class _Watched:
     """Which of the source lines ``--watch`` names ran, how each route was registered through them,
     and whether it is still where it was put. A line is ``(repository-relative file, line)``.
@@ -248,6 +253,8 @@ class _Watched:
         self.names: dict[str, str | None] = {}
         self.added: list[tuple[APIRouter, object]] = []  # (router, the entry added to its routes), in order
         self.children: dict[int, APIRouter] = {}  # by id of an include's entry that reads the child live
+        # (parent, child, what was displaced in the child then) per include that copied the child's routes
+        self.copied: list[tuple[APIRouter, APIRouter, _Displaced]] = []
         self.registered: list[tuple[_Registration, str]] = []  # with the method
         self.replaced = False
         # One object each, so that stop() can tell whether they are still in place.
@@ -323,15 +330,18 @@ class _Watched:
         made = getattr(entry, _REGISTRATION, None)
         return [] if made is None else [made]
 
-    def displaced(self) -> tuple[list[_Registration], list[_Registration]]:
-        """The registrations through a watched line whose entry the app took out of its router again,
-        and the registrations in a watched file whose entry is now behind one the router added later.
-        """
+    def copy_included(self, parent: APIRouter, child: APIRouter) -> None:
+        self.copied.append((parent, child, self._displaced({id(child)})))
+
+    def _displaced(self, routers: set[int]) -> _Displaced:
+        """What was displaced in ``routers``, as they are now."""
         positions: dict[int, dict[int, int]] = {}
         furthest: dict[int, int] = {}
         lost: list[_Registration] = []
         moved: list[_Registration] = []
         for router, entry in self.added:
+            if id(router) not in routers:
+                continue
             if id(router) not in positions:
                 positions[id(router)] = {id(route): k for k, route in enumerate(router.routes)}
             registrations = self._under(entry)
@@ -347,7 +357,47 @@ class _Watched:
                 moved.extend(watched)
             else:
                 furthest[id(router)] = position
-        return list(dict.fromkeys(lost)), list(dict.fromkeys(moved))
+        return _Displaced(lost, moved)
+
+    def _read_by(self, app: FastAPI) -> set[int]:
+        """The routers ``app`` serves from: its own, a mounted one's, one an include's entry reads, and one
+        whose entries another of those holds.
+        """
+        from starlette.routing import Mount
+
+        found: set[int] = set()
+        entries: set[int] = set()
+        pending: list[object] = [app.router]
+        while pending:
+            router = pending.pop()
+            if id(router) in found:
+                continue
+            found.add(id(router))
+            for route in getattr(router, "routes", ()):
+                entries.add(id(route))
+                if (child := self.children.get(id(route))) is not None:
+                    pending.append(child)
+                elif isinstance(route, Mount):
+                    mounted = getattr(route, "_base_app", route.app)
+                    pending.append(getattr(mounted, "router", mounted))
+        shared = (router for router, _ in self.added if any(id(route) in entries for route in router.routes))
+        return found.union(map(id, shared))
+
+    def displaced(self, app: FastAPI) -> _Displaced:
+        """What was displaced among the routes ``app`` serves. A router whose routes an include copied
+        counts as it was at that include.
+        """
+        read = self._read_by(app)
+        found = [self._displaced(read)]
+        # Backwards, so that a router copied into one that was copied itself is reached.
+        for parent, child, then in reversed(self.copied):
+            if id(parent) in read:
+                read.add(id(child))
+                found.append(then)
+        return _Displaced(
+            list(dict.fromkeys(one for part in found for one in part.lost)),
+            list(dict.fromkeys(one for part in found for one in part.moved)),
+        )
 
     def stop(self) -> list[_Site]:
         """The watched lines that did not run: none when the app touched the tracer, and none of a file
@@ -474,6 +524,7 @@ class _Registrations:
             self.watched.children[id(entries[0])] = child
             self.watched.added.append((router, entries[0]))
             return
+        self.watched.copy_included(router, child)
         served = [route for route in child.routes if isinstance(route, (Route, WebSocketRoute))]
         for copy, route in zip(entries, served, strict=False):
             if (made_at := getattr(route, _REGISTRATION, None)) is not None:
@@ -1723,7 +1774,7 @@ def main(argv: list[str] | None = None) -> int:
         watch: dict[str, object] = {}
         if watched is not None:
             unran = watched.stop()
-            lost, moved = watched.displaced()
+            lost, moved = watched.displaced(app)
             watch = {
                 "unran": unran,
                 "lost": [made._asdict() for made in lost],

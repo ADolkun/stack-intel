@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import fastapi.routing
 import pytest
 from fixture_repo import FRONTEND_ONLY_CONFIG, hermetic_git
 from test_verify import MAIN, checkout, git
@@ -681,6 +682,8 @@ EXPECTED = {
     "two includes of one loop swapped": "in another order than its router added them",
     "a route of a call over several lines moved": "in another order than its router added them",
     "an include of a nested router moved": "in another order than its router added them",
+    "a router sorted before its nested includes": "in another order than its router added them",
+    "a route removed before the include": "then taken out of its router",
 }
 REAL_DIFFERENCES |= {
     "a call through a helper a branch also uses": (
@@ -746,6 +749,14 @@ REAL_DIFFERENCES |= {
         "outer.include_router(sub)\napp.include_router(outer)\napp.include_router(late)\n"
         "app.router.routes[-2:] = app.router.routes[:-3:-1]\n"
     ),
+    "a router sorted before its nested includes": (
+        "def other(kind: str) -> str:\n    return kind\n\n"
+        "outer = APIRouter()\n"
+        'for name in ("users",):\n    sub.add_api_route("/{kind}/list", other)\n'
+        '    sub.add_api_route(f"/{name}/list", alive)\n'
+        'sub.routes.sort(key=lambda route: "{" in route.path)\nouter.include_router(sub)\napp.include_router(outer)\n'
+    ),
+    "a route removed before the include": IN_A_LOOP + "del sub.routes[0]\napp.include_router(sub)\n",
 }
 
 
@@ -755,6 +766,36 @@ def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, name: str) ->
     code, out, err = run_cli(repo)
     assert code == 1, out + err
     assert any(line.startswith("  ! ") and EXPECTED[name] in line for line in out.splitlines()), out
+
+
+# A router the app does not serve, in a file with a loop of its own routes: what happens to it changes nothing served.
+UNSERVED = {
+    "reordered": 'for path in ("/x", "/y"):\n    sub.add_api_route(path, alive)\nsub.routes.reverse()\n',
+    "a route of a shared helper removed": (
+        "def register(target):\n"
+        '    for path in ("/h",):\n        target.add_api_route(path, alive)\n\n'
+        "register(app)\nregister(sub)\ndel sub.routes[0]\n"
+    ),
+    "included into another app, then reordered": (
+        "from fastapi import FastAPI\nsecond = FastAPI()\n"
+        'for path in ("/x", "/y"):\n    sub.add_api_route(path, alive)\n'
+        "sub.routes.reverse()\nsecond.include_router(sub)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(UNSERVED))
+def test_a_router_the_app_does_not_serve_is_not_compared(repo: Path, name: str) -> None:
+    append_to_main(repo, LOOPED + 'for path in ("/a",):\n    app.add_api_route(path, alive)\n' + UNSERVED[name])
+    code, out, err = run_cli(repo)
+    assert code == 0, out + err
+
+
+def test_a_router_changed_after_its_include_matters_only_where_the_app_still_reads_it(repo: Path) -> None:
+    append_to_main(repo, LOOPED + IN_A_LOOP + "app.include_router(sub)\nsub.routes.reverse()\n")
+    code, out, err = run_cli(repo)
+    # FastAPI up to 0.136 copied the routes at the include.
+    assert code == (1 if hasattr(fastapi.routing, "_IncludedRouter") else 0), out + err
 
 
 def frames(repo: Path, *calls: tuple[str, int]) -> Any:
