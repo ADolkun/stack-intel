@@ -550,7 +550,7 @@ def test_without_a_client_entry_it_is_off_in_one_line(repo: Path, capsys: pytest
 def test_a_change_that_cannot_matter_is_not_analyzed(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(route_check, "_routes_at", pytest.fail)
+    monkeypatch.setattr(route_check, "_base_of", pytest.fail)
     _put(repo, "README.md", "words\n")
     code, out = _check(repo, capsys)
     assert code == 0
@@ -915,32 +915,35 @@ def test_a_side_that_cannot_be_analyzed_is_not_passed(
     assert ("could not run" if cannot == "app" else "not checked") in capsys.readouterr().err
 
 
-def _scans(monkeypatch: pytest.MonkeyPatch) -> list[set[str] | None]:
-    """The files each frontend scan from here on is restricted to."""
-    seen: list[set[str] | None] = []
+def _scans(monkeypatch: pytest.MonkeyPatch) -> list[tuple[bool, str]]:
+    """Each frontend scan from here on: whether of the work tree, and whether the helper ran for it."""
+    seen: list[tuple[bool, str]] = []
     real = route_map.scan_frontend
 
-    def spy(*args: Any, **kwargs: Any) -> Any:
-        only = kwargs.get("only")
-        seen.append(None if only is None else set(only))
-        return real(*args, **kwargs)
+    def spy(root: Path, *args: Any, **kwargs: Any) -> Any:
+        scan = real(root, *args, **kwargs)
+        work_tree = not root.name.startswith("stack-intel-base-")
+        # A kept scan carries no timings.
+        assert isinstance(scan, route_map.FrontendScan)
+        seen.append((work_tree, "read" if scan.timings_ms else "kept"))
+        return scan
 
     monkeypatch.setattr(route_map, "scan_frontend", spy)
     return seen
 
 
-def test_the_base_is_scanned_only_where_the_judgement_reads(
+def test_a_backend_change_reads_the_frontend_once(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _put(repo, "frontend/src/plain.ts", "export const plain = 1;\n")
-    _commit(repo, "a file without a call")
     _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
     scans = _scans(monkeypatch)
     assert _calls(repo, capsys) == (1, [LOST_READ])
-    assert scans == [None, {API_FILE}]
+    assert scans == [(True, "read")]
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [(True, "read"), (True, "kept")]
 
 
-def test_a_value_changed_in_another_file_scans_the_whole_base(
+def test_the_base_takes_the_reading_made_before_a_frontend_edit(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(repo, "frontend/src/base.ts", 'export const BASE = "/api/items";\n')
@@ -948,10 +951,148 @@ def test_a_value_changed_in_another_file_scans_the_whole_base(
         repo, "frontend/src/one.ts", 'import { BASE } from "./base";\n\nexport const one = () => fetch(`${BASE}/1`);\n'
     )
     _commit(repo, "a constant another file reads")
-    _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
+    _edit(repo, ITEMS_FILE, "return 1", "return 2")
     scans = _scans(monkeypatch)
+    assert _calls(repo, capsys) == (0, [])
+    _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
     assert _calls(repo, capsys) == (1, [("new", "GET", "/api/item/1")])
-    assert scans == [None, None]
+    assert scans == [(True, "read"), (True, "read"), (False, "kept")]
+
+
+def _one(imports: str, url: str) -> str:
+    return f"{imports}\n\nexport const one = () => fetch({url});\n"
+
+
+FROM_GENERATED = 'import { ITEM } from "./generated";'
+ITEM_URL = 'export const ITEM = "/api/items/1";\n'
+
+
+@pytest.mark.parametrize("edits_the_frontend", [False, True], ids=["backend-only", "with-a-frontend-edit"])
+@pytest.mark.parametrize(
+    ("generated", "one", "expected"),
+    [
+        pytest.param(ITEM_URL, _one(FROM_GENERATED, "ITEM"), "unproven", id="the-path-is-generated"),
+        pytest.param(
+            'export const BASE = "/api/items";\n',
+            _one('import { BASE } from "./generated";', "`${BASE}/1`"),
+            "unproven",
+            id="the-prefix-is-generated",
+        ),
+        pytest.param(
+            'export { ITEM } from "./paths";\n',
+            _one(FROM_GENERATED, "ITEM"),
+            "lost",
+            id="passed-on-from-a-tracked-file",
+        ),
+        pytest.param(
+            'export type Paths = "/api/items/1";\n',
+            _one('import { ITEM } from "./paths";\nimport type { Paths } from "./generated";', "ITEM as Paths"),
+            "lost",
+            id="types-of-the-same-paths-beside-it",
+        ),
+    ],
+)
+def test_a_call_through_a_file_git_does_not_show_is_lost_only_when_the_path_is_tracked(
+    repo: Path, capsys: pytest.CaptureFixture[str], generated: str, one: str, expected: str, edits_the_frontend: bool
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/paths.ts", ITEM_URL)
+    _put(repo, "frontend/src/one.ts", one)
+    _put(repo, "frontend/src/generated.ts", generated)
+    _commit(repo, "a call through a generated module")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    if edits_the_frontend:
+        _put(repo, "frontend/src/other.ts", "export const other = 1;\n")
+    _, out = _check(repo, capsys, "--json")
+    found = {(call["file"], call["cls"]) for call in json.loads(out)["calls"]}
+    # A base read for itself lacks the ignored module, so what only passes through it is not read there.
+    if edits_the_frontend and "./generated" in one and "export {" in generated:
+        expected = "unproven"
+
+    assert ("frontend/src/one.ts", expected) in found
+
+
+def test_an_ignored_file_without_the_path_costs_no_second_reading(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "frontend/.gitignore", "env.d.ts\n")
+    _put(repo, "frontend/src/env.d.ts", "declare const BUILD: string;\n")
+    _commit(repo, "an ignored declaration")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    scans = _scans(monkeypatch)
+
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [(True, "read")]
+
+
+@pytest.mark.parametrize(
+    ("generated", "one"),
+    [
+        pytest.param(
+            'export const RES = "items";\n',
+            _one('import { RES } from "./generated";', "`/api/${RES}/1`"),
+            id="a-name",
+        ),
+        pytest.param(
+            'export const M = "get";\n',
+            _one('import { M } from "./generated";', '"/api/items/1", { method: M }'),
+            id="the-method",
+        ),
+    ],
+)
+def test_a_part_of_a_call_that_is_generated_is_not_proven_lost(
+    repo: Path, capsys: pytest.CaptureFixture[str], generated: str, one: str
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", one)
+    _put(repo, "frontend/src/generated.ts", generated)
+    _commit(repo, "a part of a call is generated")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    _, out = _check(repo, capsys, "--json")
+
+    assert ("frontend/src/one.ts", "unproven") in {(call["file"], call["cls"]) for call in json.loads(out)["calls"]}
+
+
+def test_a_client_generated_between_two_renames_is_not_silent(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", _one(FROM_GENERATED, "ITEM"))
+    _put(repo, "frontend/src/generated.ts", ITEM_URL)
+    _commit(repo, "a generated client")
+    _put(repo, "frontend/src/generated.ts", 'export const ITEM = "/api/thing/1";\n')
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+
+    assert ("unproven", "GET", "/api/thing/1") in _calls(repo, capsys)[1]
+
+
+def test_an_ignored_client_s_call_that_gained_its_route_is_not_said(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", _one(FROM_GENERATED, "ITEM"))
+    _put(repo, "frontend/src/generated.ts", 'export const ITEM = "/api/files/latest";\n')
+    _commit(repo, "a generated client ahead of its route")
+    _put(
+        repo,
+        ITEMS_FILE,
+        f'{ITEMS}\n\n@router.get("/files/{{name}}")\ndef read_file(name: str):\n    return name\n',
+    )
+
+    assert _calls(repo, capsys) == (0, [])
+
+
+@pytest.mark.os_dependent
+def test_a_repointed_link_is_a_frontend_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "frontend/src/v1/paths.ts", ITEM_URL)
+    _put(repo, "frontend/src/v2/paths.ts", 'export const ITEM = "/api/item";\n')
+    link = repo / "frontend" / "src" / "paths"
+    link.symlink_to("v1", target_is_directory=True)
+    _put(repo, "frontend/src/one.ts", _one('import { ITEM } from "./paths/paths";', "ITEM"))
+    _commit(repo, "a call through a linked directory")
+    link.unlink()
+    link.symlink_to("v2", target_is_directory=True)
+
+    # The base copy holds a link as a plain file, so the call is not proven new; it is not silence either.
+    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/item")])
 
 
 BARREL = {

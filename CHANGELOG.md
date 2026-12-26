@@ -15,6 +15,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Changed
 
+- Where the config has `[backend]` and `[[frontend.clients]]`, the hooks read the frontend in a process of their own that their time limit does not end: SessionStart starts it, and so does Stop after a frontend file changed. It ends after 60 seconds at the latest. A Stop cut while comparing compares the same changes once more ([#504](https://github.com/ADolkun/stack-intel/issues/504)).
+- The frontend scan is kept between runs, so the hooks, the commands and the MCP server read the frontend once for each state of it. After a change to the backend alone, `route-check` and the Stop hook start no TypeScript compiler. A call through a file git does not show is then reported lost when a tracked file holds its path, and stays unproven, with a note to generate the file again, when that file may hold it ([#504](https://github.com/ADolkun/stack-intel/issues/504)).
 - ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
 - The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
 - A first route query builds the route graph faster: a module is walked for `del` and `global` statements only where its source has the keyword (#346).
@@ -33,6 +35,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- The MCP server kept an old route answer after a module the scan reads but does not walk, such as a gitignored generated client, was rewritten or first generated, or a package link was pointed elsewhere ([#515](https://github.com/ADolkun/stack-intel/issues/515)). A first scan of a large frontend takes longer, as what it looks up is now recorded.
+- A `/// <reference>` to an installed type package no longer lets the package change a route answer, which made a machine with `node_modules` and one without answer differently.
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
