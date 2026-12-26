@@ -13,6 +13,7 @@ against the head report.
 from __future__ import annotations
 
 import ast
+import copy
 import io
 import os
 import posixpath
@@ -21,7 +22,7 @@ import stat
 import tempfile
 import tokenize
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -171,23 +172,41 @@ class _Without(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-def differ_beside_handlers(before: bytes, after: bytes) -> bool:
-    """Whether two versions of a Python module differ in more than the functions that are route handlers
-    on either side. True when one does not parse.
+def only_drops_or_repaths_handlers(before: bytes, after: bytes) -> bool:
+    """Whether a Python module changed only by removing route handlers, renaming them or changing the
+    path they are written with: the functions aside the two versions are equal, and each of them left
+    decorated had those decorators before. False when one does not parse.
     """
     try:
         trees = ast.parse(before), ast.parse(after)
     except SyntaxError, ValueError, RecursionError:
-        return True
+        return False
     handlers = {
-        node.name
-        for tree in trees
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and any(map(_is_route_decorator, node.decorator_list))
+        node.name for tree in trees for node in _functions(tree) if any(map(_is_route_decorator, node.decorator_list))
     }
+    old_shapes, new_shapes = (
+        Counter(_shape(node) for node in _functions(tree) if node.name in handlers and node.decorator_list)
+        for tree in trees
+    )
+    if not new_shapes <= old_shapes:
+        return False
     old, new = (ast.dump(_Without(handlers).generic_visit(tree)) for tree in trees)
-    return old != new
+    return old == new
+
+
+def _functions(tree: ast.AST) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
+
+
+def _shape(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    """A function's decorators, without the route paths they are written with."""
+    decorators = copy.deepcopy(function.decorator_list)
+    for decorator in decorators:
+        if isinstance(decorator, ast.Call) and _is_route_decorator(decorator):
+            for value in (*decorator.args[:1], *(k.value for k in decorator.keywords if k.arg == "path")):
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    value.value = ""
+    return "\n".join(map(ast.dump, decorators))
 
 
 def _call_route(call: ast.Call) -> str | None:

@@ -350,6 +350,10 @@ INCLUDED = WIRED.replace(
     'app.include_router(auth.router, prefix="/api/auth")\napp.include_router(tokens.router)\n',
 ).replace("from svc import auth", "from svc import auth, tokens")
 WIRE = CALLED.replace("library.wire(app)", 'library.wire(app, features=["login"])')
+OWN = (
+    WIRED.replace("app = FastAPI()\n", 'app = FastAPI()\nsecure = APIRouter(prefix="/api/auth")\n')
+    + 'app.include_router(library.limited(secure))\n\n\n@app.post("/api/auth/reset")\ndef own_reset():\n    return 1\n'
+)
 VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = library.router()\n").replace(
     "library.router(), prefix", "sessions, prefix"
 )
@@ -462,9 +466,51 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
         ),
         pytest.param(
             {"main": WIRED},
-            {"auth": GONE, "../pyproject": '[project]\nname = "x"\n'},
+            {"auth": GONE, "../pyproject.toml": '[project]\nname = "x"\n'},
             False,
             id="dependency-file-changed",
+        ),
+        pytest.param(
+            {"main": OWN},
+            {"main": OWN.replace('@app.post("/api/auth/reset")', '@secure.post("/reset")')},
+            False,
+            id="moved-to-another-router",
+        ),
+        pytest.param(
+            {"main": OWN},
+            {"main": OWN.replace('@app.post("/api/auth/reset")', '@library.expose(app, "/api/auth/reset")')},
+            False,
+            id="moved-to-an-unread-decorator",
+        ),
+        pytest.param(
+            {"main": OWN, "auth": GONE},
+            {"main": OWN.replace('"/api/auth/reset")', '"/api/auth/again")')},
+            True,
+            id="repathed-on-the-app",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../requirements/base.txt": "vendor-auth>=2\n"},
+            False,
+            id="requirements-folder",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../config/auth.yaml": "features: [login, reset]\n"},
+            False,
+            id="settings-in-a-data-file",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../plugins/test_runs.py": "RUNS = 1\n"},
+            False,
+            id="module-named-like-a-test",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../tests/test_auth.py": "AUTH = 1\n", "../web/api.ts": "export {};\n"},
+            True,
+            id="tests-and-frontend-changed",
         ),
     ],
 )
@@ -476,7 +522,7 @@ def test_a_removed_route_under_an_unread_router(
     _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
     _commit(repo)
     for name, text in head.items():
-        _put(repo, f"backend/svc/{name}.py" if name[0] != "." else f"backend/{name[3:]}.toml", text)
+        _put(repo, f"backend/{name[3:]}" if name[0] == "." else f"backend/svc/{name}.py", text)
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
 

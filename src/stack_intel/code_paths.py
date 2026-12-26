@@ -302,6 +302,10 @@ def in_dot_dir(rel: str) -> bool:
     return any(part.startswith(".") for part in rel.split("/")[:-1])
 
 
+def in_test_dir(rel: str) -> bool:
+    return any(part in _TEST_DIR_SEGMENTS for part in rel.replace("\\", "/").split("/")[:-1])
+
+
 def is_test_path(rel: str) -> bool:
     """One test-file rule for Python and JS/TS.
 
@@ -310,7 +314,7 @@ def is_test_path(rel: str) -> bool:
     ``test_*.py``, ``*_test.py`` or ``conftest.py``.
     """
     parts = rel.replace("\\", "/").split("/")
-    if any(part in _TEST_DIR_SEGMENTS for part in parts[:-1]):
+    if in_test_dir(rel):
         return True
     name = parts[-1]
     return name == "conftest.py" or any(rx.search(name) for rx in _TEST_FILE_RES)

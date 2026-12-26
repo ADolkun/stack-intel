@@ -46,7 +46,7 @@ from urllib.parse import unquote
 
 from stack_intel import git_history
 from stack_intel.agent_globs import path_glob
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_test_path, is_under
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, in_test_dir, is_under
 from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
 from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE
@@ -973,28 +973,27 @@ class _Classifier:
         )
 
     def _edits_handlers_alone(self) -> bool:
-        """Whether the change edits one Python module, in its route handlers alone, and no dependency
-        file. A route can move, or an unread router start to serve it, through anything else.
+        """Whether the change drops or repaths route handlers in one Python module, and every other file
+        in it is one the backend does not read: a doc, a frontend file, a file in a test directory. A route
+        can move, or an unread router start to serve it, through anything else.
         """
-        from stack_intel.doc_impact_facts import differ_beside_handlers
+        from stack_intel.doc_impact_facts import only_drops_or_repaths_handlers
 
-        modules = []
-        for change in self.analysis.listed:
-            name = posixpath.basename(change.path)
-            if _is_dependency_file(name):
-                return False
-            if name.endswith(PY_SUFFIXES) and not is_test_path(change.path):
-                modules.append(change)
-        if len(modules) != 1:
+        unread = [
+            change
+            for change in self.analysis.listed
+            if not all(_backend_ignores(path) for path in (change.path, change.old_path) if path)
+        ]
+        if len(unread) != 1 or not unread[0].path.endswith(PY_SUFFIXES):
             return False
-        (change,) = modules
+        (change,) = unread
         old = change.old_path or change.path
         before = git_history.blob_contents(self.analysis.repo_root, self._base, [old]).get(old)
         try:
             after = (self.analysis.repo_root / change.path).read_bytes()
         except OSError:
             return False
-        return before is not None and not differ_beside_handlers(before, after)
+        return before is not None and only_drops_or_repaths_handlers(before, after)
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
@@ -1329,12 +1328,8 @@ class _Classifier:
         return None
 
 
-def _is_dependency_file(name: str) -> bool:
-    return (
-        name == "pyproject.toml"
-        or name.endswith(".lock")
-        or (name.startswith("requirements") and name.endswith(".txt"))
-    )
+def _backend_ignores(path: str) -> bool:
+    return in_test_dir(path) or path.endswith((".md", ".mdx", ".markdown", *TS_SUFFIXES))
 
 
 def _fits(mention: Sequence[str], fragment: Sequence[str], start: int, param: str) -> bool:
