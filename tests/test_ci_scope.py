@@ -169,3 +169,12 @@ def test_a_pull_request_records_the_tree_it_tests() -> None:
     assert record["if"] == upload["if"] == "github.event_name == 'pull_request'"
     assert "HEAD^{tree}" in record["run"]
     assert upload["with"]["name"] == "tree-${{ steps.tree.outputs.sha }}"
+
+
+def test_nothing_about_the_proof_turns_a_run_red() -> None:
+    steps = JOBS["linux-proof"]["steps"]
+    assert all(step["continue-on-error"] for step in steps)
+    assert steps[-1]["timeout-minutes"] < JOBS["linux-proof"]["timeout-minutes"]
+
+    (upload,) = [step for step in JOBS["lint"]["steps"] if str(step.get("with", {}).get("name")).startswith("tree-")]
+    assert upload["continue-on-error"]

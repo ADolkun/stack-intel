@@ -39,6 +39,8 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'pull_request'
+        # Without the record the push to main runs the suites; no reason to fail lint.
+        continue-on-error: true
         with:
           name: tree-${{ steps.tree.outputs.sha }}
           path: pyproject.toml
@@ -106,17 +108,22 @@ jobs:
     outputs:
       proven: ${{ steps.proof.outputs.proven }}
     steps:
-      # Full history: a push can end several commits above the one it started from.
+      # A step that fails here proves nothing, so the suites run; it must not turn a passing run of main red, which
+      # would hold back a release. Full history: a push can end several commits above the one it started from.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        continue-on-error: true
         with:
           enable-cache: false
 
       - id: proof
+        continue-on-error: true
+        timeout-minutes: 3
         env:
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}

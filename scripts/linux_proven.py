@@ -9,8 +9,8 @@ leaves them out.
 
 BEFORE is the commit main was at. Each pull request's run records the tree it tests, in the name of an artifact. The
 push is proven when a successful pull request run of ci.yml recorded this tree and every Linux gate passed in it: the
-same files, so the same workflow. A push that changes what the suites' caches are keyed on runs them, which saves those
-caches for the pull requests; a release commit is one, its version being in pyproject.toml.
+same files, so the same workflow. A push that changes uv.lock or pyproject.toml runs them, which saves their caches
+under the new key for the pull requests; a release commit is one, its version being in pyproject.toml.
 
 Writes `proven=true` or `proven=false` to $GITHUB_OUTPUT. What it cannot read is not proven.
 """

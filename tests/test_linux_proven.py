@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -86,3 +89,30 @@ def test_a_tree_no_run_recorded_is_not_proven() -> None:
 @pytest.mark.parametrize("path", ["uv.lock", "pyproject.toml"])
 def test_a_push_that_changes_what_the_caches_are_keyed_on_runs_the_suites(path: str) -> None:
     assert _proof(_api(), ("src/x.py", path)) is None
+
+
+def _raising(*_: str) -> str:
+    raise subprocess.CalledProcessError(1, "gh")
+
+
+@pytest.mark.parametrize(
+    ("get", "git", "written"),
+    [
+        (_api().__getitem__, {"rev-parse": f"{TREE}\n", "diff": "src/x.py\n"}, "proven=true\n"),
+        (_api().__getitem__, {"rev-parse": f"{TREE}\n", "diff": "uv.lock\n"}, "proven=false\n"),
+        ({}.__getitem__, {"rev-parse": f"{TREE}\n", "diff": ""}, "proven=false\n"),
+        (_raising, {"rev-parse": f"{TREE}\n", "diff": ""}, "proven=false\n"),
+        (_api().__getitem__, {}, "proven=false\n"),
+    ],
+    ids=["proven", "caches", "unreadable-answer", "gh-fails", "git-fails"],
+)
+def test_main_writes_proven_only_for_what_it_read(
+    get: Callable[[str], Any], git: dict[str, str], written: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(PROVEN, "_actions", get)
+    monkeypatch.setattr(PROVEN, "_git", lambda command, *_: git[command] if command in git else _raising())
+    monkeypatch.setattr(sys, "argv", ["linux_proven.py", "before"])
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+
+    assert PROVEN.main() == 0
+    assert (tmp_path / "out").read_text(encoding="utf-8") == written
