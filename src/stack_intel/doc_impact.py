@@ -42,7 +42,6 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
-from urllib.parse import unquote
 
 from stack_intel import git_history
 from stack_intel.agent_globs import path_glob
@@ -952,7 +951,7 @@ class _Classifier:
         old_doc = self.moved_docs.get(ref.doc)
         if old_doc is None or ref.kind != "link" or not ref.broken or ref.text.startswith(("/", "#")):
             return None
-        written = unquote(ref.text.partition("#")[0].partition("?")[0])
+        written = ref.text.partition("#")[0].partition("?")[0]
         if not written or "://" in written or ":" in written.partition("/")[0]:
             return None
         from stack_intel.doc_resolvers import link_target
@@ -1088,7 +1087,7 @@ class _Classifier:
         path_part, _, query = raw_path.partition("?")
         target = doc
         if path_part:
-            reached = link_target(doc, unquote(path_part), self._exists_at_base)
+            reached = link_target(doc, path_part, self._exists_at_base)
             if reached is None:
                 return False
             target = reached

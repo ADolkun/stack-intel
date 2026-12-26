@@ -814,10 +814,15 @@ def link_target(doc: str, path_part: str, exists: Callable[[str], bool]) -> str 
     if (variable := _AGENT_FOLDER.match(path_part)) is None:
         base = "" if path_part.startswith("/") else posixpath.dirname(doc)
     else:
-        # Claude Code fills the skill's folder into its SKILL.md, the plugin's into a plugin's files.
-        found = _plugin_root(doc, exists) if variable[1] == "CLAUDE_PLUGIN_ROOT" else None
-        if variable[1] == "CLAUDE_SKILL_DIR" and posixpath.basename(doc) == "SKILL.md":
-            found = posixpath.dirname(doc)
+        # Claude Code fills them into skills, the plugin's folder into its commands and agents too.
+        skill = posixpath.basename(doc) == "SKILL.md"
+        if variable[1] == "CLAUDE_SKILL_DIR":
+            found = posixpath.dirname(doc) if skill else None
+        else:
+            found = _plugin_root(doc, exists)
+            if found is not None and not skill:
+                below = posixpath.relpath(doc, found or ".").split("/")[0]
+                found = found if below in ("commands", "agents") else None
         if found is None:
             return None
         base, path_part = found, path_part[variable.end() :]
@@ -829,8 +834,10 @@ def _plugin_root(doc: str, exists: Callable[[str], bool]) -> str | None:
     without one, which may be the plugin's own, or a project's ``.claude``.
     """
     folder = posixpath.dirname(doc)
+    # A skill's own folder may hold `agents/` or `hooks/` without being laid out as a plugin.
+    own = folder if posixpath.basename(doc) == "SKILL.md" else None
     while not exists(posixpath.join(folder, ".claude-plugin/plugin.json")):
-        if not folder or any(exists(posixpath.join(folder, part)) for part in _PLUGIN_PARTS):
+        if not folder or (folder != own and any(exists(posixpath.join(folder, part)) for part in _PLUGIN_PARTS)):
             return None
         folder = posixpath.dirname(folder)
     return folder

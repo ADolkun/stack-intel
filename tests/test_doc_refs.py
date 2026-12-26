@@ -4968,6 +4968,12 @@ def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, mark
         pytest.param("docs/a.md", "${CLAUDE_PLUGIN_ROOT}/x.sh", "not_checked", id="no-plugin-above"),
         pytest.param("plug/.claude/skills/p/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/x", "not_checked", id="project-skill"),
         pytest.param("plug/more/n/commands/c.md", "${CLAUDE_PLUGIN_ROOT}/x", "not_checked", id="no-manifest"),
+        pytest.param("plug/README.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="readme"),
+        pytest.param("plug/docs/a.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="docs"),
+        pytest.param("plug/CLAUDE.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="claude-md"),
+        pytest.param("plug/skills/s/r.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="reference"),
+        pytest.param("plug/agents/a.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin-agent"),
+        pytest.param("plug/skills/o/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/gone.sh", "missing", id="skill-with-agents"),
     ],
 )
 def test_a_link_through_a_folder_the_agent_fills_in(tmp_path: Path, doc: str, href: str, status: str) -> None:
@@ -4976,6 +4982,7 @@ def test_a_link_through_a_folder_the_agent_fills_in(tmp_path: Path, doc: str, hr
         "plug/scripts/x.sh": "true\n",
         "plug/skills/s/SKILL.md": "# S\n",
         "plug/skills/s/pipeline.md": "# Steps\n",
+        "plug/skills/o/agents/openai.yaml": "a: 1\n",
         "docs/a.md": "# A\n",
     }
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})

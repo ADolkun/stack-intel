@@ -19,7 +19,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- A link through `${CLAUDE_SKILL_DIR}/` in a `SKILL.md`, or `${CLAUDE_PLUGIN_ROOT}/` in a plugin's file, is no longer a broken link when the file is there ([#412](https://github.com/ADolkun/stack-intel/issues/412)). A check can now fail where it passed: a `[[docs.ignore]]` entry that silenced such a link is now unused (delete it), and a `..` after the variable is followed, which may reach nothing.
+- A link through `${CLAUDE_SKILL_DIR}/` in a `SKILL.md`, or `${CLAUDE_PLUGIN_ROOT}/` in a `SKILL.md` or a plugin's `commands/` or `agents/` file, is no longer a broken link when the file is there ([#412](https://github.com/ADolkun/stack-intel/issues/412)). A check can now fail where it passed: a `[[docs.ignore]]` entry that silenced such a link is now unused (delete it), a `..` after the variable is followed, which may reach nothing, and `doc-impact --fail-on-broken` now fails when a change deletes, renames or moves what such a link reaches, or removes its heading.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).

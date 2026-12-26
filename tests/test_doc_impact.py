@@ -433,6 +433,15 @@ def test_a_break_of_a_link_through_the_skill_folder_is_listed(
     assert any(": broken: " in line and "SKILL.md" in line for line in _lines(out)), out
 
 
+def test_a_link_to_a_name_that_holds_a_percent_sign_is_read_once(repo: Path, run: Run) -> None:
+    _put(repo, "docs/a%20b.md", "A.\n")
+    _put(repo, "docs/i.md", "See `a%20b.md` and [a](a%2520b.md).\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "docs/a%20b.md")
+    _, out, _ = run("--staged")
+    assert any(line.startswith("docs/i.md:1: broken: a%20b.md") for line in _lines(out)), out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")
