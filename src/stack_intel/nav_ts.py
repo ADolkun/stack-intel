@@ -109,6 +109,11 @@ _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 Position = tuple[int, int]  # 1-based line, 0-based code point column
 
+# Why the definition's own file proves nothing, and what to do about it.
+_UNPROVABLE: Mapping[nav.Reason, tuple[str, str]] = {
+    "encoding": ("is not in UTF-8", "save it as UTF-8"),
+    "symlink": ("is a symbolic link", "check the sites below by hand"),
+}
 _VERDICTS: Mapping[str, tuple[nav.ResidualStatus, nav.Reason]] = {
     "several": ("not_proven", "several_definitions"),
     "disagree": ("not_proven", "projects_disagree"),
@@ -1046,6 +1051,11 @@ def _prove(
                 take(_site(rel, position, flags, alias=alias), verdict, owner, flags, caller)
             count(rel, entry, alias, spelled, len(rows), elsewhere)
     if not saw_target:
+        held = scanned.files.get(target.file)
+        # A definition in a file nothing is proven in is not a failure of the helper's to check by hand.
+        if held is not None and held.unchecked in _UNPROVABLE:
+            is_, fix = _UNPROVABLE[held.unchecked]
+            raise EngineProblem("engine_failed", f"{target.file} {is_}, so nothing in it is proven", fix)
         detail = f"the helper does not prove the definition of `{leaf}` at {target.file}:{target.line} itself"
         raise EngineProblem("engine_failed", detail, FIX_NONE)
 

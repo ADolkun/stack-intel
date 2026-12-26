@@ -914,6 +914,14 @@ def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_che
         assert reason in text, text
 
 
+def test_a_definition_in_a_file_that_is_not_utf8_says_so(fresh: Callable[..., Path]) -> None:
+    root = fresh({"src/bad.ts": b'const s = "\xc3\x28"; export function bad() { return s; }\nbad();\n'})
+    answer = asker(root)("bad")
+    assert answer.status == "not_proven"
+    assert answer.detail == "src/bad.ts is not in UTF-8, so nothing in it is proven"
+    assert answer.fix == "save it as UTF-8"
+
+
 def test_a_type_from_a_package_is_proven_with_node_modules_and_said_to_be_missing_without(
     fresh: Callable[..., Path],
 ) -> None:
