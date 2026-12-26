@@ -13,7 +13,7 @@ pytestmark = pytest.mark.usefixtures("module_git")
 
 SOURCE = Path(__file__).resolve().parent.parent / "src"
 PARTS = 4
-FALSE = {"wrong", "extra", "silent"}
+FALSE = {"wrong", "extra", "silent", "crash", "invalid"}
 # Nothing changes the value and the scan reads it: ``UNKNOWN`` for every program would pass the test of false rows.
 READ = [
     "init|none|const|direct|fetch",
