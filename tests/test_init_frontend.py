@@ -2306,6 +2306,17 @@ _INSIDE = f"is a CommonJS export written inside a function or a block, {_HAND}"
         ),
         pytest.param(f"(() => {{\n  exports.api = {_EXPORTING}}})();\n", _INSIDE, id="in a function called at once"),
         pytest.param(f"try {{\n  exports.api = {_EXPORTING}}} catch {{}}\n", _INSIDE, id="in a block"),
+        pytest.param(
+            "(function (root, factory) {\n  factory(exports);\n})(this, function (exports) {\n"
+            f"  exports.api = {_EXPORTING}}});\n",
+            f"is an export that a UMD factory writes, {_HAND}",
+            id="in a UMD factory",
+        ),
+        pytest.param(
+            f"register(function (exports) {{\n  exports.api = {_EXPORTING}}});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="on a parameter of a callback",
+        ),
     ],
 )
 def test_a_commonjs_export_no_wrapper_is_made_of_says_what_it_is(with_toolchain: Path, api: str, why: str) -> None:

@@ -9614,7 +9614,24 @@ class RoutesAnalyzer {
     const property = ts.isMethodDeclaration(fn) ? fn : c && ts.isPropertyAssignment(c.parent) ? c.parent : null;
     if (property && property.parent === this.fileFacts(fn.getSourceFile()).wholeExports.at(-1)) return "a member of `module.exports`";
     const exported = this.commonJsExport(fn);
-    return exported && !exported.why ? "a CommonJS export written inside a function or a block" : null;
+    if (exported && !exported.why) return "a CommonJS export written inside a function or a block";
+    return this.isFactoryExport(fn) ? "an export that a UMD factory writes" : null;
+  }
+
+  // Whether `fn` is written to a member of the `exports` parameter of a factory passed to a function called in place.
+  isFactoryExport(fn) {
+    const ts = this.ts;
+    const c = parentThroughTransparent(ts, fn);
+    const assignment = c?.parent;
+    if (!assignment || !ts.isBinaryExpression(assignment) || assignment.right !== c.node) return false;
+    const read = this.accessPath(assignment.left);
+    if (read?.root.text !== "exports" || read.path.length !== 1 || read.path[0] === null) return false;
+    const factory = this.bindingScope(read.root.parent, "exports");
+    if (!factory || !factory.parameters?.some((p) => ts.isIdentifier(p.name) && p.name.text === "exports")) return false;
+    const passed = parentThroughTransparent(ts, factory);
+    const call = passed?.parent;
+    if (!call || !ts.isCallExpression(call) || !call.arguments.includes(passed.node)) return false;
+    return ts.isFunctionExpression(unwrap(ts, call.expression)) && !this.fileFacts(fn.getSourceFile()).isModule;
   }
 
   unnamedKind(fn) {
