@@ -10,7 +10,7 @@ No logic lives here. ``py_sources``/``py_values`` produce ``PyModule``,
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
@@ -424,16 +424,6 @@ class OpenInclude:
     router: str
     file: str
     line: int
-
-
-def other_apps(routers: Iterable[tuple[str, str, bool]]) -> frozenset[str]:
-    """The ids of the FastAPI apps in ``(id, kind, served)`` routers that the configured app does not
-    serve, or none when no app is served: then the configured one is not known.
-    """
-    apps = [(node, served) for node, kind, served in routers if kind == "FastAPI"]
-    if not any(served for _, served in apps):
-        return frozenset()
-    return frozenset(node for node, served in apps if not served)
 
 
 @dataclass(frozen=True)

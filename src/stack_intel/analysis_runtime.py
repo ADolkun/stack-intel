@@ -56,7 +56,6 @@ from stack_intel import (
     ts_bridge,
 )
 from stack_intel import include_model as include_models
-from stack_intel.backend_model import other_apps
 from stack_intel.cargo_manifest import CargoProject
 from stack_intel.code_paths import GIT_CREATIONFLAGS as _GIT_CREATIONFLAGS
 from stack_intel.code_paths import GIT_ERRORS as _GIT_ERRORS
@@ -74,6 +73,7 @@ from stack_intel.config import (
 from stack_intel.file_reads import RefusedFile, read_regular_file
 from stack_intel.go_modules import GoProject
 from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
+from stack_intel.route_judgement import other_apps
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
 if TYPE_CHECKING:

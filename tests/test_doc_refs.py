@@ -21,7 +21,6 @@ from fake_repo_files import FakeRepoFiles
 from fixture_repo import hermetic_git
 
 from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, problems
-from stack_intel.backend_model import other_apps
 from stack_intel.code_paths import FileStamp
 from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
@@ -58,6 +57,7 @@ from stack_intel.doc_rules import (
 from stack_intel.markdown_facts import DocFacts
 from stack_intel.problems import Problem, limitation
 from stack_intel.repo_files import list_repo_files
+from stack_intel.route_judgement import other_apps
 
 PAGES = NextAppPages("frontend", "frontend/public")
 

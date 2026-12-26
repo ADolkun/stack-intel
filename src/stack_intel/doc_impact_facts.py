@@ -29,7 +29,6 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from stack_intel import git_history, route_judgement
-from stack_intel.backend_model import other_apps
 from stack_intel.code_paths import (
     PY_SUFFIXES,
     TS_SUFFIXES,
@@ -45,6 +44,7 @@ from stack_intel.code_paths import (
 )
 from stack_intel.definition_files import Unreadable, is_definition_file, toml_from_bytes
 from stack_intel.git_history import FileChange
+from stack_intel.route_judgement import other_apps
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
