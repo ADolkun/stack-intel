@@ -801,6 +801,36 @@ def test_end_to_end_a_route_of_a_second_app_is_served(tmp_path: Path) -> None:
     ]
 
 
+REPLACED_APP = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/old")
+def old() -> None:
+    pass
+
+
+app = FastAPI()
+
+
+@app.get("/items")
+def list_items() -> list[int]:
+    return []
+"""
+
+
+@pytest.mark.usefixtures("_hermetic_git")
+def test_end_to_end_an_app_a_later_assignment_replaced_is_no_second_app(tmp_path: Path) -> None:
+    root = second_app_repo(tmp_path / "repo")
+    (root / "app/main.py").write_text(REPLACED_APP, encoding="utf-8")
+    (root / "docs/api.md").write_text("`GET /old`\n", encoding="utf-8")
+    code, out, err = run_cli(root)
+    assert code == 1, err
+    assert out.startswith("docs/api.md:1: route not mounted: GET /old "), out
+
+
 UNTRACKED_APP = """\
 from fastapi import FastAPI
 

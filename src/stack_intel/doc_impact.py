@@ -931,7 +931,8 @@ class _Classifier:
         if self._on_changed_line(ref.doc, ref.line):
             self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
             return None
-        return self._through_target(ref) or self._removed_unnamed_route(ref)
+        found = self._through_target(ref) or self._removed_unnamed_route(ref)
+        return found or self._lost_from_a_second_app(ref)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
@@ -1508,6 +1509,16 @@ class _Classifier:
                     continue
                 return self._make(ref, "changed", f"route declaration changed at {where}", None)
         return None
+
+    def _lost_from_a_second_app(self, ref: Reference) -> Impact | None:
+        """A failing mention that at the base only a second app's route served."""
+        if ref.kind != "route" or ref.route is None or not self._backend_touched or self._serving_in_app(ref):
+            return None
+        had = self._serving_in_a_second_app(ref)
+        if not had:
+            return None
+        _, _, path, file, handler = had[0]
+        return self._make(ref, "broken", f"{path} was served by {handler} in {file}", ref.fix)
 
     def _removed_unnamed_route(self, ref: Reference) -> Impact | None:
         """A failing mention the base served by a route from ``_Analysis.unnamed_served``."""

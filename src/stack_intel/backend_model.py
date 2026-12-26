@@ -10,6 +10,7 @@ No logic lives here. ``py_sources``/``py_values`` produce ``PyModule``,
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -426,16 +427,19 @@ class OpenInclude:
     line: int
 
 
+# The id of a router built on a line that binds it to no name, with what `_node_id` adds to repeats.
+_UNNAMED_ID = re.compile(r":L\d+(?:$|[:@#])")
+
+
 def other_apps(routers: Iterable[tuple[str, str, bool]]) -> frozenset[str]:
     """The ids of the FastAPI apps in ``(id, kind, served)`` routers that the configured app does not
-    serve, or none when no app is served: then the configured one is not known. An id a served app has
-    too is left out: that name was bound again, and the app it held before runs nowhere.
+    serve, or none when no app is served: then the configured one is not known. An app no name holds
+    (``module:L<line>``) is left out: a later assignment replaced it, or nothing can run it.
     """
     apps = [(node, served) for node, kind, served in routers if kind == "FastAPI"]
-    ran = {node for node, served in apps if served}
-    if not ran:
+    if not any(served for _, served in apps):
         return frozenset()
-    return frozenset(node for node, served in apps if not served) - ran
+    return frozenset(node for node, served in apps if not served and not _UNNAMED_ID.search(node))
 
 
 @dataclass(frozen=True)

@@ -2751,3 +2751,42 @@ def test_a_second_app_hides_no_removed_route_it_does_not_serve(repo: Path, run: 
     code, out, err = run("--base", "HEAD")
     assert code == 0, err
     assert [line for line in _lines(out) if line.startswith("docs/api.md:3: broken:")], out
+
+
+_GAP = '\n\napp.include_router(getattr(__import__("x"), "router"))\n'
+_USERS = _admin('get("/admin/users")')
+
+
+@pytest.mark.parametrize("gap", ["", _GAP], ids=["read", "under-a-gap"])
+@pytest.mark.parametrize(
+    ("after", "broken"),
+    [
+        pytest.param(_USERS + '\n\n@admin.get("/admin/new")\ndef new():\n    pass\n', False, id="another-route"),
+        pytest.param(_USERS.replace('users")', 'users", tags=["x"])'), False, id="another-keyword"),
+        pytest.param(_admin('post("/admin/users")'), True, id="another-method"),
+        pytest.param(_admin('get("/admin/people")'), True, id="another-path"),
+        pytest.param(_SECOND, True, id="removed"),
+    ],
+)
+def test_a_second_apps_route_is_broken_only_once_it_stops_serving_it(
+    repo: Path, run: Run, gap: str, after: str, *, broken: bool
+) -> None:
+    _put(repo, "backend/svc/admin.py", _USERS)
+    _put(repo, "backend/svc/main.py", MAIN + gap)
+    _put(repo, "docs/admin.md", "# Admin\n\nList with `GET /admin/users`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/admin.py", after)
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert bool([line for line in _lines(out) if line.startswith("docs/admin.md:3: broken:")]) is broken, out
+
+
+@pytest.mark.parametrize("gap", ["", _GAP], ids=["read", "under-a-gap"])
+def test_a_route_the_app_drops_and_a_second_app_serves_is_not_broken(repo: Path, run: Run, gap: str) -> None:
+    _put(repo, "backend/svc/admin.py", _admin('post("/api/printers/{id}/test")'))
+    _put(repo, "backend/svc/main.py", MAIN + gap)
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace(_PRINT, '@app.post("/api/printers/{id}/probe")') + gap)
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert not [line for line in _lines(out) if line.startswith("docs/api.md:3: broken:")], out

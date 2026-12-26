@@ -2453,9 +2453,13 @@ class RouteResolver:
         bare: bool,
         external_host: str | None,
     ) -> Draft:
-        """``_route``, and a mention it fails that a second app serves passes."""
+        """``_route``, and a mention it fails, or leaves unchecked for what was not read, that a second app
+        serves passes.
+        """
         draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
-        if draft.status in _SECOND_APP_EXCUSES and (rows := self._in_a_second_app(mention)):
+        unread = draft.status == "not_checked" and bool(draft.unread)
+        if (unread or draft.status in _SECOND_APP_EXCUSES) and (rows := self._in_a_second_app(mention)):
+            draft.unread = ()
             return _route_hit(draft, rows, "ok", None)
         return draft
 
