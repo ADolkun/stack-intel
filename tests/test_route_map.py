@@ -15132,3 +15132,232 @@ def test_a_page_script_with_no_hook_of_its_own_passes_an_unknown_value(scan_tree
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC,)))
     assert sorted((c["method"], render(u)) for c in scan.calls for u in c["urls"]) == [("GET", "/a"), ("POST", "/b")]
     assert {(p.file, p.line) for p in scan.kinds("unresolved_prop_value")} == {("frontend/c.js", 1)}
+
+
+_POST_OR_PUT = 'if (isNew) apiFetch(url, { method: "POST" });\n  else apiFetch(url, { method: "PUT" });\n'
+_UNLESS_DISABLED = "if (!enabled) return null; apiFetch(url); return null; }\n"
+_CHAIN = "".join(f"  const a{n} = a{n - 1} && a{n - 1};\n" for n in range(1, 41))
+# A site is left out only on a value that is proven: (module, rows, lines named as unread).
+_PROVEN_OR_KEPT: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
+    "a-default-of-a-destructuring-in-the-body": (
+        (
+            "function useGet(url: string, opts: { enabled?: boolean } = {}) {\n"
+            f"  const {{ enabled = true }} = opts; {_UNLESS_DISABLED}"
+            'useGet("/a");\nuseGet("/b", { enabled: true });\nuseGet("/c", { enabled: false });\n'
+        ),
+        _gets("/a", "/b"),
+        [],
+    ),
+    "a-default-of-props-taken-apart-in-the-body": (
+        (
+            "function List(props: { url: string; enabled?: boolean }) {\n"
+            f"  const {{ url, enabled = true }} = props; apiFetch(props.url); {_UNLESS_DISABLED}"
+            'export const A = () => <><List url="/a" /><List url="/b" enabled={false} /></>;\n'
+        ),
+        _gets("/a", "/b"),
+        [],
+    ),
+    "undefined-written-takes-the-default": (
+        (
+            "function useGet(url: string, enabled = true) { if (enabled) apiFetch(url); }\n"
+            'useGet("/a", undefined);\nuseGet("/b", void 0);\nuseGet("/c", false);\n'
+        ),
+        _gets("/a", "/b"),
+        [],
+    ),
+    "a-member-written-undefined": (
+        (
+            "function useGet(url: string, { enabled = true }: { enabled?: boolean }) { if (enabled) apiFetch(url); }\n"
+            'useGet("/a", { enabled: undefined });\n'
+        ),
+        _gets("/a"),
+        [],
+    ),
+    "an-attribute-written-undefined": (
+        (
+            "function List({ url, on = true }: { url: string; on?: boolean }) { if (on) apiFetch(url); return null; }\n"
+            'export const A = () => <List url="/a" on={undefined} />;\n'
+        ),
+        _gets("/a"),
+        [],
+    ),
+    "a-compared-default-for-undefined": (
+        (
+            'function useSave(url: string, mode = "new") {\n'
+            f'  const isNew = mode === "new";\n  {_POST_OR_PUT}}}\nuseSave("/a", undefined);\n'
+        ),
+        [("POST", "/a")],
+        # No caller reaches the PUT.
+        [5],
+    ),
+    "a-member-a-spread-may-replace": (
+        (
+            "function useList(url: string, opts?: { paged?: boolean }) {\n"
+            "  const o = { paged: false, ...opts };\n  return apiFetch(o.paged ? `${url}/page` : url);\n}\n"
+            'useList("/teams", { paged: true });\n'
+        ),
+        [],
+        [6],
+    ),
+    "a-member-of-one-of-several-objects": (
+        (
+            "const KINDS: Record<string, { v2?: boolean }> = { old: {}, next: { v2: true } };\n"
+            "function useTeams(url: string, kind: string) {\n"
+            "  const cfg = KINDS[kind];\n  return apiFetch(cfg.v2 ? `/v2${url}` : url);\n}\n"
+            'useTeams("/teams", "next");\n'
+        ),
+        _gets("/v2{unknown:url}"),
+        [7],
+    ),
+    "a-function-declared-below-an-early-return": (
+        (
+            "function useSave(url: string, simple: boolean) {\n"
+            '  if (simple) return apiFetch(url, { method: "PUT" });\n'
+            '  function save() { apiFetch(url, { method: "POST" }); }\n  return save();\n}\n'
+            'useSave("/a", true);\n'
+        ),
+        [("POST", "/a"), ("PUT", "/a")],
+        [],
+    ),
+    "a-default-prop": (
+        (
+            "function Save({ url, isNew }: { url: string; isNew?: boolean }) {\n"
+            f"  {_POST_OR_PUT}  return null;\n}}\nSave.defaultProps = {{ isNew: true }};\n"
+            'export const A = () => <><Save url="/a" /><Save url="/b" isNew={false} /></>;\n'
+        ),
+        [("PUT", "/b")],
+        [8],
+    ),
+    "a-url-from-a-default-prop": (
+        (
+            'function Get({ url = "/no" }: { url?: string }) { apiFetch(url); return null; }\n'
+            'Get.defaultProps = { url: "/d" };\nexport const A = () => <><Get /><Get url="/a" /></>;\n'
+        ),
+        _gets("/a"),
+        [4],
+    ),
+    "a-recursive-closure": (
+        (
+            "declare const tree: any;\nfunction useGet(url: string, root: any) {\n"
+            "  const isOk = (n: any): boolean =>\n"
+            "    !n || n.ok || isOk(n.left) || isOk(n.right) || n.kids.some((k: any) => isOk(k));\n"
+            "  if (isOk(root)) apiFetch(url);\n}\n"
+            'useGet("/a", tree);\n'
+        ),
+        _gets("/a"),
+        [],
+    ),
+    "consts-that-each-name-the-last-twice": (
+        (
+            "function useGet(url: string, on: boolean) {\n  const a0 = on && on;\n"
+            f"{_CHAIN}  if (a40) apiFetch(url);\n}}\n"
+            'useGet("/a", true);\nuseGet("/b", false);\n'
+        ),
+        # Past max_eval_depth, so not proven.
+        [],
+        [46, 47],
+    ),
+    "a-rest-parameter": (
+        ('function useGet(url: string, ...flags: boolean[]) { if (flags) apiFetch(url); }\nuseGet("/a", false);\n'),
+        [],
+        [3],
+    ),
+    "a-name-of-an-array": (
+        ('function useGet(url: string, [on]: boolean[]) { if (on) apiFetch(url); }\nuseGet("/a", [true]);\n'),
+        [],
+        [3],
+    ),
+    "a-rest-of-an-object": (
+        (
+            "function useGet({ url, ...more }: { url: string; on?: boolean }) { if (more.on) apiFetch(url); }\n"
+            'useGet({ url: "/a", on: true });\n'
+        ),
+        [],
+        [3],
+    ),
+    "a-default-taken-from-no-parameter": (
+        (
+            "const CONFIG: { on?: boolean } = { on: true };\n"
+            "function useGet(url: string) { const { on = false } = CONFIG; if (on) apiFetch(url); }\n"
+            'useGet("/a");\n'
+        ),
+        _gets("/a"),
+        [],
+    ),
+    "an-enum-member-with-no-value-written": (
+        (
+            "enum Mode { New, Old }\nfunction useSave(url: string, mode: Mode) {\n"
+            f"  const isNew = mode === Mode.New;\n  {_POST_OR_PUT}}}\n"
+            'useSave("/a", Mode.New);\n'
+        ),
+        [],
+        [8],
+    ),
+    "a-member-the-hook-writes": (
+        (
+            "function useGet(url: string, opts: { on: boolean }) { opts.on = true; if (opts.on) apiFetch(url); }\n"
+            'useGet("/a", { on: false });\n'
+        ),
+        [],
+        [3],
+    ),
+    "a-member-of-a-default-the-hook-writes": (
+        (
+            "function useGet(url: string, o: { on?: boolean } = {}) { o.on = true; if (o.on) apiFetch(url); }\n"
+            'useGet("/a");\n'
+        ),
+        [],
+        [3],
+    ),
+    "a-switch-on-a-template": (
+        (
+            "declare const id: string;\nfunction useSave(url: string) {\n  switch (url) {\n"
+            '    case "/x": return apiFetch(url, { method: "POST" });\n'
+            '    default: return apiFetch(url, { method: "PUT" });\n  }\n}\n'
+            "useSave(`/x/${id}`);\n"
+        ),
+        [],
+        [9],
+    ),
+    "a-negative-number": (
+        (
+            "function useGet(url: string, page: number) { if (page === -1) apiFetch(url); }\n"
+            'useGet("/a", -1);\nuseGet("/b", 2);\n'
+        ),
+        _gets("/a"),
+        [],
+    ),
+    "a-written-value-compared-otherwise": (
+        (
+            "function useGet(url: string, page: number) { if (page > 0) apiFetch(url); }\n"
+            'useGet("/a", -1);\nuseGet("/b", 1 + 1);\n'
+        ),
+        [],
+        [3, 4],
+    ),
+    "a-member-assigned-after-the-object": (
+        (
+            "function Item({ url }: { url: string }) { apiFetch(url); return null; }\n"
+            "function Panel() { return null; }\nPanel.Item = Item;\n"
+            'export const A = () => <><Item url="/b" /><Panel.Item url="/a" /></>;\n'
+        ),
+        _gets("/b"),
+        [5],
+    ),
+    "a-component-assigned-under-another-name": (
+        (
+            "function PanelItem({ url }: { url: string }) { apiFetch(url); return null; }\n"
+            "function Panel() { return null; }\nPanel.Item = PanelItem;\n"
+            'export const A = () => <><PanelItem url="/b" /><Panel.Item url="/a" /></>;\n'
+        ),
+        _gets("/b"),
+        [5],
+    ),
+}
+
+
+@pytest.mark.parametrize(("use", "rows", "unread"), _PROVEN_OR_KEPT.values(), ids=_PROVEN_OR_KEPT)
+def test_prop_flow_leaves_a_site_out_only_on_a_proven_value(
+    scan_tree: Callable[..., Scan], use: str, rows: list[tuple[str, str]], unread: list[int]
+) -> None:
+    assert _prop_scan(scan_tree, use) == (rows, unread)

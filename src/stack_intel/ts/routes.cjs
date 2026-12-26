@@ -136,6 +136,8 @@ const LOOPBACK_URL_RE = /^(?:[a-z][a-z0-9+.-]*:)?\/\/(?:[^/@?#]*@)?(?:localhost|
 const ORIGIN_RANK = ["prop_flow", "builder", "conditional", "const", "literal"];
 // Wrappers whose first argument is the component itself.
 const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
+// siteConstant of what is written out at a site but not proven.
+const UNPROVEN_VALUE = Object.freeze({ fixed: true });
 const OBJECT_WRITERS = new Set(["Object.assign", "Object.defineProperty", "Object.defineProperties", "Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty"]);
 // A callee whose name may denote a client but whose declaration the checker
 // cannot find: reported, never silently skipped.
@@ -384,6 +386,7 @@ class RoutesAnalyzer {
     this.consumed = new Set(); // expression nodes read while evaluating a client or builder URL
     this.handledRefs = new Set(); // client identifiers that are the callee of a read call
     this.callSites = new Map(); // function node -> call and JSX sites, built on demand
+    this.conditionReads = new Map(); // function node -> what each expression tested in it reads of its parameters
     this.namedSites = null; // siteIndex, built on demand
     this.sources = []; // [{sf, path, isTest}]
     this.sourcesByPath = []; // the same, for a walk whose reply names the first of what it finds
@@ -6627,7 +6630,8 @@ class RoutesAnalyzer {
       else if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) test(up.left, op === K.AmpersandAmpersandToken);
       else if (op === K.QuestionQuestionToken || ts.isCatchClause(at)) test(null, true);
       else if (ts.isCaseOrDefaultClause(at)) out.push({ clause: at, condition: null, holds: true });
-      if (earlier && (ts.isBlock(up) || ts.isCaseOrDefaultClause(up))) {
+      // A function declaration is hoisted: what returns above it in its block does not keep it from being called.
+      if (earlier && !ts.isFunctionDeclaration(at) && (ts.isBlock(up) || ts.isCaseOrDefaultClause(up))) {
         for (const before of this.leavingIfs(up)) {
           if (at !== up.expression && before.pos >= at.pos) break;
           test(before.expression, !this.leaves(before.thenStatement));
@@ -12265,7 +12269,7 @@ class RoutesAnalyzer {
       if (site.src.isTest && !src.isTest) continue;
       // A configured client's call is listed where it is written, under whatever name it has there.
       if (helper && (await this.isClientsUrl(site, wanted[0].index, wanted[0].propPath))) continue;
-      const reached = site.tie === "untied" ? true : await this.siteReaches(tests, fn, site);
+      const reached = site.tie === "untied" ? true : await this.siteReaches(tests, { fn, site, known: new Map() });
       if (reached === false) {
         ruledOut = true;
         continue;
@@ -12283,7 +12287,7 @@ class RoutesAnalyzer {
         } else {
           let value = await this.siteValue(site, index, propPath);
           const omitted = value === undefined;
-          if (omitted) value = await this.siteDefault(site, index, param, propPath);
+          if (omitted) value = await this.siteDefault(fn, site, index, param, propPath);
           if (value !== undefined) {
             const texts = value && (omitted ? (await this.literalTexts(value))?.map((text) => [{ text }]) : await this.siteParts(value));
             found = texts || [null];
@@ -12325,52 +12329,88 @@ class RoutesAnalyzer {
     return { rows: [...rows.keys()].sort().map((read) => rows.get(read)), nonLiteral, ruledOut };
   }
 
-  // Whether the arguments of `site` reach what stands under `tests` (conditionsAbove in `fn`, or a ternary in the
-  // URL): false where one fails for them, null where one cannot be decided though it reads an argument the site writes
-  // out.
-  async siteReaches(tests, fn, site) {
+  // Whether the arguments of `at.site` reach what stands under `tests` (conditionsAbove in `at.fn`, or a ternary in
+  // the URL): false where one is proven to fail for them, null where one is not decided though it reads an argument
+  // the site writes out. `at.known` keeps what a const gives there.
+  async siteReaches(tests, at) {
     let reached = true;
     for (const { condition, holds, clause } of tests) {
-      const reads = new Set();
+      const unproven = [];
       let is = null;
-      if (clause) is = await this.siteInClause(clause, fn, site, reads);
-      else if (condition) is = await this.siteHolds(condition, fn, site, reads, 0);
+      if (clause) is = await this.siteInClause(clause, at, unproven);
+      else if (condition) is = await this.siteHolds(condition, at, unproven, 0);
       if (is === null) {
-        if (reads.size > 0) reached = null;
+        for (const expr of unproven) {
+          if (await this.readsSiteArgument(expr, at)) reached = null;
+        }
       } else if (is !== holds) return false;
     }
     return reached;
   }
 
-  // Whether `condition` holds where `fn` is called at `site`; null where that is not decided, with `reads` then taking
-  // the arguments it reads that the site writes out.
-  async siteHolds(condition, fn, site, reads, depth) {
+  // Whether `condition` holds at the site; null where that is not decided, with `unproven` then taking what of it is
+  // not.
+  async siteHolds(condition, at, unproven, depth) {
     const e = unwrap(this.ts, condition);
-    const joined = await this.logical(e, (x) => this.siteHolds(x, fn, site, reads, depth + 1));
+    const joined = await this.logical(e, (x) => this.siteHolds(x, at, unproven, depth + 1));
     if (joined !== undefined) return joined;
-    const value = await this.siteConstant(e, fn, site, depth);
-    if (value) return isTruthy(value);
-    await this.argumentsRead(e, fn, site, reads, depth);
-    return null;
+    const truth = truthOf(await this.siteConstant(e, at, depth));
+    if (truth === null) unproven.push(e);
+    return truth;
   }
 
-  async siteInClause(clause, fn, site, reads) {
+  async siteInClause(clause, at, unproven) {
     const { on, labels, holds } = this.clauseTest(clause, null);
-    const value = await this.siteConstant(on, fn, site, 0);
+    const primitive = (each) => Boolean(each) && "value" in each;
+    const value = await this.siteConstant(on, at, 0);
     const found = [];
-    for (const label of labels) found.push(await this.siteConstant(label, fn, site, 0));
-    if (value && found.some((label) => label && !label.object && label.value === value.value)) return holds;
-    if (value && found.every(Boolean)) return !holds;
-    await this.argumentsRead(on, fn, site, reads, 0);
+    for (const label of labels) found.push(await this.siteConstant(label, at, 0));
+    if (primitive(value) && found.some((label) => primitive(label) && label.value === value.value)) return holds;
+    if (primitive(value) && found.every(primitive)) return !holds;
+    unproven.push(on);
     return null;
   }
 
-  async argumentsRead(expr, fn, site, reads, depth) {
+  async readsSiteArgument(expr, at) {
+    for (const read of await this.parameterReads(expr, at.fn)) {
+      if (await this.siteArgument(read, at, 0)) return true;
+    }
+    return false;
+  }
+
+  // What `expr` reads of the parameters of `fn`, also through what it names in `fn`. Each declaration is followed once.
+  async parameterReads(expr, fn) {
+    let known = this.conditionReads.get(fn);
+    if (!known) this.conditionReads.set(fn, (known = new Map()));
+    if (known.has(expr)) return known.get(expr);
+    const found = [];
+    const queue = [expr];
+    const seen = new Set(queue);
+    for (const each of queue) {
+      for (const node of this.namesRead(each)) {
+        const read = await this.parameterRead(node, fn);
+        if (read) {
+          found.push(read);
+          continue;
+        }
+        const held = await this.heldIn(node, fn);
+        if (held?.param) found.push(held);
+        else if (held && !seen.has(held)) {
+          seen.add(held);
+          queue.push(held);
+        }
+      }
+    }
+    known.set(expr, found);
+    return found;
+  }
+
+  // The names and `a.b` chains `expr` reads.
+  namesRead(expr) {
     const ts = this.ts;
-    if (depth > this.req.limits.max_eval_depth) return;
     const found = [];
     const visit = (node) => {
-      // Of `mode.has(x)`, the argument is `mode`.
+      // Of `mode.has(x)`, the name read is `mode`.
       if (ts.isCallExpression(node)) {
         const callee = unwrap(ts, node.expression);
         walkNodes(ts, ts.isPropertyAccessExpression(callee) ? callee.expression : callee, visit);
@@ -12379,45 +12419,132 @@ class RoutesAnalyzer {
       }
       let base = node;
       while (ts.isPropertyAccessExpression(base)) base = unwrap(ts, base.expression);
-      // `p.a.b` is read as one; of `f(p).a`, the `p` inside.
+      // Of `f(p).a`, the `p` inside.
       if (!ts.isIdentifier(base)) return true;
       found.push(node);
       return false;
     };
     walkNodes(ts, expr, visit);
-    for (const node of found) {
-      const read = await this.parameterRead(node, fn);
-      if (!read) {
-        const decl = ts.isIdentifier(node) ? (await this.declsOf(node))[0] : null;
-        const held = decl && ts.isVariableDeclaration(decl) && this.isConstDeclaration(decl) && isWithin(decl, fn) && decl.initializer;
-        // What a hook or an awaited call gives is known only as the app runs.
-        if (held && !ts.isAwaitExpression(held) && !(ts.isCallExpression(held) && HOOK_NAME_RE.test(this.calleeName(held.expression)?.text || ""))) {
-          await this.argumentsRead(held, fn, site, reads, depth + 1);
-        }
+    return found;
+  }
+
+  // What the name `node` starts with stands for in `fn`, where it is no plain read of a parameter: the whole of the
+  // parameter it is taken from, or the expression that gives it. Null for what a hook or an awaited call gives, which
+  // is known only as the app runs.
+  async heldIn(node, fn) {
+    const ts = this.ts;
+    let root = node;
+    while (ts.isPropertyAccessExpression(root)) root = unwrap(ts, root.expression);
+    let decl = (await this.declsOf(root))[0];
+    while (decl && ts.isBindingElement(decl)) decl = decl.parent.parent;
+    if (!decl || !isWithin(decl, fn)) return null;
+    if (ts.isParameter(decl)) return decl.parent === fn ? { param: decl, steps: [], bound: [] } : null;
+    if (ts.isFunctionDeclaration(decl)) return decl === fn ? null : decl.body;
+    const held = ts.isVariableDeclaration(decl) && this.isConstDeclaration(decl) && decl.initializer;
+    if (!held || ts.isAwaitExpression(held) || (ts.isCallExpression(held) && HOOK_NAME_RE.test(this.calleeName(held.expression)?.text || ""))) return null;
+    return held;
+  }
+
+  // The plain read of a parameter of `fn` that `expr` is: the parameter, a name its pattern or a `const` pattern of it
+  // binds, or a member of one, as { param, steps: [{ key, fallback }], bound }, `fallback` the default a pattern gives
+  // a key that is `undefined` and `bound` the declarations read on the way. Null for anything else: a rest, an array
+  // or a computed key is not one.
+  async parameterRead(expr, fn) {
+    const ts = this.ts;
+    const steps = [];
+    const bound = [];
+    const seen = new Set();
+    let node = unwrap(ts, expr);
+    for (;;) {
+      if (ts.isPropertyAccessExpression(node) || (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression))) {
+        steps.unshift({ key: (node.name || node.argumentExpression).text });
+        node = unwrap(ts, node.expression);
         continue;
       }
-      // `p.length` reads the string `p`; a member of an object is read only where it is written out.
-      for (let length = read.path.length; length >= 0; length -= 1) {
-        const path = read.path.slice(0, length);
-        const binding = this.boundName(read.param, path);
-        // One that `fn` assigns again is no constant, though its argument may still choose the branch.
-        const assigned = binding && (await this.writesOf(binding, binding.parent)).length > 0;
-        const value = assigned ? null : await this.argumentConstant(read.param, path, fn, site, depth);
-        if (!assigned && (!value || (value.object && length < read.path.length))) continue;
-        reads.add(read.param);
-        break;
+      if (!ts.isIdentifier(node)) return null;
+      let decl = (await this.declsOf(node))[0];
+      if (!decl || seen.has(decl)) return null;
+      seen.add(decl);
+      if (decl.name && ts.isIdentifier(decl.name)) bound.push(decl);
+      while (ts.isBindingElement(decl)) {
+        const key = nameText(ts, decl.propertyName || decl.name);
+        if (!ts.isObjectBindingPattern(decl.parent) || decl.dotDotDotToken || key === null) return null;
+        steps.unshift({ key, fallback: decl.initializer });
+        decl = decl.parent.parent;
       }
+      if (ts.isParameter(decl)) return decl.parent === fn && !decl.dotDotDotToken ? { param: decl, steps, bound } : null;
+      // `const on = props.on` and `const { on } = props`.
+      if (!this.isConstDeclaration(decl) || !decl.initializer || !isWithin(decl, fn)) return null;
+      node = unwrap(ts, decl.initializer);
     }
   }
 
-  // What `expr` is where `fn` is called at `site`: { value } for a primitive, { parts } for a template with text of its
-  // own, { object: true }, or null where that is not known.
-  async siteConstant(expr, fn, site, depth) {
+  // What `read` (parameterReads) gives at `at.site`, as siteConstant answers.
+  async siteArgument({ param, steps, bound }, at, depth) {
+    const { fn, site } = at;
+    if (param.dotDotDotToken) return UNPROVEN_VALUE;
+    for (const each of bound) {
+      if ((await this.writesOf(each.name, each)).length > 0) return UNPROVEN_VALUE;
+    }
+    const index = fn.parameters.indexOf(param);
+    let value = null;
+    if (site.kind === "call") {
+      const args = site.node.arguments;
+      if (args.slice(0, index + 1).some((a) => this.ts.isSpreadElement(a))) return null;
+      value = args[index] ? await this.siteConstant(args[index], at, depth + 1) : { value: undefined };
+    } else if (index === 0) value = { object: true, attributes: site.node.attributes };
+    if (isNotGiven(value) && param.initializer) value = await this.siteConstant(param.initializer, at, depth + 1);
+    for (const [i, { key, fallback }] of steps.entries()) {
+      if (!value || value.fixed) return value;
+      value = await this.siteMember(value, key, at, depth);
+      if (i === 0 && site.kind === "jsx" && isNotGiven(value) && (await this.hasDefaultProps(fn))) return UNPROVEN_VALUE;
+      if (isNotGiven(value) && fallback) value = await this.siteConstant(fallback, at, depth + 1);
+    }
+    return value;
+  }
+
+  // The member `key` of what siteConstant gave.
+  async siteMember(object, key, at, depth) {
+    if (object.attributes) return await this.siteAttribute(object.attributes, key, at, depth);
+    if (object.literal) {
+      const found = await this.propertyValue(object.literal, key);
+      if (found.ambiguous) return UNPROVEN_VALUE;
+      return found.value === null ? { value: undefined } : await this.siteConstant(found.value, at, depth + 1);
+    }
+    // `p?.a` of nothing; a member of a string or of a function is not worked out.
+    return isNotGiven(object) || object.value === null ? { value: undefined } : UNPROVEN_VALUE;
+  }
+
+  async siteAttribute(attributes, key, at, depth) {
+    const ts = this.ts;
+    // Children are not attributes.
+    if (key === "children") return null;
+    let found = null;
+    let spreads = [];
+    for (const each of attributes.properties) {
+      if (ts.isJsxSpreadAttribute(each)) spreads.push(each);
+      else if (each.name.getText() === key) [found, spreads] = [each, []];
+    }
+    for (const spread of spreads) {
+      if (await this.siteConstant(spread.expression, at, depth + 1)) return UNPROVEN_VALUE;
+    }
+    if (spreads.length > 0) return null;
+    if (!found) return { value: undefined };
+    // `<C flag />` passes true.
+    if (!found.initializer) return { value: true };
+    const given = this.jsxInitializerValue(found.initializer);
+    return given ? await this.siteConstant(given.expr, at, depth + 1) : UNPROVEN_VALUE;
+  }
+
+  // What `expr` is at the site: { value } for a primitive, { parts } for a template with text of its own,
+  // { object: true } for an object or function; { fixed: true } for what is written out but not proven, and null for
+  // what is known only as the app runs.
+  async siteConstant(expr, at, depth) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    if (depth > this.req.limits.max_eval_depth) return null;
+    if (depth > this.req.limits.max_eval_depth) return UNPROVEN_VALUE;
     const e = unwrap(ts, expr);
-    const of = (x) => this.siteConstant(x, fn, site, depth + 1);
+    const of = (x) => this.siteConstant(x, at, depth + 1);
     if (ts.isStringLiteralLike(e)) return { value: e.text };
     if (ts.isNumericLiteral(e)) return { value: Number(e.text) };
     if (e.kind === K.TrueKeyword || e.kind === K.FalseKeyword) return { value: e.kind === K.TrueKeyword };
@@ -12427,30 +12554,43 @@ class RoutesAnalyzer {
       const parts = [{ text: e.head.text }, ...e.templateSpans.flatMap((span) => [{ hole: "param" }, { text: span.literal.text }])];
       return parts.some((part) => part.text) ? { parts: compress(parts) } : null;
     }
-    if (ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e) || ts.isArrowFunction(e) || ts.isFunctionExpression(e) || ts.isNewExpression(e)) return { object: true };
-    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
+    if (ts.isObjectLiteralExpression(e)) return { object: true, literal: e };
+    if (ts.isArrayLiteralExpression(e) || ts.isArrowFunction(e) || ts.isFunctionExpression(e) || ts.isNewExpression(e)) return { object: true };
+    if (ts.isPrefixUnaryExpression(e)) {
       const inner = await of(e.operand);
-      return inner && { value: !isTruthy(inner) };
+      if (e.operator === K.ExclamationToken) {
+        const truth = truthOf(inner);
+        return truth === null ? inner : { value: !truth };
+      }
+      if (e.operator === K.MinusToken && typeof inner?.value === "number") return { value: -inner.value };
+      return inner && UNPROVEN_VALUE;
+    }
+    // What is made of written values is written out, worked out here or not.
+    if (ts.isTypeOfExpression(e)) return (await of(e.expression)) && UNPROVEN_VALUE;
+    if (ts.isElementAccessExpression(e) && !ts.isStringLiteralLike(e.argumentExpression)) {
+      return (await of(e.expression)) && (await of(e.argumentExpression)) && UNPROVEN_VALUE;
     }
     if (ts.isConditionalExpression(e)) {
       const test = await of(e.condition);
-      return test && (await of(isTruthy(test) ? e.whenTrue : e.whenFalse));
+      const truth = truthOf(test);
+      return truth === null ? test : await of(truth ? e.whenTrue : e.whenFalse);
     }
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
       const left = await of(e.left);
-      if (!left) return null;
-      if (op === K.AmpersandAmpersandToken) return isTruthy(left) ? await of(e.right) : left;
-      if (op === K.BarBarToken) return isTruthy(left) ? left : await of(e.right);
-      if (op === K.QuestionQuestionToken) return left.object || (left.value !== null && left.value !== undefined) ? left : await of(e.right);
+      if (!left || left.fixed) return left;
+      if (op === K.AmpersandAmpersandToken) return truthOf(left) ? await of(e.right) : left;
+      if (op === K.BarBarToken) return truthOf(left) ? left : await of(e.right);
+      if (op === K.QuestionQuestionToken) return isNotGiven(left) || left.value === null ? await of(e.right) : left;
       const strict = op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken;
       const equal = op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken;
-      if (!strict && !equal && op !== K.ExclamationEqualsToken) return null;
       const right = await of(e.right);
-      if (!right || [left, right].some((each) => each.object || each.parts)) return null;
+      if (!right) return null;
+      if (!strict && !equal && op !== K.ExclamationEqualsToken) return UNPROVEN_VALUE;
+      if (![left, right].every((each) => "value" in each)) return UNPROVEN_VALUE;
       const nothing = (each) => each.value === null || each.value === undefined;
       // What `==` makes of two types is not worked out.
-      if (!strict && typeof left.value !== typeof right.value && !(nothing(left) && nothing(right))) return null;
+      if (!strict && typeof left.value !== typeof right.value && !(nothing(left) && nothing(right))) return UNPROVEN_VALUE;
       const same = left.value === right.value || (!strict && nothing(left) && nothing(right));
       return { value: equal ? same : !same };
     }
@@ -12461,70 +12601,55 @@ class RoutesAnalyzer {
       const on = await of(callee.expression);
       const parts = typeof on?.value === "string" ? [{ text: on.value }] : on?.parts;
       const holds = parts ? textHas(parts, callee.name.text, literal.text) : null;
-      return holds === null ? null : { value: holds };
+      if (holds === null) return on && UNPROVEN_VALUE;
+      return { value: holds };
     }
-    const read = await this.parameterRead(e, fn);
-    if (read) return await this.argumentConstant(read.param, read.path, fn, site, depth);
-    const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
-    const decl = name && (await this.declsOf(name))[0];
+    const read = await this.parameterRead(e, at.fn);
+    if (read) return await this.siteArgument(read, at, depth);
+    if (ts.isPropertyAccessExpression(e) || (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression))) {
+      return await this.siteProperty(e, at, depth);
+    }
+    if (!ts.isIdentifier(e)) return null;
+    let decl = (await this.declsOf(e))[0];
     if (!decl) return null;
-    if (ts.isEnumMember(decl) || (ts.isPropertyAssignment(decl) && this.isConstObjectMember(decl) && !(await this.writtenRead(e, decl)))) {
-      return decl.initializer ? await of(decl.initializer) : null;
+    if (ts.isSourceFile(decl)) return { object: true, module: true };
+    if (ts.isEnumDeclaration(decl) || ts.isFunctionDeclaration(decl) || ts.isClassDeclaration(decl)) return { object: true };
+    // A name taken out of a const object is written out, but not read here.
+    const taken = ts.isBindingElement(decl);
+    while (ts.isBindingElement(decl)) decl = decl.parent.parent;
+    if (!this.isConstDeclaration(decl) || !decl.initializer) return null;
+    // Once per site: consts may each name the one before many times.
+    if (!at.known.has(decl)) {
+      at.known.set(decl, null);
+      at.known.set(decl, await of(decl.initializer));
     }
-    return this.isConstDeclaration(decl) && decl.initializer && ts.isIdentifier(decl.name) ? await of(decl.initializer) : null;
+    const value = at.known.get(decl);
+    return taken ? value && UNPROVEN_VALUE : value;
   }
 
-  // The parameter of `fn` that `expr` reads, as { param, path }, also through a destructuring of one; else null.
-  async parameterRead(expr, fn) {
-    const ts = this.ts;
-    const path = [];
-    let node = unwrap(ts, expr);
-    while (ts.isPropertyAccessExpression(node)) {
-      path.unshift(node.name.text);
-      node = unwrap(ts, node.expression);
+  // siteConstant of `a.b` that reads no parameter: of an object literal, only a member it has one definition of.
+  async siteProperty(e, at, depth) {
+    const name = e.name || e.argumentExpression;
+    const decl = (await this.declsOf(name))[0];
+    if (decl && this.ts.isEnumMember(decl)) {
+      const value = decl.initializer && (await this.siteConstant(decl.initializer, at, depth + 1));
+      return value && "value" in value ? value : UNPROVEN_VALUE;
     }
-    if (!ts.isIdentifier(node)) return null;
-    let decl = (await this.declsOf(node))[0];
-    while (decl && ts.isBindingElement(decl)) {
-      const key = nameText(ts, decl.propertyName || decl.name);
-      if (!ts.isObjectBindingPattern(decl.parent) || decl.dotDotDotToken || key === null) return null;
-      path.unshift(key);
-      decl = decl.parent.parent;
-    }
-    if (decl && ts.isVariableDeclaration(decl) && this.isConstDeclaration(decl) && decl.initializer && path.length > 0 && isWithin(decl, fn)) {
-      const held = await this.parameterRead(decl.initializer, fn);
-      return held && { param: held.param, path: [...held.path, ...path] };
-    }
-    return decl && ts.isParameter(decl) && decl.parent === fn ? { param: decl, path } : null;
-  }
-
-  async argumentConstant(param, path, fn, site, depth) {
-    const ts = this.ts;
-    const binding = this.boundName(param, path);
-    if (binding && (await this.writesOf(binding, binding.parent)).length > 0) return null;
-    const index = fn.parameters.indexOf(param);
-    if (site.kind === "jsx" && path.length === 1) {
-      // Children are not attributes, and `<C flag />` passes true.
-      if (path[0] === "children") return null;
-      const { properties } = site.node.attributes;
-      const at = properties.findLastIndex((a) => ts.isJsxSpreadAttribute(a) || a.name.getText() === path[0]);
-      if (at >= 0 && !ts.isJsxSpreadAttribute(properties[at]) && !properties[at].initializer) return { value: true };
-    }
-    let value = await this.siteValue(site, index, path);
-    if (value === undefined) {
-      value = await this.siteDefault(site, index, param, path);
-      if (value === undefined) return { value: undefined };
-    }
-    return value?.expr ? await this.siteConstant(value.expr, fn, site, depth + 1) : null;
+    const object = await this.siteConstant(e.expression, at, depth + 1);
+    if (!object || object.fixed) return object;
+    if (!object.module) return await this.siteMember(object, name.text, at, depth);
+    // `K.NEW` of a namespace import.
+    return decl && this.isConstDeclaration(decl) && decl.initializer ? await this.siteConstant(decl.initializer, at, depth + 1) : UNPROVEN_VALUE;
   }
 
   // What the defaults of `param` give at `propPath` where `site` leaves it out: { expr, env }; null where one cannot be
   // read; undefined where none applies.
-  async siteDefault(site, index, param, propPath) {
+  async siteDefault(fn, site, index, param, propPath) {
     const ts = this.ts;
     // The default at the first level the site leaves out stands for all below it.
     let level = 0;
     while (level < propPath.length && (await this.siteValue(site, index, propPath.slice(0, level))) !== undefined) level += 1;
+    if (site.kind === "jsx" && level === 1 && (await this.hasDefaultProps(fn))) return null;
     const defaults = [param.initializer];
     let pattern = param.name;
     for (const name of propPath) {
@@ -12540,6 +12665,14 @@ class RoutesAnalyzer {
       if (value !== undefined) return value;
     }
     return undefined;
+  }
+
+  // Whether something writes `defaultProps` on the component `fn`: what a site leaves out of it is then not known.
+  async hasDefaultProps(fn) {
+    for (const base of this.defaultPropsBases) {
+      if ((await this.tieExpr(base, fn, 0)) !== "other") return true;
+    }
+    return false;
   }
 
   // The declaration that names `fn` where it is a function declaration or a `const` function, also one kept by
@@ -12747,15 +12880,26 @@ class RoutesAnalyzer {
   }
 
   // Each call and JSX element by the name it is made under, in the order of the sources. Also fills holderNames, what
-  // else a name may go by: `t.Cell` of `{ Cell: UrlCell }`, `X` of `const X = small ? UrlCell : Row`.
+  // else a name may go by (`t.Cell` of `{ Cell: UrlCell }` or `t.Cell = UrlCell`, `X` of
+  // `const X = small ? UrlCell : Row`), and defaultPropsBases, the objects whose `defaultProps` are written.
   async siteIndex() {
     if (this.namedSites) return this.namedSites;
     const ts = this.ts;
     const index = new Map();
     this.holderNames = new Map();
+    this.defaultPropsBases = [];
     const holds = (holder, expr) => {
       for (const value of valuesOf(ts, unwrap(ts, expr))) {
-        if (ts.isIdentifier(value)) this.holderNames.set(value.text, [...(this.holderNames.get(value.text) || []), holder]);
+        if (!ts.isIdentifier(value)) continue;
+        let holders = this.holderNames.get(value.text);
+        if (!holders) this.holderNames.set(value.text, (holders = new Set()));
+        holders.add(holder);
+      }
+    };
+    const assigned = ({ left, right }) => {
+      if (ts.isPropertyAccessExpression(left)) holds(left.name.text, right);
+      for (let at = left; ts.isPropertyAccessExpression(at); at = at.expression) {
+        if (at.name.text === "defaultProps") this.defaultPropsBases.push(at.expression);
       }
     };
     let order = 0;
@@ -12764,6 +12908,7 @@ class RoutesAnalyzer {
         walkNodes(ts, src.sf, (node) => {
           const key = ts.isPropertyAssignment(node) || (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)) ? nameText(ts, node.name) : null;
           if (key !== null) holds(key, node.initializer);
+          if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) assigned(node);
           let target = null;
           let kind = null;
           if (ts.isCallExpression(node)) {
@@ -13054,9 +13199,14 @@ function slotKey(param, propPath) {
   return `${param.pos}.${propPath.join(".")}`;
 }
 
-// Whether `value`, as siteConstant gives it, is truthy.
-function isTruthy(value) {
-  return Boolean(value.object || value.parts || value.value);
+// Whether what siteConstant gives is truthy; null where that is not known.
+function truthOf(value) {
+  return !value || value.fixed ? null : Boolean(value.object || value.parts || value.value);
+}
+
+// Whether what siteConstant gives takes a default.
+function isNotGiven(value) {
+  return Boolean(value) && "value" in value && value.value === undefined;
 }
 
 function compress(parts) {
