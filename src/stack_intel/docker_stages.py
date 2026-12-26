@@ -341,7 +341,7 @@ class Image:
         if (self.base or "").lower() in names or (stage.base or "").lower() in names:
             return "a stage it uses builds on another stage, whose files init does not follow"
         if None in stage.installs or stage.env_unread or self.env_unread:
-            return "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
+            return UNREAD_STEP
         if into[-1].editable:
             return f"{venv} holds the project installed editable, from a source the runtime stage does not hold"
         if len({install.project for install in into}) != 1 or into[-1].project is None:
@@ -642,6 +642,8 @@ def _remote(source: str) -> bool:
 
 
 _MAY_UNPACK = "an ADD may unpack an archive in its WORKDIR"
+# Unlike the other reasons, this one shows nothing that would give the command another module.
+UNREAD_STEP = "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
 _UNRESOLVED_LINK = (
     "to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to"
 )

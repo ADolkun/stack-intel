@@ -1532,16 +1532,30 @@ VENV_LEFT_OUT = {
         BUILDER + RUNTIME.replace('ENV PATH="/app/.venv/bin:$PATH"\n', ""),
         "uvicorn is not the one in /app/.venv/bin",
     ),
-    "bind-mounted-source": (
-        BUILDER.replace("RUN uv sync --locked --no-editable", "RUN --mount=type=bind,target=/app uv sync --no-editable")
-        + RUNTIME,
-        "a RUN, ENV or ARG of the image installs or configures in a way init cannot read",
-    ),
     "compose-volume": (
         BUILDER + RUNTIME.replace('CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n', ""),
         "the compose service api sets its working directory, volumes or import path",
     ),
 }
+
+
+UNREAD_STEPS = {
+    "bind-mounted-source": BUILDER.replace(
+        "RUN uv sync --locked --no-editable", "RUN --mount=type=bind,target=/app uv sync --no-editable"
+    )
+    + RUNTIME,
+    "installer-through-a-variable": BUILDER
+    + "RUN /app/.venv/bin/pip install . && $VENV/bin/pip install .\n\n"
+    + RUNTIME,
+}
+
+
+@pytest.mark.parametrize("dockerfile", UNREAD_STEPS.values(), ids=UNREAD_STEPS.keys())
+def test_an_unread_image_step_does_not_leave_out_the_only_module_of_the_name(isolated: Path, dockerfile: str) -> None:
+    assert proven(venv_image(isolated / "repo", dockerfile)) == config("src", "pkg.main:app", "pkg", "uv.lock")
+    rival = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
+    finding, notes = left_out(venv_image(isolated / "rival", dockerfile, **rival))
+    assert "installs or configures in a way init cannot read" in " ".join((finding.reason, *notes))
 
 
 @pytest.mark.parametrize(("dockerfile", "reason"), VENV_LEFT_OUT.values(), ids=VENV_LEFT_OUT.keys())
