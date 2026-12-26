@@ -101,8 +101,8 @@ def _run_git(
     argv = _GIT_COMMANDS[command]
     try:
         # `git_environment` keeps the English that `_RECURSE_STAGED_UNSUPPORTED` is matched in.
-        # The git directory and index a hook exports are the superproject's, never a submodule's.
-        without = ("GIT_DIR", "GIT_INDEX_FILE") if submodule else ()
+        # What a hook exports of its git directory, index and work tree is the superproject's, never a submodule's.
+        without = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE") if submodule else ()
         out = spawn_git(cwd, *argv[1:], stdin=stdin, timeout=GIT_TIMEOUT_S, without=without)
     except GIT_ERRORS as exc:
         raise RepoFilesError(argv, f"{type(exc).__name__}: {exc}") from exc
