@@ -339,7 +339,8 @@ async function run(ts, request) {
       client_names: analyzer.req.clients.map((spec) => spec.label),
       ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches }),
       files_failed: failures,
-      config_reads: configReads,
+      program_reads: await compiler.programReads(readSourceText),
+      config_reads: configReads(),
       timings_ms: { program: tProgram - t0, extract: tExtract - tProgram },
     };
   } finally {
@@ -7661,6 +7662,8 @@ class RoutesAnalyzer {
     const decls = [...declared];
     // The checker types `c ? new A() : new Sub()` as `A` alone, so each value is asked too.
     if ((await this.wayTo(e.expression)).several) {
+      // The compiler dies on a name with a lone surrogate, so which declarations it has is not known.
+      if (!isWellFormed(nameNode.text)) return [];
       const checker = this.checker.checker;
       for (const object of await this.objectChoices(e.expression, new Map())) {
         if (!object?.expr) continue;
