@@ -175,6 +175,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `--pushed` says it checked the work tree where git reads no `HEAD` commit from the folder, as in a dotfiles repository whose git directory no folder leads to, or another repository's `HEAD`, as for a private overlay inside a checkout; it said nothing, or checked that other commit ([#563](https://github.com/ADolkun/stack-intel/issues/563)).
 - The pre-push script `init` writes passes `shellcheck` and `shfmt -i 2 -ci`, so a repository that checks every shell script no longer has to leave it out. It runs what it ran; a later `init` replaces one an earlier release wrote ([#583](https://github.com/ADolkun/stack-intel/issues/583)).
 - `doc-impact` reads a doc that is a symlink or in a submodule, and the files a linked rules folder or an `@` import leads to, as `doc-check` does; a change that broke a mention there listed nothing. **`--fail-on-broken` can now fail where it passed** ([#547](https://github.com/ADolkun/stack-intel/issues/547)).
+- The Stop and PostToolUse hooks see a change that keeps a file's size and was made in the second the file was staged. Their copy of the git index was newer than the original, so git took such a file for unchanged and the hook said nothing.
 
 ## 0.3.0rc11 - 2026-12-25
 
