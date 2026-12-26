@@ -444,14 +444,16 @@ jobs:
     steps: *wheel-steps
 
   # The checks the main ruleset requires of Linux, one for each variant's shards. They run whatever happened to the
-  # shards, since GitHub counts a skipped required check as passed, and pass only when every shard passed and, by the
-  # shards' own records, they ran between them every test an unsplit run collects. The one exception: a gate of a
-  # variant the short set leaves out is skipped, and GitHub lists a skipped job by its unfilled `name` expression, so
-  # its required check is never reported and the merge is held.
+  # shards and pass only when every shard passed and, by the shards' own records, they ran between them every test an
+  # unsplit run collects.
+  #
+  # GitHub counts a skipped required check as passed, and lists a skipped job by its unfilled `name` expression. So
+  # every gate's name is one, and a gate that is skipped reports no required check: that of a variant the short set
+  # leaves out, and every gate of a cancelled run, which must hold no machine after a newer push or a close.
   test:
-    name: test (ubuntu-latest)
+    name: "${{ needs.suite.result && 'test (ubuntu-latest)' || 'cancelled' }}"
     needs: [suite]
-    if: &gate-if ${{ always() && (github.event_name != 'push' || !cancelled()) }}
+    if: &gate-if ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -484,7 +486,7 @@ jobs:
   test-python315:
     name: "${{ needs.suite-python315.result != 'skipped' && 'test (ubuntu-latest, Python 3.15)' || 'not in the short set: Python 3.15' }}"
     needs: [suite-python315]
-    if: ${{ always() && (github.event_name != 'push' || !cancelled()) && needs.suite-python315.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.suite-python315.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -496,7 +498,7 @@ jobs:
   test-fastapi-copy:
     name: "${{ needs.suite-fastapi-copy.result != 'skipped' && 'test (ubuntu-latest, FastAPI copy model)' || 'not in the short set: FastAPI copy model' }}"
     needs: [suite-fastapi-copy]
-    if: ${{ always() && (github.event_name != 'push' || !cancelled()) && needs.suite-fastapi-copy.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.suite-fastapi-copy.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -508,7 +510,7 @@ jobs:
   test-node24:
     name: "${{ needs.suite-node24.result != 'skipped' && 'test (ubuntu-latest, Node 24)' || 'not in the short set: Node 24' }}"
     needs: [suite-node24]
-    if: ${{ always() && (github.event_name != 'push' || !cancelled()) && needs.suite-node24.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.suite-node24.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -520,7 +522,7 @@ jobs:
   test-bun:
     name: "${{ needs.suite-bun.result != 'skipped' && 'test (ubuntu-latest, Bun 1.4.5 without Node)' || 'not in the short set: Bun 1.4.5 without Node' }}"
     needs: [suite-bun]
-    if: ${{ always() && (github.event_name != 'push' || !cancelled()) && needs.suite-bun.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.suite-bun.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -534,11 +536,10 @@ jobs:
   # because no GitHub Mac was wanted (tests/test_ci_gate.py).
   #
   # On a push to main a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
-  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs, and on a push it
-  # must stop when the run is cancelled: under `always()` alone it would go on and end red. A Linux shard that never
-  # got a runner fails its gate, so that run stays red.
+  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs. A Linux shard
+  # that never got a runner fails its gate, so that run stays red.
   test-macos-gate:
-    name: test (macos-latest)
+    name: "${{ needs.mac.result && 'test (macos-latest)' || 'cancelled' }}"
     needs: &gate-needs [lint, suite, suite-python315, suite-fastapi-copy, suite-node24, suite-bun, test, test-python315,
       test-fastapi-copy, test-node24, test-bun, macos-group, test-macos, wheel, mac]
     if: *gate-if
@@ -587,7 +588,7 @@ jobs:
           test "$RESULT" = success
 
   wheel-macos-gate:
-    name: wheel (macos-latest)
+    name: "${{ needs.mac.result && 'wheel (macos-latest)' || 'cancelled' }}"
     needs: *gate-needs
     if: *gate-if
     runs-on: ubuntu-latest
@@ -600,12 +601,12 @@ jobs:
 
   # pr_land.py, outside this repository, asks for a job of this name on Dependabot's pull requests; no ruleset does.
   # It is skipped where no GitHub Mac is wanted, so it never says one ran. Its `if` repeats mac's condition after
-  # `always()`, which an anchor cannot do (tests/test_ci_gate.py holds the two equal).
+  # `!cancelled()`, which an anchor cannot do (tests/test_ci_gate.py holds the two equal).
   macos-tests:
-    name: macOS tests
+    name: "${{ needs.mac.result && 'macOS tests' || 'cancelled' }}"
     needs: *gate-needs
     if: >-
-      ${{ always() && (github.event_name != 'push' || !cancelled()) && (github.event_name != 'pull_request'
+      ${{ !cancelled() && (github.event_name != 'pull_request'
       || github.event.pull_request.user.login != github.repository_owner
       || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest

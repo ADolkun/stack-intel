@@ -374,6 +374,13 @@ SUITES = {
 }
 
 
+def _reported(name: str) -> str:
+    """The check a gate reports when it runs: its name is an expression, so that a skipped one reports none."""
+    found = re.fullmatch(r"\$\{\{ .+ && '([^']+)' \|\| '[^']+' \}\}", name)
+    assert found, name
+    return found[1]
+
+
 def test_ci_job_names_are_the_required_checks() -> None:
     jobs = _jobs()
     assert set(jobs) == {
@@ -389,12 +396,9 @@ def test_ci_job_names_are_the_required_checks() -> None:
         "macos-tests",
     }
     # A variant's gate takes another name when the short set leaves it out (test_ci_scope.py).
-    reported = {gate: jobs[gate]["name"] for gate, _ in SUITES.values()}
-    assert {
-        gate: re.sub(r"^\$\{\{ .+? && '([^']+)' \|\| .+ \}\}$", r"\1", name) for gate, name in reported.items()
-    } == (dict(SUITES.values()))
-    assert jobs["test-macos-gate"]["name"] == "test (macos-latest)"
-    assert jobs["wheel-macos-gate"]["name"] == "wheel (macos-latest)"
+    assert {gate: _reported(jobs[gate]["name"]) for gate, _ in SUITES.values()} == dict(SUITES.values())
+    assert _reported(jobs["test-macos-gate"]["name"]) == "test (macos-latest)"
+    assert _reported(jobs["wheel-macos-gate"]["name"]) == "wheel (macos-latest)"
     assert jobs["wheel"]["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
 
 
@@ -411,7 +415,7 @@ def test_a_gate_stands_for_every_shard_of_its_variant(suite: str) -> None:
     assert sharded["env"]["SHARD_TIMES"] == "tests/shard_times.json"
     assert sharded["steps"] == jobs["suite"]["steps"]
     assert gate["needs"] == [suite]
-    assert gate["if"] == f"${{{{ always() && (github.event_name != 'push' || !cancelled()){left_out} }}}}"
+    assert gate["if"] == f"${{{{ !cancelled(){left_out} }}}}"
     assert gate["env"] == {
         "RESULT": f"${{{{ needs.{suite}.result }}}}",
         "RECORDS": sharded["env"]["RECORDS"],
