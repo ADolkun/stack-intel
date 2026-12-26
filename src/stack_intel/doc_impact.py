@@ -632,13 +632,14 @@ class _Analysis:
 
     def _serves_wordless(self, delta: CodeDelta) -> bool:
         """Whether a redeclared route's path, as a doc may write it, has no word to search by."""
+        if not (served := self.unnamed_served(delta)):
+            return False
+        # Imported here: a change that redeclares no route does not load the docs rules.
         from stack_intel.doc_rules import route_path_variants
 
         prefixes = self.config.docs.route_prefixes if self.config.docs else ()
         return any(
-            not _route_terms((written,))
-            for _, path in self.unnamed_served(delta)
-            for written in route_path_variants(path, prefixes)
+            not _route_terms((written,)) for _, path in served for written in route_path_variants(path, prefixes)
         )
 
     def _candidates(
