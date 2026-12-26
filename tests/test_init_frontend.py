@@ -4420,6 +4420,22 @@ def prefixed(path: str, router: str) -> str:
     )
 
 
+def included(imports: str, child: str) -> dict[str, str]:
+    """A second app, built by a factory nothing calls, whose router gets its prefix where it is included."""
+    factory = f'    {imports}\n\n    app = FastAPI()\n    app.include_router({child}, prefix="/runs")\n    return app'
+    return {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/main.py": FACTORY.replace("    return FastAPI()", factory),
+        "worker/runs.py": (
+            'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.post("")\ndef start():\n    return []\n'
+        ),
+        "Procfile": "api: uvicorn api.main:app\n",
+        "README.md": "# Shop\n\n`POST /runs` starts a run.\n",
+    }
+
+
 NOT_DECIDING: dict[str, dict[str, str]] = {
     "the-real-app-is-a-factory": {
         "backend/__init__.py": "",
@@ -4454,6 +4470,11 @@ NOT_DECIDING: dict[str, dict[str, str]] = {
         "Procfile": "api: uvicorn api.main:app\n",
         "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
     },
+    "the-docs-name-a-route-prefixed-at-the-include-of-a-module": included("from . import runs", "runs.router"),
+    "the-docs-name-a-route-prefixed-at-the-include-of-a-name": included(
+        "from .runs import router as runs_router", "runs_router"
+    ),
+    "the-docs-name-a-route-prefixed-at-the-include-of-a-dotted": included("import worker.runs", "worker.runs.router"),
     "the-same-spec-runs-from-another-folder": {
         "backend/main.py": REAL_FACTORY,
         "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',

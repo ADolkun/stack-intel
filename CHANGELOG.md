@@ -21,6 +21,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- `init`, choosing `[backend]` by the frontend's calls, sees a route another app declares under a router prefix given at `include_router`. It could write an app, or an old copy, whose docs name such a route, which `doc-check` then reported as `route not found` ([#411](https://github.com/ADolkun/stack-intel/issues/411)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

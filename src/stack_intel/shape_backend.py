@@ -1141,12 +1141,63 @@ def _route_shape(path: str) -> str:
     return re.sub(r"\{[^}]*\}|<[^>]*>", "{}", path).rstrip("/")
 
 
+def _routers_named(files: _Files, rel: str, tree: ast.Module, child: ast.expr) -> set[tuple[str, str]]:
+    """The routers (file, name) that ``child``, a name or a module's attribute, can stand for in ``rel``:
+    imports anywhere in the file count, a factory's own among them.
+    """
+    parts: list[str] = []
+    while isinstance(child, ast.Attribute):
+        parts.append(child.attr)
+        child = child.value
+    if not isinstance(child, ast.Name):
+        return set()
+    *module, name = (child.id, *reversed(parts))
+    found = set() if module else {(rel, name)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and module:
+            for alias in node.names:
+                if (alias.asname or alias.name) == ".".join(module) and (source := _module_file(files, alias.name)):
+                    found.add((source, name))
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if (alias.asname or alias.name) != (module[0] if module else name):
+                    continue
+                if not module:
+                    if source := _imported_from(files, rel, node):
+                        found.add((source, alias.name))
+                    continue
+                dotted = ".".join(filter(None, (node.module, alias.name, *module[1:])))
+                if source := _imported_from(files, rel, ast.ImportFrom(module=dotted, names=[], level=node.level)):
+                    found.add((source, name))
+    return found
+
+
+def _include_prefixes(files: _Files) -> dict[tuple[str, str], set[str]]:
+    """The literal prefixes ``include_router`` calls give each router, by the (file, name) that may bind it."""
+    found: dict[tuple[str, str], set[str]] = {}
+    for rel in files.python:
+        facts = files.facts(rel)
+        if facts is None or "include_router" not in facts.text:
+            continue
+        for node in ast.walk(facts.tree):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "include_router"):
+                continue
+            prefix = router_bases.call_argument(node, 1, "prefix")
+            child = router_bases.call_argument(node, 0, "router")
+            if isinstance(prefix, ast.Constant) and isinstance(prefix.value, str) and child is not None:
+                for router in _routers_named(files, rel, facts.tree, child):
+                    found.setdefault(router, set()).add(prefix.value)
+    return found
+
+
 def _declared_elsewhere(files: _Files, model: BackendModel) -> set[tuple[str, str]]:
-    """The routes, ``(verb, path)`` with their router's prefix where the same file gives one, that decorators
-    outside ``model``'s route files declare: what another app, an old copy or code the analysis cannot read
-    serves. A path of parameters alone says nothing.
+    """The routes, ``(verb, path)``, that decorators outside ``model``'s route files declare: what another app,
+    an old copy or code the analysis cannot read serves. The path carries the router's prefix where the same
+    file gives one, and also stands under each prefix an include gives that router. A path of parameters alone
+    says nothing.
     """
     own = {route.file for route in (*model.routes, *model.unmounted_routes)}
+    included = _include_prefixes(files)
     declared = set()
     for rel in files.python:
         if rel in own:
@@ -1154,9 +1205,11 @@ def _declared_elsewhere(files: _Files, model: BackendModel) -> set[tuple[str, st
         text, _problem = code_paths.read_python_source(files.root / rel, rel)
         prefixes = dict(_ROUTER_PREFIX.findall(text or ""))
         for name, verb, path in _ROUTE_DECORATOR.findall(text or ""):
-            shape = _route_shape(prefixes.get(name, "") + path)
-            if shape.replace("{}", "").strip("/"):
-                declared.add((verb, shape))
+            written = prefixes.get(name, "") + path
+            for prefix in ("", *included.get((rel, name), ())):
+                shape = _route_shape(prefix + written)
+                if shape.replace("{}", "").strip("/"):
+                    declared.add((verb, shape))
     return declared
 
 
