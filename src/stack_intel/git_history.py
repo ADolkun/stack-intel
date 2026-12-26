@@ -1566,26 +1566,40 @@ def _name_status(listing: bytes) -> list[FileChange]:
     return out
 
 
-def blob_contents(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None = None) -> dict[str, bytes]:
-    """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``; a path with no blob is absent."""
+def batch_blobs(
+    repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None = None
+) -> dict[str, bytes | None]:
+    """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``: None for a path git answers with no
+    blob. A path it was not asked for, or did not answer, is absent.
+    """
     names = [path for path in paths if "\n" not in path]
     request = "".join(f"{rev}:{path}\n" for path in names).encode("utf-8", "surrogateescape")
     code, out = git_bytes(repo_root, "cat-file", "--batch", stdin=request, budget=budget)
-    contents: dict[str, bytes] = {}
+    held: dict[str, bytes | None] = {}
     if code != 0:
-        return contents
+        return held
     at = 0
     for path in names:
         end = out.find(b"\n", at)
         if end < 0:
             break
-        header = out[at:end].split()
+        line = out[at:end]
+        header = line.split()
         at = end + 1
-        if len(header) == 3 and header[1] == b"blob":
+        held[path] = None
+        # A name with spaces makes a "missing" line any number of words long.
+        if not line.endswith(b" missing") and len(header) == 3 and header[2].isdigit():
             size = int(header[2])
-            contents[path] = out[at : at + size]
+            if header[1] == b"blob":
+                held[path] = out[at : at + size]
             at += size + 1
-    return contents
+    return held
+
+
+def blob_contents(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None = None) -> dict[str, bytes]:
+    """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``; a path with no blob is absent."""
+    held = batch_blobs(repo_root, rev, paths, budget)
+    return {path: data for path, data in held.items() if data is not None}
 
 
 def _read_regular(path: Path) -> bytes | None:

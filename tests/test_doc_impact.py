@@ -1616,3 +1616,24 @@ def test_a_route_change_under_an_app_that_does_not_resolve_is_not_silent(repo: P
     assert err.count("backend/svc/main.py") == 1
     note = json.loads(run("--base", "HEAD", "--json")[1])["limitations"][0]
     assert (note["file"], "backend/svc/main.py" in note["message"]) == ("backend/svc/main.py", False)
+
+
+def test_the_git_starts_do_not_grow_with_the_changed_files(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    names = [f"backend/svc/part{number}.py" for number in range(6)]
+    for name in names:
+        _put(repo, name, "def part():\n    return 1\n")
+    _commit(repo, "parts")
+
+    def starts(changed: int) -> list[str]:
+        for number, name in enumerate(names):
+            _put(repo, name, f"def part():\n    return {1 + (number < changed)}\n")
+        trace = tmp_path / f"trace-{changed}"
+        monkeypatch.setenv("GIT_TRACE", str(trace))
+        code, _, err = run("--base", "HEAD")
+        monkeypatch.delenv("GIT_TRACE")
+        assert code == 0, err
+        return sorted(re.findall(r"trace: built-in: git (\S+)", trace.read_text(encoding="utf-8")))
+
+    assert starts(6) == starts(1)
