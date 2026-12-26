@@ -1270,3 +1270,68 @@ def test_a_class_in_a_dot_directory_takes_no_exemption_from_an_external_name(
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     cli.main(["doc-check", "--repo-root", str(tmp_path)])
     assert "Response.BodyInit" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("scope", "named"),
+    [
+        (["README.md", "docs/**/*.md"], ["docs/**/*.md"]),
+        (["handbook/*.md", "README.md", "docs/**/*.md"], ["handbook/*.md", "docs/**/*.md"]),
+        (["README.md"], []),
+        (["README.md", "docs/*.md", "docs/*.md"], ["docs/*.md"]),
+        (["README.md", "AGENTS.md"], []),
+    ],
+    ids=["one", "two", "none", "listed-twice", "an-agent-file"],
+)
+def test_each_scope_pattern_that_matches_no_file_is_named(tmp_path: Path, scope: list[str], named: list[str]) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", f"[docs]\nscope = {json.dumps(scope)}\n")
+    write(repo / "README.md", "# Read me\n")
+    write(repo / "AGENTS.md", "# Agents\n")
+
+    code, out, err = check(repo, fixture_fakes())
+
+    assert (code, out) == (0, "")
+    assert [line for line in err.splitlines() if "matches no file" in line] == [
+        f"[docs] scope pattern matches no file git sees, so nothing is checked by it: {pattern}" for pattern in named
+    ]
+
+
+@pytest.mark.parametrize(
+    ("scope", "files", "code"),
+    [(["docs/*.md", "handbook/*.md"], None, 2), (["README.md", "docs/*.md"], ["README.md"], 0)],
+    ids=["all-empty", "named-files"],
+)
+def test_no_scope_pattern_is_named_beside_the_failure_or_for_named_files(
+    tmp_path: Path, scope: list[str], files: list[str] | None, code: int
+) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", f"[docs]\nscope = {json.dumps(scope)}\n")
+    write(repo / "README.md", "# Read me\n")
+    out, err = io.StringIO(), io.StringIO()
+
+    got = doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo), []), out, err, files=files)
+
+    assert got == code, err.getvalue()
+    assert "scope pattern" not in err.getvalue()
+
+
+def test_a_scope_pattern_into_a_submodule_that_is_not_checked_out_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", '[docs]\nscope = ["README.md", "vendor/sub/**/*.md"]\n')
+    write(repo / "README.md", "# Read me\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    gitlink = f"160000,{'1' * 40},vendor/sub"
+    subprocess.run(["git", "update-index", "--add", "--cacheinfo", gitlink], cwd=repo, check=True)
+    (repo / "vendor" / "sub").mkdir(parents=True)
+    out, err = io.StringIO(), io.StringIO()
+
+    doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo), []), out, err)
+
+    (note,) = [line for line in err.getvalue().splitlines() if line.startswith("[docs] scope pattern")]
+    assert note.endswith(
+        "vendor/sub/**/*.md (its submodule is not checked out: git submodule update --init --recursive)"
+    )

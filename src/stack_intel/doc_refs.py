@@ -2013,14 +2013,14 @@ class _Run:
                 if not selected(span.line):
                     continue
                 form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
-                payload = json_payloads([span.text])[0]
+                payload = json_payloads([span.text], unquoted=True)[0]
                 out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span, payload=payload))
             for fence in facts.fences:
                 commands = (
                     self.paths.command_lines(fence.lines) if is_shell_fence(fence.info) else [False] * len(fence.lines)
                 )
                 quoted = self._quoted_files(doc, facts, fence)
-                payloads = json_payloads(fence.lines)
+                payloads = json_payloads(fence.lines, unquoted=is_shell_fence(fence.info))
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
                     if selected(line):
