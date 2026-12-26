@@ -2808,6 +2808,7 @@ class SymbolResolver:
                 facts=self.facts,
                 remotes=self.remotes,
                 sites=self.sites,
+                once_defined=self.once_defined,
             )
         seen = self._with_untracked._symbol(doc, mention, line, context, lead, trail, span)
         if seen.status in BROKEN_STATUSES:

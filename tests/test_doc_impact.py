@@ -325,6 +325,18 @@ def test_a_removed_class_is_broken_although_the_platform_has_one_of_its_name(
     assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
 
 
+def test_an_untracked_file_does_not_excuse_a_committed_removal_of_a_platform_named_class(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _commit(repo)
+    _put(repo, "backend/svc/scratch.py", "def helper():\n    return 1\n")
+    _, out, _ = run("--base", "HEAD~1")
+    assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")
