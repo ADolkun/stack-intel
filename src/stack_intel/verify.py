@@ -674,8 +674,8 @@ class Subject:
     @cached_property
     def report(self) -> DocReport:
         report = self.runtime.get_doc_report().report
-        if empty := doc_check.empty_scope(self.config, report):
-            raise CannotRun(empty)
+        if empty := doc_check.empty_scope(self.runtime, self.config, report):
+            raise CannotRun(". Fix: ".join(empty))
         return report
 
     def read_line(self, rel: str, line: int) -> str:

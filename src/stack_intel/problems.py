@@ -61,6 +61,7 @@ DIAGNOSTIC_KINDS: Mapping[str, tuple[Category, str]] = {
         "resolver",
         "a frontend API call's URL does not evaluate to a path starting with /",
     ),
+    "docs_scope_empty": ("resolver", "[docs] scope names files and matches none, so no doc was checked"),
     "routes_capture_absent": (
         "resolver",
         (
@@ -522,6 +523,7 @@ _KIND_PHRASES: Mapping[str, tuple[str, str]] = {
     "unparsed_frontend_callsite": ("API client reference could not be read", "API client references could not be read"),
     "unresolved_frontend_path": ("frontend URL is not a path", "frontend URLs are not paths"),
     "unresolved_app": ("app could not be resolved", "apps could not be resolved"),
+    "docs_scope_empty": ("[docs] scope matches no file", "[docs] scopes match no file"),
     "routes_capture_absent": (
         "captured route table is not in the commit",
         "captured route tables are not in the commit",

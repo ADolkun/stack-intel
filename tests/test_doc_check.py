@@ -37,6 +37,8 @@ from mcp_fixtures import (
 )
 
 from stack_intel import cli, doc_check, ts_bridge
+from stack_intel.analysis_runtime import AnalysisRuntime
+from stack_intel.config import ConfigFile
 from stack_intel.doc_rules import STAGE, PageSet
 from stack_intel.problems import limitation
 from stack_intel.repo_files import RepoFilesError
@@ -179,6 +181,28 @@ def test_a_docs_scope_that_matches_no_file_is_not_a_pass(
     got, out, err = check(repo, fixture_fakes())
     assert (got, out) == (code, "")
     assert ("[docs] scope matches no file (handbook/**/*.md)" in err) == (code == 2)
+    # Removing the scope is offered only where agent files are left to check.
+    assert ("remove scope" in err) == (code == 2 and agent_file)
+
+
+def test_a_scope_that_matches_no_file_keeps_the_findings_of_the_agent_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", '[docs]\nscope = ["handbook/**/*.md"]\n')
+    write(repo / "AGENTS.md", "Edit `backend/gone.py`.\n")
+    write(repo / "backend" / "main.py", "x = 1\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    # A submodule that is not checked out: a gitlink with an empty directory.
+    gitlink = f"160000,{'1' * 40},handbook"
+    subprocess.run(["git", "update-index", "--add", "--cacheinfo", gitlink], cwd=repo, check=True)
+    (repo / "handbook").mkdir()
+    out, err = io.StringIO(), io.StringIO()
+    code = doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo), []), out, err)
+    assert code == 2
+    assert out.getvalue().startswith("AGENTS.md:1: ")
+    assert "git submodule update --init --recursive" in err.getvalue()
 
 
 def test_an_incomplete_report_exits_2_and_names_the_diagnostic(repo: Path) -> None:

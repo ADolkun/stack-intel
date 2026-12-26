@@ -882,6 +882,16 @@ def test_a_docs_check_is_skipped_without_a_docs_table(tmp_path: Path) -> None:
     assert verify.run_check(check, subject_for(tmp_path / "again", docs=True)).status == "pass"
 
 
+def test_the_docs_checks_cannot_run_on_a_scope_that_matches_no_file(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", '[docs]\nscope = ["handbook/**/*.md"]\n')
+    checks = [check for check in verify.CHECKS if check.name.startswith("docs-") and "backend" not in check.needs]
+    outcomes = verify.verify(make_runtime(repo, FakeAnalyzers()), checks)
+    assert {outcome.status for outcome in outcomes} == {"error"}
+    assert all("scope matches no file" in outcome.detail and "Fix: " in outcome.detail for outcome in outcomes)
+    assert verify.exit_code(outcomes) == 2
+
+
 def test_every_check_has_a_unique_name() -> None:
     names = [check.name for check in verify.CHECKS]
     assert len(names) == len(set(names))

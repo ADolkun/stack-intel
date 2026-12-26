@@ -51,7 +51,9 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> Callable[..., AbstractContextMan
 
 def make_repo(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
     root = git_init(tmp_path / "repo")
-    for rel, text in {CONFIG_REL: CONFIG_TEXT, "AGENTS.md": f"# Agents\n\n{EMPTY_REGION}", **(files or {})}.items():
+    # The scope of CONFIG_TEXT has to match a doc, or the docs check is incomplete.
+    base = {CONFIG_REL: CONFIG_TEXT, "AGENTS.md": f"# Agents\n\n{EMPTY_REGION}", "docs/a.md": "# A\n"}
+    for rel, text in {**base, **(files or {})}.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -112,8 +114,6 @@ def test_text_another_release_wrote_for_the_same_config_is_a_note_everywhere(
     assert (code, out) == (0, "")
     assert notes(err) == [f"AGENTS.md:3: {NOTE}"]
     assert err.splitlines()[-1].endswith("; 1 note")
-    (root / "docs").mkdir()
-    (root / "docs/a.md").write_text("# A\n")
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     assert cli.main(["doc-impact", "--repo-root", str(root), "--staged", "--fail-on-broken"]) == 0
     assert sync(root, check=True) == (0, "", f"AGENTS.md:3: {NOTE}\n")
