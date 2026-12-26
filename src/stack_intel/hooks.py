@@ -16,6 +16,10 @@ standard input and prints nothing, or one JSON object the harness reads:
   (``decision: block``), once for each; anything less certain says nothing. A
   session that no ``session-start`` recorded a start for is sent back once
   instead, to run ``doc-check``.
+
+A check of ``post-edit`` or ``stop`` that does not finish (its time limit, or an
+error) says so, once per session, with the ``doc-impact`` command that does the
+same check without a limit. The next Stop analyzes the same changes again.
 - ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
   handler and the frontend call sites of a route path the search names.
 
@@ -39,8 +43,9 @@ The analysis root is the git work tree of the hook's ``cwd``, which follows
 Claude into a worktree; ``CLAUDE_PROJECT_DIR`` does not. A repository without a
 stack-intel config gets nothing.
 
-A hook never fails a session: every error ends in exit 0 with nothing printed
-(``STACK_INTEL_HOOK_DEBUG=1`` prints it to standard error). The hook runs in a
+A hook never fails a session: every error ends in exit 0, with nothing printed
+but the line above (``STACK_INTEL_HOOK_DEBUG=1`` prints the error to standard
+error). The hook runs in a
 child process, in a process group of its own; at ``GIVE_UP_S``, or on SIGTERM,
 SIGHUP or SIGINT, the parent sends that group SIGTERM, then SIGKILL, and exits 0
 itself, so the shell that runs it has no killed process to report. A parent that
@@ -86,8 +91,8 @@ if TYPE_CHECKING:
 NEEDS_CONFIG = False
 DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
 
-# Wall-clock seconds after which a run gives up silently, under the `timeout`
-# the documented settings give each hook.
+# Wall-clock seconds after which a run gives up, under the `timeout` the
+# documented settings give each hook.
 GIVE_UP_S = {"session-start": 2.0, "post-edit": 5.0, "stop": 8.0, "route-context": 2.0}
 GRACE_S = 0.5
 
@@ -165,6 +170,69 @@ def _print(out: dict[str, Any]) -> None:
     os.write(1, (json.dumps(out, ensure_ascii=True) + "\n").encode("ascii"))
 
 
+# Where a run tells the process that watches it what to print if it is cut, and that it has replied.
+_notes: int | None = None
+
+
+def _note(value: Mapping[str, object]) -> None:
+    if _notes is not None:
+        os.write(_notes, (json.dumps(value, ensure_ascii=True) + "\n").encode("ascii"))
+
+
+def _if_cut(session: Session, config: Config, event: str, start: Start | None, *, copilot: bool = False) -> None:
+    """Have the check said unfinished if this run ends without a reply, unless the session was told once
+    already. The text is built only then: its launcher costs imports every edit would pay.
+    """
+    if start is not None and not session.events("unfinished_told"):
+        launcher = config.agents.launcher if config.agents is not None else None
+        _note(
+            {
+                "folder": str(session.folder),
+                "tree": session.tree,
+                "event": event,
+                "copilot": copilot,
+                "since": start.head,
+                "launcher": launcher,
+            }
+        )
+
+
+def _unfinished_reply(note: Mapping[str, Any]) -> dict[str, Any]:
+    from stack_intel import agent_card, launcher
+
+    run = launcher.current(note["launcher"] or agent_card.DEFAULT_LAUNCHER)
+    since = note["since"]
+    command = f"{run} doc-impact --base {since[:12]}" if since is not None else f"{run} doc-check"
+    post_edit = note["event"] == "post-edit"
+    text = (
+        f"stack-intel: the docs check of {'this edit' if post_edit else 'the changes of this session'} did not "
+        "finish within the hook's limits, so it says nothing either way. "
+        f"Run `{command}` once your edits are in, and fix what it lists as broken. "
+        "This is said once: later checks can end the same way."
+    )
+    if not post_edit:
+        return {"decision": "block", "reason": text}
+    if note["copilot"]:
+        return {"additionalContext": text}
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
+
+
+def _say_unfinished(notes: int) -> None:
+    """Print what the run that wrote ``notes`` left to say, when it ended with no reply decided."""
+    data = b""
+    os.set_blocking(notes, False)
+    with suppress(BlockingIOError):
+        while chunk := os.read(notes, 65_536):
+            data += chunk
+    lines = [json.loads(line) for line in data.split(b"\n")[:-1]]
+    if not lines or any("decided" in line for line in lines):
+        return
+    cut = lines[-1]
+    with suppress(OSError):
+        _append_event(Path(cut["folder"]), cut["tree"], "unfinished_told", value=True)
+    _print(_unfinished_reply(cut))
+
+
 def _watch(seconds: float, work: Callable[[], None]) -> None:
     """Run ``work`` in a child process, in a process group of its own, and end that group (SIGTERM,
     then SIGKILL) if it runs past ``seconds`` or this process is sent SIGTERM, SIGHUP or SIGINT. This
@@ -173,13 +241,24 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     The group also ends when this process does, SIGKILL included: the child's lifeline thread reads a
     pipe only this process writes to, and kills the group when it closes. A child stuck in one call
     that holds the GIL, where that thread cannot run, is ended by its alarm (and runs no git then).
-    Without ``fork`` (Windows) the run only exits at ``seconds``.
+    Without ``fork`` (Windows) the run only exits at ``seconds``. A run that ends without a reply,
+    whatever ended it but a signal to this process, gets what it noted printed (``_if_cut``).
     """
+    global _notes  # noqa: PLW0603 -- one run a process
+    said, say = os.pipe()
     if not hasattr(os, "fork"):
-        timer = threading.Timer(seconds, os._exit, args=(0,))
+        _notes = say
+
+        def give_up() -> None:
+            _say_unfinished(said)
+            os._exit(0)
+
+        timer = threading.Timer(seconds, give_up)
         timer.daemon = True
         timer.start()
         work()
+        timer.cancel()
+        _say_unfinished(said)
         return
     # Neither pipe is inheritable, so no git the child starts holds one open.
     done, held = os.pipe()
@@ -192,6 +271,8 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         try:
             os.close(done)
             os.close(line)
+            os.close(said)
+            _notes = say
             os.setpgid(0, 0)
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.alarm(math.ceil(seconds) + 2)
@@ -213,6 +294,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             os._exit(0)
     os.close(held)
     os.close(lifeline)
+    os.close(say)
     # Both set the group, so it exists whichever runs first.
     with suppress(OSError):
         os.setpgid(child, child)
@@ -239,6 +321,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         os.waitpid(child, 0)
     else:
         _end_group(child)
+    _say_unfinished(said)
 
 
 _FORWARDED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if os.name != "nt" else ()
@@ -307,6 +390,7 @@ def respond(
         elif event == "stop":
             out = stop(config, session)
     with _uninterrupted():
+        _note({"decided": True})
         if out is not None and emit is not None:
             emit(out)
         if session is not None:
@@ -405,6 +489,16 @@ def _hooks_dir(root: Path) -> Path | None:
     return repo_cache_dir(root, "hooks") or repo_cache_dir(root, "hooks", {})
 
 
+def _append_event(folder: Path, tree: str, kind: str, value: object) -> None:
+    line = json.dumps({"tree": tree, "kind": kind, "value": value}, ensure_ascii=True) + "\n"
+    folder.mkdir(parents=True, exist_ok=True)
+    fd = os.open(folder / "events.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line.encode("ascii"))
+    finally:
+        os.close(fd)
+
+
 @dataclass
 class Session:
     """One session's state for one work tree. A file that cannot be read counts as empty."""
@@ -489,13 +583,7 @@ class Session:
             return None
 
     def append(self, kind: str, value: object) -> None:
-        line = json.dumps({"tree": self.tree, "kind": kind, "value": value}, ensure_ascii=True) + "\n"
-        self.folder.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.folder / "events.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, line.encode("ascii"))
-        finally:
-            os.close(fd)
+        _append_event(self.folder, self.tree, kind, value)
 
     def defer(self, kind: str, value: object) -> None:
         """Append after the output is printed (``flush``)."""
@@ -882,6 +970,8 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
             session.never_started()
             session.record_start(config, replace=False)
         return None
+
+    _if_cut(session, config, "post-edit", session.read_start(), copilot=copilot)
     start = _current_start(session, config)
     if start is None or rel in start.out:
         return None
@@ -928,6 +1018,7 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
     if session.events("unchecked") and not session.events("unchecked_told"):
         session.defer("unchecked_told", value=True)
         return {"decision": "block", "reason": _unchecked_reason(config)}
+    _if_cut(session, config, "stop", session.read_start())
     start = _current_start(session, config)
     if start is None:
         return None
@@ -937,14 +1028,10 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
             return None
         digest = _changes_digest(session.root, start, changes)
         done = session.events("stop_digest")
-        pending = session.events("stop_pending")
-        analyzed = session.events("stop_analyzed")
-        # The same changes as the last Stop that answered, or as one that ran out of time analyzing them.
-        if (done and done[-1] == digest) or (pending and pending[-1] == digest and digest not in analyzed):
+        # The same changes as the last Stop that finished.
+        if done and done[-1] == digest:
             return None
-        session.append("stop_pending", digest)
         report = _analyze(session.root, config, start, changes) if changes else None
-    session.append("stop_analyzed", digest)
     session.defer("stop_digest", digest)
     broken = sorted(_in_scope(report.impacts if report else (), start), key=lambda i: (i.doc, i.line))
     blocked = session.events("blocked")

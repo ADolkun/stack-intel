@@ -1113,9 +1113,15 @@ def test_a_stop_that_gives_up_before_replying_records_nothing(repo: Path, tmp_pa
     _remove_render_page(repo)
     with _hook_run(shorter, env, hung) as guard:
         out, err = guard.communicate(json.dumps(_payload(repo, "Stop")).encode(), timeout=BUDGET_S)
-        assert (guard.returncode, out, err) == (0, b"", b"")
+        assert (guard.returncode, err) == (0, b"")
+        said = json.loads(out)
+        assert said["decision"] == "block"
+        assert "did not finish" in said["reason"]
+        head = _git(repo, "rev-parse", "HEAD")[:12]
+        assert f"doc-impact --base {head}" in said["reason"]
         assert _recorded(hung)
     session = _session(repo)
+    assert session.events("unfinished_told") == [True]
     assert session.events("blocked") == []
     assert session.events("stop_digest") == []
     _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
@@ -1349,9 +1355,7 @@ class Killed(BaseException):
     pass
 
 
-def test_a_stop_that_ran_out_of_time_is_not_run_again_on_the_same_changes(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_stop_that_was_cut_is_run_again_on_the_same_changes(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     analyze = hooks._analyze
     calls = []
 
@@ -1368,13 +1372,36 @@ def test_a_stop_that_ran_out_of_time_is_not_run_again_on_the_same_changes(
     with pytest.raises(Killed):
         stop(repo)
     monkeypatch.setattr(hooks, "_analyze", counted)
-    assert stop(repo) is None
-    assert calls == []
-    _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
     out = stop(repo)
     assert out is not None
     assert out["decision"] == "block"
     assert len(calls) == 1
+    assert stop(repo) is None
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_check_that_fails_is_said_unfinished_once_a_session(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, event: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    start(repo)
+    _remove_render_page(repo)
+    monkeypatch.setattr(hooks, "_analyze", broken)
+    payload = _payload(repo, "Stop", tool_input={"file_path": str(repo / "backend/svc/models.py")})
+    said = []
+    for _ in range(2):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+        assert cli.main(["hook", event]) == 0
+        said.append(capfd.readouterr().out)
+    reply = json.loads(said[0])
+    text = reply["reason"] if event == "stop" else reply["hookSpecificOutput"]["additionalContext"]
+    assert "did not finish" in text
+    assert "stack-intel doc-impact --base " in text
+    assert said[1] == ""
 
 
 def test_a_block_that_was_never_printed_is_not_recorded(repo: Path) -> None:
