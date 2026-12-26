@@ -583,7 +583,8 @@ class _Analysis:
         self.limitations.extend(
             _note(problem.kind, problem.message, problem.file)
             for problem in result.report.problems
-            if problem.kind == UNTRACKED_CODE_FILE
+            # Route mentions under an app that did not resolve are unchecked, not unaffected.
+            if problem.kind in (UNTRACKED_CODE_FILE, "unresolved_app")
         )
         return _Classifier(self, result, candidates, docs, lines, delta, changed).impacts()
 

@@ -1507,3 +1507,12 @@ def test_a_removed_typescript_definition_is_said_unmatched_when_the_frontend_is_
         "doc-impact: frontend_unavailable: frontend definitions were not indexed, so removed TypeScript "
         "definitions were not matched to docs"
     ) in err
+
+
+def test_a_route_change_under_an_app_that_does_not_resolve_is_not_silent(repo: Path, run: Run) -> None:
+    _put(repo, ".stack-intel/config.toml", CONFIG.replace('"svc.main:app"', '"svc.main:create_app()"'))
+    _commit(repo, "factory")
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    code, _, err = run("--base", "HEAD")
+    assert code == 0
+    assert "unresolved_app" in err

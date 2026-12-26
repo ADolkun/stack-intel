@@ -27,7 +27,8 @@ tree may have lost its route. Its files are written to a scratch repository;
 installed packages are the work tree's, and submodules are not in it.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
-``--base`` revision cannot be read, or the analysis failed.
+``--base`` revision cannot be read, the analysis failed, or the app or the frontend
+at the work tree was not analyzed.
 """
 
 from __future__ import annotations
@@ -86,6 +87,10 @@ _HOOK_REPOSITORY = (
 
 Key = tuple[str, str]  # method, path with its parameters unnamed
 Result = Mapping[str, Any]
+
+
+class _Blind(Exception):
+    """A side of the app at the work tree was not analyzed, so there is nothing to compare."""
 
 
 @dataclass(frozen=True)
@@ -179,7 +184,11 @@ def run(args: argparse.Namespace, context: Context) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
-    report = _compare(repo_root, config, bases, args.config)
+    try:
+        report = _compare(repo_root, config, bases, args.config)
+    except _Blind as exc:
+        print(printable(f"{PROG}: could not run: {exc}"), file=sys.stderr)
+        return EXIT_USAGE
     if args.json:
         document = {
             "schema_version": SCHEMA_VERSION,
@@ -243,9 +252,12 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
 
     runtime = AnalysisRuntime(repo_root, ConfigFile.locate(repo_root, config_arg), [])
     head = runtime.get_routes()
-    unavailable = [d for d in head["diagnostics"] if d["kind"] == "frontend_unavailable"]
-    if unavailable:
-        return Report(base, notes=(f"not checked: the frontend was not analyzed: {unavailable[0]['message']}",))
+    if unresolved := problems.unresolved_app(head["diagnostics"]):
+        raise _Blind(unresolved)
+    for row in head["diagnostics"]:
+        if row["kind"] == "frontend_unavailable":
+            message = problems.strip_fix(row["message"], row.get("fix"))
+            raise _Blind(f"the frontend was not analyzed: {message}. Fix: {row.get('fix')}")
     accepted = {(entry.method, _shape(entry.path)) for entry in config.route_ignore}
     served = _served(head, config)
     rows = list(head["frontend_only"])

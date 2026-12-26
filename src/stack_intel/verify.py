@@ -27,6 +27,7 @@ Checks:
 
 A check whose config tables are missing (``Check.needs``) is skipped, never
 run against an empty side, so none passes vacuously.
+Nor does one that needs the backend pass over an app that did not resolve.
 
 Output is one line per check; a failing check lists up to 20 offending rows.
 
@@ -651,6 +652,13 @@ class Subject:
         return self.runtime.get_backend_model()
 
     @cached_property
+    def unresolved_app(self) -> str | None:
+        backend = self.config.backend
+        if backend is None or backend.source == "capture":
+            return None
+        return problems.unresolved_app(problem.as_dict() for problem in self.model.diagnostics)
+
+    @cached_property
     def di(self) -> Mapping[str, Any]:
         return self.runtime.get_di()
 
@@ -1076,6 +1084,9 @@ def run_check(check: Check, subject: Subject) -> Outcome:
     try:
         if missing := subject.config.missing(*check.needs):
             return Outcome(check.name, "skipped", f"the config has no {table_names(missing, 'or')} table")
+        # With no live route, a check that compares with the routes would pass over nothing.
+        if "backend" in check.needs and (unresolved := subject.unresolved_app):
+            return Outcome(check.name, "error", unresolved)
         verdict = check.run(subject)
         if isinstance(verdict, Skip):
             return Outcome(check.name, "skipped", verdict.reason)
