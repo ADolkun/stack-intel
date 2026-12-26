@@ -15544,6 +15544,22 @@ _SITE_VALUES: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
         _gets("/a"),
         [5],
     ),
+    "a-number-compared": (
+        (
+            "function useGet(url: string, page: number) { if (page === 2) apiFetch(url); }\n"
+            'useGet("/a", 2);\nuseGet("/b", 3);\n'
+        ),
+        _gets("/a"),
+        [],
+    ),
+    "a-null-compared": (
+        (
+            "function useGet(url: string, id?: string | null) { if (id !== null) apiFetch(url); }\n"
+            'useGet("/a", null);\nuseGet("/b", "1");\nuseGet("/c");\n'
+        ),
+        _gets("/b", "/c"),
+        [],
+    ),
     "a-case-that-is-no-literal": (
         (
             "const ON = 'x';\nfunction useGet(url: string, kind: string) { switch (kind) { case ON: apiFetch(url); } }\n"
