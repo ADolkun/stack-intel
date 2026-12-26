@@ -1129,7 +1129,11 @@ def _doc_prefixes(reading: _Reading) -> tuple[str, ...]:
 
 
 _ROUTE_DECORATOR = re.compile(
-    r"""@[\w.]+\.(get|post|put|patch|delete|head|options|route|api_route|websocket)\(\s*["'](/[^"'\n]*)["']"""
+    r"""@(\w+)(?:\.\w+)*\.(get|post|put|patch|delete|head|options|route|api_route|websocket)\(\s*["']((?:/[^"'\n]*)?)["']"""
+)
+_ROUTER_PREFIX = re.compile(
+    r"""^[ \t]*(\w+)[ \t]*(?::[^=\n]+)?=[ \t]*(?:\w+\.)*APIRouter\((?:[^()]|\([^()]*\))*?\bprefix\s*=\s*["']([^"'\n]*)["']""",
+    re.MULTILINE,
 )
 
 
@@ -1138,18 +1142,21 @@ def _route_shape(path: str) -> str:
 
 
 def _declared_elsewhere(files: _Files, model: BackendModel) -> set[tuple[str, str]]:
-    """The routes, ``(verb, path as written)``, that decorators outside ``model``'s route files declare: what
-    another app, an old copy or code the analysis cannot read serves. A path of parameters alone says nothing.
+    """The routes, ``(verb, path)`` with their router's prefix where the same file gives one, that decorators
+    outside ``model``'s route files declare: what another app, an old copy or code the analysis cannot read
+    serves. A path of parameters alone says nothing.
     """
     own = {route.file for route in (*model.routes, *model.unmounted_routes)}
     declared = set()
     for rel in files.python:
-        if rel in own or any(rel.endswith(f"/{file}") or file.endswith(f"/{rel}") for file in own):
+        if rel in own:
             continue
         text, _problem = code_paths.read_python_source(files.root / rel, rel)
-        for verb, path in _ROUTE_DECORATOR.findall(text or ""):
-            if _route_shape(path).replace("{}", "").strip("/"):
-                declared.add((verb, _route_shape(path)))
+        prefixes = dict(_ROUTER_PREFIX.findall(text or ""))
+        for name, verb, path in _ROUTE_DECORATOR.findall(text or ""):
+            shape = _route_shape(prefixes.get(name, "") + path)
+            if shape.replace("{}", "").strip("/"):
+                declared.add((verb, shape))
     return declared
 
 
@@ -1162,6 +1169,23 @@ def _also_declared(method: str, path: str, declared: set[tuple[str, str]]) -> bo
         path.endswith(written) and (method in ("", "any", verb) or verb in ("route", "api_route"))
         for verb, written in declared
     )
+
+
+def _also_run(survey: Survey, chosen: _Reading) -> str | None:
+    """What the repository's server commands run besides ``chosen``, each with a place, so a wrong pick shows."""
+    root = _root_dir(chosen.config)
+    refs = _run_refs(survey)
+    others: dict[str, str] = {}
+    for ref in refs:
+        if ref.kind not in ("command", "fastapi-default", "code", "project", "unreadable") or not ref.evidence:
+            continue
+        if _runs(ref, chosen, refs) or (_names(ref, chosen) and _at_or_above(_parent(ref.file), root)):
+            continue
+        target = f"{ref.spec}:{ref.attribute}" if ref.attribute and not ref.path else ref.spec or "an app"
+        others.setdefault(target, ref.where)
+    if not others:
+        return None
+    return "The repository also runs " + ", ".join(f"{target} ({where})" for target, where in others.items())
 
 
 def _run_refs(survey: Survey) -> list[RunRef]:
@@ -1291,7 +1315,18 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     described = f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'}"
     if chosen is not None:
         said = chosen[1]
-        row = Row(LABEL, Proven(config), _place_backend, (f"{described} · {said}",), proven_notes, source=said)
+        sites_note = next((line for line in lines if " created at " in line), None)
+        caveat = tuple(line for line in (_also_run(survey, proven), sites_note) if line is not None)
+        row = Row(
+            LABEL,
+            Proven(config),
+            _place_backend,
+            (f"{described} · {said}",),
+            proven_notes,
+            lines=caveat,
+            source=said,
+            comment=("Chosen by the frontend's calls.", *caveat) if caveat else (),
+        )
         return row, proven
     running = sorted(
         (ref for ref in refs if _runs(ref, proven, refs) or _can_only_run(ref, proven, files)),

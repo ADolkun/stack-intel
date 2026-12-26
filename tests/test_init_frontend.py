@@ -4169,9 +4169,33 @@ def test_a_stale_doc_route_that_no_app_serves_does_not_stop_the_calls_deciding(w
     assert row.finding.value.app == "first.main:app"
 
 
+def test_a_backend_chosen_by_calls_names_what_else_runs(with_toolchain: Path) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*SIX),
+        "second/__init__.py": "",
+        "second/main.py": app_serving("health"),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert row.lines == ("The repository also runs second.main:app (Procfile:2)",)
+    assert row.comment == ("Chosen by the frontend's calls.", *row.lines)
+
+
 FACTORY = "from fastapi import FastAPI\n\n\ndef create_app():\n    return FastAPI()\n"
 OLD_ROUTES = "".join(f'    @app.get("/{path}")\n    def get_{path}():\n        return []\n\n' for path in SIX)
 REAL_FACTORY = FACTORY.replace("    return", OLD_ROUTES + "    return")
+
+
+def prefixed(path: str, router: str) -> str:
+    return (
+        f'from fastapi import APIRouter\n\n{router} = APIRouter(prefix="/{path}")\n\n\n'
+        f'@{router}.get("")\ndef list_{path}():\n    return []\n\n\n'
+    )
+
+
 NOT_DECIDING: dict[str, dict[str, str]] = {
     "the-real-app-is-a-factory": {
         "backend/__init__.py": "",
@@ -4237,6 +4261,21 @@ NOT_DECIDING: dict[str, dict[str, str]] = {
         "worker/runs.py": 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/runs")\n\n\n@router.get("/latest")\ndef latest():\n    return []\n',
         "Procfile": "api: uvicorn api.main:app\n",
         "README.md": "# Shop\n\nThe worker serves `GET /runs/latest`.\n",
+    },
+    "an-old-copy-of-prefixed-routers": {
+        "backend/main.py": REAL_FACTORY.replace("    return", "    app.include_router(router)\n    return"),
+        "backend/routers.py": "".join(prefixed(path, f"{path}_router") for path in SIX),
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "main:create_app"]\n',
+        "backend_old/main.py": app_serving(*SIX),
+        "backend_old/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+    },
+    "the-app-moved-and-the-old-folder-stayed": {
+        "app/__init__.py": "",
+        "app/main.py": app_serving(*SIX),
+        "Procfile": "web: uvicorn app.main:app\n",
+        "backend/app/__init__.py": "",
+        "backend/app/main.py": REAL_FACTORY,
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "app.main:create_app"]\n',
     },
 }
 
