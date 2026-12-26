@@ -15688,6 +15688,22 @@ _PROVEN_OR_KEPT: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
         _gets("/b"),
         [7],
     ),
+    "members-given-calls-on-each-other": (
+        (
+            'import { load, merge, bind } from "./util";\n'
+            "function Item({ url }: { url: string }) { apiFetch(url); return null; }\n"
+            "export const routes = [{ view: Item }];\n"
+            + "".join(
+                f"export const c{i}: any = {{}};\nc{i}.data = merge(c{i}.opts, c{i}.data);\n"
+                f"c{i}.model = load(c{i}.data, c{i}.model);\nc{i}.view = bind(c{i}.model, c{i}.data);\n"
+                f"c{i}.opts = merge(c{i}.view, c{i}.opts);\nc{i}.view();\n"
+                for i in range(20)
+            )
+            + 'export const A = () => <Item url="/a" />;\n'
+        ),
+        _gets("/a"),
+        list(range(10, 130, 6)),
+    ),
     "a-member-named-as-an-unrelated-component": (
         (
             "function MenuItem() { return null; }\nfunction Item({ url }: { url: string }) { apiFetch(url); return null; }\n"

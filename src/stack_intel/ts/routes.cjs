@@ -13069,6 +13069,7 @@ class RoutesAnalyzer {
     const index = new Map();
     this.holderNames = new Map();
     this.memberValues = new Map();
+    this.givenMembers = new Map();
     this.defaultPropsBases = [];
     const holds = (holder, expr) => {
       for (const value of valuesOf(ts, unwrap(ts, expr))) {
@@ -13132,11 +13133,21 @@ class RoutesAnalyzer {
     if (!(await this.writtenRead(access, decls[0]))) return tie;
     const values = tie === "other" && this.memberValues.get(access.name.text);
     if (!values) return "untied";
+    return (await this.mayBeGiven(access.name.text, values, fn, depth)) ? "untied" : "other";
+  }
+
+  // Whether one of `values`, assigned to the members called `name`, may be `fn`. Asked once for each name: what is
+  // assigned may lead back to the same members, and a name still being asked counts as one that may.
+  async mayBeGiven(name, values, fn, depth) {
+    let names = this.givenMembers.get(fn);
+    if (!names) this.givenMembers.set(fn, (names = new Map()));
+    if (names.has(name)) return names.get(name);
+    names.set(name, true);
     for (const value of values) {
-      // A member given from a member is not followed: members may be given each other.
-      if (this.ts.isPropertyAccessExpression(unwrap(this.ts, value)) || (await this.tieExpr(value, fn, depth + 1)) !== "other") return "untied";
+      if (this.ts.isPropertyAccessExpression(unwrap(this.ts, value)) || (await this.tieExpr(value, fn, depth + 1)) !== "other") return true;
     }
-    return "other";
+    names.set(name, false);
+    return false;
   }
 
   // tieDecls for `name`, where global scripts may each declare it: a page's own declaration is what runs in it, and in
