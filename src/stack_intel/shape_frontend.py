@@ -43,7 +43,17 @@ from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
-from stack_intel import app_routes, code_paths, config_text, provision, queries, route_map, ts_bridge
+from stack_intel import (
+    app_routes,
+    code_paths,
+    config_text,
+    problems,
+    provision,
+    queries,
+    route_map,
+    route_strings,
+    ts_bridge,
+)
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
@@ -65,7 +75,10 @@ from stack_intel.result_types import MatchRow
 from stack_intel.shape_backend import app_problem
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from stack_intel.app_routes import CapturedApp
+    from stack_intel.repo_files import RepoFiles
     from stack_intel.repo_shape import Row, Survey
 
 LABEL = "frontend"
@@ -84,7 +97,9 @@ _TOOL_CONFIG = re.compile(r"\.config\.[mc]?[jt]s$")
 _TOOLING = re.compile(r"\.d\.[mc]?ts$|\.config\.[mc]?ts$")
 _PAGE_FILE = re.compile(r"(?:^|/)page\.(?:tsx|ts|jsx|js)$")
 # A TypeScript project here is an example, a script or vendored code, not the repository's frontend.
-_AUXILIARY_DIRS = NOT_RUN_DIRS | {"scripts", "script", "tools", "tool"}
+_TOOL_DIRS = frozenset({"scripts", "script", "tools", "tool"})
+_AUXILIARY_DIRS = NOT_RUN_DIRS | _TOOL_DIRS
+_SERVED_DIRS = frozenset({"static", "templates", "public"})
 _SOLUTION_APP = "tsconfig.app.json"
 _PROXY_NOTE = "a dev proxy or gateway may rewrite the path"
 # A backend gap (a library-built router) leaves every call with no route unconfirmed, so a wrong base_path would
@@ -148,6 +163,8 @@ _VITE_VALUE_OPTIONS = frozenset({"--mode", "-m", "--base", "--logLevel", "-l", "
 _VITE_SCHEMA = 1
 _TEMPLATES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".njk")
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
+_TYPESCRIPT = (".ts", ".tsx", ".mts", ".cts")
+SCRIPT_SUFFIXES = (*_PLAIN_JS, *_TEMPLATES, *_COMPONENT_SUFFIXES, *_TYPESCRIPT)
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
 _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
 
@@ -757,7 +774,9 @@ def _vite_flags_override(survey: Survey, root: str) -> bool:
         if rel in survey.files.files:
             data, _ = _read_json(survey, rel)
             scripts = data.get("scripts") if isinstance(data, dict) else None
-            if any(isinstance(c, str) and _script_moves_the_build(c) for c in (scripts or {}).values()):
+            if isinstance(scripts, dict) and any(
+                isinstance(c, str) and _script_moves_the_build(c) for c in scripts.values()
+            ):
                 return True
         if not directory:
             return False
@@ -808,7 +827,7 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
     """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
     template with a ``<script>`` element.
     """
-    if _auxiliary(survey, _dir(rel)) is not None or _TOOL_FILE.search(rel):
+    if _auxiliary(survey, _served_dir(rel)) is not None or _TOOL_FILE.search(rel):
         return None
     why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
@@ -1360,8 +1379,8 @@ def _clients_row(
 def _clients_beside(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
-    """The clients row, with the frontend's own clients still offered where only files outside it are in the way:
-    init cannot tell whose those files are, so it names them and leaves the choice.
+    """The clients row, written where only files outside the frontend stand in the way and the matches prove its
+    own clients: route answers then name those files as possible callers.
     """
     from stack_intel.repo_shape import LeftOut, Proven
 
@@ -1373,41 +1392,72 @@ def _clients_beside(
     offered = _clients_row(survey, frontend, backend, toolchain, inside)
     if not isinstance(offered.finding, Proven):
         return row
-    unread = _unread_outside(survey, frontend)
-    reason = (
-        f"the route analysis does not read {unread}, outside the frontend root; take the clients below when none "
-        "of those files calls the backend"
+    sites = unread_sites(survey, frontend)
+    more = f" and {len(sites) - _NAMED} more" if len(sites) > _NAMED else ""
+    said = (
+        f"The route analysis does not read {', '.join(sites[:_NAMED])}{more}, outside the frontend root: "
+        "route answers name them as possible callers"
     )
-    return replace(
-        row,
-        finding=LeftOut(reason, (offered.finding.value,)),
-        lines=(
-            # The outside files only: the rest of ``row`` says the clients were never matched.
-            *(client.text() for client in found if client.outside),
-            "These clients match the backend's routes:",
-            *offered.detail,
-            *offered.lines,
-        ),
-        notes=(*row.notes, *offered.notes),
-    )
+    return replace(offered, lines=(said, *offered.lines))
 
 
-def _unread_outside(survey: Survey, frontend: FrontendConfig) -> str:
-    """Every script and template outside the frontend root that is no build output of it: the first ones by name,
-    then how many more.
-    """
+def unread_sites(survey: Survey, frontend: FrontendConfig) -> list[str]:
+    """Every script, template and component outside the frontend root that is no build output of it."""
+    frontend = replace(frontend, root=posixpath.normpath(frontend.root))
     root = "" if frontend.root == "." else frontend.root
-    built = _build_output(survey, frontend)
-    names = [
-        client.where
+    outside = [
+        rel
         for rel in sorted(survey.files.files)
-        if not code_paths.is_test_path(rel)
-        and not _under(rel, root)
-        and (built is None or not _under(rel, built))
-        and (client := _outside_script(survey, rel)) is not None
+        if rel.endswith(SCRIPT_SUFFIXES) and not code_paths.is_test_path(rel) and not _under(rel, root)
     ]
-    more = f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
-    return ", ".join(names[:_NAMED]) + more
+    built = _build_output(survey, frontend) if outside else None
+    return [
+        where
+        for rel in outside
+        if (built is None or not _under(rel, built)) and (where := _unread_site(survey, rel)) is not None
+    ]
+
+
+def _unread_site(survey: Survey, rel: str) -> str | None:
+    if rel.endswith((*_COMPONENT_SUFFIXES, *_TYPESCRIPT)):
+        if _auxiliary(survey, _served_dir(rel)) is not None or _TOOL_FILE.search(rel):
+            return None
+        try:
+            text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
+        except OSError:
+            return None
+        return f"{rel}:{_line(text, found.start())}" if (found := _REQUESTS.search(text)) else None
+    client = _outside_script(survey, rel)
+    return client.where if client is not None else None
+
+
+def _served_dir(rel: str) -> str:
+    """The directory of ``rel``, less any ``scripts`` or ``tools`` folder below one an app serves from: a
+    page's ``static/scripts`` is no tooling.
+    """
+    parts = _dir(rel).split("/")
+    served = next((at for at, part in enumerate(parts) if part.lower() in _SERVED_DIRS), None)
+    if served is None:
+        return _dir(rel)
+    return "/".join((*parts[: served + 1], *(p for p in parts[served + 1 :] if p.lower() not in _TOOL_DIRS)))
+
+
+def name_unread(result: dict[str, Any], repo_root: Path, config: Config, files: RepoFiles) -> dict[str, Any]:
+    """``result`` with one limitation naming the files outside the frontend root that may call the backend."""
+    from stack_intel.repo_shape import Survey
+
+    sites = unread_sites(Survey(repo_root, files, (), None), config.require_frontend())
+    if not sites:
+        return result
+    more = f" and {len(sites) - _NAMED} more" if len(sites) > _NAMED else ""
+    found = problems.limitation(
+        "unread_caller",
+        stage=route_strings.STAGE,
+        file=None,
+        line=None,
+        message=f"not read, outside the frontend root, and may call the backend: {', '.join(sites[:_NAMED])}{more}",
+    )
+    return {**result, "analysis_limitations": [*result["analysis_limitations"], found.as_limitation()]}
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
