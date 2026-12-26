@@ -44,6 +44,7 @@ from collections import Counter
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -383,9 +384,11 @@ class _Judge:
         self.new_gaps = [gap for gap in self.gaps if _gap_identity(repo_root, gap) not in before.gaps]
         self.base_gaps = _gaps(before.routes)
         self.base_broken = any(d.get("stage") not in _FRONTEND_STAGES for d in before.routes["diagnostics"])
-        self.repo_root = repo_root
-        assert config.backend is not None
-        self.added_text = _added_text(repo_root, base, change, config.backend)
+        backend = config.backend
+        assert backend is not None
+        # Read only where an old gap makes them matter: a large merge adds many files.
+        self.added_text = cache(lambda: _added_text(repo_root, base, change, backend))
+        self.added_sources = cache(lambda: [_text(repo_root / path) for path in change.added])
         self.mounted_handlers = {(r["file"], r["handler"]) for r in head["backend_routes"]}
         self.broken_backend = [d for d in head["diagnostics"] if d.get("stage") not in _FRONTEND_STAGES]
         self.guessed = {_key(row) for row in head["frontend_calls"] if row["confidence"] != "exact"}
@@ -422,10 +425,10 @@ class _Judge:
             dotted = rf"{re.escape(posixpath.basename(posixpath.dirname(module)))}\.{stem}\b"
             # A quoted name counts where a list or a call holds it, not where it is assigned.
             listed = rf"""(?:^|[\[({{,])\s*["']{stem}["']\s*(?:[,)\]}}]|$)"""
-            if re.search(rf"""{dotted}|{listed}|^\s*-\s*{stem}\s*$""", self.added_text, re.MULTILINE):
+            if re.search(rf"""{dotted}|{listed}|^\s*-\s*{stem}\s*$""", self.added_text(), re.MULTILINE):
                 return True
             defined = re.compile(rf"^\s*(?:async\s+)?def {re.escape(backend['handler'])}\(", re.MULTILINE)
-            if any(defined.search(_text(self.repo_root / path)) for path in self.change.added):
+            if any(defined.search(source) for source in self.added_sources()):
                 return True
         return False
 
@@ -437,13 +440,10 @@ class _Judge:
         if key in self.guessed:
             return "its URL is one of several it may request"
         # A gap the base already had, at no known path, did not stop the base from serving the call.
-        reached = had and self._within_reach(self.served[key])
-        gaps = [
-            gap
-            for gap in self.gaps
-            if _covers(gap, key)
-            and (not had or reached or gap in self.new_gaps or problems.hidden_under(gap) is not None)
-        ]
+        covering = [gap for gap in self.gaps if _covers(gap, key)]
+        gaps = [gap for gap in covering if not had or gap in self.new_gaps or problems.hidden_under(gap) is not None]
+        if had and not gaps and covering and self._within_reach(self.served[key]):
+            gaps = covering
         if gaps:
             return f"a route the analysis could not read may serve it: {problems.gap_text(gaps)}"
         if had and all(match["confidence"] != "exact" for match in self.served[key]):
