@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, override
 
@@ -1618,17 +1619,50 @@ def test_a_route_change_under_an_app_that_does_not_resolve_is_not_silent(repo: P
     assert (note["file"], "backend/svc/main.py" in note["message"]) == ("backend/svc/main.py", False)
 
 
+def _moved(repo: Path, name: str, *, staged: bool) -> None:
+    moved = name.replace(".py", "_new.py")
+    if staged:
+        _git(repo, "mv", name, moved)
+    else:
+        (repo / name).rename(repo / moved)
+    path = repo / moved
+    path.write_text(path.read_text(encoding="utf-8") + "\n\ndef more():\n    return 2\n", encoding="utf-8")
+
+
+_PART = "def one():\n    return 1\n\n\ndef two():\n    return 2\n\n\ndef three():\n    return 3\n"
+
+# Each kind of change: the file of a number, what it holds, and what is done to it.
+_KINDS: dict[str, tuple[str, str, Callable[[Path, str], object]]] = {
+    "modify": ("backend/svc/part{}.py", _PART, lambda repo, name: _put(repo, name, _PART + "X = 1\n")),
+    "delete": ("backend/svc/part{}.py", _PART, lambda repo, name: (repo / name).unlink()),
+    "git-mv": ("backend/svc/part{}.py", _PART, partial(_moved, staged=True)),
+    "mv": ("backend/svc/part{}.py", _PART, partial(_moved, staged=False)),
+    "makefile": ("part{}/Makefile", "build:\n\ttrue\n\nlint:\n\ttrue\n", lambda r, n: _put(r, n, "build:\n\ttrue\n")),
+    "cargo": (
+        "part{}/Cargo.toml",
+        '[package]\nname = "part"\n',
+        lambda repo, name: _put(repo, name, '[package]\nname = "other"\n'),
+    ),
+    "rust": ("part{}/src/bin/tool.rs", "fn main() {{}}\n", lambda repo, name: (repo / name).unlink()),
+}
+
+
+@pytest.mark.parametrize("kind", _KINDS)
 def test_the_git_starts_do_not_grow_with_the_changed_files(
-    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
 ) -> None:
-    names = [f"backend/svc/part{number}.py" for number in range(6)]
+    pattern, held, change = _KINDS[kind]
+    names = [pattern.format(number) for number in range(4)]
     for name in names:
-        _put(repo, name, "def part():\n    return 1\n")
+        _put(repo, name, held)
+    _put(repo, "docs/run.md", "Run `make lint` in each part.\n")
     _commit(repo, "parts")
 
     def starts(changed: int) -> list[str]:
-        for number, name in enumerate(names):
-            _put(repo, name, f"def part():\n    return {1 + (number < changed)}\n")
+        _git(repo, "reset", "-q", "--hard")
+        _git(repo, "clean", "-qfd")
+        for name in names[:changed]:
+            change(repo, name)
         trace = tmp_path / f"trace-{changed}"
         monkeypatch.setenv("GIT_TRACE", str(trace))
         code, _, err = run("--base", "HEAD")
@@ -1636,4 +1670,4 @@ def test_the_git_starts_do_not_grow_with_the_changed_files(
         assert code == 0, err
         return sorted(re.findall(r"trace: built-in: git (\S+)", trace.read_text(encoding="utf-8")))
 
-    assert starts(6) == starts(1)
+    assert starts(4) == starts(1)

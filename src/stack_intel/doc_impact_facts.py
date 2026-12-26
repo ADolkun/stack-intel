@@ -438,7 +438,7 @@ def _read_at_base(changes: Iterable[FileChange], config: Config) -> list[str]:
                 paths += [(directory / "Cargo.toml").as_posix() for directory in above]
         if change.status != "A" and (
             _language(change, config) is not None
-            or change.path.endswith(".go")
+            or (change.status == "M" and change.path.endswith(".go"))
             or is_cargo_file(change.path)
             or is_just_file(change.path)
             or is_task_file(change.path)

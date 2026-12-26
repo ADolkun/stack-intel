@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -85,12 +86,20 @@ def config() -> Config:
 def shows(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
     counts: Counter[str] = Counter()
     real = git_history.show
+    real_batch = git_history.batch_blobs
+
+    def counting_batch(
+        repo_root: Path, rev: str, paths: Sequence[str], budget: git_history.Budget | None = None
+    ) -> dict[str, bytes | None]:
+        counts.update(paths)
+        return real_batch(repo_root, rev, paths, budget)
 
     def counting(repo_root: Path, rev: str, path: str, *, budget: git_history.Budget | None = None) -> bytes | None:
         counts[path] += 1
         return real(repo_root, rev, path, budget=budget)
 
     monkeypatch.setattr(git_history, "show", counting)
+    monkeypatch.setattr(git_history, "batch_blobs", counting_batch)
     return counts
 
 

@@ -1573,9 +1573,11 @@ def batch_blobs(
     blob. A path it was not asked for, or did not answer, is absent.
     """
     names = [path for path in paths if "\n" not in path]
+    held: dict[str, bytes | None] = {}
+    if not names:
+        return held
     request = "".join(f"{rev}:{path}\n" for path in names).encode("utf-8", "surrogateescape")
     code, out = git_bytes(repo_root, "cat-file", "--batch", stdin=request, budget=budget)
-    held: dict[str, bytes | None] = {}
     if code != 0:
         return held
     at = 0
@@ -1748,7 +1750,9 @@ def _lines_of(data: bytes) -> list[bytes]:
     return data.splitlines()
 
 
-def _written_untracked(repo_root: Path, scope: Scope, change: FileChange) -> tuple[range, ...]:
+def _written_untracked(
+    repo_root: Path, scope: Scope, change: FileChange, held: Mapping[str, bytes | None]
+) -> tuple[range, ...]:
     """The lines of an untracked path that ``scope`` wrote: all of a new file, none of an
     unchanged move, and of a move with edits those that differ from the content it moved from.
     """
@@ -1761,7 +1765,7 @@ def _written_untracked(repo_root: Path, scope: Scope, change: FileChange) -> tup
         return (range(1, len(lines) + 1),) if lines else ()
     if change.similarity >= IDENTICAL or scope.base is None or change.old_path is None:
         return ()
-    old = show(repo_root, scope.base, change.old_path)
+    old = held[change.old_path] if change.old_path in held else show(repo_root, scope.base, change.old_path)
     if old is None:
         return ()
     matcher = difflib.SequenceMatcher(None, _lines_of(old), lines, autojunk=False)
@@ -1782,9 +1786,11 @@ def changed_lines(
     listed = list(changes)
     tracked = [change for change in listed if change.status != "D" and not change.untracked]
     out: dict[str, tuple[range, ...]] = {}
+    moved = [c.old_path for c in listed if c.untracked and c.old_path is not None and c.similarity < IDENTICAL]
+    held = {} if scope.base is None else batch_blobs(repo_root, scope.base, moved, budget)
     for change in listed:
         if change.untracked and change.status != "D":
-            out[change.path] = _written_untracked(repo_root, scope, change)
+            out[change.path] = _written_untracked(repo_root, scope, change, held)
     if not tracked:
         return out
     argv = ["--literal-pathspecs", "-c", "core.quotepath=false", "diff", "-U0", "-M", "--no-color", "--no-ext-diff"]
@@ -1858,6 +1864,20 @@ def object_type(repo_root: Path, rev: str, path: str, *, budget: Budget | None =
         return "tree" if code == 0 else None
     kind = _tree_entry(repo_root, rev, path, budget)
     return kind if kind in ("blob", "tree") else None
+
+
+def object_types(repo_root: Path, rev: str, paths: Sequence[str]) -> dict[str, str | None]:
+    """``object_type`` of each of ``paths``, none of them the root, in one git process; empty when git cannot say."""
+    if not paths:
+        return {}
+    code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", *paths)
+    if code != 0:
+        return {}
+    found: dict[str, str] = {}
+    for entry in _split_paths(out):
+        meta, _, name = entry.partition("\t")
+        found[name] = meta.split(" ")[1]
+    return {path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths}
 
 
 def tree_files(

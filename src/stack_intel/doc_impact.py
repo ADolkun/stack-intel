@@ -685,6 +685,15 @@ def _settled(*, value: bool) -> Callable[[], bool]:
     return lambda: value
 
 
+def _preferred_makefiles(makefile: str) -> list[str]:
+    """The paths beside ``makefile`` that make reads instead of it."""
+    from stack_intel.make_targets import MAKEFILE_NAMES
+
+    directory, name = posixpath.split(makefile)
+    preferred = MAKEFILE_NAMES[: MAKEFILE_NAMES.index(name)] if name in MAKEFILE_NAMES else ()
+    return [posixpath.join(directory, other) for other in preferred]
+
+
 @dataclass
 class _Classifier:
     """Every way a reference becomes ``broken`` proves one of the two cases the rule allows: the
@@ -722,6 +731,7 @@ class _Classifier:
         self._blobs = {}
         self._doc_lines = {}
         self._types = {}
+        self._types_asked: set[str] = set()
         self._routes = None
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
@@ -1059,11 +1069,14 @@ class _Classifier:
 
     def _read_first(self, makefile: str) -> bool:
         """Whether make read ``makefile`` at the base: no makefile it prefers sat beside it."""
-        from stack_intel.make_targets import MAKEFILE_NAMES
-
-        directory, name = posixpath.split(makefile)
-        preferred = MAKEFILE_NAMES[: MAKEFILE_NAMES.index(name)] if name in MAKEFILE_NAMES else ()
-        return all(self._type_at_base(posixpath.join(directory, other)) is None for other in preferred)
+        if makefile not in self._types_asked:
+            # Every changed makefile at once, so that the git processes do not grow with their number.
+            files = dict.fromkeys([makefile, *(c.file for c in self.delta.commands if c.runner == "make")])
+            self._types_asked.update(files)
+            wanted = dict.fromkeys(path for file in files for path in _preferred_makefiles(file))
+            unknown = [path for path in wanted if path not in self._types]
+            self._types.update(git_history.object_types(self.analysis.repo_root, self._base, unknown))
+        return all(self._type_at_base(path) is None for path in _preferred_makefiles(makefile))
 
     def _doc_at_base(self, doc: str) -> str | None:
         return None if doc in self.added else self.old_paths.get(doc, doc)
