@@ -14860,8 +14860,8 @@ _REQUESTS_UNDER_A_TEST: dict[str, tuple[str, list[tuple[str, str]], list[int]]] 
             "function useSave(url: string, mode: string) {\n  const creating = mode === NEW;\n"
             f'  if (creating) {_EITHER}useSave("/a", NEW);\nuseSave("/b", "old");\n'
         ),
-        _POST_A_PUT_B,
         [],
+        [9, 10],
     ),
     "a-flag-of-a-component": (
         (
@@ -14880,8 +14880,8 @@ _REQUESTS_UNDER_A_TEST: dict[str, tuple[str, list[tuple[str, str]], list[int]]] 
             '  else apiFetch(props.url, { method: "PUT" });\n  return null;\n}\n'
             'export const A = () => <><Save url="/a" isNew={true} /><Save url="/b" isNew={false} /></>;\n'
         ),
-        _POST_A_PUT_B,
         [],
+        [8],
     ),
     "an-else-that-goes-on": (
         "function useSave(url: string, isNew: boolean) {\n"
@@ -14896,8 +14896,8 @@ _REQUESTS_UNDER_A_TEST: dict[str, tuple[str, list[tuple[str, str]], list[int]]] 
             '  if (o?.isNew) apiFetch(url, { method: "POST" });\n  else apiFetch(url, { method: "PUT" });\n}\n'
             'useSave("/a", { isNew: true });\nuseSave("/b");\n'
         ),
-        _POST_A_PUT_B,
-        [],
+        [("POST", "/b"), ("PUT", "/b")],
+        [6],
     ),
     "a-hook-result-made-from-an-argument": (
         (
@@ -14953,21 +14953,21 @@ _GET_EITHER = 'return apiFetch(url.startsWith("/api") ? url : `/things${url}`); 
 _URLS_UNDER_A_TEST: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
     "the-parameter-in-both-branches": (
         f'function useGet(url: string) {{ {_GET_EITHER}useGet("/list");\n',
-        _gets("/things/list"),
-        [],
+        _gets("/things{unknown:url}"),
+        [3],
     ),
     "a-caller-of-each-branch": (
         f'function useGet(url: string) {{ {_GET_EITHER}useGet("/list");\nuseGet("/api/log");\n',
-        _gets("/api/log", "/things/list"),
-        [],
+        _gets("/things{unknown:url}"),
+        [3, 4],
     ),
     "a-chosen-prefix": (
         (
             'function useGet(url: string) { return apiFetch(`${url.startsWith("/v2") ? "" : "/v1"}${url}`); }\n'
             'useGet("/list");\nuseGet("/v2/mine");\n'
         ),
-        _gets("/v1/list", "/v2/mine"),
-        [],
+        _gets("/v1{unknown:url}"),
+        [3, 4],
     ),
     "held-by-a-const": (
         (
@@ -14983,8 +14983,8 @@ _URLS_UNDER_A_TEST: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
 _URLS_UNDER_A_TEST |= {
     "a-template-passed": (
         (f"declare const id: string;\nfunction useGet(url: string) {{ {_GET_EITHER}useGet(`/list/${{id}}`);\n"),
-        _gets("/things/list/{param:id}"),
-        [],
+        _gets("/things{unknown:url}"),
+        [4],
     ),
     "a-choice-that-cannot-be-decided": (
         (
@@ -15145,8 +15145,8 @@ _PROVEN_OR_KEPT: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
             f"  const {{ enabled = true }} = opts; {_UNLESS_DISABLED}"
             'useGet("/a");\nuseGet("/b", { enabled: true });\nuseGet("/c", { enabled: false });\n'
         ),
-        _gets("/a", "/b"),
         [],
+        [4, 5, 6],
     ),
     "a-default-of-props-taken-apart-in-the-body": (
         (
@@ -15186,9 +15186,8 @@ _PROVEN_OR_KEPT: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
             'function useSave(url: string, mode = "new") {\n'
             f'  const isNew = mode === "new";\n  {_POST_OR_PUT}}}\nuseSave("/a", undefined);\n'
         ),
-        [("POST", "/a")],
-        # No caller reaches the PUT.
-        [5],
+        [],
+        [7],
     ),
     "a-member-a-spread-may-replace": (
         (
@@ -15225,7 +15224,7 @@ _PROVEN_OR_KEPT: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
             f"  {_POST_OR_PUT}  return null;\n}}\nSave.defaultProps = {{ isNew: true }};\n"
             'export const A = () => <><Save url="/a" /><Save url="/b" isNew={false} /></>;\n'
         ),
-        [("PUT", "/b")],
+        [],
         [8],
     ),
     "a-url-from-a-default-prop": (
@@ -15324,8 +15323,8 @@ _PROVEN_OR_KEPT: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
             "function useGet(url: string, page: number) { if (page === -1) apiFetch(url); }\n"
             'useGet("/a", -1);\nuseGet("/b", 2);\n'
         ),
-        _gets("/a"),
         [],
+        [3, 4],
     ),
     "a-written-value-compared-otherwise": (
         (
@@ -15353,11 +15352,219 @@ _PROVEN_OR_KEPT: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
         _gets("/b"),
         [5],
     ),
+    "a-member-given-from-a-member": (
+        (
+            "function Item({ url }: { url: string }) { apiFetch(url); return null; }\n"
+            "function Panel() { return null; }\nfunction Menu() { return null; }\n"
+            "Panel.Item = Item;\nMenu.Item = Panel.Item;\n"
+            'export const A = () => <><Item url="/b" /><Menu.Item url="/a" /></>;\n'
+        ),
+        _gets("/b"),
+        [7],
+    ),
+    "a-member-named-as-an-unrelated-component": (
+        (
+            "function MenuItem() { return null; }\nfunction Item({ url }: { url: string }) { apiFetch(url); return null; }\n"
+            "function Menu() { return null; }\nMenu.Item = MenuItem;\n"
+            'export const A = () => <><Item url="/b" /><Menu.Item url="/a" /></>;\n'
+        ),
+        _gets("/b"),
+        [],
+    ),
 }
 
 
 @pytest.mark.parametrize(("use", "rows", "unread"), _PROVEN_OR_KEPT.values(), ids=_PROVEN_OR_KEPT)
 def test_prop_flow_leaves_a_site_out_only_on_a_proven_value(
+    scan_tree: Callable[..., Scan], use: str, rows: list[tuple[str, str]], unread: list[int]
+) -> None:
+    assert _prop_scan(scan_tree, use) == (rows, unread)
+
+
+_FOLDERS = (
+    "function Folder({ url, nested, prefetch }: { url: string; nested?: boolean; prefetch?: boolean }) {\n"
+    "  if (prefetch) apiFetch(url);\n"
+    '  return <Folder url="/folders/children" nested prefetch={!nested} />;\n}\n'
+    'export const A = () => <Folder url="/folders" prefetch />;\n'
+)
+_STEPS = (
+    "function Step({ url, level, last }: { url: string; level: number; last: boolean }) {\n"
+    '  if (last) apiFetch(url, { method: "POST" });\n'
+    '  return level < 3 ? <Step url="/step/next" level={level + 1} last={level === 2} /> : null;\n}\n'
+    'export const A = () => <Step url="/step" level={0} last={false} />;\n'
+)
+# (module, rows, lines named as unread)
+_NEVER_DROPPED: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
+    "a-component-that-renders-itself": (_FOLDERS, _gets("/folders", "/folders/children"), []),
+    "a-component-that-renders-itself-to-the-last": (_STEPS, [("POST", "/step/next")], []),
+    "an-object-given-defaults": (
+        (
+            "declare const _: any;\nfunction useGet(url: string, options?: { enabled?: boolean }) {\n"
+            "  _.defaults(options, { enabled: true });\n  if (options.enabled) apiFetch(url);\n}\n"
+            'useGet("/a");\nuseGet("/b", { enabled: true });\n'
+        ),
+        _gets("/a"),
+        [8],
+    ),
+    "an-object-extended-with-the-argument": (
+        (
+            "declare const $: any;\nfunction useGet(url: string, options: { v2?: boolean }) {\n"
+            "  const o = { v2: false };\n  $.extend(o, options);\n  return apiFetch(o.v2 ? `/v2${url}` : url);\n}\n"
+            'useGet("/a", { v2: true });\n'
+        ),
+        _gets("/a", "/v2/a"),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(("use", "rows", "unread"), _NEVER_DROPPED.values(), ids=_NEVER_DROPPED)
+def test_prop_flow_drops_no_row_on_a_test_it_does_not_decide(
+    scan_tree: Callable[..., Scan], use: str, rows: list[tuple[str, str]], unread: list[int]
+) -> None:
+    assert _prop_scan(scan_tree, use) == (rows, unread)
+
+
+_TWO_CALLERS = 'useGet("/a", true, "x");\nuseGet("/b", false, "y");\n'
+_UNDECIDED: tuple[list[tuple[str, str]], list[int]] = ([], [4, 5])
+# A condition of `useGet(url, on, kind)` above its request: (condition, (rows, lines named as unread)).
+_CONDITIONS: dict[str, tuple[str, tuple[list[tuple[str, str]], list[int]]]] = {
+    "the-name": ("on", (_gets("/a"), [])),
+    "negated": ("!on", (_gets("/b"), [])),
+    "equal": ('kind === "x"', (_gets("/a"), [])),
+    "literal-first": ('"x" === kind', (_gets("/a"), [])),
+    "not-equal": ('kind !== "x"', (_gets("/b"), [])),
+    "and": ('on && kind === "x"', (_gets("/a"), [])),
+    "or": ('!on || kind === "x"', (_gets("/a", "/b"), [])),
+    "in-parentheses": ("(on)!", (_gets("/a"), [])),
+    "loose-equality": ('kind == "x"', _UNDECIDED),
+    "a-negated-comparison": ('!(kind === "x")', _UNDECIDED),
+    "negated-twice": ("!!on", _UNDECIDED),
+    "a-member": ("kind.length > 0", _UNDECIDED),
+    "a-call": ('["x"].includes(kind)', _UNDECIDED),
+    "against-a-template": ("kind === `x${1}`", _UNDECIDED),
+}
+_PLACES = {
+    "if": "if ({0}) apiFetch(url);",
+    "early-return": "if ({0}) {{}} else return;\n apiFetch(url);",
+    "ternary": "return ({0}) ? apiFetch(url) : null;",
+    "and": "return ({0}) && apiFetch(url);",
+}
+
+
+@pytest.mark.parametrize("place", _PLACES.values(), ids=_PLACES)
+@pytest.mark.parametrize(("condition", "expected"), _CONDITIONS.values(), ids=_CONDITIONS)
+def test_prop_flow_decides_a_closed_set_of_conditions(
+    scan_tree: Callable[..., Scan], condition: str, expected: tuple[list[tuple[str, str]], list[int]], place: str
+) -> None:
+    body = " ".join(place.format(condition).split("\n"))
+    use = f"function useGet(url: string, on: boolean, kind: string) {{\n  {body} }}\n{_TWO_CALLERS}"
+    assert _prop_scan(scan_tree, use) == expected
+
+
+_LIST = "function List({ url, on }: { url: string; on?: boolean }) { if (on) apiFetch(url); return null; }\n"
+_HOOK = "function useGet({ url, on }: { url: string; on?: boolean }) { if (on) apiFetch(url); }\n"
+# What a site writes for the name `on` that the parameter list takes apart: (module, rows, lines named as unread).
+_SITE_VALUES: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
+    "object-literals": (
+        _HOOK + 'useGet({ url: "/a", on: true });\nuseGet({ url: "/b", on: false });\n',
+        _gets("/a"),
+        [],
+    ),
+    "left-out": (_HOOK + 'useGet({ url: "/a", on: true });\nuseGet({ url: "/b" });\n', _gets("/a"), []),
+    "a-renamed-name": (
+        (
+            "function useGet({ url, on: ready }: { url: string; on?: boolean }) { if (ready) apiFetch(url); }\n"
+            'useGet({ url: "/a", on: true });\nuseGet({ url: "/b", on: false });\n'
+        ),
+        _gets("/a"),
+        [],
+    ),
+    "a-spread": (_HOOK + 'declare const more: any;\nuseGet({ url: "/a", on: false, ...more });\n', [], [4]),
+    "a-computed-key": (_HOOK + 'declare const k: string;\nuseGet({ url: "/a", on: false, [k]: true });\n', [], [4]),
+    "a-shorthand-of-a-const": (_HOOK + 'const on = false;\nuseGet({ url: "/a", on });\n', [], [4]),
+    "a-member-of-a-const-by-its-name": (
+        _HOOK + 'const F = { off: false };\nuseGet({ url: "/a", on: F["off"] });\n',
+        [],
+        [4],
+    ),
+    "a-ternary-of-written-values": (_HOOK + 'useGet({ url: "/a", on: 1 ? false : true });\n', [], [3]),
+    "a-site-left-out-beside-one-that-passes-no-url": (
+        (
+            "function useGet(on: boolean, url?: string) { if (on) apiFetch(url!); }\n"
+            'useGet(false, "/a");\nuseGet(true);\n'
+        ),
+        [],
+        [],
+    ),
+    "a-const": (_HOOK + 'const OFF = false;\nuseGet({ url: "/a", on: OFF });\n', [], [4]),
+    "a-const-object": (_HOOK + 'const O = { url: "/a", on: false };\nuseGet(O);\n', [], [4]),
+    "a-value-of-the-run": (_HOOK + 'declare const q: boolean;\nuseGet({ url: "/a", on: q });\n', _gets("/a"), []),
+    "attributes": (
+        _LIST + 'export const A = () => <><List url="/a" on /><List url="/b" on={false} /></>;\n',
+        _gets("/a"),
+        [],
+    ),
+    "an-attribute-left-out": (
+        _LIST + 'export const A = () => <><List url="/a" on={true} /><List url="/b" /></>;\n',
+        _gets("/a"),
+        [],
+    ),
+    "a-spread-attribute": (
+        _LIST + 'declare const p: any;\nexport const A = () => <List url="/a" on={false} {...p} />;\n',
+        [],
+        [4],
+    ),
+    "a-name-assigned-in-the-body": (
+        'function useGet(url: string, on: boolean) {\n  on = true; if (on) apiFetch(url); }\nuseGet("/a", false);\n',
+        [],
+        [4],
+    ),
+    "a-name-nested-in-the-parameter": (
+        (
+            "function useGet(url: string, { o: { on } }: { o: { on: boolean } }) { if (on) apiFetch(url); }\n"
+            'useGet("/a", { o: { on: false } });\n'
+        ),
+        [],
+        [3],
+    ),
+    "a-const-of-the-name": (
+        (
+            "function useGet(url: string, on: boolean) { const ready = on; if (ready) apiFetch(url); }\n"
+            'useGet("/a", false);\n'
+        ),
+        [],
+        [3],
+    ),
+    "a-default-of-a-const-pattern": (
+        (
+            "function useGet(url: string, o: { on?: boolean }) { const { on = false } = o; if (on) apiFetch(url); }\n"
+            'declare const q: any;\nuseGet("/a", q);\nuseGet("/b", {});\n'
+        ),
+        _gets("/a"),
+        [5],
+    ),
+    "a-case-that-is-no-literal": (
+        (
+            "const ON = 'x';\nfunction useGet(url: string, kind: string) { switch (kind) { case ON: apiFetch(url); } }\n"
+            'useGet("/a", "y");\n'
+        ),
+        [],
+        [4],
+    ),
+    "a-test-inside-the-site-s-own-function": (
+        (
+            "function useWalk(url: string, on: boolean) {\n  if (on) apiFetch(url);\n"
+            '  useWalk("/in", false); }\nuseWalk("/a", false);\n'
+        ),
+        [],
+        [4],
+    ),
+}
+
+
+@pytest.mark.parametrize(("use", "rows", "unread"), _SITE_VALUES.values(), ids=_SITE_VALUES)
+def test_prop_flow_decides_only_on_what_a_site_writes_there(
     scan_tree: Callable[..., Scan], use: str, rows: list[tuple[str, str]], unread: list[int]
 ) -> None:
     assert _prop_scan(scan_tree, use) == (rows, unread)
