@@ -51,7 +51,8 @@ child process, in a process group of its own; at ``GIVE_UP_S``, or on SIGTERM,
 SIGHUP or SIGINT, the parent sends that group SIGTERM, then SIGKILL, and exits 0
 itself, so the shell that runs it has no killed process to report. A parent that
 is killed takes the group with it (``_watch``). The TypeScript helper runs in a session of its
-own and ends with the child (``ts_bridge.PARENT_PID_ENV``).
+own and ends with the child (``ts_bridge.PARENT_PID_ENV``). The one process that outlives a run is the
+frontend's reader (``read_ahead``).
 
 Session state lives in ``<cache dir>/hooks/<session_id>/``: one start per work
 tree, the objects, and ``events.jsonl``, appended one line per write so
