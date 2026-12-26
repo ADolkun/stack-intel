@@ -509,6 +509,28 @@ def test_removing_a_route_whose_path_has_no_word_lists_its_mention(
     assert [impact.doc for impact in report.impacts] == (["docs/home.md"] if listed else []), report.limitations
 
 
+PREFIXED_ROUTER = (
+    'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/v{n}/ai")\n\n\n'
+    '@router.get("/reports")\ndef reports():\n    return 1\n\n\napp.include_router(router)\n'
+)
+ADDED_ROUTE = 'def reports():\n    return 1\n\n\napp.add_api_route("/v{n}/me", reports)\n'
+
+
+@pytest.mark.parametrize(
+    ("before", "mention"),
+    [(PREFIXED_ROUTER, "`GET /v{n}/ai/reports`"), (ADDED_ROUTE, "`GET /v{n}/me`")],
+    ids=["a router prefix", "an added route"],
+)
+def test_a_removed_route_fragment_with_no_word_lists_its_mention(repo: Path, before: str, mention: str) -> None:
+    _put(repo, "backend/svc/main.py", f"{MAIN}\n\n{before}")
+    _put(repo, "docs/home.md", f"# Home\n\n{mention}\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", f"{MAIN}\n\n{before}".replace("/v{n}", "/v{n}/new"))
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [impact.doc for impact in report.impacts] == ["docs/home.md"], report.limitations
+
+
 @pytest.mark.parametrize(
     ("before", "after", "mention", "cause"),
     [
