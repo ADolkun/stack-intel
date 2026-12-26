@@ -268,7 +268,13 @@ function validate(request) {
   if (typeof propose !== "boolean") throw new ProtocolError("propose_wrappers must be a boolean");
   const setAside = request.set_aside_replaced === undefined ? false : request.set_aside_replaced;
   if (typeof setAside !== "boolean") throw new ProtocolError("set_aside_replaced must be a boolean");
+  const testRule = request.test_rule;
+  if (!testRule || !Array.isArray(testRule.dirs) || typeof testRule.name !== "string") {
+    throw new ProtocolError('test_rule must be {"dirs": array of strings, "name": string}');
+  }
   return {
+    testDirs: new Set(testRule.dirs),
+    testName: new RegExp(testRule.name),
     repoRoot: path.resolve(requireString(request, "repo_root")),
     frontendRoot: path.resolve(requireString(request, "frontend_root")),
     tsconfig: requireString(request, "tsconfig", { nullable: true }),
@@ -952,7 +958,15 @@ class RoutesAnalyzer {
     const names = await this.compiler.program.getSourceFileNames();
     const own = names.filter((name) => CODE_FILE_RE.test(name) && this.compiler.isInternal(name));
     const files = await Promise.all(own.map((name) => this.program.getSourceFile(name)));
-    return files.filter((sf) => sf && !sf.isDeclarationFile && !scanned.has(sf)).map((sf) => ({ sf, path: sf.fileName, isTest: false }));
+    const unlisted = files.filter((sf) => sf && !sf.isDeclarationFile && !scanned.has(sf));
+    return unlisted.map((sf) => ({ sf, path: sf.fileName, isTest: this.isTestPath(sf.fileName) }));
+  }
+
+  // `is_test_path` of code_paths.py for a script.
+  isTestPath(file) {
+    const parts = path.relative(this.req.repoRoot, file).split(path.sep);
+    const name = parts.pop();
+    return parts.some((part) => this.req.testDirs.has(part)) || this.req.testName.test(name);
   }
 
   async perFile(fn) {

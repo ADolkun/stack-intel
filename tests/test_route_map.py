@@ -3630,6 +3630,32 @@ def test_a_gitignored_client_module_says_the_same_of_its_callers(scan_tree: Call
     assert ignored == tracked
 
 
+_DOUBLES = {
+    "a-subclass": "class Fake extends Api { request(p: string) { return fetch(p, { method: 'PUT' }); } }\n",
+    "a-replaced-member": "api.request = async (p: string) => fetch(p, { method: 'PUT' });\n",
+}
+
+
+@pytest.mark.parametrize("name", _DOUBLES)
+def test_a_gitignored_test_double_takes_nothing_from_the_applications_calls(
+    scan_tree: Callable[..., Scan], name: str
+) -> None:
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "app/a.ts": 'import { api } from "./gen";\nexport const q = () => api.request("/a");\n',
+        "app/gen.ts": (
+            "export class Api { request(p: string) { return fetch(p); } }\nexport const api: Api = new Api();\n"
+        ),
+        "app/x.test.ts": 'import "./tests/generated/fake";\n',
+        "app/tests/generated/fake.ts": 'import { Api, api } from "../../gen";\n' + _DOUBLES[name],
+    }
+    frontend = replace(FRONTEND, clients=(_MEMBER,))
+    tracked = _said(scan_tree(tree, frontend))
+    ignored = _said(scan_tree(tree | {".gitignore": "app/tests/generated/\n"}, frontend))
+    assert [(method, urls) for _, method, urls in ignored[0]] == [("GET", ["/a"])]
+    assert ignored == tracked
+
+
 def test_a_missing_instance_module_or_export_is_a_diagnostic(scan_tree: Callable[..., Scan]) -> None:
     base = {"tsconfig.json": TSCONFIG, "app/a.ts": "export const a = 1;\n"}
     scan = scan_tree({**base}, INSTANCES)

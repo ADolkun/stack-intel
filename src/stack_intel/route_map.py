@@ -29,7 +29,15 @@ from stack_intel import include_model as include_models
 from stack_intel import provision, queries, route_matching, route_strings, ts_bridge
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
-from stack_intel.code_paths import TS_SUFFIXES, SourceFile, is_test_path, iter_source_files, rel_posix
+from stack_intel.code_paths import (
+    TEST_DIR_SEGMENTS,
+    TS_SUFFIXES,
+    TS_TEST_FILE_RE,
+    SourceFile,
+    is_test_path,
+    iter_source_files,
+    rel_posix,
+)
 from stack_intel.config import CLIENTS_FIX, BackendConfig, Config, FrontendConfig, NotConfigured
 from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import (
@@ -337,6 +345,8 @@ def routes_request(
         "frontend_root": str(repo_root / frontend.root),
         "tsconfig": None if frontend.tsconfig is None else str(repo_root / frontend.tsconfig),
         "files": [{"path": str(f.path), "is_test": is_test_path(f.rel)} for f in files],
+        # For the files the helper reads that are not listed here.
+        "test_rule": {"dirs": sorted(TEST_DIR_SEGMENTS), "name": TS_TEST_FILE_RE.pattern},
         "clients": [spec.as_request() for spec in frontend.clients],
         "builder_modules": list(builder_modules),
         "packages": list(packages),
