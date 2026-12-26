@@ -55,6 +55,6 @@ route not_checked 107
 route skipped 57
 rule_docs []
 symbol not_checked 5
-symbol ok 2966
+symbol ok 2989
 symbol skipped 5
-symbol unresolved 2629
+symbol unresolved 2606

@@ -181,13 +181,13 @@ def test_change_from_a_module_whose_name_two_files_share_is_seen(tmp_path: Path)
         tmp_path,
         "from billing.consts import PREFIX\n",
         **{
-            "x/tests/conftest.py": 'import billing.consts\nbilling.consts.PREFIX = "/x"\n',
-            "y/tests/conftest.py": "",
+            "x/tools/env.py": 'import billing.consts\nbilling.consts.PREFIX = "/x"\n',
+            "y/tools/env.py": "",
         },
     )
     found = _string(_modules(root), "api.routes", "PREFIX")
     assert isinstance(found, Unknown)
-    assert found.reason == "changed in place by another module (x/tests/conftest.py:2)"
+    assert found.reason == "changed in place by another module (x/tools/env.py:2)"
 
 
 def test_edited_module_is_read_again_and_others_are_kept(tmp_path: Path) -> None:
