@@ -436,9 +436,9 @@ Not set up
                CI, run:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
-Wrote 9 files
+Wrote 10 files
   .stack-intel/            config.toml, init.toml, agent-card.md, agent-card-subagent.json,
-                           generated.toml
+                           generated.toml, mcp.sh
   AGENTS.md                new, with the routing block
   .mcp.json                new, with the stack-intel MCP server
   .claude/settings.json    new, with 4 agent hooks
@@ -479,9 +479,9 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Wrote 12 files
+Wrote 13 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
-                                     agent-card-subagent.json, generated.toml, lefthook.yml
+                                     agent-card-subagent.json, generated.toml, mcp.sh, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
@@ -572,9 +572,9 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Would write 12 files
+Would write 13 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
-                                     agent-card-subagent.json, generated.toml, lefthook.yml
+                                     agent-card-subagent.json, generated.toml, mcp.sh, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
@@ -622,9 +622,9 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Would write 12 files
+Would write 13 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
-                                     agent-card-subagent.json, generated.toml, lefthook.yml
+                                     agent-card-subagent.json, generated.toml, mcp.sh, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
@@ -676,9 +676,9 @@ Not set up
                CI, run:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
-Wrote 9 files
+Wrote 10 files
   .stack-intel/            config.toml, init.toml, agent-card.md, agent-card-subagent.json,
-                           generated.toml
+                           generated.toml, mcp.sh
   AGENTS.md                new, with the routing block
   .mcp.json                new, with the stack-intel MCP server
   .claude/settings.json    new, with 4 agent hooks
@@ -978,7 +978,7 @@ def test_a_refusal_while_writing_names_the_files_written(
     assert err == (
         "stack-intel init: AGENTS.md:1: it changed while it was being written, so it was left as it is. "
         "Fix: run uvx stack-intel@latest init again\n"
-        "stack-intel init: it wrote 2 of 9 files before stopping: .stack-intel/config.toml, .stack-intel/init.toml\n"
+        "stack-intel init: it wrote 2 of 10 files before stopping: .stack-intel/config.toml, .stack-intel/init.toml\n"
     )
 
 
@@ -1196,9 +1196,9 @@ With your choice
   backend   main:app in services/shop/
   clients   fetch
 
-Will write 12 files
+Will write 13 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
-                                     agent-card-subagent.json, generated.toml, lefthook.yml
+                                     agent-card-subagent.json, generated.toml, mcp.sh, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
@@ -1210,7 +1210,7 @@ Will write 12 files
 Will run lefthook install, which turns on the git hooks in this clone.
 Write these files? [Y/n] y
 
-Wrote 12 files.
+Wrote 13 files.
 The git hooks are on in this clone (init ran lefthook install).
 
 Docs check: no problems (3 docs, 2 agent files)
@@ -1272,7 +1272,7 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Would write 12 files
+Would write 13 files
   .stack-intel/config.toml               new
   .stack-intel/init.toml                 new
   AGENTS.md                              new, with the routing block
@@ -1280,6 +1280,7 @@ Would write 12 files
   .stack-intel/agent-card-subagent.json  new
   .stack-intel/generated.toml            new
   .mcp.json                              new, with the stack-intel MCP server
+  .stack-intel/mcp.sh                    new
   .claude/settings.json                  new, with 4 agent hooks
   .stack-intel/lefthook.yml              new
   .lefthook/pre-push/stack-intel-doc-check
@@ -1334,9 +1335,9 @@ Not set up
 
 Wrote 9 files
   .stack-intel/            init.toml (from 1.0.0 to 1.1.0), config.toml ([agents] launcher updated),
-                           agent-card.md, agent-card-subagent.json, generated.toml
+                           agent-card.md, agent-card-subagent.json, generated.toml, mcp.sh (updated
+                           to the current template)
   AGENTS.md                the routing block updated
-  .mcp.json                stack-intel command updated
   .claude/settings.json    stack-intel command updated
   .pre-commit-config.yaml  stack-intel command updated
 

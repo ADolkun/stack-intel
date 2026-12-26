@@ -13,10 +13,12 @@ import io
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import tokenize
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,8 +46,8 @@ PY_SUFFIXES: tuple[str, ...] = (".py",)
 # its stamp, so its content hash is checked too.
 RACY_WINDOW_NS = 2_000_000_000
 
-# What a `git` subprocess can raise before it returns: OSError (git missing,
-# cwd gone) or SubprocessError (a timeout).
+# What a `git` subprocess can raise before it returns: OSError (git missing, or
+# a cwd that is gone) or SubprocessError (a timeout).
 GIT_ERRORS: tuple[type[Exception], ...] = (OSError, subprocess.SubprocessError)
 GIT_TIMEOUT_S = 30
 # What `ast.parse` raises for source it cannot turn into a tree: bad syntax, a
@@ -68,6 +70,58 @@ def git_environment(overrides: Mapping[str, str] | None = None) -> dict[str, str
     clone is also treated as limited history (``git_history.history_state``).
     """
     return {**os.environ, **(overrides or {}), "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1"}
+
+
+def spawn_git(
+    directory: Path,
+    *args: str,
+    env: Mapping[str, str] | None = None,
+    stdin: bytes | None = None,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """``git`` in ``directory``, in ``git_environment(env)``, its output captured; raises ``GIT_ERRORS``.
+
+    Called so that Python starts it with ``posix_spawn``: the program by its path, ``-C`` for ``cwd``
+    and descriptors left open. A forked child has to be scheduled before its parent goes on, which cost
+    a hook seconds on a busy machine. Python's own descriptors are not inherited, and the ones the
+    process was started with are marked so at entry (``keep_descriptors_from_children``); macOS makes
+    a new pipe so only just after creating it, so a git started in that moment may hold one too.
+    """
+
+    def run(program: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [program, "-C", str(directory), *args],
+            env=git_environment(env),
+            input=stdin,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            creationflags=GIT_CREATIONFLAGS,
+            # On Windows a process started at the same time would inherit this one's pipes.
+            close_fds=os.name == "nt",
+        )
+
+    found = shutil.which("git")
+    if found is not None:
+        # An executable file first on PATH may still not start, as a script without `#!`; the bare
+        # name goes on to the next git on PATH.
+        with suppress(OSError):
+            return run(found)
+    return run("git")
+
+
+def keep_descriptors_from_children() -> None:
+    """Mark what this process was started with above standard error as not for its children: a daemon
+    git starts would hold a caller's pipe open.
+    """
+    try:
+        names = [entry.name for entry in Path("/dev/fd").iterdir()]
+    except OSError:
+        return
+    for name in names:
+        if int(name) > 2:
+            with suppress(OSError):
+                os.set_inheritable(int(name), False)  # noqa: FBT003 -- os takes it by position only
 
 
 _TEST_DIR_SEGMENTS = frozenset({"__tests__", "__mocks__", "test", "tests", "e2e"})

@@ -1098,19 +1098,21 @@ class RouteInputs:
     """What the docs check's route rows are stored under, taken before a build
     and compared after it: ``route_inputs_digest`` of a backend walk's files
     (None when the walk failed or a source cannot be read), the walk's stamps,
-    and whether one of them was too recent to trust. Equal digests alone do not
+    and each file whose stamp was too recent to trust, with the digest of its
+    bytes. Those files age, so they take no part in equality. Equal digests alone do not
     show the build read those bytes: a file edited and put back while the model
     was built has the same content and another stamp.
     """
 
     digest: str | None
     stamps: str
-    racy: bool
+    racy: tuple[tuple[str, str | None], ...] = field(compare=False)
 
     @classmethod
     def of(cls, repo_root: Path, backend: BackendConfig, walk: SourceWalk, now: int) -> RouteInputs:
         digest = None if walk.problems else route_inputs_digest(repo_root, backend, walk.files)
-        return cls(digest, walk.stamps(), bool(walk.racy_paths(repo_root, now)))
+        racy = tuple((str(path), _file_digest(path)) for path in walk.racy_paths(repo_root, now))
+        return cls(digest, walk.stamps(), racy)
 
 
 def route_inputs(repo_root: Path, backend: BackendConfig, visible: AbstractSet[str], now: int) -> RouteInputs:
@@ -2559,7 +2561,7 @@ class AnalysisRuntime:
             return self._doc_di_from[1]
         rows, storable = doc_di_rows(self.repo_root, di)
         self._doc_di_from = (di, rows)
-        if before is None or before.digest is None or not storable or before.racy:
+        if before is None or before.digest is None or not storable or not self._model_read(before.racy):
             return rows
         # The key's digest holds the config: the build reads it again and may have met a newer one.
         after = self._backend_fingerprint("di_map", config, visible)
@@ -2571,6 +2573,22 @@ class AnalysisRuntime:
         ):
             self._store.put(DOC_DI_ROWS, before.digest, rows)
         return rows
+
+    def _model_read(self, files: tuple[tuple[str, str | None], ...]) -> bool:
+        """Whether the model of the DI result holds each of ``files`` as a module parsed from the bytes
+        of that digest. A stamp too recent to trust cannot show which bytes a build read; this does.
+        """
+        if not files:
+            return True
+        from stack_intel.py_sources import PySources
+        from stack_intel.router_facts import CachedModule
+
+        sources = getattr(self._di_model, "sources", None)
+        if not isinstance(sources, PySources):
+            return False
+
+        read = {str(m.path): m.record.digest for m in sources.modules.values() if isinstance(m, CachedModule)}
+        return all(digest is not None and read.get(path) == digest for path, digest in files)
 
     def _captured_doc_di(self, config: Config, files: RepoFiles) -> Mapping[str, list[Any]]:
         """`_doc_di`'s lists from the captured route table. A capture file git does not track is no table:

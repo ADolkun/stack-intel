@@ -291,6 +291,10 @@ def unstaged_changes(repo_root: Path, config: Config) -> bool:
     return any(relevance.relevant(change) for change in changes or ())
 
 
+def _base_routes_unavailable(why: str) -> dict[str, Any]:
+    return _note("base_routes_unavailable", f"{why}, so a failing route mention is broken only as new text")
+
+
 def _note(kind: str, message: str, file: str | None = None) -> dict[str, Any]:
     return {"kind": kind, "file": file, "message": message}
 
@@ -487,12 +491,19 @@ class _Analysis:
     @functools.cached_property
     def base_routes(self) -> BaseRoutes | None:
         """The routes the app served at the base; None when they cannot be read."""
-        from stack_intel.doc_impact_facts import base_routes
+        from stack_intel.doc_impact_facts import BaseBuildError, base_routes
 
         backend = self.config.backend
         if backend is None or backend.source == "capture":
             return None
-        return base_routes(self.repo_root, backend, self.scope.base or "", self.head.backend_at(backend))
+        error = ""
+        try:
+            found = base_routes(self.repo_root, backend, self.scope.base or "", self.head.backend_at(backend))
+        except BaseBuildError as exc:
+            found, error = None, f" ({type(exc.__cause__).__name__})"
+        if found is None:
+            self.limitations.append(_base_routes_unavailable(f"the routes at the base could not be analyzed{error}"))
+        return found
 
     def unnamed_served(self, delta: CodeDelta) -> list[tuple[str, str]]:
         """``(method, path)`` of the base routes of the handlers ``_unnamed_routes`` gives: their words are
@@ -529,7 +540,8 @@ class _Analysis:
             self._note_captured_routes(self._captured_stale())
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
         focus = self._focus(docs, source, lines) if self.focused else None
-        impacts = self._classify(candidates, docs, lines, delta, changed, focus)
+        own = [d for d in changed if _intersects(d.own, lines.get(d.file, ()))]
+        impacts = self._classify(candidates, docs, lines, delta, own, focus)
         if self.broken_only:
             impacts = [impact for impact in impacts if impact.cls == "broken"]
         return ImpactReport(kind, self.scope.base, tuple(impacts), tuple(self.limitations))
@@ -1065,11 +1077,15 @@ class _Classifier:
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
+        from stack_intel.doc_rules import STAGE as DOCS_STAGE
+
         report = self.result.report
+        # What a doc could not be read for hides no route.
+        apart = {*route_judgement.FRONTEND_STAGES, DOCS_STAGE}
         found = (
             {"kind": p.kind, "file": p.file, "line": p.line, "message": p.message}
             for p in report.problems
-            if p.category is not None and p.stage not in route_judgement.FRONTEND_STAGES
+            if p.category is not None and p.stage not in apart
         )
         return [gap for gap in (*report.route_limitations, *found) if problems.may_hide_routes(gap)]
 
@@ -1351,15 +1367,14 @@ class _Classifier:
             found = self.analysis.base_routes
             if found is not None:
                 self._base_gaps = found.gaps
-            if found is None:
-                message = (
-                    "the routes come from a captured table, which is not read at the base, so a failing route "
-                    "mention is broken only as new text"
+            # A backend that was read says for itself what it could not do.
+            if found is None and (backend is None or captured):
+                why = (
+                    "the routes come from a captured table, which is not read at the base"
                     if captured
-                    else "the routes at the base could not be analyzed, so a failing route mention is broken only "
-                    "as new text"
+                    else "the routes at the base could not be analyzed"
                 )
-                self.analysis.limitations.append(_note("base_routes_unavailable", message))
+                self.analysis.limitations.append(_base_routes_unavailable(why))
             prefixes = self.result.report.config.route_prefixes
             rows = (
                 (method, backend_route_segments(path), path, file, handler)
@@ -1417,7 +1432,7 @@ class _Classifier:
                 file, _, number = loc.rpartition(":")
                 if not number.isdigit() or file not in self.delta.head:
                     continue
-                definition = next((d for d in self.delta.head[file] if int(number) in d.header), None)
+                definition = next((d for d in self.delta.head[file] if int(number) in d.own), None)
                 if definition is None:
                     continue
                 before = next((d for d in self.delta.base.get(file, ()) if d.key == definition.key), None)
@@ -1452,7 +1467,7 @@ class _Classifier:
                 continue
             at = int(number)
             for definition in self.changed:
-                if definition.file != file or at not in definition.header:
+                if definition.file != file or at not in definition.own:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)

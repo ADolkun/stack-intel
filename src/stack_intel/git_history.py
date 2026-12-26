@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -34,7 +35,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment, spawn_git
 
 _GIT_TIMEOUT_S = 10
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
@@ -93,15 +94,7 @@ def git_bytes(
     if limit is not None and limit <= 0:
         return None, b""
     try:
-        out = subprocess.run(
-            ["git", "-C", str(repo_root), *args],
-            env=git_environment(_OVERRIDES),
-            capture_output=True,
-            input=stdin,
-            timeout=limit,
-            check=False,
-            creationflags=GIT_CREATIONFLAGS,
-        )
+        out = spawn_git(repo_root, *args, env=_OVERRIDES, stdin=stdin, timeout=limit)
     except GIT_ERRORS:
         return None, b""
     return out.returncode, out.stdout
@@ -312,6 +305,48 @@ def uncommitted_deletions(repo_root: Path) -> RemovedPaths:
     return RemovedPaths(frozenset(name.decode("utf-8", "replace") for name in out.split(b"\0") if name))
 
 
+def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
+    """The renames staged against ``HEAD``, by old path; ``sha`` is empty, no commit has them yet. A pair of
+    identical files is left out when another removed or added file has the same content, since git then
+    pairs them by chance. Empty where git did not answer.
+    """
+    code, out = git_bytes(
+        repo_root,
+        "diff-index",
+        "--cached",
+        "--raw",
+        "-M",
+        "--no-rename-empty",
+        "--diff-filter=ADR",
+        "--relative",
+        "--ignore-submodules=dirty",
+        "-z",
+        "HEAD",
+        "--",
+        timeout=REMOVED_PATHS_TIMEOUT_S,
+    )
+    fields = iter(out.decode("utf-8", "replace").split("\0") if code == 0 else [])
+    pairs: list[tuple[str, str, str, str, int]] = []
+    removed: Counter[str] = Counter()
+    added: Counter[str] = Counter()
+    for header in filter(None, fields):
+        *_, before, after, status = header.split()
+        path = next(fields)
+        if status != "A":
+            removed[before] += 1
+        if status != "D":
+            added[after] += 1
+        if status.startswith("R"):
+            pairs.append((path, next(fields), before, after, int(status[1:])))
+    renames: dict[str, Rename] = {}
+    for old, new, before, after, similarity in pairs:
+        # git scores a file whose lines were only reordered as identical.
+        score = IDENTICAL - 1 if similarity == IDENTICAL and before != after else similarity
+        if score < IDENTICAL or (removed[before] == 1 and added[before] == 1):
+            renames[old] = Rename(old, new, "", score)
+    return renames
+
+
 def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:
     code, out = git_bytes(repo_root, "rev-list", "--count", f"--max-count={limit + 1}", "HEAD", timeout=timeout)
     if code != 0 or not out.strip().isdigit():
@@ -450,7 +485,7 @@ RENAME_HOPS = 5
 
 @dataclass(frozen=True)
 class Rename:
-    """``old`` became ``new`` in commit ``sha``; ``similarity`` is git's percentage
+    """``old`` became ``new`` in commit ``sha``, empty for a staged rename; ``similarity`` is git's percentage
     (100: identical content, else the file may be an unrelated one that took its place).
     """
 

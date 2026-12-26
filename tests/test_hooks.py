@@ -737,25 +737,63 @@ def test_debug_prints_the_error_to_stderr(
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads thread signal masks from /proc")
-def test_sigterm_can_reach_only_the_main_thread_of_a_hook_run(tmp_path: Path) -> None:
+def test_sigterm_can_reach_only_the_thread_that_works_in_a_hook_run(tmp_path: Path) -> None:
     out = tmp_path / "masks"
     script = (
         "import os, signal, sys, threading\n"
         "from stack_intel import hooks\n"
         "def work():\n"
-        "    masks = []\n"
+        "    working, others = [], []\n"
         "    for tid in os.listdir('/proc/self/task'):\n"
-        "        if int(tid) == threading.get_native_id():\n"
-        "            continue\n"
         "        with open(f'/proc/self/task/{tid}/status') as status:\n"
         "            blocked = next(line for line in status if line.startswith('SigBlk:')).split()[1]\n"
-        "        masks.append(str(int(blocked, 16) >> (signal.SIGTERM - 1) & 1))\n"
+        "        held = str(int(blocked, 16) >> (signal.SIGTERM - 1) & 1)\n"
+        "        (working if int(tid) == threading.get_native_id() else others).append(held)\n"
         "    with open(sys.argv[1], 'w') as f:\n"
-        "        f.write(','.join(masks))\n"
+        "        f.write(','.join(working) + ' ' + ','.join(others))\n"
         "hooks._watch(5, work)\n"
     )
     subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=30)
-    assert out.read_text(encoding="utf-8") == "1"
+    # The thread that waits for the work and the one on the lifeline hold it back.
+    assert out.read_text(encoding="utf-8") == "0 1,1"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_hook_run_works_without_collecting_and_as_awaited(tmp_path: Path) -> None:
+    out = tmp_path / "run"
+    script = (
+        "import ctypes, gc, sys\n"
+        "from stack_intel import hooks\n"
+        "def work():\n"
+        "    awaited = ctypes.CDLL(None).qos_class_self() if sys.platform == 'darwin' else 0x19\n"
+        "    with open(sys.argv[1], 'w') as f:\n"
+        "        f.write(f'{gc.isenabled()} {awaited:#x}')\n"
+        "hooks._watch(600, work)\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=BUDGET_S)
+    assert out.read_text(encoding="utf-8") == "False 0x19"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_sigterm_held_back_by_a_reply_ends_the_run_once_the_reply_is_done(tmp_path: Path) -> None:
+    out = tmp_path / "steps"
+    script = (
+        "import os, signal, sys, time\n"
+        "from stack_intel import hooks\n"
+        "def note(step):\n"
+        "    with open(sys.argv[1], 'a') as f:\n"
+        "        f.write(step + '\\n')\n"
+        "def work():\n"
+        "    with hooks._uninterrupted():\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "        time.sleep(0.2)\n"
+        "        note('replied')\n"
+        "    time.sleep(60)\n"
+        "    note('went on')\n"
+        "hooks._watch(600, work)\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=BUDGET_S)
+    assert out.read_text(encoding="utf-8") == "replied\n"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
@@ -902,7 +940,7 @@ def test_a_run_and_what_it_starts_block_only_the_signals_the_hook_was_started_wi
     out = tmp_path / "masks"
     mask = "sorted(s.name for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))"
     child = f"import signal; print({mask})"
-    # The masks of the run's main thread, of a thread it starts (git runs on one), and of a process it starts.
+    # The masks of the thread that works, of a thread it starts (git runs on one), and of a process it starts.
     script = (
         "import signal, subprocess, sys, threading\n"
         "from stack_intel import hooks\n"
