@@ -537,7 +537,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `read_failed` | content_lost | a file could not be read |
 | `decode_failed` | content_lost | a file's bytes could not be decoded as text |
 | `parse_failed` | content_lost | a file could not be parsed (`likely_cause` names an interpreter that is too old); for TypeScript, the parser itself failed (for example a stack overflow on very deep nesting), which is not the same as a syntax error |
-| `analysis_failed` | content_lost | an unexpected error stopped the analysis of one file; the `step` says which (`analyze module`, `extract facts`, `extract calls`, `index symbols`) |
+| `analysis_failed` | content_lost | an unexpected error stopped the analysis of one file; the `step` says which (`analyze module`, `resolve link`, `extract facts`, `extract calls`, `index symbols`) |
 | `unresolved_app` | resolver | the configured app (`module:attribute`) did not resolve to exactly one FastAPI app, so no route is live; also the result of an app written as `module:factory()`, which is not analysed yet; its fix names what works: bind the factory's app at module level (`app = create_app()`) and point `app` at that name, or set `source = "capture"` and `lock` |
 | `docs_scope_empty` | resolver | `[docs] scope` names files and matches none, so the full docs check checked no doc |
 | `routes_capture_absent` | resolver | with `[backend] source = "capture"`, the full docs check found no captured route table in the commit (the capture file is missing, has no table, or git does not track it), so no route mention was checked; it replaces that check's `routes_capture_stale` limitation and carries its fix. `doc-check --files`, the hooks and the tools keep the limitation |

@@ -20,7 +20,7 @@ from doc_config import FAKE_ROOT, LAYOUT, config_text, doc_config
 from fake_repo_files import FakeRepoFiles
 from fixture_repo import hermetic_git
 
-from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, problems
+from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, problems
 from stack_intel.code_paths import FileStamp
 from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
@@ -5069,6 +5069,27 @@ def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
+    "markdown",
+    ["[gone](missing-page)\n[gone too](other-page)", "See [`vanished_thing()`](missing-page)."],
+    ids=["link", "span-in-a-link"],
+)
+def test_a_link_the_site_reading_fails_on_is_a_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(doc_sites.Site, "resolve", failing)
+    files = {"docs/.vitepress/config.ts": "export default { cleanUrls: true };\n", "docs/a.md": markdown + "\n"}
+
+    report = build(tmp_path, files)
+
+    assert [(p.kind, p.step, p.file, p.exception) for p in report.problems if p.is_diagnostic] == [
+        ("analysis_failed", "resolve link", "docs/a.md", "TypeError")
+    ]
+
+
+@pytest.mark.parametrize(
     ("doc", "href", "status"),
     [
         pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "ok", id="skill"),
@@ -5106,4 +5127,48 @@ def test_a_link_through_a_folder_the_agent_fills_in(tmp_path: Path, doc: str, hr
     }
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
     report = build(tmp_path, files | {doc: f"[x]({href})\n"}, cfg=config)
+    assert [r.status for r in report.references() if r.kind == "link"] == [status]
+
+
+_LISTED = {"name": "m", "plugins": [{"name": "n", "source": "./plugins/n"}]}
+
+
+@pytest.mark.parametrize(
+    ("marketplace", "doc", "href", "status"),
+    [
+        pytest.param(_LISTED, "plugins/n/SKILL.md", "scripts/n.sh", "ok", id="listed"),
+        pytest.param(_LISTED, "plugins/n/SKILL.md", "gone.sh", "missing", id="listed-gone"),
+        pytest.param(_LISTED, "plugins/n/commands/c.md", "scripts/n.sh", "ok", id="listed-command"),
+        pytest.param(
+            {"metadata": {"pluginRoot": "./plugins"}, "plugins": [{"source": "n"}]},
+            "plugins/n/SKILL.md",
+            "scripts/n.sh",
+            "ok",
+            id="bare-name",
+        ),
+        pytest.param({"plugins": [{"source": "./other"}]}, "plugins/n/SKILL.md", "outer.sh", "ok", id="not-listed"),
+        pytest.param({"plugins": [{"source": "n"}]}, "plugins/n/SKILL.md", "outer.sh", "ok", id="bare-without-root"),
+        pytest.param(
+            {"plugins": [{"source": {"source": "github", "repo": "a/n"}}]},
+            "plugins/n/SKILL.md",
+            "outer.sh",
+            "ok",
+            id="from-elsewhere",
+        ),
+        pytest.param("{", "plugins/n/SKILL.md", "outer.sh", "ok", id="unreadable"),
+        pytest.param({"plugins": {"source": "./plugins/n"}}, "plugins/n/SKILL.md", "outer.sh", "ok", id="not-a-list"),
+    ],
+)
+def test_a_plugin_only_a_marketplace_declares_is_read_from_its_source(
+    tmp_path: Path, marketplace: object, doc: str, href: str, status: str
+) -> None:
+    files = {
+        ".claude-plugin/plugin.json": '{"name": "outer"}\n',
+        ".claude-plugin/marketplace.json": marketplace if isinstance(marketplace, str) else json.dumps(marketplace),
+        "outer.sh": "true\n",
+        "plugins/n/scripts/n.sh": "true\n",
+        doc: "[x](${CLAUDE_PLUGIN_ROOT}/" + href + ")\n",
+    }
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
+    report = build(tmp_path, files, cfg=config)
     assert [r.status for r in report.references() if r.kind == "link"] == [status]

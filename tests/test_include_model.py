@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from stack_intel import include_model
+from stack_intel import include_model, router_graph, toolchain_pins
 
 LOCK = "backend/uv.lock"
 
@@ -18,8 +18,12 @@ def _lock(root: Path, body: str) -> Path:
     return root
 
 
+def _locked(name: str, *versions: str) -> str:
+    return "version = 1\n" + "".join(f'\n[[package]]\nname = "{name}"\nversion = "{v}"\n' for v in versions)
+
+
 def _fastapi(*versions: str) -> str:
-    return "version = 1\n" + "".join(f'\n[[package]]\nname = "fastapi"\nversion = "{v}"\n' for v in versions)
+    return _locked("fastapi", *versions)
 
 
 @pytest.mark.parametrize(
@@ -98,3 +102,30 @@ def test_without_a_configured_lock_the_model_is_unknown(tmp_path: Path) -> None:
     model = include_model.read(tmp_path, None)
     assert (model.kind, model.fastapi_version, model.source) == ("unknown", None, None)
     assert model.reason == "no lockfile is configured"
+
+
+@pytest.mark.parametrize(
+    ("body", "versions"),
+    [
+        (_locked("starlette", "1.10.0"), ("1.10.0",)),
+        (_locked("starlette", "1.11.2", "0.49.3"), ("0.49.3", "1.11.2")),
+        (_fastapi("0.143.0"), ()),
+        ("not toml [", ()),
+    ],
+    ids=["one", "forked", "absent", "unreadable"],
+)
+def test_the_starlette_versions_a_lock_holds(tmp_path: Path, body: str, versions: tuple[str, ...]) -> None:
+    root = _lock(tmp_path, body)
+
+    assert toolchain_pins.locked_starlettes(root / LOCK, root) == versions
+
+
+def test_the_built_model_holds_the_locked_starlette(tmp_path: Path) -> None:
+    root = _lock(tmp_path, _locked("starlette", "1.11.2"))
+    package = root / "backend/pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "main.py").write_text("from fastapi import FastAPI\n\napp = FastAPI()\n")
+    model = router_graph.build_backend_model(root / "backend", "pkg", "pkg.main:app", root, lock=LOCK)
+
+    assert model.starlette == ("1.11.2",)
