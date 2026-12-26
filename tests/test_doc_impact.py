@@ -2986,6 +2986,38 @@ def test_a_git_hook_of_a_linked_worktree_reads_a_subfolder(
     assert "app/rules.py was renamed to app/limits.py" in out, out
 
 
+@pytest.mark.parametrize("checkout", ["main", "linked"])
+def test_a_superproject_s_hook_checks_its_submodule(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], checkout: str
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    _put(library, "app/rules.py", "def helper():\n    return 1\n")
+    _put(library, "docs/a.md", "See `app/rules.py` and `app/gone.py`.\n")
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _commit(repo, "a submodule")
+    top = repo
+    if checkout == "linked":
+        top = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-q", str(top), "-b", "other")
+        _git(top, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+    argv = ["doc-check", "--repo-root", str(top / "vendor")]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # What git exports to the superproject's pre-commit hook: its index, and in a linked worktree its git directory.
+    git_dir = _git(top, "rev-parse", "--absolute-git-dir")
+    if checkout == "linked":
+        monkeypatch.setenv("GIT_DIR", git_dir)
+    monkeypatch.setenv("GIT_INDEX_FILE", f"{git_dir}/index")
+    monkeypatch.chdir(top)
+
+    inside = (cli.main(argv), *capsys.readouterr())
+
+    assert outside[0] == 1, outside
+    assert inside == outside
+    assert os.environ["GIT_INDEX_FILE"] == f"{git_dir}/index"
+
+
 def test_a_removed_current_folder_is_no_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
