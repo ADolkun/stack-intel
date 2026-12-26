@@ -774,6 +774,28 @@ def test_a_hook_run_works_without_collecting_and_as_awaited(tmp_path: Path) -> N
     assert out.read_text(encoding="utf-8") == "False 0x19"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_sigterm_held_back_by_a_reply_ends_the_run_once_the_reply_is_done(tmp_path: Path) -> None:
+    out = tmp_path / "steps"
+    script = (
+        "import os, signal, sys, time\n"
+        "from stack_intel import hooks\n"
+        "def note(step):\n"
+        "    with open(sys.argv[1], 'a') as f:\n"
+        "        f.write(step + '\\n')\n"
+        "def work():\n"
+        "    with hooks._uninterrupted():\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "        time.sleep(0.2)\n"
+        "        note('replied')\n"
+        "    time.sleep(60)\n"
+        "    note('went on')\n"
+        "hooks._watch(600, work)\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=BUDGET_S)
+    assert out.read_text(encoding="utf-8") == "replied\n"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
 def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(repo: Path, tmp_path: Path) -> None:
     bin_dir = tmp_path / "fake-bin"
@@ -918,7 +940,7 @@ def test_a_run_and_what_it_starts_block_only_the_signals_the_hook_was_started_wi
     out = tmp_path / "masks"
     mask = "sorted(s.name for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))"
     child = f"import signal; print({mask})"
-    # The masks of the run's main thread, of a thread it starts (git runs on one), and of a process it starts.
+    # The masks of the thread that works, of a thread it starts (git runs on one), and of a process it starts.
     script = (
         "import signal, subprocess, sys, threading\n"
         "from stack_intel import hooks\n"
