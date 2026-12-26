@@ -403,6 +403,30 @@ def test_a_route_passes_only_where_its_endpoint_is_defined_or_registered(
             assert accepted == {live.line}, live.path
 
 
+def test_handler_locations_reads_a_module_once_however_many_routes_it_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    handlers = "".join(f"def h{n}():\n    return {n}\n\n\napp.add_api_route('/r{n}', h{n})\n" for n in range(20))
+    unread = "\n\nclass Held:\n    def __call__(self):\n        return 1\n\n\napp.add_api_route('/held', Held())\n"
+    source = "from fastapi import FastAPI\n\napp = FastAPI()\n" + handlers + unread
+    write(root / "backend" / "service_backend" / "main.py", source)
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+    assert len(subject.model.routes) == 21
+    assert any(found.handler_id.startswith("unresolved:") for found in subject.model.routes)
+    split: list[str] = []
+    read_lines = subject.read_lines
+    monkeypatch.setattr(subject, "read_lines", lambda rel: split.append(rel) or read_lines(rel))
+    parse = code_paths.parse_python
+    parsed: list[str] = []
+    monkeypatch.setattr(code_paths, "parse_python", lambda source: parsed.append(source) or parse(source))
+    assert verify.check_handler_locations(subject).rows == []
+    assert (len(parsed), len(split)) == (1, 1)
+
+
 TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"
 
 
