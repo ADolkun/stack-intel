@@ -175,10 +175,37 @@ def _doc_refs_mentions(result: doc_queries.DocRefs, budget: int | None) -> list[
     assert rows is not None
     if not rows.total:
         return [f"No doc mentions {result.query_text}."]
+    if result.symbol_docs is not None and result.symbol_docs.total:
+        return _doc_refs_file(result, rows, result.symbol_docs, budget)
     shown = fit_rows([_doc_ref_line(row) for row in rows.items], budget)
     lines = [f"{rows.total} mention(s) of {result.query_text} in {result.doc_count} doc(s):", *shown]
     if len(shown) < rows.total:
         lines.append(omitted_note(len(shown), rows.total, "mentions", "  ", narrow_with=_NARROW))
+    return lines
+
+
+def _doc_refs_file(
+    result: doc_queries.DocRefs,
+    rows: Page[doc_queries.MentionRow],
+    symbols: Page[doc_queries.SymbolDocRow],
+    budget: int | None,
+) -> list[str]:
+    """The mentions of the file and its routes as rows, those of its symbols as a count per doc."""
+    share = budget // 2 if budget else budget
+    total = rows.total - result.symbol_count
+    own = [row for row in rows.items if row["kind"] != "symbol"]
+    lines = [f"No doc names {result.query_text} or a route in it."]
+    if total:
+        shown = fit_rows([_doc_ref_line(row) for row in own], share)
+        docs = f"{total} mention(s) of {result.query_text} or a route in it:"
+        lines = [docs, *shown]
+        if len(shown) < total:
+            lines.append(omitted_note(len(shown), total, "mentions", "  ", narrow_with=_NARROW))
+    lines += ["", "Mentions of its symbols, by doc (kind='symbol' lists them):"]
+    counts = fit_rows([f"  {row['file']}  {row['count']}, first at line {row['line']}" for row in symbols.items], share)
+    lines += counts
+    if len(counts) < symbols.total:
+        lines.append(omitted_note(len(counts), symbols.total, "docs", "  ", narrow_with=_NARROW))
     return lines
 
 
@@ -222,6 +249,7 @@ def doc_refs(result: doc_queries.DocRefs, *, budget: int | None = None) -> Body:
         **_page_fields("definition", result.definitions),
         **_page_fields("mention", result.mentions),
         "doc_count": result.doc_count,
+        **_page_fields("symbol_doc", result.symbol_docs),
         **_page_fields("link", result.links),
         **_page_fields("reference", result.references),
         **_page_fields("inbound", result.inbound, plural="inbound"),
@@ -231,7 +259,14 @@ def doc_refs(result: doc_queries.DocRefs, *, budget: int | None = None) -> Body:
         "ambiguous": result.ambiguous,
         "owners": result.owners,
     }
-    pages = (result.definitions, result.mentions, result.links, result.references, result.inbound)
+    pages = (
+        result.definitions,
+        result.mentions,
+        result.symbol_docs,
+        result.links,
+        result.references,
+        result.inbound,
+    )
     payload["omitted"] = sum(p.omitted for p in pages if p is not None)
     # Most of a lookup's limitations are the docs check's own, which
     # status does not list.

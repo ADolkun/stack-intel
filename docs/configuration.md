@@ -431,7 +431,7 @@ reason = "served by the gateway, not by this backend"
 
 ## `[agents]`
 
-Optional. The agent instruction files at their conventional locations are checked without it, their references too, whether or not the config has `[docs]`; the table only adds to that. See [Agent instruction files](docs-check.md#agent-instruction-files).
+Optional. The agent instruction files at their conventional locations are checked without it, their references too, whether or not the config has `[docs]`; the table only adds to that. See [Agent instruction files](docs-check.md#agent-instruction-files). Where a build writes those files from a source folder of its own, such as `.claude/agent-src/`, the written files are checked; to check the links and references of the source too, add it to [`[docs] scope`](#docs) (`".claude/agent-src/**/*.md"`).
 
 | Key | Meaning |
 | --- | --- |

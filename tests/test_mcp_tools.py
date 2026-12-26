@@ -2121,7 +2121,7 @@ def test_doc_refs_refuses_an_unknown_argument(docs: SimpleNamespace) -> None:
     assert result.is_error is True
     payload = j(_text(result))
     assert (payload["error"], payload["argument"]) == ("invalid_argument", "broken_only")
-    assert set(payload["allowed"]) == {"file", "route", "symbol", "doc", "limit", "output_format"}
+    assert set(payload["allowed"]) == {"file", "route", "symbol", "doc", "kind", "limit", "output_format"}
     assert docs.fakes.calls == {}
 
 

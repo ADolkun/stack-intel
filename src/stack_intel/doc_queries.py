@@ -280,6 +280,14 @@ class MentionRow(TypedDict):
     ambiguous: bool | None
 
 
+class SymbolDocRow(TypedDict):
+    """A doc's mentions of the symbols a file defines: how many, and the first line."""
+
+    file: str
+    count: int
+    line: int
+
+
 class InboundRow(TypedDict):
     file: str
     line: int
@@ -290,7 +298,9 @@ class DocRefs:
     """`doc_refs` over a `doc_refs.DocReport`.
 
     ``kind`` is the query kind (file, route, symbol or doc) and ``value`` the
-    query as normalized (``method`` only for routes). Lists a kind does not
+    query as normalized (``method`` only for routes). ``symbol_docs`` (file
+    queries without a kind filter) counts the symbol mentions among
+    ``mentions`` by doc. Lists a kind does not
     use are None: ``definitions`` for route and symbol queries, ``mentions``
     and ``doc_count`` for file, route and symbol queries, ``links``,
     ``references``, ``inbound``, ``checks``, ``in_scope`` and ``reachable``
@@ -312,6 +322,8 @@ class DocRefs:
     definitions: Page[Definition] | None = None
     mentions: Page[MentionRow] | None = None
     doc_count: int | None = None
+    symbol_docs: Page[SymbolDocRow] | None = None
+    symbol_count: int = 0
     links: Page[MentionRow] | None = None
     references: Page[MentionRow] | None = None
     inbound: Page[InboundRow] | None = None
@@ -526,9 +538,10 @@ def doc_refs_lookup(
     symbol: str | None = None,
     doc: str | None = None,
     limit: int | None,
+    kind: str | None = None,
     frontend_problems: Iterable[Any] = (),
 ) -> DocRefs:
-    """``report`` is a `doc_refs.DocReport`. Exactly one of ``file``
+    """``report`` is a `doc_refs.DocReport`. ``kind`` narrows a file query to one kind of mention. Exactly one of ``file``
     (repository-relative, need not exist), ``route`` (``METHOD /path`` or
     ``/path``), ``symbol`` or ``doc`` is given; the tool validates them first.
     ``frontend_problems`` join the analysis of a lookup that needs frontend
@@ -555,6 +568,7 @@ def doc_refs_lookup(
     owners: list[str] | None = None
     not_analyzed: str | None = None
     rows: list[MentionRow] = []
+    symbol_docs: Page[SymbolDocRow] | None = None
     refs = sorted(report.references(), key=_ref_order)
     config = report.config
     if file is not None:
@@ -564,8 +578,12 @@ def doc_refs_lookup(
         )
         for ref in refs:
             hit, ambiguous = _file_mention(ref, file, nonlocal_defs)
-            if hit:
+            if hit and kind in (None, ref.kind):
                 rows.append(_ref_row(ref, reference_message, ambiguous=ambiguous))
+        # What names the file itself comes before its routes, and both before its symbols.
+        rows.sort(key=lambda row: (row["kind"] == "symbol", row["kind"] == "route"))
+        if kind is None:
+            symbol_docs = page(_symbol_docs(rows), limit)
     elif route is not None:
         parsed = parse_doc_route(route)
         if parsed is None:
@@ -607,10 +625,21 @@ def doc_refs_lookup(
         definitions=None if definitions is None else page(definitions, limit),
         mentions=page(rows, limit),
         doc_count=len({row["file"] for row in rows}),
+        symbol_docs=symbol_docs,
+        symbol_count=sum(row["kind"] == "symbol" for row in rows),
         ambiguous=None if owners is None else len(owners) > 1,
         owners=owners,
         not_analyzed=not_analyzed,
     )
+
+
+def _symbol_docs(rows: Iterable[MentionRow]) -> list[SymbolDocRow]:
+    found: dict[str, SymbolDocRow] = {}
+    for row in rows:
+        if row["kind"] == "symbol":
+            entry = found.setdefault(row["file"], {"file": row["file"], "count": 0, "line": row["line"]})
+            entry["count"] += 1
+    return list(found.values())
 
 
 def _doc_lookup(

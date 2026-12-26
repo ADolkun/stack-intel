@@ -638,8 +638,8 @@ def test_the_doc_refs_tool_takes_agent_names(tmp_path: Path, monkeypatch: pytest
     root = repo(tmp_path, DOCS, {"AGENTS.md": text, **files})
     monkeypatch.setattr(tool_answers, "runtime", make_runtime(root, FakeAnalyzers(), code_files=[]))
 
-    def answer(**query: str) -> tuple[list[str], list[str]]:
-        body = json.loads(tool_answers.doc_refs(**query, limit=None, output_format="json"))
+    def answer(file: str | None = None, symbol: str | None = None) -> tuple[list[str], list[str]]:
+        body = json.loads(tool_answers.doc_refs(file=file, symbol=symbol, limit=None, output_format="json"))
         assert "error" not in body, body
         return [f"{d['file']}:{d['line']}" for d in body["definitions"] or []], [m["text"] for m in body["mentions"]]
 
