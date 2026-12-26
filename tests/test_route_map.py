@@ -6520,6 +6520,41 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
     ]
 
 
+_OVERRIDDEN = (
+    'import { requestJson } from "../lib/api";\n'
+    "class Resource {\n"
+    '  path() { return "/api/other"; }\n'
+    '  verb() { return "GET"; }\n'
+    "  save() { return requestJson(this.path(), { method: this.verb() }); }\n"
+    '  read() { return requestJson("/api/read", { method: this.verb() }); }\n'
+    "}\n"
+    "class Items extends Resource {\n"
+    '  path() { return "/api/items"; }\n'
+    '  verb() { return "PUT"; }\n'
+    "}\n"
+    "new Items().save();\n"
+)
+
+
+def test_a_url_or_method_from_an_overridden_method_is_not_the_base_class_value(scan_tree: Callable[..., Scan]) -> None:
+    tree = {
+        "lib/api.ts": "export function requestJson(url: string, init?: RequestInit) { return fetch(url, init); }\n",
+        "src/use.ts": _OVERRIDDEN,
+    }
+    scan = scan_tree(
+        tree,
+        replace(
+            FRONTEND,
+            tsconfig=None,
+            clients=(
+                ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1),
+            ),
+        ),
+    )
+    assert [(c["line"], c["method"], render(c["urls"][0])) for c in scan.calls] == [(6, "UNKNOWN", "/api/read")]
+    assert "unresolved_frontend_path" in [p.kind for p in scan.problems]
+
+
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
     api = (
         "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"

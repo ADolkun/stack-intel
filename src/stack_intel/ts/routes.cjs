@@ -11737,6 +11737,8 @@ class RoutesAnalyzer {
     }
     const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
     if (written && this.functionOfDecl(decl)) return this.hole(call, written);
+    // Another value may run in the method's place, so what this one returns is not what the call gives.
+    if (!this.ts.isIdentifier(callee) && (await this.overridesAt(callee, decl)).length > 0) return this.hole(call);
     return await this.evalFunctionCall(call, decl, env, ctx, depth);
   }
 
