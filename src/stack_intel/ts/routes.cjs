@@ -304,7 +304,8 @@ async function run(ts, request) {
   // so such a path stays out of the program (collectSources reports it).
   const readable = req.files.filter((f) => isWellFormed(f.path));
   // The program orders by its files the declarations of one name: a global two scripts declare, a union's member.
-  const { compiler, configReads } = await openCompiler(ts, { ...req, files: [...readable].sort(byPath) }, failures);
+  const sorted = { ...req, files: [...readable].sort(byPath) };
+  const { compiler, configReads } = await openCompiler(ts, sorted, failures, readSourceText);
   try {
     const tProgram = Date.now();
     const analyzer = new RoutesAnalyzer(ts, compiler, req, failures);
