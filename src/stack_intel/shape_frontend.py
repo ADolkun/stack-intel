@@ -799,15 +799,16 @@ def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
     return out
 
 
-def _outside_script(survey: Survey, rel: str) -> _Client | None:
+def _outside_script(survey: Survey, rel: str, backend: BackendConfig | None) -> _Client | None:
     """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
     template with a ``<script>`` element.
     """
     if _auxiliary(survey, _dir(rel)) is not None or _TOOL_FILE.search(rel):
         return None
+    aside = backend is not None and _not_of_the_app(survey, rel, backend)
     why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
-        return _Client("JavaScript outside the frontend root", rel, None, why)
+        return _Client("JavaScript outside the frontend root", rel, None, why, aside=aside)
     if rel.endswith(_TEMPLATES):
         try:
             text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
@@ -815,7 +816,7 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
             return None
         if (pos := text.lower().find("<script")) >= 0:
             what = "<script> in a template outside the frontend root"
-            return _Client(what, f"{rel}:{_line(text, pos)}", None, why)
+            return _Client(what, f"{rel}:{_line(text, pos)}", None, why, aside=aside)
     return None
 
 
@@ -867,9 +868,8 @@ def _found_clients(survey: Survey, frontend: FrontendConfig, backend: BackendCon
         if code_paths.is_test_path(rel):
             continue
         if not _under(rel, root):
-            if (outside := _outside_script(survey, rel)) is not None and not in_build_output(rel):
-                aside = backend is not None and _not_of_the_app(survey, rel, backend)
-                add(replace(outside, aside=aside))
+            if (outside := _outside_script(survey, rel, backend)) is not None and not in_build_output(rel):
+                add(outside)
             continue
         if component:
             what = f"{posixpath.splitext(rel)[1]} components"
