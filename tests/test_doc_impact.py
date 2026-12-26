@@ -2410,6 +2410,58 @@ def test_the_hooks_open_by_handler_name_only_docs_a_route_change_can_break(
     assert found == opened
 
 
+@pytest.mark.parametrize(
+    "written",
+    [
+        "**GET** /v1/me",
+        "GET [/v1/me](x.md)",
+        "**GET** [/v1/me](x.md)",
+        "GET **/v1/me**",
+        "GET */v1/me*",
+        "`GET\n/v1/me`",
+        "`  /v1/me  ` with `GET /v1/me`",
+        "get `GET /v1/me`",
+    ],
+)
+def test_the_hooks_open_every_form_of_a_route_mention(repo: Path, run: Run, written: str) -> None:
+    text = "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}('/v1/me')\ndef me():\n    return 1\n"
+    _put(repo, "backend/svc/main.py", text.format("get"))
+    _put(repo, "docs/x.md", "# X\n")
+    _put(repo, "docs/me.md", f"`me` serves the caller.\n\n{written} reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("put"))
+    _, out, _ = run()
+    assert any("docs/me.md:3: broken" in line for line in _lines(out)), out
+
+
+SERVED = (
+    'from fastapi import FastAPI\n\napp = FastAPI()\nP = "/api/me"\n\n\n'
+    "class Places:\n    @app.get(P)\n    def home(self):\n        return 1\n\n\ndef other():\n    return 2\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("named", "after"),
+    [
+        pytest.param("Places", SERVED.replace("app.get", "app.put").replace("home", "start"), id="renamed"),
+        pytest.param(
+            "other",
+            SERVED.replace("    @app.get(P)\n    def home(self):\n        return 1\n", "    pass\n").replace(
+                "def other():", "def other(limit=1):"
+            ),
+            id="deleted",
+        ),
+    ],
+)
+def test_a_constant_path_handler_that_is_gone_opens_docs_by_name(repo: Path, run: Run, named: str, after: str) -> None:
+    _put(repo, "backend/svc/main.py", SERVED)
+    _put(repo, "docs/me.md", f"`{named}` is here.\n\n`GET /me` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", after)
+    _, out, _ = run()
+    assert any("docs/me.md:3: broken" in line for line in _lines(out)), out
+
+
 def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
     text = (
         "from fastapi import FastAPI\nfrom svc.tools import retry, twice\n\napp = FastAPI()\n\n\n"

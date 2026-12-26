@@ -446,7 +446,7 @@ def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
 
 def _redeclares_route(delta: CodeDelta) -> bool:
     """Whether a route path was removed, or the decorators of a route handler changed."""
-    if delta.fragments:
+    if delta.fragments or any(_route_count(d) for d in delta.removed):
         return True
     for file, definitions in delta.head.items():
         before: dict[tuple[str | None, str], Definition] = {}
@@ -462,11 +462,18 @@ def _redeclares_route(delta: CodeDelta) -> bool:
     return False
 
 
-def _route_mention_pattern() -> str:
-    """What a doc with a route mention holds on some line: a method and a path, or a code span opening with one."""
+def _route_mention_patterns() -> tuple[tuple[str, bool], ...]:
+    """``(pattern, ignore case)``: a doc with a route mention holds one of them on some line. A method and a
+    path, a code span opening with a path, or an upper-case method that markup, a link or a line break parts
+    from its path.
+    """
     from stack_intel.doc_rules import ROUTE_METHODS
 
-    return rf"({'|'.join(ROUTE_METHODS)})[[:blank:]]+(\.\.\.|…)?/|`[[:blank:]]?(\.\.\.|…)?/"
+    plain = "|".join(ROUTE_METHODS)
+    return (
+        (rf"({plain})[[:blank:]]+(\.\.\.|…)?/|`[[:blank:]]*(\.\.\.|…)?/", True),
+        (rf"({plain}|WEBSOCKET)[^[:alnum:]]*(/|$)", False),
+    )
 
 
 def _may_declare_route(path: Path) -> bool:
@@ -634,10 +641,13 @@ class _Analysis:
             return sorted(found | set(every))
         if handlers:
             naming = self._grep(sorted(handlers), every, whole_words=True)
-            routed = None if naming is None else self._grep([_route_mention_pattern()], sorted(naming), regex=True)
-            if routed is None:
+            if naming is None:
                 return sorted(found | set(every))
-            found |= routed
+            for pattern, ignore_case in _route_mention_patterns():
+                routed = self._grep([pattern], sorted(naming), regex=True, ignore_case=ignore_case)
+                if routed is None:
+                    return sorted(found | set(every))
+                found |= routed
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
                 matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words=whole_words)
@@ -647,11 +657,17 @@ class _Analysis:
         return sorted(found)
 
     def _grep(
-        self, terms: Sequence[str], docs: Sequence[str], *, whole_words: bool = False, regex: bool = False
+        self,
+        terms: Sequence[str],
+        docs: Sequence[str],
+        *,
+        whole_words: bool = False,
+        regex: bool = False,
+        ignore_case: bool = False,
     ) -> set[str] | None:
         if not terms or not docs:
             return set()
-        syntax = ["-E", "-i"] if regex else ["-F"]
+        syntax = ["-E" if regex else "-F", *(["-i"] if ignore_case else [])]
         argv = ["--literal-pathspecs", "grep", "--no-color", "-l", "-z", *syntax, "-I", "--untracked"]
         if whole_words:
             argv.append("-w")
