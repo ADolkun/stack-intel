@@ -140,6 +140,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A call with a hole reaches a route such as `/f/{p:path}.json` over several URL segments, as `/f/a/${n}.json` does; it was reported as having no route ([#489](https://github.com/ADolkun/stack-intel/issues/489)).
 - `did you mean` in a `doc-check` fix names only a typo (one letter added, left out or swapped; for a command also other separators), no longer the nearest name by spelling ([#454](https://github.com/ADolkun/stack-intel/issues/454)). Only the fix text changes.
 - `doc_refs` for a file lists what names the file itself first, counts the mentions of its symbols by doc instead of listing each in the text, and takes `kind` to list one kind of mention ([#465](https://github.com/ADolkun/stack-intel/issues/465)). No check can now fail where it passed.
+- A TypeScript file that starts with two byte order marks no longer gives a call with the wrong column and callee, a component or declaration a column early with its name cut, or, where the file spells the name asked, a `refs` answer that proves nothing ([#506](https://github.com/ADolkun/stack-intel/issues/506)).
+- `refs` on a TypeScript name defined in a file that is not in UTF-8 says so and asks to save it as UTF-8, also where `at=` names a line of that file, where it said the helper did not prove the definition and left nothing to do ([#505](https://github.com/ADolkun/stack-intel/issues/505)). It also proves a name that a file in another encoding imports under another name, listing that file's sites as not checked, where it answered that the sites did not add up.
 
 ## 0.3.0rc11 - 2026-12-25
 
