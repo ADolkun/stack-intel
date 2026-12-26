@@ -4947,3 +4947,14 @@ def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, mark
     found = [r for r in build(tmp_path, {"docs/a.md": f"{markdown}\n"}).references() if r.kind == "route"]
     assert {r.status for r in found} <= {"missing", "method_differs", "not_checked"}, found
     assert sum(r.detail == "the sentence says the route is gone" for r in found) == gone, found
+
+
+@pytest.mark.parametrize("ignore", ["", "*~\n"])
+def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Path, ignore: str) -> None:
+    files = {".gitignore": ignore, "docs/a.md": "[the plan](~/plans/tidy.md)\n"}
+    found = one(build(tmp_path, files), "link")
+    assert (found.status, found.detail) == (
+        "missing",
+        "a ~/ link points outside the repository; GitHub reads this one as docs/~/plans/tidy.md",
+    )
+    assert found.fix == "write the path as a code span, or link a file of the repository by a relative path"
