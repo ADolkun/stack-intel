@@ -36,7 +36,7 @@ satori-web/scripts/smoke.mjs:75 unresolved_frontend_path fetch call not matched:
 [proposed wrappers: 1]
 satori-web/public/app.js api (url_arg 0, init_arg 1, default GET)
 
-[docs findings: 32]
+[docs findings: 31]
 .agents/skills/satori/SKILL.md:15 link missing ./references/SOUL.md broken link: ./references/SOUL.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/SOUL.md)
 .agents/skills/satori/SKILL.md:15 link missing ./references/clinical-spine.md broken link: ./references/clinical-spine.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/clinical-spine.md)
 .agents/skills/satori/SKILL.md:16 link missing ./references/traditions-african-sufi.md broken link: ./references/traditions-african-sufi.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/traditions-african-sufi.md)
@@ -56,7 +56,6 @@ satori-web/public/app.js api (url_arg 0, init_arg 1, default GET)
 .agents/skills/satori/SKILL.md:19 link missing ./references/model-calibration.md broken link: ./references/model-calibration.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/model-calibration.md)
 .github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
 README.md:289 symbol missing acquire() symbol not found: acquire() (no definition in the symbol index and no use in tracked code)
-README.md:289 symbol missing asyncio.CancelledError symbol not found: asyncio.CancelledError (no definition in the symbol index and no use in tracked code)
 docs/adr/0003-unified-eval-runner-and-detector-registry.md:7 path missing scripts/run_glm53_evals.py stale path: scripts/run_glm53_evals.py (not found under the repository root)
 docs/adr/0005-repo-contract-and-composable-validator.md:20 path missing docs/sitemap.xml stale path: docs/sitemap.xml (not found under the repository root)
 docs/adr/0005-repo-contract-and-composable-validator.md:21 path missing docs/sitemap.xml stale path: docs/sitemap.xml (not found under the repository root)
@@ -92,7 +91,7 @@ route not_checked 10
 route skipped 23
 rule_docs []
 symbol historical 5
-symbol missing 6
+symbol missing 5
 symbol ok 323
 symbol skipped 6
-symbol unresolved 71
+symbol unresolved 72

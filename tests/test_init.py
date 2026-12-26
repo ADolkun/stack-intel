@@ -594,7 +594,7 @@ def test_a_dry_run_checks_the_config_as_the_pieces_leave_it(
     assert "Worth a look\n  a note\n    with a line of its own\n" in out
     assert "Next\n  1. To use what init found, add it to .stack-intel/config.toml, then run:\n" in out
     assert "  2. Fix each problem in its doc.\n" in out
-    assert "  3. Approve the server\n" in out
+    assert "  4. Approve the server\n" in out
 
 
 def test_pieces_finish_after_writing_and_when_nothing_is_written(
@@ -605,7 +605,7 @@ def test_pieces_finish_after_writing_and_when_nothing_is_written(
     assert config_of(repo) == '[agents]\n\n[docs]\nscope = ["README.md"]\n'
     out = capsys.readouterr().out
     assert "Wrote 2 files\n  .stack-intel/  init.toml, config.toml (docs)\nfake finished\n" in out
-    assert "  3. Review and commit what init wrote:\n       git status\n  4. Approve the server\n" in out
+    assert "  4. Review and commit what init wrote:\n       git status\n  5. Approve the server\n" in out
     assert init(repo, "--yes") == 0
     assert "\nNothing to write.\nfake finished\n" in capsys.readouterr().out
     assert len(piece.finished) == 2
