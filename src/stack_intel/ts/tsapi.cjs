@@ -402,6 +402,7 @@ class Compiler {
       await compiler.build();
       await compiler.askOwnLookups();
     } catch (err) {
+      compiler.lookups = null; // the caller opened it, and closes it when this fails
       await compiler.close();
       throw err;
     }
@@ -524,9 +525,14 @@ class Compiler {
     return resolution;
   }
 
+  // Nothing awaits this until the end of the scan, so it must not reject: a recording that fails proves nothing.
   async record(answer, recorded) {
-    const [used, seen] = await Promise.all([answer, recorded]);
-    if (used.resolvedModule?.resolvedFileName !== seen.resolvedModule?.resolvedFileName) this.disagreed = true;
+    try {
+      const [used, seen] = await Promise.all([answer, recorded]);
+      if (used.resolvedModule?.resolvedFileName !== seen.resolvedModule?.resolvedFileName) this.disagreed = true;
+    } catch {
+      this.disagreed = true;
+    }
   }
 
   getSourceFile(fileName) {
