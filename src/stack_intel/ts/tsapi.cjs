@@ -337,9 +337,9 @@ class Compiler {
 
   // A compiler over `files` with its program built. A failure closes the API:
   // nothing else would, and the caller never sees the compiler.
-  static async open(ts, options, frontendRoot, files, fs) {
-    const api = await ts.openApi(fs ? { cwd: frontendRoot, fs } : { cwd: frontendRoot });
-    const compiler = new Compiler(ts, api, options, files);
+  static async open(ts, options, apiOptions, files) {
+    const frontendRoot = apiOptions.cwd;
+    const compiler = new Compiler(ts, await ts.openApi(apiOptions), options, files);
     try {
       // Unrestricted: resolves what the program leaves unresolved. Creating it is
       // also the first request, which the file-name methods need to have been made.
@@ -556,16 +556,23 @@ function recordingFS(serverFS, record) {
   return callbacks;
 }
 
-// Host callbacks that give the compiler, for a file that is not valid UTF-8,
-// the text the helper and Python read from it. Its own decoder counts the bad
-// bytes differently, so its positions would not fit that text.
+// Host callbacks that give the compiler the text the helper and Python read
+// from a file it would hold otherwise: it counts bytes that are not UTF-8 its
+// own way, and its positions would not fit that text.
 function decodingFS(serverFS, readSource) {
   const callbacks = Object.fromEntries(FS_CALLBACKS.map((name) => [name, serverFS.useOS]));
   callbacks.readFile = (fileName) => {
-    const { text, decodeError } = readSource(fileName);
-    return decodeError === null ? serverFS.useOS : text;
+    const { text, rewritten } = readSource(fileName);
+    return rewritten ? text : serverFS.useOS;
   };
   return callbacks;
+}
+
+// The options of a compiler that reads `files` among others. The callbacks only where it would hold one of those
+// otherwise: they cost a round trip for every file the compiler reads.
+function sourceOptions(ts, cwd, files, readSource) {
+  const rewrite = ts.serverFS && files.some((file) => readSource(file).rewritten);
+  return rewrite ? { cwd, fs: decodingFS(ts.serverFS, readSource) } : { cwd };
 }
 
 // The compiler and `configReads`: every file the config reader read (the
@@ -588,9 +595,8 @@ async function openCompiler(ts, req, failures, readSource) {
   } finally {
     await reader.close();
   }
-  // Only then: a callback costs a round trip for every file the compiler reads.
-  const decode = ts.serverFS && req.files.some((f) => readSource(f.path).decodeError !== null);
-  const compiler = await Compiler.open(ts, options, req.frontendRoot, req.files, decode ? decodingFS(ts.serverFS, readSource) : null);
+  const api = sourceOptions(ts, req.frontendRoot, req.files.map((f) => f.path), readSource);
+  const compiler = await Compiler.open(ts, options, api, req.files);
   const configReads = ts.serverFS
     ? {
         files: [...record.files].map(([file, sha256]) => ({ path: file, sha256 })),
@@ -634,8 +640,8 @@ async function withReferencedConfigs(api, configs) {
 //
 // Every referenced config is opened by name, because opening a solution file
 // (`files: []` and `references`) alone yields one project with no files.
-async function openProjects(ts, frontendRoot, configs) {
-  const api = await ts.openApi({ cwd: frontendRoot });
+async function openProjects(ts, frontendRoot, configs, files, readSource) {
+  const api = await ts.openApi(sourceOptions(ts, frontendRoot, files, readSource));
   try {
     const wanted = (await withReferencedConfigs(api, configs)).filter((file) => fs.existsSync(file));
     const snapshot = await api.createSnapshot({ openProjects: wanted });
