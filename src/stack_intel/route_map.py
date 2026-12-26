@@ -218,6 +218,8 @@ class FrontendScan:
     files_scanned: int
     typescript_version: str | None
     timings_ms: dict[str, int] = field(default_factory=dict)
+    # On a kept scan, how long the reading it was kept from took.
+    read_ms: int = 0
     # The name each configured client goes by in ``calls``, in the config's order.
     client_names: tuple[str, ...] = ()
     # None when the helper could not record them (no host filesystem API).

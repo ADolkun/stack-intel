@@ -1069,6 +1069,8 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     rel = _relative(session.root, Path(str(payload.get("cwd"))), file_path)
     if rel is None:
         return None
+    # Before what follows: a call may be read through a file that is neither code nor a doc.
+    _read_after_edit(config, session.root, rel)
     relevance = Relevance(config)
     if not (relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)):
         if session.read_start() is None:
@@ -1077,7 +1079,6 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         return None
 
     _if_cut(session, config, "post-edit", session.read_start(), copilot=copilot)
-    _read_after_edit(config, session.root, rel)
     start = _current_start(session, config)
     # Against `HEAD` alone, what was uncommitted at the start would read as this edit's; Stop says what it includes.
     if start is None or start.head_only or rel in start.out:
@@ -1166,7 +1167,7 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         # Beside the docs check, and on after a cut: a frontend that changed takes longest to read.
         reading = None
         if compared and hook_calls.reads_frontend(config, changes):
-            reading = read_ahead.start(session.root, backend=False)
+            reading = read_ahead.start(session.root, backend=False, awaited=True)
         head = doc_impact.RuntimeHead(session.root, None)
         report = _analyze(session.root, config, start, changes, head) if changes else None
         docs, records = _docs_block(config, session, start, report)
