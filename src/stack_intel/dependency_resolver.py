@@ -1071,7 +1071,8 @@ class DependencyResolver:
         ``@dataclass`` decorator generates. Where it reads another signature, that is reported and the
         ``__init__`` is still listed.
         """
-        if (other := self._read_instead(cls)) is not None:
+        params = self._constructor(cls, set())
+        if (other := self._read_instead(cls, listed=_lists_any(params))) is not None:
             self._limit(
                 "unresolved_dependency",
                 cls.module,
@@ -1079,7 +1080,6 @@ class DependencyResolver:
                 f"dependency class {cls.qualname}: FastAPI may read its parameters from {other}, "
                 "so the listed ones may differ",
             )
-        params = self._constructor(cls, set())
         if isinstance(params, str):
             self._limit(
                 "unresolved_dependency",
@@ -1090,11 +1090,11 @@ class DependencyResolver:
             return ()
         return params if params is not None else ()
 
-    def _read_instead(self, cls: Def) -> str | None:
+    def _read_instead(self, cls: Def, *, listed: bool) -> str | None:
         """What comes before ``__init__`` in the signature of ``cls``, if something does."""
         if self._metaclass_call(cls, set()):
             return "its metaclass's __call__"
-        return "__new__" if self._new_comes_first(cls, set()) else None
+        return "__new__" if self._new_comes_first(cls, set(), listed=listed) else None
 
     def _metaclass_call(self, cls: Def, seen: set[tuple[str, str]]) -> bool:
         """Whether an in-package metaclass of ``cls`` or of a base defines ``__call__``."""
@@ -1112,9 +1112,10 @@ class DependencyResolver:
             for target in _distinct(self._targets(cls.module, base, base, depth=0))
         )
 
-    def _new_comes_first(self, cls: Def, seen: set[tuple[str, str]]) -> bool | None:
+    def _new_comes_first(self, cls: Def, seen: set[tuple[str, str]], *, listed: bool) -> bool | None:
         """Whether the nearest of ``__new__`` and ``__init__``, searched as ``_constructor`` searches, is
-        ``__new__``; None when the package defines neither.
+        ``__new__``; None when the package defines neither. A ``__new__`` that takes only its class differs
+        from nothing when no parameter is listed.
         """
         key = (cls.module, cls.qualname)
         if key in seen or not isinstance(cls.node, ast.ClassDef):
@@ -1123,13 +1124,15 @@ class DependencyResolver:
         own = {stmt.name: stmt.args for stmt in cls.node.body if isinstance(stmt, _FUNCTION_NODES)}
         if (new := own.get("__new__")) is not None:
             bare = len(new.posonlyargs + new.args) == 1 and not (new.vararg or new.kwarg or new.kwonlyargs)
-            # With no `__init__` to list either, nothing can differ.
-            return not (bare and "__init__" not in own and not cls.node.bases)
+            return listed or not bare
         if "__init__" in own or (self._dataclass_params(cls) is not None and self._generates_init(cls) is not False):
             return False
         for base in cls.node.bases:
             for target in _distinct(self._targets(cls.module, base, base, depth=0)):
-                if isinstance(target, Def) and (found := self._new_comes_first(target, seen)) is not None:
+                if (
+                    isinstance(target, Def)
+                    and (found := self._new_comes_first(target, seen, listed=listed)) is not None
+                ):
                     return found
         return None
 
@@ -1748,6 +1751,10 @@ class DependencyResolver:
         self._problems.append(
             problems.limitation(kind, stage=self._stage, file=file, line=line, message=f"{where}: {message}")
         )
+
+
+def _lists_any(params: tuple[_Params, ...] | str | None) -> bool:
+    return isinstance(params, str) or any(_read_parameters(group) for group in params or ())
 
 
 def _key(target: DepTarget) -> _Key:

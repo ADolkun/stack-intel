@@ -1588,6 +1588,14 @@ READ_ELSEWHERE = {
         "from dataclasses import dataclass\nclass Base:\n    def __new__(cls, *args):\n"
         "        return super().__new__(cls)\n@dataclass(init=False)\nclass K(Base):\n    pass\n"
     ),
+    "a __new__ before the __init__ a dataclass generates": (
+        "from dataclasses import dataclass\n@dataclass\nclass K:\n    db: str = Depends(int)\n"
+        "    def __new__(cls):\n        return super().__new__(cls)\n"
+    ),
+    "a __new__ before a later base's __init__": (
+        "class One:\n    def __new__(cls):\n        return super().__new__(cls)\n"
+        "class Repo:\n    def __init__(self, db=Depends(int)):\n        pass\nclass K(One, Repo):\n    pass\n"
+    ),
 }
 READ_FROM_INIT = {
     "a __new__ that takes only its class": "class K:\n    def __new__(cls):\n        return super().__new__(cls)\n",
