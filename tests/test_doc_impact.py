@@ -1655,7 +1655,7 @@ def test_the_git_starts_do_not_grow_with_the_changed_files(
     names = [pattern.format(number) for number in range(4)]
     for name in names:
         _put(repo, name, held)
-    _put(repo, "docs/run.md", "Run `make lint` in each part.\n")
+    _put(repo, "docs/run.md", "".join(f"Run `make -C part{number} lint`.\n" for number in range(4)))
     _commit(repo, "parts")
 
     def starts(changed: int) -> list[str]:

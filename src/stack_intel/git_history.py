@@ -1877,7 +1877,11 @@ def object_types(repo_root: Path, rev: str, paths: Sequence[str]) -> dict[str, s
     for entry in _split_paths(out):
         meta, _, name = entry.partition("\t")
         found[name] = meta.split(" ")[1]
-    return {path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths}
+    # git lists what is in a directory when a path in it is asked too, not the directory itself.
+    entered = {path[:at] for path in paths for at, char in enumerate(path) if char == "/"}
+    return {
+        path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths if path not in entered
+    }
 
 
 def tree_files(

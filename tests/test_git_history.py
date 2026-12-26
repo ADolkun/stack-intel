@@ -1798,6 +1798,52 @@ def test_a_batch_read_answers_each_path_as_a_read_of_its_own(repo: Path, rev: st
     assert held == {path: git_history.show(repo, rev, path) for path in order}
 
 
+_TYPED = {
+    "file": "dir/inner.py",
+    "directory": "other",
+    "directory-and-a-path-in-it": "dir",
+    "submodule": "sub",
+    "symlink": "link",
+    "missing": "gone.py",
+    "missing-under-a-file": "a b.py/x",
+    "space": "a b.py",
+    "pattern-characters": "[x]*.py",
+    "not-utf-8": os.fsdecode(b"caf\xe9.py"),
+}
+
+
+@pytest.mark.parametrize("order", [list(_TYPED), list(reversed(_TYPED))], ids=["forward", "backward"])
+def test_many_types_are_each_answered_as_one_asked_on_its_own(repo: Path, order: list[str]) -> None:
+    _put(repo, "dir/inner.py", "x\n")
+    _put(repo, "other/inner.py", "x\n")
+    _put(repo, "[x]*.py", "x\n")
+    _put(repo, "x.py", "x\n")
+    _put(repo, "a b.py", "x\n")
+    _commit(repo)
+    blob = _git(repo, "rev-parse", "HEAD:x.py").strip()
+    _index(repo, "120000", blob, "link")
+    _index(repo, "100644", blob, _TYPED["not-utf-8"])
+    _index(repo, "160000", _git(repo, "rev-parse", "HEAD").strip(), "sub")
+    _git(repo, "commit", "-q", "-m", "typed")
+    paths = [_TYPED[name] for name in order]
+
+    held = git_history.object_types(repo, "HEAD", paths)
+
+    # git does not list a directory asked beside a path in it, so both such are left to reads of their own.
+    assert held == {
+        path: git_history.object_type(repo, "HEAD", path) for path in paths if path not in ("dir", "a b.py")
+    }
+
+
+@pytest.mark.parametrize(("code", "paths"), [(0, []), (128, ["a.py"])], ids=["nothing-asked", "git-failed"])
+def test_types_git_cannot_say_are_left_out(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, code: int, paths: list[str]
+) -> None:
+    monkeypatch.setattr(git_history, "git_bytes", lambda *_, **__: (code, b""))
+
+    assert git_history.object_types(repo, "HEAD", paths) == {}
+
+
 def test_a_path_with_a_newline_is_left_to_a_read_of_its_own(repo: Path) -> None:
     _put(repo, "a.py", "x\n")
     _commit(repo)
