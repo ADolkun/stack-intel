@@ -75,6 +75,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The pre-push hook checks the commit being pushed, not the work tree (`doc-check --pushed`): an uncommitted rename, such as another session's in a shared checkout, no longer refuses a clean push, and a fix left uncommitted no longer lets a broken commit through. `init` run again moves the hook to it (#384).
 - A class passed to `add_api_route` is the route's handler, located at the class, as with a route decorator on it; it was `unresolved:` at the registering call (#230).
 - `verify handler-locations` is much faster on a file with many routes: it reads and parses each file once rather than once per route (#230).
+- `runtime-check` and `capture` with an app interpreter older than Python 3.13 locate a class that a module defines again under the same name, and registers as a route after each definition, at its own `class` line rather than the first one's (#230).
 
 ## 0.3.0rc11 - 2026-12-25
 
