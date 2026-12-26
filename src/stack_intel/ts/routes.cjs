@@ -12011,8 +12011,14 @@ class RoutesAnalyzer {
     const values = await this.propValues(part.param, part.propPath, src, part.read, v.parts.length === 1, asked);
     const flagged = replacePart(v, idx, { ...part, propFlowDone: true });
     if (values === null || (values.literals.length === 0 && !values.nonLiteral)) return [flagged];
+    // A value may be built from a parameter in turn, which is expanded once: a component may pass itself its own.
+    const within = [...(part.within || []), { param: part.param, path: String(part.propPath) }];
+    const inside = (hole) =>
+      hole.hole === undefined || !hole.param
+        ? hole
+        : { ...hole, within, propFlowDone: hole.propFlowDone || within.some((w) => w.param === hole.param && w.path === String(hole.propPath)) };
     const out = values.literals.map((parts) =>
-      withConfidence(withOrigin({ ...v, parts: [...v.parts.slice(0, idx), ...parts, ...v.parts.slice(idx + 1)] }, "prop_flow"), "possible"),
+      withConfidence(withOrigin({ ...v, parts: [...v.parts.slice(0, idx), ...parts.map(inside), ...v.parts.slice(idx + 1)] }, "prop_flow"), "possible"),
     );
     // Some site passes a value the evaluator cannot read: the hole stays, unproven.
     if (values.nonLiteral) {
@@ -12169,7 +12175,7 @@ class RoutesAnalyzer {
     if (value === undefined) return "omitted";
     const values = value === null ? null : await this.siteParts(value);
     if (values === null) unreadable(site.src, site.node, "this site passes a value that is not a string literal");
-    else for (const parts of values) acc.literals.set(parts.map((part) => (part.hole === undefined ? part.text : `{${part.expr}}`)).join(""), parts);
+    else for (const parts of values) acc.literals.set(parts.map(valueKey).join(""), parts);
     return "read";
   }
 
@@ -12216,11 +12222,13 @@ class RoutesAnalyzer {
   async siteParts(value) {
     const ctx = this.newContext({ propFlow: false, record: false });
     const values = [];
-    for (const v of await this.evalExpr(value.expr, value.env, ctx, 0)) {
+    const variants = await this.evalExpr(value.expr, value.env, ctx, 0);
+    if (ctx.truncated) return null;
+    for (const v of variants) {
       const parts = compress(v.parts);
       const path = parts.length > 0 && parts[0].hole === undefined && parts[0].text.startsWith("/");
       if (!path && parts.some((part) => part.hole !== undefined)) return null;
-      values.push(parts.length ? parts.map((part) => (part.hole === undefined ? part : { ...part, propFlowDone: true })) : [{ text: "" }]);
+      values.push(parts.length ? parts : [{ text: "" }]);
     }
     return values;
   }
@@ -12574,6 +12582,12 @@ function withVia(v, name) {
 
 function withConfidence(v, confidence) {
   return { ...v, confidence };
+}
+
+// Tells apart values that read alike: a hole by what it stands for, behind a mark no URL holds.
+function valueKey(part) {
+  if (part.hole === undefined) return part.text;
+  return `\0${part.param ? `${part.param.getSourceFile().fileName}:${part.param.pos}.${part.propPath}` : part.expr}`;
 }
 
 function replacePart(v, index, part) {
