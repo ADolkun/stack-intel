@@ -259,7 +259,15 @@ def _request(mode: str, typescript_dir: Path, **fields: object) -> bytes:
 
 
 def _routes_fields(root: Path) -> dict[str, object]:
-    return {"repo_root": str(root), "frontend_root": str(root), "tsconfig": None, "files": [], "clients": []}
+    test_rule: dict[str, object] = {"dirs": [], "name": "$^"}
+    return {
+        "repo_root": str(root),
+        "frontend_root": str(root),
+        "tsconfig": None,
+        "files": [],
+        "clients": [],
+        "test_rule": test_rule,
+    }
 
 
 def _run(runtime: str, body: bytes, pid_file: Path | None = None) -> subprocess.CompletedProcess[bytes]:

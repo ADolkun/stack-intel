@@ -20,7 +20,7 @@ from dataclasses import replace
 from functools import cache
 from itertools import product
 from pathlib import Path
-from typing import Any, Never, Unpack, cast
+from typing import Any, NamedTuple, Never, Unpack, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
@@ -3557,6 +3557,144 @@ def test_the_default_frontend_walk_covers_only_git_visible_files(
     assert {c["file"] for c in scan.calls} == {"frontend/app/seen.ts"}
 
 
+def _shape_client(kind: ClientKind, module: str, export: str, **extra: Unpack[ClientFields]) -> ClientSpec:
+    return ClientSpec(kind=kind, module=f"frontend/{module}", export=export, **extra)
+
+
+_WRITES_THE_INIT = (
+    "export function apiJson(p: string, init: RequestInit) { init.method = 'PUT'; return fetch(p, init); }\n"
+)
+_POSTS = 'import { apiJson } from "./gen";\nexport const q = () => apiJson("/a", { method: "POST" });\n'
+_CALLS = _shape_client("call", "app/gen.ts", "apiJson", url_arg=0, init_arg=1)
+_MEMBER = _shape_client("method", "app/gen.ts", "Api", member="request", url_arg=0)
+
+
+class _Hidden(NamedTuple):
+    client: ClientSpec
+    files: dict[str, str]  # the client's own, under app/: ignored together
+    caller: str
+
+
+_HIDDEN_CLIENTS = {
+    "drops-the-init": _Hidden(_CALLS, {"gen.ts": "export const apiJson = (p: string) => fetch(p);\n"}, _POSTS),
+    "writes-the-init": _Hidden(_CALLS, {"gen.ts": _WRITES_THE_INIT}, _POSTS),
+    "writes-it-in-a-helper-file": _Hidden(
+        _CALLS,
+        {
+            "gen.ts": (
+                'import { prep } from "./prep";\n'
+                "export function apiJson(p: string, init: RequestInit) { prep(init); return fetch(p, init); }\n"
+            ),
+            "prep.ts": "export const prep = (o: RequestInit) => { o.method = 'PUT'; };\n",
+        },
+        _POSTS,
+    ),
+    "re-exported": _Hidden(_CALLS, {"gen.ts": 'export * from "./core";\n', "core.ts": _WRITES_THE_INIT}, _POSTS),
+    "subclassed": _Hidden(
+        _MEMBER,
+        {
+            "gen.ts": (
+                "export class Api { request(p: string) { return fetch(p); } }\n"
+                "class Loud extends Api { request(p: string) { return fetch(p, { method: 'PUT' }); } }\n"
+                "export const api: Api = new Loud();\n"
+            )
+        },
+        'import { api } from "./gen";\nexport const q = () => api.request("/a");\n',
+    ),
+    "static-and-instance": _Hidden(
+        _MEMBER,
+        {"gen.ts": "export class Api { request(p: string) {} static request(p: string) {} }\n"},
+        'import { Api } from "./gen";\nexport const q = () => new Api().request("/a");\n',
+    ),
+    "called-by-other-names": _Hidden(
+        _CALLS,
+        {"gen.ts": "export const apiJson = (p: string) => fetch(p);\nexport { apiJson as send };\n"},
+        'import { send } from "./gen";\nexport const q = () => send("/a");\n',
+    ),
+    "subclassed-beside": _Hidden(
+        _MEMBER,
+        {
+            "gen.ts": "export class Api { request(p: string) { return fetch(p); } }\n",
+            "core.ts": (
+                'import { Api } from "./gen";\n'
+                "class Loud extends Api { request(p: string) { return fetch(p, { method: 'PUT' }); } }\n"
+                "export const api: Api = new Loud();\n"
+            ),
+        },
+        'import { api } from "./core";\nexport const q = () => api.request("/a");\n',
+    ),
+    "re-exported-beside": _Hidden(
+        _CALLS,
+        {
+            "gen.ts": "export const apiJson = (p: string) => fetch(p);\n",
+            "beside.ts": 'export { apiJson as send } from "./gen";\n',
+        },
+        'import { send } from "./beside";\nexport const q = () => send("/a");\n',
+    ),
+    "required-helper": _Hidden(
+        _CALLS,
+        {
+            "gen.ts": (
+                "declare const require: (name: string) => any;\n"
+                'const { prep } = require("./prep");\n'
+                "export function apiJson(p: string, init: RequestInit) { prep(init); return fetch(p, init); }\n"
+            ),
+            "prep.ts": "exports.prep = (o: RequestInit) => { o.method = 'PUT'; };\n",
+        },
+        _POSTS,
+    ),
+    "base-path-missing": _Hidden(
+        _CALLS,
+        {"gen.ts": "export const apiJson = (p: string) => fetch(`/api${p}`);\n"},
+        'import { apiJson } from "./gen";\nexport const q = () => apiJson("/a");\n',
+    ),
+}
+
+
+def _said(scan: Scan) -> tuple[list[tuple[int, str, list[str]]], list[tuple[str, str | None, str]]]:
+    calls = [
+        (c["line"], c["method"], [render(u) for u in c["urls"]]) for c in scan.calls if c["file"].endswith("/a.ts")
+    ]
+    return calls, sorted((p.kind, p.file, p.message) for p in scan.problems if p.kind != "unscanned_import")
+
+
+@pytest.mark.parametrize("name", _HIDDEN_CLIENTS)
+def test_a_gitignored_client_module_says_the_same_of_its_callers(scan_tree: Callable[..., Scan], name: str) -> None:
+    client, files, caller = _HIDDEN_CLIENTS[name]
+    tree = {"tsconfig.json": TSCONFIG, "app/a.ts": caller} | {f"app/{rel}": text for rel, text in files.items()}
+    frontend = replace(FRONTEND, clients=(client,))
+    tracked = _said(scan_tree(tree, frontend))
+    ignored = _said(scan_tree(tree | {".gitignore": "".join(f"app/{rel}\n" for rel in files)}, frontend))
+    assert any(tracked)
+    assert ignored == tracked
+
+
+_DOUBLES = {
+    "a-subclass": "class Fake extends Api { request(p: string) { return fetch(p, { method: 'PUT' }); } }\n",
+    "a-replaced-member": "api.request = async (p: string) => fetch(p, { method: 'PUT' });\n",
+}
+
+
+@pytest.mark.parametrize("name", _DOUBLES)
+def test_a_gitignored_test_double_takes_nothing_from_the_applications_calls(
+    scan_tree: Callable[..., Scan], name: str
+) -> None:
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "app/a.ts": 'import { api } from "./gen";\nexport const q = () => api.request("/a");\n',
+        "app/gen.ts": (
+            "export class Api { request(p: string) { return fetch(p); } }\nexport const api: Api = new Api();\n"
+        ),
+        "app/x.test.ts": 'import "./tests/generated/fake";\n',
+        "app/tests/generated/fake.ts": 'import { Api, api } from "../../gen";\n' + _DOUBLES[name],
+    }
+    frontend = replace(FRONTEND, clients=(_MEMBER,))
+    tracked = _said(scan_tree(tree, frontend))
+    ignored = _said(scan_tree(tree | {".gitignore": "app/tests/generated/\n"}, frontend))
+    assert [(method, urls) for _, method, urls in ignored[0]] == [("GET", ["/a"])]
+    assert ignored == tracked
+
+
 def test_a_missing_instance_module_or_export_is_a_diagnostic(scan_tree: Callable[..., Scan]) -> None:
     base = {"tsconfig.json": TSCONFIG, "app/a.ts": "export const a = 1;\n"}
     scan = scan_tree({**base}, INSTANCES)
@@ -3761,6 +3899,7 @@ def test_routes_protocol_rejects_a_malformed_request(typescript_toolchain: ts_br
         "tsconfig": None,
         "files": [],
         "clients": [{"kind": "call", "module": "frontend/lib/api.ts"}],
+        "test_rule": {"dirs": [], "name": "$^"},
     }
     with pytest.raises(ts_bridge.HelperError) as err:
         ts_bridge.run_helper(typescript_toolchain, "routes", request, timeout_s=60)
@@ -3987,10 +4126,6 @@ import cjs = require("./common");
 export const run = () => { anon(); new Anon().send("/from-anon"); arrow(); ns.default(); fetch("/uses"); };
 """,
 }
-
-
-def _shape_client(kind: ClientKind, module: str, export: str, **extra: Unpack[ClientFields]) -> ClientSpec:
-    return ClientSpec(kind=kind, module=f"frontend/{module}", export=export, **extra)
 
 
 SHAPE_CLIENTS: dict[str, list[ClientSpec]] = {
