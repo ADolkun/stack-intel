@@ -515,12 +515,98 @@ def test_a_hook_names_the_latest_release_for_inits_launcher_at_another_release(
     assert hooks._doc_impact(parse_config(CONFIG), "0123456789abcdef") == "stack-intel doc-impact --base 0123456789ab"
 
 
-def test_without_a_start_the_first_hook_takes_one_and_says_nothing(repo: Path) -> None:
+def test_a_session_start_cut_in_its_snapshot_still_leaves_a_start(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def cut(*args: object) -> None:
+        raise SystemExit("ended at the limit")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(hooks, "_take_start", cut)
+        with pytest.raises(SystemExit):
+            start(repo)
     _remove_render_page(repo)
+    assert edit(repo, "backend/svc/models.py") is None
+    _commit(repo)
+    out = stop(repo)
+    assert out is not None
+    assert "render_page" in out["reason"]
+    assert "its start was cut short" in out["reason"]
+
+
+@pytest.mark.parametrize(
+    ("source", "told"), [("startup", False), ("clear", False), ("resume", True), ("compact", True)]
+)
+def test_a_start_first_taken_at_a_resume_or_compaction_is_said_at_stop(repo: Path, source: str, told: bool) -> None:
+    _remove_render_page(repo)
+    _commit(repo)
+    hooks.respond("session-start", _payload(repo, "SessionStart", source=source))
+    out = stop(repo)
+    assert (out is not None) == told
+    assert out is None or "no record of this session" in out["reason"]
+    assert stop(repo, active=True) is None
+
+
+def test_the_unchecked_note_of_one_work_tree_is_said_in_another(repo: Path, tmp_path: Path) -> None:
+    worktree = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(worktree))
+    worktree = Path(_git(worktree, "rev-parse", "--show-toplevel"))
+    _put(repo, "notes.txt", "scratch\n")
+    assert edit(repo, "notes.txt") is None
+    out = stop(worktree)
+    assert out is not None
+    assert "no record of this session" in out["reason"]
     assert stop(repo) is None
+
+
+def test_a_stop_without_a_start_says_so_before_it_takes_a_snapshot(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def cut(*args: object) -> None:
+        raise SystemExit("ended at the limit")
+
+    said: list[dict[str, Any]] = []
+    with monkeypatch.context() as patched:
+        patched.setattr(hooks, "_take_start", cut)
+        with pytest.raises(SystemExit):
+            hooks.respond("stop", _payload(repo, "Stop"), emit=said.append)
+    assert "no record of this session" in said[0]["reason"]
+    _remove_render_page(repo)
+    later = stop(repo)
+    assert later is not None
+    assert "render_page" in later["reason"]
+    assert "first checked this session" in later["reason"]
+    assert "cut short" not in later["reason"]
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["shell", "edit"])
+def test_what_is_done_about_the_unchecked_note_is_checked(repo: Path, edited: bool) -> None:
+    out = stop(repo)
+    assert out is not None
+    assert "no record of this session" in out["reason"]
+    _remove_render_page(repo)
+    if edited:
+        assert "render_page" in _context(edit(repo, "backend/svc/models.py"))
+    later = stop(repo, active=True)
+    assert later is not None
+    assert "render_page" in later["reason"]
+
+
+def test_a_stop_without_a_start_says_once_that_the_session_was_not_checked(repo: Path) -> None:
+    _remove_render_page(repo)
+    _commit(repo)
+    out = stop(repo)
+    assert out is not None
+    assert out["decision"] == "block"
+    assert "no record of this session" in out["reason"]
+    assert "stack-intel doc-check" in out["reason"]
+    assert stop(repo, active=True) is None
+
+
+def test_a_start_taken_by_an_edit_is_said_at_stop_and_what_follows_it_is_checked(repo: Path) -> None:
+    _remove_render_page(repo)
     assert edit(repo, "backend/svc/models.py") is None
     _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
-    out = stop(repo)
+    first = stop(repo)
+    assert first is not None
+    assert "no record of this session" in first["reason"]
+    out = stop(repo, active=True)
     assert out is not None
     assert "render_list" in out["reason"]
     assert "render_page" not in out["reason"]
@@ -651,25 +737,63 @@ def test_debug_prints_the_error_to_stderr(
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads thread signal masks from /proc")
-def test_sigterm_can_reach_only_the_main_thread_of_a_hook_run(tmp_path: Path) -> None:
+def test_sigterm_can_reach_only_the_thread_that_works_in_a_hook_run(tmp_path: Path) -> None:
     out = tmp_path / "masks"
     script = (
         "import os, signal, sys, threading\n"
         "from stack_intel import hooks\n"
         "def work():\n"
-        "    masks = []\n"
+        "    working, others = [], []\n"
         "    for tid in os.listdir('/proc/self/task'):\n"
-        "        if int(tid) == threading.get_native_id():\n"
-        "            continue\n"
         "        with open(f'/proc/self/task/{tid}/status') as status:\n"
         "            blocked = next(line for line in status if line.startswith('SigBlk:')).split()[1]\n"
-        "        masks.append(str(int(blocked, 16) >> (signal.SIGTERM - 1) & 1))\n"
+        "        held = str(int(blocked, 16) >> (signal.SIGTERM - 1) & 1)\n"
+        "        (working if int(tid) == threading.get_native_id() else others).append(held)\n"
         "    with open(sys.argv[1], 'w') as f:\n"
-        "        f.write(','.join(masks))\n"
+        "        f.write(','.join(working) + ' ' + ','.join(others))\n"
         "hooks._watch(5, work)\n"
     )
     subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=30)
-    assert out.read_text(encoding="utf-8") == "1"
+    # The thread that waits for the work and the one on the lifeline hold it back.
+    assert out.read_text(encoding="utf-8") == "0 1,1"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_hook_run_works_without_collecting_and_as_awaited(tmp_path: Path) -> None:
+    out = tmp_path / "run"
+    script = (
+        "import ctypes, gc, sys\n"
+        "from stack_intel import hooks\n"
+        "def work():\n"
+        "    awaited = ctypes.CDLL(None).qos_class_self() if sys.platform == 'darwin' else 0x19\n"
+        "    with open(sys.argv[1], 'w') as f:\n"
+        "        f.write(f'{gc.isenabled()} {awaited:#x}')\n"
+        "hooks._watch(600, work)\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=BUDGET_S)
+    assert out.read_text(encoding="utf-8") == "False 0x19"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_sigterm_held_back_by_a_reply_ends_the_run_once_the_reply_is_done(tmp_path: Path) -> None:
+    out = tmp_path / "steps"
+    script = (
+        "import os, signal, sys, time\n"
+        "from stack_intel import hooks\n"
+        "def note(step):\n"
+        "    with open(sys.argv[1], 'a') as f:\n"
+        "        f.write(step + '\\n')\n"
+        "def work():\n"
+        "    with hooks._uninterrupted():\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "        time.sleep(0.2)\n"
+        "        note('replied')\n"
+        "    time.sleep(60)\n"
+        "    note('went on')\n"
+        "hooks._watch(600, work)\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=BUDGET_S)
+    assert out.read_text(encoding="utf-8") == "replied\n"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
@@ -816,7 +940,7 @@ def test_a_run_and_what_it_starts_block_only_the_signals_the_hook_was_started_wi
     out = tmp_path / "masks"
     mask = "sorted(s.name for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))"
     child = f"import signal; print({mask})"
-    # The masks of the run's main thread, of a thread it starts (git runs on one), and of a process it starts.
+    # The masks of the thread that works, of a thread it starts (git runs on one), and of a process it starts.
     script = (
         "import signal, subprocess, sys, threading\n"
         "from stack_intel import hooks\n"
@@ -1084,9 +1208,15 @@ def test_a_stop_that_gives_up_before_replying_records_nothing(repo: Path, tmp_pa
     _remove_render_page(repo)
     with _hook_run(shorter, env, hung) as guard:
         out, err = guard.communicate(json.dumps(_payload(repo, "Stop")).encode(), timeout=BUDGET_S)
-        assert (guard.returncode, out, err) == (0, b"", b"")
+        assert (guard.returncode, err) == (0, b"")
+        said = json.loads(out)
+        assert said["decision"] == "block"
+        assert "did not finish" in said["reason"]
+        head = _git(repo, "rev-parse", "HEAD")[:12]
+        assert f"doc-impact --base {head}" in said["reason"]
         assert _recorded(hung)
     session = _session(repo)
+    assert session.events("unfinished_told") == [True]
     assert session.events("blocked") == []
     assert session.events("stop_digest") == []
     _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
@@ -1320,9 +1450,7 @@ class Killed(BaseException):
     pass
 
 
-def test_a_stop_that_ran_out_of_time_is_not_run_again_on_the_same_changes(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_stop_that_was_cut_is_run_again_on_the_same_changes(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     analyze = hooks._analyze
     calls = []
 
@@ -1339,13 +1467,107 @@ def test_a_stop_that_ran_out_of_time_is_not_run_again_on_the_same_changes(
     with pytest.raises(Killed):
         stop(repo)
     monkeypatch.setattr(hooks, "_analyze", counted)
-    assert stop(repo) is None
-    assert calls == []
-    _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
     out = stop(repo)
     assert out is not None
     assert out["decision"] == "block"
     assert len(calls) == 1
+    assert stop(repo) is None
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_check_that_fails_is_said_unfinished_once_a_session(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, event: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    start(repo)
+    _remove_render_page(repo)
+    monkeypatch.setattr(hooks, "_analyze", broken)
+    payload = _payload(repo, "Stop", tool_input={"file_path": str(repo / "backend/svc/models.py")})
+    said = []
+    for _ in range(2):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+        assert cli.main(["hook", event]) == 0
+        said.append(capfd.readouterr().out)
+    reply = json.loads(said[0])
+    text = reply["reason"] if event == "stop" else reply["hookSpecificOutput"]["additionalContext"]
+    assert "did not finish" in text
+    assert "stack-intel doc-impact --base " in text
+    assert said[1] == ""
+
+
+def _hook(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], event: str, **tool_input: str
+) -> list[dict[str, Any]]:
+    """What ``stack-intel hook event`` prints, one object a line, through the process that watches the run."""
+    name = {"stop": "Stop", "post-edit": "PostToolUse"}[event]
+    payload = _payload(repo, name, tool_input=tool_input or {"file_path": str(repo / "backend/svc/models.py")})
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+    assert cli.main(["hook", event]) == 0
+    return [json.loads(line) for line in capfd.readouterr().out.splitlines()]
+
+
+def _fail_the_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(hooks, "_analyze", broken)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_check_that_finishes_prints_its_reply_alone(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], event: str
+) -> None:
+    start(repo)
+    _put(repo, "backend/svc/models.py", MODELS + "\n")
+    assert _hook(repo, monkeypatch, capfd, event) == []
+    _remove_render_page(repo)
+    (reply,) = _hook(repo, monkeypatch, capfd, event)
+    assert "did not finish" not in json.dumps(reply)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_copilot_reads_the_unfinished_note_at_the_top_level(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    _fail_the_analysis(monkeypatch)
+    (reply,) = _hook(repo, monkeypatch, capfd, "post-edit", path=str(repo / "backend/svc/models.py"))
+    assert "did not finish" in reply["additionalContext"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_git_that_cannot_say_what_changed_is_not_taken_for_a_clean_check(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    monkeypatch.setattr(hooks, "_worktree_changes", lambda root: None)
+    (reply,) = _hook(repo, monkeypatch, capfd, "stop")
+    assert "did not finish" in reply["reason"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_note_that_cannot_be_recorded_does_not_send_every_stop_back(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    _fail_the_analysis(monkeypatch)
+    events = _session(repo).folder / "events.jsonl"
+    events.unlink(missing_ok=True)
+    events.mkdir()
+    assert _hook(repo, monkeypatch, capfd, "stop") == []
+
+
+def test_the_unfinished_note_of_a_start_without_a_commit_names_doc_check() -> None:
+    reply = hooks._unfinished_reply({"event": "stop", "copilot": False, "since": None, "launcher": None})
+    assert "stack-intel doc-check`" in reply["reason"]
 
 
 def test_a_block_that_was_never_printed_is_not_recorded(repo: Path) -> None:
@@ -1479,6 +1701,9 @@ def test_a_worktree_call_that_raises_in_its_worker_ends_the_hook_silently_with_e
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("", "")
     assert not (tmp_path / "cache" / "hooks" / "s1").exists() or _session(repo).events("reported") == []
+    if event == "session-start":
+        # The first run left `HEAD` as the start, which a second one keeps.
+        shutil.rmtree(tmp_path / "cache" / "hooks" / "s1")
     monkeypatch.setenv(hooks.DEBUG_ENV, "1")
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode())))
     assert cli.main(["hook", event]) == 0

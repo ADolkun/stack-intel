@@ -1080,8 +1080,11 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
     for span in facts.code_spans:
         mentions = method_route_mentions(span.text, code=True)
         bare = None if mentions else bare_route_mention(span.text)
+        found = mentions or ([] if bare is None else [bare])
+        if not found:
+            continue
         gone = route_gone_cue(span.sentence, f"`{span.text}`")
-        for mention in mentions or ([] if bare is None else [bare]):
+        for mention in found:
             yield replace(mention, gone=gone), span.line, span.context, bare is not None
     for fence in facts.fences:
         for offset, text in enumerate(fence.lines):
@@ -2013,14 +2016,14 @@ class _Run:
                 if not selected(span.line):
                     continue
                 form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
-                payload = json_payloads([span.text])[0]
+                payload = json_payloads([span.text], unquoted=True)[0]
                 out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span, payload=payload))
             for fence in facts.fences:
                 commands = (
                     self.paths.command_lines(fence.lines) if is_shell_fence(fence.info) else [False] * len(fence.lines)
                 )
                 quoted = self._quoted_files(doc, facts, fence)
-                payloads = json_payloads(fence.lines)
+                payloads = json_payloads(fence.lines, unquoted=is_shell_fence(fence.info))
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
                     if selected(line):

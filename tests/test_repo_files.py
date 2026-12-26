@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -14,7 +17,7 @@ import pytest
 from fixture_repo import hermetic_git
 from spawn_options import RunOptions
 
-from stack_intel import repo_files
+from stack_intel import git_history, repo_files
 from stack_intel.repo_files import RepoFilesError, Unfollowed, list_repo_files
 
 pytestmark = pytest.mark.os_dependent
@@ -99,6 +102,13 @@ def test_a_path_starting_with_a_colon_is_a_path_not_pathspec_magic(repo: Path, p
     assert files.ignored([path, "docs/x.md"]) == {path}
 
 
+def as_listed(argv: list[str]) -> tuple[tuple[str, ...], str]:
+    """The ``_GIT_COMMANDS`` form of a started ``argv``, and the directory git runs in."""
+    program, flag, directory, *rest = argv
+    assert (Path(program).stem, flag) == ("git", "-C")
+    return ("git", *rest), directory
+
+
 def test_ignored_sends_paths_on_stdin_with_a_fixed_argv(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     files = list_repo_files(repo)
     calls: list[tuple[list[str], bytes | None]] = []
@@ -109,13 +119,53 @@ def test_ignored_sends_paths_on_stdin_with_a_fixed_argv(repo: Path, monkeypatch:
         assert "shell" not in kwargs
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(repo_files.subprocess, "run", recording_run)
+    monkeypatch.setattr(subprocess, "run", recording_run)
     hostile = "$(touch pwned) x.log"
     assert files.ignored([hostile, "docs/a.md"]) == {hostile}
     ((argv, stdin),) = calls
-    assert argv == ["git", "-c", "core.ignorecase=false", "check-ignore", "-z", "--stdin"]
+    assert as_listed(argv) == (("git", "-c", "core.ignorecase=false", "check-ignore", "-z", "--stdin"), str(repo))
     assert stdin == b"$(touch pwned) x.log\0docs/a.md\0"
     assert not (repo / "pwned").exists()
+
+
+@pytest.mark.skipif(not getattr(subprocess, "_USE_POSIX_SPAWN", False), reason="Python forks here")
+def test_git_is_started_without_a_fork(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def forked(*args: object, **kwargs: object) -> None:
+        raise AssertionError("forked")
+
+    monkeypatch.setattr(subprocess, "_fork_exec", forked)
+    assert git_history.git(repo, "rev-parse", "--git-dir")[0] == 0
+    assert list_repo_files(repo).files
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sh")
+def test_a_git_on_path_that_cannot_be_started_is_passed_over(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.parent.mkdir()
+    wrapper.write_text(f'exec "{shutil.which("git")}" "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}")
+    assert git_history.git(repo, "rev-parse", "--git-dir")[0] == 0
+    assert list_repo_files(repo).files
+
+
+@pytest.mark.skipif(os.name == "nt", reason="descriptors")
+def test_a_descriptor_the_command_was_started_with_is_not_handed_to_git() -> None:
+    script = (
+        "import os, sys\n"
+        "from stack_intel import cli\n"
+        "_, held = os.pipe()\n"
+        "os.set_inheritable(held, True)\n"
+        "sys.argv = ['stack-intel', '--version']\n"
+        "try:\n"
+        "    cli.entry()\n"
+        "except SystemExit:\n"
+        "    print(os.get_inheritable(held), file=sys.stderr)\n"
+    )
+    ran = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=60)
+    assert ran.stderr.strip().endswith("False")
 
 
 def test_ignored_skips_paths_git_would_reject(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,7 +177,7 @@ def test_ignored_skips_paths_git_would_reject(repo: Path, monkeypatch: pytest.Mo
         calls.append(kwargs.get("input"))
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(repo_files.subprocess, "run", recording_run)
+    monkeypatch.setattr(subprocess, "run", recording_run)
     # Any of these in the batch would make git exit 128 for all of them.
     assert files.ignored(["a\0b.log", "", "/abs.log", "../out.log", "a/../../x.log"]) == frozenset()
     assert calls == []
@@ -173,7 +223,7 @@ def test_ignored_never_asks_git_beyond_a_symlink(repo: Path, tmp_path: Path, mon
         asked_of_git.append(kwargs.get("input"))
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(repo_files.subprocess, "run", recording_run)
+    monkeypatch.setattr(subprocess, "run", recording_run)
     asked = [".env/", "frontend/.env/", "frontend/.env/x/y", "linkdir/", "linkdir/x.log", "keep.txt/", "keep.txt"]
     # One batch for all of them (git would have failed it on any `…/` below a
     # symlink), asking about the symlinks themselves. `linkdir` is not ignored,
@@ -315,13 +365,13 @@ def test_a_git_that_refuses_staged_recursion_gets_the_same_files(
     real_run = subprocess.run
 
     def run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
-        if tuple(argv) == repo_files._GIT_COMMANDS["ls_tracked_recursive"]:
+        if as_listed(argv)[0] == repo_files._GIT_COMMANDS["ls_tracked_recursive"]:
             return subprocess.CompletedProcess(
                 argv, 128, b"", b"fatal: ls-files --recurse-submodules unsupported mode\n"
             )
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(repo_files.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     assert list_repo_files(repo) == expected
 
 
@@ -349,11 +399,11 @@ def test_submodule_listings_use_fixed_argv_with_the_submodule_as_cwd(
     real_run = subprocess.run
 
     def recording_run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
-        calls.append((tuple(argv), kwargs["cwd"]))
+        calls.append(as_listed(argv))
         assert "shell" not in kwargs
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(repo_files.subprocess, "run", recording_run)
+    monkeypatch.setattr(subprocess, "run", recording_run)
     list_repo_files(repo)
     commands = repo_files._GIT_COMMANDS
     assert all(argv in commands.values() for argv, _ in calls)
@@ -366,10 +416,10 @@ def _recorded_git_commands(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, .
     real_run = subprocess.run
 
     def recording_run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
-        calls.append(tuple(argv))
+        calls.append(as_listed(argv)[0])
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(repo_files.subprocess, "run", recording_run)
+    monkeypatch.setattr(subprocess, "run", recording_run)
     return calls
 
 
@@ -402,11 +452,11 @@ def test_git_failure_inside_a_submodule_raises_with_stderr(
     real_run = subprocess.run
 
     def failing_in_sub(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
-        if kwargs["cwd"] == str(repo / "ext") and tuple(argv) == repo_files._GIT_COMMANDS["ls_deleted"]:
+        if as_listed(argv) == (repo_files._GIT_COMMANDS["ls_deleted"], str(repo / "ext")):
             return subprocess.CompletedProcess(argv, 128, b"", b"fatal: broken submodule\n")
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(repo_files.subprocess, "run", failing_in_sub)
+    monkeypatch.setattr(subprocess, "run", failing_in_sub)
     with pytest.raises(RepoFilesError) as info:
         list_repo_files(repo)
     assert info.value.returncode == 128
@@ -446,7 +496,7 @@ def test_git_messages_are_not_localized(repo: Path, monkeypatch: pytest.MonkeyPa
         envs.append(kwargs["env"])
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(repo_files.subprocess, "run", recording_run)
+    monkeypatch.setattr(subprocess, "run", recording_run)
     list_repo_files(repo)
     assert envs
     assert all(env["LC_ALL"] == "C" for env in envs)
@@ -457,7 +507,7 @@ def test_git_missing_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None
     def missing(argv: list[str], **kwargs: Unpack[RunOptions]) -> Never:
         raise FileNotFoundError(2, "No such file or directory", argv[0])
 
-    monkeypatch.setattr(repo_files.subprocess, "run", missing)
+    monkeypatch.setattr(subprocess, "run", missing)
     with pytest.raises(RepoFilesError) as info:
         list_repo_files(repo)
     assert info.value.returncode is None
@@ -505,15 +555,16 @@ def test_a_failing_listing_raises_the_error_the_listings_one_after_another_would
     finished: list[str] = []
 
     def run(argv: list[str], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
-        name = next((n for n in SUBMODULE_COMMANDS if repo_files._GIT_COMMANDS[n] == tuple(argv)), None)
-        if kwargs["cwd"] != str(repo) or name not in failing:
+        command, directory = as_listed(argv)
+        name = next((n for n in SUBMODULE_COMMANDS if repo_files._GIT_COMMANDS[n] == command), None)
+        if directory != str(repo) or name not in failing:
             return real_run(argv, **kwargs)
         if name == failing[0]:
             time.sleep(0.05)
         finished.append(name)
         return subprocess.CompletedProcess(argv, 128, b"", f"fatal: {name} failed\n".encode())
 
-    monkeypatch.setattr(repo_files.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(RepoFilesError) as info:
         list_repo_files(repo)
     assert info.value.argv == repo_files._GIT_COMMANDS[raised]

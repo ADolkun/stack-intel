@@ -9,7 +9,7 @@ four hooks in ``.claude/settings.json``.
 
 The files are edited as text (``json_splice``), so nothing around the addition changes; a file that is not plain
 JSON is left as it is and the entry to add is printed. An entry is ``init``'s own when it holds ``init``'s
-launcher (the subagent hook: when it prints the card); any other entry that runs stack-intel is the
+launcher, or starts its MCP script (the subagent hook: when it prints the card); any other entry that runs stack-intel is the
 repository's, kept as it is and reported. On a later run ``init``'s own entries are brought up to date: every
 launcher moves to the current spelling, whatever shape the entry has, and an entry equal to a template an
 earlier release wrote (compared as parsed data, launchers aside, so reformatting does not count as an edit) is
@@ -27,8 +27,9 @@ import re
 import shlex
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from typing import cast
 
-from stack_intel import agent_json, json_splice, launcher, template_snapshots
+from stack_intel import agent_json, json_splice, launcher, template_snapshots, wiring_git
 from stack_intel.agent_card import CARD_SUBAGENT
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
@@ -54,8 +55,42 @@ _HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|rou
 _COMMAND = re.compile(r"(?<![\w./-])stack-intel(?![\w/-])")
 
 
-def mcp_entry(at: Launcher) -> dict[str, object]:
-    return {"command": "sh", "args": at.mcp()}
+MCP_SCRIPT_REL = ".stack-intel/mcp.sh"
+_TOPLEVEL = '"$(git rev-parse --show-toplevel)/'
+# A root below the work tree's top has its path between the two.
+_BELOW_TOP = re.compile(rf'(?<={re.escape(_TOPLEVEL[1:])})[^"\n]*/(?={re.escape(MCP_SCRIPT_REL)}")')
+
+
+def mcp_entry(at: Launcher) -> dict[str, object]:  # noqa: ARG001 -- a template takes the launcher
+    """A line short enough to review; what it starts is ``mcp_script_text``."""
+    return {"command": "sh", "args": ["-c", f'exec sh {_TOPLEVEL}{MCP_SCRIPT_REL}"']}
+
+
+def mcp_script_text(at: Launcher) -> str:
+    return (
+        "#!/bin/sh\n"
+        f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
+        "Once edited, init keeps your edits and updates only its stack-intel commands.\n"
+        f"{at.mcp_script()}\n"
+    )
+
+
+def _at_root(setup: Setup, entry: object) -> object:
+    """``entry`` naming the script where this root has it."""
+    below = wiring_git.git_output(setup.root, "rev-parse", "--show-prefix")
+    if below is None or not isinstance(entry, dict) or not isinstance(args := entry.get("args"), list):
+        return entry
+    quoted = re.sub(r'([\\"$`])', r"\\\1", below)
+    return {**entry, "args": [args[0], str(args[1]).replace(_TOPLEVEL, _TOPLEVEL + quoted)]}
+
+
+def _starts_script(value: object) -> bool:
+    return any(MCP_SCRIPT_REL in text for text in _strings(value))
+
+
+def _inits_server(value: object) -> bool:
+    """Whether a server entry is one ``init`` wrote: it starts the script, or holds a launcher of its own."""
+    return _starts_script(value) or _holds_launcher(value)
 
 
 def vscode_entry(at: Launcher) -> dict[str, object]:
@@ -139,13 +174,27 @@ def _normalised(value: object) -> object:
     return value
 
 
-def template_state(kind: str, value: object) -> str | None:
+def _unplaced(value: object) -> object:
+    """``value`` with the folder a root below the top puts before the script taken out."""
+    if isinstance(value, str):
+        return _BELOW_TOP.sub("", value)
+    if isinstance(value, dict):
+        return {key: _unplaced(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_unplaced(item) for item in value]
+    return value
+
+
+def template_state(kind: str, value: object, here: object = None) -> str | None:
     """``"current"`` when ``value`` is the current template of ``kind``, ``"earlier"`` when it is a form an
-    earlier release wrote, None when it is neither (someone edited it).
+    earlier release wrote, or the current one naming another folder, None when it is neither (someone edited
+    it). ``here``: the current template as this root has it, where that differs from the template itself.
     """
     seen = _normalised(value)
-    if seen == TEMPLATES[kind](_REFERENCE):
+    if seen == _normalised(TEMPLATES[kind](_REFERENCE) if here is None else here):
         return "current"
+    if _unplaced(seen) == TEMPLATES[kind](_REFERENCE):
+        return "earlier"
     if any(seen == _normalised(form) for form in template_snapshots.entries(kind)):
         return "earlier"
     return None
@@ -162,16 +211,20 @@ def _leaves(value: object, path: json_splice.Path = ()) -> Iterator[tuple[json_s
             yield from _leaves(item, (*path, index))
 
 
-def _stale_commands(kind: str, value: object, at: Launcher) -> list[tuple[json_splice.Path, str]]:
+def _stale_commands(kind: str, value: object, current: object) -> list[tuple[json_splice.Path, str]]:
     """Each string of an edited entry that holds a launcher and equals, launchers aside, the string an earlier
-    template has at the same place (its command, or its ``sh`` script), with the current template's string
-    there: the line an earlier release wrote, which the edit (a timeout, say) did not touch.
+    template has at the same place (its command, or its ``sh`` script), with the string ``current`` has
+    there: the line an earlier release wrote, which the edit (a timeout, say) did not touch. So too a line
+    that starts the script in another folder.
     """
-    current = TEMPLATES[kind](at)
     stale = []
     for path, text in _leaves(value):
         new = json_splice.lookup(current, path)
-        if not isinstance(new, str) or new == text or not _holds_launcher(text):
+        if not isinstance(new, str) or new == text:
+            continue
+        if _starts_script(text) and _unplaced(text) == _unplaced(new):
+            stale.append((path, new))
+        if not _holds_launcher(text):
             continue
         seen = _normalised(text)
         if any(seen == _normalised(json_splice.lookup(form, path)) for form in template_snapshots.entries(kind)):
@@ -217,17 +270,18 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
     rest stays, and a note says so.
     """
     value = json_splice.at(edit.text, path)
-    state = template_state(kind, value)
+    current = _at_root(setup, TEMPLATES[kind](at))
+    state = template_state(kind, value, current if kind in ("mcp", "mcp-vscode") else None)
     if state == "earlier":
         try:
-            edit.text = json_splice.replace(edit.text, path, TEMPLATES[kind](at))
+            edit.text = json_splice.replace(edit.text, path, current)
             edit.what.append(CURRENT_TEMPLATE)
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{edit.rel}: {label} not updated: {exc}"))
     elif state is None:
         replaced = False
         try:
-            for inner, command in _stale_commands(kind, value, at):
+            for inner, command in _stale_commands(kind, value, current):
                 edit.text = json_splice.replace(edit.text, (*path, *inner), command)
                 edit.what.append(_COMMAND_UPDATED)
                 replaced = True
@@ -280,7 +334,7 @@ class _McpFile:
 def _claude_loads(text: str | None) -> bool:
     """Whether Claude Code loads ``init``'s server from a ``.mcp.json``: under its ``mcpServers`` object."""
     servers = json_splice.lookup(_parsed(text), ("mcpServers",))
-    return isinstance(servers, dict) and _holds_launcher(servers.get(SERVER))
+    return isinstance(servers, dict) and _inits_server(servers.get(SERVER))
 
 
 def _bare(data: object) -> bool:
@@ -323,7 +377,7 @@ def foreign_entry(rel: str, text: str) -> str | None:
     file = next((file for file in MCP_FILES if file.rel == rel), None)
     if file is not None:
         for name, server in _servers(text, file).items():
-            if not _holds_launcher(server) and _runs_stack_intel(name, server):
+            if not _inits_server(server) and _runs_stack_intel(name, server):
                 return f"the MCP server {name!r} runs stack-intel without init's launcher"
     elif rel == SETTINGS:
         hooks = json_splice.at(text, ("hooks",))
@@ -362,7 +416,7 @@ def _team_servers(text: str | None) -> bool:
     maps = [data[key] for key in ("mcpServers", "servers") if isinstance(data.get(key), dict)]
     if agent_json.bare_map(data):
         maps.append({name: value for name, value in data.items() if agent_json.bare_map({name: value})})
-    return any(not _holds_launcher(server) for servers in maps for server in servers.values())
+    return any(not _inits_server(server) for servers in maps for server in servers.values())
 
 
 def _hides_copilot(setup: Setup) -> bool:
@@ -373,7 +427,7 @@ def _hides_copilot(setup: Setup) -> bool:
     return setup.text(agent_json.COPILOT_MCP) is not None
 
 
-def _add_line(at: Launcher, file: _McpFile, text: str | None) -> str:
+def _add_line(setup: Setup, at: Launcher, file: _McpFile, text: str | None) -> str:
     """The line each person runs from the repository root to give Claude Code the server. Where ``file`` holds
     the entry as plain JSON, the line reads it from there, so a teammate who runs it later gets the launcher
     committed then; else the entry is inline. The entry is read before anything is removed, so a read that fails
@@ -387,7 +441,7 @@ def _add_line(at: Launcher, file: _McpFile, text: str | None) -> str:
         read = f"import json; print(json.dumps(json.load(open({json.dumps(file.rel)})){path}))"
         entry = f'"$(uv run --no-project python -c {shlex.quote(read)})"'
     else:
-        entry = shlex.quote(json.dumps(TEMPLATES["mcp"](at), ensure_ascii=False))
+        entry = shlex.quote(json.dumps(_at_root(setup, TEMPLATES["mcp"](at)), ensure_ascii=False))
     return (
         f"e={entry} && {{ claude mcp remove -s local {SERVER} 2>/dev/null; "
         f'claude mcp add-json -s local {SERVER} "$e"; }}'
@@ -400,7 +454,7 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, *, in_copilot:
     ``.mcp.json`` both read. ``in_copilot``: Copilot CLI reads a stack-intel server in ``.github/mcp.json``;
     ``unread``: it loads nothing there, the file being keyed by ``servers``.
     """
-    command = _add_line(at, _COPILOT, copilot)
+    command = _add_line(setup, at, _COPILOT, copilot)
     again = f"{launcher.UPGRADE} --add mcp"
     claude = setup.text(agent_json.CLAUDE_MCP)
     if claude is not None:
@@ -443,7 +497,7 @@ def _bare_claude(setup: Setup, at: Launcher, text: str | None) -> None:
         Item(
             f"Claude Code loads no server from {agent_json.CLAUDE_MCP} while its servers are at the top level, "
             "which only Copilot CLI reads. Each person adds stack-intel once per clone, from the repository root:",
-            block=(_add_line(at, MCP_FILES[0], text),),
+            block=(_add_line(setup, at, MCP_FILES[0], text),),
             after=f"Or put the servers in an mcpServers object, which both read, and run {launcher.UPGRADE} --add mcp.",
         )
     )
@@ -545,7 +599,7 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
     data = _parsed(edit.text)
     if not isinstance(data, dict) or not isinstance(data.get("mcpServers"), dict):
         return
-    if not _holds_launcher(data.get(SERVER)):
+    if not _inits_server(data.get(SERVER)):
         return
     try:
         edit.text = json_splice.remove(edit.text, (), SERVER)
@@ -554,6 +608,21 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
         setup.notes.append(
             Item(f"{edit.rel}: init's {SERVER!r} at its top level is not read beside `mcpServers`; {exc}")
         )
+
+
+def _by_hand_note(setup: Setup, at: Launcher, file: _McpFile, name: str, server: object) -> None:
+    """For an entry in a file ``init`` does not edit, which starts the server an earlier way."""
+    current = _at_root(setup, TEMPLATES[file.kind](at))
+    if template_state(file.kind, server, current) != "earlier" and not _stale_commands(file.kind, server, current):
+        return
+    args = cast("dict[str, object]", current)["args"]
+    setup.notes.append(
+        Item(
+            f"{file.rel}: init does not edit a file with comments or trailing commas. In server {name!r}, "
+            'set "args" to:',
+            block=(json.dumps(args),),
+        )
+    )
 
 
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> list[Change]:
@@ -583,16 +652,18 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
         _misplaced(setup, edit)
     path = file.servers_path(_parsed(edit.text))
     servers = _servers(edit.text, file)
-    own = [name for name, server in servers.items() if _holds_launcher(server)]
+    own = [name for name, server in servers.items() if _inits_server(server)]
     for name in own:
         _update(setup, edit, at, (*path, name), file.kind, f"server {name!r}")
+        if json_splice.at(edit.text, (*path, name)) is None:
+            _by_hand_note(setup, at, file, name, servers[name])
     foreign = [name for name, server in servers.items() if name not in own and _runs_stack_intel(name, server)]
     for name in foreign:
         setup.notes.append(
             Item(f"{file.rel}: the {name!r} server runs stack-intel its own way, so init kept it as it is.")
         )
     if not own and not foreign and adding:
-        entry = TEMPLATES[file.kind](at)
+        entry = _at_root(setup, TEMPLATES[file.kind](at))
         try:
             edit.text = json_splice.add(edit.text, path, SERVER, entry)
             edit.added.append(_ADDED)
@@ -600,6 +671,15 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{file.rel} was not changed: {exc}"))
     return edit.change()
+
+
+def _script_change(setup: Setup, at: Launcher) -> Change:
+    if setup.files.ignored([MCP_SCRIPT_REL]):
+        setup.notes.append(
+            Item(f"git ignores {MCP_SCRIPT_REL}: stop ignoring it and commit it, or a teammate's server cannot start.")
+        )
+    released = template_snapshots.released(template_snapshots.MCP_SCRIPT)
+    return wiring_git.own_file(setup, MCP_SCRIPT_REL, mcp_script_text(at), released, executable=True)
 
 
 @dataclass
@@ -613,7 +693,7 @@ class McpPiece:
         """A ``.mcp.json`` that leads nowhere is skipped beside a ``.github/mcp.json``, which Copilot CLI then
         reads: ``init`` writes no ``.mcp.json`` there.
         """
-        rels = [file.rel for file in MCP_FILES]
+        rels = [*(file.rel for file in MCP_FILES), MCP_SCRIPT_REL]
         if _dangling(setup) and setup.text(_COPILOT.rel) is not None:
             rels.remove(agent_json.CLAUDE_MCP)
         return _unwritable(setup, rels)
@@ -638,11 +718,25 @@ class McpPiece:
             return any(_runs_stack_intel(name, server) for name, server in servers.items())
 
         claude = planned.get(agent_json.CLAUDE_MCP, setup.text(agent_json.CLAUDE_MCP))
-        if _bare(_parsed(claude)):
-            _bare_claude(setup, at, claude)
-            return changes
         copilot = planned.get(_COPILOT.rel, setup.text(_COPILOT.rel))
         unread = claude is None and _servers_unloaded(_parsed(copilot))
+        bare = _bare(_parsed(claude))
+        # A run that prints the entry, for a person to add, needs the script it starts as much as one that writes
+        # it, and so does a later run beside an entry it may tell someone to change.
+        if (
+            adding
+            or unread
+            or bare
+            or any(
+                _inits_server(server)
+                for file in MCP_FILES
+                for server in _servers(planned.get(file.rel, setup.text(file.rel)), file).values()
+            )
+        ):
+            changes.append(_script_change(setup, at))
+        if bare:
+            _bare_claude(setup, at, claude)
+            return changes
         if (adding or unread) and copilot is not None and not holds(MCP_FILES[0]):
             in_copilot = not unread and holds(_COPILOT)
             setup.next_steps.append(
