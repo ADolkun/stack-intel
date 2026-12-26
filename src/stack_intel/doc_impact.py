@@ -641,7 +641,7 @@ class _Analysis:
         # A redeclared route can break a mention in a doc told only by a name; a changed name alone cannot.
         handlers = {d.name for d in changed} - words if self.broken_only and _redeclares_route(delta) else set()
         found = set(changed_docs)
-        if not words and not literals and not handlers:
+        if not words and not literals and not handlers and not delta.rewired:
             return sorted(found)
         every = self._scope_docs()
         if len(words) + len(literals) + len(handlers) > _MAX_TERMS:
@@ -650,11 +650,16 @@ class _Analysis:
             naming = self._grep(sorted(handlers), every, whole_words=True)
             if naming is None:
                 return sorted(found | set(every))
-            for pattern, ignore_case in _route_mention_patterns():
-                routed = self._grep([pattern], sorted(naming), regex=True, ignore_case=ignore_case)
-                if routed is None:
-                    return sorted(found | set(every))
-                found |= routed
+            routed = self._writing_routes(sorted(naming))
+            if routed is None:
+                return sorted(found | set(every))
+            found |= routed
+        if delta.rewired:
+            # Unmounted or re-pointed routes give no path to search by.
+            routed = self._writing_routes(every)
+            if routed is None:
+                return sorted(found | set(every))
+            found |= routed
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
                 matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words=whole_words)
@@ -662,6 +667,16 @@ class _Analysis:
                     return sorted(found | set(every))
                 found |= matched
         return sorted(found)
+
+    def _writing_routes(self, docs: Sequence[str]) -> set[str] | None:
+        """Those of ``docs`` with a route mention, None when the search fails."""
+        found: set[str] = set()
+        for pattern, ignore_case in _route_mention_patterns():
+            matched = self._grep([pattern], docs, regex=True, ignore_case=ignore_case)
+            if matched is None:
+                return None
+            found |= matched
+        return found
 
     def _grep(
         self,
@@ -761,13 +776,13 @@ class _Analysis:
         self, candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
     ) -> bool:
         """Whether ``_Classifier._impact`` can find a route reference ``broken``, so a report of broken
-        impacts alone needs the routes. A failing route mention is broken in three ways (and by
-        ``_lost_under_gap``, which this misses: #521): a route path
-        the change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
-        (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
+        impacts alone needs the routes. A failing route mention is broken in these ways: a route path the
+        change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
+        (``_on_changed_line``), the decorators of a definition that serves it changed (``_through_target``),
+        or the base served it and the change took wiring away (``_lost_route``, ``delta.rewired``).
         When none can hold, leaving the route references out of the head report lists the same impacts.
         """
-        if delta.fragments or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
+        if delta.fragments or delta.rewired or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
             return True
         for file, definitions in delta.head.items():
             before: dict[tuple[str | None, str], str] = {}
@@ -1036,7 +1051,7 @@ class _Classifier:
             self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
             return None
         found = self._through_target(ref) or self._removed_unnamed_route(ref)
-        return found or self._lost_from_a_second_app(ref)
+        return found or self._lost_route(ref)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
@@ -1627,11 +1642,11 @@ class _Classifier:
                 return self._make(ref, "changed", f"route declaration changed at {where}", None)
         return None
 
-    def _lost_from_a_second_app(self, ref: Reference) -> Impact | None:
-        """A failing mention that at the base only a second app's route served."""
-        if ref.kind != "route" or ref.route is None or not self._backend_touched or self._serving_in_app(ref):
+    def _lost_route(self, ref: Reference) -> Impact | None:
+        """A failing mention the base served, by the app or a second one, when the backend changed."""
+        if ref.kind != "route" or ref.route is None or not self._backend_touched:
             return None
-        had = self._serving_in_a_second_app(ref)
+        had = self._serving_at_base(ref)
         if not had:
             return None
         _, _, path, file, handler = had[0]
