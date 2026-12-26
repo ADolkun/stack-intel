@@ -6627,6 +6627,16 @@ def test_functions_of_one_name_in_two_page_scripts_are_not_followed(scan_tree: C
     assert [render(c["urls"][0]) for c in scan.calls] == []
 
 
+def test_a_hook_taken_from_an_object_keeps_the_value_unknown(scan_tree: Callable[..., Scan]) -> None:
+    helper = (
+        "function makeApi() { const useLoad = (url: string) => apiFetch(url); return { useLoad }; }\n"
+        "const { useLoad } = makeApi();"
+    )
+    call = 'const api = makeApi(); export const p = () => useLoad("/a"); export const q = () => api.useLoad("/b");'
+    scan = _helper_scan(scan_tree, helper, call)
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
+
+
 def test_a_path_segment_handed_to_a_helper_stays_a_hole(scan_tree: Callable[..., Scan]) -> None:
     helper = "function thing(id: string) { return apiFetch(`/things/${id}`); }"
     scan = _helper_scan(scan_tree, helper, 'thing("a");')

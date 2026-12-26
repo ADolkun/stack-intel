@@ -12134,7 +12134,8 @@ class RoutesAnalyzer {
   async tieDecl(decl, fn, depth) {
     const ts = this.ts;
     if (ts.isBindingElement(decl)) {
-      const held = await this.returnedMember(decl);
+      // For a component or a hook a site that cannot be tied keeps its value unknown; tying some would drop that.
+      const held = this.propFlowTarget(fn) === null && (await this.returnedMember(decl));
       // What the member holds may be a choice that cannot be told.
       return held && (await this.tieDecls(held, fn, depth + 1)) === "fn" ? "fn" : "untied";
     }
@@ -12178,7 +12179,7 @@ class RoutesAnalyzer {
     if (ts.isPropertyAccessExpression(e)) return await this.tieDecls(await this.declsOf(e.name), fn, depth + 1);
     if (!ts.isCallExpression(e)) return "other";
     const callee = this.calleeName(e.expression);
-    if (callee?.text === "useCallback" && e.arguments[0] && unwrap(ts, e.arguments[0]) === fn) return "fn";
+    if (callee?.text === "useCallback" && e.arguments[0] && unwrap(ts, e.arguments[0]) === fn && this.propFlowTarget(fn) === null) return "fn";
     const passesProps = !!callee && COMPONENT_WRAPPERS.has(callee.text);
     for (const arg of e.arguments) {
       const tie = await this.tieArgument(arg, fn, depth, passesProps);
