@@ -1392,3 +1392,65 @@ INEXACT_DEPENDENCIES: dict[str, frozenset[str]] = {
     "d08": frozenset({"opaque_decorator"}),
     "d28": frozenset({"shared_dependency_id"}),
 }
+
+
+# d31_class_signature: a metaclass's __call__ comes before __new__, which comes before __init__.
+DEPENDENCY_CASES["d31"] = _case(
+    "d31",
+    {
+        "main.py": """
+            from dataclasses import dataclass
+            from fastapi import Depends, FastAPI
+            from APP_PKG.deps import get_db, get_user, verify_key
+            app = FastAPI()
+
+            class Meta(type):
+                def __call__(cls, user=Depends(get_user)):
+                    return super().__call__()
+
+            class Service(metaclass=Meta):
+                def __init__(self, db=Depends(get_db)):
+                    self.db = db
+
+            class Sub(Service):
+                pass
+
+            class Built:
+                def __new__(cls, user=Depends(get_user)):
+                    return super().__new__(cls)
+
+                def __init__(self, user=None, db=Depends(get_db)):
+                    self.db = db
+
+            class Inherits(Built):
+                pass
+
+            @dataclass
+            class Record:
+                db: str = Depends(get_db)
+
+                def __new__(cls, key=Depends(verify_key)):
+                    return super().__new__(cls)
+
+            @app.get("/meta")
+            def meta(service: Service = Depends(Service)):
+                return None
+
+            @app.get("/sub")
+            def sub(service: Sub = Depends(Sub)):
+                return None
+
+            @app.get("/new")
+            def new(built: Built = Depends(Built)):
+                return None
+
+            @app.get("/inherits")
+            def inherits(built: Inherits = Depends(Inherits)):
+                return None
+
+            @app.get("/record")
+            def record(found: Record = Depends(Record)):
+                return None
+            """,
+    },
+)
