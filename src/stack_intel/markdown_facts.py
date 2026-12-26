@@ -763,9 +763,7 @@ def _sentence_window(sentence: str, start: int, end: int) -> str:
 
 # A removal label and nothing but other code spans and separators: ``Delete: `a`, `b` and ``. Not
 # ``DELETE:``, which names the HTTP method.
-_REMOVAL_LIST_RE = re.compile(
-    r"(?:\[[ xX]?\]\s*)?(?:[Rr]emoved?|[Dd]eleted?)\s*:(?:\s|,|\(|\)|\band\b|\bor\b|`[^`]*`)*"
-)
+_REMOVAL_LIST_RE = re.compile(r"(?:\[[ xX]?\]\s*)?(?:[Rr]emoved?|[Dd]eleted?)\s*:(?:\s|,|\band\b|\bor\b|`[^`]*`)*")
 
 
 def _span_contexts(flow: Sequence[tuple[int, _Piece]]) -> dict[int, _SpanContext]:

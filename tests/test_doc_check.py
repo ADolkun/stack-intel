@@ -1450,7 +1450,11 @@ def test_a_full_run_ends_with_the_rule_for_records_and_a_run_on_named_files_does
         ("Delete: `app/old.py`\nModify: `app/older.py`", 1),
         ("`app/kept.py` stays. Delete: `app/old.py`.", 0),
         ("DELETE: `app/old.py` handles it.", 1),
-        pytest.param("- Delete: " + ", ".join(["`app/old.py`", "`app/older.py`"] * 12), 0, id="a long list"),
+        # A path in parentheses says where the removed thing was.
+        ("Removed: `legacy_retry` (`app/old.py`).", 1),
+        pytest.param(
+            "- Delete: " + ", ".join(f"`app/long_module_name_{n}.py`" for n in range(12)), 0, id="a long list"
+        ),
     ],
 )
 def test_a_removal_label_covers_the_deleted_paths_of_its_list(tmp_path: Path, sentence: str, findings: int) -> None:
@@ -1459,11 +1463,16 @@ def test_a_removal_label_covers_the_deleted_paths_of_its_list(tmp_path: Path, se
     write(repo / "app" / "old.py", "x = 1\n")
     write(repo / "app" / "older.py", "y = 2\n")
     write(repo / "app" / "kept.py", "z = 3\n")
+    listed = [repo / "app" / f"long_module_name_{n}.py" for n in range(12)]
+    for path in listed:
+        write(path, "x = 1\n")
     write(repo / "docs" / "a.md", f"# Notes\n\n{sentence}\n")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "c"], cwd=repo, check=True)
     (repo / "app" / "old.py").unlink()
     (repo / "app" / "older.py").unlink()
+    for path in listed:
+        path.unlink()
     out, err = io.StringIO(), io.StringIO()
     doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo), []), out, err)
     assert len(out.getvalue().splitlines()) == findings, out.getvalue() + err.getvalue()
