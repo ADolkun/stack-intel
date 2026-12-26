@@ -312,6 +312,9 @@ def respond(
             emit(out)
         if session is not None:
             session.flush()
+    if session is not None and session.start_after_reply:
+        # After the reply: a run cut here loses the snapshot, not what it had to say.
+        session.record_in_two_steps(config, late=True)
     return out
 
 
@@ -371,7 +374,8 @@ class Start:
     """Where a session started in one work tree: ``commit``, a commit in the session's objects whose
     tree is the work tree then (``HEAD`` with the changed files as they were); ``head``, ``HEAD`` then;
     ``reflog``, the last line of the ``HEAD`` reflog then (None: it had none); ``out``, the changed
-    files the snapshot left out.
+    files the snapshot left out; ``head_only``, taken without the snapshot, so the tree is ``HEAD``'s;
+    ``late``, taken after the session had begun.
     """
 
     commit: str
@@ -379,10 +383,12 @@ class Start:
     reflog: str | None
     out: frozenset[str]
     head_only: bool = False
+    late: bool = False
 
     def as_json(self) -> dict[str, Any]:
         data = {"commit": self.commit, "head": self.head, "reflog": self.reflog, "out": sorted(self.out)}
-        return data | {"head_only": True} if self.head_only else data
+        flags = {"head_only": self.head_only, "late": self.late}
+        return data | {name: True for name, on in flags.items() if on}
 
     @classmethod
     def from_json(cls, data: object) -> Start | None:
@@ -394,7 +400,7 @@ class Start:
         if not all(value is None or isinstance(value, str) for value in (head, reflog)):
             return None
         files = frozenset(path for path in out if isinstance(path, str))
-        return cls(commit, head, reflog, files, head_only=data.get("head_only") is True)
+        return cls(commit, head, reflog, files, data.get("head_only") is True, data.get("late") is True)
 
 
 def _hooks_dir(root: Path) -> Path | None:
@@ -414,6 +420,7 @@ class Session:
     repo: Repo
     tree: str = field(init=False)
     _deferred: list[tuple[str, object]] = field(init=False, default_factory=list)
+    start_after_reply: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         self.tree = hashlib.sha256(os.fsencode(self.repo.root)).hexdigest()[:16]
@@ -438,22 +445,27 @@ class Session:
         and delete the folders of sessions older than ``SESSION_DAYS``.
         """
         if self.read_start() is None:
-            if source in ("resume", "compact"):
+            late = source in ("resume", "compact")
+            if late:
                 # The session had begun before this: what it did until now is in the start taken here.
                 self.never_started()
-            # `HEAD` alone first: a snapshot cut at the hook's limit then still leaves a start.
-            self.record_head()
-            self.record_start(config, replace=True)
+            self.record_in_two_steps(config, late=late)
         _delete_old_sessions(self.folder.parent, keep=self.folder)
 
-    def record_head(self) -> None:
+    def record_in_two_steps(self, config: Config, *, late: bool) -> None:
+        """``HEAD`` alone first, so that a snapshot cut at the hook's limit still leaves a start."""
+        self.record_head(late=late)
+        self.record_start(config, replace=True, late=late)
+
+    def record_head(self, *, late: bool) -> None:
         """``HEAD`` as the start, without the changed files: two git reads."""
         from stack_intel import git_history
 
         reflog = self.repo.read_reflog()
         head = git_history.head_commit(self.root)
         if head is not None:
-            self._write(Start(head, head, reflog[-1] if reflog else None, frozenset(), head_only=True), replace=False)
+            last = reflog[-1] if reflog else None
+            self._write(Start(head, head, last, frozenset(), head_only=True, late=late), replace=False)
 
     def never_started(self) -> bool:
         """Whether no work tree has a start, noted so that Stop says the session was not checked."""
@@ -462,14 +474,14 @@ class Session:
         self.append("unchecked", True)
         return True
 
-    def record_start(self, config: Config, *, replace: bool) -> None:
+    def record_start(self, config: Config, *, replace: bool, late: bool = False) -> None:
         """Take the start now. ``replace``: over the one there (the session moved), else only when there is none.
         The file appears whole or not at all, so a run killed while taking it leaves none.
         """
         with view(self):
             start = _take_start(self.repo, config)
         if start is not None:
-            self._write(start, replace=replace)
+            self._write(Start(start.commit, start.head, start.reflog, start.out, late=late), replace=replace)
 
     def _write(self, start: Start, *, replace: bool) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -930,7 +942,8 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
     session.never_started()
     if session.events("unchecked", every_tree=True) and not session.events("unchecked_told", every_tree=True):
         session.defer("unchecked_told", value=True)
-        # Before any snapshot, which can run past the limit, and then nothing would be said.
+        # What the session does about this is checked: a start taken now, unless an edit took one.
+        session.start_after_reply = session.read_start() is None
         return {"decision": "block", "reason": _unchecked_reason(config)}
     start = _current_start(session, config)
     if start is None:
@@ -961,7 +974,7 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         session.defer("blocked", record)
         return None
     command = _doc_impact(config, start.head or "HEAD")
-    reason, shown = _block_reason(new, command, head_only=start.head_only)
+    reason, shown = _block_reason(new, command, start)
     # Only what the reason names is told: the rest comes at a later Stop.
     for impact in new[: max(shown, 1)]:
         record[_key(impact)][0] += 1
@@ -1003,18 +1016,20 @@ def _doc_impact(config: Config, since: str | None = None) -> str:
 
 def _unchecked_reason(config: Config) -> str:
     return (
-        "stack-intel: this session was not checked from its start, because no start was recorded for it. "
+        "stack-intel: there is no record of this session's start, so what it changed until now was not checked. "
         f"Run `{_launcher(config)} doc-check` to check the docs as they are now, "
         "and fix what this session broke or tell the user."
     )
 
 
-def _block_reason(broken: Sequence[Impact], command: str, *, head_only: bool) -> tuple[str, int]:
-    since = (
-        "the changes since this session started, with what was not committed then (its start was cut short),"
-        if head_only
-        else "the changes of this session"
-    )
+def _block_reason(broken: Sequence[Impact], command: str, start: Start) -> tuple[str, int]:
+    since = "the changes of this session"
+    if start.head_only:
+        since = (
+            "the changes since stack-intel first checked this session, with what was not committed then,"
+            if start.late
+            else "the changes since this session started, with what was not committed then (its start was cut short),"
+        )
     head = (
         f"stack-intel: {since} broke {len(broken)} doc reference"
         f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"

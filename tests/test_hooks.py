@@ -541,7 +541,7 @@ def test_a_start_first_taken_at_a_resume_or_compaction_is_said_at_stop(repo: Pat
     hooks.respond("session-start", _payload(repo, "SessionStart", source=source))
     out = stop(repo)
     assert (out is not None) == told
-    assert out is None or "was not checked" in out["reason"]
+    assert out is None or "no record of this session" in out["reason"]
     assert stop(repo, active=True) is None
 
 
@@ -553,25 +553,39 @@ def test_the_unchecked_note_of_one_work_tree_is_said_in_another(repo: Path, tmp_
     assert edit(repo, "notes.txt") is None
     out = stop(worktree)
     assert out is not None
-    assert "was not checked" in out["reason"]
+    assert "no record of this session" in out["reason"]
     assert stop(repo) is None
 
 
-def test_a_stop_without_a_start_speaks_before_it_takes_a_snapshot(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_stop_without_a_start_says_so_before_it_takes_a_snapshot(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def cut(*args: object) -> None:
         raise SystemExit("ended at the limit")
 
+    said: list[dict[str, Any]] = []
     with monkeypatch.context() as patched:
         patched.setattr(hooks, "_take_start", cut)
-        out = stop(repo)
-    assert out is not None
-    assert "was not checked" in out["reason"]
-    assert stop(repo, active=True) is None
+        with pytest.raises(SystemExit):
+            hooks.respond("stop", _payload(repo, "Stop"), emit=said.append)
+    assert "no record of this session" in said[0]["reason"]
     _remove_render_page(repo)
     later = stop(repo)
     assert later is not None
     assert "render_page" in later["reason"]
+    assert "first checked this session" in later["reason"]
     assert "cut short" not in later["reason"]
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["shell", "edit"])
+def test_what_is_done_about_the_unchecked_note_is_checked(repo: Path, edited: bool) -> None:
+    out = stop(repo)
+    assert out is not None
+    assert "no record of this session" in out["reason"]
+    _remove_render_page(repo)
+    if edited:
+        assert "render_page" in _context(edit(repo, "backend/svc/models.py"))
+    later = stop(repo, active=True)
+    assert later is not None
+    assert "render_page" in later["reason"]
 
 
 def test_a_stop_without_a_start_says_once_that_the_session_was_not_checked(repo: Path) -> None:
@@ -580,7 +594,7 @@ def test_a_stop_without_a_start_says_once_that_the_session_was_not_checked(repo:
     out = stop(repo)
     assert out is not None
     assert out["decision"] == "block"
-    assert "was not checked" in out["reason"]
+    assert "no record of this session" in out["reason"]
     assert "stack-intel doc-check" in out["reason"]
     assert stop(repo, active=True) is None
 
@@ -591,7 +605,7 @@ def test_a_start_taken_by_an_edit_is_said_at_stop_and_what_follows_it_is_checked
     _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
     first = stop(repo)
     assert first is not None
-    assert "was not checked" in first["reason"]
+    assert "no record of this session" in first["reason"]
     out = stop(repo, active=True)
     assert out is not None
     assert "render_list" in out["reason"]
