@@ -2026,3 +2026,17 @@ def test_a_first_member_s_route_change_still_opens_the_docs_of_its_path(
     _, out, _ = run()
     found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
     assert found == listed, out
+
+
+def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
+    text = (
+        "from fastapi import FastAPI\nfrom svc.tools import retry, twice\n\napp = FastAPI()\n\n\n"
+        '@app.{}("/things/{{id}}")\ndef thing(id: int):\n    @{}\n    def inner():\n        return id\n\n    return inner()\n'
+    )
+    _put(repo, "backend/svc/main.py", text.format("get", "retry"))
+    _put(repo, "docs/things.md", "`thing` reads one.\n\n`GET /things/{id}` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("post", "twice"))
+    _, out, _ = run()
+    assert not any("signature changed" in line for line in _lines(out)), out
+    assert any("docs/things.md:3" in line for line in _lines(out)), out

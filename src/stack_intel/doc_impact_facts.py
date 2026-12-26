@@ -267,7 +267,7 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
         decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
         found = _decorator_routes(node) if node is not None else ()
-        method_free, route_free = _without_routes(lines, node, end) if node is not None else ((), ())
+        method_free, route_free = _without_routes(lines, node, own.stop - 1) if node is not None else ((), ())
         out.append(
             Definition(
                 symbol.name,
