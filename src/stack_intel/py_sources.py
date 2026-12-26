@@ -35,7 +35,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from stack_intel import code_paths, py_escapes
-from stack_intel.ast_nodes import ExprCtx, FunctionNode, body_nodes, evaluated_children, literal_strings, start_position
+from stack_intel.ast_nodes import (
+    ExprCtx,
+    FunctionNode,
+    body_nodes,
+    evaluated_children,
+    literal_strings,
+    start_position,
+    statements,
+)
 from stack_intel.backend_model import Binding, BindingKind, PyModule
 from stack_intel.code_paths import FileStamp, SourceFile
 from stack_intel.code_words import CodeWords, python_tree_words
@@ -194,21 +202,22 @@ def _module_scope_nodes(tree: ast.Module) -> Iterator[ast.AST]:
     scope (a ``def``'s decorators and defaults, not its body), and a binding in
     a function or class body of a name that body declares ``global``.
     """
+    declares = any(isinstance(node, ast.Global) for node in statements(tree))
     todo: list[ast.AST] = list(ast.iter_child_nodes(tree))
     while todo:
         node = todo.pop()
         yield node
-        todo.extend(_module_scope_children(node))
+        todo.extend(_module_scope_children(node, declares=declares))
 
 
-def _module_scope_children(node: ast.AST) -> list[ast.AST]:
+def _module_scope_children(node: ast.AST, *, declares: bool = True) -> list[ast.AST]:
     if isinstance(node, _SCOPES):
         args = getattr(node, "args", None)
         outer: list[ast.AST] = [*getattr(node, "decorator_list", ()), *getattr(node, "bases", ())]
         outer += [kw.value for kw in getattr(node, "keywords", ())]
         if args is not None:
             outer += [*args.defaults, *(d for d in args.kw_defaults if d is not None)]
-        return outer + ([] if isinstance(node, ast.Lambda) else _global_bindings(node))
+        return outer + ([] if isinstance(node, ast.Lambda) or not declares else _global_bindings(node))
     if isinstance(node, _COMPREHENSIONS):
         # The loop targets are the comprehension's own; a walrus binds the module name.
         return [
