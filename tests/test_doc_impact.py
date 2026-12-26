@@ -601,6 +601,16 @@ def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_
     assert doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).silent
 
 
+def test_a_removed_route_an_untracked_file_declares_again_is_not_broken(repo: Path, run: Run) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    _put(repo, "backend/svc/moved.py", FULL.replace("def reset", "def request_reset"))
+    assert not any(": broken: " in line for line in _lines(run()[1]))
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")

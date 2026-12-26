@@ -47,7 +47,7 @@ from urllib.parse import unquote
 
 from stack_intel import git_history, problems, route_judgement
 from stack_intel.agent_globs import path_glob
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_under
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_test_path, is_under
 from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
 from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE
@@ -938,8 +938,13 @@ class _Classifier:
         """
         if ref.kind != "route" or ref.status != "not_checked" or not ref.unread:
             return None
+        # A frontend page that could not be read is no reason to look for a route.
+        if not all(gap.partition(" ")[0] in problems.BACKEND_ROUTE_GAP_KINDS for gap in ref.unread):
+            return None
+        if not self._backend_touched:
+            return None
         had = self._serving_at_base(ref)
-        if not had or self._still_fits(ref) or any(self._may_be_hidden(row) for row in had):
+        if not had or self._still_fits(ref) or self._untracked_route or any(self._may_be_hidden(row) for row in had):
             return None
         _, _, path, file, handler = had[0]
         return self._removed_route(ref) or _Cause(
@@ -982,6 +987,8 @@ class _Classifier:
         method, _, path, file, handler = row
         report = self.result.report
         covering = [gap for gap in self._head_gaps if route_judgement.covers(gap, method, route_judgement.shape(path))]
+        if not covering:
+            return True
         if any(
             route_judgement.gap_identity(self.analysis.repo_root, gap) not in self._base_gaps
             or (problems.hidden_under(gap) is not None and gap.get("kind") not in _ROUTER_REGISTRATIONS)
@@ -989,9 +996,7 @@ class _Classifier:
         ):
             return True
         mounted = {(row.file, row.handler) for row in report.routes}
-        return bool(covering) and route_judgement.within_reach(
-            ((file, handler),), mounted, lambda: self._added[0], lambda: self._added[1]
-        )
+        return route_judgement.within_reach(((file, handler),), mounted, lambda: self._added[0], lambda: self._added[1])
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
@@ -1004,12 +1009,43 @@ class _Classifier:
         return [gap for gap in (*report.route_limitations, *found) if problems.may_hide_routes(gap)]
 
     @functools.cached_property
+    def _since_base(self) -> list[FileChange]:
+        """Every change since the base, whatever part of it the caller asked about."""
+        return git_history.changed_files(self.analysis.repo_root, Scope("base", self._base)) or []
+
+    @functools.cached_property
+    def _backend_touched(self) -> bool:
+        """Whether the change holds a file the backend could be read from."""
+        backend = self.analysis.config.backend
+        assert backend is not None
+        roots = (posixpath.normpath(backend.root), posixpath.normpath(backend.source_dir))
+        return any(
+            route_judgement.within(path, root) and not path.endswith((".md", *TS_SUFFIXES))
+            for change in self._since_base
+            for path in (change.path, change.old_path)
+            if path
+            for root in roots
+        )
+
+    @functools.cached_property
+    def _untracked_route(self) -> bool:
+        """Whether a Python file git does not track yet declares a route: the analysis has not read it."""
+        from stack_intel.doc_impact_facts import python_file
+
+        return any(
+            change.untracked
+            and change.path.endswith(PY_SUFFIXES)
+            and not is_test_path(change.path)
+            and python_file(change.path, (self.analysis.repo_root / change.path).read_bytes()).routes
+            for change in self._since_base
+        )
+
+    @functools.cached_property
     def _added(self) -> tuple[str, list[str]]:
         """What the change added that a mount could read: its lines, and its new files whole."""
         root, backend = self.analysis.repo_root, self.analysis.config.backend
         assert backend is not None
-        changes = git_history.changed_files(root, Scope("base", self._base)) or []
-        added = [change.path for change in changes if change.status in ("A", "R")]
+        added = [change.path for change in self._since_base if change.status in ("A", "R")]
         text = route_judgement.added_text(root, self._base, added, backend)
         return text, [route_judgement.text(root / path) for path in added]
 
