@@ -45,7 +45,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
@@ -868,6 +868,7 @@ def _base_of(
         root = top / prefix
         root.mkdir(parents=True, exist_ok=True)
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
+        repo_top = repo_root
         if prefix:
             frontend = config.frontend
             assert frontend is not None
@@ -876,6 +877,8 @@ def _base_of(
             directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in folders]
             if lacking := _write_around(repo_top, base, prefix, top, directories):
                 return lacking
+        # After every file, so that none is written through a link.
+        _write_links(repo_top, base, top)
         if scan is None:
             # A kept scan of the whole repository's copy may be another work tree's, with other packages installed.
             store = fact_store.NO_STORE if prefix else fact_store.shared(repo_root)
@@ -916,6 +919,24 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     link_packages(repo_top, top, list(dict.fromkeys([*map(posixpath.dirname, wanted), *directories])))
     _link_ignored(repo_top, prefix, top)
     return None
+
+
+def _write_links(repo_top: Path, base: str, top: Path) -> None:
+    """Write to the copy ``top`` the symbolic links ``base`` tracked that lead to a place inside it, such as a
+    config the frontend reads.
+    """
+    listing = git_history.run_git(repo_top, "ls-tree", "-r", "-z", base) or ""
+    entries = (entry.partition("\t") for entry in listing.split("\0") if entry.startswith("120000 "))
+    links = [path for _, _, path in entries if git_history.safe_path(path)]
+    for path, data in git_history.blob_contents(repo_top, base, links).items():
+        target = data.decode("utf-8", "surrogateescape")
+        led = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+        link = top / path
+        if posixpath.isabs(target) or led == ".." or led.startswith("../") or link.parent.resolve() != link.parent:
+            continue
+        with suppress(OSError):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target, target_is_directory=(link.parent / target).is_dir())
 
 
 def _link_ignored(repo_top: Path, prefix: str, top: Path) -> None:

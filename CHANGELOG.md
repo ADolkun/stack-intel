@@ -180,6 +180,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The Stop and PostToolUse hooks see a change that keeps a file's size and was made in the second the file was staged. Their copy of the git index was newer than the original, so git took such a file for unchanged and the hook said nothing.
 - `doc-impact` lists as broken a route mention the change took away without removing a path it declares, such as a path or prefix held in a constant (`ME = "/v1/me"`) or a removed `include_router`; it listed nothing. **`--fail-on-broken` can now fail where it passed** ([#521](https://github.com/ADolkun/stack-intel/issues/521)).
 - `route-check` of a project in a subfolder of its git repository no longer reports a call as `new` that a copy of the whole repository at the base has: the copy of the project alone lacked an extended config, a workspace package or a package installed outside that folder ([#559](https://github.com/ADolkun/stack-intel/issues/559)). And it fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
+- `route-check` no longer reports a call as `new` that had no route at the base already, where a config the frontend reads is a tracked symbolic link: the copy of the base lacked it ([#593](https://github.com/ADolkun/stack-intel/issues/593)).
 
 ## 0.3.0rc11 - 2026-12-25
 

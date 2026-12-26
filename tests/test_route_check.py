@@ -1290,6 +1290,39 @@ def test_the_base_of_a_subfolder_project_takes_no_scan_another_work_tree_kept(
     assert (code, "/api/gone" in out) == (1, True), out
 
 
+LINKS = {
+    "a-file": ("frontend/config/base.json", "real.json", "frontend/config/real.json", "./config/base.json"),
+    "a-folder": ("frontend/config", "settings", "frontend/settings/base.json", "./config/base.json"),
+}
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(("before", "code"), [(SUFFIXES, 0), ("{}\n", 1)], ids=["as-it-was", "moves-a-call"])
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+@pytest.mark.parametrize("linked", LINKS)
+def test_the_base_reads_a_config_through_a_tracked_link(
+    repo: Path, capsys: pytest.CaptureFixture[str], linked: str, subfolder: bool, before: str, code: int
+) -> None:
+    link, target, real, extended = LINKS[linked]
+    project = _below(repo) if subfolder else repo
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(project, real, before)
+    (project / link).parent.mkdir(parents=True, exist_ok=True)
+    (project / link).symlink_to(target, target_is_directory=linked == "a-folder")
+    _put(project, "frontend/tsconfig.json", json.dumps({"extends": extended}))
+    _target_call(project, "./client")
+    _commit(repo, "a linked config")
+    _put(project, real, SUFFIXES)
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    found, out = _check(project, capsys)
+    assert (found, "/api/gone" in out) == (code, bool(code)), out
+
+
 PROJECT = "apps/one/frontend"
 LAYOUTS = {
     "a-package-s-own-dependency": (
