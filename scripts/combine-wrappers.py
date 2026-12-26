@@ -15,7 +15,7 @@ still fail. It runs in the project's environment, after ``uv run stack-intel set
 
 Exit status: 1 when a program fails, other than as the accepted limit of ``LOST`` (with ``--matrix``, when it names a
 program), 2 when the run itself could not be
-made, 0 otherwise.
+made or ``--only`` matches no program, 0 otherwise.
 """
 
 from __future__ import annotations
@@ -89,6 +89,9 @@ def matrix(name: str, only: str, toolchain: ts_bridge.Toolchain, *, work: Path) 
 
 
 def whole_matrix(name: str, names: list[str], judged: Judge, source: Path, base: Path | None, *, jobs: int) -> int:
+    if not names:
+        print(f"{name} matrix: no program holds that", file=sys.stderr)
+        return 2
     parts = [slice(start, start + combined.CHUNK) for start in range(0, len(names), combined.CHUNK)]
     print(f"{name} matrix: {len(names)} programs", flush=True)
 
