@@ -1614,6 +1614,19 @@ def test_an_error_in_the_base_build_is_named(repo: Path, run: Run, monkeypatch: 
     assert "could not be analyzed (TypeError)" in err
 
 
+def test_an_unreadable_base_is_said_for_a_removed_route_no_doc_word_names(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router = "from fastapi import APIRouter\n\nfrom svc.settings import P\n\nrouter = APIRouter(prefix=P)\n"
+    _put(repo, "backend/svc/odd.py", router + '\n\n@router.get("")\ndef odd():\n    return 1\n')
+    _commit(repo)
+    monkeypatch.setattr(doc_impact_facts, "base_routes", lambda *_: None)
+    _put(repo, "backend/svc/odd.py", router)
+    _, _, err = run()
+
+    assert err.count("base_routes_unavailable") == 1, err
+
+
 def test_an_error_outside_the_base_build_is_not_taken_for_one(
     repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:

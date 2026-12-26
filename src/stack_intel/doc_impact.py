@@ -487,7 +487,6 @@ class _Analysis:
         self.focused = focused
         self.limitations: list[dict[str, Any]] = []
         self._unnamed: list[tuple[str, str]] | None = None
-        self.base_build_failed = False
 
     @functools.cached_property
     def base_routes(self) -> BaseRoutes | None:
@@ -497,13 +496,14 @@ class _Analysis:
         backend = self.config.backend
         if backend is None or backend.source == "capture":
             return None
+        error = ""
         try:
-            return base_routes(self.repo_root, backend, self.scope.base or "", self.head.backend_at(backend))
+            found = base_routes(self.repo_root, backend, self.scope.base or "", self.head.backend_at(backend))
         except BaseBuildError as exc:
-            self.base_build_failed = True
-            why = f"the routes at the base could not be analyzed ({type(exc.__cause__).__name__})"
-            self.limitations.append(_base_routes_unavailable(why))
-            return None
+            found, error = None, f" ({type(exc.__cause__).__name__})"
+        if found is None:
+            self.limitations.append(_base_routes_unavailable(f"the routes at the base could not be analyzed{error}"))
+        return found
 
     def unnamed_served(self, delta: CodeDelta) -> list[tuple[str, str]]:
         """``(method, path)`` of the base routes of the handlers ``_unnamed_routes`` gives: their words are
@@ -1366,7 +1366,8 @@ class _Classifier:
             found = self.analysis.base_routes
             if found is not None:
                 self._base_gaps = found.gaps
-            if found is None and not self.analysis.base_build_failed:
+            # A backend that was read says for itself what it could not do.
+            if found is None and (backend is None or captured):
                 why = (
                     "the routes come from a captured table, which is not read at the base"
                     if captured
