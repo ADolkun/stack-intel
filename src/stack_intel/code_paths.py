@@ -119,17 +119,13 @@ def hook_git_variables(directory: Path) -> Generator[None]:
 
     A hook of a linked worktree gets ``GIT_DIR`` with no ``GIT_WORK_TREE``, and a git command started below the
     top of the work tree then takes its own folder for the top: ``GIT_DIR`` is taken out where git finds the
-    same repository without it. Under ``git --work-tree`` both may be relative to the hook's folder. And what a
-    superproject's hook exports, its index included, is taken out for a ``directory`` in a submodule.
+    same repository without it. Under ``git --work-tree`` both are given and may be relative to the hook's folder.
+    And what a superproject's hook exports, its index included, is taken out for a ``directory`` in a submodule.
     """
     names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
     exported = {name: os.environ[name] for name in names if name in os.environ}
     try:
-        if "GIT_WORK_TREE" in exported:
-            for name in ("GIT_DIR", "GIT_WORK_TREE"):
-                if value := exported.get(name):
-                    os.environ[name] = str(Path(value).absolute())
-        elif "GIT_DIR" in exported or "GIT_INDEX_FILE" in exported:
+        if exported:
             _leave_out_hook_variables(directory, exported)
         yield
     finally:
@@ -137,10 +133,12 @@ def hook_git_variables(directory: Path) -> Generator[None]:
 
 
 def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> None:
-    os.environ.pop("GIT_DIR", None)
     named = Path(exported["GIT_DIR"]).resolve() if "GIT_DIR" in exported else None
+    work_tree = exported.get("GIT_WORK_TREE")
+    os.environ.pop("GIT_DIR", None)
+    os.environ.pop("GIT_WORK_TREE", None)
     asked = _git_dir_of(directory)
-    if asked is not None and asked == named:
+    if not work_tree and asked is not None and asked == named:
         return
     here = _git_dir_of(Path())
     hooked = named or here
@@ -150,8 +148,10 @@ def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> N
         # git reads a relative one from the top of the work tree, which holds ``.git``.
         if index and hooked is not None and (hooked.parent / index).resolve().parent == hooked:
             del os.environ["GIT_INDEX_FILE"]
-    elif named is not None:
-        os.environ["GIT_DIR"] = exported["GIT_DIR"]
+        return
+    for name in ("GIT_DIR", "GIT_WORK_TREE"):
+        if value := exported.get(name):
+            os.environ[name] = str(Path(value).absolute())
 
 
 def _git_dir_of(directory: Path) -> Path | None:

@@ -3026,6 +3026,7 @@ def test_a_work_tree_the_hook_names_is_not_a_submodule_s(
     assert (cli.main(argv), *capsys.readouterr()) == outside
 
 
+@pytest.mark.parametrize("work_tree", [None, "."])
 @pytest.mark.parametrize("index", ["absolute", "relative"])
 @pytest.mark.parametrize("checkout", ["main", "linked"])
 def test_a_superproject_s_hook_checks_its_submodule(
@@ -3035,6 +3036,7 @@ def test_a_superproject_s_hook_checks_its_submodule(
     capsys: pytest.CaptureFixture[str],
     checkout: str,
     index: str,
+    work_tree: str | None,
 ) -> None:
     library = git_init(tmp_path / "library")
     _put(library, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
@@ -3058,6 +3060,11 @@ def test_a_superproject_s_hook_checks_its_submodule(
     exported = ".git/index" if index == "relative" and checkout == "main" else f"{git_dir}/index"
     monkeypatch.setenv("GIT_INDEX_FILE", exported)
     monkeypatch.chdir(top / "docs" if index == "relative" else top)
+    # Under ``git --work-tree=.`` it gets both, from the top of the work tree.
+    if work_tree is not None:
+        monkeypatch.setenv("GIT_WORK_TREE", work_tree)
+        monkeypatch.setenv("GIT_DIR", ".git" if checkout == "main" else git_dir)
+        monkeypatch.chdir(top)
 
     inside = (cli.main(argv), *capsys.readouterr())
 
