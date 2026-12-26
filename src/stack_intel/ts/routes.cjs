@@ -5087,8 +5087,8 @@ class RoutesAnalyzer {
     return Boolean(url) && (await this.carriesUrl(url, new Map(), param, basePath));
   }
 
-  // The URL that `call` opens an XMLHttpRequest to, else null.
-  async xhrUrl(call) {
+  // The URL that `call` opens an XMLHttpRequest to, else null. With `ofGlobal`, also one a global object names.
+  async xhrUrl(call, ofGlobal = false) {
     const ts = this.ts;
     const callee = unwrap(ts, call.expression);
     const url = call.arguments[1];
@@ -5100,9 +5100,9 @@ class RoutesAnalyzer {
     for (const value of values) {
       const made = unwrap(ts, value);
       if (!ts.isNewExpression(made)) continue;
-      const maker = unwrap(ts, made.expression);
-      const name = ts.isPropertyAccessExpression(maker) ? ((await this.isGlobalObject(maker.expression)) ? maker.name.text : null) : maker.text;
-      if (name === "XMLHttpRequest") return url;
+      let maker = made.expression;
+      if (ofGlobal && ts.isPropertyAccessExpression(maker) && (await this.isGlobalObject(maker.expression))) maker = maker.name;
+      if (ts.isIdentifier(maker) && maker.text === "XMLHttpRequest") return url;
     }
     return null;
   }
