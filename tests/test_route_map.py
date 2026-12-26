@@ -4493,7 +4493,7 @@ QUERY_ADDED = {
             "let t = url; const send = () => fetch(t, { method: 'PUT' }); if (init.b) { t = '/log'; return send(); } "
             "return fetch(url, init);"
         ),
-        _GIVEN,
+        _CHANGED,
     ),
     "a-segment-added-before-the-url-is-given": (
         (
@@ -4885,6 +4885,535 @@ def test_an_init_handed_to_a_helper_inside_an_object_is_not_said_to_be_dropped(
     said = [p.message for p in scan.problems if p.message.startswith("api call:")]
     assert len(said) == 2
     assert not [message for message in said if "does not pass" in message], said
+
+
+# A client follows its URL to every place it goes (#280): (the helpers, the parameters, the body of `api`, the methods
+# of `api('/a')` and `api('/b', { method: 'DELETE', body: 'x' })`).
+_INIT = "url, init = {}"
+_NEITHER = ("UNKNOWN", "UNKNOWN")
+_NOT_WITH_A_BODY = ("GET", "UNKNOWN")
+_THAT_VERB = ("UNKNOWN", "DELETE")
+_SDK = "import sdk from 'sdk';"
+_AXIOS_HELD = "import axios from 'axios';\n"
+_POSTS_AGAIN = (
+    "const create = (u, o) => fetch(u, { ...o, method: 'POST' });\n"
+    "async function send(u, o) { const r = await fetch(u, o); if (r.status === 405) return create(u, o); return r; }"
+)
+_XHR_FALLBACK = (
+    "function send(u, o) { if (window.old) { const x = new XMLHttpRequest(); x.open('PUT', u); x.send(); return; } "
+    "return fetch(u, o); }"
+)
+_XHR_IN_A_BRANCH = (
+    "if (init.body) { const x = new XMLHttpRequest(); x.open('PUT', url); return x.send(init.body); } "
+    "return fetch(url, init);"
+)
+_JQUERY = "import $ from 'jquery';"
+_PUTS_ALL = "function send(u, o) { return fetch(u, { ...o, method: 'PUT' }); }"
+_FLUSH = "export const flush = () => {} => fetch(u, {{ method: 'PUT' }}));"
+_OFFLINE = "if (!navigator.onLine) {{ {}; return; }} return fetch(url, init);"
+URL_USES_UNREAD = {
+    "a-fallback-two-helpers-down": (
+        _POSTS_AGAIN + "\nasync function logged(u, o) { const r = await send(u, o); return r; }",
+        _INIT,
+        "return logged(url, init);",
+        _NEITHER,
+    ),
+    "a-verb-of-a-hooks-instance": (
+        "import { useHttp } from 'x';",
+        "url",
+        "const http = useHttp(); return http.delete(url);",
+        _THAT_VERB,
+    ),
+    "a-verb-of-an-object-members-instance": (
+        _AXIOS_HELD + "const deps = {}; deps.http = axios.create();",
+        "url",
+        "return deps.http.delete(url);",
+        _THAT_VERB,
+    ),
+    "a-verb-of-a-constructor-parameters-instance": (
+        (
+            "class Api { constructor(http) { this.http = http; } drop(u) { return this.http.delete(u); } }\n"
+            "const client = new Api(window.http);"
+        ),
+        "url",
+        "return client.drop(url);",
+        _THAT_VERB,
+    ),
+    "a-verb-whatever-is-asked": ("", "url", "return window.http.get(url);", ("GET", "UNKNOWN")),
+    "a-log-beside-a-request-not-found": (
+        "import log from 'log'; " + _SDK,
+        _INIT,
+        "log.debug(url, init); return sdk.put(url);",
+        _NEITHER,
+    ),
+    "a-helper-with-an-xhr-fallback": (_XHR_FALLBACK, _INIT, "return send(url, init);", _NEITHER),
+    "arguments-to-a-helper-with-an-xhr-fallback": (_XHR_FALLBACK, _INIT, "return send(...arguments);", _NEITHER),
+    "an-init-the-program-builds": (
+        "const options = (m) => ({ method: m });",
+        _INIT,
+        "return fetch(url, options('DELETE'));",
+        _NEITHER,
+    ),
+    "an-init-from-elsewhere": ("", _INIT, "return fetch(url, window.defaults);", _NEITHER),
+    "a-post-before-the-request": (
+        _JQUERY,
+        "path, body",
+        "if (body) return $.post(path, body); return fetch(path);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-post-before-the-request-behind-a-base": (
+        _JQUERY,
+        "path, body",
+        "const u = `${window.API}${path}`; if (body) return $.post(u, body); return fetch(u);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-post-in-another-branch": (
+        _JQUERY,
+        _INIT,
+        "if (init.body) return $.post(url, init.body); return fetch(url, init);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-beacon-in-another-branch": (
+        "",
+        _INIT,
+        "if (init.body) return navigator.sendBeacon(url, init.body); return fetch(url, init);",
+        _NOT_WITH_A_BODY,
+    ),
+    "an-xhr-in-another-branch": ("", _INIT, _XHR_IN_A_BRANCH, _NOT_WITH_A_BODY),
+    "a-form-in-another-branch": (
+        "",
+        _INIT,
+        "if (init.body) { init.form.action = url; init.form.submit(); return; } return fetch(url, init);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-form-on-the-page": (
+        "",
+        _INIT,
+        "if (init.body) { document.forms[0].action = url; return; } return fetch(url, init);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-queue-replayed": (
+        "const queue = []; " + _FLUSH.format("queue.forEach((u)"),
+        _INIT,
+        _OFFLINE.format("queue.push(url)"),
+        _NEITHER,
+    ),
+    "a-set-replayed": (
+        "const pending = new Set(); " + _FLUSH.format("pending.forEach((u)"),
+        _INIT,
+        _OFFLINE.format("pending.add(url)"),
+        _NEITHER,
+    ),
+    "a-map-replayed": (
+        "const pending = new Map(); " + _FLUSH.format("[...pending.keys()].forEach((u)"),
+        _INIT,
+        _OFFLINE.format("pending.set(url, init)"),
+        _NEITHER,
+    ),
+    "keys-replayed": (
+        "const pending = {}; " + _FLUSH.format("Object.keys(pending).forEach((u)"),
+        _INIT,
+        _OFFLINE.format("pending[url] = init.body"),
+        _NEITHER,
+    ),
+    "a-queue-in-storage": (
+        "export const flush = () => Object.keys(localStorage).forEach((u) => fetch(u, { method: 'PUT' }));",
+        _INIT,
+        _OFFLINE.format("localStorage.setItem(url, init.body)"),
+        _NEITHER,
+    ),
+    "a-path-before-the-url-in-another-branch": (
+        _PUTS_ALL,
+        _INIT,
+        "if (init.body) return send(`/v2${url}`, init); return fetch(url, init);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-function-held-by-a-let": (
+        "let send = (u, o) => fetch(u, { ...o, method: 'PUT' });",
+        _INIT,
+        "return send(url, init);",
+        _NEITHER,
+    ),
+    "a-function-a-maker-of-two-returns-gives": (
+        (
+            "const make = () => { if (window.old) return (u, o) => fetch(u, o); "
+            "return (u, o) => fetch(u, { ...o, method: 'PUT' }); };"
+        ),
+        _INIT,
+        "const send = make(); return send(url, init);",
+        _NEITHER,
+    ),
+    "a-function-a-maker-gives-that-sets-the-method": (
+        "const make = () => (u, o) => fetch(u, { ...o, method: 'PUT' });",
+        _INIT,
+        "const send = make(); return send(url, init);",
+        _NEITHER,
+    ),
+    "arguments-taken-apart": ("", "...args", "return fetch(args[0], { ...args[1], method: 'PUT' });", _NEITHER),
+    "an-ajax-that-names-a-type": (_JQUERY, "url", "return $.ajax({ url, type: 'POST' });", _NEITHER),
+    "an-ajax-that-names-a-type-beside-the-url": (_JQUERY, "url", "return $.ajax(url, { type: 'POST' });", _NEITHER),
+    # An answer given up: the call that reads a cache may be the one that requests.
+    "a-packages-cache": (
+        "import { getCached, setCached } from 'x';",
+        _INIT,
+        (
+            "const hit = getCached(url); if (hit) return hit; const r = await fetch(url, init); "
+            "setCached(url, r); return r;"
+        ),
+        _NEITHER,
+    ),
+    "a-packages-lru": (
+        "import LRU from 'lru-cache';\nconst cache = new LRU({ max: 10 });",
+        _INIT,
+        (
+            "const hit = cache.get(url); if (hit) return hit; const r = await fetch(url, init); "
+            "cache.set(url, r); return r;"
+        ),
+        _NOT_WITH_A_BODY,
+    ),
+}
+# The request that is read is not made on every run that comes to the other use.
+REPLACES_THE_REQUEST = {
+    "a-return-nested-in-an-if": (
+        _SDK,
+        _INIT,
+        "if (window.old) { if (init.body) return sdk.save(url); } return fetch(url, init);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-catch": (
+        _SDK,
+        _INIT,
+        "try { await window.ready(); return await fetch(url, init); } catch { return sdk.save(url); }",
+        _NEITHER,
+    ),
+    "after-a-try-that-goes-on": (
+        _SDK,
+        _INIT,
+        "try { return await fetch(url, init); } catch {} return sdk.save(url);",
+        _NEITHER,
+    ),
+    "a-loop": (
+        _SDK,
+        _INIT,
+        "sdk.save(url); for (const h of window.hosts) await fetch(h + url, init);",
+        _NEITHER,
+    ),
+    "a-closure": (_SDK, _INIT, "sdk.save(url); window.later(() => fetch(url, init));", _NEITHER),
+    "a-fallback-by-value": (_SDK, _INIT, "return (await sdk.save(url)) || fetch(url, init);", _NEITHER),
+    "a-fallback-by-assignment": (
+        _SDK,
+        _INIT,
+        "let r = await sdk.save(url); r ||= await fetch(url, init); return r;",
+        _NEITHER,
+    ),
+    "an-optional-call": (
+        _SDK,
+        _INIT,
+        "sdk.save(url); window.hooks?.run(await fetch(url, init));",
+        _NEITHER,
+    ),
+    "a-switch": (
+        _SDK,
+        _INIT,
+        "sdk.save(url); switch (window.kind) { case 'a': return fetch(url, init); } return null;",
+        _NEITHER,
+    ),
+    "a-hoisted-function": (
+        _SDK,
+        _INIT,
+        "if (init.body) return old(); return fetch(url, init); function old() { return sdk.save(url); }",
+        _NEITHER,
+    ),
+    "a-preflight-alone": (
+        _SDK,
+        _INIT,
+        "await fetch(url, { method: 'HEAD' }); if (init.body) return sdk.save(url); return fetch(url, init);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-helper-that-may-not-request": (
+        _SDK + "\nconst send = (u, o) => { if (window.off) return null; return fetch(u, o); };",
+        _INIT,
+        "sdk.save(url); return send(url, init);",
+        _NEITHER,
+    ),
+    "a-method-of-an-object-that-holds-the-url": (
+        "",
+        _INIT,
+        (
+            "const job = { url, run() { return fetch(this.url, { method: 'PUT' }); } }; "
+            "if (init.body) return job.run(); return fetch(url, init);"
+        ),
+        _NOT_WITH_A_BODY,
+    ),
+    "a-callback-on-what-holds-the-url": (
+        "",
+        _INIT,
+        "if (init.body) return [url].map((u) => fetch(u, { method: 'PUT' })); return fetch(url, init);",
+        _NOT_WITH_A_BODY,
+    ),
+}
+# Common clients whose answer stays.
+_AS_STATED = ("GET", "DELETE")
+_THROWS = "class ApiError extends Error { constructor(u, s) { super(u); this.url = u; } }"
+_HANDLE = "const handle = (r, u) => { if (!r.ok) throw new Error(`${u}: ${r.status}`); return r.json(); };"
+URL_USES_KEPT = {
+    name: (helpers, _INIT, body, _AS_STATED)
+    for name, (helpers, body) in {
+        "a-map-cache": (
+            "const cache = new Map();",
+            "if (cache.has(url)) return cache.get(url); const p = fetch(url, init); cache.set(url, p); return p;",
+        ),
+        "an-object-cache": (
+            "const cache = {};",
+            "if (cache[url]) return cache[url]; const r = await fetch(url, init); cache[url] = r; return r;",
+        ),
+        "a-request-in-flight-shared": (
+            "const live = {};",
+            "return (live[url] ||= fetch(url, init));",
+        ),
+        "an-abort-map": (
+            "const live = new Map();",
+            (
+                "live.get(url)?.abort(); const c = new AbortController(); live.set(url, c); "
+                "return fetch(url, { ...init, signal: c.signal });"
+            ),
+        ),
+        "a-map-of-a-class": (
+            "class C { constructor() { this.live = new Map(); } }\nconst c = new C();",
+            "if (c.live.has(url)) return c.live.get(url); const p = fetch(url, init); c.live.set(url, p); return p;",
+        ),
+        "session-storage": (
+            "",
+            (
+                "const hit = sessionStorage.getItem(url); if (hit) return JSON.parse(hit); const r = await fetch(url, init); "
+                "sessionStorage.setItem(url, 'x'); return r;"
+            ),
+        ),
+        "an-error-of-its-own": (
+            _THROWS,
+            "const r = await fetch(url, init); if (!r.ok) throw new ApiError(url, r.status); return r;",
+        ),
+        "a-logger-of-a-package": ("import log from 'log';", "log.debug('request', url); return fetch(url, init);"),
+        "a-breadcrumb": (
+            "import * as Sentry from '@sentry/browser';",
+            "Sentry.addBreadcrumb({ message: url }); return fetch(url, init);",
+        ),
+        "a-url-object-with-params": (
+            "",
+            (
+                "const u = new URL(url, location.origin); for (const [k, v] of Object.entries(window.params)) "
+                "u.searchParams.set(k, v); return fetch(u, init);"
+            ),
+        ),
+        "a-url-object-made-a-string": (
+            "",
+            (
+                "const u = new URL(url, location.origin); u.search = new URLSearchParams(window.params); "
+                "return fetch(u.toString(), init);"
+            ),
+        ),
+        "a-url-a-helper-builds": (
+            (
+                "function build(p, q) { const u = new URL(p, location.origin); "
+                "Object.entries(q || {}).forEach(([k, v]) => u.searchParams.append(k, v)); return u.toString(); }"
+            ),
+            "return fetch(build(url, init.params), init);",
+        ),
+        "a-test-kept-in-a-const": (
+            "",
+            (
+                "const isAuth = url.includes('/auth'); const r = await fetch(url, init); "
+                "if (r.status === 401 && !isAuth) location.href = '/login'; return r;"
+            ),
+        ),
+        "a-predicate-helper": (
+            "const isPublic = (u) => ['/login', '/signup'].some((p) => u.startsWith(p));",
+            "const headers = isPublic(url) ? {} : { a: 'b' }; return fetch(url, { ...init, headers });",
+        ),
+        "the-url-in-the-answer": ("", "const r = await fetch(url, init); return { url, ok: r.ok };"),
+        "the-url-in-a-then": ("", "return fetch(url, init).then((r) => ({ url, r }));"),
+        "a-packages-wrapper": ("import { authFetch } from 'x';", "return authFetch(url, init);"),
+        "a-retry-of-a-package": ("import { retry } from 'x';", "return retry(() => fetch(url, init), 3);"),
+        "a-query-hook": ("import useSWR from 'swr';", "return useSWR(url, () => fetch(url, init));"),
+        "a-debug-helper": (
+            "const debug = (...a) => { if (window.DEBUG) console.log(...a); };",
+            "debug(`-> ${url}`); return fetch(url, init);",
+        ),
+        "a-logger-helper-by-level": (
+            "const log = (level, data) => { console[level](data); };",
+            "log('info', { url }); return fetch(url, init);",
+        ),
+        "an-event-kept": (
+            "const events = []; const track = (e) => { events.push(e); };",
+            "track({ url }); return fetch(url, init);",
+        ),
+        "a-report-that-posts": (
+            "const report = (e) => fetch('/log', { method: 'POST', body: JSON.stringify(e) });",
+            "const r = await fetch(url, init); if (!r.ok) report({ url }); return r;",
+        ),
+        "a-key-a-helper-makes": (
+            "const live = new Map();\nconst keyOf = (u, i) => `${i.method || 'GET'}:${u}`;",
+            (
+                "const k = keyOf(url, init); if (live.has(k)) return live.get(k); const p = fetch(url, init); "
+                "live.set(k, p); return p;"
+            ),
+        ),
+        "a-key-a-closure-makes": (
+            "const live = new Map();",
+            (
+                "const key = () => `${init.method}:${url}`; if (live.has(key())) return live.get(key()); "
+                "const p = fetch(url, init); live.set(key(), p); return p;"
+            ),
+        ),
+        "a-handler-of-the-answer": (_HANDLE, "return fetch(url, init).then((r) => handle(r, url));"),
+        "a-redirect-to-login": (
+            "",
+            (
+                "const r = await fetch(url, init); "
+                "if (r.status === 401) window.location.href = `/login?next=${encodeURIComponent(url)}`; return r;"
+            ),
+        ),
+        "an-invariant": ("import check from 'x';", "check(url, 'url is required'); return fetch(url, init);"),
+        "a-log-in-a-query": ("", "fetch(`/log?u=${url}`, { method: 'POST' }); return fetch(url, init);"),
+        "a-helper-that-logs-it-in-a-query": (
+            "const log = (message) => fetch('/log?m=' + message);",
+            "log(url); if (init.body) return fetch(url, { ...init }); return fetch(url, init);",
+        ),
+        "a-signature": (
+            "import { sign } from 'x';",
+            "const sig = await sign(url, init.body); return fetch(url, { ...init, headers: { sig } });",
+        ),
+        "the-url-in-a-header": ("", "return fetch(url, { ...init, headers: { 'X-Path': url } });"),
+        "a-url-made-absolute": (
+            "",
+            "const full = url.startsWith('http') ? url : `${window.API}${url}`; return fetch(full, init);",
+        ),
+        "a-url-given-a-slash": ("", "const p = url.startsWith('/') ? url : '/' + url; return fetch(p, init);"),
+        "a-retry-of-itself": (
+            "",
+            "const r = await fetch(url, init); if (r.status === 429) return api(url, init); return r;",
+        ),
+        "a-token-refresh": (
+            "",
+            (
+                "let r = await fetch(url, init); if (r.status === 401 && url !== '/refresh') "
+                "{ await fetch('/refresh', { method: 'POST' }); r = await fetch(url, init); } return r;"
+            ),
+        ),
+        "a-mock": ("import { mocks } from 'x';", "if (mocks[url]) return mocks[url]; return fetch(url, init);"),
+        "a-function-a-maker-gives": (
+            "const make = () => (u, o) => fetch(u, o);",
+            "const send = make(); return send(url, init);",
+        ),
+        "helpers-that-hand-each-other-the-url": (
+            (
+                "function first(u, o) { return window.n-- ? second(u, o) : fetch(u, o); }\n"
+                "function second(u, o) { return first(u, o); }"
+            ),
+            "return window.flip ? first(url, init) : second(url, init);",
+        ),
+        "all-arguments-handed-to-fetch": ("", "return fetch.apply(this, arguments);"),
+    }.items()
+}
+URL_USES_KEPT["arguments-in-their-places"] = ("", "...args", "return fetch(args[0], args[1]);", _AS_STATED)
+# Right already, and no part of the change may move them.
+URL_USES_KEPT["a-let-instance-beside-the-request"] = (
+    _AXIOS_HELD + "let http = axios.create();",
+    _INIT,
+    "if (init.body) return http.put(url, init.body); return fetch(url, init);",
+    _NOT_WITH_A_BODY,
+)
+
+
+@pytest.mark.parametrize(
+    ("helpers", "parameters", "body", "methods"),
+    [*URL_USES_UNREAD.values(), *REPLACES_THE_REQUEST.values(), *URL_USES_KEPT.values()],
+    ids=[*URL_USES_UNREAD, *REPLACES_THE_REQUEST, *URL_USES_KEPT],
+)
+def test_a_clients_method_is_listed_only_where_the_use_of_its_url_is_read(
+    scan_tree: Callable[..., Scan], helpers: str, parameters: str, body: str, methods: tuple[str, str]
+) -> None:
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE', body: 'x' });\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    wrapper = f"{helpers}\nexport async function api({parameters}) {{ {body} }}\n"
+    tree = {"lib/api.js": wrapper, "app/use.js": use, "package.json": '{"dependencies":{"axios":"1"}}\n'}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == list(methods), scan.problems
+    said = [p.message for p in scan.problems if p.message.startswith("api call:")]
+    assert len(said) == methods.count("UNKNOWN"), scan.problems
+    assert all("at frontend/lib/api.js:" in message for message in said), said
+
+
+@pytest.mark.parametrize(
+    ("helpers", "body", "line", "written"),
+    [
+        (
+            "",
+            "if (window.q) {\n  return window.queue.push(url);\n}\nreturn fetch(url, init);",
+            3,
+            "window.queue.push(url)",
+        ),
+        (_XHR_FALLBACK, "return send(url, init);", 1, "x.open('PUT', u)"),
+    ],
+    ids=["in-the-client", "in-a-helper"],
+)
+def test_a_url_use_that_is_not_read_is_named_by_its_line(
+    scan_tree: Callable[..., Scan], helpers: str, body: str, line: int, written: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    wrapper = f"{helpers}\nexport function api(url, init) {{ {body} }}\n"
+    tree = {"lib/api.js": wrapper, "app/use.js": "import { api } from '../lib/api.js';\napi('/a');\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    said = [p.message for p in scan.problems if p.message.startswith("api call:")]
+    assert len(said) == 1, scan.problems
+    assert f"at frontend/lib/api.js:{line}); " in said[0], said
+    assert f"`{written.split('(', maxsplit=1)[0]}" in said[0], said
+
+
+# Page scripts share one scope: a namesake's request of another path is not judged where the client's own is read.
+@pytest.mark.parametrize("first", ["a", "b"])
+def test_two_page_scripts_of_one_name_are_read_whichever_comes_first(
+    scan_tree: Callable[..., Scan], first: str
+) -> None:
+    own = "function api(url, init) { return fetch(url, init); }\napi('/a');\napi('/b', { method: 'DELETE' });\n"
+    other = "function api(url, init) { return fetch('/v2' + url, { method: 'PUT' }); }\n"
+    client = ClientSpec(kind="call", module="frontend/lib/a.js", export="api", url_arg=0, init_arg=1)
+    files = {"lib/a.js": own, "lib/b.js": other}
+    if first == "b":
+        files = {"lib/a.js": other, "lib/b.js": own}
+        client = replace(client, module="frontend/lib/b.js")
+    scan = scan_tree(files, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["method"] != "PUT"] == ["GET", "DELETE"], scan.problems
+
+
+# A `let` rest that is assigned again is read as a variable: what it then holds may not be the caller's init.
+@pytest.mark.parametrize(
+    "body",
+    [
+        "let { a, ...rest } = init; rest = { ...rest }; rest.method = 'PUT'; return fetch(url, rest);",
+        "let { ...rest } = init; rest = { ...rest }; if (rest.body) rest.method = 'PUT'; return fetch(url, rest);",
+        "let { a, ...rest } = init; rest = { method: 'PUT' }; return fetch(url, rest);",
+    ],
+    ids=["written", "written-under-a-test-of-it", "replaced"],
+)
+def test_a_let_rest_assigned_again_is_not_the_callers_init(scan_tree: Callable[..., Scan], body: str) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/b', { method: 'DELETE', body: 'x' });\n"
+    tree = {"lib/api.js": f"export function api(url, init = {{}}) {{ {body} }}\n", "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
+
+
+# A client that its maker does not give one function to read.
+def test_a_client_no_function_is_read_for_is_unknown(scan_tree: Callable[..., Scan]) -> None:
+    made = (
+        "function make(x) { if (x) return (u, o) => fetch(u, { ...o, method: 'PUT' }); "
+        "return (u, o) => fetch(u, { ...o, method: 'POST' }); }\nexport const api = make(window.x);\n"
+    )
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a');\n"
+    scan = scan_tree({"lib/api.js": made, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
 
 
 # What a client with no parameter for an init sends, by `default_method`, and the method its callers are listed with.
@@ -15412,10 +15941,10 @@ BEFORE_URL_KEPT = {
         "GET UNKNOWN",
     ),
     # A path before the URL is another path, which only `base_path` names.
-    "a-path": (_BEHIND_CLIENT.format(request=f"fetch('/v2' + path, {_BEHIND_PUT})"), "GET DELETE"),
+    "a-path": (_BEHIND_CLIENT.format(request=f"fetch('/v2' + path, {_BEHIND_PUT})"), "UNKNOWN UNKNOWN"),
     "a-query": (
         _BEHIND_CLIENT.format(request=f"fetch('https://t.example.com/r?u=' + path, {_BEHIND_PUT})"),
-        "GET DELETE",
+        "UNKNOWN UNKNOWN",
     ),
 }
 
@@ -15554,8 +16083,8 @@ def _method_of_api(scan_tree: Callable[..., Scan], wrapper: str) -> tuple[Scan, 
     return scan, [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
 
 
-# A client, or a helper of it, that requests behind an origin and also hands the URL to a call the scan does not read.
-# Without the origin the request is not found, so what is sent is not known, and reading the origin keeps that.
+# A client, or a helper of it, that requests behind an origin and also hands the URL to a call in a branch of its own
+# that the scan does not read.
 SECOND_SENDERS = {
     "ajax": _api_of("if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return load(path);"),
     "ajax-options-in-a-const": _api_of(
@@ -15606,14 +16135,13 @@ def test_a_second_sender_beside_a_request_behind_an_origin_is_unknown(
     assert "at frontend/lib/api.js:" in said[0], said
 
 
-# Reading an origin never turns UNKNOWN into a method: each answers as it does without reading one. A helper that
-# requests behind an origin is not found so. A request of the client's own stands whatever else takes the URL, and so does
-# one through a helper beside an object with no `method`, the init handed on, or an `axios` request.
-AS_WITHOUT_THE_ORIGIN = {
-    "a-helper-and-a-log": (_api_of("console.log('get', path); return load(path);"), "UNKNOWN"),
+# Behind an origin. What else takes the URL changes nothing where the request is made on every run that comes to it;
+# in a branch of its own it is a second sender.
+BESIDE_A_REQUEST_BEHIND_AN_ORIGIN = {
+    "a-helper-and-a-log": (_api_of("console.log('get', path); return load(path);"), "GET"),
     "a-helper-and-tests-of-the-url": (
         _api_of("if (path.startsWith('/x')) throw new Error(path); return load(path);"),
-        "UNKNOWN",
+        "GET",
     ),
     "a-function-that-builds-it": (
         _api_of("return fetch(API + clean(path));", "const clean = (u) => u;\n"),
@@ -15622,19 +16150,22 @@ AS_WITHOUT_THE_ORIGIN = {
     "encoded": (_api_of("return fetch(encodeURI(API + path));", ""), "GET"),
     "an-object-that-names-its-method-type": (
         _api_of("if (body) return $.ajax({ url: API + path, type: 'POST', data: body }); return load(path);"),
-        "GET",
+        "UNKNOWN",
     ),
     "an-object-with-no-method": (
         _api_of("if (body) return request.post(API + path, { data: body }); return load(path);", _UMI + _LOAD),
-        "GET",
+        "UNKNOWN",
     ),
-    "the-init-handed-on": (_api_of("if (body) return $.post(API + encodeURI(path), body); return load(path);"), "GET"),
+    "the-init-handed-on": (
+        _api_of("if (body) return $.post(API + encodeURI(path), body); return load(path);"),
+        "UNKNOWN",
+    ),
     "an-axios-request": (
         _api_of(
             "if (body) return axios.post(API + encodeURI(path), body); return load(path);",
             "import axios from 'axios';\n" + _LOAD,
         ),
-        "GET",
+        "UNKNOWN",
     ),
     "a-helper-beside-a-request-of-its-own": (
         _api_of("if (body) return load(path); return fetch(API + path);"),
@@ -15642,28 +16173,28 @@ AS_WITHOUT_THE_ORIGIN = {
     ),
     "a-post-beside-a-request-of-its-own": (
         _api_of("if (body) return $.post(API + path, body); return fetch(API + path);", ""),
-        "GET",
+        "UNKNOWN",
     ),
     "an-ajax-beside-a-request-of-its-own": (
         _api_of(
             "if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return fetch(API + path);", ""
         ),
-        "GET",
+        "UNKNOWN",
     ),
     "a-beacon-beside-a-request-of-its-own": (
         _api_of("if (body) return navigator.sendBeacon(API + path, body); return fetch(API + path);", ""),
-        "GET",
+        "UNKNOWN",
     ),
     "umi-beside-a-request-of-its-own": (
         _api_of("if (body) return request.post(API + path, { data: body }); return fetch(API + path);", _UMI),
-        "GET",
+        "UNKNOWN",
     ),
     "a-helper-that-sends-beside-a-request-of-its-own": (
         _api_of(
             "if (body) return post(API + path, body); return fetch(API + path);",
             "const post = (u, b) => $.ajax({ url: u, method: 'POST', data: b });\n",
         ),
-        "GET",
+        "UNKNOWN",
     ),
     "a-helper-that-passes-it-on-and-sends": (
         _api_of("return send(API + path, body);", "function send(u, d) { if (d) $.post(u, d); return fetch(u, d); }\n"),
@@ -15671,13 +16202,15 @@ AS_WITHOUT_THE_ORIGIN = {
     ),
     "an-origin-handed-to-a-helper-that-passes-it-on": (
         _api_of("if (body) return $.post(path, body); return send(API + path);", "const send = (u) => fetch(u);\n"),
-        "GET",
+        "UNKNOWN",
     ),
 }
 
 
-@pytest.mark.parametrize(("wrapper", "method"), AS_WITHOUT_THE_ORIGIN.values(), ids=AS_WITHOUT_THE_ORIGIN)
-def test_reading_an_origin_only_makes_a_method_stricter(
+@pytest.mark.parametrize(
+    ("wrapper", "method"), BESIDE_A_REQUEST_BEHIND_AN_ORIGIN.values(), ids=BESIDE_A_REQUEST_BEHIND_AN_ORIGIN
+)
+def test_a_second_sender_in_a_branch_of_its_own_makes_the_method_unknown(
     scan_tree: Callable[..., Scan], wrapper: str, method: str
 ) -> None:
     scan, methods = _method_of_api(scan_tree, wrapper)

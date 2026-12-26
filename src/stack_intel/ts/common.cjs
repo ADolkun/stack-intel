@@ -449,7 +449,43 @@ function memberNameText(ts, n) {
   return n && ts.isPrivateIdentifier(n) ? n.text : nameText(ts, n);
 }
 
+// The members of an `instance` client that make a request, each to the method it
+// sends; axios's `…Form` ones send a form body. `request` reads its method from
+// its config object and is not listed.
+const INSTANCE_VERBS = new Map([
+  ...["get", "post", "put", "patch", "delete", "head", "options"].map((verb) => [verb, verb.toUpperCase()]),
+  ...["post", "put", "patch"].map((verb) => [`${verb}Form`, verb.toUpperCase()]),
+]);
+// The built-in `fetch`, for a call of it in a client that no config names.
+const BUILTIN_FETCH = Object.freeze({ kind: "global", label: "fetch", urlArg: 0, initArg: 1, basePath: "", defaultMethod: "GET" });
+const INSTANCE_REQUEST = "request";
+// The methods of a string that read it and give no part of it.
+const STRING_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "search", "charAt", "charCodeAt"]);
+// Methods a client may send beside its request, as a preflight.
+const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
+// A callee whose name may denote a client but whose declaration the checker
+// cannot find: reported, never silently skipped.
+const UNRESOLVED = Symbol("unresolved client");
+
+// The node and its nearest ancestor that is not a transparent wrapper.
+function parentThroughTransparent(ts, node) {
+  let c = node;
+  let p = node.parent;
+  while (isTransparent(ts, p)) {
+    c = p;
+    p = p.parent;
+  }
+  return p ? { node: c, parent: p } : null;
+}
+
 module.exports = {
+  INSTANCE_VERBS,
+  BUILTIN_FETCH,
+  INSTANCE_REQUEST,
+  STRING_TESTS,
+  PROBE_METHODS,
+  UNRESOLVED,
+  parentThroughTransparent,
   ProtocolError,
   loadTypeScript,
   isTransparent,

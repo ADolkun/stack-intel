@@ -12,6 +12,7 @@
 const path = require("path");
 const { openCompiler } = require("./tsapi.cjs");
 const { MemberWrites } = require("./member_writes.cjs");
+const { UrlUses } = require("./url_uses.cjs");
 const {
   ProtocolError,
   unwrap: unwrapTypes,
@@ -38,6 +39,13 @@ const {
   walkNodesAsync,
   wellFormed,
   truncate,
+  INSTANCE_VERBS,
+  BUILTIN_FETCH,
+  INSTANCE_REQUEST,
+  STRING_TESTS,
+  PROBE_METHODS,
+  UNRESOLVED,
+  parentThroughTransparent,
 } = require("./common.cjs");
 
 const DEFAULT_LIMITS = { max_url_variants: 16, max_eval_depth: 32 };
@@ -60,17 +68,7 @@ const RENAMING_KINDS = [
 const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // The packages whose instances take a request as `(url, config)` as well as one object.
 const URL_FIRST_PACKAGES = new Set(["axios", "ky"]);
-// The members of an `instance` client that make a request, each to the method it
-// sends; axios's `…Form` ones send a form body. `request` reads its method from
-// its config object and is not listed.
-const INSTANCE_VERBS = new Map([
-  ...["get", "post", "put", "patch", "delete", "head", "options"].map((verb) => [verb, verb.toUpperCase()]),
-  ...["post", "put", "patch"].map((verb) => [`${verb}Form`, verb.toUpperCase()]),
-]);
-// The built-in `fetch`, for a call of it in a client that no config names.
-const BUILTIN_FETCH = Object.freeze({ kind: "global", label: "fetch", urlArg: 0, initArg: 1, basePath: "", defaultMethod: "GET" });
 const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self", "global"]);
-const INSTANCE_REQUEST = "request";
 // The member of an instance that a call names by a key nobody can read: `api[method](url)`. Written as the method it
 // sends, since every reader takes a member's name for that.
 const UNREAD_MEMBER = "unknown";
@@ -102,10 +100,6 @@ const WRITES_BASE_URL = /\.baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))/;
 // certainly put there. OPEN stands for one that is being read.
 const PATH_NOT_KNOWN = Object.freeze({ adds: false, path: null });
 const OPEN = Symbol("open");
-// The methods of a string that read it and give no part of it.
-const STRING_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "search", "charAt", "charCodeAt"]);
-// Methods a client may send beside its request, as a preflight.
-const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
   "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError",
   "Element", "Node", "EventTarget", "Event", "CustomEvent", "Array", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Object",
@@ -139,9 +133,6 @@ const ORIGIN_RANK = ["prop_flow", "builder", "conditional", "const", "literal"];
 // Wrappers whose first argument is the component itself.
 const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
 const OBJECT_WRITERS = new Set(["Object.assign", "Object.defineProperty", "Object.defineProperties", "Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty"]);
-// A callee whose name may denote a client but whose declaration the checker
-// cannot find: reported, never silently skipped.
-const UNRESOLVED = Symbol("unresolved client");
 const ANY_PROPERTY = Symbol("any property name");
 // A computed property key the evaluator cannot read: it may be any name.
 const UNKNOWN_KEY = Symbol("unknown key");
@@ -411,6 +402,7 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
+    this.urlWalk = new UrlUses(this);
     this.overrides = new Map(); // a class member -> readOverrides of it
     this.redeclared = new Map(); // a class member -> the class that calls it -> redeclaredAt
     this.comparing = new Set(); // the declarations agreedValue is comparing
@@ -424,9 +416,6 @@ class RoutesAnalyzer {
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
-    this.originCaches = null; // initUseCache, helperRequests and circleRequests of the reading behindOrigins
-    this.readsOrigins = false;
-    this.metOrigin = false; // whether a written origin stood before a client's URL anywhere
     this.helperClients = new Map(); // helper -> (its URL and init parameters and base path -> the client spec it is read as)
     this.prefixedOnce = new Map(); // client spec -> prefixesWhereMissing
     this.packageRequests = new Map(); // "axios" or "ky" -> the spec of its requests where no config names it
@@ -4808,14 +4797,12 @@ class RoutesAnalyzer {
   // the client's URL and requests it: { known } where that function is read as a client of its own, or passes on a
   // `Request` it is given; { sends } where it always sends one method; { unread } where what it sends cannot be told;
   // else null.
-  async helperClientRequest(call, k, spec, takes) {
-    const url = spec.kind === "call" || spec.kind === "method" ? k.parent.parameters[spec.urlArg] : k;
-    if (!url) return null;
-    if (await this.isXhrSend(call, url, spec.basePath)) return { unread: true };
+  async helperClientRequest(call, k, spec) {
+    if (await this.isXhrSend(call, k, spec.basePath)) return { unread: true };
     const helper = await this.helperOf(call);
     if (!helper) return null;
     for (const [at, arg] of call.arguments.entries()) {
-      if (!(takes ? await takes(arg) : await this.carriesUrl(arg, new Map(), url, spec.basePath))) continue;
+      if (!(await this.carriesUrl(arg, new Map(), k, spec.basePath))) continue;
       const shape = await this.helperShape(helper.fn, at, spec.basePath, new Map());
       if (!shape) continue;
       if (shape.unread) return { unread: true };
@@ -5018,14 +5005,6 @@ class RoutesAnalyzer {
     }
   }
 
-  // Whether `before`, a text before a client's URL, is an origin written out that this reading takes for none of its
-  // path; one that does not notes that it met one.
-  isOrigin(before) {
-    if (!ORIGIN_RE.test(before)) return false;
-    this.metOrigin = true;
-    return this.readsOrigins;
-  }
-
   // Whether `expr` may be the URL the parameter `param` is given, after `basePath` at most and with a query at most.
   async carriesUrl(expr, env, param, basePath) {
     const ctx = this.newContext({ propFlow: false, record: false });
@@ -5036,7 +5015,7 @@ class RoutesAnalyzer {
       const at = parts.findIndex((part) => part.param === param);
       if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
       const before = parts.slice(0, at).map((part) => part.text || "").join("");
-      return before === "" || before === basePath || this.isOrigin(before);
+      return before === "" || before === basePath || ORIGIN_RE.test(before);
     });
   }
 
@@ -5413,7 +5392,7 @@ class RoutesAnalyzer {
     if (owner.kind === "instance" && this.urlPath(owner, param) !== "") own = param;
     if (own) {
       const made = await this.initUseOfCall(call, { spec, verb }, own, owner);
-      if (made) return !(await this.isPreflight(call, made, own, owner));
+      if (made) return !(await this.isPreflight(call, made, () => this.requestsRead(own, owner)));
     }
     const init = this.initArgument(call, spec, verb);
     const bare = init && unwrap(ts, init);
@@ -6216,31 +6195,10 @@ class RoutesAnalyzer {
     return prop.value === null && !prop.ambiguous && !(await this.memberWrites.findWrite([found.object], name, { except }));
   }
 
-  // readChange with a written origin before a URL read as part of its path and, where that met one and found no change,
-  // as no part of it too: reading an origin only ever adds a change.
-  async methodChange(spec, caller) {
-    const change = await this.readChange(spec, caller);
-    return change || !this.metOrigin ? change : this.behindOrigins(() => this.readChange(spec, caller));
-  }
-
-  // What `read` answers with a written origin taken for no part of a URL's path. What is kept under one reading is not
-  // the other's.
-  async behindOrigins(read) {
-    const plain = [this.initUseCache, this.helperRequests, this.circleRequests];
-    [this.initUseCache, this.helperRequests, this.circleRequests] = this.originCaches ||= [new Map(), new Map(), new Map()];
-    this.readsOrigins = true;
-    try {
-      return await read();
-    } finally {
-      this.readsOrigins = false;
-      [this.initUseCache, this.helperRequests, this.circleRequests] = plain;
-    }
-  }
-
   // The first write or literal by which `spec` may request with another method than `caller.stated`, or null: what it
   // does to the init it is given, in its own body and in the clients it passes that init to. One walk over those
   // clients, so two that call each other end, and the answer is the same whoever asks first.
-  async readChange(spec, caller) {
+  async methodChange(spec, caller) {
     // Each client with the method the one before passes it, which is what its own tests of the method see.
     const queue = [[spec, caller]];
     const met = new Map();
@@ -6254,15 +6212,16 @@ class RoutesAnalyzer {
         // Dropping the caller's method sends what the client sends when it is given none.
         if ((set.dropped ? spec.defaultMethod : set.value) !== given.stated) return set;
       }
-      for (const { inner, arg, k, where } of uses.inner) {
+      for (const { inner, arg, whole, k, where } of uses.inner) {
         if (await this.passedOver(where, given, uses)) continue;
         // An options object may name the method under another property than this client's init.
         const renamed = inner.kind === "options" && inner.methodProperty !== uses.property;
         let spelled;
         if (renamed) spelled = null;
         else if (arg) spelled = await this.methodGiven(arg, k, uses.property, given);
-        const next = await this.callerPassed(arg, k, given, spelled);
-        const key = `${typeof spelled} ${spelled} ${next.given}`;
+        // Handed all the arguments, the inner client has the caller as this one does.
+        const next = whole ? given : await this.callerPassed(arg, k, given, spelled);
+        const key = `${typeof next.spelled} ${next.spelled} ${next.given}`;
         if (!met.has(inner)) met.set(inner, new Set());
         if (met.get(inner).has(key)) continue;
         met.get(inner).add(key);
@@ -6292,7 +6251,8 @@ class RoutesAnalyzer {
     let lacks = async () => !arg;
     const notGiven = (name, at) => async (write) => (at && (await this.standsAfter(write, at))) || (await this.memberWrites.unmade(write, name, [k], caller.lacks));
     if (same) lacks = async (name, at) => (await caller.lacks(name, at)) && !(await this.memberWrites.findWrite([k], name, { except: notGiven(name, at) }));
-    const given = same ? caller.given : Boolean(arg) && (caller.given || !(await this.mayGiveNone(arg, k)));
+    // The client's default takes the place of an init its caller does not give.
+    const given = same ? caller.given || Boolean(k.initializer) : Boolean(arg) && (caller.given || !(await this.mayGiveNone(arg, k)));
     return { given, has: typeof spelled === "string", spelled, stated: caller.stated, lacks };
   }
 
@@ -6424,14 +6384,29 @@ class RoutesAnalyzer {
       uses.holders.push(...made.holders);
       uses.sets.push(...made.sets);
     };
+    // Of these kinds the URL is followed; of the others each request's init is read.
+    const followed = Boolean(spec.helper) || spec.kind === "call" || spec.kind === "method";
+    const inits = this.clientInits(spec);
     const outer = this.makerArgs;
     try {
-      for (const { fn, k, args, absent } of this.clientInits(spec)) {
+      const walked = new Map(); // client function -> what UrlUses.of answers of it
+      for (const { fn, k, args } of followed ? inits : []) {
+        const url = fn.parameters[spec.urlArg];
+        if (!url) continue;
+        this.makerArgs = args;
+        this.initWalk.made.clear();
+        walked.set(fn, await this.urlWalk.of(spec, fn, url, k));
+      }
+      const owns = (read) => read.requests.some((r) => r.own);
+      // Page scripts share one scope: beside a function of the client's name that requests the client's own URL, a
+      // namesake's request of another path is none of the client's.
+      const anyOwn = [...walked.values()].some(owns);
+      let sent = false;
+      for (const { fn, k, args, absent } of inits) {
         this.makerArgs = args;
         // What another maker's arguments made of a variable is not this one's.
         this.initWalk.made.clear();
         if (!absent) uses.holders.push(k);
-        let requested = false;
         if (k.initializer) {
           const made = await this.defaultInit(k.initializer, k, property);
           use({ holders: made.holders, sets: made.sets.map((set) => ({ ...set, absent: true })) });
@@ -6440,48 +6415,91 @@ class RoutesAnalyzer {
         // Whatever `arguments` is handed to may write the init through it.
         const handed = await this.handedArguments(fn);
         if (handed) uses.sets.push(this.setAt(handed, null, false));
-        const applyCall = async (call, takes) => {
-          const read = await this.requestUse(call, k, spec, takes);
-          if (!read) return false;
-          if (await this.isPreflight(read.known?.call ?? call, read.made, k, spec)) return false;
-          const { made, known } = read;
-          const where = await this.reachedWhen(known?.call ?? call, fn, k, property);
-          use(this.within(made, where));
-          const passesInit = known && (!known.verb || known.verb === INSTANCE_REQUEST);
-          if (passesInit && known.spec !== spec) uses.inner.push({ inner: known.spec, arg: this.initArgument(known.call, known.spec, known.verb), k, where });
-          return true;
-        };
-        for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-          if (call.pos < fn.pos || call.end > fn.end) continue;
-          await this.watchSent(call, fn, k, spec, uses);
-          requested ||= await this.requestsItsUrl(call, k, fn, spec);
-          await applyCall(call);
-        }
-        if (!requested && !spec.helper && (spec.kind === "call" || spec.kind === "method")) use(await this.otherSends(fn, k, spec, property, absent, applyCall));
+        const read = walked.get(fn);
+        if (read) {
+          const requests = anyOwn && !owns(read) ? read.requests.filter((r) => r.own) : read.requests;
+          sent ||= requests.length > 0;
+          for (const request of requests) use(await this.requestInit(request, fn, k, spec, uses));
+          for (const node of read.unread) {
+            const set = { ...this.unreadSet(node), used: read.named.get(node) ?? node };
+            use(this.within({ holders: [], sets: [set] }, await this.reachedWhen(node, fn, k, property)));
+          }
+        } else if (!followed) await this.callInits(fn, k, spec, uses, use);
         if (absent && spec.defaultMethod !== "GET") uses.sets = uses.sets.filter((set) => set.value !== null || set.dropped);
       }
+      // A client that requests its URL in no way that is read, save one with no init parameter whose method a config
+      // says.
+      const configured = spec.defaultMethod !== "GET" && inits.every(({ absent }) => absent);
+      const unsent = walked.size > 0 && !sent && !configured && !spec.helper;
+      if (unsent) {
+        const [fn, read] = walked.entries().next().value;
+        uses.sets.push({ ...this.unreadSet(read.unread[0] ?? fn.parameters[spec.urlArg]), unsent: true });
+      }
+      if (followed && inits.length === 0 && !spec.helper) await this.unreadMaker(spec, uses);
     } finally {
       this.makerArgs = outer;
     }
     return uses;
   }
 
-  // A client may keep the init, or a copy of it, in an object or array it writes out, and send it from there:
-  // `req.init`, `list[0]`, or a name taken from one. Adds to `uses` what a write reaches that through. Only the writes
-  // count; how the init is read does not change.
-  async watchSent(call, fn, k, spec, uses) {
+  // A client made by a function of the program that gives no one function to read, as with two returns.
+  async unreadMaker(spec, uses) {
     const ts = this.ts;
-    const named = spec.kind === "call" || spec.kind === "method";
-    const url = named ? fn.parameters[spec.urlArg] : k;
-    let known = await this.requestIn(call);
-    if (!known || known.spec === UNRESOLVED) {
-      const through = await this.helperClientRequest(call, k, spec, (arg) => this.namesParam(arg, url));
-      known = through?.known || (await this.packageRequest(call));
+    if (spec.initArg === null) return;
+    for (const decl of this.declarationsOf(spec)) {
+      const made = ts.isVariableDeclaration(decl) && decl.initializer && this.unawaited(decl.initializer);
+      if (made && ts.isCallExpression(made) && !this.clientFunction(decl) && (await this.helperOf(made))) uses.sets.push({ ...this.unreadSet(made), unsent: true });
     }
-    if (!known) return;
+  }
+
+  // What the request UrlUses read in the client function `fn` does to the method, as initCopy answers; adds to `uses`
+  // the client it passes the init to and what a write reaches the init through.
+  async requestInit({ call, known, made, whole }, fn, k, spec, uses) {
+    if (known && !whole) await this.watchSent(known, fn, k, uses);
+    const where = await this.reachedWhen(call, fn, k, uses.property);
+    if (known && known.spec !== spec && (!known.verb || known.verb === INSTANCE_REQUEST)) {
+      uses.inner.push({ inner: known.spec, arg: whole ? null : this.initArgument(known.call, known.spec, known.verb), whole, k, where });
+    }
+    return this.within(made, where);
+  }
+
+  // What the requests of an `options` or instance client's function `fn` do to the method, each added by `use`.
+  async callInits(fn, k, spec, uses, use) {
+    const calls = this.fileFacts(fn.getSourceFile()).calls.filter((call) => call.pos >= fn.pos && call.end <= fn.end);
+    for (const call of calls) {
+      let sent = await this.requestIn(call);
+      if (!sent || sent.spec === UNRESOLVED) sent = (await this.helperClientRequest(call, k, spec))?.known || (await this.packageRequest(call));
+      if (sent && (await this.requestsOwnUrl(sent.call, sent, k, spec))) await this.watchSent(sent, fn, k, uses);
+      const read = await this.requestUse(call, k, spec);
+      if (!read || (await this.isPreflight(read.known?.call ?? call, read.made, () => this.requestsRead(k, spec)))) continue;
+      const { made, known } = read;
+      const where = await this.reachedWhen(known?.call ?? call, fn, k, uses.property);
+      use(this.within(made, where));
+      const passesInit = known && (!known.verb || known.verb === INSTANCE_REQUEST);
+      if (passesInit && known.spec !== spec) uses.inner.push({ inner: known.spec, arg: this.initArgument(known.call, known.spec, known.verb), k, where });
+    }
+  }
+
+  // { call, made } of each request whose init is read in the client function of `k`.
+  async requestsRead(k, spec) {
+    const fn = k.parent;
+    const reads = [];
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      const read = await this.requestUse(call, k, spec);
+      if (read) reads.push({ call: read.known?.call, made: read.made });
+    }
+    return reads;
+  }
+
+  // A client may keep the init, or a copy of it, in an object or array it writes out, and send it from there:
+  // `req.init`, `list[0]`, or a name taken from one. Adds to `uses` what a write reaches that through, for the request
+  // `known` of the client. Only the writes count; how the init is read does not change.
+  async watchSent(known, fn, k, uses) {
+    const ts = this.ts;
     const arg = this.initArgument(known.call, known.spec, known.verb);
     const sent = arg && unwrap(ts, arg);
-    if (!sent || !(named ? await this.requestsItsUrl(call, k, fn, spec) : await this.requestsOwnUrl(known.call, known, url, spec))) return;
+    if (!sent) return;
     const paths = [];
     for (const path of await this.memberWrites.pathsOf(sent)) {
       const { base } = path;
@@ -6520,108 +6538,24 @@ class RoutesAnalyzer {
     return value;
   }
 
-  // Whether `call`, in the function `fn` of the client `spec`, is a request the scan reads that takes the client's
-  // URL, or a part of it.
-  async requestsItsUrl(call, k, fn, spec) {
-    const url = fn.parameters[spec.urlArg];
-    if (!url) return true;
-    let known = await this.requestIn(call);
-    if (!known || known.spec === UNRESOLVED) {
-      if ((spec.kind === "call" || spec.kind === "method") && (await this.helperClientRequest(call, k, spec))) return true;
-      known = await this.packageRequest(call);
-    }
-    if (!known) return false;
-    if (this.forwardsArguments(call)) return true;
-    const sent = await this.requestUrl(known.call, known.spec, known.verb);
-    return Boolean(sent) && (await this.namesParam(sent.expr, url));
-  }
-
   async namesParam(node, param) {
     return (await this.mentionedParams(node, new Set([param]), new Set(), new Set(), true)).size > 0;
   }
 
-  // What a client whose function `fn` has no request of its URL that is read sends, as initCopy answers. A helper of
-  // the program is read whatever stands around the URL it is handed (`applyCall`). A call of something outside the program
-  // sends what it is handed: a copy of the init `k`, or an object written for it. Where no call that takes the URL is
-  // read either way, what is sent is not known, save that a client with no parameter for an init has its configured
-  // `default_method` to say.
-  async otherSends(fn, k, spec, property, absent, applyCall) {
-    const ts = this.ts;
-    const url = fn.parameters[spec.urlArg];
-    const copied = { holders: [], sets: [] };
-    const written = [];
-    let read = false;
-    let first = null;
-    const mentionsUrl = async (arg) => this.namesParam(arg, url);
-    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-      if (call.pos < fn.pos || call.end > fn.end) continue;
-      let takesUrl = false;
-      for (const arg of call.arguments) takesUrl ||= await mentionsUrl(arg);
-      const callee = unwrap(ts, call.expression);
-      const member = ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
-      if (!takesUrl || (member !== null && unwrap(ts, callee.expression).getText() === "console")) continue;
-      first ||= call;
-      if (await this.helperOf(call)) {
-        if (await applyCall(call, mentionsUrl)) read = true;
-        continue;
-      }
-      if (member === "sendBeacon") {
-        written.push({ holders: [], sets: [this.setAt(call, "POST", false)], stated: true });
-        continue;
-      }
-      for (const arg of call.arguments) {
-        const copy = await this.initCopy(arg, k, property);
-        if (copy) {
-          copied.holders.push(...copy.holders);
-          copied.sets.push(...copy.sets);
-          read = true;
-        } else if (ts.isObjectLiteralExpression(unwrap(ts, arg))) {
-          const made = await this.writtenInit(arg, k, { property, named: "method" }, 0);
-          if (made) written.push({ ...made, stated: Boolean(await this.literalMethod(arg, "method")) });
-        }
-      }
-      if (absent && call.arguments.length === 1) read = true;
-    }
-    // An object with no method says what is sent only where no call is handed the init itself.
-    for (const made of written.filter((each) => each.stated || !read)) {
-      copied.holders.push(...made.holders);
-      copied.sets.push(...made.sets);
-    }
-    read ||= written.length > 0;
-    if (first && !read) copied.sets.push({ ...this.unreadSet(first), unsent: true });
-    return copied;
-  }
-
-  async requestsTwice(fn) {
-    let found = 0;
-    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-      if (call.pos < fn.pos || call.end > fn.end) continue;
-      if ((await this.helperOf(call)) || (await this.requestIn(call)) || (await this.packageRequest(call))) found += 1;
-    }
-    return found > 1;
-  }
-
   // What `call`, in the client `spec` whose init is `k`, does to its method: { made, as initCopy answers; known, the
   // request it is read as, null where only what its helper sends is known }. null where it says nothing.
-  async requestUse(call, k, spec, takes) {
+  async requestUse(call, k, spec) {
     let known = await this.requestIn(call);
-    // Where a helper that passes a request on makes another, it is read whole, whatever stands around the URL.
-    const url = (spec.kind === "call" || spec.kind === "method") && k.parent.parameters[spec.urlArg];
-    const helper = url && known && known.spec !== UNRESOLVED ? await this.helperOf(call) : null;
-    const passed = Boolean(helper) && (await this.requestsTwice(helper.fn));
-    if (!known || known.spec === UNRESOLVED || passed) {
-      const through = await this.helperClientRequest(call, k, spec, passed ? (arg) => this.namesParam(arg, url) : takes);
+    if (!known || known.spec === UNRESOLVED) {
+      const through = await this.helperClientRequest(call, k, spec);
       if (through && !through.known) {
         const set = through.unread ? this.unreadSet(call) : this.setAt(call, through.sends, false);
         return { made: { holders: [], sets: [set] }, known: null };
       }
-      if (through) known = through.known;
-      else if (!passed) known = await this.packageRequest(call);
+      known = through ? through.known : await this.packageRequest(call);
     }
     if (!known) return null;
-    let made = await this.initUseOfCall(known.call, known, k, spec);
-    // A helper's request with its URL that is no reading of its init may send anything.
-    if (!made && spec.helper && (await this.sendsOwnUrl(known, k, spec))) made = { holders: [], sets: [this.unreadSet(call)] };
+    const made = await this.initUseOfCall(known.call, known, k, spec);
     return made ? { made, known } : null;
   }
 
@@ -6682,29 +6616,40 @@ class RoutesAnalyzer {
     return { holders: [], sets };
   }
 
-  async sendsOwnUrl(known, k, spec) {
-    const url = await this.requestUrl(known.call, known.spec, known.verb);
-    return Boolean(url) && (await this.carriesUrl(url.expr, url.env, k.parent.parameters[spec.urlArg], spec.basePath));
-  }
-
   // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives, with at
   // most a query added.
   async requestsOwnUrl(call, known, param, spec) {
-    const url = await this.requestUrl(call, known.spec, known.verb);
-    if (!url) return false;
-    const ctx = this.newContext({ propFlow: false, record: false });
-    ctx.destructuredParams = true;
-    ctx.ownUrl = new Set([param]);
-    // `new URL(url, origin)` requests the URL it is handed.
-    const variants = await this.evalExpr(await this.urlOperand(url.expr), url.env, ctx, 0);
+    const variants = await this.variantsFrom(call, known, param);
     const own = (variant) => {
       const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param && part.param === param && (part.propPath || []).join(".") === this.urlPath(spec, param));
       if (at < 0 || (at < parts.length - 1 && !addsNoPath(parts[at + 1]))) return false;
       const text = parts.slice(0, at).map((part) => part.text || "").join("");
-      return text === "" || (known.spec.basePath || "") + text === spec.basePath || this.isOrigin(text);
+      return text === "" || (known.spec.basePath || "") + text === spec.basePath || ORIGIN_RE.test(text);
     };
     return variants.length > 0 && variants.every(own);
+  }
+
+  // Whether a request names the URL `param` only in its query, as a log of it does.
+  async requestsInQuery(call, known, param) {
+    const variants = await this.variantsFrom(call, known, param);
+    const inQuery = (variant) => {
+      const parts = compress(variant.parts);
+      const at = parts.findIndex((part) => part.param && part.param === param);
+      return at >= 0 && parts.slice(0, at).some((part) => part.text?.includes("?"));
+    };
+    return variants.length > 0 && variants.every(inQuery);
+  }
+
+  // What the URL of the request `known` evaluates to, with `param` left as it is.
+  async variantsFrom(call, known, param) {
+    const url = await this.requestUrl(call, known.spec, known.verb);
+    if (!url) return [];
+    const ctx = this.newContext({ propFlow: false, record: false });
+    ctx.destructuredParams = true;
+    ctx.ownUrl = new Set([param]);
+    // `new URL(url, origin)` requests the URL it is handed.
+    return this.evalExpr(await this.urlOperand(url.expr), url.env, ctx, 0);
   }
 
   // initCopy of a request made with an init that is no copy of `k`: the method it names for every caller, the
@@ -6941,17 +6886,12 @@ class RoutesAnalyzer {
 
   // Whether a `HEAD` or `OPTIONS` request is a preflight: the client does not return it, and makes another request
   // with its init.
-  async isPreflight(call, made, k, spec) {
+  // `others`: gives the { call, made } of the requests the client makes.
+  async isPreflight(call, made, others) {
     const probes = (use) => use.sets.length === 1 && !use.sets[0].fill && PROBE_METHODS.has(use.sets[0].value);
     if (!probes(made) || (await this.isReturned(call))) return false;
-    const fn = k.parent;
-    for (const other of this.fileFacts(fn.getSourceFile()).calls) {
-      if (other.pos < fn.pos || other.end > fn.end || other === call) continue;
-      const read = await this.requestUse(other, k, spec);
-      // What a walk cut short sends proves no other request.
-      if (read && read.known?.call !== call && !read.made.cut && !probes(read.made)) return true;
-    }
-    return false;
+    // What a walk cut short sends proves no other request.
+    return (await others()).some((read) => read.call !== call && !read.made.cut && !probes(read.made));
   }
 
   // Whether what `call` gives is what its function returns: as it is, awaited, chosen, chained on, or through the
@@ -7254,7 +7194,11 @@ class RoutesAnalyzer {
       return value === null ? null : (value !== undefined) === there.given;
     }
     // The init itself, where the client never assigns it.
-    if (caller.given && ts.isIdentifier(e) && (await this.declsOf(e))[0] === k && (await this.assignmentsOf(k)).length === 0) return true;
+    if (ts.isIdentifier(e) && (await this.declsOf(e))[0] === k && (await this.assignmentsOf(k)).length === 0) {
+      if (caller.given) return true;
+      // Nothing takes its place only where the client has no default and the caller surely gives no object.
+      if (!k.initializer && (await caller.lacks(""))) return false;
+    }
     // `if (init.method)`, and `method` under any other test of its truth.
     const value = await read(e);
     if (value !== null) return Boolean(value);
@@ -7997,7 +7941,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     if (spec.helper) {
       const k = spec.helper.parameters[spec.initArg];
-      return k ? [{ fn: spec.helper, k, args: new Map() }] : [];
+      return [k ? { fn: spec.helper, k, args: new Map() } : { fn: spec.helper, k: this.noInit(spec.helper), args: new Map(), absent: true }];
     }
     let at = spec.initArg;
     if (spec.kind === "instance") at = 0;
@@ -8263,15 +8207,10 @@ class RoutesAnalyzer {
       const d = (await this.declsOf(await this.handedOn(e)))[0];
       if (d === k) return same();
       const rest = d && (await this.restTaken(d, e, property));
-      if (rest?.holder) {
-        const made = rest.holder === k ? same() : rest.holder.initializer && (await this.initCopy(rest.holder.initializer, k, property, depth + 1, seen));
-        if (!made) return null;
-        made.holders.push(d);
-        // A rest without the method drops the caller's, unless a property beside it puts one back.
-        if (rest.takes) made.sets.push({ ...this.setAt(rest.takes, null, false), dropped: true });
-        return made;
-      }
-      if (d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name)) {
+      if (rest?.holder) return this.restCopy(rest, d, k, property, depth, seen);
+      // A `let` rest that is assigned again holds what a variable would.
+      const assigned = d && ts.isBindingElement(d) && this.restOf(d, property, true);
+      if (assigned || (d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name))) {
         // `o = { ...o, a }` reads itself.
         if (seen.has(d)) {
           this.meets(d);
@@ -8287,11 +8226,23 @@ class RoutesAnalyzer {
     return (await this.mayBeOther(e, k)) ? { holders: [], sets: [{ ...this.droppedAt(e, true), may: true }] } : same();
   }
 
+  // initCopy of the `...rest` element `d`, which restOf answers `rest` of.
+  async restCopy(rest, d, k, property, depth, seen) {
+    const made = rest.holder === k ? { holders: [], sets: [] } : rest.holder.initializer && (await this.initCopy(rest.holder.initializer, k, property, depth + 1, seen));
+    if (!made) return null;
+    made.holders.push(d);
+    // A rest without the method drops the caller's, unless a property beside it puts one back.
+    if (rest.takes) made.sets.push({ ...this.setAt(rest.takes, null, false), dropped: true });
+    return made;
+  }
+
   // initCopy of the variable `d`: of its initializer and of every value it is assigned.
   async variableCopy(d, k, property, depth, seen) {
     seen.add(d);
     this.meets(d);
-    const made = d.initializer ? await this.initCopy(d.initializer, k, property, this.handedLinks(d.initializer, depth), seen) : null;
+    let made = null;
+    if (this.ts.isBindingElement(d)) made = await this.restCopy(this.restOf(d, property, true), d, k, property, depth, seen);
+    else if (d.initializer) made = await this.initCopy(d.initializer, k, property, this.handedLinks(d.initializer, depth), seen);
     const later = await this.assignedInit(d, k, property, depth, seen);
     seen.delete(d);
     if (!made && !later.copies) return null;
@@ -8853,8 +8804,9 @@ class RoutesAnalyzer {
   }
 
   whyChanged(change, spec) {
-    const { member, file, line } = this.writtenAt(change);
+    const { member, file, line } = this.writtenAt(change.used ? this.setAt(change.used, null, false) : change);
     let what = `the init ${change.may ? "may be changed" : "is changed"} inside ${spec.label}`;
+    if (change.used) what = `${spec.label} uses its URL in a way that is not read`;
     if (change.unsent) what = `what ${spec.label} requests its URL with cannot be read`;
     if (change.dropped) what = `${spec.label} ${change.may ? "may not" : "does not"} pass the ${change.whole ? "init" : "init's method"} on`;
     return `${what}, \`${member}\` at ${this.repoPath(file)}:${line}`;
@@ -9721,7 +9673,7 @@ class RoutesAnalyzer {
         }
         this.clientNames = await this.aliasNames(new Set([...baseNames, ...[...known.values()].map((w) => w.calledAs)]));
         this.initUseCache = new Map();
-        this.originCaches = null;
+        this.urlWalk.reset();
         round = await this.wrapperRound(refusedSoFar);
         refusedSoFar = round.refused;
         settled = round.wrappers.size === known.size && [...round.wrappers].every(([fn, w]) => known.has(fn) && known.get(fn).key === w.key);
@@ -13823,16 +13775,6 @@ function callsByName(ts, { kind, node, target }, modules) {
   return object !== callee && modules.has(object.text);
 }
 
-// The node and its nearest ancestor that is not a transparent wrapper.
-function parentThroughTransparent(ts, node) {
-  let c = node;
-  let p = node.parent;
-  while (isTransparent(ts, p)) {
-    c = p;
-    p = p.parent;
-  }
-  return p ? { node: c, parent: p } : null;
-}
 
 // RoutesAnalyzer: for tests/rename_kinds_check.cjs.
 module.exports = { run, RoutesAnalyzer };
