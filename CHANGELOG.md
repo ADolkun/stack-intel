@@ -165,6 +165,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A route handler moved into a file that already stood outside the backend package, behind a router the analysis does not read, and declared there with its method and the end of its path, is no longer listed broken by `doc-impact` or failed by `route-check`, which now says the route is not proven gone ([#553](https://github.com/ADolkun/stack-intel/issues/553)).
 - A dunder after a value or a name that is no module or class (`self.__init__`, `mypackage.__init__`) no longer resolves to the one class that defines it, so `doc-impact` no longer lists it as changed with that class; the docs check calls it unresolved, and no check can fail where it passed ([#551](https://github.com/ADolkun/stack-intel/issues/551)).
 - A superproject's git hook that stays in the superproject can check a submodule with `--repo-root`, and its check of itself reads past its submodules: it stopped with `cannot change to 'vendor/vendor'` in a linked worktree, and in the main checkout read the submodule through the superproject's index ([#562](https://github.com/ADolkun/stack-intel/issues/562)).
+- `--pushed` says it checked the work tree where git reads no `HEAD` commit from the folder, as in a dotfiles repository whose git directory no folder leads to, or another repository's `HEAD`, as for a private overlay inside a checkout; it said nothing, or checked that other commit ([#563](https://github.com/ADolkun/stack-intel/issues/563)).
 
 ## 0.3.0rc11 - 2026-12-25
 
