@@ -37,7 +37,7 @@
 // (`scanWord`), and `nav_ts.py` refuses an answer where the two differ.
 
 const path = require("path");
-const { ProtocolError, callerName, lineColumn, lineStarts, readSourceText, wellFormed } = require("./common.cjs");
+const { ProtocolError, callerName, isResolvable, lineColumn, lineStarts, readSourceText, wellFormed } = require("./common.cjs");
 const progress = require("./progress.cjs");
 const { openProjects, requestFailure } = require("./tsapi.cjs");
 
@@ -647,7 +647,7 @@ class Projects {
 
   // The canonical path `specifier` names for a file of `entry`'s project; null when it names none.
   async resolved(entry, fromFile, specifier) {
-    if (specifier === "") return null;
+    if (!isResolvable(specifier)) return null;
     let resolver = this.resolvers.get(entry);
     if (resolver === undefined) {
       const options = entry.project.program.getCompilerOptions();

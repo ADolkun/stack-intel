@@ -616,9 +616,15 @@ class RoutesConfigProbeJson(TypedDict):
     exists: bool
 
 
+class RoutesConfigLinkJson(TypedDict):
+    path: str
+    target: str  # `path` itself where no link leads elsewhere, or nothing is there
+
+
 class RoutesConfigReadsJson(TypedDict):
     files: list[RoutesConfigFileJson]
     probes: list[RoutesConfigProbeJson]
+    links: NotRequired[list[RoutesConfigLinkJson]]
 
 
 class RoutesWrapperJson(TypedDict):
@@ -673,9 +679,12 @@ class RoutesResponse(TypedDict):
     module exists but does not declare that client (``"lib/api.ts#apiJson"``).
     Calls in files sent with ``is_test: true`` are returned with ``is_test``
     set; the consumer leaves them out of matching. ``config_reads`` records what
-    the compiler read to build the options (the tsconfig, its ``extends``
-    chain, a package's ``package.json`` and node_modules lookups), or is null
-    when the TypeScript package has no host filesystem API.
+    the compiler looked up to build the options and the program and to resolve
+    the modules (the tsconfig, its ``extends`` chain, ``package.json`` files,
+    every file or directory lookup and where each link led), or is null
+    when the TypeScript package has no host filesystem API. ``program_reads`` holds
+    every file of the program, a listed one by the path of the request, with a
+    digest only where its bytes on disk are the text the compiler holds.
     """
 
     protocol: Literal[1]
@@ -690,6 +699,7 @@ class RoutesResponse(TypedDict):
     fetch_sites: list[RoutesFetchSiteJson]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
+    program_reads: RoutesConfigReadsJson
     timings_ms: dict[str, int]
     # Only in the answer to ``propose_wrappers``.
     wrappers: NotRequired[list[RoutesWrapperJson]]
