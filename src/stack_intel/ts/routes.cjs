@@ -9615,7 +9615,7 @@ class RoutesAnalyzer {
     }
     const spec = await this.clientOf(this.isMemberAccess(node) ? node.parent : target);
     if (!spec || this.insideDeclarations(node, this.clientByDecl) || this.isModuleExportsBinding(node) || this.isExportOfReference(node)) return;
-    if (await this.isOwnExportOf(node, spec)) return;
+    if (this.isExportPlaceholder(node) || (await this.isOwnExportOf(node, spec))) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
     // `const { get } = m.default` takes the members from the access, not from the name `default` in it.
@@ -9642,6 +9642,15 @@ class RoutesAnalyzer {
     return ts.isIdentifier(e) || ts.isPropertyAccessExpression(e);
   }
 
+  // The `exports.f = void 0` that tsc and Babel write gives the client to nothing.
+  isExportPlaceholder(node) {
+    const ts = this.ts;
+    if (!this.isMemberAccess(node)) return false;
+    const value = this.assignedTo(node.parent);
+    const read = value && this.accessPath(node.parent);
+    return Boolean(read) && this.ownExportPath(read)?.length === 1 && ts.isVoidExpression(assignedValue(ts, value));
+  }
+
   // Whether the reference is all that the client's own module gives `exports.f`, written once, in a file that only
   // ever writes its exports: `f` of the module is then the client, and its takes are followed as those of
   // `export { client as f }` are, so nothing is lost here.
@@ -9659,9 +9668,9 @@ class RoutesAnalyzer {
     return Boolean(module) && (await this.clientExport(module, path[0])) === spec;
   }
 
-  // Whether no code of the file can reach its exports: each `exports` and `module` of it is written, in a statement
-  // that keeps nothing of the value, is asked its `typeof`, or takes the mark `__esModule`, and `this` is not read
-  // outside a function.
+  // Whether no code can reach the file's exports but by loading it: each `exports` and `module` of it is written, in a
+  // statement that keeps nothing of the value, is asked its `typeof`, or takes the mark `__esModule`, a whole export
+  // object is a literal written there, and `this` is not read outside a function.
   onlyWritesExports(sf) {
     const ts = this.ts;
     let only = true;
@@ -9687,13 +9696,19 @@ class RoutesAnalyzer {
     }
     const call = at.parent;
     if (ts.isCallExpression(call) && call.arguments[0] === at && call.expression.getText() === "Object.defineProperty") {
-      return Boolean(call.arguments[1]) && ts.isStringLiteral(call.arguments[1]) && call.arguments[1].text === "__esModule";
+      // It returns the object it marks.
+      return Boolean(call.arguments[1]) && ts.isStringLiteral(call.arguments[1]) && call.arguments[1].text === "__esModule" && this.isDiscarded(call);
     }
-    if ((ts.isPropertyAccessExpression(at.parent) || ts.isElementAccessExpression(at.parent)) && at.parent.expression === at) at = at.parent;
+    const member = (ts.isPropertyAccessExpression(at.parent) || ts.isElementAccessExpression(at.parent)) && at.parent.expression === at;
+    if (member) at = at.parent;
     let written = at.parent;
     if (!assigns(written) || written.left !== at) return false;
     // `exports = module.exports = v` gives the value to the other of the two names.
     const named = (target) => isModuleExports(ts, target) || (ts.isIdentifier(target) && target.text === "exports");
+    // An object made elsewhere may have another name, which a member written on it would reach.
+    let value = written.right;
+    while (assigns(value) && named(value.left)) value = value.right;
+    if (!member && !ts.isObjectLiteralExpression(value)) return false;
     while (assigns(written.parent) && written.parent.right === written && named(written.parent.left)) written = written.parent;
     return this.isDiscarded(written);
   }
