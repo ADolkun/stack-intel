@@ -6,10 +6,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+<<<<<<< HEAD
 ### Fixed
 
 - `init` writes the frontend clients that match the backend's routes where only scripts or templates outside the frontend root stood in the way, and names those files; `route_unmatched` names them too, as possible callers ([#415](https://github.com/ADolkun/stack-intel/issues/415)).
 
+=======
+>>>>>>> origin/main
 ### Added
 
 - `route-check` fails a change that leaves a frontend call with no backend route, compared with a base revision: a call that had a route and has none, or a new call with no route while the backend analysis is complete. What the analysis could not read is named and never fails. `[[route_check.ignore]]` accepts one call, with a reason. The pre-push script and the pull request workflow `init` writes run it ([#305](https://github.com/ADolkun/stack-intel/issues/305)).
@@ -72,6 +75,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `capture` and `verify library-capture` on an incomplete static analysis, such as an app factory or a file that does not parse, list each cause with its file and fix under the `INCOMPLETE` line, which alone named neither (#302).
 - A check no longer passes over an app that did not resolve, such as an app factory (`app = "app.main:create_app()"`), where no route is read: every `verify` check that needs the backend could not run, and says why with the fix (some passed over zero routes), `route-check` exits 2 instead of 0, and `doc-impact` notes `unresolved_app` instead of printing nothing (#301).
 - `route-check` exits 2, not 0, when the frontend was not analyzed, such as without TypeScript (#301). `route-check --pushed`, which the pre-push script runs, says `not checked` and exits 0 there, so such a machine can still push.
+- A function that requests the URL it is handed, as it is (`apiFetch(url)`, `apiFetch(o.url)`, also destructured or returned by a hook), is followed to the literals its callers pass, so the route they reach is no longer listed as uncalled or named only by a string. A component or hook was already followed (#321).
+- A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).
+- Where only scripts or templates outside the frontend root keep `init` from writing the frontend clients, it now offers the ones that match as a table to uncomment, beside the names of those files ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
 
 ## 0.3.0rc11 - 2026-12-25
 
