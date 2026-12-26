@@ -388,7 +388,11 @@ def test_ci_job_names_are_the_required_checks() -> None:
         "wheel-macos-gate",
         "macos-tests",
     }
-    assert {gate: jobs[gate]["name"] for gate, _ in SUITES.values()} == dict(SUITES.values())
+    # A variant's gate takes another name when the short set leaves it out (test_ci_scope.py).
+    reported = {gate: jobs[gate]["name"] for gate, _ in SUITES.values()}
+    assert {
+        gate: re.sub(r"^\$\{\{ .+? && '([^']+)' \|\| .+ \}\}$", r"\1", name) for gate, name in reported.items()
+    } == (dict(SUITES.values()))
     assert jobs["test-macos-gate"]["name"] == "test (macos-latest)"
     assert jobs["wheel-macos-gate"]["name"] == "wheel (macos-latest)"
     assert jobs["wheel"]["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
@@ -400,12 +404,14 @@ def test_a_gate_stands_for_every_shard_of_its_variant(suite: str) -> None:
     sharded, gate = jobs[suite], jobs[SUITES[suite][0]]
 
     assert set(sharded["strategy"]["matrix"]) == {"shard"}, "strategy.job-total must count only the shards"
-    assert "if" not in sharded
+    # Only the variants can be left out, and then their gate is too.
+    left_out = "" if suite == "suite" else f" && needs.{suite}.result != 'skipped'"
+    assert sharded.get("if") == (jobs["suite-python315"]["if"] if left_out else None)
     assert sharded["env"]["SHARD"] == "${{ matrix.shard }}/${{ strategy.job-total }}"
     assert sharded["env"]["SHARD_TIMES"] == "tests/shard_times.json"
     assert sharded["steps"] == jobs["suite"]["steps"]
     assert gate["needs"] == [suite]
-    assert gate["if"] == "${{ always() && (github.event_name != 'push' || !cancelled()) }}"
+    assert gate["if"] == f"${{{{ always() && (github.event_name != 'push' || !cancelled()){left_out} }}}}"
     assert gate["env"] == {
         "RESULT": f"${{{{ needs.{suite}.result }}}}",
         "RECORDS": sharded["env"]["RECORDS"],

@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+  # `labeled`, so that adding `full-ci` starts the whole matrix.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -201,6 +203,15 @@ jobs:
 
   suite-python315:
     name: suite (Python 3.15) ${{ matrix.shard }}/${{ strategy.job-total }}
+    # The owner's other pull requests run a short set: lint, the wheel and the Python 3.14 shards. Changes land from
+    # `land/` branches, which run everything, and a short run cannot merge: the gates below see to that.
+    if: &full >-
+      ${{ github.event_name != 'pull_request'
+      || startsWith(github.head_ref, 'land/')
+      || startsWith(github.head_ref, 'chore/release-')
+      || contains(github.event.pull_request.labels.*.name, 'full-ci')
+      || github.event.pull_request.user.login != github.repository_owner
+      || github.event.pull_request.head.repo.full_name != github.repository }}
     strategy:
       fail-fast: false
       matrix:
@@ -222,6 +233,7 @@ jobs:
 
   suite-fastapi-copy:
     name: suite (FastAPI copy model) ${{ matrix.shard }}/${{ strategy.job-total }}
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -245,6 +257,7 @@ jobs:
   # from differs, so no new compiler can fail an unrelated pull request.
   suite-node24:
     name: suite (Node 24) ${{ matrix.shard }}/${{ strategy.job-total }}
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -267,6 +280,7 @@ jobs:
   # No Node.js and no npm: Bun runs the helper and installs its TypeScript.
   suite-bun:
     name: suite (Bun 1.4.5 without Node) ${{ matrix.shard }}/${{ strategy.job-total }}
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -430,7 +444,9 @@ jobs:
 
   # The checks the main ruleset requires of Linux, one for each variant's shards. They run whatever happened to the
   # shards, since GitHub counts a skipped required check as passed, and pass only when every shard passed and, by the
-  # shards' own records, they ran between them every test an unsplit run collects.
+  # shards' own records, they ran between them every test an unsplit run collects. The one exception: a gate of a
+  # variant the short set leaves out is skipped under another name, so its required check is never reported and GitHub
+  # holds the merge.
   test:
     name: test (ubuntu-latest)
     needs: [suite]
@@ -465,9 +481,9 @@ jobs:
         run: uv run --no-project scripts/check_shards.py "$RUNNER_TEMP/records" $WITHOUT
 
   test-python315:
-    name: test (ubuntu-latest, Python 3.15)
+    name: "${{ needs.suite-python315.result != 'skipped' && 'test (ubuntu-latest, Python 3.15)' || 'not in the short set: Python 3.15' }}"
     needs: [suite-python315]
-    if: *gate-if
+    if: ${{ always() && (github.event_name != 'push' || !cancelled()) && needs.suite-python315.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -477,9 +493,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-fastapi-copy:
-    name: test (ubuntu-latest, FastAPI copy model)
+    name: "${{ needs.suite-fastapi-copy.result != 'skipped' && 'test (ubuntu-latest, FastAPI copy model)' || 'not in the short set: FastAPI copy model' }}"
     needs: [suite-fastapi-copy]
-    if: *gate-if
+    if: ${{ always() && (github.event_name != 'push' || !cancelled()) && needs.suite-fastapi-copy.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -489,9 +505,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-node24:
-    name: test (ubuntu-latest, Node 24)
+    name: "${{ needs.suite-node24.result != 'skipped' && 'test (ubuntu-latest, Node 24)' || 'not in the short set: Node 24' }}"
     needs: [suite-node24]
-    if: *gate-if
+    if: ${{ always() && (github.event_name != 'push' || !cancelled()) && needs.suite-node24.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -501,9 +517,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-bun:
-    name: test (ubuntu-latest, Bun 1.4.5 without Node)
+    name: "${{ needs.suite-bun.result != 'skipped' && 'test (ubuntu-latest, Bun 1.4.5 without Node)' || 'not in the short set: Bun 1.4.5 without Node' }}"
     needs: [suite-bun]
-    if: *gate-if
+    if: ${{ always() && (github.event_name != 'push' || !cancelled()) && needs.suite-bun.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
