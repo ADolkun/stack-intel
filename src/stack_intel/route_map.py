@@ -210,6 +210,8 @@ class FrontendScan:
     client_names: tuple[str, ...] = ()
     # None when the helper could not record them (no host filesystem API).
     config_reads: ConfigReads | None = None
+    # The files the scan read that it was not given, and those of a module it did not find.
+    program_reads: ConfigReads | None = None
     # Asked for by ``init`` alone (``propose_wrappers``).
     wrappers: tuple[Wrapper, ...] = ()
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
@@ -523,6 +525,7 @@ def _scan_from_response(
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
         config_reads=ConfigReads.from_response(response.get("config_reads")),
+        program_reads=ConfigReads.from_response(response.get("program_reads")),
         wrappers=wrappers,
         refused_wrappers=refused,
         unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),

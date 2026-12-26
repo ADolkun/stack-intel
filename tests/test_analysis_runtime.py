@@ -48,7 +48,7 @@ from mcp_fixtures import (
     write_doc_config,
 )
 
-from stack_intel import analysis_runtime, problems, ts_bridge
+from stack_intel import analysis_runtime, code_paths, problems, route_map, ts_bridge
 from stack_intel.analysis_runtime import AnalysisFailed, InvalidRoot
 from stack_intel.config import BackendConfig, ConfigFile, FrontendConfig, NotConfigured, load_config
 from stack_intel.py_sources import SourceFile
@@ -1499,6 +1499,55 @@ def test_a_nearer_package_for_an_extended_config_shows_up_on_the_next_routes_cal
     write(nearer / "package.json", package_json, 2000)
     write(nearer / "base.json", '{"compilerOptions": {"paths": {"@c/*": ["../../../lib/*"]}}}\n', 2000)
     assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
+
+
+_AT_ITEMS = 'export const BASE = "/items";\n'
+_ELSEWHERE = 'export const BASE = "/other";\n'
+
+
+@pytest.mark.usefixtures("module_git")
+@pytest.mark.parametrize(
+    ("specifier", "module", "before"),
+    [
+        ("./consts", "lib/consts.ts", _ELSEWHERE),
+        ("./consts", "lib/consts.ts", None),
+        ("./consts.js", "lib/consts.ts", None),
+        ("./gen", "lib/gen/index.ts", None),
+        ("@c/consts", "lib/consts.ts", None),
+        # Git shows it, and the scan does not walk a dot directory.
+        ("./.made/consts", "lib/.made/consts.ts", _ELSEWHERE),
+    ],
+    ids=["rewritten", "generated", "by-its-js-name", "index", "alias", "in-a-dot-directory"],
+)
+def test_a_module_the_scan_was_not_given_shows_up_on_the_next_routes_call(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, specifier: str, module: str, before: str | None
+) -> None:
+    repo = _e2e_repo(tmp_path / "repo")
+    _write_items_caller(repo, specifier)
+    frontend = repo / "frontend"
+    (frontend / "lib" / "consts.ts").unlink()
+    write(frontend / "tsconfig.json", '{"compilerOptions": {"paths": {"@c/*": ["./lib/*"]}}}\n', 1000)
+    if not module.startswith("lib/.made/"):
+        write(repo / ".gitignore", f"frontend/{module}\n", 1000)
+    if before is not None:
+        write(frontend / module, before, 1000)
+    rt, scans = _counting_runtime(repo, typescript_toolchain, Clock(LATE_NS))
+    routes = rt.get_routes()
+    assert _items_callers(routes) == ["frontend/lib/a.ts", "frontend/lib/b.ts"]
+    assert rt.get_routes() is routes
+    assert scans == [1], "nothing changed"
+
+    write(frontend / module, _AT_ITEMS, 2000)
+    assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
+
+
+def test_an_unlisted_file_changed_since_the_scan_began_confirms_nothing(tmp_path: Path) -> None:
+    """It was hashed after the compiler read it, so the two may differ."""
+    module = write(tmp_path / "gen.ts", _AT_ITEMS, 1000)
+    read = route_map.ConfigReads(files=((module, code_paths.bytes_digest(module.read_bytes())),), probes=())
+    changed = module.stat().st_mtime_ns
+    assert not analysis_runtime._ScanReads(None, read, since=changed).confirm(LATE_NS)
+    assert analysis_runtime._ScanReads(None, read, since=LATE_NS).confirm(LATE_NS)
 
 
 @pytest.mark.usefixtures("module_git")

@@ -329,6 +329,7 @@ async function run(ts, request) {
       ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches }),
       files_failed: failures,
       config_reads: configReads,
+      program_reads: await compiler.unlistedReads(req.tsconfig),
       timings_ms: { program: tProgram - t0, extract: tExtract - tProgram },
     };
   } finally {

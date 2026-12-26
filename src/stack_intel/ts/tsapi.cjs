@@ -333,6 +333,7 @@ class Compiler {
     this.program = null;
     this.project = null;
     this.checker = null;
+    this.unresolved = new Map();
   }
 
   // A compiler over `files` with its program built. A failure closes the API:
@@ -415,6 +416,7 @@ class Compiler {
     let added = false;
     names.forEach(([key, name], i) => {
       const resolved = resolutions[i].resolvedModule;
+      if (!resolved) this.unresolved.set(key, name);
       if (!resolved || !this.isInternal(resolved.resolvedFileName)) return;
       entries.set(key, { ...name, result: { resolvedFileName: resolved.resolvedFileName } });
       added = true;
@@ -436,8 +438,38 @@ class Compiler {
   // addEntries sends one: `require("")` resolves to nothing.
   async resolveFileName(specifier, containingFile) {
     if (specifier === "") return null;
-    const { resolvedModule } = await this.resolver.resolveModuleName(specifier, path.dirname(containingFile));
+    const containingDirectory = path.dirname(containingFile);
+    const { resolvedModule } = await this.resolver.resolveModuleName(specifier, containingDirectory);
+    if (!resolvedModule) this.unresolved.set(`${containingDirectory}\0${specifier}`, { moduleName: specifier, containingDirectory });
     return resolvedModule ? resolvedModule.resolvedFileName : null;
+  }
+
+  // What the program holds beside `files`, and the files that would be a module it did not find: from its own files
+  // the caller cannot tell when another run would read other text. The digests are of what is on disk now, after the
+  // compiler read it, so the caller has to distrust a file changed since the run began.
+  async unlistedReads(tsconfig) {
+    const listed = new Set(this.files.map((f) => this.canonical(f.path)));
+    const files = [];
+    for (const name of await this.program.getSourceFileNames()) {
+      if (listed.has(this.canonical(name)) || hasNodeModulesSegment(name)) continue;
+      let sha256 = null;
+      try {
+        sha256 = crypto.createHash("sha256").update(fs.readFileSync(name)).digest("hex");
+      } catch {
+        // gone, or unreadable
+      }
+      files.push({ path: path.resolve(name), sha256 });
+    }
+    const configDir = tsconfig ? path.dirname(tsconfig) : null;
+    const probes = new Map();
+    for (const { moduleName, containingDirectory } of this.unresolved.values()) {
+      for (const base of moduleBases(this.options, configDir, moduleName, containingDirectory)) {
+        for (const file of moduleFiles(base)) {
+          if (!probes.has(file)) probes.set(file, { path: file, kind: "file", exists: statKind(file) === "file" });
+        }
+      }
+    }
+    return { files, probes: [...probes.values()] };
   }
 
   async close() {
@@ -447,6 +479,31 @@ class Compiler {
       // the server may already be gone
     }
   }
+}
+
+// Where a relative specifier, or one the `paths` map, would be looked up. A package's name is left to the lockfile.
+function moduleBases(options, configDir, specifier, fromDir) {
+  if (/^\.\.?(\/|$)/.test(specifier)) return [path.resolve(fromDir, specifier)];
+  const root = options.baseUrl || options.pathsBasePath || configDir;
+  if (!root) return [];
+  return Object.entries(options.paths || {}).flatMap(([pattern, targets]) => {
+    const [head, tail] = pattern.split("*");
+    if (tail === undefined ? specifier !== pattern : !(specifier.startsWith(head) && specifier.endsWith(tail))) return [];
+    const star = tail === undefined ? "" : specifier.slice(head.length, specifier.length - tail.length);
+    return targets.map((target) => path.resolve(root, target.replace("*", star)));
+  });
+}
+
+const MODULE_EXTENSIONS = [".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+
+// The files that would make `base` resolve. An asset that is there, as a stylesheet, is no module to come.
+function moduleFiles(base) {
+  if (hasNodeModulesSegment(base) || (path.extname(base) !== "" && statKind(base) === "file")) return [];
+  const stem = base.replace(/\.[cm]?jsx?$/, "");
+  const named = MODULE_EXTENSIONS.map((extension) => stem + extension);
+  if (stem !== base) return [base, ...named];
+  const index = MODULE_EXTENSIONS.map((extension) => path.join(base, `index${extension}`));
+  return [base, ...named, ...index, path.join(base, "package.json")];
 }
 
 // Compiler options for the hermetic program: the config's own, minus what

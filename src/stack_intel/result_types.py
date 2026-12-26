@@ -675,7 +675,9 @@ class RoutesResponse(TypedDict):
     set; the consumer leaves them out of matching. ``config_reads`` records what
     the compiler read to build the options (the tsconfig, its ``extends``
     chain, a package's ``package.json`` and node_modules lookups), or is null
-    when the TypeScript package has no host filesystem API.
+    when the TypeScript package has no host filesystem API. ``program_reads`` is
+    the same for what the program holds beside the request's ``files``, and for
+    the files that would be a module it did not find.
     """
 
     protocol: Literal[1]
@@ -690,6 +692,7 @@ class RoutesResponse(TypedDict):
     fetch_sites: list[RoutesFetchSiteJson]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
+    program_reads: RoutesConfigReadsJson
     timings_ms: dict[str, int]
     # Only in the answer to ``propose_wrappers``.
     wrappers: NotRequired[list[RoutesWrapperJson]]
