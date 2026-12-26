@@ -812,10 +812,16 @@ def _base_of(
     contents = git_history.blob_contents(repo_root, base, wanted)
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
+    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
-        root = Path(scratch).resolve()
+        # The copy lies as deep as the project does, so that a path out of it leads where it does in the work tree.
+        top = Path(scratch).resolve()
+        root = top / prefix
+        root.mkdir(parents=True, exist_ok=True)
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
         if scan is None:
+            if prefix:
+                _write_above(repo_root.resolve(), base, prefix, top)
             made = _whole_copy(runtime, config, root, written)
             if isinstance(made, str):
                 return made
@@ -829,6 +835,28 @@ def _base_of(
     if not result["frontend_calls"] or not result["backend_routes"]:
         return "it holds no frontend call or no backend route where the config looks"
     return _Base(result, gaps)
+
+
+def _write_above(repo_root: Path, base: str, prefix: str, top: Path) -> None:
+    """For a project in the subfolder ``prefix`` of its git repository, what the compiler reads from outside it:
+    the config files ``base`` held there, such as an extended ``tsconfig``, and the packages installed above it.
+    """
+    from stack_intel.doc_impact_facts import write_inside
+
+    above = Path(prefix).parents
+    repo_top = repo_root.parents[len(above) - 1]
+    outside = [
+        path
+        for path in git_history.tree_files(repo_top, base) or ()
+        if path.endswith(".json") and not path.startswith(f"{prefix}/")
+    ]
+    for path, data in git_history.blob_contents(repo_top, base, outside).items():
+        write_inside(top, path, data)
+    for folder in above:
+        installed, link = repo_top / folder / "node_modules", top / folder / "node_modules"
+        if installed.is_dir() and not link.exists():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            _link_each(repo_root, top / prefix, installed, link)
 
 
 def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str]) -> RoutesResult | str:
