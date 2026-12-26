@@ -13,6 +13,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- **A check can now fail where it passed.** In a skill file, a `~/` path that `[docs.home_paths]` maps to a file the repository no longer has, but once had, is reported instead of being `not_checked` as another project's ([#327](https://github.com/ADolkun/stack-intel/issues/327)).
 - **A check can now fail where it passed.** A rename or deletion that is not committed yet counts as history, so a sentence cue no longer hides the old path from `doc-check` and `doc-impact` until the commit ([#328](https://github.com/ADolkun/stack-intel/issues/328)).
 - **A check can now fail where it passed.** Where the checked root is a subfolder of the git repository, deleted paths are now read relative to that folder, so its own committed renames count as history, and a file the parent folder deleted no longer does.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale

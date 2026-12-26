@@ -1257,6 +1257,10 @@ class PathResolver:
         written = posixpath.normpath(parsed.path) if parsed is not None else None
         return {path for path in (draft.target, written) if path and not _is_pattern(path)}
 
+    def mapped_here(self, draft: Draft) -> bool:
+        """A ``[docs.home_paths]`` path to a file this repository has or once had: it is about this repository."""
+        return draft.home is not None and self._belongs_here(draft, draft.text)
+
     def _belongs_here(self, draft: Draft, token: str, *, any_case: bool = False) -> bool:
         """The path is, or once was, a file or directory of this repository, so a sentence about another
         repository does not explain it away. A brace path or a glob counts only through history, for an
