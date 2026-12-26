@@ -1153,6 +1153,17 @@ def test_a_later_run_that_says_to_change_an_entry_by_hand_writes_the_script(
     assert (repo / wiring_json.MCP_SCRIPT_REL).is_file()
 
 
+def test_a_line_someone_changed_in_a_file_init_does_not_edit_gets_no_args_to_set(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    changed = [NEW.mcp()[0], NEW.mcp()[1] + " --repo-root ."]
+    held = json.dumps({"servers": {"stack-intel": {"command": "sh", "args": changed}}})
+    write(repo / ".vscode/mcp.json", f"// ours\n{held}\n")
+    assert init(repo) == 0
+    assert 'set "args" to:' not in flat(capsys.readouterr().out)
+
+
 @pytest.fixture
 def fake_uvx(tmp_path: Path) -> Path:
     return fake_uvx_script.install(tmp_path / "bin")

@@ -613,7 +613,7 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
 def _by_hand_note(setup: Setup, at: Launcher, file: _McpFile, name: str, server: object) -> None:
     """For an entry in a file ``init`` does not edit, which starts the server an earlier way."""
     current = _at_root(setup, TEMPLATES[file.kind](at))
-    if template_state(file.kind, server, current) != "earlier" and not _holds_launcher(server):
+    if template_state(file.kind, server, current) != "earlier" and not _stale_commands(file.kind, server, current):
         return
     args = cast("dict[str, object]", current)["args"]
     setup.notes.append(
