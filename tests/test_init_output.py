@@ -700,16 +700,23 @@ Docs check: 12 problems (3 docs, 2 agent files)
 Next
   1. Fix each problem in its doc. To list them all, run:
        uvx -p 3.14 'stack-intel[locked]@latest' doc-check
-     When a doc is right and the check cannot know it, add a [[docs.ignore]] entry with the reason;
-     never silence a true one.
-  2. Review and commit what init wrote:
+     The pre-push hook runs the whole docs check, so until these are fixed it refuses every push,
+     whatever it changes.
+  2. To accept a finding on purpose, where the doc is right and the check cannot know it, add to
+     .stack-intel/config.toml, never to silence a true one:
+       [[docs.ignore]]
+       file = "docs/guide.md"
+       kind = "route"  # the kind of the finding
+       text = "/api/external"  # the text it names, as the doc writes it
+       reason = "Served by another service."
+  3. Review and commit what init wrote:
        git status
-  3. Turn on the git hooks in this clone and in each teammate's:
+  4. Turn on the git hooks in this clone and in each teammate's:
        pre-commit install --hook-type pre-commit --hook-type pre-push
      Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
-  4. In GitHub Copilot CLI, trust this folder when it asks at the start of a session.
+  5. In GitHub Copilot CLI, trust this folder when it asks at the start of a session.
      It then runs the agent hooks (release 1.0.115 or later) and starts the stack-intel MCP server.
-  5. In Claude Code, approve the stack-intel MCP server when it asks.
+  6. In Claude Code, approve the stack-intel MCP server when it asks.
      Until then, claude mcp list shows it as pending.
 """
 

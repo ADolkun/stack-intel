@@ -564,10 +564,16 @@ def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool)
     steps = [init_output.use_what_init_found()] if state.suggested else []
     steps += state.left_out
     if isinstance(check.checked, doc_check.Checked) and check.checked.result.findings:
-        after = (
-            "When a doc is right and the check cannot know it, add a [[docs.ignore]] entry with the reason; "
-            "never silence a true one."
-        )
+        runs = {"git-hooks": "the pre-push hook", "ci": "the CI job"}
+        gates = [what for name, what in runs.items() if any(piece.name == name for piece in state.planned)]
+        after = ""
+        if gates:
+            refuses = "refuse" if len(gates) > 1 else "refuses"
+            said = " and ".join(gates)
+            after = (
+                f"{said[0].upper()}{said[1:]} {'run' if len(gates) > 1 else 'runs'} the whole docs check, so until "
+                f"these are fixed {'they' if len(gates) > 1 else 'it'} {refuses} every push, whatever it changes."
+            )
         if check.launcher is None:
             steps.append(Item("Fix each problem in its doc.", after=after))
         else:
@@ -578,6 +584,19 @@ def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool)
                     after=after,
                 )
             )
+        steps.append(
+            Item(
+                "To accept a finding on purpose, where the doc is right and the check cannot know it, add to "
+                f"{CONFIG_REL}, never to silence a true one:",
+                block=(
+                    "[[docs.ignore]]",
+                    'file = "docs/guide.md"',
+                    'kind = "route"  # the kind of the finding',
+                    'text = "/api/external"  # the text it names, as the doc writes it',
+                    'reason = "Served by another service."',
+                ),
+            )
+        )
     if wrote:
         steps.append(Item("Review and commit what init wrote:", block=("git status",)))
     return [*steps, *setup.next_steps]
