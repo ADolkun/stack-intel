@@ -679,6 +679,8 @@ EXPECTED = {
     "a method taken off one include of a loop": "registers POST",
     "one loop's routes sorted": "in another order than its router added them",
     "two includes of one loop swapped": "in another order than its router added them",
+    "a route of a call over several lines moved": "in another order than its router added them",
+    "an include of a nested router moved": "in another order than its router added them",
 }
 REAL_DIFFERENCES |= {
     "a call through a helper a branch also uses": (
@@ -726,6 +728,22 @@ REAL_DIFFERENCES |= {
     ),
     "two includes of one loop swapped": (
         IN_A_LOOP + 'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n'
+        "app.router.routes[-2:] = app.router.routes[:-3:-1]\n"
+    ),
+    # The call starts on another line than the one its frame reports, as a decorator does before Python 3.11.
+    "a route of a call over several lines moved": (
+        "def other(kind: str) -> str:\n    return kind\n\n"
+        'for name in ("users",):\n'
+        '    (\n        app.router\n        .add_api_route("/{kind}/list", other)\n    )\n'
+        '    app.add_api_route(f"/{name}/list", alive)\n'
+        "routes = app.router.routes\nroutes[-2], routes[-1] = routes[-1], routes[-2]\n"
+    ),
+    "an include of a nested router moved": (
+        "def other(kind: str) -> str:\n    return kind\n\n"
+        "late, outer = APIRouter(), APIRouter()\n"
+        'for name in ("users",):\n    sub.add_api_route("/{kind}/list", other)\n'
+        '    late.add_api_route(f"/{name}/list", alive)\n'
+        "outer.include_router(sub)\napp.include_router(outer)\napp.include_router(late)\n"
         "app.router.routes[-2:] = app.router.routes[:-3:-1]\n"
     ),
 }

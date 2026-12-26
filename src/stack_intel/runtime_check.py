@@ -469,7 +469,7 @@ def classify(runtime: Mapping[str, Any], di: Mapping[str, Any], listed: Sequence
         text = f"{made['path']}: registered at {file}:{line}, then taken out of its router"
         out.append(Classified(fastapi_oracle.Difference("route_missing", None, text), None))
     for made in runtime.get("moved") or ():
-        file, line = made["at"][0]
+        file, line = made["stack"][0][:2]
         text = f"{made['path']}: registered at {file}:{line}, then served in another order than its router added them"
         out.append(Classified(fastapi_oracle.Difference("order_mismatch", None, text), None))
     for row, lines in did_not_run:

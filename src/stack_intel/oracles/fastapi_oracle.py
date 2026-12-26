@@ -246,8 +246,8 @@ class _Watched:
         self.ran: set[_Site] = set()
         self.traced: set[str] = set()
         self.names: dict[str, str | None] = {}
-        # (router, the entry added to its routes, the registrations it serves), in the order added.
-        self.added: list[tuple[APIRouter, object, list[_Registration]]] = []
+        self.added: list[tuple[APIRouter, object]] = []  # (router, the entry added to its routes), in order
+        self.children: dict[int, APIRouter] = {}  # by id of an include's entry that reads the child live
         self.registered: list[tuple[_Registration, str]] = []  # with the method
         self.replaced = False
         # One object each, so that stop() can tell whether they are still in place.
@@ -316,26 +316,37 @@ class _Watched:
         )
         return _Registration(at, tuple(stack), path)
 
+    def _under(self, entry: object) -> list[_Registration]:
+        """The registrations ``entry`` serves: its own, or those of the router an include's entry reads."""
+        if (child := self.children.get(id(entry))) is not None:
+            return [found for below in child.routes for found in self._under(below)]
+        made = getattr(entry, _REGISTRATION, None)
+        return [] if made is None else [made]
+
     def displaced(self) -> tuple[list[_Registration], list[_Registration]]:
         """The registrations through a watched line whose entry the app took out of its router again,
-        and those whose entry is now behind one the router added later.
+        and the registrations in a watched file whose entry is now behind one the router added later.
         """
         positions: dict[int, dict[int, int]] = {}
         furthest: dict[int, int] = {}
         lost: list[_Registration] = []
         moved: list[_Registration] = []
-        for router, entry, registrations in self.added:
+        for router, entry in self.added:
             if id(router) not in positions:
                 positions[id(router)] = {id(route): k for k, route in enumerate(router.routes)}
-            watched = [found for found in registrations if found.at]
+            registrations = self._under(entry)
             position = positions[id(router)].get(id(entry))
             if position is None:
-                lost.extend(watched)
-            elif watched:
-                if position < furthest.get(id(router), 0):
-                    moved.extend(watched)
-                else:
-                    furthest[id(router)] = position
+                lost.extend(found for found in registrations if found.at)
+                continue
+            # By file: a decorator before Python 3.11 and a call over several lines report another line.
+            watched = [found for found in registrations if found.stack and found.stack[0].file in self.lines]
+            if not watched:
+                continue
+            if position < furthest.get(id(router), 0):
+                moved.extend(watched)
+            else:
+                furthest[id(router)] = position
         return list(dict.fromkeys(lost)), list(dict.fromkeys(moved))
 
     def stop(self) -> list[_Site]:
@@ -449,7 +460,7 @@ class _Registrations:
         assert self.watched is not None
         route = router.routes[-1]
         setattr(route, _REGISTRATION, made)
-        self.watched.added.append((router, route, [made]))
+        self.watched.added.append((router, route))
         self.watched.registered.extend((made, method.upper()) for method in methods)
 
     def included(self, router: APIRouter, entries: Sequence[BaseRoute], child: APIRouter) -> None:
@@ -459,15 +470,15 @@ class _Registrations:
         from starlette.routing import Route, WebSocketRoute
 
         assert self.watched is not None
-        served = [route for route in child.routes if isinstance(route, (Route, WebSocketRoute))]
         if len(entries) == 1 and type(entries[0]).__name__ == "_IncludedRouter":
-            made = [found for route in served if (found := getattr(route, _REGISTRATION, None)) is not None]
-            self.watched.added.append((router, entries[0], made))
+            self.watched.children[id(entries[0])] = child
+            self.watched.added.append((router, entries[0]))
             return
+        served = [route for route in child.routes if isinstance(route, (Route, WebSocketRoute))]
         for copy, route in zip(entries, served, strict=False):
             if (made_at := getattr(route, _REGISTRATION, None)) is not None:
                 setattr(copy, _REGISTRATION, made_at)
-                self.watched.added.append((router, copy, [made_at]))
+                self.watched.added.append((router, copy))
 
     def record(
         self, endpoint: object, dependencies: Collection[object] | None, path: object, methods: Iterable[str] | None
