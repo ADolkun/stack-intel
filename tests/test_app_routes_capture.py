@@ -3119,7 +3119,7 @@ def test_a_library_route_is_never_backend_only(frontend_repo: Path) -> None:
     orphans = [*routes["backend_only"], *routes["backend_only_string_referenced"]]
     assert [(r["method"], r["path"]) for r in orphans] == [("DELETE", "/api/items/{item_id}")]
     sites = {site["file"] for r in routes["backend_only_string_referenced"] for site in r["strings"]}
-    assert sites == {"docs/guide.md", "frontend/api.ts"}, "the capture file names every route and uses none"
+    assert sites == {"frontend/api.ts"}, "the capture file names every route and uses none, a doc sends nothing"
     assert [r["path"] for r in routes["library_routes"]] == ["/jobs", "/jobs/{job_id}/runs/{run_id}"]
     assert routes["summary"]["matched_library_routes"] == 1
 

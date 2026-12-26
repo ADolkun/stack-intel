@@ -317,6 +317,8 @@ class MatchBackendSide(TypedDict):
     file: str
     line: int
     library: LibraryRow | None
+    # On an uncalled route: the places that name it without requesting it.
+    mentions: NotRequired[list[StringSiteDict]]
 
 
 class MatchFrontendSide(TypedDict):

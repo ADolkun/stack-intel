@@ -824,7 +824,8 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Tex
     w()
     w(f"Backend only ({len(result['backend_only'])})")
     for r in result["backend_only"]:
-        w(f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]")
+        where = f"[{r['file']}:{r['line']}]"
+        w(f"  {r['method']:<7} {r['path']}  {r['handler']}()  {where}{route_strings.mention_note(r)}")
     named = result["backend_only_string_referenced"]
     if named:
         w()

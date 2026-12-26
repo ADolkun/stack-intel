@@ -10,20 +10,22 @@ and records what the search could not see as limitations that keep the list
 unconfirmed. The forms a string may take, and their limits, are in
 docs/analysis.md ("Strings that name a route").
 
-The search reads raw text, so a string in a comment counts too: a slip there
-can only keep a route off the confirmed list, never put one on it. Every
+A string that sends no request (in prose, a test, an API schema or a comment)
+is no caller: it is shown beside the uncalled route as a mention. Every
 git-visible text file is searched; under the frontend root and the backend
 package it also collects relative imports and ``url_for`` names.
 """
 
 from __future__ import annotations
 
+import ast
 import bisect
 import posixpath
 import re
+import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -50,6 +52,7 @@ class StringSite:
     line: int
     kind: SiteKind
     at: int = 0  # the string's offset in its file, telling apart two strings on one line
+    mention: bool = False  # written where nothing sends it, so it names no caller
 
     def sort_key(self) -> tuple[int, str, int]:
         return (_KIND_ORDER[self.kind], self.file, self.line)
@@ -118,6 +121,15 @@ _PY_LINE_TOKEN_RE = re.compile(
 )
 # A closing quote, whitespace, then the next one-line literal's opening quote on the same or the next line.
 _ADJACENT_RE = re.compile(r"['\"](?:[ \t]+\n?|\n)[ \t]*[rRbBfFuU]{0,2}['\"](?!['\"])")
+
+# A string in these names a route without ever requesting it. `.mdx` is not here: it
+# renders links.
+_MENTION_SUFFIXES = (".md", ".markdown", ".mdc", ".rst", ".adoc", ".txt", ".http", ".rest", ".d.ts")
+# An OpenAPI or Swagger document, and the types openapi-typescript writes from one.
+_API_SCHEMA_RE = re.compile(r"""(?m)(?:^|[{,])\s*["']?(?:openapi|swagger)["']?\s*:\s*["']?[23]\.""")
+_SCHEMA_TYPES_RE = re.compile(r"(?m)^export (?:interface|type) paths\b")
+_SLASH_COMMENT_SUFFIXES = (".mdx", ".vue", ".svelte", ".css", ".scss", ".html", ".htm", ".go", ".rs", ".java", ".kt")
+_SLASH_COMMENTS = ("//", "/*", "*", "{/*", "<!--")
 
 # Test data outside `is_test_path`'s conventions: pytest-split's durations, keyed by test id.
 _TEST_DATA_NAMES = frozenset({".test_durations"})
@@ -398,6 +410,40 @@ def _search_text(
         hits.sites.extend((n.route_path, StringSite(rel, line_of(where), n.kind, base + where)) for n in found)
 
 
+def _sends_nothing(rel: str, text: str) -> bool:
+    lower = rel.lower()
+    if is_test_path(rel) or lower.endswith(_MENTION_SUFFIXES):
+        return True
+    if lower.endswith((".json", ".yaml", ".yml")):
+        return _API_SCHEMA_RE.search(text) is not None
+    return lower.endswith(".ts") and _SCHEMA_TYPES_RE.search(text) is not None
+
+
+def _comment_lines(rel: str, text: str) -> set[int]:
+    """Lines that are a whole comment, and in Python the docstrings too."""
+    python = rel.endswith(".py")
+    slashes = rel.endswith((*_SCRIPT_SUFFIXES, *_SLASH_COMMENT_SUFFIXES))
+    marks = _SLASH_COMMENTS if slashes else ("#",)
+    lines = {n for n, line in enumerate(text.split("\n"), 1) if line.lstrip().startswith(marks)}
+    if python:
+        lines |= _bare_string_lines(text)
+    return lines
+
+
+def _bare_string_lines(source: str) -> set[int]:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(source)
+    except SyntaxError, ValueError, RecursionError:
+        return set()
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            lines.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    return lines
+
+
 def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str], *, scripts: bool) -> _FileHits:
     hits = _FileHits()
 
@@ -416,6 +462,10 @@ def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str]
         for m in _URL_FOR_RE.finditer(text):
             if m.group(1) in names:
                 hits.sites.append((m.group(1), StringSite(rel, line_of(m.start()), "name")))
+    if hits.sites:
+        unsent = _sends_nothing(rel, text)
+        comments = set() if unsent else _comment_lines(rel, text)
+        hits.sites = [(key, replace(s, mention=unsent or s.line in comments)) for key, s in hits.sites]
     if scripts and rel.endswith(_SCRIPT_SUFFIXES):
         hits.imports.extend(
             (line_of(m.start()), m.group(1))
@@ -484,9 +534,7 @@ _BINARY_SUFFIXES = (
 def _is_searched(rel: str) -> bool:
     name = posixpath.basename(rel)
     lower = name.lower()
-    return not (
-        is_test_path(rel) or name in _TEST_DATA_NAMES or name in LOCKFILE_NAMES or lower.endswith(_BINARY_SUFFIXES)
-    )
+    return not (name in _TEST_DATA_NAMES or name in LOCKFILE_NAMES or lower.endswith(_BINARY_SUFFIXES))
 
 
 def search_roots(config: Config) -> list[str]:
@@ -505,7 +553,7 @@ def base_paths(config: Config) -> list[str]:
 
 def search_files(files: Iterable[str], roots: Iterable[str]) -> tuple[list[str], list[str]]:
     """The files under ``roots`` (the frontend root and the backend package),
-    also read for imports and ``url_for``, and the rest.
+    also read for imports and ``url_for``, and the rest, test files among them.
     """
     dirs = {posixpath.normpath(r) for r in roots}
     prefixes = tuple(f"{d}/" for d in dirs)
@@ -514,7 +562,8 @@ def search_files(files: Iterable[str], roots: Iterable[str]) -> tuple[list[str],
     outer: list[str] = []
     for rel in sorted(files):
         if _is_searched(rel):
-            (inner if everything or rel.startswith(prefixes) else outer).append(rel)
+            under = not is_test_path(rel) and (everything or rel.startswith(prefixes))
+            (inner if under else outer).append(rel)
     return inner, outer
 
 
@@ -590,6 +639,8 @@ def find(
         try:
             text = _read_text(repo_root / rel, repo_root)
         except OSError as exc:
+            if is_test_path(rel) or rel.lower().endswith(_MENTION_SUFFIXES):
+                return None
             message = f"{rel} could not be read ({exc.strerror or exc}): {_UNREAD_TAIL}"
             found.limitations.append(_limitation(UNREAD, rel, None, message))
             return None
@@ -660,11 +711,11 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
     for r in rows:
         sites = {*found.sites.get(r["path"], ()), *found.sites.get(r["handler"], ())}
         sites -= _other_method_prefixes(sites, calls, r)
-        if sites:
-            shown = dict.fromkeys(site.as_dict_key() for site in sorted(sites, key=StringSite.sort_key))
-            named.append({**r, "strings": [{"file": f, "line": n, "kind": k} for f, n, k in shown]})
+        sent = [s for s in sites if not s.mention]
+        if sent:
+            named.append({**r, "strings": _shown(sent)})
         else:
-            unnamed.append(dict(r))
+            unnamed.append({**r, "mentions": _shown(sites)} if sites else dict(r))
     limitations = list(found.limitations)
     for call in result["frontend_only"]:
         if "{" in call["path"]:
@@ -684,6 +735,16 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
         },
         tuple(dict.fromkeys(found.read)),
     )
+
+
+def _shown(sites: Iterable[StringSite]) -> list[dict[str, Any]]:
+    ordered = dict.fromkeys(site.as_dict_key() for site in sorted(sites, key=StringSite.sort_key))
+    return [{"file": f, "line": n, "kind": k} for f, n, k in ordered]
+
+
+def mention_note(row: Mapping[str, Any]) -> str:
+    """What a text row of an uncalled route adds for the places that only mention it."""
+    return f"  mentioned at {site_labels(row['mentions'])}" if row.get("mentions") else ""
 
 
 def _other_method_prefixes(
