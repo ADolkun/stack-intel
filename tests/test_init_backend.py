@@ -1568,6 +1568,11 @@ def test_an_unread_image_elsewhere_proves_nothing(isolated: Path, where: str) ->
     left_out(repo)
 
 
+def test_a_build_argument_for_uv_s_own_version_changes_no_install(isolated: Path) -> None:
+    dockerfile = (BUILDER + RUNTIME).replace("RUN uv sync", "ARG UV_VERSION=0.9\nRUN uv sync", 1)
+    assert proven(venv_image(isolated / "repo", dockerfile)) == config("src", "pkg.main:app", "pkg", "uv.lock")
+
+
 def test_a_build_argument_that_picks_another_project_is_not_a_readable_install(isolated: Path) -> None:
     dockerfile = (BUILDER + RUNTIME).replace("RUN uv sync", "ARG UV_PROJECT=stub\nRUN uv sync", 1)
     finding, notes = left_out(venv_image(isolated / "repo", dockerfile))

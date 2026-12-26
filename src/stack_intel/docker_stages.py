@@ -58,7 +58,15 @@ _UV_SYNC_DEPENDENCIES = frozenset({"--no-install-project", "--only-dev", "--only
 _UV_ENV = frozenset(
     {"UV_PROJECT_ENVIRONMENT", "UV_NO_EDITABLE", "UV_COMPILE_BYTECODE", "UV_LINK_MODE", "UV_PYTHON_DOWNLOADS"}
     | {"UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "UV_NO_CACHE", "UV_FROZEN"}
-    | {"UV_LOCKED", "UV_NO_DEV", "UV_TOOL_BIN_DIR", "UV_SYSTEM_PYTHON", "UV_NO_PROGRESS", "UV_CONCURRENT_DOWNLOADS"}
+    | {
+        "UV_LOCKED",
+        "UV_NO_DEV",
+        "UV_VERSION",
+        "UV_TOOL_BIN_DIR",
+        "UV_SYSTEM_PYTHON",
+        "UV_NO_PROGRESS",
+        "UV_CONCURRENT_DOWNLOADS",
+    }
 )
 # The options of ``pip install`` that change neither what it installs from where nor where it installs.
 _PIP_INSTALL = option_table(
