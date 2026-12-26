@@ -202,15 +202,20 @@ def _pages(prefix: str | None, sources: Sources) -> str | Unavailable:
     if unread:
         return Unavailable(
             f"the Next.js app directory {unread[0]} is a symlink or a submodule, so its pages are not read; "
-            "list them by hand outside the region"
+            "list them by hand outside the region",
+            unread=(f"the Next.js app directory {unread[0]}",),
         )
     gaps = sorted(_problem_text(problem) for problem in sources.page_problems) + sorted(sources.page_skipped)
     if gaps:
         return Unavailable(
-            f"the frontend's pages cannot all be listed ({listed(gaps)}); fix them or narrow the region with prefix="
+            f"the frontend's pages cannot all be listed ({listed(gaps)}); fix them or narrow the region with prefix=",
+            unread=tuple(gaps),
         )
     if not sources.pages_available:
-        return Unavailable("the frontend's pages could not be read (see the limitation doc-check prints)")
+        return Unavailable(
+            "the frontend's pages could not be read (see the limitation doc-check prints)",
+            unread=("frontend pages that could not be read",),
+        )
     found = {(page.display, page.file) for page in sources.pages if _under(page.display, prefix)}
     if not found:
         return Unavailable(f"no page is found {f'under {prefix}' if prefix else 'in the frontend'}; check prefix=")

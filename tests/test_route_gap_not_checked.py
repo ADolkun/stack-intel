@@ -747,8 +747,12 @@ def test_a_path_that_only_a_catch_all_or_a_prefix_fits_is_not_checked_under_a_ga
 
 @pytest.mark.parametrize(
     ("path", "mention"),
-    [("/places/{place_id}", "PATCH /places/{id}"), ("/places/{place_id}", "PATCH /places/42")],
-    ids=["parameter", "digit-fill"],
+    [
+        ("/places/{place_id}", "PATCH /places/{id}"),
+        ("/places/{place_id}", "PATCH /places/42"),
+        ("/files/{p:path}", "PATCH /files/{path:path}"),
+    ],
+    ids=["parameter", "digit-fill", "same-catch-all"],
 )
 def test_a_parameter_of_the_same_path_stays_a_known_path_under_a_gap(tmp_path: Path, path: str, mention: str) -> None:
     found = verdict(tmp_path, mention, gap("opaque_router_call"), routes=one_route("PUT", path))
@@ -779,3 +783,11 @@ def test_a_page_the_analysis_could_not_read_counts_as_unread(tmp_path: Path) -> 
         "docs/a.md", RouteMention("/health/x", None, "/health/x"), 1, "code", bare=False
     )
     assert (found.status, found.unread) == ("not_checked", ("frontend pages that could not be read",))
+
+
+def test_a_frontend_routes_table_whose_pages_were_not_read_counts_as_unread(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "region", {})
+    sources = Sources(repo.repo_root, repo, ("",), pages_available=False, pages_kind="react-router")
+    found = generate(Region("routes", ("side=frontend",), 1, 2, ""), sources)
+    assert isinstance(found, Unavailable)
+    assert found.unread == ("frontend pages that could not be read",)

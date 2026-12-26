@@ -2301,8 +2301,9 @@ class RouteResolver:
         """
         written = mention_segments(path)
         catches = {CATCH, CATCH_OPT}
-        return not catches & set(written) and any(
-            not catches & set(row.segments) and match_segments(written, row.segments) == "exact"
+        return any(
+            written == row.segments
+            or (not catches & {*written, *row.segments} and match_segments(written, row.segments) == "exact")
             for row in self.live_routes
         )
 
