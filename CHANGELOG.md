@@ -30,6 +30,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` and the hooks keep the routes of the base they compare with, so one base is analyzed once (#442).
 - A hook reads no symbol index when the change removed no definition and wrote no line of a doc (#442).
 - A hook no longer words a fix from git history for a stale reference it does not list, on an old line that names nothing the change touched. Where a repository has many renamed files its docs still name, the Stop check finishes inside its limit. No check result changes ([#537](https://github.com/ADolkun/stack-intel/issues/537)).
+- Where the config has `[backend]` and `[[frontend.clients]]`, the hooks read the frontend in a process of their own that their time limit does not end: SessionStart starts it, and so does Stop after a frontend file changed. It ends after 60 seconds at the latest. A Stop cut while comparing compares the same changes once more ([#504](https://github.com/ADolkun/stack-intel/issues/504)).
+- The frontend scan is kept between runs, so the hooks, the commands and the MCP server read the frontend once for each state of it. After a change to the backend alone, `route-check` and the Stop hook start no TypeScript compiler. A call through a file git does not show is then reported lost when a tracked file holds its path, and stays unproven, with a note to generate the file again, when that file may hold it ([#504](https://github.com/ADolkun/stack-intel/issues/504)).
 
 ### Fixed
 

@@ -481,11 +481,7 @@ class FactsCache:
         is not the helper's own pinned install, since only that one is
         identified by its version, and for a compiler file that has no stamp.
         """
-        if self._store is NO_STORE or toolchain.typescript_source != "helper":
-            return None
-        if not toolchain.typescript_version or toolchain.typescript_version != toolchain.lockfile_typescript_version:
-            return None
-        if toolchain.compiler_stamp is None:
+        if self._store is NO_STORE or not toolchain.pinned:
             return None
         options = f"snippet={self._snippet_max} signature={self._signature_max} tags={','.join(self._attribute_tags)}"
         tools = (
