@@ -224,6 +224,21 @@ def lacks_objects(repo_root: Path, base: str) -> bool | None:
     return any(line.endswith(b" missing") for line in out.splitlines())
 
 
+def lacks_files(repo_root: Path, commit: str) -> bool | None:
+    """Whether ``commit`` has a file whose blob this clone does not hold; None when git cannot say."""
+    code, listing = git_bytes(repo_root, "ls-tree", "-r", "-z", "--full-tree", commit)
+    if code != 0:
+        return None
+    metas = (entry.partition(b"\t")[0].split() for entry in listing.split(b"\0") if entry)
+    ids = [object_id for _, kind, object_id in metas if kind == b"blob"]
+    if not ids:
+        return False
+    code, out = git_bytes(repo_root, "cat-file", "--batch-check", stdin=b"\n".join(ids) + b"\n")
+    if code != 0:
+        return None
+    return any(line.endswith(b" missing") for line in out.splitlines())
+
+
 # Past this many commits the deleted-paths scan is not run, so whether it runs does not depend on
 # the machine; the timeout only guards against a hang.
 MAX_HISTORY_COMMITS = 50_000

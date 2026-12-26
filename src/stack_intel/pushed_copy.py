@@ -1,0 +1,161 @@
+"""A checkout of ``HEAD`` beside the cache, for a check of what a push sends rather than of the work tree."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import os
+import posixpath
+import shutil
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from stack_intel import git_history, route_check, ts_bridge
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+_GITLINK = "160000"
+# A checkout of a very large repository outlives the limit of a read.
+_TIMEOUT_S = 600.0
+
+
+class CopyFailed(Exception):
+    """``HEAD`` differs from the work tree and could not be checked out."""
+
+
+@contextmanager
+def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
+    """``repo_root`` as ``HEAD`` holds it, while the block runs, or None where the work tree is that already.
+    ``needed``: a file, from ``repo_root``, the copy has to hold to be checked at all.
+    """
+    with route_check.outside_the_hook():
+        head = git_history.head_commit(repo_root)
+        if head is None or _work_tree_is_head(repo_root):
+            yield None
+            return
+        top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")
+        prefix = git_history.run_git(repo_root, "rev-parse", "--show-prefix")
+        if top is None or prefix is None:
+            raise CopyFailed("git could not name the top of the work tree")
+        source = Path(top.removesuffix("\n"))
+        with _directory(source) as directory:
+            # Under the repository's own name, which the docs check reads.
+            tree = directory / "tree" / source.name
+            root = tree / prefix.removesuffix("\n")
+            _fill(source, tree, head)
+            if not (root / needed).is_file():
+                raise CopyFailed(f"commit {head[:12]} holds no {needed}")
+            yield root
+
+
+def _work_tree_is_head(repo_root: Path) -> bool:
+    """Whether nothing differs, the settings and flags that hide a change included."""
+    status = git_history.run_git(
+        repo_root,
+        *("--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"),
+    )
+    if status != "":
+        return False
+    # A lower-case tag is assume-unchanged, `S` skip-worktree: status reads neither file.
+    tags = git_history.run_git(repo_root, "ls-files", "-v", "--", ":/")
+    return tags is not None and all(line.startswith("H ") for line in tags.splitlines())
+
+
+def _fill(source: Path, tree: Path, head: str) -> None:
+    try:
+        with git_history.environment({"GIT_LFS_SKIP_SMUDGE": "1"}):
+            packages = _check_out(source, tree, head)
+        route_check.link_packages(source, tree, packages)
+    except OSError as exc:
+        raise CopyFailed(str(exc)) from exc
+
+
+@contextmanager
+def _directory(source: Path) -> Generator[Path]:
+    """One directory per repository, so that the caches keyed by a path are warm on the next push."""
+    cache = ts_bridge.cache_dir()
+    if ts_bridge.inside_repository(cache, source):
+        with tempfile.TemporaryDirectory(prefix="stack-intel-pushed-") as scratch:
+            yield Path(scratch).resolve()
+        return
+    directory = cache / "pushed" / hashlib.sha256(os.fsencode(source.resolve())).hexdigest()[:16]
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        lock = (directory / "lock").open("w", encoding="utf-8")
+    except OSError as exc:
+        raise CopyFailed(str(exc)) from exc
+    with lock:
+        # Agents sharing a checkout push at once; the second waits for the tree.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield directory.resolve()
+
+
+def _check_out(source: Path, tree: Path, commit: str) -> list[str]:
+    """``commit`` of ``source`` and of its checked out submodules; the directories with a ``package.json``."""
+    # The copy reaches no promisor remote: without this, each push would clone and then fail.
+    if git_history.partial_clone(source) and git_history.lacks_files(source, commit) is not False:
+        raise CopyFailed("this partial clone does not hold every file of the commit")
+    # The tree of the last push is kept: a file git does not rewrite keeps its times, so the caches stay warm.
+    if not _move(tree, commit):
+        shutil.rmtree(tree, ignore_errors=True)
+        clone = ("clone", "-q", "--shared", "--no-checkout", str(source.resolve()), str(tree))
+        if git_history.git(source, *clone, timeout=_TIMEOUT_S)[0] != 0:
+            raise CopyFailed("git clone failed")
+        if not _move(tree, commit):
+            raise CopyFailed(f"git could not check out {commit[:12]}")
+    _copy_remotes(source, tree)
+    # git lists the files of an active submodule only, and a fresh clone holds no such setting.
+    _in_copy(tree, "config", "submodule.active", ".")
+    listed = _in_copy(tree, "ls-tree", "-r", "-z", "--full-tree", commit)
+    packages: list[str] = []
+    for entry in filter(None, listed.split("\0")):
+        meta, _, path = entry.partition("\t")
+        mode, _, sha = meta.split()
+        if posixpath.basename(path) == "package.json":
+            packages.append(posixpath.dirname(path))
+        if mode != _GITLINK or not git_history.safe_path(path):
+            continue
+        if (source / path / ".git").exists():
+            packages += [posixpath.join(path, inner) for inner in _check_out(source / path, tree / path, sha)]
+        elif (tree / path / ".git").exists():
+            shutil.rmtree(tree / path)
+            (tree / path).mkdir()
+    return packages
+
+
+def _on_copy(tree: Path, *args: str) -> tuple[int | None, str]:
+    # The repository is named: from a copy with a damaged `.git`, git would search upwards and could
+    # check out over the user's own work tree.
+    return git_history.git(tree, f"--git-dir={tree / '.git'}", f"--work-tree={tree}", *args, timeout=_TIMEOUT_S)
+
+
+def _in_copy(tree: Path, *args: str) -> str:
+    code, out = _on_copy(tree, *args)
+    if code != 0:
+        raise CopyFailed(f"git {args[0]} failed in the copy")
+    return out
+
+
+def _move(tree: Path, commit: str) -> bool:
+    """Whether the checkout at ``tree`` now holds ``commit`` and nothing else."""
+    if not (tree / ".git").is_dir():
+        return False
+    # A killed run leaves these, and only the holder of the lock writes here.
+    for left in ("index.lock", "config.lock"):
+        (tree / ".git" / left).unlink(missing_ok=True)
+    checkout = ("-c", "core.hooksPath=/dev/null", "checkout", "-q", "-f", "--detach", commit)
+    return all(_on_copy(tree, *args)[0] == 0 for args in (checkout, ("clean", "-ffdxq")))
+
+
+def _copy_remotes(source: Path, tree: Path) -> None:
+    """The docs check reads the repository's own URLs from its remotes; a clone's origin is a path on this disk."""
+    pattern = ("--get-regexp", r"^remote\..*\.url$")
+    held = _on_copy(tree, "config", "--local", "--name-only", *pattern)[1]
+    for key in set(held.splitlines()):
+        _in_copy(tree, "config", "--unset-all", key)
+    for line in (git_history.run_git(source, "config", *pattern) or "").splitlines():
+        key, _, url = line.partition(" ")
+        _in_copy(tree, "config", "--add", key, url)
