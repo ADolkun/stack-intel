@@ -311,6 +311,43 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+PLUGIN = MAIN.replace(
+    "app = FastAPI()\n",
+    'from vendor_auth import library\n\napp = FastAPI()\napp.include_router(library.router(), prefix="/api/auth")\n',
+)
+RESET = '\n\n@app.post("/api/auth/reset")\ndef reset():\n    return 1\n'
+
+
+def _removed_under(repo: Path, run: Run, base: str, head: str) -> list[str]:
+    _put(repo, "backend/svc/main.py", base)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", head)
+    _, out, _ = run()
+    return [line for line in _lines(out) if line.startswith("docs/auth.md")]
+
+
+def test_a_removed_route_breaks_its_mention_under_a_router_that_was_already_unread(repo: Path, run: Run) -> None:
+    head = PLUGIN + RESET.replace("/reset", "/reset-confirm")
+    assert _removed_under(repo, run, PLUGIN + RESET, head) == [
+        (
+            "docs/auth.md:1: broken: POST /api/auth/reset (the route path /api/auth/reset was removed from "
+            "backend/svc/main.py)"
+        )
+    ]
+
+
+def test_a_route_moved_into_a_router_the_change_adds_is_not_broken(repo: Path, run: Run) -> None:
+    assert _removed_under(repo, run, MAIN + RESET, PLUGIN) == []
+
+
+def test_a_removed_route_under_an_unread_mount_is_not_broken(repo: Path, run: Run) -> None:
+    mounted = MAIN.replace(
+        "app = FastAPI()\n", 'from legacy import site\n\napp = FastAPI()\napp.mount("/api/auth", site)\n'
+    )
+    assert _removed_under(repo, run, mounted + RESET, mounted) == []
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")

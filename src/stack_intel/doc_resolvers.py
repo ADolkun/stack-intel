@@ -2063,11 +2063,11 @@ def _page_hit(
 # A hidden route at the mention's path with its method would turn each of these into a pass, and a
 # hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
 # literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
-# as written (`_served_as_written`): that path is known, and `_ROUTER_REGISTRATIONS` leave it failing.
+# as written (`_served_as_written`): that path is known, and `ROUTER_REGISTRATIONS` leave it failing.
 _HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "weak_param", "unmounted"})
 # The gaps that, without `may_mount`, hide router registrations. Any other may hide a mount, which
 # takes a request that a route matches with another method only.
-_ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
+ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
 # What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
 # A route hidden outside the mention's path or its prefix can only win at the last stages of `match`
@@ -2261,7 +2261,7 @@ class RouteResolver:
                 gaps = tuple(
                     (prefix, gap)
                     for prefix, gap in gaps
-                    if gap.get("kind") not in _ROUTER_REGISTRATIONS or gap.get("may_mount")
+                    if gap.get("kind") not in ROUTER_REGISTRATIONS or gap.get("may_mount")
                 )
             if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
                 draft.target, draft.defined_in = None, ()

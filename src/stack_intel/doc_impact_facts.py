@@ -836,15 +836,26 @@ def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
     return file
 
 
+@dataclass(frozen=True)
+class BaseRoutes:
+    """``routes``: the ``(method, path)`` of every route the app mounted; ``unread``: the ``(kind,
+    message)`` of each router registration it did not read.
+    """
+
+    routes: tuple[tuple[str, str], ...] = ()
+    unread: tuple[tuple[str, str], ...] = ()
+
+
 def base_routes(
     repo_root: Path, backend: BackendConfig, base: str, build_at: BuildAt | None = None
-) -> tuple[tuple[str, str], ...] | None:
-    """The ``(method, path)`` of every route the app mounted at ``base``: the backend package, its
+) -> BaseRoutes | None:
+    """The routes the app mounted at ``base``: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
     the fact store of ``repo_root``. None when the base cannot be read or analyzed.
     """
     from stack_intel import fact_store, router_graph
+    from stack_intel.doc_resolvers import ROUTER_REGISTRATIONS
 
     package_dir = posixpath.normpath(backend.source_dir)
     listed = git_history.tree_files(repo_root, base, [package_dir])
@@ -877,4 +888,11 @@ def base_routes(
                 )
         except Exception:  # noqa: BLE001 - the base routes only ever prove a break; without them nothing is proven
             return None
-    return tuple((route.method, route.path) for route in model.routes)
+    return BaseRoutes(
+        tuple((route.method, route.path) for route in model.routes),
+        tuple(
+            (problem.kind, problem.message)
+            for problem in (*model.limitations, *model.diagnostics)
+            if problem.kind in ROUTER_REGISTRATIONS
+        ),
+    )

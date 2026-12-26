@@ -36,6 +36,7 @@ import argparse
 import json
 import posixpath
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -709,6 +710,7 @@ class _Classifier:
     _doc_lines: dict[str, list[str] | None] = field(init=False)
     _types: dict[str, str | None] = field(init=False)
     _routes: tuple[tuple[str, tuple[str, ...], str], ...] | None = field(init=False)
+    _base_unread: tuple[tuple[str, str], ...] = field(init=False)
 
     def __post_init__(self) -> None:
         self.gone = {}
@@ -722,6 +724,7 @@ class _Classifier:
         self._doc_lines = {}
         self._types = {}
         self._routes = None
+        self._base_unread = ()
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
             if change.status == "D":
@@ -806,6 +809,8 @@ class _Classifier:
             lambda: self._removed_command(ref),
             lambda: self._link_of_moved_doc(ref),
         )
+        if (cause := self._removed_under_unread(ref)) is not None:
+            return self._make(ref, "broken", cause.text, ref.fix)
         if not ref.broken:
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
@@ -878,7 +883,7 @@ class _Classifier:
         return {text for text in texts if any(text in body for body in bodies)}
 
     def _removal(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
-        from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, qualifiers_match, route_tail
+        from stack_intel.doc_rules import qualifiers_match
 
         if ref.kind == "symbol" and ref.target and not ref.defined_in:
             parts = ref.target.split(".")
@@ -901,7 +906,12 @@ class _Classifier:
                 # qualified one only through the symbol index, which lists the definition when indexed.
                 cause = f"{definition.qualified} was removed from {definition.file}"
                 return _Cause(cause, None, _settled(value=len(parts) == 1 or definition.indexed))
-        if ref.kind == "route" and ref.broken and ref.route is not None and self.delta.fragments:
+        return self._removed_route(ref) if ref.broken else None
+
+    def _removed_route(self, ref: Reference) -> _Cause | None:
+        from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, route_tail
+
+        if ref.kind == "route" and ref.route is not None and self.delta.fragments:
             path = ref.route[1]
             tail = route_tail(path)
             mention = mention_segments(path if tail is None else tail)
@@ -917,6 +927,27 @@ class _Classifier:
                     cause = f"the route path {fragment} was removed from {file}"
                     return _Cause(cause, None, lambda: self._served_at_base(ref))
         return None
+
+    def _removed_under_unread(self, ref: Reference) -> _Cause | None:
+        """A route the change removed, whose mention is only ``not_checked`` because a router registration
+        was not read. The removal is the change's own, unless the change also brought in a registration
+        that may serve the path now.
+        """
+        from stack_intel.doc_resolvers import ROUTER_REGISTRATIONS
+
+        if ref.kind != "route" or ref.status != "not_checked" or not ref.unread:
+            return None
+        if not all(gap.partition(" ")[0] in ROUTER_REGISTRATIONS for gap in ref.unread):
+            return None
+        cause = self._removed_route(ref)
+        if cause is None or not cause.proof():
+            return None
+        head = Counter(
+            (str(gap.get("kind")), str(gap.get("message")))
+            for gap in self.result.report.route_limitations
+            if gap.get("kind") in ROUTER_REGISTRATIONS
+        )
+        return None if head - Counter(self._base_unread) else cause
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
@@ -1140,7 +1171,7 @@ class _Classifier:
         """The routes the app served at the base, as ``(method, segments, path)``, root catch-alls left out
         as the docs check leaves them out of its matching; empty with a limitation when they cannot be read.
         """
-        from stack_intel.doc_impact_facts import base_routes
+        from stack_intel.doc_impact_facts import BaseRoutes, base_routes
         from stack_intel.doc_rules import backend_route_segments, is_root_catch_all
 
         if self._routes is None:
@@ -1152,7 +1183,7 @@ class _Classifier:
                 else None
             )
             if found is None:
-                found = ()
+                found = BaseRoutes()
                 message = (
                     "the routes come from a captured table, which is not read at the base, so a failing route "
                     "mention is broken only as new text"
@@ -1162,7 +1193,8 @@ class _Classifier:
                 )
                 self.analysis.limitations.append(_note("base_routes_unavailable", message))
             prefixes = self.result.report.config.route_prefixes
-            rows = ((method, backend_route_segments(path), path) for method, path in found)
+            self._base_unread = found.unread
+            rows = ((method, backend_route_segments(path), path) for method, path in found.routes)
             self._routes = tuple(row for row in rows if not is_root_catch_all(row[1], prefixes))
         return self._routes
 
