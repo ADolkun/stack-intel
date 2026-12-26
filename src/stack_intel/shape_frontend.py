@@ -127,6 +127,8 @@ _OTHER_CLIENTS = re.compile(
     r"""|node-fetch|isomorphic-fetch|undici|graphql-request|swr)['"]""",
     re.MULTILINE,
 )
+# Outside files named one by one in a row's reason.
+_NAMED = 10
 # Requests no config expresses: other browser APIs, jQuery, ofetch's global, and a query function whose URL is
 # the query key (TanStack Query's default ``queryFn``).
 _OTHER_CALLS = re.compile(
@@ -1340,12 +1342,35 @@ def _clients_beside(
     offered = _clients_row(survey, frontend, backend, toolchain, inside)
     if not isinstance(offered.finding, Proven):
         return row
-    offer = "These clients match the backend's routes. Take them when none of the files above calls it:"
+    unread = _unread_outside(survey, frontend)
+    reason = (
+        f"the route analysis does not read {unread}, outside the frontend root; take the clients below when none "
+        "of those files calls the backend"
+    )
     return replace(
         row,
-        finding=LeftOut(row.finding.reason, (offered.finding.value,)),
-        lines=(*(client.text() for client in found if client.outside), offer, *offered.detail, *offered.lines),
+        finding=LeftOut(reason, (offered.finding.value,)),
+        lines=(*row.lines, "These clients match the backend's routes:", *offered.detail, *offered.lines),
+        notes=(*row.notes, *offered.notes),
     )
+
+
+def _unread_outside(survey: Survey, frontend: FrontendConfig) -> str:
+    """Every script and template outside the frontend root that is no build output of it: the first ones by name,
+    then how many more.
+    """
+    root = "" if frontend.root == "." else frontend.root
+    built = _build_output(survey, frontend)
+    names = [
+        client.where
+        for rel in sorted(survey.files.files)
+        if not code_paths.is_test_path(rel)
+        and not _under(rel, root)
+        and (built is None or not _under(rel, built))
+        and (client := _outside_script(survey, rel)) is not None
+    ]
+    more = f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
+    return ", ".join(names[:_NAMED]) + more
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
