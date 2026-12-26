@@ -15,6 +15,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Changed
 
+- The frontend scan is kept between runs, so the hooks, the commands and the MCP server read the frontend once for each state of it. After a change to the backend alone, `route-check` and the Stop hook start no TypeScript compiler. A call through a file git does not show is then reported lost when a tracked file holds its path, and stays unproven, with a note to generate the file again, when that file may hold it ([#504](https://github.com/ADolkun/stack-intel/issues/504)).
 - ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
 - The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
 - A first route query builds the route graph faster: a module is walked for `del` and `global` statements only where its source has the keyword (#346).
