@@ -35,6 +35,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   a name of it, unless a file outside those imports that test. A method's f-string of its instance's attributes
   (`f"size-{self.limit}"`) is a pattern, not "a parameter of" the method. Only `registry-lookup` answers move; no check
   can fail where it passed before.
+- The routing block, both agent cards and the MCP server's instructions name `protocol_implementers` only in a
+  repository where a class names `Protocol` as a base. In one without, `doc-check` prints a note until `doc-sync`
+  writes the texts again; nothing fails.
 
 ## 0.3.0rc11 - 2026-12-25
 

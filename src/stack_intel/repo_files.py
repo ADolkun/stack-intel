@@ -19,12 +19,14 @@ no second, less deterministic mode.
 
 from __future__ import annotations
 
+import ast
 import contextvars
 import dataclasses
 import os
 import posixpath
 import subprocess
 import threading
+import warnings
 from collections import deque
 from collections.abc import Generator, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -38,12 +40,16 @@ from stack_intel.code_paths import (
     GIT_CREATIONFLAGS,
     GIT_ERRORS,
     GIT_TIMEOUT_S,
+    PARSE_ERRORS,
+    SKIP_DIRS,
+    decode_python,
     directories_of,
     git_environment,
     is_under,
+    parse_python,
 )
 from stack_intel.doc_rules import STAGE
-from stack_intel.file_reads import one_root_resolution
+from stack_intel.file_reads import one_root_resolution, read_regular_file
 from stack_intel.problems import Problem, limitation
 
 _GITLINK_MODE = "160000"
@@ -206,6 +212,18 @@ class RepoFiles:
         """
         prefixes = tuple(f"{path}/" for path in self.submodules)
         return any(rel.endswith(".py") and not rel.startswith(prefixes) for rel in self.tracked)
+
+    @property
+    def has_protocols(self) -> bool:
+        """A class of a tracked ``.py`` file, as ``has_python`` counts them, that names ``Protocol`` as a base."""
+        prefixes = tuple(f"{path}/" for path in self.submodules)
+        return any(
+            rel.endswith(".py")
+            and not rel.startswith(prefixes)
+            and SKIP_DIRS.isdisjoint(rel.split("/")[:-1])
+            and _declares_protocol(self.repo_root, rel)
+            for rel in sorted(self.tracked)
+        )
 
     def on_disk(self, path: str) -> bool:
         """Something is at ``path`` in the work tree, whether git lists it or not. Raises ``OSError`` or ``ValueError``
@@ -455,6 +473,67 @@ def one_listing() -> Generator[None]:
             yield
     finally:
         _one_listing.reset(token)
+
+
+# By path: the file's stamp and whether it declares a Protocol. A server asks at every doc report.
+_protocol_files: dict[Path, tuple[tuple[int, int], bool]] = {}
+
+
+def _declares_protocol(repo_root: Path, rel: str) -> bool:
+    path = repo_root / rel
+    try:
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        held = _protocol_files.get(path)
+        if held is None or held[0] != stamp:
+            held = _protocol_files[path] = (stamp, _names_protocol(read_regular_file(path, repo_root)))
+    except OSError:
+        return False
+    return held[1]
+
+
+# Names the Protocol scan's parse, so that its warnings about the repository's code stay out of hooks and CI logs.
+# Registered once: `warnings.catch_warnings` is not safe beside the server's threads.
+_SCAN_NAME = "<protocol-scan>"
+warnings.filterwarnings("ignore", category=SyntaxWarning, module=_SCAN_NAME)
+
+
+def _names_protocol(data: bytes) -> bool:
+    """A class of the source has ``typing``'s ``Protocol`` as a base, or the source does not parse."""
+    if b"Protocol" not in data:
+        return False
+    try:
+        nodes = list(ast.walk(parse_python(decode_python(data), _SCAN_NAME)))
+    except (*PARSE_ERRORS, LookupError):
+        return True
+    imports = [node for node in nodes if isinstance(node, ast.ImportFrom)]
+    names = {"Protocol"}
+    for node in imports:
+        for alias in node.names:
+            if alias.name == "Protocol" and node.module == "asyncio" and alias.asname is None:
+                names.discard("Protocol")
+            elif alias.name == "Protocol" and node.module != "asyncio" and alias.asname:
+                names.add(alias.asname)
+    for node in nodes:
+        for base in node.bases if isinstance(node, ast.ClassDef) else ():
+            named = base.value if isinstance(base, ast.Subscript) else base
+            if isinstance(named, ast.Name) and named.id in names:
+                return True
+            if (
+                isinstance(named, ast.Attribute)
+                and named.attr == "Protocol"
+                and not (isinstance(named.value, ast.Name) and named.value.id == "asyncio")
+            ):
+                return True
+    return False
+
+
+def has_protocols(repo_root: Path) -> bool | None:
+    """`RepoFiles.has_protocols` of the checkout; None when it cannot be listed."""
+    try:
+        return list_repo_files(repo_root).has_protocols
+    except RepoFilesError:
+        return None
 
 
 def has_python(repo_root: Path) -> bool | None:
