@@ -354,15 +354,19 @@ def _shape(parts: Sequence[Part]) -> tuple[str | None, ...]:
     return tuple(p if isinstance(p, str) else None for p in parts)
 
 
+_SAMPLE_VALUES = {"int": "1", "float": "1", "uuid": "00000000-0000-0000-0000-000000000000"}
+
+
 def _sample(parts: Sequence[Part], filler: str) -> str:
     return "".join(p if isinstance(p, str) else filler for p in parts)
 
 
-def _fits(regex: re.Pattern[str], parts: Sequence[Part]) -> bool:
+def _fits(back: BackendSegment, parts: Sequence[Part]) -> bool:
     """Whether some value of the holes makes the segment match (sampled, not proven)."""
-    # A hole can hold the segment's own separator, as `a-b` in `${h}-` does.
-    fillers = ("1", "x", "0a", *(f"0{p}0" for p in parts if isinstance(p, str)))
-    return any(regex.fullmatch(_sample(parts, filler)) for filler in fillers)
+    # The hole of a mixed segment opens it, so it may hold any start of what the route takes: `a-b` in `${h}.json`.
+    taken = PARAM_RE.sub(lambda m: _SAMPLE_VALUES.get(m.group(2) or "str", "0"), back.text)
+    fillers = ("1", "x", "0a", *(taken[:end] for end in range(1, len(taken) + 1)))
+    return any(back.regex.fullmatch(_sample(parts, filler)) for filler in fillers)
 
 
 def _match_segment(front: Sequence[Part], back: BackendSegment) -> _SegmentResult | None:
@@ -386,14 +390,14 @@ def _match_segment(front: Sequence[Part], back: BackendSegment) -> _SegmentResul
     if whole:
         if back.convertor in (None, "str", "path"):
             return _SegmentResult(EXACT, "mixed_segment", total=True)
-        return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back.regex, front) else None
+        return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back, front) else None
     if back.kind in ("mixed", "path") and _shape(front) == back.shape:
         return _SegmentResult(EXACT, "mixed_segment", back.total)
     if back.kind == "literal":
         return (
             _SegmentResult(POSSIBLE, "mixed_segment", total=False) if re.fullmatch(front_pattern, back.text) else None
         )
-    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back.regex, front) else None
+    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back, front) else None
 
 
 def _path_param_tail(front: Sequence[Sequence[Part]], back: BackendSegment) -> _SegmentResult | None:

@@ -491,6 +491,25 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
 
 
 @pytest.mark.parametrize(
+    ("path", "tail"),
+    [
+        (_GLUED, ".json"),
+        ("/f/v-{p:path}", ".json"),
+        ("/f/{p:path}.tar.json", ".json"),
+        ("/f/{id:uuid}-{p:path}", "-notes"),
+        ("/f/{a}@{p:path}", ".json"),
+        ("/f/{p:path}.{ext}", "-notes"),
+        ("/f/{a}-{b}", ".json"),
+    ],
+)
+def test_a_hole_that_holds_the_start_of_what_a_segment_takes_reaches_it(path: str, tail: str) -> None:
+    for version in ("0.42.0", "1.11.2"):
+        compiled = rmatch.compile_backend(routes(("GET", path)), redirect_slashes=True, starlette=(version,))
+
+        assert [m[1:3] for m in found(compiled, url(text("/f/"), hole("h"), text(tail)))] == [(path, "possible")]
+
+
+@pytest.mark.parametrize(
     ("versions", "path", "reached"),
     [
         (("1.11.1",), "/files/a--", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
