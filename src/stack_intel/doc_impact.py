@@ -381,7 +381,7 @@ def analyze(
     if listed is None:
         message = "git could not list the changes"
         return ImpactReport(kind, scope.base, limitations=(_note("history_unavailable", message),))
-    listed = git_history.flag_chance_renames(repo_root, scope, listed)
+    listed = git_history.split_chance_renames(repo_root, scope, listed)
     relevance = Relevance(config)
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
@@ -765,7 +765,7 @@ class _Classifier:
             elif change.status == "A":
                 self.added.add(change.path)
             elif change.status == "R" and change.old_path:
-                self.gone[change.old_path] = None if change.chance else change.path
+                self.gone[change.old_path] = change.path
                 self.old_paths[change.path] = change.old_path
                 if self.analysis.relevance.is_doc(change.path):
                     self.moved_docs[change.path] = change.old_path

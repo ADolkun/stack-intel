@@ -2034,8 +2034,9 @@ def test_the_git_starts_do_not_grow_with_the_changed_files(
 ) -> None:
     pattern, held, change = _KINDS[kind]
     names = [pattern.format(number) for number in range(4)]
-    for name in names:
-        _put(repo, name, held)
+    for number, name in enumerate(names):
+        # Files of the same content, moved together, would be no renames (#485).
+        _put(repo, name, held + f"# {number}\n" if name.endswith(".py") else held)
     _put(repo, "docs/run.md", "".join(f"Run `make -C part{number} lint`.\n" for number in range(4)))
     _commit(repo, "parts")
 
@@ -2147,6 +2148,94 @@ def test_doc_impact_names_no_new_path_for_files_with_the_same_content(
     assert "app/p/__init__.py was deleted" in out, out
     assert "renamed to app/y" not in out, out
     assert "renamed to app/z" not in out, out
+
+
+@pytest.mark.parametrize("form", ["crlf", "symlink", "large"])
+@pytest.mark.parametrize("args", [(), ("--base", "HEAD")], ids=["default", "base"])
+def test_doc_impact_compares_what_git_stores_not_the_bytes_on_disk(
+    repo: Path, run: Run, form: str, args: tuple[str, ...]
+) -> None:
+    held = {"crlf": "A = 1\n", "symlink": "A = 1\n", "large": "x" * 1_200_000}[form]
+    if form == "crlf":
+        _git(repo, "config", "core.autocrlf", "true")
+    for package in ("p", "q"):
+        _put(repo, f"app/{package}/{package}.py", f"def {package}():\n    return 1\n")
+        if form == "symlink":
+            (repo / f"app/{package}/__init__.py").symlink_to(f"{'x'}.py")
+        else:
+            _put(repo, f"app/{package}/__init__.py", held)
+    _put(repo, "docs/packages.md", "See `app/p/__init__.py`.\n")
+    _commit(repo)
+    if form == "crlf":
+        for package in ("p", "q"):
+            (repo / f"app/{package}/__init__.py").write_bytes(b"A = 1\r\n")
+    _git(repo, "mv", "app/p", "app/z")
+    _git(repo, "mv", "app/q", "app/y")
+
+    code, out, err = run(*args)
+
+    assert code == 0, err
+    assert "renamed to app/y" not in out, out
+    assert "renamed to app/z" not in out, out
+
+
+@pytest.mark.parametrize("state", ["staged", "not staged", "committed"])
+def test_a_copy_edited_on_the_way_leaves_the_other_without_a_new_path(
+    repo: Path, run: Run, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    held = "".join(f"LINE_{i} = {i}\n" for i in range(10))
+    _packages(repo, held, {"p": "z", "q": "y"})
+    _put(repo, "docs/packages.md", "See `app/q/__init__.py`.\n")
+    _put(repo, "app/z/__init__.py", held + "MORE = 1\n")
+    _git(repo, "add", "-A")
+    if state == "not staged":
+        _git(repo, "reset", "-q")
+    if state == "committed":
+        _commit(repo)
+    else:
+        _, out, _ = run()
+        assert "renamed to app/" not in out, out
+
+    cli.main(["doc-check", "--repo-root", str(repo)])
+    out = capsys.readouterr().out
+    assert "renamed to app/" not in out, out
+
+
+def test_a_sibling_that_was_only_edited_does_not_hide_a_rename(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _packages(repo, '"""Package."""\n', {"p": "z"})
+    _put(repo, "app/q/__init__.py", '"""Package."""\n')
+    _commit(repo)
+    _git(repo, "rm", "-q", "app/z/__init__.py")
+    _commit(repo)
+    _put(repo, "app/z/__init__.py", '"""Package."""\n')
+    _commit(repo)
+    _git(repo, "mv", "app/z/__init__.py", "app/z/core.py")
+    _put(repo, "app/q/__init__.py", "Q = 1\n")
+    _put(repo, "docs/packages.md", "See `app/z/__init__.py`.\n")
+    _commit(repo)
+    _merge_a_branch(repo)
+
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "renamed to app/z/core.py in " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "not staged"])
+def test_a_doc_with_a_twin_gets_no_link_fix_from_the_other_folder(repo: Path, run: Run, *, staged: bool) -> None:
+    for package in ("p", "q"):
+        _put(repo, f"app/{package}/README.md", "See [setup](setup.md).\n")
+        _put(repo, f"app/{package}/setup.md", f"# {package}\n")
+    _commit(repo)
+    (repo / "docs").mkdir(exist_ok=True)
+    _git(repo, "mv", "app/p/README.md", "docs/z.md")
+    _git(repo, "mv", "app/q/README.md", "docs/y.md")
+    if not staged:
+        _git(repo, "reset", "-q")
+
+    code, out, err = run()
+
+    assert code == 0, err
+    assert "docs/y.md" in out, out
+    assert "point the link at" not in out, out
 
 
 @pytest.mark.parametrize(
