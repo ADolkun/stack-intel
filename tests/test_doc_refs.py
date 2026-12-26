@@ -5259,12 +5259,8 @@ def test_what_a_second_apps_route_serves(written: str, route: str, *, serves: bo
         # The configured app is not known, so none is a second one.
         ([("a:app", "FastAPI", False), ("b:app", "FastAPI", False)], set()),
         ([("main:router", "APIRouter", True), ("b:app", "FastAPI", False)], set()),
-        # The name was bound again: the app it held before runs nowhere.
-        ([("main:L3", "FastAPI", False), ("main:app", "FastAPI", True)], set()),
-        (
-            [("main:L3@L3", "FastAPI", False), ("main:make:4", "FastAPI", False), ("main:app", "FastAPI", True)],
-            {"main:make:4"},
-        ),
+        # `admin = GZipMiddleware(admin)` leaves no name on the app, which is still run.
+        ([("main:app", "FastAPI", True), ("admin:L3", "FastAPI", False)], {"admin:L3"}),
     ],
 )
 def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expected: set[str]) -> None:

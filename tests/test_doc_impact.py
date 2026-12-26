@@ -2790,3 +2790,24 @@ def test_a_route_the_app_drops_and_a_second_app_serves_is_not_broken(repo: Path,
     code, out, err = run("--base", "HEAD")
     assert code == 0, err
     assert not [line for line in _lines(out) if line.startswith("docs/api.md:3: broken:")], out
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param(_admin('get("/kiosk/checkout", tags=["x"])'), id="another-keyword"),
+        pytest.param(_SECOND, id="removed"),
+    ],
+)
+def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Run, after: str) -> None:
+    shop = "".join(f'\n\n@app.get("/{name}/checkout")\ndef {name}():\n    pass\n' for name in ("shop", "cart"))
+    _put(repo, "backend/svc/main.py", MAIN + shop)
+    _put(repo, "backend/svc/admin.py", _admin('get("/kiosk/checkout")'))
+    _put(repo, "docs/tail.md", "# Tail\n\nPay with `GET .../checkout`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/admin.py", after)
+    _put(repo, "backend/svc/main.py", MAIN + shop + "\nX = 1\n")
+    _put(repo, "docs/tail.md", "# Tail\n\nPay with `GET .../checkout`.\n\nMore.\n")
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert not [line for line in _lines(out) if "broken" in line], out

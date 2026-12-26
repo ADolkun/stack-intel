@@ -1443,6 +1443,13 @@ class _Classifier:
         tail = route_tail(path)
         if tail is not None:
             segments = mention_segments(tail)
+            configured = self._base_route_table()
+            ends = {
+                r[2] for r in configured if methods_compatible(method, r[0]) and match_suffix(segments, r[1]) == "exact"
+            }
+            # The check excuses no `ambiguous` tail: it was failing at the base.
+            if len(ends) > 1:
+                return []
             return [row for row in rows if match_suffix(segments, row[1], in_catch_all=False) == "exact"]
         prefixes = self.result.report.config.route_prefixes
         variants = [mention_segments(variant) for variant in route_path_variants(path, prefixes)]
