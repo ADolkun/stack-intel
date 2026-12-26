@@ -23,6 +23,16 @@ _STATIC_METHODS = frozenset({"GET", "HEAD"})
 _HOLE = re.compile(r"\{[^{}]*\}")
 
 
+def other_apps(routers: Iterable[tuple[str, str, bool]]) -> frozenset[str]:
+    """The ids of the FastAPI apps in ``(id, kind, served)`` routers that the configured app does not
+    serve, or none when no app is served: then the configured one is not known.
+    """
+    apps = [(node, served) for node, kind, served in routers if kind == "FastAPI"]
+    if not any(served for _, served in apps):
+        return frozenset()
+    return frozenset(node for node, served in apps if not served)
+
+
 def shape(path: str) -> str:
     return _HOLE.sub("{}", path.partition("?")[0])
 
@@ -75,7 +85,6 @@ def added_text(repo_root: Path, base: str, added: Sequence[str], backend: Backen
     files, the ``added`` ones whole.
     """
     roots = {posixpath.normpath(backend.source_dir), posixpath.normpath(backend.root)}
-    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip()
 
     def read(path: str) -> bool:
         if not any(within(path, root) for root in roots) or is_test_path(path):
@@ -84,13 +93,13 @@ def added_text(repo_root: Path, base: str, added: Sequence[str], backend: Backen
             path.endswith(PY_SUFFIXES) and within(path, posixpath.normpath(backend.source_dir))
         )
 
-    options = ("--unified=0", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
+    options = ("--unified=0", "--relative", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
     diff = git_history.run_git(repo_root, "diff", *options, base) or ""
     lines: list[str] = []
     wanted = False
     for line in diff.split("\n"):
         if line.startswith("+++ "):
-            wanted = read(line.removeprefix("+++ b/").removeprefix(prefix))
+            wanted = read(line.removeprefix("+++ b/"))
         elif wanted and line.startswith("+"):
             lines.append(line[1:])
     lines += [line for path in added if read(path) for line in text(repo_root / path).split("\n")]

@@ -116,6 +116,7 @@ class RouteRow:
     segments: tuple[str, ...] = ()
     library: str = ""  # where installed code defines the handler; ``file``/``line`` are then the include that mounts it
     handler_id: str = ""  # ``module:qualname``; ``handler`` is the short name
+    other_app: bool = False  # served by a FastAPI app beside the configured one
 
     @property
     def display(self) -> str:
@@ -150,6 +151,8 @@ class DocReport:
     the other docs. Its ``routes`` and ``symbols`` are empty when none of its
     docs' checks read them.
 
+    ``route_diagnostics``: the backend route analysis's own diagnostics, also among ``problems``.
+
     ``lines``: the lines a focused report was limited to in each of its docs,
     None for every line. Of each doc it holds the links, wherever they sit,
     and the references on those lines, each as the full report gives it. It
@@ -171,6 +174,7 @@ class DocReport:
     # used them, so the lookup qualifies dotted names the same way.
     package_bindings: Mapping[str, frozenset[str]] = NO_BINDINGS
     only: frozenset[str] | None = None
+    route_diagnostics: tuple[Mapping[str, Any], ...] = ()
     # References of the generated files (the agent cards), which are not docs of the report.
     file_references: tuple[Reference, ...] = ()
     # What each region of a kind ``doc_generate`` writes should hold, by (doc, kind, arguments, begin line),
@@ -273,6 +277,7 @@ def route_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[RouteRow, ...]:
             segments=backend_route_segments(str(row["path"])),
             library=library_text(row["library"]) if row.get("library") else "",
             handler_id=str(row.get("handler_id", "")),
+            other_app=bool(row.get("other_app")),
         )
         for row in rows
     )

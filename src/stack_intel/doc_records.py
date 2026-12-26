@@ -80,6 +80,11 @@ def _pattern(repo_root: Path, doc: str, agents: Collection[str]) -> str | None:
     return doc if _copied(repo_root / doc) else None
 
 
+def advice(where: str) -> str:
+    """The note's second line. ``where``: how to say where its block goes."""
+    return f"Where those need not match the code, check their links alone: {where}:"
+
+
 def note_lines(
     repo_root: Path, findings: Sequence[Finding], rules: Sequence[DocRule], config: str, agents: Collection[str]
 ) -> list[str]:
@@ -106,7 +111,7 @@ def note_lines(
         listed += f" and {len(ranked) - _LISTED} more"
     return [
         f"{total} of {len(findings)} findings are in records of past work or in copied pages: {listed}.",
-        f"Where those need not match the code, check their links alone: add at the end of {config}:",
+        advice(f"add at the end of {config}"),
         "[[docs.rules]]",
         config_text.line("paths", tuple(pattern for pattern, _ in ranked)),
         config_text.line("checks", ("links",)),

@@ -134,6 +134,7 @@ from stack_intel.doc_rules import (
     route_root,
     route_tail,
     run_on_literal,
+    serves_whole,
     shell_words,
     slash_command,
     split_path_token,
@@ -1138,7 +1139,7 @@ class PathResolver:
         ctx: ResolutionContext,
         remotes: RemotesReader = frozenset,
         history: RemovedReader = lambda: None,
-        moved: Callable[[str, int, str, str], bool] = lambda _doc, _line, _old, _new: False,
+        moved: Callable[[str, int, str, str], str | None] = lambda _doc, _line, _old, _new: None,
     ) -> None:
         """``moved``: whether history moved the file ``old`` to ``new`` since a doc's line named it."""
         self.ctx = ctx
@@ -1652,23 +1653,23 @@ class PathResolver:
                     missed.set("not_checked", why, checked=False)
                 # An earlier command may have made the file (a download, a build output).
                 return None if unchecked_before and missed.status == "missing" else missed
-            if self._moved_under(draft, bases, expansion, found):
+            if why := self._moved_under(draft, bases, expansion, found):
                 draft.target = expansion
-                return mark_missing(self.ctx, draft, [expansion], f"moved to {found}")
+                return mark_missing(self.ctx, draft, [expansion], why)
             if draft.target == path:
                 draft.target = found
         return draft
 
-    def _moved_under(self, draft: Draft, bases: Sequence[str], path: str, found: str) -> bool:
-        """Whether ``found`` is only a tail match of ``path`` and is where ``path`` itself went, into a subfolder:
+    def _moved_under(self, draft: Draft, bases: Sequence[str], path: str, found: str) -> str | None:
+        """What to say where ``found`` is only a tail match of ``path`` and ``path`` itself moved:
         the path as written no longer names it, but for a doc inside the new parent folder, which may write it
         from there. Another file with that tail may be the one the doc means.
         """
         if _is_pattern(path) or not found.endswith("/" + path) or self.resolve_in(bases, path)[0] is not None:
-            return False
+            return None
         ending = [p for p in self.ctx.by_basename.get(posixpath.basename(path), ()) if p.endswith("/" + path)]
         inside = draft.doc.startswith(found[: -len(path)])
-        return ending == [found] and not inside and self.moved(draft.doc, draft.line, path, found)
+        return self.moved(draft.doc, draft.line, path, found) if ending == [found] and not inside else None
 
     def _find(self, cls: str, bases: Sequence[str], alternatives: Sequence[str]) -> tuple[str | None, list[str]]:
         """The first of ``alternatives`` found by ``resolve_in``, else, for a
@@ -2195,6 +2196,9 @@ def _page_hit(
     return draft.set(status, detail)
 
 
+# A mention failed with one of these passes where a second app serves it. `ambiguous` does not: two of
+# the configured app's routes end with that tail, whatever another app has.
+_SECOND_APP_EXCUSES = frozenset({"missing", "unmounted", "method_differs", "weak_param"})
 # A hidden route at the mention's path with its method would turn each of these into a pass, and a
 # hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
 # literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
@@ -2330,7 +2334,7 @@ class RouteResolver:
         route, and CI's checkout lacks those files only until they are added.
         One that still fails with them keeps its verdict.
         """
-        draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
+        draft = self._of_any_app(doc, mention, line, context, bare=bare, external_host=external_host)
         ctx = self.ctx
         if mention.gone and draft.status in BROKEN_STATUSES:
             return draft.set("not_checked", "the sentence says the route is gone", checked=False)
@@ -2347,7 +2351,7 @@ class RouteResolver:
                 [gap for _, gap in self.gaps],
                 self.static_mounts,
             )
-        seen = self._with_untracked._route(doc, mention, line, context, bare=bare, external_host=external_host)
+        seen = self._with_untracked._of_any_app(doc, mention, line, context, bare=bare, external_host=external_host)
         if (seen.status, seen.detail, seen.target) == (draft.status, draft.detail, draft.target):
             return draft
         untracked = {row.file for row in (*ctx.untracked_routes, *ctx.untracked_unmounted)} | {
@@ -2438,6 +2442,39 @@ class RouteResolver:
                 draft.unread = (self.unknown,)
             return draft.set("not_checked", self.unknown, checked=False)
         return draft
+
+    def _of_any_app(
+        self,
+        doc: str,
+        mention: RouteMention,
+        line: int,
+        context: str,
+        *,
+        bare: bool,
+        external_host: str | None,
+    ) -> Draft:
+        """``_route``, and a mention it fails, or leaves unchecked for what was not read, that a second app
+        serves passes.
+        """
+        draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
+        unread = draft.status == "not_checked" and bool(draft.unread)
+        if (unread or draft.status in _SECOND_APP_EXCUSES) and (rows := self._in_a_second_app(mention)):
+            draft.unread = ()
+            return _route_hit(draft, rows, "ok", None)
+        return draft
+
+    def _in_a_second_app(self, mention: RouteMention) -> list[RouteRow]:
+        """The routes of a second app that serve the mention's whole path with its method, as written or
+        with a configured prefix left out or added, or end with its ``.../tail``.
+        """
+        rows = [r for r in self.ctx.unmounted if r.other_app and methods_compatible(mention.method, r.method)]
+        tail = route_tail(mention.path)
+        if tail is not None:
+            segments = mention_segments(tail)
+            return [r for r in rows if match_suffix(segments, r.segments, in_catch_all=False) == "exact"]
+        prefixes = self.ctx.config.route_prefixes
+        variants = [variant for group in self._variants(mention.path) for variant in group]
+        return [r for r in rows if serves_whole(variants, r.segments, prefixes)]
 
     @staticmethod
     def declared_root(mention: RouteMention, *, bare: bool, prefixes: Sequence[str]) -> str | None:

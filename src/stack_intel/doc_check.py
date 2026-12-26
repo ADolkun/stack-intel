@@ -109,6 +109,8 @@ def _count(number: int, noun: str) -> str:
 class Checked:
     result: doc_queries.DocCheck
     skipped: tuple[str, ...] = ()
+    # `doc_records.note_lines`, for a run over the whole repository.
+    records: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -280,6 +282,14 @@ def _name_empty_patterns(
     return dataclasses.replace(result, notes=[*result.notes, *notes])
 
 
+def _records_note(runtime: AnalysisRuntime, result: doc_queries.DocCheck) -> tuple[str, ...]:
+    docs = runtime.config().docs
+    # Relative to the root: under `--pushed` the named file is a copy outside the repository.
+    config = code_paths.rel_posix(runtime.config_file.path, runtime.repo_root)
+    rules = docs.rules if docs else ()
+    return tuple(doc_records.note_lines(runtime.repo_root, result.findings, rules, config, result.agent_paths))
+
+
 def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Checked | CannotRun:
     """Run the check and return its result as data, or why it could not run."""
     try:
@@ -323,7 +333,8 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
             if report is not None:
                 result = _empty_scope_fails(runtime, report, result)
                 result = _name_empty_patterns(runtime, runtime.config(PROG), report, result)
-        return Checked(result, skipped)
+        records = _records_note(runtime, result) if files is None and result.findings else ()
+        return Checked(result, skipped, records)
     except analysis_runtime.AnalysisFailed as exc:
         return CannotRun(exc.message)
     except Exception as exc:  # noqa: BLE001 -- a bug in the check, not drift: fail and name it
@@ -361,13 +372,10 @@ def check(
             print(line, file=out)
         for line in [*(printable(note) for note in result.notes), *notes]:
             print(line, file=err)
-        if files is None and result.findings:
-            docs = runtime.config().docs
-            rules = docs.rules if docs else ()
-            # Relative to the root: under `--pushed` the named file is a copy outside the repository.
-            config = code_paths.rel_posix(runtime.config_file.path, runtime.repo_root)
-            for line in doc_records.note_lines(runtime.repo_root, result.findings, rules, config, result.agent_paths):
-                print(printable(f"{PROG}: {line}" if line[0].isdigit() else line), file=err)
+        if checked.records:
+            first, *rest = checked.records
+            for line in (f"{PROG}: {first}", *rest):
+                print(printable(line), file=err)
     print(summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
