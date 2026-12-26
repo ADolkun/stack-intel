@@ -1184,7 +1184,7 @@ class _Classifier:
             return None
         from stack_intel.doc_resolvers import link_target
 
-        old_target = link_target(old_doc, written, self._exists_at_base)
+        old_target = link_target(old_doc, written, self._exists_at_base, self._blob)
         if old_target is None or not self._link_at_base(ref):
             return None
         cause = f"{ref.doc} was moved from {old_doc}, where {written} resolved"
@@ -1327,7 +1327,7 @@ class _Classifier:
         path_part, _, query = raw_path.partition("?")
         target = doc
         if path_part:
-            reached = link_target(doc, path_part, self._exists_at_base)
+            reached = link_target(doc, path_part, self._exists_at_base, self._blob)
             if reached is None:
                 return False
             target = reached
