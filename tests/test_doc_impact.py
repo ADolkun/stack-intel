@@ -2339,8 +2339,6 @@ FACTORY = {"outer": "def Places():", "tail": "\n    Places()\n", "prefix": ""}
 CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
 
 
-# The hooks' broken-only report misses some of these: #458.
-@pytest.mark.parametrize("head_report", ["scoped", "whole", "focused"], indirect=True)
 @pytest.mark.parametrize(
     ("shape", "before", "after", "listed"),
     [
@@ -2349,6 +2347,8 @@ CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
         pytest.param(
             CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "ME", "method": "put"}, ["3"], id="constant-path"
         ),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/you"'}, ["3"], id="short-path-moved"),
+        pytest.param(CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "YOU"}, ["3"], id="constant-path-moved"),
         pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "outer": "class Places(object):"}, ["1"], id="outer"),
     ],
 )

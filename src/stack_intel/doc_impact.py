@@ -429,15 +429,30 @@ def _route_terms(fragments: Iterable[str]) -> set[str]:
     return out
 
 
+def _literal_terms(paths: Iterable[str]) -> set[str]:
+    """``_route_terms``, and for a path whose static segments are all short (``/v1/me``) its last one with
+    its slash, so that a doc writing the path is still opened.
+    """
+    out: set[str] = set()
+    for path in paths:
+        static = [s for s in path.split("/") if s and not s.startswith(("{", ":", "<", "["))]
+        out |= _route_terms((path,)) or {f"/{segment}" for segment in static[-1:]}
+    return out
+
+
 def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
-    """The base definitions the change redeclared or removed that serve a route whose path, a parameter
-    alone, gives no segment to tell it by: a doc writes such a route with a prefix declared elsewhere.
+    """The base definitions the change redeclared or removed that serve a route whose path gives no segment
+    to tell it by (a parameter alone, short words, a constant): the mounted path holds what a doc writes.
     """
     now = {(file, d.key): d.decorators for file, definitions in delta.head.items() for d in definitions}
     before = [
         d for file, definitions in delta.base.items() for d in definitions if now.get((file, d.key)) != d.decorators
     ]
-    return [d for d in (*before, *delta.removed) if any(not _route_terms((path,)) for _, path in d.routes)]
+    return [
+        d
+        for d in (*before, *delta.removed)
+        if _route_count(d) > len(d.routes) or any(not _route_terms((path,)) for _, path in d.routes)
+    ]
 
 
 def _may_declare_route(path: Path) -> bool:
@@ -575,10 +590,10 @@ class _Analysis:
         definition's name only makes a reference ``changed``; its route paths can make one ``broken``.
         """
         words = _identifier_words(delta, () if self.broken_only else changed)
-        literals = _route_terms(delta.fragments)
-        literals |= _route_terms(path for _, path in self.unnamed_served(delta))
+        literals = _literal_terms(delta.fragments)
+        literals |= _literal_terms(path for _, path in self.unnamed_served(delta))
         for definition in changed:
-            literals |= _route_terms(definition.paths)
+            literals |= _literal_terms(definition.paths)
         for change in changes:
             if change.status in ("D", "R"):
                 old = change.old_path or change.path
