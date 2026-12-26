@@ -106,6 +106,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A PostToolUse or Stop check that ran out of time printed nothing, which read as nothing broke, and Stop did not look at the same changes again. It now says once that it did not finish, with the `doc-impact` command, and the next Stop checks again (#442).
 - `doc-impact` no longer calls a mention broken by a change when it failed before it: a path the app serves with another method, which was read as the same path under a configured prefix ([#362](https://github.com/ADolkun/stack-intel/issues/362)).
 - **A check can now fail where it passed.** A route whose own path is only a parameter (`@router.patch("/{id}")` under a prefixed router) that changes method or is removed is connected to the doc naming it, so `doc-impact` and the hooks list it ([#362](https://github.com/ADolkun/stack-intel/issues/362)).
+- `route-check --pushed`, which the pre-push script runs, compared the work tree: an uncommitted change refused a push that did not carry it, and a fix not committed let a broken commit through. It reads `HEAD`, as `doc-check --pushed` does (#443).
 
 ## 0.3.0rc11 - 2026-12-25
 
