@@ -2150,6 +2150,7 @@ def test_doc_impact_names_no_new_path_for_files_with_the_same_content(
     assert "renamed to app/z" not in out, out
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("form", ["crlf", "symlink", "large"])
 @pytest.mark.parametrize("args", [(), ("--base", "HEAD")], ids=["default", "base"])
 def test_doc_impact_compares_what_git_stores_not_the_bytes_on_disk(
@@ -2161,7 +2162,7 @@ def test_doc_impact_compares_what_git_stores_not_the_bytes_on_disk(
     for package in ("p", "q"):
         _put(repo, f"app/{package}/{package}.py", f"def {package}():\n    return 1\n")
         if form == "symlink":
-            (repo / f"app/{package}/__init__.py").symlink_to(f"{'x'}.py")
+            (repo / f"app/{package}/__init__.py").symlink_to("base.py")
         else:
             _put(repo, f"app/{package}/__init__.py", held)
     _put(repo, "docs/packages.md", "See `app/p/__init__.py`.\n")
