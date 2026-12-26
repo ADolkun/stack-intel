@@ -23,7 +23,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, TextIO, cast
+from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from stack_intel import include_model as include_models
 from stack_intel import provision, queries, route_matching, route_strings, ts_bridge
@@ -195,13 +195,6 @@ class RefusedWrapper:
     replaced: bool = False
 
 
-class FetchSite(NamedTuple):
-    file: str
-    line: int
-    unsure: bool  # what is called may also be something else
-    in_client: bool  # inside a configured client or a proposed wrapper, whose own request it is
-
-
 @dataclass(frozen=True)
 class FrontendScan:
     """The helper's ``routes`` response, with paths made repo-relative and every
@@ -222,8 +215,8 @@ class FrontendScan:
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
     # ``(file, line)`` of each replacement of ``fetch`` that may change what is sent, which refuses nothing.
     unproven_patches: tuple[tuple[str, int], ...] = ()
-    # Each call that is or may be of the configured global ``fetch``.
-    fetch_sites: tuple[FetchSite, ...] = ()
+    # ``(file, line, unsure)`` of each call that is or may be of the configured global ``fetch``.
+    fetch_sites: tuple[tuple[str, int, bool], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -522,8 +515,7 @@ def _scan_from_response(
         problems=list(dict.fromkeys(problems)),
         client_names=tuple(response.get("client_names", [])),
         fetch_sites=tuple(
-            FetchSite(_rel(p["file"], repo_root), p["line"], p["unsure"], p["in_client"])
-            for p in response.get("fetch_sites", [])
+            (_rel(p["file"], repo_root), p["line"], p["unsure"]) for p in response.get("fetch_sites", [])
         ),
         files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),

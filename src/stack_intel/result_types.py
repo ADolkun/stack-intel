@@ -659,7 +659,6 @@ class RoutesSiteJson(TypedDict):
 
 class RoutesFetchSiteJson(RoutesSiteJson):
     unsure: bool  # what is called may also be something else
-    in_client: bool  # inside a configured client or a proposed wrapper, whose own request it is
 
 
 class RoutesResponse(TypedDict):

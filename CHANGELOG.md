@@ -14,8 +14,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - `init` places the global `fetch` in the file that calls it most, as the route helper reads the calls, not at the first
-  word like it: a comment, a string, a method or a local `fetch` could be named as the client's line. A `fetch` called
-  only inside the wrappers `init` proves is not listed, nor reported as having no call (#229, #334).
+  word like it: a comment, a string, a method or a local `fetch` could be named as the client's line. A `fetch` with no
+  call read is not named (#334).
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
