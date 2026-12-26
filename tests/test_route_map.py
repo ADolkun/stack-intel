@@ -6774,6 +6774,8 @@ def test_a_url_or_method_from_an_overridden_method_is_not_the_base_class_value(
     assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == rows
     unread = ["unresolved_http_method"] if ("UNKNOWN", "/api/items") in rows else []
     assert [p.kind for p in scan.problems] == (unread if rows else ["unresolved_frontend_path"])
+
+
 _DYNAMICALLY_IMPORTED = {
     "destructured": 'async function f() { const { default: axios } = await import("axios"); return axios.get("/api/items"); }',
     "written-in-place": 'async function f() { return (await import("axios")).default.get("/api/items"); }',
