@@ -1070,8 +1070,6 @@ FIGURE_MOVES: Mapping[str, Mapping[str, frozenset[str]]] = {
     NAMED_APART: {"backend_only": _RISES},
     CALLERS_UNREAD: {
         "matched_routes": _RISES,
-        "matched_calls": _RISES,
-        "match_rows": _RISES,
         "backend_only": _FALLS,
         "coverage_pct": _RISES,
     },

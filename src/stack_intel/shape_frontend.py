@@ -1405,10 +1405,10 @@ def _served_dir(rel: str) -> str:
     page's ``static/scripts`` is no tooling.
     """
     parts = _dir(rel).split("/")
-    served = next((at for at, part in enumerate(parts) if part in _SERVED_DIRS), None)
+    served = next((at for at, part in enumerate(parts) if part.lower() in _SERVED_DIRS), None)
     if served is None:
         return _dir(rel)
-    return "/".join((*parts[: served + 1], *(p for p in parts[served + 1 :] if p not in _TOOL_DIRS)))
+    return "/".join((*parts[: served + 1], *(p for p in parts[served + 1 :] if p.lower() not in _TOOL_DIRS)))
 
 
 def name_unread(result: dict[str, Any], repo_root: Path, config: Config, files: RepoFiles) -> dict[str, Any]:
