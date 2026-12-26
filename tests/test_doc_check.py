@@ -116,7 +116,7 @@ def append(path: Path, text: str) -> None:
 
 def _plant_make_typo(repo: Path) -> None:
     write(repo / "Makefile", ".PHONY: lint\nlint:\n\truff check .\n", 2000)
-    append(repo / "docs" / "a.md", "\nRun `make lint`, then `make lnt`.\n")
+    append(repo / "docs" / "a.md", "\nRun `make lint`, then `make lnit`.\n")
 
 
 @pytest.mark.parametrize(
@@ -152,7 +152,7 @@ def _plant_make_typo(repo: Path) -> None:
         ),
         (
             _plant_make_typo,
-            "docs/a.md:9: command not found: make lnt (Makefile defines no target 'lnt'). Fix: did you mean make lint?",
+            "docs/a.md:9: command not found: make lnit (Makefile defines no target 'lnit'). Fix: did you mean make lint?",
         ),
     ],
     ids=["stale-path", "broken-anchor", "removed-route", "orphaned-doc", "missing-make-target"],
