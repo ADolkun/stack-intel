@@ -129,7 +129,6 @@ _OTHER_CLIENTS = re.compile(
 )
 # Requests no config expresses: other browser APIs, jQuery, ofetch's global, and a query function whose URL is
 # the query key (TanStack Query's default ``queryFn``).
-_FASTAPI_APP = re.compile(rb"\bFastAPI\s*\(")
 _OTHER_CALLS = re.compile(
     r"\bnew\s+(XMLHttpRequest|EventSource|WebSocket)\b|\b(navigator\s*\.\s*sendBeacon)\s*\("
     r"|(?<![\w$.])((?:\$|jQuery)\s*\.\s*(?:ajax|get|post|getJSON))\s*\(|(?<![\w$.])(\$fetch)\s*\("
@@ -602,7 +601,7 @@ class _Client:
     where: str
     spec: ClientSpec | None
     why: str = ""
-    aside: bool = False  # outside the frontend root and not the backend's either
+    outside: bool = False  # a file outside the frontend root
 
     def text(self) -> str:
         return f"Found {self.what} in {self.where}{', ' + self.why if self.why else ''}"
@@ -799,16 +798,15 @@ def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
     return out
 
 
-def _outside_script(survey: Survey, rel: str, backend: BackendConfig | None) -> _Client | None:
+def _outside_script(survey: Survey, rel: str) -> _Client | None:
     """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
     template with a ``<script>`` element.
     """
     if _auxiliary(survey, _dir(rel)) is not None or _TOOL_FILE.search(rel):
         return None
-    aside = backend is not None and _not_of_the_app(survey, rel, backend)
     why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
-        return _Client("JavaScript outside the frontend root", rel, None, why, aside=aside)
+        return _Client("JavaScript outside the frontend root", rel, None, why, outside=True)
     if rel.endswith(_TEMPLATES):
         try:
             text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
@@ -816,38 +814,12 @@ def _outside_script(survey: Survey, rel: str, backend: BackendConfig | None) -> 
             return None
         if (pos := text.lower().find("<script")) >= 0:
             what = "<script> in a template outside the frontend root"
-            return _Client(what, f"{rel}:{_line(text, pos)}", None, why, aside=aside)
+            return _Client(what, f"{rel}:{_line(text, pos)}", None, why, outside=True)
     return None
 
 
-def _not_of_the_app(survey: Survey, rel: str, backend: BackendConfig) -> bool:
-    """Whether ``rel``, outside the frontend, is not the backend's either: a CI script under ``.github/``, or a file
-    of a Python project that has its own FastAPI app and does not hold the backend's, such as the page it serves.
-    """
-    if rel.startswith(".github/"):
-        return True
-    project = _dir(rel)
-    while project and _join(project, "pyproject.toml") not in survey.files.files:
-        project = _dir(project)
-    module = backend.app.partition(":")[0].replace(".", "/")
-    if not project or _under(_join("" if backend.root == "." else backend.root, module), project):
-        return False
-    return any(_creates_app(survey, path) for path in survey.files.files if _under(path, project))
-
-
-def _creates_app(survey: Survey, rel: str) -> bool:
-    if not rel.endswith(".py") or code_paths.is_test_path(rel):
-        return False
-    try:
-        return _FASTAPI_APP.search(read_regular_file(survey.root / rel, survey.root)) is not None
-    except OSError:
-        return False
-
-
-def _found_clients(survey: Survey, frontend: FrontendConfig, backend: BackendConfig | None = None) -> list[_Client]:  # noqa: C901 -- one branch for each kind of client
-    """Every client the frontend's non-test source names, the first site of each. With a ``backend``, the first
-    site that is not the app's is kept beside the first that may be.
-    """
+def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
+    """Every client the frontend's non-test source names, the first site of each."""
     root = "" if frontend.root == "." else frontend.root
     built: list[str | None] = []
 
@@ -856,19 +828,19 @@ def _found_clients(survey: Survey, frontend: FrontendConfig, backend: BackendCon
             built.append(_build_output(survey, frontend))
         return built[0] is not None and _under(rel, built[0])
 
-    found: dict[ClientSpec | str | tuple[str, bool], _Client] = {}
+    found: dict[ClientSpec | str, _Client] = {}
     accounted: set[tuple[str, int]] = set()
     base_urls: list[tuple[str, int, int]] = []
 
     def add(client: _Client) -> None:
-        found.setdefault(client.spec if client.spec is not None else (client.what, client.aside), client)
+        found.setdefault(client.spec if client.spec is not None else client.what, client)
 
     for rel in sorted(survey.files.files):
         component = rel.endswith(_COMPONENT_SUFFIXES)
         if code_paths.is_test_path(rel):
             continue
         if not _under(rel, root):
-            if (outside := _outside_script(survey, rel, backend)) is not None and not in_build_output(rel):
+            if (outside := _outside_script(survey, rel)) is not None and not in_build_output(rel):
                 add(outside)
             continue
         if component:
@@ -1188,7 +1160,6 @@ def _clients_row(
     toolchain: ts_bridge.Toolchain,
     found: list[_Client],
 ) -> Row[tuple[ClientSpec, ...]]:
-    """The clients among ``found`` whose calls match the backend's routes."""
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     line = _Client.unmatched
@@ -1356,13 +1327,25 @@ def _clients_row(
 def _clients_beside(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
-    found = _found_clients(survey, frontend, backend)
-    rest = [client for client in found if not client.aside]
-    if not rest or len(rest) == len(found):
-        return _clients_row(survey, frontend, backend, toolchain, found)
-    # Named beside the proposal, not blocking it.
-    row = _clients_row(survey, frontend, backend, toolchain, rest)
-    return replace(row, lines=(*(client.text() for client in found if client.aside), *row.lines))
+    """The clients row, with the frontend's own clients still offered where only files outside it are in the way:
+    init cannot tell whose those files are, so it names them and leaves the choice.
+    """
+    from stack_intel.repo_shape import LeftOut, Proven
+
+    found = _found_clients(survey, frontend)
+    row = _clients_row(survey, frontend, backend, toolchain, found)
+    inside = [client for client in found if not client.outside]
+    if not inside or len(inside) == len(found) or not isinstance(row.finding, LeftOut):
+        return row
+    offered = _clients_row(survey, frontend, backend, toolchain, inside)
+    if not isinstance(offered.finding, Proven):
+        return row
+    offer = "These clients match the backend's routes. Take them when none of the files above calls it:"
+    return replace(
+        row,
+        finding=LeftOut(row.finding.reason, (offered.finding.value,)),
+        lines=(*(client.text() for client in found if client.outside), offer, *offered.detail, *offered.lines),
+    )
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:

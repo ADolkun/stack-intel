@@ -108,7 +108,6 @@ def note_texts(row: Row[Any]) -> tuple[str, ...]:
 def left_out_clients(repo: Path) -> tuple[str, tuple[str, ...]]:
     row = clients(repo)
     assert isinstance(row.finding, LeftOut), row.finding
-    assert row.finding.candidates == ()
     return row.finding.reason, row.lines
 
 
@@ -809,49 +808,23 @@ def test_calls_on_a_catch_all_alone_are_counted_apart(with_toolchain: Path) -> N
 
 
 @pytest.mark.parametrize(
-    "files",
+    "outside",
     [
         {".github/ci/test_gate.mjs": "const spec = require('node:fs');\n"},
-        {
-            "extras/report/pyproject.toml": '[project]\nname = "report"\nversion = "0"\n',
-            "extras/report/app.py": "from fastapi import FastAPI\n\napp = FastAPI()\n",
-            "extras/report/index.html": "<html>\n<script>fetch('/totals')</script>\n",
-        },
+        {"extras/report/index.html": "<html>\n<script>fetch('/totals')</script>\n"},
+        {"app/static/admin.js": "fetch('/totals');\n"},
     ],
-    ids=["ci-script", "another-project's-page"],
+    ids=["ci-script", "another-page", "the-apps-own-script"],
 )
-def test_a_script_that_is_not_the_apps_is_named_beside_the_client(with_toolchain: Path, files: dict[str, str]) -> None:
-    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **files}
-    row = clients(committed_repo(with_toolchain / "repo", tree))
-    assert isinstance(row.finding, Proven), row.finding
-    assert any("outside the frontend root" in line for line in row.lines), row.lines
-
-
-GATE = {".github/ci/test_gate.mjs": "const spec = require('node:fs');\n"}
-PROJECT = '[project]\nname = "other"\nversion = "0"\n'
-PAGE = "<html>\n<script>fetch('/totals')</script>\n"
-
-
-@pytest.mark.parametrize(
-    "files",
-    [
-        {**GATE, "app/static/admin.js": "fetch('/totals');\n"},
-        {
-            "extras/report/pyproject.toml": PROJECT,
-            "extras/report/app.py": "from fastapi import FastAPI\n\napp = FastAPI()\n",
-            "extras/report/index.html": PAGE,
-            "site/templates/admin.html": PAGE,
-        },
-        {"app/pyproject.toml": PROJECT, "app/static/admin.js": "fetch('/totals');\n"},
-        {"packages/admin/pyproject.toml": PROJECT, "packages/admin/static/index.html": PAGE},
-        {"app/admin/app.py": "from fastapi import FastAPI\n\nsub = FastAPI()\n", "app/admin/page.html": PAGE},
-    ],
-    ids=["beside-a-ci-script", "beside-another-apps-page", "the-apps-own-project", "a-page-package", "a-sub-app"],
-)
-def test_a_page_that_may_be_the_apps_still_leaves_the_clients_out(with_toolchain: Path, files: dict[str, str]) -> None:
-    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **files}
+def test_the_clients_are_offered_and_not_written_beside_a_file_outside_the_frontend(
+    with_toolchain: Path, outside: dict[str, str]
+) -> None:
+    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **outside}
     row = clients(committed_repo(with_toolchain / "repo", tree))
     assert isinstance(row.finding, LeftOut), row.finding
+    assert row.finding.candidates == ((FETCH_CLIENT,),)
+    assert any(line.startswith("Found ") and next(iter(outside)) in line for line in row.lines), row.lines
+    assert any(line.startswith("These clients match") for line in row.lines), row.lines
 
 
 @pytest.mark.parametrize(
