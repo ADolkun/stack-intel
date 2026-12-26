@@ -1155,6 +1155,7 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
         )
     try:
         current = inputs_digest(backend, capture, repo_root / capture.python, tree, Recorded.of(table))
+        locked_versions = locked(tree, backend.lock).versions if backend.lock else {}
     except InputsUnknown as exc:
         return stale(backend, f"the route capture cannot be shown fresh: {exc}")
     if table["inputs"] != current.digest:
@@ -1169,7 +1170,7 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
         include_model=IncludeModel(
             "unknown", versions.get("fastapi"), capture.file, "the routes come from the captured table"
         ),
-        starlette=toolchain_pins.locked_starlettes(repo_root / backend.lock, repo_root) if backend.lock else (),
+        starlette=tuple(version for version in locked_versions.get("starlette", ()) if version),
     )
 
 
