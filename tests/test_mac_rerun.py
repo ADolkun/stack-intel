@@ -70,29 +70,30 @@ def run_script(
     jobs: list[Json],
     *,
     notes: dict[int, str] | None = None,
-    conclusion: str = "cancelled",
-    event: str = "push",
     head: str = SHA,
     pulls: list[Json] | None = None,
     attempt: int = 1,
     refused_as: str | None = None,
+    latest: int | None = None,
+    status: str = "completed",
     unanswered: str | None = None,
+    **run_env: str,
 ) -> tuple[subprocess.CompletedProcess[str], bool]:
-    """Run the workflow's script; also say whether it asked for the re-run."""
+    """Run the workflow's script, on a cancelled push unless `conclusion` or `event` says otherwise; also say whether it
+    asked for the re-run."""
     jq = shutil.which("jq")
     bash = shutil.which("bash")
     if jq is None or bash is None:
         unavailable("jq or bash is not on PATH")
     answers: dict[str, object] = {
         f"actions/runs/5/attempts/{attempt}/jobs": {"jobs": jobs},
+        "actions/runs/5": {"run_attempt": latest or attempt, "status": status},
         "commits/heads/main": {"sha": head},
         f"commits/{SHA}/pulls": pulls or [],
     }
     for number, note in (notes or {7: NO_MAC}).items():
         messages = [{"message": "Due to capacity constraints"}, {"message": note}]
         answers[f"check-runs/{number}/annotations"] = messages
-    if refused_as:
-        answers["actions/runs/5"] = {"status": refused_as}
     if unanswered:
         del answers[unanswered]
     for path, answer in answers.items():
@@ -101,10 +102,17 @@ def run_script(
         file.write_text(json.dumps(answer), encoding="utf-8")
     calls = tmp_path / "calls"
     gh = tmp_path / "gh"
+    run = tmp_path / "repos/owner/repo/actions/runs/5/answer.json"
+    # What the run reads as once GitHub has refused the re-run; an empty status stands for no answer.
+    refusal = ""
+    if refused_as == "":
+        refusal = f'rm "{run}"; '
+    elif refused_as:
+        refusal = f"""echo '{{"status": "{refused_as}"}}' >"{run}"; """
     # The script's own filters, on those answers: `gh api [--paginate] PATH --jq FILTER`.
     gh.write_text(
         f"""#!/bin/sh
-if [ "$1" = run ]; then echo "$*" >> "{calls}"; exit {0 if refused_as is None else 1}; fi
+if [ "$1" = run ]; then echo "$*" >> "{calls}"; {refusal}exit {0 if refused_as is None else 1}; fi
 [ "$2" != --paginate ] || shift
 "{jq}" -r "$4" "{tmp_path}/$2/answer.json" || exit 1
 """,
@@ -116,10 +124,11 @@ if [ "$1" = run ]; then echo "$*" >> "{calls}"; exit {0 if refused_as is None el
         "GH_REPO": "owner/repo",
         "RUN": "5",
         "ATTEMPT": str(attempt),
-        "EVENT": event,
-        "CONCLUSION": conclusion,
+        "EVENT": "push",
+        "CONCLUSION": "cancelled",
         "SHA": SHA,
         "MAX_ATTEMPTS": str(STEP["env"]["MAX_ATTEMPTS"]),
+        **{name.upper(): value for name, value in run_env.items()},
     }
 
     done = subprocess.run([bash, "-e", "-c", STEP["run"]], env=env, check=False, capture_output=True, text=True)
@@ -199,6 +208,17 @@ def test_an_older_commit_of_main_is_left_alone(tmp_path: Path, event: str) -> No
     assert not reruns(tmp_path, [CHECK, MAC, CANCELLING], event=event, head=NEWER)
 
 
+@pytest.mark.parametrize(("latest", "status"), [(2, "completed"), (2, "in_progress"), (1, "queued")])
+def test_a_run_that_somebody_has_started_again_is_left_alone(tmp_path: Path, latest: int, status: str) -> None:
+    assert not reruns(tmp_path, [CHECK, MAC, CANCELLING], latest=latest, status=status)
+
+
+@pytest.mark.parametrize("setup", ["cancelled", None])
+def test_a_gate_cut_off_while_it_set_up_is_no_fault(tmp_path: Path, setup: str | None) -> None:
+    cut = {**CUT_OFF, "steps": [{"name": "Set up job", "conclusion": setup}]}
+    assert reruns(tmp_path, [CHECK, MAC, CANCELLING, cut])
+
+
 def test_the_tenth_attempt_is_the_last(tmp_path: Path) -> None:
     ninth, ninth_rerun = run_script(tmp_path / "ninth", [CHECK, MAC, CANCELLING], attempt=9)
     tenth, tenth_rerun = run_script(tmp_path / "tenth", [CHECK, MAC, CANCELLING], attempt=10)
@@ -222,6 +242,7 @@ def test_a_refused_rerun_fails_unless_somebody_else_started_it(tmp_path: Path, s
     ("unanswered", "event"),
     [
         ("actions/runs/5/attempts/1/jobs", "push"),
+        ("actions/runs/5", "push"),
         ("check-runs/7/annotations", "push"),
         ("commits/heads/main", "push"),
         (f"commits/{SHA}/pulls", "pull_request"),
