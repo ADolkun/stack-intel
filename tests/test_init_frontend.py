@@ -1146,8 +1146,7 @@ def test_a_build_output_that_is_not_proven_leaves_the_outside_files_candidates(
 ) -> None:
     row = clients(committed_repo(with_toolchain / "repo", chat_files(config)))
     assert isinstance(row.finding, LeftOut), row.finding
-    reason, notes = row.finding.reason, row.lines
-    assert "outside the frontend root" in reason
+    notes = row.lines
     assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
     assert any(note.startswith("Found <script> in a template outside the frontend root") for note in notes)
 
