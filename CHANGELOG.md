@@ -125,6 +125,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A module with aliases that loop, such as `node = node.next` followed by a change to `node`, no longer makes a command or a git hook take memory until the machine runs out. The standard library's `contextlib.py` passed 3 GB ([#469](https://github.com/ADolkun/stack-intel/issues/469)).
 - An instance whose `__call__` is a `staticmethod` lists its first dependency too; it was dropped as if it were `self`.
 - A function that defines two inner functions or classes of one name with different dependencies, at any depth, such as a dependency factory with one on each path, reports a limitation naming both lines. The first one's dependencies were listed and nothing said so ([#435](https://github.com/ADolkun/stack-intel/issues/435)).
+- `init`, choosing `[backend]` by the frontend's calls, sees a route another app declares under a router prefix given at `include_router`. It could write an app, or an old copy, whose docs name such a route, which `doc-check` then reported as `route not found` ([#411](https://github.com/ADolkun/stack-intel/issues/411)).
 
 ## 0.3.0rc11 - 2026-12-25
 
