@@ -2089,6 +2089,66 @@ def test_a_staged_move_of_files_with_the_same_content_names_no_new_path(
     assert "restore app/p/__init__.py" in out, out
 
 
+def _packages(repo: Path, held: str, moves: dict[str, str]) -> None:
+    for package in moves:
+        _put(repo, f"app/{package}/__init__.py", held)
+        _put(repo, f"app/{package}/{package}.py", f"def {package}():\n    return 1\n")
+    _put(repo, "docs/packages.md", "See `app/p/__init__.py`.\n")
+    _commit(repo)
+    for old, new in moves.items():
+        _git(repo, "mv", f"app/{old}", f"app/{new}")
+
+
+def _merge_a_branch(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "side", "HEAD~1")
+    _put(repo, "side.txt", "side\n")
+    _commit(repo)
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-edit", "side")
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["one-line history", "merged history"])
+@pytest.mark.parametrize("held", ['"""Package."""\n', ""], ids=["same line", "empty"])
+def test_a_committed_move_of_files_with_the_same_content_names_no_new_path(
+    repo: Path, capsys: pytest.CaptureFixture[str], held: str, *, merged: bool
+) -> None:
+    _packages(repo, held, {"p": "z", "q": "y"})
+    _commit(repo)
+    if merged:
+        _merge_a_branch(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "renamed to app/" not in out, out
+    assert "restore app/p/__init__.py" in out, out
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["one-line history", "merged history"])
+def test_a_committed_move_of_content_no_other_file_holds_names_the_new_path(
+    repo: Path, capsys: pytest.CaptureFixture[str], *, merged: bool
+) -> None:
+    _packages(repo, '"""Package."""\n', {"p": "z"})
+    _commit(repo)
+    if merged:
+        _merge_a_branch(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "renamed to app/z/__init__.py in " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("held", ['"""Package."""\n', ""], ids=["same line", "empty"])
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "not staged"])
+def test_doc_impact_names_no_new_path_for_files_with_the_same_content(
+    repo: Path, run: Run, held: str, *, staged: bool
+) -> None:
+    _packages(repo, held, {"p": "z", "q": "y"})
+    if not staged:
+        _git(repo, "reset", "-q")
+    code, out, err = run()
+    assert code == 0, err
+    assert "app/p/__init__.py was deleted" in out, out
+    assert "renamed to app/y" not in out, out
+    assert "renamed to app/z" not in out, out
+
+
 @pytest.mark.parametrize(
     ("edited", "fix"),
     [

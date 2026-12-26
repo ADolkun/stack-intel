@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -333,26 +333,54 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
         "--",
         timeout=REMOVED_PATHS_TIMEOUT_S,
     )
-    fields = iter(out.decode("utf-8", "replace").split("\0") if code == 0 else [])
-    pairs: list[tuple[str, str, str, str, int]] = []
-    removed: Counter[str] = Counter()
-    added: Counter[str] = Counter()
-    for header in filter(None, fields):
-        *_, before, after, status = header.split()
-        path = next(fields)
-        if status != "A":
-            removed[before] += 1
-        if status != "D":
-            added[after] += 1
-        if status.startswith("R"):
-            pairs.append((path, next(fields), before, after, int(status[1:])))
+    entries = list(_raw_entries(out.decode("utf-8", "replace").split("\0") if code == 0 else []))
+    chance = _paired_by_chance(entries)
     renames: dict[str, Rename] = {}
-    for old, new, before, after, similarity in pairs:
+    for entry in entries:
+        if not entry.status.startswith("R") or entry.old in chance:
+            continue
         # git scores a file whose lines were only reordered as identical.
-        score = IDENTICAL - 1 if similarity == IDENTICAL and before != after else similarity
-        if score < IDENTICAL or (removed[before] == 1 and added[before] == 1):
-            renames[old] = Rename(old, new, "", score)
+        score = int(entry.status[1:])
+        score = IDENTICAL - 1 if score == IDENTICAL and entry.before != entry.after else score
+        renames[entry.old] = Rename(entry.old, entry.new, "", score)
     return renames
+
+
+class _RawEntry(NamedTuple):
+    """One entry of a ``--raw -z`` listing: ``before`` and ``after`` are blob ids, ``new`` is "" except for a
+    rename.
+    """
+
+    status: str
+    before: str
+    after: str
+    old: str
+    new: str
+
+
+def _raw_entries(fields: Iterable[str]) -> Iterator[_RawEntry]:
+    fields = iter(fields)
+    for token in fields:
+        header = token.lstrip("\n")
+        if header.startswith(":"):
+            *_, before, after, status = header.split()
+            old = next(fields, "")
+            yield _RawEntry(status, before, after, old, next(fields, "") if status[0] in "RC" else "")
+
+
+def _paired_by_chance(entries: Sequence[_RawEntry]) -> frozenset[str]:
+    """The old paths of the renames of identical content that git chose by chance: another file removed, or
+    added, beside them held the same content.
+    """
+    removed = Counter(entry.before for entry in entries if entry.status[0] != "A")
+    added = Counter(entry.after for entry in entries if entry.status[0] != "D")
+    return frozenset(
+        entry.old
+        for entry in entries
+        if entry.status == f"R{IDENTICAL}"
+        and entry.before == entry.after
+        and not removed[entry.before] == added[entry.before] == 1
+    )
 
 
 def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:
@@ -535,19 +563,26 @@ def _renamed_alone(repo_root: Path, path: str, budget: Budget | None) -> tuple[b
         return False, None, ""
     if not sha:
         return True, None, ""
-    code, listing = git(repo_root, "show", "-M", "--relative", "--name-status", "-z", "--format=", full, budget=budget)
+    code, listing = git(
+        repo_root,
+        "show",
+        "-M",
+        "--no-rename-empty",
+        "--relative",
+        "--raw",
+        "--no-abbrev",
+        "-z",
+        "--format=",
+        full,
+        budget=budget,
+    )
     if code != 0:
         return False, None, ""
-    fields = iter(listing.split("\0"))
-    for status in fields:
-        if not status:
-            continue
-        if status[0] in "RC":
-            old, new = next(fields, ""), next(fields, "")
-            if status[0] == "R" and old == path and new:
-                return True, Rename(old, new, sha, int(status[1:] or 0)), full
-        else:
-            next(fields, "")
+    entries = list(_raw_entries(listing.split("\0")))
+    if path not in _paired_by_chance(entries):
+        for entry in entries:
+            if entry.status[0] == "R" and entry.old == path and entry.new:
+                return True, Rename(entry.old, entry.new, sha, int(entry.status[1:] or 0)), full
     return True, None, ""
 
 
@@ -742,8 +777,10 @@ def _read_deletions(
         "log",
         "--no-merges",
         "-M",
-        "--diff-filter=DR",
-        "--name-status",
+        "--no-rename-empty",
+        "--diff-filter=ADR",
+        "--raw",
+        "--no-abbrev",
         "--relative",
         "--no-show-signature",
         "-z",
@@ -778,29 +815,28 @@ def _read_deletions(
         proc.stdout.close()
         returncode = proc.wait()
     complete = returncode == 0
-    commits: list[tuple[str, int, list[tuple[str, str, str]]]] = []
-    tokens = iter(out.decode("utf-8", "replace").split("\0"))
-    for token in tokens:
+    commits: list[tuple[str, int, list[str]]] = []
+    for token in out.decode("utf-8", "replace").split("\0"):
         if token.startswith(_HEADER):
             sha, _, time_text = token[1:].partition(" ")
             commits.append((sha, int(time_text) if time_text.isdigit() else 0, []))
-            continue
-        status = token.lstrip("\n")
-        if not status or not commits:
-            continue
-        old = next(tokens, "")
-        new = next(tokens, "") if status[0] in "RC" else ""
-        commits[-1][2].append((status, old, new))
+        elif commits:
+            commits[-1][2].append(token)
     if not complete:
         # The commit git was killed in may be cut anywhere, a path included.
         commits = commits[:-1]
     found: dict[str, _Deletion] = {}
-    for sha, when, entries in commits:
-        for status, old, new in entries:
-            if status[0] == "R" and old and new:
-                found[old] = _newer(found.get(old), _Deletion(sha, when, new, int(status[1:] or 0), 1))
-            elif status[0] == "D" and old:
-                found[old] = _newer(found.get(old), _Deletion(sha, when, None, 0, 1))
+    for sha, when, fields in commits:
+        entries = list(_raw_entries(fields))
+        chance = _paired_by_chance(entries)
+        for entry in entries:
+            if entry.status[0] == "R" and entry.old not in chance and entry.new:
+                deletion = _Deletion(sha, when, entry.new, int(entry.status[1:] or 0), 1)
+            elif entry.status[0] in "DR":
+                deletion = _Deletion(sha, when, None, 0, 1)
+            else:
+                continue
+            found[entry.old] = _newer(found.get(entry.old), deletion)
     last = None if not commits else _Deletion(commits[-1][0], commits[-1][1], None, 0, 1)
     return found, last, complete
 
@@ -1550,6 +1586,8 @@ class FileChange(NamedTuple):
     (``old_path`` is where it was). ``similarity`` is git's percentage for a
     rename; ``untracked``: the new path is not in the index. ``unpaired``: an untracked
     new file that may be a moved file whose pairing was skipped (too many candidates).
+    ``chance``: a rename whose old path was one of several that could as well have moved there
+    (``flag_chance_renames``).
     """
 
     status: Literal["A", "M", "D", "R"]
@@ -1558,6 +1596,7 @@ class FileChange(NamedTuple):
     similarity: int = 100
     untracked: bool = False
     unpaired: bool = False
+    chance: bool = False
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -1765,6 +1804,33 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
         if scope.kind == "base" and scope.base is not None:
             changes = _pair_moves(repo_root, scope.base, changes, budget)
     return sorted(changes, key=lambda change: change.path)
+
+
+def flag_chance_renames(
+    repo_root: Path, scope: Scope, changes: Sequence[FileChange], *, budget: Budget | None = None
+) -> list[FileChange]:
+    """``changes``, with ``chance`` set on each rename of identical content that was chosen by chance: another
+    removed or added file holds the same content, or the files are empty.
+    """
+    moved = {change for change in changes if change.status == "R" and change.similarity == IDENTICAL}
+    if not moved or scope.base is None:
+        return list(changes)
+    removed = [change.old_path or change.path for change in changes if change.status in ("D", "R")]
+    added = [change.path for change in changes if change.status in ("A", "R")]
+    before = blob_contents(repo_root, scope.base, removed, budget)
+    if scope.kind == "staged":
+        after = blob_contents(repo_root, "", added, budget)
+    else:
+        after = {path: data for path in added if (data := _read_regular(repo_root / path)) is not None}
+    olds, news = Counter(before.values()), Counter(after.values())
+
+    def by_chance(change: FileChange) -> bool:
+        data = after.get(change.path)
+        if change not in moved or data is None or before.get(change.old_path or "") != data:
+            return False
+        return not data or not olds[data] == news[data] == 1
+
+    return [change._replace(chance=True) if by_chance(change) else change for change in changes]
 
 
 def _unquote(name: str) -> str:
