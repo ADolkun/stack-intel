@@ -357,11 +357,11 @@ const SOURCE_ENDING = /\.[cm]?[tj]sx?$/;
 const SOURCE_ENDINGS = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
 const REFERENCE_LINE = /^[ \t]*\/\/\/[ \t]*<reference[ \t]+(?:path[ \t]*=[ \t]*["']([^"'\n]+)|types[ \t]*=[ \t]*["'](\.[^"'\n]*))["']/gm;
 
-// Asks what the program looks up on its own, which is built without callbacks as each is a round trip: the files the
-// `/// <reference>` lines of a file name, and the package.json that gives it its module format.
 // The compiler reads a backslash in a referenced name as a slash, where `path` on macOS and Linux does not.
 const referencedPath = (from, name) => path.resolve(from, name.replaceAll("\\", "/"));
 
+// Asks what the program looks up on its own, which is built without callbacks as each is a round trip: the files the
+// `/// <reference>` lines of a file name, and the package.json that gives it its module format.
 function programLookups(callbacks) {
   const folders = new Set();
   const askPackage = (dir) => {
