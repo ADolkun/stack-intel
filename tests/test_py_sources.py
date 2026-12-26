@@ -18,7 +18,7 @@ from typing import Never, Unpack
 import pytest
 from typing_extensions import TypedDict
 
-from stack_intel import code_paths, problems, py_sources
+from stack_intel import code_paths, problems, py_escapes, py_sources
 from stack_intel.backend_model import Binding, PyModule
 from stack_intel.py_sources import ModuleScope, PySources, module_name_for, resolve_relative, static_names
 
@@ -1002,6 +1002,24 @@ def test_a_change_through_a_returned_local_is_a_change_of_the_imported_name(tmp_
     scope = scope_of(tmp_path, f"from pkg.conf import settings\n{getter}config = get()\nconfig.PREFIX = '/v2'\n")
 
     assert ("settings", ("PREFIX",)) in scope.mutation_receivers()
+
+
+def test_the_mutations_and_escapes_of_a_module_read_its_tree_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scope = scope_of(tmp_path, "settings = object()\ndef f():\n    s = settings\n    return s\n")
+    built: list[ast.AST] = []
+    of = py_escapes.Names.of
+
+    def counted(tree: ast.AST, parents: dict[int, ast.AST]) -> py_escapes.Names:
+        built.append(tree)
+        return of(tree, parents)
+
+    monkeypatch.setattr(py_escapes.Names, "of", counted)
+    scope.mutation_receivers()
+    scope.escapes()
+
+    assert built == [scope.module.tree]
 
 
 # A walk that does not end takes the machine's memory, so each runs where it can be ended.
