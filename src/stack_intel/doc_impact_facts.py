@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from stack_intel import git_history, route_judgement
@@ -358,6 +358,10 @@ class BaseBlobs:
     def is_link(self, path: str) -> bool:
         return git_history.is_link(self._repo_root, self._base, path)
 
+    def read(self, paths: Iterable[str]) -> None:
+        """Reads ``paths`` through one git process. What it does not answer, ``at`` reads on its own."""
+        self._blobs.update(git_history.batch_blobs(self._repo_root, self._base, list(dict.fromkeys(paths))))
+
     def at(self, path: str) -> bytes | None:
         if path not in self._blobs:
             self._blobs[path] = git_history.show(self._repo_root, self._base, path)
@@ -405,6 +409,7 @@ def code_delta(
     blobs = BaseBlobs(repo_root, base)
     python = _PythonFiles()
     source = [c for c in changes if _language(c, config) is not None]
+    blobs.read(_read_at_base(changes, config))
     for contents in _read_contents(repo_root, blobs, source, delta.limitations):
         if _language(contents.change, config) == "python":
             _compare_python(delta, python, contents)
@@ -416,6 +421,32 @@ def code_delta(
     delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
     delta.commands += touched_commands(repo_root, blobs, changes, delta.limitations)
     return delta
+
+
+def _read_at_base(changes: Iterable[FileChange], config: Config) -> list[str]:
+    """The paths ``code_delta`` may read at the base: of each changed file it compares, and the manifests above an
+    added or deleted Rust file.
+    """
+    from stack_intel.cargo_manifest import is_cargo_file
+    from stack_intel.just_recipes import is_just_file
+    from stack_intel.task_tasks import is_task_file
+
+    paths: list[str] = []
+    for change in changes:
+        if change.status != "M" and change.path.endswith(".rs"):
+            for path in change.paths:
+                above = PurePosixPath(path).parents
+                paths += [(directory / "Cargo.toml").as_posix() for directory in above]
+        if change.status != "A" and (
+            _language(change, config) is not None
+            or (change.status == "M" and change.path.endswith(".go"))
+            or is_cargo_file(change.path)
+            or is_just_file(change.path)
+            or is_task_file(change.path)
+            or is_definition_file(change.path)
+        ):
+            paths.append(change.old_path or change.path)
+    return paths
 
 
 class _PythonFiles:
