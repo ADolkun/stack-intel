@@ -2710,6 +2710,38 @@ def test_moved_twins_change_no_definition(repo: Path, run: Run, *, staged: bool)
 
 
 @pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(["tests/__init__.py"], ["e2e/__init__.py", "backend/tests/__init__.py"], id="a-like-name-added"),
+        pytest.param(["CLAUDE.md", "web/CLAUDE.md"], ["frontend/CLAUDE.md"], id="one-of-two-deleted"),
+        pytest.param(["tests/__init__.py"], ["a/tests/__init__.py", "b/tests/__init__.py"], id="copied-twice"),
+    ],
+)
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "staged"])
+def test_a_like_name_is_no_proof_where_the_content_does_not_all_fit(
+    repo: Path, run: Run, capsys: pytest.CaptureFixture[str], before: list[str], after: list[str], *, committed: bool
+) -> None:
+    for path in before:
+        _put(repo, path, "held\n")
+    _put(repo, "docs/moves.md", "".join(f"See `{path}`.\n" for path in before))
+    _commit(repo)
+    for path in before:
+        _git(repo, "rm", "-q", path)
+    for path in after:
+        _put(repo, path, "held\n")
+    _git(repo, "add", "-A")
+    if committed:
+        _commit(repo)
+    else:
+        _, out, _ = run()
+        assert "renamed to" not in out, out
+
+    cli.main(["doc-check", "--repo-root", str(repo)])
+    out = capsys.readouterr().out
+    assert "renamed to" not in out, out
+
+
+@pytest.mark.parametrize(
     ("edited", "fix"),
     [
         pytest.param(

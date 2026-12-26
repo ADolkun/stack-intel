@@ -9,6 +9,7 @@ the history.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -1224,6 +1225,37 @@ def test_files_of_one_content_moved_with_their_folders_are_still_moved(
     _git(root, "commit", "-qm", "move")
 
     assert [status for _, status in statuses(root)[0]] == ["missing", "missing"]
+
+
+@pytest.mark.parametrize(
+    ("twins", "steps"),
+    [
+        pytest.param(
+            ["notes/x.md"],
+            [{"rules": "conv", "notes": "other"}, {"conv": "agent/rules", "other": "more/notes"}],
+            id="two-moves",
+        ),
+        pytest.param([], [{"rules": "a/rules", "+b/rules": "a/rules"}, {"-b/rules": ""}], id="copied-twice"),
+    ],
+)
+def test_a_move_git_may_have_paired_by_chance_still_leaves_the_path_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, twins: list[str], steps: list[dict[str, str]]
+) -> None:
+    files = dict.fromkeys(["rules/x.md", *twins], "x\n")
+    root = checkout(tmp_path, monkeypatch, {**files, "docs/a.md": "Read `rules/x.md`.\n"})
+    for moves in steps:
+        for old, new in moves.items():
+            if old.startswith("+"):
+                shutil.copytree(root / new, root / old[1:])
+            elif old.startswith("-"):
+                shutil.rmtree(root / old[1:])
+            else:
+                (root / new).parent.mkdir(parents=True, exist_ok=True)
+                (root / old).rename(root / new)
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "move")
+
+    assert statuses(root)[0] == [("rules/x.md", "missing")]
 
 
 def test_many_moved_paths_read_the_old_doc_and_the_work_tree_once(

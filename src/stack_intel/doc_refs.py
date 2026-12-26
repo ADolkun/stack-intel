@@ -1265,39 +1265,42 @@ class _Run:
         history = self.removed_paths()
         return history is not None and history.had(path)
 
-    def moved(self, doc: str, line: int, old: str, new: str) -> bool:
-        """Whether history moved the file ``old`` to ``new``, by the renames of its commits or, not yet committed,
+    def moved(self, doc: str, line: int, old: str, new: str) -> str | None:
+        """Whether history moved the file ``old`` to ``new``, as what to say of it, by the renames of its commits or, not yet committed,
         by ``old`` deleted and ``new`` not in ``HEAD``, while ``line`` of ``doc`` has ``old`` as a code span of its
         own and ``doc`` reads as it did before the move. An edit since may give the folder the path is read from, or
-        record the move.
+        record the move. Past a pair git may have chosen by chance, ``old`` moved but not knowably to ``new``.
         """
         history = self.removed_paths()
         if history is None or not history.had(old):
-            return False
+            return None
         lines = (self.claimed_text(doc) or "").splitlines()
         written = lines[line - 1] if 0 < line <= len(lines) else ""
         if not re.search(rf"`{re.escape(old)}(:\d+(-\d+)?)?`", written):
-            return False
+            return None
+        said = f"moved to {new}"
         root = self.repo.repo_root
         if old in self._uncommitted:
             if git_history.object_type(root, "HEAD", new) is not None:
-                return False
+                return None
             before = "HEAD"
         else:
             if self._history_reader is None:
                 self._history_reader = HistoryReader(root, cache_dir=git_history.history_cache_dir(root))
             first = rename = self._history_reader.renamed_path(old)
             for _ in range(RENAME_HOPS - 1):
-                if rename is None or rename.new == new:
+                if rename is None or not rename.sure or rename.new == new:
                     break
                 rename = self._history_reader.renamed_path(rename.new)
-            if first is None or rename is None or rename.new != new:
-                return False
+            if first is None or rename is None or (rename.sure and rename.new != new):
+                return None
+            if not rename.sure:
+                said = "moved, and git cannot say where"
             before = f"{first.sha}^"
         if (before, doc) not in self._docs_before:
             text = git_history.show(root, before, f"./{doc}")
             self._docs_before[before, doc] = (text or b"").decode("utf-8", "replace").splitlines()
-        return lines == self._docs_before[before, doc]
+        return said if lines == self._docs_before[before, doc] else None
 
     def once_defined(self, name: str) -> bool:
         """Whether this repository defines ``name`` at ``HEAD`` or its history removed a definition of it:
