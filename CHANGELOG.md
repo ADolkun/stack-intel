@@ -166,6 +166,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A dunder after a value or a name that is no module or class (`self.__init__`, `mypackage.__init__`) no longer resolves to the one class that defines it, so `doc-impact` no longer lists it as changed with that class; the docs check calls it unresolved, and no check can fail where it passed ([#551](https://github.com/ADolkun/stack-intel/issues/551)).
 - `refs` with `at=` finds a file typed through a symbolic link above the repository, and says a file outside the repository is outside it, and `doc_refs` takes such a path too; `refs` said git did not list the one and the name was not written on the other ([#541](https://github.com/ADolkun/stack-intel/issues/541)).
 - A list that opens with `Delete:` or `Removed:` says of each of its paths that it is gone, so one that git shows deleted is no finding, as in a removal sentence. No check can now fail where it passed.
+- The MCP server kept an old route answer after a module the scan reads but does not walk, such as a gitignored generated client, was rewritten or first generated, or a package link was pointed elsewhere ([#515](https://github.com/ADolkun/stack-intel/issues/515)). A first scan of a large frontend takes longer, as what it looks up is now recorded.
+- A `/// <reference>` to an installed type package no longer lets the package change a route answer, which made a machine with `node_modules` and one without answer differently.
 
 ## 0.3.0rc11 - 2026-12-25
 

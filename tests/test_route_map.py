@@ -17005,3 +17005,29 @@ def test_a_helper_that_may_send_more_stays_an_unread_path(
     assert "/a" in [render(u) for c in scan.calls for u in c["urls"]], scan.problems
     helpers = [p for p in scan.kinds("unresolved_frontend_path") if str(p.file).startswith("frontend/lib/use")]
     assert len(helpers) == 1, scan.problems
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        'types="vite/client"',
+        'path="../node_modules/vite/client.d.ts"',
+        'path="../vendor/node_modules/vite/client.d.ts"',
+    ],
+    ids=["types", "path", "path-into-another-folder"],
+)
+def test_an_installed_package_changes_no_answer(scan_tree: Callable[..., Scan], reference: str) -> None:
+    tree = base_tree(
+        **{
+            "app/env.d.ts": f"/// <reference {reference} />\n",
+            "app/use.ts": 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch(VITE_BASE);\n',
+        }
+    )
+    installed = tree | {
+        "node_modules/vite/package.json": '{"name":"vite","version":"1.0.0"}\n',
+        "node_modules/vite/client.d.ts": 'declare const VITE_BASE = "/items";\n',
+        "vendor/node_modules/vite/client.d.ts": 'declare const VITE_BASE = "/items";\n',
+    }
+    without, with_it = scan_tree(tree), scan_tree(installed)
+    assert with_it.calls == without.calls
+    assert [str(p) for p in with_it.problems] == [str(p) for p in without.problems]
