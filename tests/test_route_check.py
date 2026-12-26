@@ -1232,6 +1232,31 @@ def test_an_unread_file_above_a_subfolder_project_fails_nothing(
     assert "the base could not be read: 1 of the files around the project could not be read" in out, out
 
 
+def test_the_base_of_a_subfolder_project_takes_no_scan_another_work_tree_kept(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(repo, ".gitignore", "node_modules\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "shared-config/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    other = tmp_path / "other"
+    _git(repo, "worktree", "add", "-q", str(other))
+    _put(repo, "node_modules/shared-config/base.json", SUFFIXES)
+    _put(other, "node_modules/shared-config/base.json", "{}\n")
+    _put(project, API_FILE, API + 'export const extra = () => fetch("/api/never2");\n')
+    assert _check(project, capsys)[0] == 1
+    _edit(other / "apps" / "one", "frontend/src/client.ts", "/api/items", "/api/gone")
+    code, out = _check(other / "apps" / "one", capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
 PROJECT = "apps/one/frontend"
 LAYOUTS = {
     "a-package-s-own-dependency": (
