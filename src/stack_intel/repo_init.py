@@ -399,7 +399,7 @@ def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_
 
 
 def _has_candidates(row: Row[Any]) -> bool:
-    return isinstance(row.finding, LeftOut) and bool(row.finding.candidates)
+    return isinstance(row.finding, LeftOut) and bool(row.finding.candidates) and not row.finding.unasked
 
 
 def _left_out_step(state: _Run, row: Row[Any], *, written: bool) -> Item:

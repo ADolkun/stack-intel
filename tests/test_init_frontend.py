@@ -468,7 +468,17 @@ def test_a_bun_project_without_a_ui_framework_is_left_out_with_its_reading(isola
     assert finding == LeftOut(
         "web/package.json names no UI framework, so it is not shown to be a frontend",
         (FrontendConfig("web", "web/tsconfig.json", "web/bun.lock", (), PagesConfig()),),
+        unasked=True,
     )
+
+
+def test_no_next_step_asks_for_a_frontend_that_names_no_ui_framework(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = write_bun_shape(isolated / "repo")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert "Choose the frontend" not in capsys.readouterr().out
 
 
 def test_a_bun_project_with_react(isolated: Path) -> None:

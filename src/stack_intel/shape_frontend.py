@@ -565,9 +565,11 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
         return Row(LABEL, Absent(), _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
     configured = survey.existing is not None and survey.existing.frontend is not None
 
-    def left_out(reason: str, choices: tuple[FrontendConfig, ...]) -> tuple[Row[FrontendConfig], None]:
+    def left_out(
+        reason: str, choices: tuple[FrontendConfig, ...], *, unasked: bool = False
+    ) -> tuple[Row[FrontendConfig], None]:
         # A kept [frontend] names the project, so a reading left out is moot.
-        finding = Absent() if configured else LeftOut(reason, choices)
+        finding = Absent() if configured else LeftOut(reason, choices, unasked)
         return Row(LABEL, finding, _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
 
     readings = [_reading(survey, directory) for directory in sorted(owners)]
@@ -589,7 +591,7 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
         return left_out(reading.why_not, reading.choices)
     why_not = _not_the_frontend(survey, reading.directory, manifests)
     if why_not is not None:
-        return left_out(why_not, (reading.config,))
+        return left_out(why_not, (reading.config,), unasked=not _names_ui(survey, reading.directory))
     return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes), lines=tuple(lines)), reading.config
 
 
