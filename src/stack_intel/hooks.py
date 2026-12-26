@@ -80,7 +80,7 @@ import traceback
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel.process_group import KILL_S, end_group
@@ -711,13 +711,19 @@ def _stage(root: Path, paths: Sequence[str]) -> bool:
     """
     from stack_intel import git_history
 
-    if not paths:
-        return True
-    stdin = b"".join(os.fsencode(path) + b"\0" for path in paths)
-    code, _ = git_history.git_bytes(
-        root, "update-index", "--add", "--remove", "--replace", "-z", "--stdin", stdin=stdin
-    )
-    return code == 0
+    # A directory that is now a link holds no tracked file: git refuses a path through it, as `update-index
+    # --add` does for the whole list.
+    linked = {p for p in paths if any((root / parent).is_symlink() for parent in PurePosixPath(p).parents)}
+    for flags, listed in (
+        (("--force-remove",), linked),
+        (("--add", "--remove", "--replace"), [p for p in paths if p not in linked]),
+    ):
+        if listed:
+            stdin = b"".join(os.fsencode(path) + b"\0" for path in listed)
+            code, _ = git_history.git_bytes(root, "update-index", *flags, "-z", "--stdin", stdin=stdin)
+            if code != 0:
+                return False
+    return True
 
 
 def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str], set[str], set[str]]:

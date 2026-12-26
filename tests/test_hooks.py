@@ -1627,6 +1627,27 @@ def test_a_tracked_doc_in_an_ignored_directory_leaves_the_hooks_working(repo: Pa
     assert out["decision"] == "block"
 
 
+@pytest.mark.parametrize("moved_before", [False, True])
+def test_a_directory_moved_behind_a_link_leaves_the_hooks_working(repo: Path, *, moved_before: bool) -> None:
+    _put(repo, "docs/notes/rules.md", "Old.\n")
+    _commit(repo, "notes")
+
+    def move() -> None:
+        (repo / "kept").mkdir()
+        (repo / "docs/notes").rename(repo / "kept/notes")
+        (repo / "docs/notes").symlink_to("../kept/notes")
+
+    if moved_before:
+        move()
+    start(repo)
+    if not moved_before:
+        move()
+    _remove_render_page(repo)
+    out = stop(repo)
+    assert out is not None
+    assert out["decision"] == "block"
+
+
 def _fake_git(monkeypatch: pytest.MonkeyPatch, outcomes: dict[str, Any]) -> list[str]:
     """Make ``git_bytes`` answer the subcommands in ``outcomes`` instead of running them: an exception is
     raised, a float is the seconds to sleep before answering ``(0, b"")``, and anything else is the
