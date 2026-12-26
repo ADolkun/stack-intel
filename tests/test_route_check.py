@@ -1307,6 +1307,14 @@ LAYOUTS = {
         {"packages/shared/base.json": '{"extends": "./dist/base.json"}', "packages/shared/dist/base.json": SUFFIXES},
         [(PROJECT, "shared", "packages/shared")],
     ),
+    "a-config-git-ignores-beside-no-source": (
+        {
+            "packages/shared/base.json": '{"extends": "../gen/dist/base.json"}',
+            "packages/gen/README.md": "Run the build.\n",
+            "packages/gen/dist/base.json": SUFFIXES,
+        },
+        [(PROJECT, "shared", "packages/shared")],
+    ),
     "a-package-in-the-project": (
         {
             "apps/one/packages/shared/base.json": '{"extends": "../../../../config/base.json"}',
@@ -1374,6 +1382,29 @@ def test_a_changed_workspace_config_that_moves_a_call_of_a_subfolder_project_fai
     _target_call(project, "./client")
     _commit(repo, "moved under apps/one")
     _put(repo, f"{package}/base.json", SUFFIXES)
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+def test_a_config_a_subfolder_project_extends_instead_that_moves_a_call_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(repo, "config/ok.json", '{"compilerOptions": {"moduleSuffixes": [".ok", ""]}}\n')
+    _put(repo, "config/plain.json", "{}\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../config/ok.json"}\n')
+    _target_call(project, "./client")
+    (project / "frontend/src/client.native.ts").rename(project / "frontend/src/client.ok.ts")
+    _put(project, "frontend/src/client.ts", 'export const TARGET = "/api/gone";\n')
+    _put(project, "frontend/src/client.ok.ts", 'export const TARGET = "/api/items";\n')
+    _commit(repo, "moved under apps/one")
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../config/plain.json"}\n')
     code, out = _check(project, capsys)
     assert (code, "/api/gone" in out) == (1, True), out
 

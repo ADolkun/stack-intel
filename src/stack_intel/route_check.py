@@ -25,8 +25,8 @@ leaves open. A call that had no route at the base already is silent.
 The base is analysed only when the change could matter and a call at the work
 tree may have lost its route. Its files are written to a scratch repository;
 installed packages are the work tree's, and submodules are not in it. For a project in a subfolder of its git
-repository, the copy is of the whole repository where the change touched a JSON file outside the folder, and
-a call about to be ``new`` is otherwise judged again against such a copy.
+repository, the copy is of the whole repository where the change touched a JSON file, and a call about to be
+``new`` is otherwise judged again against such a copy.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
 ``--base`` revision cannot be read, the analysis failed, or the app or the frontend
@@ -45,7 +45,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
@@ -125,7 +125,7 @@ class _Change:
     """``frontend``: whether the change touched what the frontend is read from. ``added`` are the
     paths it creates, ``touched`` the base's paths it changes, ``submodules`` the ones it moves.
     ``folder`` is where the project is in its git repository, empty at the top; ``around``, whether
-    the change touched a config outside it, such as one the project extends.
+    the change touched a config there, outside the folder or one that may name a config outside it.
     """
 
     frontend: bool
@@ -347,7 +347,7 @@ def analyze(
         return Report(base, notes=tuple(notes), compared=compared, set_aside=set_aside)
     # After a change that touched nothing a call is read from, the calls of the base are the work tree's.
     shared = None if change.frontend or config.require_backend().source == "capture" else scan
-    # A config outside the project's folder is the base's only where the copy holds it; else it is the work tree's.
+    # A config outside the project's folder is read as the base had it only from a copy of the whole repository.
     before = _base_of(runtime, config, base, change, shared, change.folder if change.around else "")
     if isinstance(before, str):
         calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in (*rows, *caught))
@@ -519,8 +519,8 @@ def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
     fields = everywhere.split("\0")[:-1]
     paths = [*(change.path for change in changes), *fields[1::2]]
     folder = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
-    # The frontend follows no source outside its root, so only JSON changes what is read there.
-    around = bool(folder) and any(p.endswith(".json") and not p.startswith(f"{folder}/") for p in fields[1::2])
+    # The frontend imports no source outside its root, so what is outside matters through JSON configs alone.
+    around = bool(folder) and any(path.endswith(".json") for path in fields[1::2])
     touched = frozenset(change.old_path or change.path for change in changes)
     added = tuple(c.path for c in changes if c.status in ("A", "R"))
     roots = [posixpath.normpath(backend.source_dir), *_frontend_roots(config)]
@@ -914,20 +914,27 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     for path, data in contents.items():
         write_inside(top, path, data)
     link_packages(repo_top, top, list(dict.fromkeys([*map(posixpath.dirname, wanted), *directories])))
-    _link_ignored(repo_top, prefix, top)
-    return None
+    return _link_ignored(repo_top, prefix, top)
 
 
-def _link_ignored(repo_top: Path, prefix: str, top: Path) -> None:
-    """Link what git ignores outside ``prefix``, such as a config a workspace package builds."""
+def _link_ignored(repo_top: Path, prefix: str, top: Path) -> str | None:
+    """Link what git ignores outside ``prefix``, such as a config a workspace package builds. Why it could not
+    be listed, else None.
+    """
     listing = ("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
-    for entry in (git_history.run_git(repo_top, *listing) or "").split("\0"):
+    listed = git_history.run_git(repo_top, *listing)
+    if listed is None:
+        return "git could not list the ignored files around the project"
+    for entry in listed.split("\0"):
         path = entry.rstrip("/")
         if not path or path.startswith(f"{prefix}/") or "node_modules" in path.split("/"):
             continue
         link = top / path
+        with suppress(OSError):
+            link.parent.mkdir(parents=True, exist_ok=True)
         if link.parent.is_dir() and not link.exists():
             link.symlink_to(repo_top / path, target_is_directory=entry.endswith("/"))
+    return None
 
 
 def _whole_copy(
