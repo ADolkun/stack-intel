@@ -9706,7 +9706,15 @@ class RoutesAnalyzer {
     let value = written.right;
     while (assigns(value) && named(value.left)) value = value.right;
     if (!member && !ts.isObjectLiteralExpression(value)) return false;
-    while (assigns(written.parent) && written.parent.right === written && named(written.parent.left)) written = written.parent;
+    // So does each own export of a chain of placeholders, `exports.a = exports.b = void 0`.
+    let given = value;
+    while (assigns(given)) given = given.right;
+    const chains = (target) => {
+      if (named(target)) return true;
+      const read = ts.isVoidExpression(given) && this.accessPath(target);
+      return Boolean(read) && this.ownExportPath(read)?.length === 1;
+    };
+    while (assigns(written.parent) && written.parent.right === written && chains(written.parent.left)) written = written.parent;
     return this.isDiscarded(written);
   }
 

@@ -11516,6 +11516,7 @@ def test_a_literal_default_of_the_files_own_function_is_quiet_where_it_shares_a_
         "exports.__esModule = true;\nexports.send = send;",
         "module.exports = { a: 1 };\nmodule.exports.send = send;",
         "exports.send = void 0;\nexports.send = send;",
+        "exports.other = exports.send = void 0;\nexports.send = send;\nexports.other = 1;",
     ],
 )
 def test_a_file_that_only_writes_its_exports_is_quiet(scan_tree: Callable[..., Scan], api: str) -> None:
