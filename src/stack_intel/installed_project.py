@@ -86,14 +86,14 @@ class Env:
     project: str | None = None
     bin: str | None = None
     on_path: bool = True
-    # ``why`` is only a RUN init cannot read, beside an install it can: nothing else would give another module.
-    only_unread: bool = False
+    # The root a readable install gives, when ``why`` is only a step init cannot read beside it.
+    unread_root: str | None = None
 
 
 def refused(env: Env | None, why: str) -> Env | None:
-    if env is None or (env.why is not None and not env.only_unread):
+    if env is None or (env.why is not None and env.unread_root is None):
         return env
-    return replace(env, root=None, why=why, only_unread=False)
+    return replace(env, root=None, why=why, unread_root=None)
 
 
 def dotted(data: object, path: str) -> object:

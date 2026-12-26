@@ -925,14 +925,14 @@ def _only_file(files: _Files, ref: RunRef) -> str | None:
 
 
 def _can_only_run(ref: RunRef, reading: _Reading, files: _Files) -> bool:
-    """Whether ``ref`` is a server command whose image only has a step init cannot read, naming this reading's module
-    when no other file of the repository can be that module.
+    """Whether ``ref`` is a server command whose image installs this reading's root and only has a step init cannot
+    read beside it, naming its module when no other file of the repository can be that module.
     """
     return (
         ref.kind == "command"
         and ref.evidence
-        and ref.only_unread
-        and _at_or_above(_parent(ref.file), _root_dir(reading.config))
+        and ref.unread_root == _root_dir(reading.config)
+        and _at_or_above(_parent(ref.file), ref.unread_root)
         and _names(ref, reading)
         and _only_file(files, ref) == reading.file
     )

@@ -1568,11 +1568,41 @@ def test_an_unread_image_elsewhere_proves_nothing(isolated: Path, where: str) ->
     left_out(repo)
 
 
+def test_a_build_argument_that_picks_another_project_is_not_a_readable_install(isolated: Path) -> None:
+    dockerfile = (BUILDER + RUNTIME).replace("RUN uv sync", "ARG UV_PROJECT=stub\nRUN uv sync", 1)
+    finding, notes = left_out(venv_image(isolated / "repo", dockerfile))
+    assert "in a way init cannot read" in " ".join((finding.reason, *notes)), finding.reason
+
+
+@pytest.mark.parametrize("stub", [False, True], ids=["no-stub", "stub"])
+def test_an_unread_step_beside_the_install_of_another_project_proves_nothing(isolated: Path, *, stub: bool) -> None:
+    copied = "COPY stub/ ./pkg/\n" if stub else ""
+    dockerfile = with_an_unread_step(BUILDER + RUNTIME).replace('CMD ["uvicorn"', f'{copied}CMD ["uvicorn"')
+    project = HATCHLING + '[project]\nname = "{}"\nversion = "0.1.0"\n'
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            "src/core/__init__.py": "",
+            "pyproject.toml": project.format("core"),
+            "uv.lock": FASTAPI_LOCK,
+            "backend/src/pkg/__init__.py": "",
+            "backend/src/pkg/main.py": SERVED_APP,
+            "backend/pyproject.toml": project.format("pkg"),
+            "backend/uv.lock": FASTAPI_LOCK,
+            "stub/__init__.py": "",
+            "Dockerfile": dockerfile,
+        },
+    )
+    left_out(repo)
+
+
 @pytest.mark.parametrize("unread", [False, True], ids=["read", "unread-step"])
 @pytest.mark.parametrize(("dockerfile", "reason"), VENV_LEFT_OUT.values(), ids=VENV_LEFT_OUT.keys())
 def test_an_image_whose_venv_may_not_give_the_command_its_package_is_left_out(
     isolated: Path, dockerfile: str, reason: str, *, unread: bool
 ) -> None:
+    # With no readable install to judge, the unread step is the reason.
+    unjudged = unread and dockerfile in [VENV_LEFT_OUT[key][0] for key in ("dependencies-only", "the-whole-workdir")]
     dockerfile = with_an_unread_step(dockerfile) if unread else dockerfile
     extra = {"stub/__init__.py": ""}
     if "compose" in reason:
@@ -1581,9 +1611,8 @@ def test_an_image_whose_venv_may_not_give_the_command_its_package_is_left_out(
         )
     repo = venv_image(isolated / "repo", dockerfile, **extra)
     finding, notes = left_out(repo)
-    # The unread step may leave no install to judge, which is then the reason.
     said = " ".join((finding.reason, *notes))
-    assert reason in said or (unread and "in a way init cannot read" in said), finding.reason
+    assert ("in a way init cannot read" if unjudged else reason) in said, finding.reason
     assert finding.candidates == (config("src", "pkg.main:app", "pkg", "uv.lock"),)
 
 

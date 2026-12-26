@@ -32,6 +32,10 @@ from stack_intel.shell_words import (
 )
 
 
+def _unread_uv(key: str) -> bool:
+    return key.startswith("UV_") and key not in _UV_ENV
+
+
 class Install(NamedTuple):
     """A ``RUN`` that installs the project WORKDIR holds (``project``, None when that cannot be told) into the
     venv at ``venv`` (None when that cannot be told).
@@ -114,7 +118,7 @@ class Image:
         self.stage_copies: list[tuple[str, str, str]] = []  # COPY --from: (stage or image, source, destination)
         self.env: dict[str, str] = {}
         self.env_unread = False  # an ENV or ARG that may set what an install or an import reads
-        self.path_unread = False  # one of them may set what a command or an import finds
+        self.path_unread = False  # one of them may set what is installed, or what a command or an import finds
         self.installs: list[Install | None] = []  # None: a RUN that installs in a way init cannot read
         self.adds: list[tuple[list[str], str]] = []  # each local ADD: its sources and destination
         self._rules: dict[str, list[re.Pattern[str] | None]] = {}  # the ignore rules of each build context
@@ -186,7 +190,7 @@ class Image:
             if arg:
                 # A build argument is in the environment of every RUN after it, with a value init cannot see.
                 self.env_unread = self.env_unread or key.startswith("UV_") or key in ("PATH", "PYTHONPATH")
-                self.path_unread = self.path_unread or key in ("PATH", "PYTHONPATH")
+                self.path_unread = self.path_unread or key in ("PATH", "PYTHONPATH") or _unread_uv(key)
             else:
                 self.env[key] = word.partition("=")[2]
 
@@ -270,7 +274,7 @@ class Image:
                 return [None]
             flags.add(option)
             at += 1 + (values if not equals else 0)
-        if any(key.startswith("UV_") and key not in _UV_ENV for key in env) or "$" in self.workdir:
+        if any(map(_unread_uv, env)) or "$" in self.workdir:
             return [None]
         venv = env.get("UV_PROJECT_ENVIRONMENT", ".venv")
         editable = "--no-editable" not in flags and env.get("UV_NO_EDITABLE", "").lower() not in _TRUE
@@ -334,7 +338,7 @@ class Image:
         project = next(install.project for install in reversed(stage.installs) if install and install.venv == venv)
         root, why = installed_root(checkout, project or "", self._lands)
         if why is None and (None in stage.installs or stage.env_unread or self.env_unread):
-            return replace(env, why=_UNREAD, only_unread=True)
+            return replace(env, why=_UNREAD, unread_root=root)
         return replace(env, root=root, why=why)
 
     def _not_installed(self, stage: Image, venv: str) -> str | None:
