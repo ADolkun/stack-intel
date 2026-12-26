@@ -1455,7 +1455,7 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     reason, notes = left_out_clients(repo)
     assert reason.startswith("a function passes its parameter to a client in a way no client config expresses")
     assert notes == (
-        # `add` hands `apiPost` its URL, listed beside the request that reads it from no one.
+        # `fetch(url)` in `apiPost` counts too, now that `add`'s `/items` is followed to it.
         "Found fetch in web/src/api.ts:2, 2 calls of its own; add it too",
         (
             "Found apiPost in web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "

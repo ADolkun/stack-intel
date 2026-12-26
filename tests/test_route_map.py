@@ -7064,6 +7064,11 @@ _CLIENT_DECLARATIONS = {
         _AT_A_PATH,
     ),
     "options-of-another-function": (_OPTIONS + "export const api = request;", "options", _IN_OPTIONS),
+    "a-callable-instance": (
+        "export const api = ({ url, ...init }: RequestInit & { url: string }) => fetch(url, init);",
+        "instance",
+        _IN_OPTIONS,
+    ),
 }
 
 
@@ -7071,18 +7076,18 @@ _CLIENT_DECLARATIONS = {
 def test_a_configured_clients_own_request_is_not_listed_again_at_its_callers(
     scan_tree: Callable[..., Scan], module: str, kind: str, call: str
 ) -> None:
-    client = (
-        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0, init_arg=1)
-        if kind == "call"
-        else ClientSpec(
+    client = {
+        "call": ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0, init_arg=1),
+        "options": ClientSpec(
             kind="options",
             module="frontend/lib/api.ts",
             export="api",
             options_arg=0,
             url_property="url",
             method_property="method",
-        )
-    )
+        ),
+        "instance": ClientSpec(kind="instance", module="frontend/lib/api.ts", export="api"),
+    }[kind]
     tree = {
         "tsconfig.json": TSCONFIG,
         "lib/api.ts": module + "\n",
