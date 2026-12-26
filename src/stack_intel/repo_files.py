@@ -24,7 +24,6 @@ import contextvars
 import dataclasses
 import os
 import posixpath
-import subprocess
 import threading
 import warnings
 from collections import deque
@@ -37,16 +36,15 @@ from types import MappingProxyType
 from typing import NamedTuple, cast
 
 from stack_intel.code_paths import (
-    GIT_CREATIONFLAGS,
     GIT_ERRORS,
     GIT_TIMEOUT_S,
     PARSE_ERRORS,
     SKIP_DIRS,
     decode_python,
     directories_of,
-    git_environment,
     is_under,
     parse_python,
+    spawn_git,
 )
 from stack_intel.doc_rules import STAGE
 from stack_intel.file_reads import one_root_resolution, read_regular_file
@@ -100,17 +98,8 @@ def _run_git(cwd: Path, command: str, stdin: bytes | None = None, ok: tuple[int,
     """
     argv = _GIT_COMMANDS[command]
     try:
-        out = subprocess.run(
-            list(argv),
-            cwd=str(cwd),
-            # `_RECURSE_STAGED_UNSUPPORTED` is matched in git's stderr, which a localized git translates.
-            env=git_environment(),
-            input=stdin,
-            capture_output=True,
-            timeout=GIT_TIMEOUT_S,
-            check=False,
-            creationflags=GIT_CREATIONFLAGS,
-        )
+        # `git_environment` keeps the English that `_RECURSE_STAGED_UNSUPPORTED` is matched in.
+        out = spawn_git(cwd, *argv[1:], stdin=stdin, timeout=GIT_TIMEOUT_S)
     except GIT_ERRORS as exc:
         raise RepoFilesError(argv, f"{type(exc).__name__}: {exc}") from exc
     if out.returncode not in ok:
