@@ -1,8 +1,9 @@
 # https://github.com/AlbanAndrieu/nabla-site-alban at f6a532842d0fc8dc01371ff419a9bd95341e94e9
 
-[route rows: 24]
+[route rows: 30]
 app/[locale]/account/AccountClient.tsx:23 GET /api/auth/session (fetch)
 app/[locale]/account/AccountClient.tsx:79 POST /api/auth/logout?locale={useLocale()} (fetch)
+app/[locale]/architecture/ArchitecturePrivateViews.tsx:96 GET /api/homelab-catalog-v2 (fetch)
 app/[locale]/architecture/useArchitectureHealthPolling.ts:84 UNKNOWN /api/homelab-health-v2 (fetch)
 app/[locale]/architecture/useArchitectureHealthPolling.ts:89 UNKNOWN /api/homelab-health (fetch)
 app/[locale]/architecture/useArchitectureLiveData.ts:35 GET /api/homelab-catalog-v2 (fetch)
@@ -14,6 +15,8 @@ app/components/homelab/HomelabOperationalEvidence.tsx:52 GET /api/homelab-observ
 app/components/homelab/HomelabOperationsDisclosure.tsx:63 GET /api/homelab-health (fetch)
 app/components/homelab/HomelabOperationsDisclosure.tsx:68 GET /api/homelab-catalog-v2 (fetch)
 app/components/homelab/homelabHealthFetchers.ts:45 GET /api/homelab-catalog-v2 (fetch)
+app/components/homelab/homelabHealthFetchers.ts:88 GET /api/homelab-health (fetch)
+app/components/homelab/homelabHealthFetchers.ts:88 GET /api/homelab-probes (fetch)
 app/components/homelab/useHomelabAccess.ts:24 GET /api/homelab-access (fetch)
 app/components/homelab/useHomelabHealth.ts:226 GET /api/homelab-health-v2 (fetch)
 app/components/homelab/useHomelabHealth.ts:274 GET /api/homelab-health-v2 (fetch)
@@ -25,8 +28,11 @@ components/ciso/ThreatFeed.tsx:40 GET /ciso-rss-feeds.json (fetch)
 components/support/SupportChat.tsx:145 POST /api/support-chat (fetch)
 components/support/SupportChat.tsx:204 POST /api/support-feedback (fetch)
 components/support/SupportHumanForm.tsx:48 POST /api/support-contact (fetch)
+lib/homelabTroubleshootingClient.ts:23 GET /api/homelab-catalog-v2 (fetch)
+lib/homelabTroubleshootingClient.ts:23 GET /api/homelab-diagnostics (fetch)
+lib/homelabTroubleshootingClient.ts:23 GET /api/homelab-health (fetch)
 
-[route diagnostics: 31]
+[route diagnostics: 32]
 app/[locale]/architecture/ArchitecturePrivateViews.tsx:96 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(url, { cache: "no-store", signal: boundedHomelabSignal(signal), headers: { Accept: "application/json" }, })
 app/api/support-chat/route.ts:60 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${backend.url}/api/chat/completions`, { method: "POST", headers: backend.headers, body: JSON.stringify({ model: backend.model, messages: [ { role: "system", content: supportLanguageHint(guarded.value.locale), }, ...guarded.value.messages, ],
 app/api/support-contact/route.ts:28 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(webhook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: buildSlackText(guarded.value), // Visitor-supplied URLs must not make Slack fetch them. unfurl_links: false, unfurl_media: false, }), cache: "no-store", re
@@ -54,6 +60,7 @@ lib/siteHealthV2Server.ts:19 unresolved_frontend_path fetch call not matched: th
 lib/siteOidc.ts:68 unparsed_frontend_callsite fetch call not matched: what is called may be `fetch` or something else, so whether this is its request is unknown (fetch_uncertain): fetchImpl(`${cfg.issuer}${OIDC_PATH}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json", }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: cfg.redirectUri, client_
 lib/stripeEventLedger.ts:34 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch( `${url.replace(/\/+$/, "")}/rest/v1/stripe_webhook_events?on_conflict=id`, { method: "POST", headers, body: JSON.stringify(row), cache: "no-store", signal: AbortSignal.timeout(5000), }, )
 scripts/diagnose-homelab-429.mjs:35 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(url, { method: "GET", headers, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(12_000), })
+scripts/diagnose-homelab-429.mjs:35 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch(url, { method: "GET", headers, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(12_000), })
 scripts/finops/vercel-public-smoke.mjs:42 unparsed_frontend_callsite fetch call not matched: what is called may be `fetch` or something else, so whether this is its request is unknown (fetch_uncertain): request(`${spec.origin}${path}`, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000), headers: { "User-Agent": "nabla-vercel-smoke/1.0" }, })
 scripts/post-deploy-smoke.mjs:139 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(target, { redirect: "manual", headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), })
 scripts/translate-with-libretranslate.mjs:38 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q: text, source: "en", target: "fr", format: "text", api_key: apiKey, }), })
