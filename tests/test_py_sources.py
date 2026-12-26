@@ -962,6 +962,31 @@ def test_only_an_alias_that_reaches_the_module_joins_a_module_name(tmp_path: Pat
     assert scope.mutated("COMMON", None) is changed
 
 
+_THROUGH_A_LOCAL = {
+    "local to global": "def f():\n    global _active\n    chosen = settings\n    _active = chosen\n",
+    "outer local to global": (
+        "def f():\n    chosen = settings\n    def g():\n        global _active\n        _active = chosen\n"
+    ),
+    "class body reading a local": "def f():\n    x = settings\n    class C:\n        _active = x\n",
+    "nonlocal closure": (
+        "def f(new=None):\n    _active = settings\n    def move():\n        nonlocal _active\n"
+        "        if new:\n            _active = new\n        _active.PREFIX = '/v2'\n"
+    ),
+    "nonlocal with a lambda": (
+        "def f():\n    _active = settings\n    def move():\n        nonlocal _active\n"
+        "        return lambda: setattr(_active, 'PREFIX', '/v2')\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("body", _THROUGH_A_LOCAL.values(), ids=_THROUGH_A_LOCAL)
+def test_a_change_that_reaches_the_module_through_a_local_is_found(tmp_path: Path, body: str) -> None:
+    change = "" if "PREFIX" in body else "_active.PREFIX = '/v2'\n"
+    scope = scope_of(tmp_path, f"settings = object()\n_active = None\n{body}{change}")
+
+    assert scope.mutated("settings", None)
+
+
 # A walk that does not end takes the machine's memory, so each runs where it can be ended.
 _RECEIVERS = """
 import ast, json, os, resource, sys, threading, time

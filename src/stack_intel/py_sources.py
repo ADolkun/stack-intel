@@ -1448,18 +1448,18 @@ def _set_attribute(node: ast.AST, shadowed: frozenset[str]) -> tuple[str, tuple[
 
 def _module_aliases(tree: ast.Module) -> list[tuple[str, tuple[str, tuple[str, ...]]]]:
     """``(name, (root, attributes))`` for each ``name = root.attr`` (or
-    ``name = root``) of the module or of a class body: both then hold the same
-    object, so a change in place through one is a change through the other. In a
-    function only a name it declares ``global`` counts: a local one is not the
-    module's name spelled alike.
+    ``name = root``): both then hold the same object, so a change in place
+    through one is a change through the other. A function's local name that
+    nothing passes on (``_passed_on``) is left out: no change under it reaches
+    the module, and it would join the module's name spelled alike.
     """
     out: list[tuple[str, tuple[str, tuple[str, ...]]]] = []
-    # (node, the names it may bind as module ones; None for every name)
+    # (node, the names whose aliases count there; None for every name)
     todo: deque[tuple[ast.AST, set[str] | None]] = deque([(tree, None)])
     while todo:
         node, declared = todo.popleft()
         if isinstance(node, FunctionNode):
-            declared = _function_locals(node)[1]
+            declared = _function_locals(node)[1] | _passed_on(node)
         elif isinstance(node, ast.ClassDef):
             declared = None
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
@@ -1473,6 +1473,21 @@ def _module_aliases(tree: ast.Module) -> list[tuple[str, tuple[str, tuple[str, .
                 )
         todo.extend((child, declared) for child in ast.iter_child_nodes(node))
     return out
+
+
+def _passed_on(fn: FunctionNode) -> set[str]:
+    """Names that, within ``fn``, a further alias reads (``x = name``), or a ``nonlocal``
+    declares, through which a change of a local counts.
+    """
+    names: set[str] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Nonlocal):
+            names.update(node.names)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
+            source = _receiver(node.value)
+            if source is not None:
+                names.add(source[0])
+    return names
 
 
 def _alias_classes(
