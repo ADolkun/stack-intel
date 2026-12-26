@@ -34,7 +34,9 @@ def _without_titles(value: object) -> object:
 def test_the_tool_list_equals_the_snapshot_taken_before_the_answers_moved() -> None:
     tools = asyncio.run(mcp_server.mcp.list_tools())
     listed = [{"name": t.name, "description": t.description, "inputSchema": t.input_schema} for t in tools]
-    assert _without_titles(listed) == _without_titles(json.loads(TOOLS_LIST.read_text(encoding="utf-8")))
+    held = json.loads(TOOLS_LIST.read_text(encoding="utf-8"))
+    # As text, so that the order of parameters and a `false` turned `0` still count.
+    assert json.dumps(_without_titles(listed)) == json.dumps(_without_titles(held))
 
 
 def test_only_a_title_annotation_is_left_out_of_the_tool_list_comparison() -> None:
