@@ -34,8 +34,6 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- The MCP server kept an old route answer after a module the scan reads but does not walk, such as a gitignored generated client, was rewritten or first generated, or a package link was pointed elsewhere ([#515](https://github.com/ADolkun/stack-intel/issues/515)). A first scan of a large frontend takes longer, as what it looks up is now recorded.
-- A `/// <reference>` to an installed type package no longer lets the package change a route answer, which made a machine with `node_modules` and one without answer differently.
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
@@ -168,6 +166,12 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A route handler moved into a file that already stood outside the backend package, behind a router the analysis does not read, and declared there with its method and the end of its path, is no longer listed broken by `doc-impact` or failed by `route-check`, which now says the route is not proven gone ([#553](https://github.com/ADolkun/stack-intel/issues/553)).
 - A dunder after a value or a name that is no module or class (`self.__init__`, `mypackage.__init__`) no longer resolves to the one class that defines it, so `doc-impact` no longer lists it as changed with that class; the docs check calls it unresolved, and no check can fail where it passed ([#551](https://github.com/ADolkun/stack-intel/issues/551)).
 - `refs` with `at=` finds a file typed through a symbolic link above the repository, and says a file outside the repository is outside it, and `doc_refs` takes such a path too; `refs` said git did not list the one and the name was not written on the other ([#541](https://github.com/ADolkun/stack-intel/issues/541)).
+- A list that opens with `Delete:` or `Removed:` says of each of its paths that it is gone, so one that git shows deleted is no finding, as in a removal sentence. No check can now fail where it passed.
+- The MCP server kept an old route answer after a module the scan reads but does not walk, such as a gitignored generated client, was rewritten or first generated, or a package link was pointed elsewhere ([#515](https://github.com/ADolkun/stack-intel/issues/515)). A first scan of a large frontend takes longer, as what it looks up is now recorded.
+- A `/// <reference>` to an installed type package no longer lets the package change a route answer, which made a machine with `node_modules` and one without answer differently.
+- A lone surrogate in a UTF-16 config file or in a module name such as `"\ud800"` no longer loses the whole route scan or fails `refs`, nor does a class member named with one, and `verify declaration-oracle` no longer reports a name that holds one as found by the oracle alone ([#544](https://github.com/ADolkun/stack-intel/issues/544)).
+- `doc-impact` lists a doc that names a removed or redeclared route whose path has no word to search by, such as `GET /` or `GET /{id}`, when the doc does not name its handler, and a doc naming such a route whose handler the change edited. **`--fail-on-broken` can now fail where it passed** ([#533](https://github.com/ADolkun/stack-intel/issues/533)).
+- `doc-impact` lists as changed a mention of a tracked file, in an ignored or wholly removed directory, that the change deleted or moved; it listed nothing, as the docs check passes such a mention. It never fails `--fail-on-broken` ([#546](https://github.com/ADolkun/stack-intel/issues/546)).
 
 ## 0.3.0rc11 - 2026-12-25
 
