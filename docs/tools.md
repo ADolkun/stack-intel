@@ -257,7 +257,7 @@ The first line names the definition the answer is about: with `at` on a line of 
 | `other definitions: N sites of another …` | belongs to another definition of the same name (a nested function that shadows it, a module of the same name, a definition outside the repository), named with its count, then the sites |
 | `not proven: N strings mention …` | a string literal that holds the name: `getattr(module, "name")`, `mock.patch.object(module, "name")`, `__all__` |
 | `not checked: N sites in F files with a syntax error` | every whole-word match in a file that does not parse on the running Python; such a file's sites are never proven, whatever the engine says |
-| `not checked: N sites in F files not in UTF-8` | the file declares another encoding or holds bytes that are not UTF-8, which the engine does not read |
+| `not checked: N sites in F files not in UTF-8` | the file holds bytes that are not UTF-8, or declares an encoding that reads them otherwise, which the engine does not read |
 | `not checked: N sites in F files that are symbolic links` | every whole-word match in a tracked symbolic link to a Python file; the engine may list the file under either path |
 | `not checked: N sites in F files that are notebooks` | every whole-word match in the JSON of a tracked `.ipynb`; the line is that of the JSON file |
 | `not checked: N files could not be read: …` | a listed file that could not be opened, so nobody knows whether it spells the name |
