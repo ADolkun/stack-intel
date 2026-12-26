@@ -173,12 +173,43 @@ def _ambiguity_note(result: doc_queries.DocRefs) -> list[str]:
 def _doc_refs_mentions(result: doc_queries.DocRefs, budget: int | None) -> list[str]:
     rows = result.mentions
     assert rows is not None
+    narrowed = f"{result.mention_kind} " if result.mention_kind else ""
     if not rows.total:
+        if narrowed:
+            return [f"No {narrowed}mention of {result.query_text}; kind left the other kinds out."]
         return [f"No doc mentions {result.query_text}."]
+    if result.symbol_docs is not None and result.symbol_docs.total:
+        return _doc_refs_file(result, rows, result.symbol_docs, budget)
     shown = fit_rows([_doc_ref_line(row) for row in rows.items], budget)
-    lines = [f"{rows.total} mention(s) of {result.query_text} in {result.doc_count} doc(s):", *shown]
+    lines = [f"{rows.total} {narrowed}mention(s) of {result.query_text} in {result.doc_count} doc(s):", *shown]
     if len(shown) < rows.total:
         lines.append(omitted_note(len(shown), rows.total, "mentions", "  ", narrow_with=_NARROW))
+    return lines
+
+
+def _doc_refs_file(
+    result: doc_queries.DocRefs,
+    rows: Page[doc_queries.MentionRow],
+    symbols: Page[doc_queries.SymbolDocRow],
+    budget: int | None,
+) -> list[str]:
+    """The mentions of the file and its routes as rows, those of its symbols as a count per doc."""
+    total = rows.total - result.symbol_count
+    own = [row for row in rows.items if row["kind"] != "symbol"]
+    entries = [f"  {row['file']}  {row['count']}, first at line {row['line']}" for row in symbols.items]
+    # The counts keep their room, a quarter of the reply at most; the file's rows have the rest.
+    held = 0 if budget is None else min(budget // 4, sum(len(entry) + 1 for entry in entries))
+    lines = [f"No doc names {result.query_text} or a route in it."]
+    if total:
+        shown = fit_rows([_doc_ref_line(row) for row in own], budget, held)
+        lines = [f"{total} mention(s) of {result.query_text} or a route in it:", *shown]
+        if len(shown) < total:
+            lines.append(omitted_note(len(shown), total, "mentions", "  ", narrow_with=_NARROW))
+    lines += ["", "Mentions of its symbols, by doc (kind='symbol' lists them):"]
+    counts = fit_rows(entries, budget, sum(len(line) + 1 for line in lines))
+    lines += counts
+    if len(counts) < symbols.total:
+        lines.append(omitted_note(len(counts), symbols.total, "docs", "  ", narrow_with=_NARROW))
     return lines
 
 
@@ -215,13 +246,16 @@ def doc_refs(result: doc_queries.DocRefs, *, budget: int | None = None) -> Body:
         lines = [
             *_doc_refs_definitions(result, budget),
             *_ambiguity_note(result),
-            *_doc_refs_mentions(result, budget // 2 if budget else budget),
+            # A file query lists no definitions, so its mentions have the whole reply.
+            *_doc_refs_mentions(result, budget if result.kind == "file" or not budget else budget // 2),
         ]
     payload: dict[str, Any] = {
         "query": {"kind": result.kind, "value": result.value, "method": result.method},
         **_page_fields("definition", result.definitions),
         **_page_fields("mention", result.mentions),
         "doc_count": result.doc_count,
+        "mention_kind": result.mention_kind,
+        **_page_fields("symbol_doc", result.symbol_docs),
         **_page_fields("link", result.links),
         **_page_fields("reference", result.references),
         **_page_fields("inbound", result.inbound, plural="inbound"),
@@ -231,7 +265,14 @@ def doc_refs(result: doc_queries.DocRefs, *, budget: int | None = None) -> Body:
         "ambiguous": result.ambiguous,
         "owners": result.owners,
     }
-    pages = (result.definitions, result.mentions, result.links, result.references, result.inbound)
+    pages = (
+        result.definitions,
+        result.mentions,
+        result.symbol_docs,
+        result.links,
+        result.references,
+        result.inbound,
+    )
     payload["omitted"] = sum(p.omitted for p in pages if p is not None)
     # Most of a lookup's limitations are the docs check's own, which
     # status does not list.

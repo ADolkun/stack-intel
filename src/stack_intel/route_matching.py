@@ -15,9 +15,9 @@ segment comparison carries a confidence:
 Dispatch order decides between routes: an exact match that holds for every value
 the holes can take (no ``int``/``float``/``uuid`` convertor under a hole)
 shadows every later route, because Starlette always dispatches to it first. A
-possible match never shadows. A ``{name:path}`` segment absorbs one or more
-frontend segments and the backend segments after it must match the end of the
-URL.
+possible match never shadows. A segment with a ``{name:path}`` param, alone or
+with more beside it, absorbs one or more frontend segments, and every other
+backend segment takes one.
 
 A hole glued to text before it in its segment (`/articles${suffix}/files`,
 the ``m`` of ``${y}-${m}``) may be empty or hold ``/``, as a glued last hole
@@ -50,7 +50,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cache
 from typing import cast
 
 from stack_intel.backend_model import UNRESOLVED_PATH_PART, LiveRoute
@@ -67,6 +68,11 @@ CONVERTOR_REGEX = {
 }
 # A convertor Starlette does not know fails at registration, so the route can never match.
 _NEVER = "(?!)"
+# The Starlette versions that changed what a path matches (`compile_path` there): from the first a `uuid` may be
+# uppercase or undashed, from the second `{x}-{y}` no longer lets `y` hold a "-". An era counts those a version has.
+_CHANGES = ((0, 43, 0), (1, 11, 2))
+_WIDE_UUID_ERA, _GUARDED_ERA = 1, 2
+_WIDE_UUID = "[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
 
 EXACT: Confidence = "exact"
 POSSIBLE: Confidence = "possible"
@@ -220,28 +226,51 @@ class CompiledRoute:
     has_path_param: bool
 
 
-def _param_regex(convertor: str | None) -> str:
+def _param_regex(convertor: str | None, era: int) -> str:
+    if convertor == "uuid" and era >= _WIDE_UUID_ERA:
+        return _WIDE_UUID
     return CONVERTOR_REGEX.get(convertor or "str", _NEVER)
 
 
-def _compile_segment(text: str) -> BackendSegment:
+def _pattern(path: str, *, era: int) -> str:
+    """Starlette's regex of ``path`` in ``era``. A guarded one keeps a ``str`` or ``path`` param that follows
+    another from running over the text between them.
+    """
+    guarded = era >= _GUARDED_ERA
+    pieces: list[str] = []
+    last = 0
+    in_segment = after_path = False
+    for m in PARAM_RE.finditer(path):
+        literal = path[last : m.start()]
+        if "/" in literal:
+            in_segment = False
+        regex = convertor = _param_regex(m.group(2), era)
+        if guarded and in_segment and convertor == CONVERTOR_REGEX["str"]:
+            regex = f"(?:(?!{re.escape(literal)})[^/])+" if literal else "[^/]"
+        elif guarded and after_path and convertor == CONVERTOR_REGEX["path"]:
+            regex = f"(?:(?!{re.escape(literal)}).)*" if literal else ""
+        pieces.append(f"{re.escape(literal)}(?:{regex})")
+        in_segment = convertor in (CONVERTOR_REGEX["str"], CONVERTOR_REGEX["path"])
+        after_path = convertor == CONVERTOR_REGEX["path"]
+        last = m.end()
+    pieces.append(re.escape(path[last:]))
+    return "".join(pieces)
+
+
+def _compile_segment(text: str, *, era: int) -> BackendSegment:
     params = list(PARAM_RE.finditer(text))
     if not params:
         return BackendSegment(text, "literal", re.compile(re.escape(text)), None, (text,))
-    pieces: list[str] = []
     shape: list[str | None] = []
     last = 0
     for m in params:
         if m.start() > last:
-            pieces.append(re.escape(text[last : m.start()]))
             shape.append(text[last : m.start()])
-        pieces.append(f"(?:{_param_regex(m.group(2))})")
         shape.append(None)
         last = m.end()
     if last < len(text):
-        pieces.append(re.escape(text[last:]))
         shape.append(text[last:])
-    regex = re.compile("".join(pieces))
+    regex = re.compile(_pattern(text, era=era))
     total = all((m.group(2) or "str") in _TOTAL_CONVERTORS for m in params)
     if any(m.group(2) == "path" for m in params):
         return BackendSegment(text, "path", regex, "path", tuple(shape), total)
@@ -250,28 +279,50 @@ def _compile_segment(text: str) -> BackendSegment:
     return BackendSegment(text, "mixed", regex, None, tuple(shape), total)
 
 
-def compile_path(path: str) -> re.Pattern[str]:
-    """Starlette's path regex: each param replaced by its convertor's regex."""
-    pieces: list[str] = []
-    last = 0
-    for m in PARAM_RE.finditer(path):
-        pieces.append(re.escape(path[last : m.start()]))
-        pieces.append(f"(?:{_param_regex(m.group(2))})")
-        last = m.end()
-    pieces.append(re.escape(path[last:]))
-    return re.compile("".join(pieces))
+def compile_path(path: str, *, era: int = _WIDE_UUID_ERA) -> re.Pattern[str]:
+    """Starlette's path regex: each param replaced by its convertor's regex (``_pattern``)."""
+    return re.compile(_pattern(path, era=era))
 
 
-def compile_backend(routes: Iterable[LiveRoute], *, redirect_slashes: bool) -> CompiledRoutes:
-    """Compile live routes for matching, kept in dispatch order."""
+def _eras(versions: Sequence[str]) -> tuple[int, int]:
+    """The oldest and newest era the Starlette ``versions`` may run; every one where they say nothing."""
+    every = {0, len(_CHANGES)}
+    eras: set[int] = set()
+    for version in versions:
+        numbers = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\.post\d+)?", version)
+        if numbers is None:
+            eras |= every
+        else:
+            release = tuple(int(n) for n in numbers.groups())
+            eras.add(sum(release >= change for change in _CHANGES))
+    eras = eras or every
+    return min(eras), max(eras)
+
+
+def compile_backend(
+    routes: Iterable[LiveRoute], *, redirect_slashes: bool, starlette: Sequence[str] = ()
+) -> CompiledRoutes:
+    """Compile live routes for matching, kept in dispatch order, as the ``starlette`` versions match them; where
+    they do not say one way, as the oldest and the newest they may be, where those differ.
+    """
+    ordered = sorted(routes, key=lambda r: r.order)
+    oldest, newest = _eras(starlette)
+    one = _compile(ordered, redirect_slashes=redirect_slashes, era=oldest)
+    if all(
+        compile_path(r.path, era=newest).pattern == c.regex.pattern for r, c in zip(ordered, one.routes, strict=True)
+    ):
+        return one
+    return replace(one, other=_compile(ordered, redirect_slashes=redirect_slashes, era=newest))
+
+
+def _compile(ordered: Sequence[LiveRoute], *, redirect_slashes: bool, era: int) -> CompiledRoutes:
     compiled = []
-    for route in sorted(routes, key=lambda r: r.order):
-        bare = route.path.removeprefix("/")
-        segments = tuple(_compile_segment(s) for s in bare.split("/"))
+    for route in ordered:
+        segments = tuple(_compile_segment(s, era=era) for s in route.path.removeprefix("/").split("/"))
         compiled.append(
             CompiledRoute(
                 route=route,
-                regex=compile_path(route.path),
+                regex=compile_path(route.path, era=era),
                 segments=segments,
                 has_path_param=any(s.kind == "path" for s in segments),
             )
@@ -304,13 +355,19 @@ def _shape(parts: Sequence[Part]) -> tuple[str | None, ...]:
     return tuple(p if isinstance(p, str) else None for p in parts)
 
 
+_SAMPLE_VALUES = {"int": "1", "float": "1", "uuid": "00000000-0000-0000-0000-000000000000"}
+
+
 def _sample(parts: Sequence[Part], filler: str) -> str:
     return "".join(p if isinstance(p, str) else filler for p in parts)
 
 
-def _fits(regex: re.Pattern[str], parts: Sequence[Part]) -> bool:
+def _fits(back: BackendSegment, parts: Sequence[Part]) -> bool:
     """Whether some value of the holes makes the segment match (sampled, not proven)."""
-    return any(regex.fullmatch(_sample(parts, filler)) for filler in ("1", "x", "0a"))
+    # The hole of a mixed segment opens it, so it may hold any start of what the route takes: `a-b` in `${h}.json`.
+    taken = PARAM_RE.sub(lambda m: _SAMPLE_VALUES.get(m.group(2) or "str", "0"), back.text)
+    fillers = ("1", "x", "0a", *(taken[:end] for end in range(1, len(taken) + 1)))
+    return any(back.regex.fullmatch(_sample(parts, filler)) for filler in fillers)
 
 
 def _match_segment(front: Sequence[Part], back: BackendSegment) -> _SegmentResult | None:
@@ -322,79 +379,95 @@ def _match_segment(front: Sequence[Part], back: BackendSegment) -> _SegmentResul
         if back.kind == "literal":
             return _SegmentResult(EXACT, "literal", total=True) if text == back.text else None
         return _SegmentResult(EXACT, "literal_on_param", total=True) if back.regex.fullmatch(text) else None
+    # A path param with more beside it, as `{p:path}-{q}`, takes only what fits, as any mixed segment does.
+    whole = back.kind == "param" or _is_path_param(back)
     if len(front) == 1:  # one param hole fills the segment
-        if back.kind in ("param", "path"):
+        if whole:
             return _SegmentResult(EXACT, "param", back.total)
         if back.kind == "literal":
             return _SegmentResult(POSSIBLE, "hole_on_literal", total=False)
         return _SegmentResult(POSSIBLE, "mixed_segment", total=False)
     # A mixed frontend segment: text and holes, e.g. `${y}-${m}` or `${id}.csv`.
-    if back.kind in ("param", "path"):
+    if whole:
         if back.convertor in (None, "str", "path"):
             return _SegmentResult(EXACT, "mixed_segment", total=True)
-        return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back.regex, front) else None
-    if back.kind == "mixed" and _shape(front) == back.shape:
+        return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back, front) else None
+    if back.kind in ("mixed", "path") and _shape(front) == back.shape:
         return _SegmentResult(EXACT, "mixed_segment", back.total)
     if back.kind == "literal":
         return (
             _SegmentResult(POSSIBLE, "mixed_segment", total=False) if re.fullmatch(front_pattern, back.text) else None
         )
-    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back.regex, front) else None
+    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back, front) else None
 
 
 def _path_param_tail(front: Sequence[Sequence[Part]], back: BackendSegment) -> _SegmentResult | None:
-    """A ``{name:path}`` backend segment against the frontend segments it absorbs."""
-    if any(isinstance(p, Hole) for seg in front for p in seg):
+    """A backend segment with a ``{name:path}`` param against the frontend segments it absorbs."""
+    pure = _is_path_param(back)
+    if len(front) == 1 and not pure:
+        return _match_segment(front[0], back)
+    if not any(isinstance(p, Hole) for seg in front for p in seg):
+        text = "/".join(_plain(seg) for seg in front)
+        return _SegmentResult(EXACT, "literal_on_param", total=True) if back.regex.fullmatch(text) else None
+    if pure:
         return _SegmentResult(EXACT, "param", total=True)
-    text = "/".join(_plain(seg) for seg in front)
-    return _SegmentResult(EXACT, "literal_on_param", total=True) if back.regex.fullmatch(text) else None
+    params = list(PARAM_RE.finditer(back.text))
+    if len(params) == 1:  # The param takes everything between the text around it.
+        before, after = back.text[: params[0].start()], back.text[params[0].end() :]
+        if _plain(front[0][:1]).startswith(before) and _plain(front[-1][-1:]).endswith(after):
+            return _SegmentResult(EXACT, "mixed_segment", total=True)
+    last = _match_segment(front[-1], back)
+    opening = PARAM_RE.match(back.text)
+    if last is not None and last.confidence == EXACT and opening is not None and opening.group(2) == "path":
+        return last  # The path param that opens the segment takes whatever precedes.
+    joined = [part for segment in front for part in ("/", *segment)][1:]
+    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back, joined) else None
 
 
 def _is_path_param(segment: BackendSegment) -> bool:
     return segment.kind == "path" and segment.shape == (None,)
 
 
-def _match_path(url: FrontendUrl, compiled: CompiledRoute) -> list[_SegmentResult] | None:
-    """Per-segment results when every backend segment is accounted for, else
-    None. URLs with a glued or trailing hole are matched on characters instead.
-    """
-    front = url.segments
-    back = compiled.segments
-    results: list[_SegmentResult] = []
-    for i, bseg in enumerate(back):
-        if i >= len(front):
-            return None
-        if _is_path_param(bseg):
-            return _match_path_param(front[i:], bseg, back[i + 1 :], results)
-        res = _match_segment(front[i], bseg)
-        if res is None:
-            return None
-        results.append(res)
-    return results if len(front) == len(back) else None
+# For each backend segment, the frontend segment it starts at and how it matches.
+_Reading = tuple[tuple[int, _SegmentResult], ...]
 
 
-def _match_path_param(
-    front: Sequence[Sequence[Part]],
-    param: BackendSegment,
-    rest: Sequence[BackendSegment],
-    results: list[_SegmentResult],
-) -> list[_SegmentResult] | None:
-    """``{name:path}`` absorbs one or more frontend segments; the backend
-    segments after it must match the frontend segments that remain.
+def _rank(reading: _Reading) -> tuple[bool, bool]:
+    return all(r.confidence == EXACT for _, r in reading), all(r.total for _, r in reading)
+
+
+def _align(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment]) -> _Reading | None:
+    """The best way to account for every segment of both, else None: a backend segment with a
+    ``{name:path}`` param absorbs one or more frontend segments, any other takes one. An exact reading
+    beats a possible one, and then one that holds for every value of the holes. URLs with a glued or
+    trailing hole are matched on characters instead.
     """
-    absorbed = len(front) - len(rest)
-    if absorbed < 1:
-        return None
-    head = _path_param_tail(front[:absorbed], param)
-    if head is None:
-        return None
-    out = [*results, head]
-    for fseg, bseg in zip(front[absorbed:], rest, strict=True):
-        res = _match_segment(fseg, bseg)
-        if res is None:
+
+    @cache
+    def best(i: int, j: int) -> _Reading | None:
+        if j == len(back):
+            return () if i == len(front) else None
+        segment = back[j]
+        # Each backend segment after this one needs a frontend segment.
+        most = len(front) - i - (len(back) - j - 1)
+        if most < 1:
             return None
-        out.append(res)
-    return out
+        found: _Reading | None = None
+        for n in range(1, most + 1 if segment.kind == "path" else 2):
+            head = (
+                _path_param_tail(front[i : i + n], segment)
+                if segment.kind == "path"
+                else _match_segment(front[i], segment)
+            )
+            tail = None if head is None else best(i + n, j + 1)
+            if head is None or tail is None:
+                continue
+            reading = ((i, head), *tail)
+            if found is None or _rank(reading) > _rank(found):
+                found = reading
+        return found
+
+    return best(0, 0)
 
 
 def _may_span(front: Sequence[Part]) -> bool:
@@ -404,9 +477,9 @@ def _may_span(front: Sequence[Part]) -> bool:
 
 def _spans(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment], *, spanned: bool = False) -> bool:
     """Whether some reading in which a hole stands for two or more consecutive
-    param segments matches the route. A ``{name:path}`` segment already absorbs
-    any number of segments, so a reading only counts once a hole has spanned
-    before it.
+    param segments matches the route. A ``{name:path}`` param alone already
+    absorbs any number of segments, so a reading only counts once a hole has
+    spanned before it.
     """
     if not back:
         return spanned and not front
@@ -414,7 +487,12 @@ def _spans(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment], *, s
         return False
     bseg = back[0]
     if _is_path_param(bseg):
-        return spanned and _match_path_param(front, bseg, back[1:], []) is not None
+        return spanned and _align(front, back) is not None
+    if bseg.kind == "path":  # With more beside the param, a later hole may still span.
+        return any(
+            _path_param_tail(front[:n], bseg) is not None and _spans(front[n:], back[1:], spanned=spanned)
+            for n in range(1, len(front) + 1)
+        )
     if _match_segment(front[0], bseg) is not None and _spans(front[1:], back[1:], spanned=spanned):
         return True
     if not _may_span(front[0]) or bseg.kind != "param":
@@ -435,6 +513,41 @@ def _combine(results: Sequence[_SegmentResult]) -> tuple[Confidence, MatchReason
     return EXACT, next((r for r in _EXACT_REASONS if r in reasons), "literal")
 
 
+def _read(url: FrontendUrl, compiled: CompiledRoute) -> tuple[Confidence, MatchReason, _Reading] | None:
+    """The route's best reading of the URL and what it says of the whole."""
+    reading = _align(url.segments, compiled.segments)
+    if reading is None:
+        return None
+    confidence, reason = _combine([result for _, result in reading])
+    # The regex of a convertor Starlette was not born with says nothing about what the route takes.
+    known = _NEVER not in compiled.regex.pattern
+    if confidence == EXACT and known and compiled.regex.fullmatch(_filled(url, compiled, reading)) is None:
+        # From 1.11.2 a second ``path`` param may not run over the text between the two, which the segments
+        # one by one do not see.
+        confidence, reason = POSSIBLE, "mixed_segment"
+    return confidence, reason, reading
+
+
+def _filled(url: FrontendUrl, compiled: CompiledRoute, reading: _Reading) -> str:
+    """A request of the reading, each hole holding a value the param it faces takes."""
+    fillers = ["1"] * len(url.segments)
+    for (start, _), segment in zip(reading, compiled.segments, strict=True):
+        convertors = (m.group(2) or "str" for m in PARAM_RE.finditer(segment.text))
+        fillers[start] = next((_SAMPLE_VALUES[c] for c in convertors if c in _SAMPLE_VALUES), "1")
+    return "/" + "/".join(map(_sample, url.segments, fillers, strict=True))
+
+
+def _either(one: Sequence[Match], two: Sequence[Match]) -> list[Match]:
+    """In dispatch order, each match both hold as it is, and each other as possible: which one runs is unknown."""
+    left, right = ({m.route.order: m for m in matches} for matches in (one, two))
+    out = []
+    for order in sorted(left.keys() | right.keys()):
+        found, other = left.get(order), right.get(order)
+        route = (found or cast("Match", other)).route
+        out.append(found if found is not None and found == other else Match(route, POSSIBLE, "starlette_version"))
+    return out
+
+
 def _toggle_slash(url: FrontendUrl) -> FrontendUrl | None:
     if url.trailing is not None or not url.segments:
         return None
@@ -451,6 +564,8 @@ def _toggle_slash(url: FrontendUrl) -> FrontendUrl | None:
 class CompiledRoutes:
     routes: tuple[CompiledRoute, ...]
     redirect_slashes: bool
+    # The routes as the other way of matching compiles them, where the Starlette that runs them is unknown.
+    other: CompiledRoutes | None = None
 
     def match(self, url: FrontendUrl) -> list[Match]:
         """Every route this URL variant reaches, in dispatch order."""
@@ -462,8 +577,18 @@ class CompiledRoutes:
         alone, so its pairs and orphan lists stay as they are; but when the hole holds the literal, Starlette
         sends the request to the first route, in registration order, whose path and method fit, which can be
         the literal's (`` `/budgets/${action}` `` and a `/budgets/copy-month` registered before
-        `/budgets/{budget_id}`, or after `/budgets/{budget_id:int}`).
+        `/budgets/{budget_id}`, or after `/budgets/{budget_id:int}`). With ``other``, what only one of the two
+        Starlettes reads so is possible.
         """
+        read = self.read_one_way(url)
+        if self.other is None:
+            return read
+        other = self.other.read_one_way(url)
+        found, earlier = _either(read[0], other[0]), _either(read[1], other[1])
+        taken = {m.route.order for m in found}
+        return found, [m for m in earlier if m.route.order not in taken]
+
+    def read_one_way(self, url: FrontendUrl) -> tuple[list[Match], list[Match]]:
         found, earlier = self._match(url)
         if not found and self.redirect_slashes:
             toggled = _toggle_slash(url)
@@ -495,32 +620,35 @@ class CompiledRoutes:
         # on characters, where convertors (int, uuid, ...) still apply.
         if url.has_glued_hole or url.trailing is not None:
             return self._match_characters(url), []
-        rows: list[tuple[CompiledRoute, Confidence, MatchReason, list[_SegmentResult]]] = []
+        rows: list[tuple[CompiledRoute, Confidence, MatchReason, _Reading]] = []
         for compiled in self._candidates(url):
             method_conf = self._method_fits(url, compiled.route)
             if method_conf is None:
                 continue
-            results = _match_path(url, compiled)
-            if results is None:
+            read = _read(url, compiled)
+            if read is None:
                 continue
-            confidence, reason = _combine(results)
+            confidence, reason, reading = read
             if method_conf == POSSIBLE:
                 confidence, reason = POSSIBLE, "method_unknown"
-            rows.append((compiled, confidence, reason, results))
+            rows.append((compiled, confidence, reason, reading))
             # Rows come in dispatch order and only for routes whose method fits.
             # Starlette sends every request this URL can make to the first route
             # that matches it whatever the holes hold, so later routes are
             # unreachable from it. A possible match never shadows.
-            if confidence == EXACT and all(r.total for r in results):
+            if confidence == EXACT and all(result.total for _, result in reading):
                 break
         exact = [r for r in rows if r[1] == EXACT]
         kept = exact or rows
         earlier = [
             Match(c.route, conf, reason)
-            for c, conf, reason, _ in rows
-            if exact and conf != EXACT and self._literal_reaches(url, c)
+            for c, conf, reason, reading in rows
+            if exact and conf != EXACT and self._literal_reaches(url, c, [at for at, _ in reading])
         ]
-        spanned = self._spanned(url)
+        # `{p:path}.json/{a}/{b}` on `${n}.json/${a}/${b}` also reads with a hole over `{a}/{b}`, which
+        # does not weaken the exact reading the route already has.
+        sure = {c.route.order for c, *_ in exact if any(s.kind == "path" and not _is_path_param(s) for s in c.segments)}
+        spanned = [m for m in self._spanned(url) if m.route.order not in sure]
         if not spanned:
             return [Match(c.route, conf, reason) for c, conf, reason, _ in kept], earlier
         # An exact match is one reading among several now; a possible one keeps its reason.
@@ -532,19 +660,16 @@ class CompiledRoutes:
             reached.setdefault(match.route.order, match)
         return [reached[order] for order in sorted(reached)], [m for m in earlier if m.route.order not in reached]
 
-    def _literal_reaches(self, url: FrontendUrl, compiled: CompiledRoute) -> bool:
+    def _literal_reaches(self, url: FrontendUrl, compiled: CompiledRoute, starts: Sequence[int]) -> bool:
         """Whether the request of a possible reading whose holes face literal segments, each hole holding
         its literal, goes to the reading's route: the route Starlette takes first, in registration order,
         for that path and method; with holes left, any route the filled request may reach.
         """
-        front, back = url.segments, compiled.segments
-        # A `{name:path}` segment absorbs the frontend segments between those before it and those after.
-        cut = next((i for i, segment in enumerate(back) if _is_path_param(segment)), len(back))
-        aligned = [(j, j) for j in range(cut)] + [(len(front) - len(back) + j, j) for j in range(cut + 1, len(back))]
+        front = url.segments
         filled = list(front)
-        for i, j in aligned:
-            if back[j].kind == "literal" and len(front[i]) == 1 and isinstance(front[i][0], Hole):
-                filled[i] = (back[j].text,)
+        for i, segment in zip(starts, compiled.segments, strict=True):
+            if segment.kind == "literal" and len(front[i]) == 1 and isinstance(front[i][0], Hole):
+                filled[i] = (segment.text,)
         if filled == list(front):
             return False
         request = FrontendUrl(url.method, url.kind, tuple(filled), url.trailing, EXACT)
@@ -623,23 +748,24 @@ class CompiledRoutes:
 _Token = tuple[str, int, int | None]
 _ANY, _NOT_SLASH, _DIGIT, _HEX = "any", "not_slash", "digit", "hex"
 _CLASS_NAMES = frozenset({_ANY, _NOT_SLASH, _DIGIT, _HEX})
-_HEX_CHARS = frozenset("0123456789abcdef")
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 # Starlette's convertors as token sequences; float's optional fraction gives two.
 _CONVERTOR_TOKENS: dict[str, tuple[tuple[_Token, ...], ...]] = {
     "str": (((_NOT_SLASH, 1, None),),),
     "path": (((_ANY, 0, None),),),
     "int": (((_DIGIT, 1, None),),),
     "float": (((_DIGIT, 1, None),), ((_DIGIT, 1, None), (".", 1, 1), (_DIGIT, 1, None))),
+    # As wide as any era takes it: a match made character by character is only ever possible.
     "uuid": (
         (
             (_HEX, 8, 8),
-            ("-", 1, 1),
+            ("-", 0, 1),
             (_HEX, 4, 4),
-            ("-", 1, 1),
+            ("-", 0, 1),
             (_HEX, 4, 4),
-            ("-", 1, 1),
+            ("-", 0, 1),
             (_HEX, 4, 4),
-            ("-", 1, 1),
+            ("-", 0, 1),
             (_HEX, 12, 12),
         ),
     ),

@@ -402,21 +402,30 @@ function decodeUtf16(bytes) {
   return body.toString("utf16le");
 }
 
+// The compiler client drops a mark that still opens the text while the compiler's positions count it, so a second
+// byte order mark is read as the space it takes up.
+const blankMarks = (text) => text.replace(/^\uFEFF+/, (marks) => " ".repeat(marks.length));
+
 // The file's text as TypeScript reads it (UTF-8 with or without a BOM, UTF-16
 // with a BOM), plus `decodeError` when bytes are not valid UTF-8: the decoder
 // replaces them with U+FFFD, which would otherwise pass silently.
-// `readError` is set (and `text` undefined) when the file cannot be read.
+// `readError` is set (and `text` undefined) when the file cannot be read, and `rewritten` where the compiler, left
+// to read the file itself, would not hold this text.
 function readSourceText(filePath) {
   let bytes;
   try {
     bytes = fs.readFileSync(filePath);
   } catch (err) {
-    return { text: undefined, readError: (err && err.message) || String(err), decodeError: null };
+    return { text: undefined, readError: (err && err.message) || String(err), decodeError: null, rewritten: false };
   }
-  if (hasUtf16Bom(bytes)) return { text: decodeUtf16(bytes), readError: null, decodeError: null };
-  const bad = invalidUtf8Offset(bytes);
+  const utf16 = hasUtf16Bom(bytes);
+  const bad = utf16 ? -1 : invalidUtf8Offset(bytes);
   const decodeError = bad === -1 ? null : `byte ${bad} is not valid UTF-8; undecodable bytes were read as U+FFFD`;
-  return { text: UTF8.decode(bytes), readError: null, decodeError };
+  const decoded = utf16 ? decodeUtf16(bytes) : UTF8.decode(bytes);
+  const blanked = blankMarks(decoded);
+  // The compiler dies on a lone surrogate it is handed.
+  const text = wellFormed(blanked);
+  return { text, readError: null, decodeError, rewritten: decodeError !== null || blanked !== decoded };
 }
 
 // Only the validity check of readSourceText, for files TypeScript reads itself.

@@ -7,15 +7,20 @@ import hashlib
 import os
 import posixpath
 import shutil
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from stack_intel import git_history, route_check, ts_bridge
+from stack_intel.config import ConfigFile
+from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
+
+    from stack_intel.config import Config
 
 _GITLINK = "160000"
 # A checkout of a very large repository outlives the limit of a read.
@@ -24,6 +29,58 @@ _TIMEOUT_S = 600.0
 
 class CopyFailed(Exception):
     """``HEAD`` differs from the work tree and could not be checked out."""
+
+
+def run_on_head(repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None], int]) -> int:
+    """``run(root, config)`` on what ``HEAD`` holds, for ``prog``'s ``--pushed``: on a copy where the work
+    tree differs, else, or when no copy can be made, on the work tree, which the last line on stderr says.
+    """
+    in_copy = config
+    needed = ConfigFile.locate(repo_root, config).display
+    if config is not None:
+        given, top = Path(os.path.realpath(config)), Path(os.path.realpath(repo_root))
+        if given.is_relative_to(top):
+            needed = given.relative_to(top).as_posix()
+            in_copy = Path(needed)
+    try:
+        with of_head(repo_root, needed) as copy:
+            if copy is not None:
+                # A version manager's pin is often ignored by git, so no copy holds it.
+                with ts_bridge.probing_in(repo_root):
+                    code = run(copy, None if in_copy is None else copy / in_copy)
+                head = git_history.head_commit(copy) or ""
+                sys.stderr.write(f"{prog}: checked commit {head[:12]}, not the uncommitted changes\n")
+                return code
+    except CopyFailed as exc:
+        sys.stderr.write(f"{printable(f'{prog}: checked the work tree, uncommitted changes included: {exc}')}\n")
+    return run(repo_root, config)
+
+
+def link_interpreter(source: Path, root: Path, config: Config) -> None:
+    """The work tree's capture interpreter, without which a captured route table reads as stale."""
+    backend = config.backend
+    if backend is None or backend.source != "capture" or backend.capture is None:
+        return
+    try:
+        link = route_check.link_interpreter(source, root, backend.capture.python)
+        if link is None:
+            return
+        top = git_history.run_git(root, "rev-parse", "--show-toplevel")
+        if top is None:
+            raise CopyFailed("git could not name the top of the copy")
+        tree = Path(top.removesuffix("\n"))
+        # `.venv/` in a `.gitignore` does not match a link, which git would then list. A git template
+        # directory may leave a clone without `info/`.
+        exclude = tree / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        line = f"/{link.relative_to(tree).as_posix()}\n"
+        held = exclude.read_text(encoding="utf-8", errors="surrogateescape") if exclude.is_file() else ""
+        # A whole line: `/.venv` is also the end of `/backend/.venv`.
+        if line.removesuffix("\n") not in held.splitlines():
+            with exclude.open("a", encoding="utf-8", errors="surrogateescape") as file:
+                file.write(f"\n{line}")
+    except OSError as exc:
+        raise CopyFailed(str(exc)) from exc
 
 
 @contextmanager

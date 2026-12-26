@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from functools import partial
 from pathlib import Path
 from typing import Any, override
@@ -19,9 +20,20 @@ from typing import Any, override
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 
-from stack_intel import cli, doc_impact, doc_impact_facts, git_history, hooks, ts_bridge
+from stack_intel import (
+    cli,
+    doc_impact,
+    doc_impact_facts,
+    doc_sites,
+    fact_store,
+    git_history,
+    hooks,
+    router_graph,
+    ts_bridge,
+)
 from stack_intel.analysis_runtime import DocReportResult
-from stack_intel.config import load_config
+from stack_intel.config import BackendConfig, load_config
+from stack_intel.doc_refs import Loaded
 
 CONFIG = """\
 [backend]
@@ -118,12 +130,13 @@ def _on_lines(entry: Any, lines: Sequence[range]) -> Any:
     return dataclasses.replace(entry, references=held)
 
 
-def _without_routes(entry: Any) -> Any:
-    """``entry`` with the references a report without ``route_refs`` holds of it: all but those reading the routes."""
+def _as_wanted(entry: Any, wanted: Loaded) -> Any:
+    """``entry`` with the references a report of ``wanted`` holds of it."""
     held = tuple(
         ref
         for ref in entry.references
-        if ref.kind != "route" and not (ref.kind == "region" and ref.text.startswith("routes "))
+        if (wanted.routes or (ref.kind != "route" and not (ref.kind == "region" and ref.text.startswith("routes "))))
+        and (wanted.symbols or ref.kind not in ("symbol", "file_claim"))
     )
     return dataclasses.replace(entry, references=held)
 
@@ -147,17 +160,17 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         *,
         lines: Lines | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
-        result = scoped(self, docs, lines=lines, symbols=symbols, route_refs=route_refs)
+        result = scoped(self, docs, lines=lines, symbols=symbols, wanted=wanted)
         whole = self.runtime.get_doc_report(hints=False)
         assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
         expected = {doc: whole.report.docs.get(doc) for doc in docs}
         if lines is not None:
             expected = {doc: entry and _on_lines(entry, lines.get(doc, ())) for doc, entry in expected.items()}
             assert result.report.config_findings == ()
-        if not route_refs:
-            expected = {doc: entry and _without_routes(entry) for doc, entry in expected.items()}
+        if wanted is not None:
+            expected = {doc: entry and _as_wanted(entry, wanted) for doc, entry in expected.items()}
         assert {doc: result.report.docs.get(doc) for doc in docs} == expected
         assert result.report.config == whole.report.config
         if symbols:
@@ -172,7 +185,7 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         *,
         lines: Lines | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
         return self.runtime.get_doc_report()
 
@@ -310,6 +323,111 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     code, out, _ = run()
     assert code == 0
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
+
+
+def test_a_new_name_written_into_the_doc_by_the_change_is_not_listed(repo: Path, run: Run) -> None:
+    for rel in ("backend/svc/models.py", "docs/api.md"):
+        path = repo / rel
+        path.write_text(path.read_text(encoding="utf-8").replace("render_page", "render_front_page"), encoding="utf-8")
+    code, out, _ = run()
+    assert (code, _lines(out)) == (0, [])
+
+
+def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) -> None:
+    _put(repo, "docs/other.md", "# Other\n\nCall `render_list()`.\n")
+    _commit(repo, "ahead of the code")
+    _put(repo, "backend/svc/models.py", MODELS + "\n\ndef render_list():\n    return 1\n")
+    _, out, _ = run()
+    assert _lines(out) == ["docs/other.md:3: changed: `render_list()` (added in backend/svc/models.py:18)"]
+
+
+def test_a_mention_moved_to_a_new_doc_is_listed_when_what_it_names_changed(repo: Path, run: Run) -> None:
+    moved = "Call `render_page()` with a.\n"
+    _put(repo, "docs/other.md", "# Other\n\n" + moved)
+    _commit(repo, "a sentence")
+    _put(repo, "docs/other.md", "# Other\n")
+    _put(repo, "docs/new.md", "# New\n\n" + moved)
+    _git(repo, "add", "-A")
+    _put(repo, "backend/svc/models.py", MODELS.replace("def render_page():", "def render_page(force=False):"))
+    _, out, _ = run()
+    assert [line for line in _lines(out) if line.startswith("docs/new.md:")] == [
+        "docs/new.md:3: changed: `render_page()` (signature changed in backend/svc/models.py:14)"
+    ]
+
+
+LIST_ROUTE = """
+
+@app.get("/api/reports")
+def reports():
+    return []
+"""
+
+
+DECLARED = '@app.get("/api/reports")\ndef reports():'
+POSTED = '\n\n@app.post("/api/reports")\ndef add_report():\n    return 1\n'
+TWO_HANDLERS = LIST_ROUTE + POSTED
+GET_RENAMED = LIST_ROUTE.replace("def reports():", "def list_reports():")
+POST_CHANGED = POSTED.replace("def add_report():", "def add_report(day: str):")
+BARE = "The list is at `/api/reports`."
+SENT = "Send `POST /api/reports`."
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "mention", "cause"),
+    [
+        (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/all"'), BARE, "route declaration changed"),
+        (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/{day}"'), BARE, "route declaration changed"),
+        (LIST_ROUTE, GET_RENAMED, BARE, None),
+        (LIST_ROUTE, LIST_ROUTE.replace("def reports():", "def list_reports(day: str):"), BARE, "signature changed"),
+        (
+            LIST_ROUTE,
+            LIST_ROUTE.replace(DECLARED, '@app.post("/api/reports")\ndef send_reports():'),
+            BARE,
+            "route method changed from GET to POST",
+        ),
+        (LIST_ROUTE, TWO_HANDLERS, BARE, "added"),
+        (LIST_ROUTE, GET_RENAMED + POSTED, BARE, "added"),
+        (LIST_ROUTE, GET_RENAMED + POSTED, SENT, "added"),
+        (TWO_HANDLERS, GET_RENAMED + POST_CHANGED, BARE, "signature changed"),
+        (TWO_HANDLERS, GET_RENAMED + POST_CHANGED.replace("add_report", "send"), SENT, "signature changed"),
+    ],
+    ids=[
+        "moved deeper",
+        "given a parameter",
+        "renamed",
+        "renamed with a parameter",
+        "renamed to post",
+        "post beside",
+        "renamed, post beside, bare",
+        "renamed, post beside, post",
+        "renamed beside a changed post",
+        "both renamed, post changed",
+    ],
+)
+def test_a_route_mention_is_listed_when_the_route_it_named_changed(
+    repo: Path, run: Run, before: str, after: str, mention: str, cause: str | None
+) -> None:
+    _put(repo, "backend/svc/main.py", MAIN + before)
+    _put(repo, "docs/api.md", f"# API\n\n{mention}\n")
+    _commit(repo, "a list")
+    _put(repo, "backend/svc/main.py", MAIN + after)
+    _, out, _ = run()
+    named = mention.split("`")[1]
+    listed = [f"docs/api.md:3: changed: {named} ({cause} in backend/svc/main.py)"]
+    assert [re.sub(r"(main\.py):\d+", r"\1", line) for line in _lines(out)] == (listed if cause else [])
+
+
+@pytest.mark.parametrize(
+    "after",
+    [MAIN.replace("printers/{id}/test", "printers/{id}/probe"), MAIN.replace("app.post", "app.put")],
+    ids=["path", "method"],
+)
+def test_a_route_prefix_is_not_listed_for_a_change_under_it(repo: Path, run: Run, after: str) -> None:
+    _put(repo, "docs/api.md", "# API\n\nThe browser talks to the server under `/api/printers`.\n")
+    _commit(repo, "prefix")
+    _put(repo, "backend/svc/main.py", after)
+    _, out, _ = run()
+    assert _lines(out) == []
 
 
 @pytest.mark.parametrize("committed", [False, True])
@@ -675,6 +793,22 @@ def test_a_removed_route_under_an_unread_router(
         _put(repo, f"backend/{name[3:]}" if name[0] == "." else f"backend/svc/{name}.py", text)
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
+
+
+def test_a_doc_that_could_not_be_read_hides_no_route(repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(doc_sites.Site, "resolve", failing)
+    for name, text in {"auth": AUTH, "main": WIRED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/.vitepress/config.ts", "export default { cleanUrls: true };\n")
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n\nSee [`gone()`](missing-page).\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    _, out, _ = run()
+
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)), out
 
 
 def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_about(repo: Path) -> None:
@@ -1150,18 +1284,38 @@ class _Counting(doc_impact.RuntimeHead):
         super().__init__(repo, None)
         self.asked: list[Sequence[str]] = []
         self.options: list[tuple[Lines | None, bool]] = []
+        self.wanted: list[Loaded | None] = []
 
     @override
     def report(
-        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, route_refs: bool = True
+        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, wanted: Loaded | None = None
     ) -> DocReportResult:
         self.asked.append(list(docs))
         self.options.append((lines, symbols))
-        return super().report(docs, lines=lines, symbols=symbols, route_refs=route_refs)
+        self.wanted.append(wanted)
+        return super().report(docs, lines=lines, symbols=symbols, wanted=wanted)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:
     return load_config(repo, None), _Counting(repo)
+
+
+@pytest.mark.parametrize(
+    ("file", "source", "symbols"),
+    [
+        ("backend/svc/main.py", MAIN.replace("printers/{id}/test", "printers/{id}/probe"), False),
+        ("backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""), True),
+        ("docs/api.md", DOC + "\nSee `render_page()` too.\n", True),
+    ],
+    ids=["a route path", "a removed definition", "a written doc line"],
+)
+def test_broken_impacts_alone_ask_for_symbols_only_when_one_can_break(
+    repo: Path, file: str, source: str, *, symbols: bool
+) -> None:
+    config, head = _analysis(repo)
+    _put(repo, file, source)
+    doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [wanted is not None and wanted.symbols for wanted in head.wanted] == [symbols]
 
 
 def test_a_doc_that_never_names_what_changed_is_not_asked_for(repo: Path) -> None:
@@ -1568,6 +1722,78 @@ def test_a_changed_method_does_not_break_a_mention_whose_prefix_the_base_did_not
     assert "broken: POST /api/v2/printers/{id}/test" not in out
 
 
+def test_the_routes_of_one_base_are_built_once_and_of_other_inputs_again(repo: Path) -> None:
+    backend = BackendConfig("backend", "svc", "svc.main:app", "backend/uv.lock", None)
+    built: list[Path] = []
+
+    def build_at(root: Path, visible: AbstractSet[str]) -> object:
+        built.append(root)
+        return router_graph.build_backend_model(
+            root / "backend", "svc", "svc.main:app", root, lock=backend.lock, visible=visible
+        )
+
+    def routes(base: str, config: BackendConfig = backend) -> object:
+        return doc_impact_facts.base_routes(repo, config, base, build_at)
+
+    first = _git(repo, "rev-parse", "HEAD").strip()
+    once = routes(first)
+    assert once is not None
+    assert routes(first) == once
+    assert len(built) == 1
+    routes(first, dataclasses.replace(backend, app="svc.main:other"))
+    assert len(built) == 2
+    _put(repo, "backend/uv.lock", "version = 1\n")
+    routes(_commit(repo, "a lock"))
+    assert len(built) == 3
+    _put(repo, "backend/svc/main.py", MAIN.replace("printers/{id}/test", "printers/{id}/probe"))
+    moved = _commit(repo, "another route")
+    assert routes(moved) != once
+    assert len(built) == 4
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        {"routes": []},
+        {"routes": [["GET", "/a", "a.py"]], "gaps": []},
+        {"routes": [["GET", "/a", "a.py", 1]], "gaps": []},
+        {"routes": [], "gaps": [["kind", None, "message"]]},
+        {"routes": [], "gaps": [["kind", 1, "message", ""]]},
+    ],
+    ids=["no table", "no gaps", "a short route", "a number in a route", "a short gap", "a number in a gap"],
+)
+def test_a_stored_row_of_another_shape_is_not_taken_for_the_routes_of_a_base(repo: Path, value: object) -> None:
+    backend = BackendConfig("backend", "svc", "svc.main:app", None, None)
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    built = doc_impact_facts.base_routes(repo, backend, base)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fact_store.FactStore, "get", lambda *_: value)
+        assert doc_impact_facts.base_routes(repo, backend, base) == built
+
+
+def test_the_routes_of_a_base_with_a_diagnostic_are_built_each_time(repo: Path) -> None:
+    backend = BackendConfig("backend", "svc", "svc.main:app", None, None)
+    built: list[Path] = []
+
+    def build_at(root: Path, visible: AbstractSet[str]) -> object:
+        built.append(root)
+        return router_graph.build_backend_model(root / "backend", "svc", "svc.main:app", root, visible=visible)
+
+    _put(repo, "backend/svc/broken.py", "def (:\n")
+    base = _commit(repo, "a file that does not parse")
+    for _ in range(2):
+        assert doc_impact_facts.base_routes(repo, backend, base, build_at) is not None
+    assert len(built) == 2
+
+
+def test_the_kept_routes_of_a_base_still_prove_a_removed_route_broken(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    first = run("--fail-on-broken")
+    assert "broken: POST /api/printers/{id}/test" in first[1]
+    assert run("--fail-on-broken")[:2] == first[:2]
+
+
 def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(
     repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1580,6 +1806,50 @@ def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(
     ]
     assert code == 1
     assert "base_routes_unavailable" in err
+
+
+def test_an_error_in_the_base_build_is_named(repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    base_routes = doc_impact_facts.base_routes
+
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(
+        doc_impact_facts, "base_routes", lambda root, backend, base, _=None: base_routes(root, backend, base, failing)
+    )
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    _, _, err = run()
+
+    assert "base_routes_unavailable" in err
+    assert "could not be analyzed (TypeError)" in err
+
+
+def test_an_unreadable_base_is_said_for_a_removed_route_no_doc_word_names(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router = "from fastapi import APIRouter\n\nfrom svc.settings import P\n\nrouter = APIRouter(prefix=P)\n"
+    _put(repo, "backend/svc/odd.py", router + '\n\n@router.get("")\ndef odd():\n    return 1\n')
+    _commit(repo)
+    monkeypatch.setattr(doc_impact_facts, "base_routes", lambda *_: None)
+    _put(repo, "backend/svc/odd.py", router)
+    _, _, err = run()
+
+    assert err.count("base_routes_unavailable") == 1, err
+
+
+def test_an_error_outside_the_base_build_is_not_taken_for_one(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(doc_impact_facts, "write_inside", failing)
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+
+    code, _, err = run()
+
+    assert "planted" in err, (code, err)
+    assert "base_routes_unavailable" not in err
 
 
 def _mktree(repo: Path, entries: Sequence[str]) -> str:
@@ -2052,6 +2322,187 @@ def test_the_git_starts_do_not_grow_with_the_changed_files(
         return sorted(re.findall(r"trace: built-in: git (\S+)", trace.read_text(encoding="utf-8")))
 
     assert starts(4) == starts(1)
+
+
+UNNAMED_HEAD = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
+
+
+UNNAMED_TAIL = '\n\n@router.get("/all")\ndef all_places():\n    return []\n\n\napp.include_router(router)\n'
+
+
+UNNAMED = '@router.patch("/{id}")\ndef update_place(id: int):\n    return id\n'
+
+
+@pytest.mark.parametrize(
+    ("after", "line"),
+    [
+        pytest.param(
+            UNNAMED.replace("patch", "put"),
+            "broken: PATCH /places/{id} (the route declaration at backend/svc/main.py:8 no longer serves PATCH)",
+            id="method",
+        ),
+        pytest.param(
+            UNNAMED.replace("patch", "put").replace("update_place", "replace_place"),
+            "broken: PATCH /places/{id} (the route PATCH /places/{id} was removed)",
+            id="method-and-name",
+        ),
+        pytest.param(
+            "def update_place(id: int):\n    return id\n",
+            "broken: PATCH /places/{id} (the route PATCH /places/{id} was removed)",
+            id="removed-decorator",
+        ),
+        pytest.param("", "broken: PATCH /places/{id} (the route PATCH /places/{id} was removed)", id="removed-handler"),
+        pytest.param(UNNAMED.replace('"/{id}"', '"/{id}", summary="x"'), None, id="still-served"),
+    ],
+)
+def test_a_route_that_is_only_a_parameter_on_a_prefixed_router_is_connected_to_its_doc(
+    repo: Path, run: Run, after: str, line: str | None
+) -> None:
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + UNNAMED + UNNAMED_TAIL)
+    _put(repo, "docs/places.md", "`PATCH /places/{id}` updates a place.\n\n`PATCH /plaices/{id}` was never served.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + after + UNNAMED_TAIL)
+    _, out, _ = run()
+    broken = [f.partition("docs/places.md:")[2].partition(". Fix:")[0] for f in _lines(out) if ": broken: " in f]
+    assert broken == ([] if line is None else [f"1: {line}"]), out
+
+
+@pytest.mark.parametrize(
+    ("path", "mention"),
+    [
+        pytest.param("/{id}", "PATCH /api/places/{id}", id="configured-prefix"),
+        pytest.param("", "PATCH /places", id="router-root"),
+    ],
+)
+def test_a_removed_route_of_a_prefixed_router_is_found_however_the_doc_reaches_it(
+    repo: Path, run: Run, path: str, mention: str
+) -> None:
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + UNNAMED.replace("/{id}", path) + UNNAMED_TAIL)
+    _put(repo, "docs/places.md", f"`{mention}` updates a place.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + UNNAMED_TAIL)
+    _, out, _ = run()
+    assert any(line.startswith("docs/places.md:1: broken: ") for line in _lines(out)), out
+
+
+def test_a_tail_mention_is_not_the_route_of_an_edited_parameter_only_handler(repo: Path, run: Run) -> None:
+    orders = '\n\n@app.get("/orders")\ndef orders():\n    return []\n\n\n@app.get("/v2/orders")\ndef more():\n    return []\n'
+    route = '@router.get("/{id}")\ndef get_place(id: str):\n    return id\n'
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + route + UNNAMED_TAIL + orders)
+    _put(repo, "docs/places.md", "`GET .../orders` lists the orders.\n")
+    _commit(repo)
+    _put(
+        repo,
+        "backend/svc/main.py",
+        UNNAMED_HEAD + route.replace('"/{id}"', '"/{id}", summary="x"') + UNNAMED_TAIL + orders,
+    )
+    assert not any(": broken: " in line for line in _lines(run()[1]))
+
+
+TWO_ITEMS = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nitems = APIRouter(prefix="/items")\n\n\n'
+
+
+PLAIN = '@items.get("/{id}")\ndef read(id: int):\n    return id\n\n\n'
+
+
+PREFIXED = '@app.patch("/api/items/{id}")\ndef write(id: int):\n    return id\n\n\n'
+
+
+BOTH_ON_ONE = '@items.get("/{id}")\n@items.patch("")\ndef read(id: int):\n    return id\n\n\n'
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(PLAIN + PREFIXED, "", id="both-removed"),
+        pytest.param(
+            BOTH_ON_ONE + PREFIXED,
+            BOTH_ON_ONE.replace('patch("")', 'patch("", summary="x")') + PREFIXED,
+            id="second-decorator-edited",
+        ),
+    ],
+)
+def test_a_mention_that_failed_at_the_base_is_not_broken_by_the_change(
+    repo: Path, run: Run, before: str, after: str
+) -> None:
+    tail = "app.include_router(items)\n"
+    _put(repo, "backend/svc/main.py", TWO_ITEMS + before + tail)
+    _put(repo, "docs/items.md", "`PATCH /items/{id}` updates an item.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", TWO_ITEMS + after + tail)
+    _, out, _ = run()
+    assert not any("items.md" in line and ": broken: " in line for line in _lines(out)), out
+
+
+@pytest.mark.parametrize(
+    ("outer", "listed"),
+    [pytest.param("class Places:\n", ["3"], id="class"), pytest.param("def Places():\n", [], id="factory")],
+)
+def test_a_first_member_s_route_change_leaves_the_outer_name_unlisted(
+    repo: Path, run: Run, outer: str, listed: list[str]
+) -> None:
+    head = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
+    member = '    @router.patch("/{id}")\n    def update_place(id: int):\n        return id\n\n\n'
+    member += ("Places()\n" if outer.startswith("def") else "") + "app.include_router(router)\n"
+    _put(repo, "backend/svc/main.py", head + outer + member)
+    _put(repo, "docs/places.md", "`Places` holds the handlers.\n\n`PATCH /places/{id}` updates a place.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", head + outer + member.replace("patch", "put"))
+    _, out, _ = run()
+    found = [line.partition("docs/places.md:")[2].split(": ")[0] for line in _lines(out) if "places.md" in line]
+    assert found == listed, out
+
+
+CALLER = (
+    "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter({prefix})\n"
+    'ME, YOU = "/v1/me", "/v1/you"\n\n\n{outer}\n    @router.{method}({path})\n    def me(self):\n        return 1\n'
+    "{tail}\n\napp.include_router(router)\n"
+)
+
+
+FACTORY = {"outer": "def Places():", "tail": "\n    Places()\n", "prefix": ""}
+
+
+CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
+
+
+# The hooks' broken-only report misses some of these: #458.
+@pytest.mark.parametrize("head_report", ["scoped", "whole", "focused"], indirect=True)
+@pytest.mark.parametrize(
+    ("shape", "before", "after", "listed"),
+    [
+        pytest.param(FACTORY, {"path": '"/v1/me"'}, {"path": '"/v2/me"'}, ["3"], id="factory"),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "method": "put"}, ["3"], id="short-path"),
+        pytest.param(
+            CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "ME", "method": "put"}, ["3"], id="constant-path"
+        ),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "outer": "class Places(object):"}, ["1"], id="outer"),
+    ],
+)
+def test_a_first_member_s_route_change_still_opens_the_docs_of_its_path(
+    repo: Path, run: Run, shape: dict[str, str], before: dict[str, str], after: dict[str, str], listed: list[str]
+) -> None:
+    _put(repo, "backend/svc/main.py", CALLER.format_map({"method": "get"} | shape | before))
+    _put(repo, "docs/me.md", "`Places` serves the caller.\n\n`GET /v1/me` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", CALLER.format_map({"method": "get"} | shape | after))
+    _, out, _ = run()
+    found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
+    assert found == listed, out
+
+
+def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
+    text = (
+        "from fastapi import FastAPI\nfrom svc.tools import retry, twice\n\napp = FastAPI()\n\n\n"
+        '@app.{}("/things/{{id}}")\ndef thing(id: int):\n    @{}\n    def inner():\n        return id\n\n    return inner()\n'
+    )
+    _put(repo, "backend/svc/main.py", text.format("get", "retry"))
+    _put(repo, "docs/things.md", "`thing` reads one.\n\n`GET /things/{id}` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("post", "twice"))
+    _, out, _ = run()
+    assert not any("signature changed" in line for line in _lines(out)), out
+    assert any("docs/things.md:3" in line for line in _lines(out)), out
 
 
 @pytest.mark.parametrize("renamed_before", [False, True])

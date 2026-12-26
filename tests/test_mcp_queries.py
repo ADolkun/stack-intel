@@ -1011,3 +1011,23 @@ def test_doc_lookup_tries_a_route_with_and_without_api_on_both_sides(doc_report:
     none = doc_queries.doc_refs_lookup(doc_report, route="/api", limit=None).definitions
     assert none is not None
     assert none.total == 0
+
+
+def test_a_file_query_counts_the_symbol_mentions_by_doc(doc_report: DocReport) -> None:
+    result = doc_queries.doc_refs_lookup(doc_report, file=DOC_LOOKUP_ROUTE_FILE, limit=2)
+    assert result.symbol_docs is not None
+    assert result.symbol_docs.items == [{"file": "docs/a.md", "count": 3, "line": 7}]
+    text = doc_presenters.doc_refs(result).text
+    assert f"5 mention(s) of {DOC_LOOKUP_ROUTE_FILE} or a route in it:" in text
+    assert "  docs/a.md  3, first at line 7" in text
+    assert "symbol  Holder" not in text
+    only = doc_queries.doc_refs_lookup(doc_report, file=DOC_LOOKUP_ROUTE_FILE, kind="symbol", limit=None)
+    assert [text for _, _, _, text in _mentions(only)] == ["Holder", "Holder.status", "checkout()"]
+    assert only.symbol_docs is None
+    assert "symbol  Holder" in doc_presenters.doc_refs(only).text
+
+
+def test_a_file_query_that_no_doc_names_itself_still_counts_its_symbols(doc_report: DocReport) -> None:
+    text = doc_presenters.doc_refs(doc_queries.doc_refs_lookup(doc_report, file=DOC_LOOKUP_OTHER_FILE, limit=None)).text
+    assert f"No doc names {DOC_LOOKUP_OTHER_FILE} or a route in it." in text
+    assert "  docs/a.md  1, first at line 7" in text

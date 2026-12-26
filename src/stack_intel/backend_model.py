@@ -448,6 +448,8 @@ class BackendModel:
     registered: tuple[RegisteredSite, ...] = ()
     handed: tuple[HandedRouter, ...] = ()
     open_includes: tuple[OpenInclude, ...] = ()
+    # Every locked version, which decides how route paths match; empty when unknown.
+    starlette: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

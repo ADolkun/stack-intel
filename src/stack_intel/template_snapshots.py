@@ -24,6 +24,7 @@ WORKFLOW_BRANCH = "main"
 # Absent before the release that first wrote the piece.
 LEFTHOOK = "lefthook.yml"
 SCRIPT = "doc-check.sh"
+MCP_SCRIPT = "mcp.sh"
 
 
 def versions(directory: Path) -> list[str]:
