@@ -57,7 +57,7 @@ class UrlUses {
   // `call` is read as, null where the function is none of the program's; `made` what it does to the method, as initCopy
   // answers; `own` whether it is of the client's own URL. What a request made on every run covers is left out.
   async of(spec, fn, url, k) {
-    const walk = { spec, fn, url, k, seen: new Set(), requests: [], unread: [], named: new Map(), handed: [], returns: false };
+    const walk = { spec, fn, url, k, seen: new Set(), requests: [], unread: [], named: new Map(), handed: [], built: new Set(), returns: false };
     await this.walkBinding(url, walk);
     const requests = [];
     for (const request of walk.requests) if (!(await this.isDroppedProbe(request, walk))) requests.push(request);
@@ -459,10 +459,93 @@ class UrlUses {
         if (store) return LOOKUPS.has(member) || !(await this.listsKeys(store.decl, store.name)) ? null : this.unread(call, walk);
       }
     }
-    let request = await a.requestIn(call);
-    if (!request || request.spec === UNRESOLVED) request = await a.packageRequest(call);
-    if (request && request.spec !== UNRESOLVED) return this.walkRequest(call, request, at, walk);
-    return (await this.isOpaque(callee)) ? this.walkOutside(call, at, walk) : this.unread(call, walk);
+    const request = await this.requestRead(call);
+    if (request) return this.walkRequest(call, request, at, walk);
+    if (!(await this.isOpaque(callee))) return this.unread(call, walk);
+    return (await this.buildsUrl(call, walk)) ? call : this.walkOutside(call, at, walk);
+  }
+
+  // Whether a function the program does not declare only builds a URL, as `urlJoin(base, url)`: it is no verb, is handed
+  // neither the init nor a method or body, and what it gives is only requested. `walk.built` takes those requests, whose
+  // URL is taken for the client's, though not for sure enough to cover another use of it.
+  async buildsUrl(call, walk) {
+    const a = this.a;
+    const callee = unwrap(this.ts, call.expression);
+    if (this.ts.isPropertyAccessExpression(callee) && INSTANCE_VERBS.has(callee.name.text)) return false;
+    for (const arg of call.arguments) {
+      if (await a.initCopy(arg, walk.k, "method")) return false;
+      const found = await a.objectLiteralOf(arg, new Map(), 0);
+      for (const name of found ? ["method", "body"] : []) if ((await a.literalProperty(found.object, name, found.env)).value) return false;
+    }
+    const requests = await this.requestsOf(call, walk);
+    for (const request of requests ?? []) walk.built.add(request);
+    return Boolean(requests);
+  }
+
+  // The requests that take `node` as their URL, directly or through a `const`, a template, a sum or `new URL`; null
+  // where anything else is done with it, or nothing.
+  async requestsOf(node, walk) {
+    const ts = this.ts;
+    const { node: at, parent: up } = parentThroughTransparent(ts, node);
+    if (ts.isTemplateSpan(up)) return this.requestsOf(up.parent, walk);
+    if (ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.PlusToken) return this.requestsOf(up, walk);
+    if (ts.isNewExpression(up)) return nameText(ts, up.expression) === "URL" && up.arguments?.[0] === at ? this.requestsOf(up, walk) : null;
+    if (ts.isVariableDeclaration(up)) {
+      if (!ts.isIdentifier(up.name) || !this.a.isConstDeclaration(up)) return null;
+      const requests = [];
+      for (const ref of await this.a.refsOf(up, walk.fn)) {
+        const found = await this.requestsOf(ref, walk);
+        if (!found) return null;
+        requests.push(...found);
+      }
+      return requests.length > 0 ? requests : null;
+    }
+    if (ts.isShorthandPropertyAssignment(up) || (ts.isPropertyAssignment(up) && up.initializer === at)) {
+      const object = parentThroughTransparent(ts, up.parent);
+      return ts.isCallExpression(object.parent) ? this.requestAt(object.parent, object.node, up.name.text, walk) : null;
+    }
+    return ts.isCallExpression(up) && at !== up.expression ? this.requestAt(up, at, null, walk) : null;
+  }
+
+  // [call] where `call` requests what it takes at `at`, or at the `property` of the config there.
+  async requestAt(call, at, property, walk) {
+    const a = this.a;
+    const index = call.arguments.indexOf(at);
+    const callee = unwrap(this.ts, call.expression);
+    const configured = await a.knownClientCall(call);
+    if (!configured || configured.spec === UNRESOLVED) {
+      const helper = (await a.helperOf(call)) ?? (await this.madeFunction(call));
+      if (helper) {
+        const read = property === null && (await this.helperReading(call, helper, index, walk));
+        return read && read.flows.sends && read.flows.reads && !read.flows.unread && !read.flows.returns ? [call] : null;
+      }
+    }
+    const request = await this.requestRead(call);
+    if (!request) {
+      const beacon = property === null && index === 0 && this.ts.isPropertyAccessExpression(callee) && callee.name.text === "sendBeacon";
+      return beacon && (await this.isOpaque(callee)) ? [call] : null;
+    }
+    const config = this.configAt(request);
+    if (request.call !== call || index !== (config ?? this.urlAt(request.spec))) return null;
+    const named = config === null ? null : (request.spec.urlProperty ?? "url");
+    return property === named ? [call] : null;
+  }
+
+  async requestRead(call) {
+    let request = await this.a.requestIn(call);
+    if (!request || request.spec === UNRESOLVED) request = await this.a.packageRequest(call);
+    return request && request.spec !== UNRESOLVED ? request : null;
+  }
+
+  urlAt(spec) {
+    if (spec.kind === "instance") return 0;
+    return spec.kind === "options" ? spec.optionsArg : spec.urlArg;
+  }
+
+  // The argument that is the config object naming the URL, null where the URL is an argument itself.
+  configAt({ spec, verb }) {
+    if (spec.kind === "options") return spec.optionsArg;
+    return spec.kind === "instance" && verb === INSTANCE_REQUEST ? 0 : null;
   }
 
   async walkPassedOn(call, at, written, walk) {
@@ -484,27 +567,26 @@ class UrlUses {
   async walkRequest(call, known, at, walk) {
     const a = this.a;
     const { spec } = known;
-    const urlAt = spec.kind === "instance" ? 0 : spec.kind === "options" ? spec.optionsArg : spec.urlArg;
     const index = call.arguments.indexOf(at);
-    if (known.call === call && index !== urlAt) {
+    if (known.call === call && index !== this.urlAt(spec)) {
       return call.arguments.slice(0, index).some((arg) => this.ts.isSpreadElement(arg)) ? this.unread(call, walk) : null;
     }
     if (!(await a.requestUrl(known.call, spec, known.verb)) && !(await this.configNamesUrl(known, walk))) return this.unread(call, walk);
     const made = await this.judgedInit(known, walk);
     if (!made) return this.unread(call, walk);
-    const own = await a.requestsOwnUrl(known.call, known, walk.url, walk.spec);
+    const built = walk.built.has(call);
+    const own = built || (await a.requestsOwnUrl(known.call, known, walk.url, walk.spec));
     // Another request that only reports the URL.
     if (!own && (await a.requestsInQuery(known.call, known, walk.url))) return null;
-    walk.requests.push({ call, known, made, own, read: true, covers: own && spec !== walk.spec });
+    walk.requests.push({ call, known, made, own, read: true, covers: own && !built && spec !== walk.spec });
     return null;
   }
 
   // Whether the object `known` is configured by names the URL, where a spread after it may name another.
-  async configNamesUrl({ call, spec, verb }, walk) {
+  async configNamesUrl(known, walk) {
     const a = this.a;
-    let at = null;
-    if (spec.kind === "options") at = spec.optionsArg;
-    else if (spec.kind === "instance" && verb === INSTANCE_REQUEST) at = 0;
+    const { call, spec } = known;
+    const at = this.configAt(known);
     const found = at !== null && call.arguments[at] && (await a.objectLiteralOf(call.arguments[at], new Map(), 0));
     const named = found && (await a.literalProperty(found.object, spec.urlProperty ?? "url", found.env)).value;
     return Boolean(named) && (await a.namesParam(named, walk.url));
@@ -571,8 +653,9 @@ class UrlUses {
     const ownUrl = () => a.requestsOwnUrl(call, { spec: BUILTIN_FETCH, verb: null }, walk.url, walk.spec);
     const sends = (method) => ({ holders: [], sets: [a.setAt(call, method, false)] });
     if (member === "sendBeacon") {
-      const isOwn = await ownUrl();
-      walk.requests.push({ call, known: null, made: sends("POST"), own: isOwn, read: true, covers: isOwn });
+      const built = walk.built.has(call);
+      const isOwn = built || (await ownUrl());
+      walk.requests.push({ call, known: null, made: sends("POST"), own: isOwn, read: true, covers: isOwn && !built });
       return null;
     }
     const made = INSTANCE_VERBS.has(member) ? sends(INSTANCE_VERBS.get(member)) : await this.handedObject(call, at, walk);
@@ -686,23 +769,33 @@ class UrlUses {
     const ts = this.ts;
     const index = call.arguments.indexOf(at);
     if (call.arguments.slice(0, index).some((arg) => ts.isSpreadElement(arg))) return this.unread(call, walk);
-    const params = helper.fn.parameters;
-    const rest = params.at(-1)?.dotDotDotToken ? params.length - 1 : -1;
-    const urlArg = rest >= 0 && index > rest ? rest : index;
+    const urlArg = this.parameterAt(helper.fn, index);
     // An argument no parameter takes can only be read through `arguments`.
-    if (urlArg >= params.length) return (await this.a.handedArguments(helper.fn)) ? this.unread(call, walk) : null;
+    if (urlArg >= helper.fn.parameters.length) return (await this.a.handedArguments(helper.fn)) ? this.unread(call, walk) : null;
     const value = await this.a.constValue(at);
     if (this.a.isMadeRequest(value)) return this.walkMadeRequest(call, value, helper.fn, urlArg, walk);
-    const initAt = await this.initParameter(call, helper.fn, index, walk);
-    const spec = this.a.helperClient(helper.fn, urlArg, initAt, walk.spec);
-    const flows = await this.flowsOf(spec);
+    const { initAt, spec, flows } = await this.helperReading(call, helper, index, walk);
     if (flows.sends) {
       const made = await this.handedInit(call, helper.fn, initAt, walk);
       if (!made) return this.unread(call, walk);
-      const own = flows.own && (await this.a.requestsOwnUrl(call, { spec, verb: null }, walk.url, walk.spec));
+      const own = flows.own && (walk.built.has(call) || (await this.a.requestsOwnUrl(call, { spec, verb: null }, walk.url, walk.spec)));
       this.addHelper(walk, call, helper.fn, spec, flows, { made, own });
     } else if (flows.unread) this.unread(call, walk, flows.at);
     return flows.returns ? call : null;
+  }
+
+  parameterAt(fn, index) {
+    const rest = fn.parameters.at(-1)?.dotDotDotToken ? fn.parameters.length - 1 : -1;
+    return rest >= 0 && index > rest ? rest : index;
+  }
+
+  // What the helper does with its argument `index`, read as a client of its own; null where no parameter takes it.
+  async helperReading(call, helper, index, walk) {
+    const urlArg = this.parameterAt(helper.fn, index);
+    if (urlArg >= helper.fn.parameters.length) return null;
+    const initAt = await this.initParameter(call, helper.fn, index, walk);
+    const spec = this.a.helperClient(helper.fn, urlArg, initAt, walk.spec);
+    return { initAt, spec, flows: await this.flowsOf(spec) };
   }
 
   // `send(new Request(url, o))` requests what the `Request` is made of, where the helper only hands it to `fetch`.
@@ -715,7 +808,7 @@ class UrlUses {
   }
 
   addHelper(walk, call, fn, spec, flows, request) {
-    const covers = request.own && flows.reads && flows.sure && fn !== walk.fn;
+    const covers = request.own && flows.reads && flows.sure && fn !== walk.fn && !walk.built.has(call);
     walk.requests.push({ call, known: { spec, verb: null, nameNode: null, call }, read: flows.reads, covers, ...request });
   }
 

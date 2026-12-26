@@ -95,7 +95,7 @@ _SDK = 'import sdk from "sdk";\n'
 # A package no config names as a client.
 _SDK_MODULE = (
     'const sdk = {\n  put: (url) => fetch(url, { method: "PUT" }),\n'
-    "  send: (o) => fetch(o.url, { method: o.method }),\n  warn: () => {},\n};\nexport default sdk;\n"
+    "  send: (o) => fetch(o.url, { method: o.method }),\n  warn: () => {},\n  join: (base, url) => base + url,\n};\nexport default sdk;\n"
 )
 _AUTH = "Authorization: `Bearer ${token}`"
 _STORE = 'export const store = { org: "a" };\nexport function setOrg(org) {\n  store.org = org;\n}\n'
@@ -334,6 +334,7 @@ PIECES = (
         phase=7,
         weight=3,
     ),
+    Piece("sdk-join", '@D @N = sdk.join("", @U);', imports=_SDK, new="u:joined", phase=2),
     Piece("sdk-report", 'console.warn("request", @U);\nsdk.warn(@U);', imports=_SDK, phase=7),
     # How it requests.
     Piece("global-fetch", "globalThis.fetch(@U, @O)", kind="send"),

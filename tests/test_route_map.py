@@ -4921,6 +4921,7 @@ _NEITHER = ("UNKNOWN", "UNKNOWN")
 _NOT_WITH_A_BODY = ("GET", "UNKNOWN")
 _THAT_VERB = ("UNKNOWN", "DELETE")
 _SDK = "import sdk from 'sdk';"
+_JOIN = "import urlJoin from 'url-join';"
 _AXIOS_HELD = "import axios from 'axios';\n"
 _POSTS_AGAIN = (
     "const create = (u, o) => fetch(u, { ...o, method: 'POST' });\n"
@@ -5097,6 +5098,48 @@ URL_USES_UNREAD = {
             "cache.set(url, r); return r;"
         ),
         _NOT_WITH_A_BODY,
+    ),
+    "a-verb-whose-answer-holds-the-url": (
+        _SDK,
+        _INIT,
+        "const r = await sdk.put(url); return fetch(r.location);",
+        _NEITHER,
+    ),
+    "a-verb-as-the-url": (_SDK, _INIT, "return fetch(sdk.put(url), init);", _NEITHER),
+    "a-member-of-what-a-package-gives": (_SDK, _INIT, "return fetch(sdk.save(url).url, init);", _NEITHER),
+    "what-a-package-gives-also-kept": (
+        _SDK,
+        _INIT,
+        "const u = sdk.sign(url); window.queue.push(u); return fetch(u, init);",
+        _NEITHER,
+    ),
+    "what-a-package-gives-also-logged": (
+        _SDK,
+        _INIT,
+        "const u = sdk.sign(url); console.log(u); return fetch(u, init);",
+        _NEITHER,
+    ),
+    "what-a-package-gives-awaited": (_SDK, _INIT, "return fetch(await sdk.sign(url), init);", _NEITHER),
+    "what-a-package-gives-followed-by-then": (
+        _SDK,
+        _INIT,
+        "return sdk.sign(url).then((u) => fetch(u, init));",
+        _NEITHER,
+    ),
+    "what-a-package-gives-returned": (_SDK, _INIT, "return sdk.sign(url);", _NEITHER),
+    "a-package-handed-a-method": (_SDK, _INIT, "return fetch(sdk.sign({ url, method: 'PUT' }), init);", _NEITHER),
+    "a-package-handed-a-body": (
+        _SDK,
+        _INIT,
+        "return fetch(sdk.sign(url, { body: init.body }), init);",
+        _NOT_WITH_A_BODY,
+    ),
+    "a-statement-beside-a-built-url": (_SDK, _INIT, "sdk.send(url); return fetch(sdk.sign(url), init);", _NEITHER),
+    "a-built-url-that-posts-too": (
+        _SDK,
+        _INIT,
+        "fetch(sdk.sign(url), { method: 'POST' }); return fetch(url, init);",
+        _NEITHER,
     ),
 }
 # The request that is read is not made on every run that comes to the other use.
@@ -5339,6 +5382,32 @@ URL_USES_KEPT = {
             ),
             "return window.flip ? first(url, init) : second(url, init);",
         ),
+        "a-packages-url-builder": (_JOIN, "return fetch(urlJoin(window.API, url), init);"),
+        "a-url-builder-given-an-object": (
+            "import qs from 'query-string';",
+            "return fetch(qs.stringifyUrl({ url, query: init.query }), init);",
+        ),
+        "a-built-url-kept-in-a-const": (_JOIN, "const full = urlJoin(window.API, url); return fetch(full, init);"),
+        "a-built-url-in-a-template": (_JOIN, "return fetch(`${urlJoin(window.API, url)}?v=1`, init);"),
+        "a-built-url-in-a-sum": (_JOIN, "return fetch(urlJoin(window.API, url) + '?v=1', init);"),
+        "a-built-url-made-a-url": (_JOIN, "return fetch(new URL(urlJoin(window.API, url), location.origin), init);"),
+        "a-built-url-of-a-request-of-axios": (
+            _AXIOS_HELD + _JOIN,
+            "return axios(urlJoin(window.API, url), init);",
+        ),
+        "a-built-url-in-an-axios-config": (
+            _AXIOS_HELD + _JOIN,
+            "return axios({ ...init, url: urlJoin(window.API, url) });",
+        ),
+        "a-built-url-a-helper-requests": (
+            _JOIN + "\nfunction send(u, o) { return fetch(u, o); }",
+            "return send(urlJoin(window.API, url), init);",
+        ),
+        "a-url-built-in-a-helper": (
+            _JOIN + "\nconst send = (u, o) => fetch(urlJoin(window.API, u), o);",
+            "return send(url, init);",
+        ),
+        "a-package-that-sends-the-init": (_SDK, "const r = await sdk.send(url, init); return fetch(r.next);"),
         "all-arguments-handed-to-fetch": ("", "return fetch.apply(this, arguments);"),
     }.items()
 }
