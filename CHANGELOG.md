@@ -48,6 +48,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The routing block, both agent cards and the MCP server's instructions name `protocol_implementers` only in a
   repository where a class names `Protocol` as a base. In one without, `doc-check` prints a note until `doc-sync`
   writes the texts again; nothing fails.
+- `init` places the global `fetch` in the file that calls it most, as the route helper reads the calls, not at the first
+  word like it: a comment, a string, a method or a local `fetch` could be named as the client's line. A `fetch` with no
+  call read is not named (#334).
 
 ## 0.3.0rc11 - 2026-12-25
 

@@ -215,6 +215,8 @@ class FrontendScan:
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
     # ``(file, line)`` of each replacement of ``fetch`` that may change what is sent, which refuses nothing.
     unproven_patches: tuple[tuple[str, int], ...] = ()
+    # ``(file, line, unsure)`` of each call that is or may be of the configured global ``fetch``.
+    fetch_sites: tuple[tuple[str, int, bool], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -514,6 +516,9 @@ def _scan_from_response(
         # A line may read a client several times, each read reporting the same thing.
         problems=list(dict.fromkeys(problems)),
         client_names=tuple(response.get("client_names", [])),
+        fetch_sites=tuple(
+            (_rel(p["file"], repo_root), p["line"], p["unsure"]) for p in response.get("fetch_sites", [])
+        ),
         files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
