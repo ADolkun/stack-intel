@@ -2462,6 +2462,20 @@ def test_a_constant_path_handler_that_is_gone_opens_docs_by_name(repo: Path, run
     assert any("docs/me.md:3: broken" in line for line in _lines(out)), out
 
 
+def test_a_root_handler_moved_to_another_file_with_a_new_method_opens_docs_by_name(repo: Path, run: Run) -> None:
+    head = "from fastapi import FastAPI\nfrom svc.pages import router\n\napp = FastAPI()\napp.include_router(router)\n"
+    handler = "\n\n@{}('/')\ndef home():\n    return 1\n"
+    pages = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
+    _put(repo, "backend/svc/main.py", head + handler.format("app.get"))
+    _put(repo, "backend/svc/pages.py", pages)
+    _put(repo, "docs/home.md", "`home` is the start.\n\n`GET /` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", head)
+    _put(repo, "backend/svc/pages.py", pages + handler.format("router.post"))
+    _, out, _ = run()
+    assert any("docs/home.md:3: broken" in line for line in _lines(out)), out
+
+
 def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
     text = (
         "from fastapi import FastAPI\nfrom svc.tools import retry, twice\n\napp = FastAPI()\n\n\n"

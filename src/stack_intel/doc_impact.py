@@ -446,7 +446,8 @@ def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
 
 def _redeclares_route(delta: CodeDelta) -> bool:
     """Whether a route path was removed, or the decorators of a route handler changed."""
-    if delta.fragments or any(_route_count(d) for d in delta.removed):
+    # `_unnamed_routes` holds a handler that left its file, which `delta.removed` leaves out as moved.
+    if delta.fragments or _unnamed_routes(delta) or any(_route_count(d) for d in delta.removed):
         return True
     for file, definitions in delta.head.items():
         before: dict[tuple[str | None, str], Definition] = {}
