@@ -29,6 +29,7 @@ Without a config file, a command that needs one says so, keeps its exit code and
 | `protocol-implementers [--protocol PROTOCOL] [--file-hint FILE_HINT] [--limit N\|all] [--json]` | The reply of the [`protocol_implementers`](tools.md#protocol_implementers) tool: the classes implementing a Python Protocol and the near misses, or with no `--protocol` every Protocol. | 0 a reply, 2 an error body or a usage error |
 | `registry-lookup [--key KEY] [--registry REGISTRY] [--limit N\|all] [--json]` | The reply of the [`registry_lookup`](tools.md#registry_lookup) tool: the class or call providing a registry key, or with no `--key` each registry's counts or entries. | 0 a reply, 2 an error body or a usage error |
 | `refs NAME [--callers] [--at PATH:LINE] [--file-hint GLOB] [--side backend\|frontend\|both] [--limit N\|all] [--json]` | Where a Python, TypeScript or JavaScript name is used, who calls it (`--callers`) and what a rename would touch (`--limit all`): the answer of the [`symbol_refs`](tools.md#symbol_refs) tool. An answer that proves nothing (`not proven: <cause>`) is still an answer. It never installs TypeScript, which would run past its deadline: without it the fix is `stack-intel setup`. | 0 an answer, 1 not found or ambiguous, 2 usage error or could not run |
+| `route-check [--base REV \| --pushed] [--json]` | Whether a change leaves a frontend call with no backend route ([below](#route-check)). | 0 nothing proven broken, or off; 1 a call left with no route; 2 it could not run |
 | `dump symbols (NAME \| --dump-ts \| --dump-py) [--side backend\|frontend\|both] [--kind KIND] [--file-hint TEXT] [--json]` | Where a symbol is defined, or every indexed declaration. `--side both` searches Python everywhere and, with `[frontend]`, TypeScript. `--dump-py` needs no `[backend]`. | 0, 2 frontend unavailable or not configured |
 
 The `dump` commands are for checking an analyzer by hand; their JSON is the same schema the tools return. A command that needs a table the config lacks prints the [`not_configured`](tools.md#response-contract) message (`dump di needs the [backend] table, and .stack-intel/config.toml has none. Fix: add [backend] with root and app.`) and exits with its "could not run" code.
@@ -71,6 +72,27 @@ timings:
 | 2 | The check could not run (an interpreter older than the backend's, a git failure, an invalid config, an analyzer error, with the traceback for an internal error), there is nothing to check (no `[docs]` and no agent files: `doc-check: .stack-intel/config.toml has no [docs] table and there are no agent files to check`), or the report is incomplete (a doc could not be read, decoded or parsed, a code file could not be read, a backend file could not be decoded or parsed, or the app did not resolve; a code file the docs check cannot parse or decode is a limitation instead, see [the docs check](docs-check.md#docs-check); or, with `source = "capture"`, the [captured route table](configuration.md#captured-route-table) is missing or git does not track it, so no route mention was checked: a `routes_capture_absent` diagnostic, `[routes_capture_absent] there is no route capture (.stack-intel/library-capture.json does not exist), so no route mention was checked Fix: run stack-intel capture and commit .stack-intel/library-capture.json`, or `Fix: run git add <file>` for an untracked one), with or without findings, because an incomplete report can hide findings. A stale table stays a limitation, since `capture --check` gates it in CI, and `doc-check --files` and the hooks do not fail on a missing or untracked one. A diagnostic of an untracked or ignored file does not count, because CI's checkout has no such file. |
 
 What it checks and how to fix a finding: [Docs check](docs-check.md).
+
+### route-check
+
+**It runs by itself.** The pre-push script and the pull request workflow that `init` writes run it, and it fails them. It needs a `[backend]` table and a `[[frontend.clients]]` entry; without them it prints one line saying it is off and exits 0.
+
+It compares the frontend's calls in the work tree with those of a base revision: `--base REV` (the merge base with `REV`), `--pushed` (the newest commit a remote already has, so what the push adds; after a merge, a call broken against either side that is on a remote fails, unless a side had broken it before the merge), or without either `HEAD`, the uncommitted changes.
+
+It fails only on what the two analyses prove:
+
+- **lost**: a call that had a backend route at the base and has none now, such as a route removed or renamed, or a router no longer included. A route that served the call exactly and is gone leaves it without one, even where a sibling such as `/items/export` might take some of its requests, or a catch-all the base already had takes it.
+- **new**: a call the base did not have, with no route.
+
+A call whose path is now served for another method fails too, and the output says which. A call that had no route at the base already is not reported. Guards are not compared.
+
+Whatever the analysis could not read is named under `not proven, so not failed` and never fails: an include it cannot resolve (for a lost call, where the change touched that statement, moved the handler or newly names its module), a library's router without [`[backend.capture]`](configuration.md#backendcapture), a route now mounted only under a condition, a URL or method it can only partly read, a frontend request it could not read at all, a route another one replaced, a catch-all or literal routes the change added in its place, a new call only a catch-all takes, and a path the frontend may serve itself (`app/api/…/route.ts`, `pages/api/…`, `public/…`; for a call that had a backend route, only a file the change adds). A call is **new** only where nothing else explains it: not while the backend analysis is incomplete, when no frontend file changed, when the base could not read every request in the call's file or in a file the change touched, when the base lacks a configured client module, or when the frontend holds a submodule (the base copy has none of its files). A base that cannot be read whole (a partial clone that lacks files, a submodule the change moved) fails nothing.
+
+To accept a call with no route on purpose, add a [`[[route_check.ignore]]`](configuration.md#route_check) entry with a reason.
+
+**Cost**, on a FastAPI and React app with 1,354 Python files, on the same laptop, about 0.2 s when the change touches no code, 3 s for a code change that leaves every call with a route, and 8 s when a call has none, since the base is then read too. A CI runner also installs TypeScript once per job (15 s in all, measured with an empty cache on the laptop). No agent hook runs it: a turn should not wait 3 s for it.
+
+It reads the work tree, so uncommitted changes count. A change that touches no Python, TypeScript, JavaScript, JSON, TOML or lock file, and removes or renames nothing, is not analyzed.
 
 ### init
 
