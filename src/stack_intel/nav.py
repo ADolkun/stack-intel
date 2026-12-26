@@ -181,6 +181,10 @@ class NavAnswer:
     # References that are not calls, and callers that are not named (`nav_python._callers`).
     not_calls: int = 0
     unlisted_callers: int = 0
+    # For a callers answer with no caller: the decorators that receive the function, and the other
+    # names it is imported under.
+    handed_to: tuple[str, ...] = ()
+    imported_as: tuple[str, ...] = ()
     residuals: tuple[Residual, ...] = ()
     identifier_sites: int = 0
     comments: int = 0

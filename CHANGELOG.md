@@ -20,6 +20,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The commands and "run init again" lines `init` prints keep what `--skip` left out: a plain `init` afterwards set up git hooks again where the lefthook config already named a stack-intel entry.
 - Where `lefthook` is not on `PATH` and the repository depends on it (a `uv sync` keeps it from `pyproject.toml` with `uv.lock`, or `package.json` names it), `init` prints its own `lefthook install`, not `uv tool install lefthook`.
 - `init` says when settings for `stack-intel-doc-impact` in the main lefthook config have no `run:`, which `lefthook validate` fails on, and which line to add.
+- A Python function behind a decorator that returns an object, such as `functools.cache`, `functools.lru_cache`, `functools.singledispatch` or a decorator that returns a class with `__call__`, now has its calls in `symbol_refs` and `refs`: they were not proven, and `--callers` said "0 callers" ([#303](https://github.com/ADolkun/stack-intel/issues/303)).
+- `--callers` now says "0 callers" only where nothing shows a caller. It says "no proven caller, which does not show that there is none" where a site is not proven, not read or a possible override, a string names the function, it is used as a value, imported under another name or receives a decorator such as `@celery_app.task`, or it is a special method. It names the decorator or the other name. A call of a variable that holds a function (`cached = functools.cache(load)`) is listed as not proven. The JSON payload has new `handed_to` and `imported_as` lists.
 
 ## 0.3.0rc11 - 2026-12-25
 
