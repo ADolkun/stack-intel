@@ -953,6 +953,19 @@ def test_a_call_through_a_file_git_does_not_show_is_lost_only_when_the_path_is_t
     assert ("frontend/src/one.ts", expected) in found
 
 
+def test_an_ignored_file_without_the_path_costs_no_second_reading(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "frontend/.gitignore", "env.d.ts\n")
+    _put(repo, "frontend/src/env.d.ts", "declare const BUILD: string;\n")
+    _commit(repo, "an ignored declaration")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    scans = _scans(monkeypatch)
+
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [(True, "read")]
+
+
 @pytest.mark.os_dependent
 def test_a_repointed_link_is_a_frontend_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _put(repo, "frontend/src/v1/paths.ts", ITEM_URL)

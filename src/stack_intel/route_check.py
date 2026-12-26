@@ -371,30 +371,35 @@ def _proven(
 ) -> set[Call]:
     """``calls``, judged with the work tree's reading standing for the base's. A file git does not show is as
     the work tree has it there, such as a client generated from the API, which a change to the routes leaves
-    out of date until it is generated again. So where the program holds one and a call reads as lost, the base
-    is read without it: what that reading has is lost; of the rest, a call whose path may be written in such a
-    file is not proven, and one it only passes on is lost.
+    out of date until it is generated again. So where a lost call's path may be written in such a file, the
+    base is read without it: what that reading has is lost, the rest is not proven. A call the file only
+    passes on is lost.
     """
     lost = {call for call in calls if call.cls == "lost"}
     if not lost or not (unlisted := _unlisted_program(runtime.repo_root, scan, visible)):
+        return calls
+    written = {(row["file"], row["line"], row["method"], row["path"]): row["raw_path"] for row in candidates}
+    doubted = {
+        call: file
+        for call in lost
+        if (file := _may_be_written_in(call.path, written[call.file, call.line, call.method, call.path], unlisted))
+    }
+    # A second base read starts the compiler, which a Stop has no time for.
+    if not doubted:
         return calls
     without = _base_of(runtime, config, base, change, None)
     if isinstance(without, str):
         read = frozenset()
     else:
         read = frozenset((row["file"], row["line"], _key(row)) for row in without.routes["frontend_calls"])
-    written = {(row["file"], row["line"], row["method"], row["path"]): row["raw_path"] for row in candidates}
-    judged = set(calls - lost)
-    for call in lost:
-        row = {"method": call.method, "path": call.path}
-        raw = written[call.file, call.line, call.method, call.path]
-        if (call.file, call.line, _key(row)) not in read and (file := _may_be_written_in(call.path, raw, unlisted)):
+    judged = set(calls)
+    for call, file in doubted.items():
+        if (call.file, call.line, _key({"method": call.method, "path": call.path})) not in read:
             why = (
                 f"its path may be written in {file}, which git does not track and may be out of date: generate it again"
             )
+            judged.remove(call)
             judged.add(replace(call, cls="unproven", detail=why))
-        else:
-            judged.add(call)
     return judged
 
 
