@@ -811,6 +811,19 @@ def test_a_doc_that_could_not_be_read_hides_no_route(repo: Path, run: Run, monke
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)), out
 
 
+def test_a_file_outside_the_backend_that_could_not_be_read_hides_no_route(repo: Path, run: Run) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "web/api.py", "")
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n\n`Printer.save` stores it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", RENAMED)
+    (repo / "web/api.py").chmod(0)
+    _, out, _ = run()
+
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)), out
+
+
 def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_about(repo: Path) -> None:
     for name, text in {"auth": AUTH, "tokens": BOTH, "main": WIRED}.items():
         _put(repo, f"backend/svc/{name}.py", text)

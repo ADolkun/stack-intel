@@ -1154,17 +1154,8 @@ class _Classifier:
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
-        from stack_intel.doc_rules import STAGE as DOCS_STAGE
-
         report = self.result.report
-        # What a doc could not be read for hides no route.
-        apart = {*route_judgement.FRONTEND_STAGES, DOCS_STAGE}
-        found = (
-            {"kind": p.kind, "file": p.file, "line": p.line, "message": p.message}
-            for p in report.problems
-            if p.category is not None and p.stage not in apart
-        )
-        return [gap for gap in (*report.route_limitations, *found) if problems.may_hide_routes(gap)]
+        return [gap for gap in (*report.route_limitations, *report.route_diagnostics) if problems.may_hide_routes(gap)]
 
     @functools.cached_property
     def _since_base(self) -> list[FileChange]:
