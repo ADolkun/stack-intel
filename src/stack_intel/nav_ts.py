@@ -49,10 +49,12 @@ from stack_intel.nav_python import (
     LISTING_GRACE_S,
     MAX_RESIDUAL,
     TICK_EVERY,
+    UNPROVABLE,
     EngineProblem,
     _Deadline,
     _lines,
     _source,
+    unprovable,
 )
 from stack_intel.symbol_resolve import file_hint_matches
 
@@ -110,12 +112,6 @@ _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 Position = tuple[int, int]  # 1-based line, 0-based code point column
 
-# Why the definition's own file proves nothing, and what to do about it.
-_UNPROVABLE: Mapping[nav.Reason, tuple[str, str]] = {
-    "encoding": ("is not in UTF-8", "save it as UTF-8"),
-    "symlink": ("is a symbolic link", "check the sites below by hand"),
-    "syntax_error": ("has a syntax error", "fix the syntax error"),
-}
 _VERDICTS: Mapping[str, tuple[nav.ResidualStatus, nav.Reason]] = {
     "several": ("not_proven", "several_definitions"),
     "disagree": ("not_proven", "projects_disagree"),
@@ -245,11 +241,6 @@ def _positions(lines: Sequence[str], word: str, expired: Callable[[], bool] = la
         if word in text or "\\u" in text:
             found.extend((number, column) for column in _line_words(text, word))
     return found
-
-
-def _unprovable(rel: str, reason: nav.Reason) -> EngineProblem:
-    is_, fix = _UNPROVABLE[reason]
-    return EngineProblem("engine_failed", f"{rel} {is_}, so nothing in it is proven", fix)
 
 
 def _decode(data: bytes) -> tuple[str, bool]:
@@ -706,8 +697,8 @@ def navigate(
         if not options and not owners:
             in_file = scanned.files.get(rel)
             written = in_file is not None and any(p[0] == line for p in words(in_file, leaf))
-            if in_file is not None and written and in_file.unchecked in _UNPROVABLE:
-                return failed(_unprovable(rel, in_file.unchecked))
+            if in_file is not None and written and in_file.unchecked in UNPROVABLE:
+                return failed(unprovable(rel, in_file.unchecked))
             if in_file is None or not written or in_file.unchecked is not None:
                 return answer("not_found", detail=f"`{leaf}` is not written on {rel}:{line}")
             request["use"] = {"file": absolute(rel), "line": line}
@@ -1090,8 +1081,8 @@ def _prove(
     if not saw_target:
         held = scanned.files.get(target.file)
         # A definition in a file nothing is proven in is not a failure of the helper's to check by hand.
-        if held is not None and held.unchecked in _UNPROVABLE:
-            raise _unprovable(target.file, held.unchecked)
+        if held is not None and held.unchecked in UNPROVABLE:
+            raise unprovable(target.file, held.unchecked)
         detail = f"the helper does not prove the definition of `{leaf}` at {target.file}:{target.line} itself"
         raise EngineProblem("engine_failed", detail, FIX_NONE)
 

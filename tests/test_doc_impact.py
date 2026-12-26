@@ -2466,8 +2466,6 @@ FACTORY = {"outer": "def Places():", "tail": "\n    Places()\n", "prefix": ""}
 CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
 
 
-# The hooks' broken-only report misses some of these: #458.
-@pytest.mark.parametrize("head_report", ["scoped", "whole", "focused"], indirect=True)
 @pytest.mark.parametrize(
     ("shape", "before", "after", "listed"),
     [
@@ -2476,6 +2474,8 @@ CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
         pytest.param(
             CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "ME", "method": "put"}, ["3"], id="constant-path"
         ),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/you"'}, ["3"], id="short-path-moved"),
+        pytest.param(CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "YOU"}, ["3"], id="constant-path-moved"),
         pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "outer": "class Places(object):"}, ["1"], id="outer"),
     ],
 )
@@ -2489,6 +2489,118 @@ def test_a_first_member_s_route_change_still_opens_the_docs_of_its_path(
     _, out, _ = run()
     found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
     assert found == listed, out
+
+
+@pytest.mark.parametrize(
+    ("path", "written"),
+    [('"/"', "/"), ('"/{id}"', "/{id}"), ('"/api/me"', "/me"), ('"/a{id}"', "/a1")],
+)
+def test_a_redeclared_route_opens_a_doc_by_its_handler(repo: Path, run: Run, path: str, written: str) -> None:
+    text = "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}({})\ndef me():\n    return 1\n"
+    _put(repo, "backend/svc/main.py", text.format("get", path))
+    _put(repo, "docs/me.md", f"`me` serves the caller.\n\n`GET {written}` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("put", path))
+    _, out, _ = run()
+    found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
+    assert found == ["3"], out
+
+
+@pytest.mark.parametrize("head_report", ["broken"], indirect=True)
+@pytest.mark.parametrize(
+    ("decorated", "method", "opened"),
+    [
+        pytest.param("@cache", "get", [], id="unrelated-decorator"),
+        pytest.param("", "put", ["docs/route.md"], id="route-changed"),
+    ],
+)
+def test_the_hooks_open_by_handler_name_only_docs_a_route_change_can_break(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, decorated: str, method: str, opened: list[str]
+) -> None:
+    text = "from functools import cache\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}('/me')\ndef me():\n    return 1\n\n\n{}\ndef create():\n    return 2\n"
+    _put(repo, "backend/svc/main.py", text.format("get", ""))
+    _put(repo, "docs/route.md", "`me` serves the caller.\n\n`GET /api/x` is another.\n")
+    _put(repo, "docs/words.md", "Tell me how to create one.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format(method, decorated))
+    found: list[str] = []
+    candidates = doc_impact._Analysis._candidates
+
+    def spy(self: Any, *args: Any) -> list[str]:
+        out = candidates(self, *args)
+        if self.broken_only:
+            found.extend(doc for doc in out if doc in ("docs/route.md", "docs/words.md"))
+        return out
+
+    monkeypatch.setattr(doc_impact._Analysis, "_candidates", spy)
+    run("--fail-on-broken")
+    assert found == opened
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "**GET** /v1/me",
+        "GET [/v1/me](x.md)",
+        "**GET** [/v1/me](x.md)",
+        "GET **/v1/me**",
+        "GET */v1/me*",
+        "`GET\n/v1/me`",
+        "`  /v1/me  ` with `GET /v1/me`",
+        "get `GET /v1/me`",
+    ],
+)
+def test_the_hooks_open_every_form_of_a_route_mention(repo: Path, run: Run, written: str) -> None:
+    text = "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}('/v1/me')\ndef me():\n    return 1\n"
+    _put(repo, "backend/svc/main.py", text.format("get"))
+    _put(repo, "docs/x.md", "# X\n")
+    _put(repo, "docs/me.md", f"`me` serves the caller.\n\n{written} reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("put"))
+    _, out, _ = run()
+    assert any("docs/me.md:3: broken" in line for line in _lines(out)), out
+
+
+SERVED = (
+    'from fastapi import FastAPI\n\napp = FastAPI()\nP = "/api/me"\n\n\n'
+    "class Places:\n    @app.get(P)\n    def home(self):\n        return 1\n\n\ndef other():\n    return 2\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("named", "after"),
+    [
+        pytest.param("Places", SERVED.replace("app.get", "app.put").replace("home", "start"), id="renamed"),
+        pytest.param(
+            "other",
+            SERVED.replace("    @app.get(P)\n    def home(self):\n        return 1\n", "    pass\n").replace(
+                "def other():", "def other(limit=1):"
+            ),
+            id="deleted",
+        ),
+    ],
+)
+def test_a_constant_path_handler_that_is_gone_opens_docs_by_name(repo: Path, run: Run, named: str, after: str) -> None:
+    _put(repo, "backend/svc/main.py", SERVED)
+    _put(repo, "docs/me.md", f"`{named}` is here.\n\n`GET /me` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", after)
+    _, out, _ = run()
+    assert any("docs/me.md:3: broken" in line for line in _lines(out)), out
+
+
+def test_a_root_handler_moved_to_another_file_with_a_new_method_opens_docs_by_name(repo: Path, run: Run) -> None:
+    head = "from fastapi import FastAPI\nfrom svc.pages import router\n\napp = FastAPI()\napp.include_router(router)\n"
+    handler = "\n\n@{}('/')\ndef home():\n    return 1\n"
+    pages = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
+    _put(repo, "backend/svc/main.py", head + handler.format("app.get"))
+    _put(repo, "backend/svc/pages.py", pages)
+    _put(repo, "docs/home.md", "`home` is the start.\n\n`GET /` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", head)
+    _put(repo, "backend/svc/pages.py", pages + handler.format("router.post"))
+    _, out, _ = run()
+    assert any("docs/home.md:3: broken" in line for line in _lines(out)), out
 
 
 def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:

@@ -804,10 +804,12 @@ def test_an_at_where_the_name_is_not_written_starts_no_helper(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     requests = tamper(monkeypatch)
-    for place in ("web/src/lib/uses.ts:1", "web/src/widget.vue:1", "web/src/widget.vue:3", "web/nowhere.ts:1"):
+    for place in ("web/src/lib/uses.ts:1", "web/src/widget.vue:1", "web/nowhere.ts:1"):
         nowhere = ask("list", at=place)
         assert nowhere.status == "not_found"
         assert nowhere.detail == f"`list` is not written on {place}"
+    # Written there, and in a kind of file no engine reads.
+    assert "is a kind of file the engine does not read" in ask("list", at="web/src/widget.vue:3").detail
     assert requests == []
 
 
@@ -947,6 +949,23 @@ def test_a_definition_in_a_file_nothing_is_proven_in_says_why(fresh: Callable[..
 def test_a_line_written_in_a_utf_16_file_is_not_called_unwritten(fresh: Callable[..., Path]) -> None:
     answer = asker(fresh({"src/bad.ts": _BAD.encode("utf-16")}))("bad", at="src/bad.ts:1")
     assert (answer.status, answer.detail) == ("not_proven", "src/bad.ts is not in UTF-8, so nothing in it is proven")
+
+
+@pytest.mark.parametrize("name", ["src/App.vue", "src/page.html"])
+def test_a_line_of_a_file_the_engine_does_not_read_is_not_called_unwritten(
+    fresh: Callable[..., Path], name: str
+) -> None:
+    root = fresh({name: "<script>\nfunction bad() {}\nbad();\n</script>\n"})
+    ask = asker(root)
+    answer = ask("bad", at=f"{name}:2")
+    assert (answer.status, answer.detail) == (
+        "not_found",
+        (
+            f"`bad` on {name}:2 is not searched: {name} is a kind of file the engine does not read; "
+            "give at= a line of a Python or TypeScript file"
+        ),
+    )
+    assert ask("bad", at=f"{name}:4").detail == f"`bad` is not written on {name}:4"
 
 
 @pytest.mark.os_dependent
