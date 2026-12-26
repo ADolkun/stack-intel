@@ -1432,3 +1432,31 @@ def test_a_full_run_ends_with_the_rule_for_records_and_a_run_on_named_files_does
     named = io.StringIO()
     doc_check.check(make_runtime(repo, fixture_fakes()), io.StringIO(), named, files=["docs/plans/cache.md"])
     assert "[[docs.rules]]" not in named.getvalue()
+
+
+@pytest.mark.usefixtures("_hermetic_git")
+@pytest.mark.parametrize(
+    ("sentence", "findings"),
+    [
+        ("- Delete: `app/old.py`, `app/older.py`", 0),
+        ("**Removed:** `app/old.py` and `app/older.py`.", 0),
+        ("- [ ] delete: `app/old.py`, `app/older.py`", 0),
+        ("- Delete: `app/old.py`, `app/never.py`", 1),
+        ("Do not delete: `app/old.py`.", 1),
+        ("- Keep: `app/old.py`, `app/older.py`", 2),
+    ],
+)
+def test_a_removal_label_covers_the_deleted_paths_of_its_list(tmp_path: Path, sentence: str, findings: int) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", DOCS_ONLY_CONFIG)
+    write(repo / "app" / "old.py", "x = 1\n")
+    write(repo / "app" / "older.py", "y = 2\n")
+    write(repo / "app" / "kept.py", "z = 3\n")
+    write(repo / "docs" / "a.md", f"# Notes\n\n{sentence}\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "c"], cwd=repo, check=True)
+    (repo / "app" / "old.py").unlink()
+    (repo / "app" / "older.py").unlink()
+    out, err = io.StringIO(), io.StringIO()
+    doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo), []), out, err)
+    assert len(out.getvalue().splitlines()) == findings, out.getvalue() + err.getvalue()
