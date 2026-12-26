@@ -5,8 +5,8 @@ from __future__ import annotations
 import io
 import json
 import os
-import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -390,6 +390,7 @@ def _helper_runs(monkeypatch: pytest.MonkeyPatch, repo: Path) -> list[bool]:
     return ran
 
 
+@pytest.mark.usefixtures("kept_toolchain")
 def test_a_session_starts_without_waiting_for_the_reader_which_keeps_the_reading(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -405,6 +406,7 @@ def test_a_session_starts_without_waiting_for_the_reader_which_keeps_the_reading
     assert ran == [False]
 
 
+@pytest.mark.usefixtures("kept_toolchain")
 def test_after_a_frontend_edit_stop_takes_the_reading_of_its_reader(
     repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -418,15 +420,13 @@ def test_after_a_frontend_edit_stop_takes_the_reading_of_its_reader(
     assert ran == [False]
 
 
-def _hanging_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+def _hanging_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real: str) -> str:
     """A runtime whose helper never answers and has a child of its own, both marked with what this returns."""
-    node = shutil.which("node")
-    assert node is not None
     mark = f"hangs-{tmp_path.name}-{os.getpid()}"
-    hang = f"'{node}' -e 'setInterval(()=>{{}}, 1000)' {mark}"
+    hang = f"'{sys.executable}' -c 'import time; time.sleep(1000)' {mark}"
     runtime = tmp_path / "node"
     runtime.write_text(
-        f'#!/bin/sh\ncase "$*" in *helper.cjs*) {hang} & exec {hang} ;; esac\nexec \'{node}\' "$@"\n', encoding="utf-8"
+        f'#!/bin/sh\ncase "$*" in *helper.cjs*) {hang} & exec {hang} ;; esac\nexec \'{real}\' "$@"\n', encoding="utf-8"
     )
     runtime.chmod(0o755)
     monkeypatch.setenv(ts_bridge.NODE_ENV, str(runtime))
@@ -451,9 +451,10 @@ def _wait_for(done: Any, seconds: float = 30) -> None:
 
 
 def test_nothing_of_a_reader_is_left_after_its_limit(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept_toolchain: ts_bridge.Toolchain
 ) -> None:
-    mark = _hanging_runtime(tmp_path, monkeypatch)
+    assert kept_toolchain.runtime is not None
+    mark = _hanging_runtime(tmp_path, monkeypatch, kept_toolchain.runtime)
     reader = START_READER(repo, backend=True, limit_s=10)
     assert reader is not None
     _wait_for(lambda: _marked(mark) == 2)
@@ -468,6 +469,7 @@ def test_nothing_of_a_reader_is_left_after_its_limit(
     _wait_for(lambda: _marked(mark) == 0, 5)
 
 
+@pytest.mark.usefixtures("kept_toolchain")
 def test_a_reader_leaves_the_backend_another_one_builds(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from stack_intel.analysis_runtime import AnalysisRuntime
 
