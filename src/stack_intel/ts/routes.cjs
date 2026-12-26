@@ -404,6 +404,8 @@ class RoutesAnalyzer {
     this.memberWrites = new MemberWrites(this);
     this.overrides = new Map(); // a class member -> readOverrides of it
     this.redeclared = new Map(); // a class member -> the class that calls it -> redeclaredAt
+    this.comparing = new Set(); // the declarations agreedValue is comparing
+    this.aroundWrites = new Map(); // a literal's property -> writtenAround of it
     this.writesByName = new Map(); // a member name -> writesNamed of it
     this.mixedByName = null; // the members of the classes of an opaque base, by name
     this.handedNames = null; // readHandedNames
@@ -2575,8 +2577,20 @@ class RoutesAnalyzer {
     return decl?.parent && this.ts.isObjectLiteralExpression(decl.parent) ? this.writtenAround(decl) : null;
   }
 
-  // writtenRead for the member `prop` declares: of it, and of each literal around it.
+  // writtenRead for the member `prop` declares: of it, and of each literal around it. Kept, since every read of a
+  // member asks for every literal that may declare it.
   async writtenAround(prop) {
+    let found = this.aroundWrites.get(prop);
+    if (found === undefined) {
+      const { cuts } = this.memberWrites;
+      found = await this.readWrittenAround(prop);
+      // An answer a circle cut short holds only for who asked.
+      if (this.memberWrites.cuts === cuts && this.memberWrites.depth === 0 && this.openKeys.size === 0) this.aroundWrites.set(prop, found);
+    }
+    return found;
+  }
+
+  async readWrittenAround(prop) {
     const ts = this.ts;
     for (let p = prop; p && p.name && ts.isObjectLiteralExpression(p.parent); ) {
       const name = nameText(ts, p.name);
@@ -7206,19 +7220,29 @@ class RoutesAnalyzer {
     return owners.size > 1 ? decls : null;
   }
 
-  // What `read` gives for every one of `decls`; null where they differ, or where it gives null for one.
-  async agreedValue(decls, read) {
-    let agreed = null;
-    let key = null;
-    for (const decl of decls) {
-      const variants = await read(decl);
-      if (!variants) return null;
-      const each = JSON.stringify([...new Set(variants.map((v) => JSON.stringify(compress(v.parts).map(valueKey))))].sort());
-      if (agreed && each !== key) return null;
-      agreed = variants;
-      key = each;
+  // What `read` gives for every one of `decls`, which `access` may read; null where they differ, or where it gives null
+  // for one. The hole `node` where one is written, and where one is already being compared: entries that call back into
+  // their table would be read in every order.
+  async agreedValue(node, access, decls, read) {
+    if (decls.some((decl) => this.comparing.has(decl))) return this.hole(node);
+    for (const decl of decls) this.comparing.add(decl);
+    try {
+      let agreed = null;
+      let key = null;
+      for (const decl of decls) {
+        const written = await this.writtenRead(access, decl);
+        if (written) return this.hole(node, written);
+        const variants = await read(decl);
+        if (!variants) return null;
+        const each = JSON.stringify([...new Set(variants.map((v) => JSON.stringify(compress(v.parts).map(valueKey))))].sort());
+        if (agreed && each !== key) return null;
+        agreed = variants;
+        key = each;
+      }
+      return agreed;
+    } finally {
+      for (const decl of decls) this.comparing.delete(decl);
     }
-    return agreed;
   }
 
   // The values that may run where `callee` calls the class member `decl`: what a subclass declares by its name, and
@@ -11429,11 +11453,7 @@ class RoutesAnalyzer {
     if (followed) return await this.evalFollowed(e, followed, ctx, depth);
     const several = await this.severalDeclarations(e);
     if (several) {
-      for (const each of several) {
-        const written = await this.writtenRead(e, each);
-        if (written) return this.hole(e, written);
-      }
-      const agreed = await this.agreedValue(several, (each) => this.evalMemberDecl(each, e, env, ctx, depth));
+      const agreed = await this.agreedValue(e, e, several, (each) => this.evalMemberDecl(each, e, env, ctx, depth));
       return agreed || await this.evalParamMember(e, env, ctx, depth);
     }
     const decl = (await this.declsOf(nameNode))[0];
@@ -12101,12 +12121,8 @@ class RoutesAnalyzer {
   // evalCall of a method that each of `decls` may be.
   async evalSeveralCalls(call, decls, env, ctx, depth) {
     const callee = unwrap(this.ts, call.expression);
-    for (const decl of decls) {
-      const written = await this.writtenRead(callee, decl);
-      if (written) return this.hole(call, written);
-      if (await this.redeclaredAt(callee, decl)) return this.hole(call);
-    }
-    return (await this.agreedValue(decls, (decl) => this.evalFunctionCall(call, decl, env, ctx, depth))) || this.hole(call);
+    const read = async (decl) => ((await this.redeclaredAt(callee, decl)) ? null : this.evalFunctionCall(call, decl, env, ctx, depth));
+    return (await this.agreedValue(call, callee, decls, read)) || this.hole(call);
   }
 
   // evalCall of the function `decl` declares or is.

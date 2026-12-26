@@ -6798,6 +6798,8 @@ _TABLE = (
 )
 _ALIKE = 'class E { path() { return "/api/same"; } }\nclass F { path() { return "/api/same"; } }\n'
 _BY_KEY = "k: keyof typeof T"
+# Read in every order, the entries lose the scan to its time limit.
+_CALLS_BACK = "".join(f"  k{n}: {{ p: (k: string): string => T[k as keyof typeof T].p(k) }},\n" for n in range(12))
 _UNKNOWN_URL: tuple[list[tuple[str, str]], list[str]] = ([], ["unresolved_frontend_path"])
 _UNKNOWN_METHOD = ([("UNKNOWN", "/api/items")], ["unresolved_http_method"])
 
@@ -6915,6 +6917,10 @@ _UNION: dict[str, tuple[str, tuple[list[tuple[str, str]], list[str]]]] = {
     "a-written-url": (_load(_BY_KEY, "T[k].api", _TABLE + 'T.b.api = "/api/w";\n'), _UNKNOWN_URL),
     "a-written-function": (
         _load(_BY_KEY, 'T[k].path("1")', _TABLE + 'T.b.path = () => "/api/w";\n'),
+        _UNKNOWN_URL,
+    ),
+    "entries-that-call-back-into-their-table": (
+        _load(_BY_KEY, "T[k].p(k)", f"const T = {{\n{_CALLS_BACK}}};\n"),
         _UNKNOWN_URL,
     ),
     "a-namespace-member": (
