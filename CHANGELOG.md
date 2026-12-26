@@ -98,6 +98,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` writes the frontend clients that match the backend's routes where only scripts or templates outside the frontend root stood in the way, and names those files; route answers and `dump routes` name them too, as possible callers, and no longer mark a backend-only list confirmed ([#415](https://github.com/ADolkun/stack-intel/issues/415)).
 - A `call` or `method` client that adds its `base_path` only where the URL lacks it (``path.startsWith("/api") ? path : `/api${path}` ``, or a function that gives the URL by an `if` with two returns) lists a caller that already passes the prefix with it once, not twice (`/api/api/report`), and no longer reports its own request where no base stands before it. In a private method client, such a request no longer adds a row without the prefix ([#333](https://github.com/ADolkun/stack-intel/issues/333)).
 - `init` no longer says it found no call of `fetch` where the calls are inside wrappers: the line names them ([#229](https://github.com/ADolkun/stack-intel/issues/229)).
+- A session whose start hook ended at its limit was never checked, and nothing said so. SessionStart records `HEAD` before the changed files, and Stop says once when a session has no start (#447).
 
 ## 0.3.0rc11 - 2026-12-25
 
