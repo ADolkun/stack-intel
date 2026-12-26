@@ -754,6 +754,35 @@ def test_a_first_member_s_route_change_leaves_the_outer_name_unlisted(
     assert found == listed, out
 
 
+TWO_ITEMS = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nitems = APIRouter(prefix="/items")\n\n\n'
+PLAIN = '@items.get("/{id}")\ndef read(id: int):\n    return id\n\n\n'
+PREFIXED = '@app.patch("/api/items/{id}")\ndef write(id: int):\n    return id\n\n\n'
+BOTH_ON_ONE = '@items.get("/{id}")\n@items.patch("")\ndef read(id: int):\n    return id\n\n\n'
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(PLAIN + PREFIXED, "", id="both-removed"),
+        pytest.param(
+            BOTH_ON_ONE + PREFIXED,
+            BOTH_ON_ONE.replace('patch("")', 'patch("", summary="x")') + PREFIXED,
+            id="second-decorator-edited",
+        ),
+    ],
+)
+def test_a_mention_that_failed_at_the_base_is_not_broken_by_the_change(
+    repo: Path, run: Run, before: str, after: str
+) -> None:
+    tail = "app.include_router(items)\n"
+    _put(repo, "backend/svc/main.py", TWO_ITEMS + before + tail)
+    _put(repo, "docs/items.md", "`PATCH /items/{id}` updates an item.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", TWO_ITEMS + after + tail)
+    _, out, _ = run()
+    assert not any("items.md" in line and ": broken: " in line for line in _lines(out)), out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")
@@ -1963,3 +1992,37 @@ def test_a_route_change_under_an_app_that_does_not_resolve_is_not_silent(repo: P
     assert err.count("backend/svc/main.py") == 1
     note = json.loads(run("--base", "HEAD", "--json")[1])["limitations"][0]
     assert (note["file"], "backend/svc/main.py" in note["message"]) == ("backend/svc/main.py", False)
+
+
+CALLER = (
+    "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter({prefix})\n"
+    'ME, YOU = "/v1/me", "/v1/you"\n\n\n{outer}\n    @router.{method}({path})\n    def me(self):\n        return 1\n'
+    "{tail}\n\napp.include_router(router)\n"
+)
+FACTORY = {"outer": "def Places():", "tail": "\n    Places()\n", "prefix": ""}
+CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
+
+
+# The hooks' broken-only report misses some of these: #458.
+@pytest.mark.parametrize("head_report", ["scoped", "whole", "focused"], indirect=True)
+@pytest.mark.parametrize(
+    ("shape", "before", "after", "listed"),
+    [
+        pytest.param(FACTORY, {"path": '"/v1/me"'}, {"path": '"/v1/me"', "method": "put"}, ["3"], id="factory"),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "method": "put"}, ["3"], id="short-path"),
+        pytest.param(
+            CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "ME", "method": "put"}, ["3"], id="constant-path"
+        ),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "outer": "class Places(object):"}, ["1"], id="outer"),
+    ],
+)
+def test_a_first_member_s_route_change_still_opens_the_docs_of_its_path(
+    repo: Path, run: Run, shape: dict[str, str], before: dict[str, str], after: dict[str, str], listed: list[str]
+) -> None:
+    _put(repo, "backend/svc/main.py", CALLER.format_map({"method": "get"} | shape | before))
+    _put(repo, "docs/me.md", "`Places` serves the caller.\n\n`GET /v1/me` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", CALLER.format_map({"method": "get"} | shape | after))
+    _, out, _ = run()
+    found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
+    assert found == listed, out
