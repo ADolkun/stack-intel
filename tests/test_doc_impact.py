@@ -3454,17 +3454,29 @@ _UNROUTED: dict[str, tuple[str, tuple[str, str], str]] = {
         ('@app.get("/v1/me")\ndef me():\n    return 1\n', 'OLD = "/v1/me"\n'),
         "GET /v1/me",
     ),
+    "an added route that is gone": (
+        'def me():\n    return 1\n\n\napp.add_api_route("/v1" + "/me", me)\n',
+        ('app.add_api_route("/v1" + "/me", me)\n', ""),
+        "GET /v1/me",
+    ),
 }
+_UNREAD = '\n\nfrom svc import plugins\n\napp.include_router(getattr(plugins, "extra"))\n'
 
 
+@pytest.mark.parametrize("edit", ["", "the app partly unread", "the mention's line reworded"])
 @pytest.mark.parametrize("form", _UNROUTED)
-def test_a_route_the_change_takes_away_is_broken(repo: Path, run: Run, form: str) -> None:
+def test_a_route_the_change_takes_away_is_broken(repo: Path, run: Run, form: str, edit: str) -> None:
     source, (old, new), mention = _UNROUTED[form]
     main = "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\n" + source
+    if edit == "the app partly unread":
+        main += _UNREAD
+        _put(repo, "backend/svc/plugins.py", "")
     _put(repo, "backend/svc/main.py", main)
     _put(repo, "docs/api.md", f"# API\n\nCall `{mention}`.\n")
     _commit(repo)
     _put(repo, "backend/svc/main.py", main.replace(old, new))
+    if edit == "the mention's line reworded":
+        _put(repo, "docs/api.md", f"# API\n\nPlease call `{mention}` now.\n")
 
     code, out, _ = run("--fail-on-broken")
 

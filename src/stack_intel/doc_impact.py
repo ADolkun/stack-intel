@@ -780,7 +780,8 @@ class _Analysis:
         change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
         (``_on_changed_line``), the decorators of a definition that serves it changed (``_through_target``),
         or the base served it (``_lost_route``, which needs ``delta.rewired`` for a route of the app).
-        When none can hold, leaving the route references out of the head report lists the same impacts.
+        When none can hold, leaving the route references out of the head report lists the same impacts. A report
+        of broken impacts alone still reads no doc for a part of a prefix held in a name (``f"/{V}"``).
         """
         if delta.fragments or delta.rewired or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
             return True
@@ -1047,6 +1048,9 @@ class _Classifier:
         if unproven is not None:
             self._pend(self._make(ref, "broken", unproven.text, unproven.fix or ref.fix))
             return None
+        # A reworded line keeps its mention, which the new-text rule below would leave out as old.
+        if self.delta.rewired and (lost := self._lost_route(ref)) is not None:
+            return lost
         if self._on_changed_line(ref.doc, ref.line):
             self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
             return None
