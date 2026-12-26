@@ -54,6 +54,7 @@ class LimitationDict(TypedDict):
     # None when any part is not known
     prefix: NotRequired[str | None]
     static_files: NotRequired[bool]  # asgi_mount: the mounted app is StaticFiles, which adds no route
+    may_mount: NotRequired[bool]  # opaque_router_call: the code calls mount or a Starlette registration
 
 
 ErrorCode = Literal[
