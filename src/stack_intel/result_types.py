@@ -317,6 +317,8 @@ class MatchBackendSide(TypedDict):
     file: str
     line: int
     library: LibraryRow | None
+    # On an uncalled route: the places that name it without requesting it.
+    mentions: NotRequired[list[StringSiteDict]]
 
 
 class MatchFrontendSide(TypedDict):
@@ -365,7 +367,7 @@ class RoutesSummary(TypedDict):
     matched_routes: int
     matched_calls: int
     match_rows: int
-    backend_only: int  # no caller and no string naming it
+    backend_only: int  # no caller and no string that could send a request
     backend_only_string_referenced: int
     frontend_only: int
     test_calls_skipped: int

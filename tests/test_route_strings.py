@@ -157,16 +157,11 @@ def test_a_collection_path_names_its_items_only_with_the_full_prefix(tmp_path: P
 @pytest.mark.parametrize(
     "rel",
     [
-        "web/login.test.tsx",
-        "web/__tests__/login.tsx",
-        "api/app/tests/test_auth.py",
-        "api/app/test_auth.py",
         "api/.test_durations",
-        "e2e/login.spec.ts",
         "web/package-lock.json",
     ],
 )
-def test_test_files_and_lockfiles_are_not_searched(tmp_path: Path, rel: str) -> None:
+def test_test_data_and_lockfiles_are_not_searched(tmp_path: Path, rel: str) -> None:
     assert named(tmp_path, {rel: 'go("/api/auth/login")\n'}, "/api/auth/login") == []
 
 
@@ -189,6 +184,48 @@ def test_a_route_definition_names_nothing(tmp_path: Path) -> None:
 
 def test_another_decorator_s_string_counts(tmp_path: Path) -> None:
     assert named(tmp_path, {"api/app/x.py": '@cached(\n    "/api/auth/login")\ndef f(): ...\n'}, "/api/auth/login")
+
+
+@pytest.mark.parametrize(
+    ("file", "text", "mention"),
+    [
+        ("docs/api.md", "## GET /api/auth/login\n", True),
+        ("AGENTS.md", "Sign in through `/api/auth/login`.\n", True),
+        ("web/lib/login.test.ts", "fetch('/api/auth/login')\n", True),
+        ("api/tests/test_login.py", 'client.get("/api/auth/login")\n', True),
+        ("openapi.json", '{"openapi": "3.1.0", "paths": {"/api/auth/login": {}}}\n', True),
+        ("swagger.yaml", 'swagger: "2.0"\npaths:\n  "/api/auth/login": {}\n', True),
+        ("web/lib/schema.ts", 'export interface paths {\n  "/api/auth/login": { get: never };\n}\n', True),
+        ("web/types.d.ts", 'type Url = "/api/auth/login";\n', True),
+        (".env.example", "# Sign-in goes to /api/auth/login\n", True),
+        ("api/app/x.py", "# POST /api/auth/login signs in\n", True),
+        ("api/app/x.py", 'def f():\n    """Served at `/api/auth/login`."""\n', True),
+        ("web/lib/x.ts", "/**\n * Calls /api/auth/login.\n */\n", True),
+        ("web/lib/x.ts", "location.href = '/api/auth/login'\n", False),
+        ("web/content/x.mdx", '<a href="/api/auth/login">Sign in</a>\n', False),
+        ("web/content/x.mdx", '* <a href="/api/auth/login">Sign in</a>\n', False),
+        ("web/content/x.mdx", "* [Sign in](/api/auth/login)\n", False),
+        ("web/app.component.html", '*ngIf="u" href="/api/auth/login"\n', False),
+        ("web/lib/x.ts", "*login() { yield call(get, '/api/auth/login') }\n", False),
+        ("web/lib/x.ts", "/* @vite-ignore */ go('/api/auth/login')\n", False),
+        ("web/x.html", '<!-- sso --><a href="/api/auth/login">x</a>\n', False),
+        ("web/x.html", '<!-- <a href="/api/auth/login">x</a> -->\n', True),
+        ("firmware/main.ino", '#define LOGIN_URL "http://10.0.0.2:8000/api/auth/login"\n', False),
+        ("api/app/templates/verify.txt", "Confirm: {{ base_url }}/api/auth/login\n", False),
+        ("firmware/main.h", '#  define LOGIN_URL "http://10.0.0.2/api/auth/login"\n', False),
+        ("docs/api.rst", "``GET /api/auth/login``\n", True),
+        ("requests.http", "GET http://localhost:8000/api/auth/login\n", True),
+        ("api/app/x.py", 'URL = "/api/auth/login"  # the sign-in page\n', False),
+        ("scripts/sign_in.sh", "curl $HOST/api/auth/login\n", False),
+        ("docker-compose.yaml", "test: curl -f localhost:8000/api/auth/login\n", False),
+        ("vercel.json", '{"crons": [{"path": "/api/auth/login"}]}\n', False),
+    ],
+)
+def test_a_string_that_sends_nothing_is_a_mention(tmp_path: Path, file: str, text: str, *, mention: bool) -> None:
+    write(tmp_path / file, text)
+    inner, outer = route_strings.search_files([file], ROOTS)
+    found = route_strings.find(tmp_path, ["/api/auth/login"], inner=inner, outer=outer, base_paths=("/api",))
+    assert {site.mention for site in found.sites["/api/auth/login"]} == {mention}
 
 
 def test_binary_files_are_skipped(tmp_path: Path) -> None:

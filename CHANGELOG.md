@@ -35,6 +35,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   a name of it, unless a file outside those imports that test. A method's f-string of its instance's attributes
   (`f"size-{self.limit}"`) is a pattern, not "a parameter of" the method. Only `registry-lookup` answers move; no check
   can fail where it passed before.
+- An uncalled route named only in prose, a test, an API schema, a comment or a docstring is listed as backend-only again, with those places shown beside it as `mentioned at` (`mentions` in JSON). Such a mention moved it to "named by a string", so a documented app could show no uncalled route at all ([#322](https://github.com/ADolkun/stack-intel/issues/322)).
 
 ## 0.3.0rc11 - 2026-12-25
 
