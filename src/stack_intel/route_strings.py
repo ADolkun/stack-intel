@@ -26,6 +26,7 @@ import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -122,14 +123,18 @@ _PY_LINE_TOKEN_RE = re.compile(
 # A closing quote, whitespace, then the next one-line literal's opening quote on the same or the next line.
 _ADJACENT_RE = re.compile(r"['\"](?:[ \t]+\n?|\n)[ \t]*[rRbBfFuU]{0,2}['\"](?!['\"])")
 
-# A string in these names a route without ever requesting it. `.mdx` is not here: it
-# renders links.
-_MENTION_SUFFIXES = (".md", ".markdown", ".mdc", ".rst", ".adoc", ".txt", ".http", ".rest", ".d.ts")
+# A string in these names a route without ever requesting it. Not `.mdx`, which renders
+# links, nor `.txt`, which holds text email templates.
+_MENTION_SUFFIXES = (".md", ".markdown", ".mdc", ".rst", ".adoc", ".http", ".rest", ".d.ts")
 # An OpenAPI or Swagger document, and the types openapi-typescript writes from one.
 _API_SCHEMA_RE = re.compile(r"""(?m)(?:^|[{,])\s*["']?(?:openapi|swagger)["']?\s*:\s*["']?[23]\.""")
 _SCHEMA_TYPES_RE = re.compile(r"(?m)^export (?:interface|type) paths\b")
 _SLASH_COMMENT_SUFFIXES = (".mdx", ".vue", ".svelte", ".css", ".scss", ".html", ".htm", ".go", ".rs", ".java", ".kt")
-_SLASH_COMMENTS = ("//", "/*", "*", "{/*", "<!--")
+_BLOCK_COMMENTS = (("/*", "*/"), ("{/*", "*/"), ("<!--", "-->"))
+# A body line of a block comment; not `*ngIf`, `*login()` or bold text.
+_STAR_LINE_RE = re.compile(r"\*(?:[\s/]|$)")
+# Not `#define`, a `#id` selector or a Pug `#tag(...)`.
+_HASH_LINE_RE = re.compile(r"#(?:[\s#!]|$)")
 
 # Test data outside `is_test_path`'s conventions: pytest-split's durations, keyed by test id.
 _TEST_DATA_NAMES = frozenset({".test_durations"})
@@ -423,11 +428,31 @@ def _comment_lines(rel: str, text: str) -> set[int]:
     """Lines that are a whole comment, and in Python the docstrings too."""
     python = rel.endswith(".py")
     slashes = rel.endswith((*_SCRIPT_SUFFIXES, *_SLASH_COMMENT_SUFFIXES))
-    marks = _SLASH_COMMENTS if slashes else ("#",)
-    lines = {n for n, line in enumerate(text.split("\n"), 1) if line.lstrip().startswith(marks)}
+    # In MDX a `*` opens a list item or bold text.
+    stars = not rel.endswith(".mdx")
+    lines: set[int] = set()
+    for number, line in enumerate(text.split("\n"), 1):
+        opening = line.strip()
+        if slashes:
+            comment = _is_slash_comment(opening, stars=stars)
+        else:
+            comment = opening.startswith("#") if python else _HASH_LINE_RE.match(opening) is not None
+        if comment:
+            lines.add(number)
     if python:
         lines |= _bare_string_lines(text)
     return lines
+
+
+def _is_slash_comment(line: str, *, stars: bool) -> bool:
+    if line.startswith("//"):
+        return True
+    for opening, closing in _BLOCK_COMMENTS:
+        if line.startswith(opening):
+            end = line.find(closing, len(opening))
+            # Code after a closed comment on its line is code.
+            return end < 0 or not line[end + len(closing) :].strip(" }")
+    return stars and _STAR_LINE_RE.match(line) is not None
 
 
 def _bare_string_lines(source: str) -> set[int]:
@@ -447,8 +472,12 @@ def _bare_string_lines(source: str) -> set[int]:
 def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str], *, scripts: bool) -> _FileHits:
     hits = _FileHits()
 
+    @cache
+    def newlines() -> list[int]:
+        return [m.start() for m in re.finditer("\n", text)]
+
     def line_of(pos: int) -> int:
-        return text.count("\n", 0, pos) + 1
+        return bisect.bisect_left(newlines(), pos) + 1
 
     python = rel.endswith(".py")
     joined = _Joined(text, python=python)
@@ -715,7 +744,7 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
         if sent:
             named.append({**r, "strings": _shown(sent)})
         else:
-            unnamed.append({**r, "mentions": _shown(sites)} if sites else dict(r))
+            unnamed.append({**r, "mentions": _shown(sites)[:MENTIONS_KEPT]} if sites else dict(r))
     limitations = list(found.limitations)
     for call in result["frontend_only"]:
         if "{" in call["path"]:
@@ -782,6 +811,8 @@ def _method_fits(call: str, route: str) -> bool:
     return call == route or "UNKNOWN" in (call, route) or route == "ANY" or (call, route) == ("HEAD", "GET")
 
 
+# A well-tested route is mentioned on every line of its tests.
+MENTIONS_KEPT = 5
 # String sites a text row names before summarizing the rest; the JSON lists all.
 _SITES_SHOWN = 3
 
