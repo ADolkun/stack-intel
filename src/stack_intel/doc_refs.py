@@ -158,7 +158,7 @@ from stack_intel.doc_sites import (
 from stack_intel.doc_universe import PlainWords
 from stack_intel.fact_store import NO_STORE, FactStore
 from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
-from stack_intel.git_history import HistoryReader, remote_slugs
+from stack_intel.git_history import RENAME_HOPS, HistoryReader, remote_slugs
 from stack_intel.go_modules import GoFile, go_file_from_bytes
 from stack_intel.just_recipes import JustFile, just_file_from_bytes
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
@@ -1195,6 +1195,9 @@ class _Run:
         self._remotes: frozenset[str] | None = None
         self._removed: PathHistory | None = None
         self._removed_read = False
+        self._uncommitted: frozenset[str] = frozenset()
+        self._history_reader: HistoryReader | None = None
+        self._docs_before: dict[tuple[str, str], list[str]] = {}
         # `(doc, line)` of each config-fence line a tracked file the fence may quote holds: the repository's own.
         self._quoted_lines: set[tuple[str, int]] = set()
         self._modules: ModuleBindings = NO_MODULES
@@ -1209,7 +1212,7 @@ class _Run:
         self.notes: list[str] = []
         self.unrecorded: list[str] = []
         self.links = LinkResolver(self.ctx, self.facts, self.site_of)
-        self.paths = PathResolver(self.ctx, self.remotes, self.removed_paths)
+        self.paths = PathResolver(self.ctx, self.remotes, self.removed_paths, self.moved)
         self._agent_names: AgentNames = NO_NAMES
         self._agent_names_read = False
         self.symbols = SymbolResolver(
@@ -1254,6 +1257,40 @@ class _Run:
         history = self.removed_paths()
         return history is not None and history.had(path)
 
+    def moved(self, doc: str, line: int, old: str, new: str) -> bool:
+        """Whether history moved the file ``old`` to ``new``, by the renames of its commits or, not yet committed,
+        by ``old`` deleted and ``new`` not in ``HEAD``, while ``line`` of ``doc`` has ``old`` as a code span of its
+        own and ``doc`` reads as it did before the move. An edit since may give the folder the path is read from, or
+        record the move.
+        """
+        history = self.removed_paths()
+        if history is None or not history.had(old):
+            return False
+        lines = (self.claimed_text(doc) or "").splitlines()
+        written = lines[line - 1] if 0 < line <= len(lines) else ""
+        if not re.search(rf"`{re.escape(old)}(:\d+(-\d+)?)?`", written):
+            return False
+        root = self.repo.repo_root
+        if old in self._uncommitted:
+            if git_history.object_type(root, "HEAD", new) is not None:
+                return False
+            before = "HEAD"
+        else:
+            if self._history_reader is None:
+                self._history_reader = HistoryReader(root, cache_dir=git_history.history_cache_dir(root))
+            first = rename = self._history_reader.renamed_path(old)
+            for _ in range(RENAME_HOPS - 1):
+                if rename is None or rename.new == new:
+                    break
+                rename = self._history_reader.renamed_path(rename.new)
+            if first is None or rename is None or rename.new != new:
+                return False
+            before = f"{first.sha}^"
+        if (before, doc) not in self._docs_before:
+            text = git_history.show(root, before, f"./{doc}")
+            self._docs_before[before, doc] = (text or b"").decode("utf-8", "replace").splitlines()
+        return lines == self._docs_before[before, doc]
+
     def removed_paths(self) -> PathHistory | None:
         """The paths this repository's history deleted, and those the work tree or index deleted since ``HEAD``,
         read on first use. Where the history may be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known.
@@ -1265,7 +1302,8 @@ class _Run:
             if paths is not None:
                 uncommitted = git_history.uncommitted_deletions(root)
                 if uncommitted.unknown is None:
-                    paths |= uncommitted.paths or frozenset()
+                    self._uncommitted = uncommitted.paths or frozenset()
+                    paths |= self._uncommitted
                 else:
                     self.problems.append(
                         limitation(
