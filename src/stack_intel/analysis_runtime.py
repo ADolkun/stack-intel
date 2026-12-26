@@ -319,9 +319,9 @@ def _real_build_di(model: BackendModel) -> dict[str, Any]:
 def _real_scan_frontend(
     repo_root: Path, frontend: FrontendConfig, toolchain: Toolchain, files: list[SourceFile]
 ) -> FrontendScan | FrontendUnavailable:
-    from stack_intel import route_map
+    from stack_intel import fact_store, route_map
 
-    return route_map.scan_frontend(repo_root, frontend, toolchain, files)
+    return route_map.scan_frontend(repo_root, frontend, toolchain, files, store=fact_store.shared(repo_root))
 
 
 def _real_build_routes(model: BackendModel | CapturedApp, scan: FrontendScan | FrontendUnavailable) -> dict[str, Any]:
@@ -1714,6 +1714,15 @@ class AnalysisRuntime:
         the slower of the two plus matching. After a backend-only edit the
         cached frontend scan is reused, so only the model and matching rerun.
         """
+        return self._routes_and_scan(named=True)[0]
+
+    def route_matches(self) -> tuple[dict[str, Any], FrontendScan | FrontendUnavailable | None]:
+        """``get_routes`` without what it looks up outside the frontend (the strings that name a route, the files
+        that may call the backend), which starts a helper of its own, and the scan the calls were read from.
+        """
+        return self._routes_and_scan(named=False)
+
+    def _routes_and_scan(self, *, named: bool) -> tuple[dict[str, Any], FrontendScan | FrontendUnavailable | None]:
         with self._lock, one_listing():
             started = time.perf_counter()
             try:
@@ -1730,11 +1739,12 @@ class AnalysisRuntime:
                     and self._routes_settled(backend, frontend)
                     and not self._routes_helper_crashed()
                 ):
-                    return self._with_unread(self._named_routes(self._routes, config, visible), config, visible)
+                    found = self._named_and_unread(self._routes, config, visible) if named else self._routes
+                    return found, self._scan
                 model, scan, scanned = self._frontend_scan(config, backend, frontend, toolchain, visible)
                 with self._step("route_map", STEP_MATCH_ROUTES):
                     result = self.analyzers.build_routes(model, scan)
-                named = self._with_unread(self._named_routes(result, config, visible), config, visible)
+                found = self._named_and_unread(result, config, visible) if named else result
             except NotConfigured:
                 raise
             except Exception as exc:
@@ -1758,7 +1768,10 @@ class AnalysisRuntime:
             elif scanned and self._routes_frontend is None and toolchain.available:
                 self._helper_failures.pop(ROUTES_MODE, None)
             self._record_success("route_map", started, complete=bool(result.get("complete")))
-            return named
+            return found, scan
+
+    def _named_and_unread(self, result: dict[str, Any], config: Config, visible: AbstractSet[str]) -> dict[str, Any]:
+        return self._with_unread(self._named_routes(result, config, visible), config, visible)
 
     def _with_unread(self, result: dict[str, Any], config: Config, visible: AbstractSet[str]) -> dict[str, Any]:
         """``result`` with one limitation naming the files outside the frontend that may call the backend, reused

@@ -256,6 +256,18 @@ class Toolchain:
             and self.typescript_dir is not None
         )
 
+    @property
+    def pinned(self) -> bool:
+        """Whether the compiler is the helper's own install of the locked version, with a stamp: only then do
+        the versions and stamps say all of what reads a file.
+        """
+        return (
+            self.typescript_source == "helper"
+            and bool(self.typescript_version)
+            and self.typescript_version == self.lockfile_typescript_version
+            and self.compiler_stamp is not None
+        )
+
     def runtime_argv(self) -> list[str]:
         """The command that runs a script under the runtime, up to the script's path.
 

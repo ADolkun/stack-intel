@@ -62,7 +62,7 @@ class SetupError(RuntimeError):
 if sys.platform == "win32":
 
     @contextmanager
-    def _exclusive(_path: Path) -> Generator[None]:
+    def exclusive(_path: Path) -> Generator[None]:
         # No flock here; the rename in `_build` still keeps the install whole.
         yield
 
@@ -70,7 +70,7 @@ else:
     import fcntl
 
     @contextmanager
-    def _exclusive(path: Path) -> Generator[None]:
+    def exclusive(path: Path) -> Generator[None]:
         """Hold an exclusive lock on ``path`` (created when missing) until the block ends or the process dies."""
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as handle:
@@ -318,7 +318,7 @@ def install(
         )
         raise SetupError(f"no package installer on PATH: neither npm (which also needs node there) nor bun{renamed}")
     target = ts_bridge.install_dir(env)
-    with _exclusive(target.parent / f".{target.name}.lock"):
+    with exclusive(target.parent / f".{target.name}.lock"):
         toolchain = _toolchain(env, which, run, root, frontend_root)
         if toolchain.available:
             return toolchain, False

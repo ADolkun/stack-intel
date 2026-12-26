@@ -519,7 +519,7 @@ def test_without_a_client_entry_it_is_off_in_one_line(repo: Path, capsys: pytest
 def test_a_change_that_cannot_matter_is_not_analyzed(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(route_check, "_routes_at", pytest.fail)
+    monkeypatch.setattr(route_check, "_base_of", pytest.fail)
     _put(repo, "README.md", "words\n")
     code, out = _check(repo, capsys)
     assert code == 0
@@ -855,32 +855,35 @@ def test_a_side_that_cannot_be_analyzed_is_not_passed(
     assert ("could not run" if cannot == "app" else "not checked") in capsys.readouterr().err
 
 
-def _scans(monkeypatch: pytest.MonkeyPatch) -> list[set[str] | None]:
-    """The files each frontend scan from here on is restricted to."""
-    seen: list[set[str] | None] = []
+def _scans(monkeypatch: pytest.MonkeyPatch) -> list[tuple[bool, str]]:
+    """Each frontend scan from here on: whether of the work tree, and whether the helper ran for it."""
+    seen: list[tuple[bool, str]] = []
     real = route_map.scan_frontend
 
-    def spy(*args: Any, **kwargs: Any) -> Any:
-        only = kwargs.get("only")
-        seen.append(None if only is None else set(only))
-        return real(*args, **kwargs)
+    def spy(root: Path, *args: Any, **kwargs: Any) -> Any:
+        scan = real(root, *args, **kwargs)
+        work_tree = not root.name.startswith("stack-intel-base-")
+        # A kept scan carries no timings.
+        assert isinstance(scan, route_map.FrontendScan)
+        seen.append((work_tree, "read" if scan.timings_ms else "kept"))
+        return scan
 
     monkeypatch.setattr(route_map, "scan_frontend", spy)
     return seen
 
 
-def test_the_base_is_scanned_only_where_the_judgement_reads(
+def test_a_backend_change_reads_the_frontend_once(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _put(repo, "frontend/src/plain.ts", "export const plain = 1;\n")
-    _commit(repo, "a file without a call")
     _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
     scans = _scans(monkeypatch)
     assert _calls(repo, capsys) == (1, [LOST_READ])
-    assert scans == [None, {API_FILE}]
+    assert scans == [(True, "read")]
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [(True, "read"), (True, "kept")]
 
 
-def test_a_value_changed_in_another_file_scans_the_whole_base(
+def test_the_base_takes_the_reading_made_before_a_frontend_edit(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(repo, "frontend/src/base.ts", 'export const BASE = "/api/items";\n')
@@ -888,10 +891,34 @@ def test_a_value_changed_in_another_file_scans_the_whole_base(
         repo, "frontend/src/one.ts", 'import { BASE } from "./base";\n\nexport const one = () => fetch(`${BASE}/1`);\n'
     )
     _commit(repo, "a constant another file reads")
-    _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
+    _edit(repo, ITEMS_FILE, "return 1", "return 2")
     scans = _scans(monkeypatch)
+    assert _calls(repo, capsys) == (0, [])
+    _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
     assert _calls(repo, capsys) == (1, [("new", "GET", "/api/item/1")])
-    assert scans == [None, None]
+    assert scans == [(True, "read"), (True, "read"), (False, "kept")]
+
+
+@pytest.mark.parametrize(
+    ("generated", "expected"),
+    [
+        pytest.param('export const ITEM = "/api/items/1";\n', "unproven", id="the-path-is-generated"),
+        pytest.param('export { ITEM } from "./paths";\n', "lost", id="passed-on-from-a-tracked-file"),
+    ],
+)
+def test_a_call_through_a_file_git_does_not_show_is_lost_only_when_the_path_is_tracked(
+    repo: Path, capsys: pytest.CaptureFixture[str], generated: str, expected: str
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/paths.ts", 'export const ITEM = "/api/items/1";\n')
+    _put(repo, "frontend/src/one.ts", 'import { ITEM } from "./generated";\n\nexport const one = () => fetch(ITEM);\n')
+    _put(repo, "frontend/src/generated.ts", generated)
+    _commit(repo, "a call through a generated module")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    _, out = _check(repo, capsys, "--json")
+    found = {(call["file"], call["cls"]) for call in json.loads(out)["calls"]}
+
+    assert ("frontend/src/one.ts", expected) in found
 
 
 BARREL = {

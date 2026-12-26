@@ -42,13 +42,14 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
-from functools import cache
+from functools import cache, cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from stack_intel import git_history, problems, route_judgement, route_map
+from stack_intel import fact_store, git_history, problems, route_judgement, route_map
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES
 from stack_intel.terminal import printable
 
@@ -56,6 +57,8 @@ if TYPE_CHECKING:
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.cli import Context
     from stack_intel.config import Config
+    from stack_intel.result_types import RoutesResult
+    from stack_intel.route_map import FrontendScan
 
 PROG = "route-check"
 CONFIG_OPTIONAL = True
@@ -301,13 +304,15 @@ def analyze(
     from stack_intel.config import ConfigFile
 
     runtime = runtime or AnalysisRuntime(repo_root, ConfigFile.locate(repo_root, config_arg), [])
-    head = runtime.get_routes()
+    head, scan = runtime.route_matches()
     if unresolved := problems.why_no_app(head["diagnostics"]):
         raise Blind(unresolved)
     for row in head["diagnostics"]:
         if row["kind"] == "frontend_unavailable":
             message = problems.strip_fix(row["message"], row.get("fix"))
             raise _NoFrontend(f"the frontend was not analyzed: {message}. Fix: {row.get('fix')}")
+    # Without a scan the diagnostics say so, above.
+    assert isinstance(scan, route_map.FrontendScan)
     accepted = {(entry.method, route_judgement.shape(entry.path)) for entry in config.route_ignore}
     served = _served(head, config)
     rows = list(head["frontend_only"])
@@ -333,13 +338,13 @@ def analyze(
     compared = len(head["frontend_calls"])
     if not rows and not caught and not doubtful:
         return Report(base, notes=tuple(notes), compared=compared, set_aside=set_aside)
-    before = _base_of(runtime, config, base, change, head, (*rows, *caught, *doubtful))
+    before = _base_of(runtime, config, base, change, scan)
     if isinstance(before, str):
         calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in (*rows, *caught))
         if not rows and not caught:
             notes.append(f"not checked: the base could not be read: {before}")
         return Report(base, calls, tuple(notes), whole=False)
-    judge = _Judge(repo_root, head, before, base, config, change)
+    judge = _Judge(repo_root, head, before, base, config, change, scan)
     unrouted = frozenset(_key(row) for row in (*rows, *caught, *doubtful) if judge.was_unrouted(_key(row)))
     calls = [judge.without_route(row, caught=False) for row in rows]
     calls += [judge.without_route(row, caught=True) for row in caught]
@@ -439,9 +444,17 @@ class _Judge:
     """What the base proves about a call of the work tree."""
 
     def __init__(
-        self, repo_root: Path, head: Result, before: _Base, base: str, config: Config, change: _Change
+        self,
+        repo_root: Path,
+        head: Result,
+        before: _Base,
+        base: str,
+        config: Config,
+        change: _Change,
+        scan: FrontendScan,
     ) -> None:
         self.head, self.change = head, change
+        self.repo_root, self.scan = repo_root, scan
         self.served_now, self.served = _served(head, config), _served(before.routes, config)
         self.seen = {_key(row) for row in before.routes["frontend_calls"]}
         self.now_mounted, self.was_mounted = _mounts(head), _mounts(before.routes)
@@ -527,7 +540,9 @@ class _Judge:
         key = _key(row)
         had = self.served.get(key)
         if not had and key in self.seen:
-            return None
+            # No route then and none now; a file git does not show may only be out of date.
+            file = self._may_be_written_in(row)
+            return None if file is None else _call("unproven", row, _out_of_date(file))
         why = self._doubt(row, had=bool(had))
         if not had:
             why = why or self._why_not_new(row, caught=caught)
@@ -538,7 +553,35 @@ class _Judge:
         if not had:
             return _call("new", row, f"no backend route{_other(self.head, key)}")
         now = "; only a catch-all route takes it now" if caught else _other(self.head, key)
-        return _call("lost", row, f"was served by {_where(had[0])}{now}{self._moved_to(had[0]['backend'])}")
+        return self._lost(row, f"was served by {_where(had[0])}{now}{self._moved_to(had[0]['backend'])}")
+
+    def _lost(self, row: Mapping[str, Any], detail: str) -> Call:
+        if (file := self._may_be_written_in(row)) is not None:
+            return _call("unproven", row, _out_of_date(file))
+        return _call("lost", row, detail)
+
+    @cached_property
+    def _unlisted_program(self) -> list[tuple[str, str]]:
+        """The files of the frontend's program that git does not show, with their text."""
+        if self.scan.program_reads is None:
+            return []
+        root, visible = self.repo_root.resolve(), set(self.files)
+        found = []
+        for path, _ in self.scan.program_reads.files:
+            real = path.resolve()
+            if real.is_relative_to(root) and (rel := real.relative_to(root).as_posix()) not in visible:
+                found.append((rel, route_judgement.text(real)))
+        return found
+
+    def _may_be_written_in(self, row: Mapping[str, Any]) -> str | None:
+        """The file git does not show that may hold the path of this call, such as a client generated from the
+        API: a change to the routes leaves it as it was until it is generated again. Only for a path the call
+        does not write itself.
+        """
+        literals = [part for part in route_judgement.shape(row["path"]).split("/") if part and part != "{}"]
+        if not literals or (piece := f"/{literals[-1]}") in row["raw_path"]:
+            return None
+        return next((file for file, text in self._unlisted_program if piece in text), None)
 
     def _moved_to(self, route: Mapping[str, Any]) -> str:
         """Where the route's handler is served now, or else the one route the change added beside it."""
@@ -576,7 +619,7 @@ class _Judge:
                 if why is not None:
                     return _call("unproven", row, why)
                 took = f"{now[0]['backend']['method']} {now[0]['backend']['path']}"
-                return _call("lost", row, f"was served by {_where(exact[0])}; {took} takes only some of it now")
+                return self._lost(row, f"was served by {_where(exact[0])}; {took} takes only some of it now")
             backend = now[0]["backend"]
             return _call(
                 "unproven",
@@ -587,6 +630,10 @@ class _Judge:
         if static and all(self.now_mounted.get(route, set()) <= set(_CONDITIONAL) for route in takers):
             return _call("unproven", row, "only a route mounted under a condition serves it now")
         return None
+
+
+def _out_of_date(file: str) -> str:
+    return f"its path may be written in {file}, which git does not track and may be out of date: generate it again"
 
 
 def _where(match: Mapping[str, Any]) -> str:
@@ -684,61 +731,31 @@ def outside_the_hook() -> Generator[None]:
         os.environ.update(held)
 
 
-def _base_of(
-    runtime: AnalysisRuntime,
-    config: Config,
-    base: str,
-    change: _Change,
-    head: Result,
-    candidates: Sequence[Mapping[str, Any]],
-) -> _Base | str:
-    """``_routes_at``, over the files of ``candidates`` and the client modules alone where the change touched
-    nothing the frontend is read from: every call of the base is then one of the work tree's, and few of an
-    app's files hold the ones judged. The helper reads a call with every file it is given in view, so where
-    one of them reads otherwise than in ``head``, it reads them all.
-    """
-    assert config.frontend is not None
-    if not change.frontend:
-        modules = (posixpath.normpath(c.module) for c in config.frontend.clients if c.module)
-        only = frozenset((*(row["file"] for row in candidates), *modules))
-        before = _routes_at(runtime, config, base, change, only)
-        if not isinstance(before, str) and _read(before.routes, only) == _read(head, only):
-            return before
-    return _routes_at(runtime, config, base, change, None)
-
-
-def _read(result: Result, files: frozenset[str]) -> Counter[tuple[str, int, str, str]]:
-    return Counter(
-        (c["file"], c["line"], c["method"], c["path"]) for c in result["frontend_calls"] if c["file"] in files
-    )
-
-
-def _routes_at(
-    runtime: AnalysisRuntime, config: Config, base: str, change: _Change, only: frozenset[str] | None
-) -> _Base | str:
-    """The routes of ``base`` and the calls of its files in ``only`` (None: all), or why they could not be
-    read whole.
+def _base_of(runtime: AnalysisRuntime, config: Config, base: str, change: _Change, scan: FrontendScan) -> _Base | str:
+    """The routes and calls of ``base``, or why they could not be read whole. After a change that touched nothing a
+    call is read from, the calls of ``base`` are those of the work tree's ``scan``, and only its backend is built.
     """
     from stack_intel.doc_impact_facts import write_inside
 
-    repo_root, backend, frontend = runtime.repo_root, config.backend, config.frontend
+    backend = config.backend
     assert backend is not None
-    assert frontend is not None
     if change.submodules:
         return f"the change moves the submodule {change.submodules[0]}, whose files the base copy lacks"
+    repo_root = runtime.repo_root
     listed = git_history.tree_files(repo_root, base)
     if listed is None:
         return "git could not list its files"
     source = posixpath.normpath(backend.source_dir)
     captured = backend.source == "capture"
+    # A captured table is fresh only against every file its import read.
+    read_frontend = change.frontend or captured
     capture = backend.capture.file if backend.capture is not None else None
     extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
-    # A captured table is fresh only against every file its import read.
     wanted = [
         path
         for path in listed
         if captured
-        or path.endswith(_READ_AT_BASE)
+        or (read_frontend and path.endswith(_READ_AT_BASE))
         or path in extras
         or (path.endswith(PY_SUFFIXES) and (source == "." or path.startswith(f"{source}/")))
     ]
@@ -753,32 +770,48 @@ def _routes_at(
             for path, data in contents.items()
             if write_inside(root, path.removeprefix(prefix), data) is not None
         ]
-        stdin = "".join(f"{path}\0" for path in written).encode("utf-8", "surrogateescape")
-        if (
-            git_history.run_git(root, "init", "-q") is None
-            or git_history.git_bytes(root, "update-index", "--add", "--info-only", "-z", "--stdin", stdin=stdin)[0] != 0
-        ):
-            return "git could not set up a scratch copy"
-        (root / ".git" / "info").mkdir(exist_ok=True)
-        (root / ".git" / "info" / "exclude").write_text("node_modules\n.venv\nvenv\n", encoding="utf-8")
-        link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
-        if captured and backend.capture is not None:
-            link_interpreter(repo_root, root, backend.capture.python)
-        result = route_map.compute_routes(
-            root,
-            config,
-            toolchain=runtime.toolchain(),
-            model_builder=None
-            if captured
-            else lambda at, table: runtime.build_backend_at(table, at, route_map.list_repo_files(at).files),
-            frontend_files=only,
-        )
+        if read_frontend:
+            made = _whole_copy(runtime, config, root, written)
+            if isinstance(made, str):
+                return made
+            result = made
+        else:
+            model = runtime.build_backend_at(backend, root, set(written))
+            result = route_map.build_routes(model, scan)
         gaps = frozenset(route_judgement.gap_identity(root, gap) for gap in _gaps(result))
     if any(d["kind"] == "frontend_unavailable" for d in result["diagnostics"]):
         return "its frontend could not be analyzed"
     if not result["frontend_calls"] or not result["backend_routes"]:
         return "it holds no frontend call or no backend route where the config looks"
     return _Base(result, gaps)
+
+
+def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str]) -> RoutesResult | str:
+    """The routes of the base copy at ``root``, both sides read there."""
+    repo_root, backend, frontend = runtime.repo_root, config.backend, config.frontend
+    assert backend is not None
+    assert frontend is not None
+    stdin = "".join(f"{path}\0" for path in written).encode("utf-8", "surrogateescape")
+    if (
+        git_history.run_git(root, "init", "-q") is None
+        or git_history.git_bytes(root, "update-index", "--add", "--info-only", "-z", "--stdin", stdin=stdin)[0] != 0
+    ):
+        return "git could not set up a scratch copy"
+    (root / ".git" / "info").mkdir(exist_ok=True)
+    (root / ".git" / "info" / "exclude").write_text("node_modules\n.venv\nvenv\n", encoding="utf-8")
+    link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
+    captured = backend.source == "capture"
+    if captured and backend.capture is not None:
+        link_interpreter(repo_root, root, backend.capture.python)
+    toolchain, store = runtime.toolchain(), fact_store.shared(repo_root)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        scan = pool.submit(route_map.scan_frontend, root, frontend, toolchain, store=store)
+        model = (
+            route_map.build_backend_model(root, backend)
+            if captured
+            else runtime.build_backend_at(backend, root, route_map.list_repo_files(root).files)
+        )
+        return route_map.build_routes(model, scan.result())
 
 
 def link_interpreter(repo_root: Path, root: Path, python: str) -> Path | None:

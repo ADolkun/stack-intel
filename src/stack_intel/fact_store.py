@@ -20,8 +20,8 @@ all find it.
 
 A value is JSON, kept deflated: a run reads hundreds of rows scattered over
 the file, and reading them from disk costs more than parsing the JSON, so the
-fewer pages they fill the better. It never holds a path: the same bytes at two paths share a
-row, and the reader attaches its own path. Results that carry a problem are
+fewer pages they fill the better. It never holds an absolute path: the same bytes at two paths
+share a row, and the reader attaches its own path. Results that carry a problem are
 not stored, since a problem names its file.
 
 Nothing here can make an analysis fail or answer wrongly:
@@ -829,6 +829,8 @@ def decoder(tp: object) -> Decoder:  # noqa: C901, PLR0911 -- one branch per typ
         return _decode_none
     if tp in (str, int, bool):
         return _expect(tp)
+    if tp is Path:
+        return lambda data: Path(_typed(str, data))
     if tp is dict:
         return _json_dict
     origin = typing.get_origin(tp)
@@ -901,6 +903,13 @@ def _json_value(value: object) -> object:
     raise TypeError(f"{kind.__name__} has no JSON form")
 
 
+def _relative_path(value: object) -> str:
+    """Only relative: a row is read by other checkouts."""
+    if not isinstance(value, Path) or value.is_absolute():
+        raise TypeError(f"expected a relative path, got {value!r}")
+    return str(value)
+
+
 def _typed[T](kind: type[T], value: object) -> T:
     if type(value) is not kind:
         raise TypeError(f"expected {kind.__name__}, got {type(value).__name__}")
@@ -918,6 +927,8 @@ def encoder(tp: object) -> Encoder:  # noqa: C901, PLR0911 -- one branch per typ
         return _decode_none
     if tp in (str, int, bool):
         return _expect(tp)
+    if tp is Path:
+        return _relative_path
     if tp is dict:
         return lambda value: [[_typed(str, key), _json_value(item)] for key, item in _typed(dict, value).items()]
     origin = typing.get_origin(tp)
