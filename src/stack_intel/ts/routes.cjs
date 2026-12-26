@@ -146,6 +146,9 @@ const ANY_PROPERTY = Symbol("any property name");
 // A computed property key the evaluator cannot read: it may be any name.
 const UNKNOWN_KEY = Symbol("unknown key");
 const WHITESPACE_RE = /\s/;
+// A text before a URL that names a server and leaves the URL's own path: a scheme or none, `//` and what follows, or the
+// port after a host nobody can read.
+const ORIGIN_RE = /^(?:(?:[a-z][a-z0-9+.-]*:)?\/\/|:\d*(?=\/|$))[^?#]*$/i;
 
 function requireString(request, key, { nullable = false } = {}) {
   const value = request[key];
@@ -421,6 +424,9 @@ class RoutesAnalyzer {
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
+    this.originCaches = null; // initUseCache, helperRequests and circleRequests of the reading behindOrigins
+    this.readsOrigins = false;
+    this.metOrigin = false; // whether a written origin stood before a client's URL anywhere
     this.helperClients = new Map(); // helper -> (its URL and init parameters and base path -> the client spec it is read as)
     this.prefixedOnce = new Map(); // client spec -> prefixesWhereMissing
     this.packageRequests = new Map(); // "axios" or "ky" -> the spec of its requests where no config names it
@@ -4892,6 +4898,14 @@ class RoutesAnalyzer {
     }
   }
 
+  // Whether `before`, a text before a client's URL, is an origin written out that this reading takes for none of its
+  // path; one that does not notes that it met one.
+  isOrigin(before) {
+    if (!ORIGIN_RE.test(before)) return false;
+    this.metOrigin = true;
+    return this.readsOrigins;
+  }
+
   // Whether `expr` may be the URL the parameter `param` is given, after `basePath` at most and with a query at most.
   async carriesUrl(expr, env, param, basePath) {
     const ctx = this.newContext({ propFlow: false, record: false });
@@ -4902,7 +4916,7 @@ class RoutesAnalyzer {
       const at = parts.findIndex((part) => part.param === param);
       if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
       const before = parts.slice(0, at).map((part) => part.text || "").join("");
-      return before === "" || before === basePath;
+      return before === "" || before === basePath || this.isOrigin(before);
     });
   }
 
@@ -6082,10 +6096,31 @@ class RoutesAnalyzer {
     return prop.value === null && !prop.ambiguous && !(await this.memberWrites.findWrite([found.object], name, { except }));
   }
 
+  // readChange with a written origin before a URL read as part of its path and, where that met one and found no change,
+  // as no part of it too: reading an origin only ever adds a change.
+  async methodChange(spec, caller) {
+    const change = await this.readChange(spec, caller);
+    return change || !this.metOrigin ? change : this.behindOrigins(() => this.readChange(spec, caller));
+  }
+
+  // What `read` answers with a written origin taken for no part of a URL's path. What is kept under one reading is not
+  // the other's.
+  async behindOrigins(read) {
+    const plain = [this.initUseCache, this.helperRequests, this.circleRequests];
+    [this.initUseCache, this.helperRequests, this.circleRequests] = this.originCaches ||= [new Map(), new Map(), new Map()];
+    this.readsOrigins = true;
+    try {
+      return await read();
+    } finally {
+      this.readsOrigins = false;
+      [this.initUseCache, this.helperRequests, this.circleRequests] = plain;
+    }
+  }
+
   // The first write or literal by which `spec` may request with another method than `caller.stated`, or null: what it
   // does to the init it is given, in its own body and in the clients it passes that init to. One walk over those
   // clients, so two that call each other end, and the answer is the same whoever asks first.
-  async methodChange(spec, caller) {
+  async readChange(spec, caller) {
     // Each client with the method the one before passes it, which is what its own tests of the method see.
     const queue = [[spec, caller]];
     const met = new Map();
@@ -6547,7 +6582,7 @@ class RoutesAnalyzer {
       const at = parts.findIndex((part) => part.param && part.param === param && (part.propPath || []).join(".") === this.urlPath(spec, param));
       if (at < 0 || (at < parts.length - 1 && !addsNoPath(parts[at + 1]))) return false;
       const text = parts.slice(0, at).map((part) => part.text || "").join("");
-      return text === "" || (known.spec.basePath || "") + text === spec.basePath;
+      return text === "" || (known.spec.basePath || "") + text === spec.basePath || this.isOrigin(text);
     };
     return variants.length > 0 && variants.every(own);
   }
@@ -7098,6 +7133,8 @@ class RoutesAnalyzer {
       const value = await read(there.of);
       return value === null ? null : (value !== undefined) === there.given;
     }
+    // The init itself, where the client never assigns it.
+    if (caller.given && ts.isIdentifier(e) && (await this.declsOf(e))[0] === k && (await this.assignmentsOf(k)).length === 0) return true;
     // `if (init.method)`, and `method` under any other test of its truth.
     const value = await read(e);
     if (value !== null) return Boolean(value);
@@ -7851,14 +7888,16 @@ class RoutesAnalyzer {
       if (each !== spec) continue;
       const fns = spec.kind === "instance" ? this.instanceMembers(decl).filter((m) => m.name === INSTANCE_REQUEST).map((m) => m.fn) : [this.clientFunction(decl)];
       const args = this.madeClients.get(decl)?.args || new Map();
+      const home = this.repoPath(decl.getSourceFile().fileName) === spec.module;
       for (const fn of fns) {
         if (!fn || !ts.bodyOf(fn)) continue;
-        if (fn.parameters[at]) out.push({ fn, k: fn.parameters[at], args });
-        else if ((spec.kind === "call" || spec.kind === "method") && fn.parameters[spec.urlArg]) out.push({ fn, k: this.noInit(fn), args, absent: true });
+        if (fn.parameters[at]) out.push({ fn, k: fn.parameters[at], args, home });
+        else if ((spec.kind === "call" || spec.kind === "method") && fn.parameters[spec.urlArg]) out.push({ fn, k: this.noInit(fn), args, absent: true, home });
       }
     }
-    // Where one function of a client takes an init, one with none is a namesake, as `api` of another script.
-    return out.some(({ absent }) => !absent) ? out.filter(({ absent }) => !absent) : out;
+    // Plain scripts share one scope, so a name gathers the functions of every script. Beside one with an init, or one the
+    // client's `module` declares, another script's with none is a namesake.
+    return out.some(({ home, absent }) => home || !absent) ? out.filter(({ home, absent }) => home || !absent) : out;
   }
 
   // What stands for the init of a client that has no parameter for one: no expression of the client is a copy of it,
@@ -9562,6 +9601,7 @@ class RoutesAnalyzer {
         }
         this.clientNames = await this.aliasNames(new Set([...baseNames, ...[...known.values()].map((w) => w.calledAs)]));
         this.initUseCache = new Map();
+        this.originCaches = null;
         round = await this.wrapperRound(refusedSoFar);
         refusedSoFar = round.refused;
         settled = round.wrappers.size === known.size && [...round.wrappers].every(([fn, w]) => known.has(fn) && known.get(fn).key === w.key);
