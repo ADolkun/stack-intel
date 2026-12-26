@@ -170,14 +170,14 @@ _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
 # An `actions/github-script` module: the one export is a function of what the action hands it.
 _GITHUB_SCRIPT = re.compile(
     r"(?:\bexport\s+default|\bmodule\.exports\s*=)\s*(?:async\s+)?(?:function\b[\s\w$]*)?"
-    r"\(\s*\{(?P<given>[\s\w,]*)\}\s*(?::[^()]*)?\)"
+    r"\(\s*\{(?P<given>[\s\w,]*)\}\s*(?::\s*(?:[\w$.]+|\{[^(){}]*\})\s*)?\)"
 )
 _HANDED = frozenset({"context", "core", "github", "glob", "io", "octokit"})
 # Another way out of such a script than a GitHub route: a module, a sender built in or of the runner, or a
 # `request` or `paginate` that is not of a route written out or of `github.rest`.
 _OTHER_WAY_OUT = re.compile(
     r"\b(?:__original_require__|baseUrl|Bun|Deno|eval|EventSource|exec|fetch|Function|getBuiltinModule"
-    r"|getExecOutput|import|require|WebSocket|XMLHttpRequest)\b|\$\s*[`(.]|[{,]\s*(?:url|request|paginate)\s*[:,}]"
+    r"|getExecOutput|import|require|WebSocket|XMLHttpRequest)\b|\$\s*[`(.]|[{,]\s*(?:url|request|paginate)\s*[:,}]|\.\s*url\s*=|[\"']url[\"']"
     r"|\.\s*(?:request|paginate)\b(?!\s*\(\s*(?:[\"'`](?:DELETE|GET|HEAD|PATCH|POST|PUT) /|(?:github|octokit)\.rest\.))"
     r"|(?<![.\w$])(?:request|paginate)\s*\("
 )
@@ -868,7 +868,8 @@ def _asks_only_github(survey: Survey, rel: str) -> bool:
     if len(re.findall(r"\bexport\b|\bmodule\.exports\b|\bexports\.", text)) != 1:
         return False
     script = _GITHUB_SCRIPT.search(text)
-    if script is None or not set(re.findall(r"\w+", script["given"])) <= _HANDED:
+    given = set(re.findall(r"\w+", script["given"])) if script else set()
+    if not given & {"github", "octokit"} or not given <= _HANDED:
         return False
     return not _OTHER_WAY_OUT.search(text)
 

@@ -953,10 +953,29 @@ def _script(body: str, given: str = "github") -> str:
         "export default async (browser) => browser.goto(url);\n",
         "export default async ({ github }, send) => send(url);\n" + "send(url);\n",
         "await github.request('GET /x');\n",
+        "export default async ({ context }) => {\n  await (await context.newPage()).goto(url);\n};\n",
+        _ESM + "await getExecOutput('curl', [url]);\n",
+        _ESM + "await __original_require__('node:https').get(url);\n",
+        _ESM + "const http = process.getBuiltinModule('node:http');\n",
+        _ESM + "await Function('return 1')();\n",
+        _ESM + "eval(code);\n",
+        _ESM + "await Deno.connect(to);\n",
+        _ESM + "await import('node:https');\n",
+        _script("options.url = full;\n  await github.request('GET /', options);"),
+        _script("await github.request('GET /', { 'url': full });"),
     ],
 )
 def test_a_workflow_script_with_another_way_out_stays_named(isolated: Path, text: str) -> None:
     assert _outside_sites(isolated, ".github/ci/labels.mjs", text) == [".github/ci/labels.mjs"]
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    "given", ["{ github }: Args, backend: Backend", "{ github }: Args, { backend }: { backend: B }"]
+)
+def test_a_typed_github_script_with_a_second_parameter_stays_named(isolated: Path, given: str) -> None:
+    text = f"export default async ({given}) => {{\n  await github.request({_PULLS});\n}};\n"
+    assert _outside_sites(isolated, ".github/ci/labels.ts", text) == [".github/ci/labels.ts:2"]
 
 
 @pytest.mark.os_dependent
