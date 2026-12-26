@@ -79,6 +79,7 @@ is any. A route registered twice is compared per occurrence (``#2``).
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import hashlib
 import importlib
@@ -397,6 +398,7 @@ class _Registrations:
         self.registrations: dict[int, list[tuple[str, frozenset[str], int]]] = defaultdict(list)
         self.depth = 0
         self.watched: _Watched | None = None
+        self.class_lines: dict[int, tuple[type, int]] = {}  # by id of a class endpoint
 
     def install(self) -> None:
         from fastapi import routing
@@ -414,6 +416,8 @@ class _Registrations:
             **kwargs: Any,
         ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, kwargs.get("methods"))
+            if sys.version_info < (3, 13) and inspect.isclass(endpoint):
+                registrations.locate_class(endpoint, sys._getframe(1))  # noqa: SLF001 -- the caller is what is asked
             made = registrations.made(sys._getframe(1), path)  # noqa: SLF001 -- the caller is what is asked
             original_add(router, path, endpoint, *args, **kwargs)
             if made is not None:
@@ -450,6 +454,29 @@ class _Registrations:
         routing.APIRouter.add_api_route = add_api_route
         routing.APIRouter.add_api_websocket_route = add_api_websocket_route
         routing.APIRouter.include_router = include_router
+
+    def locate_class(self, cls: type, frame: types.FrameType | None) -> None:
+        """Keep the line of ``cls`` for Python before 3.13, where ``inspect`` finds a class by its name alone:
+        of the classes so named, the last that starts before the line of its module that is registering it.
+        """
+        file = getattr(sys.modules.get(cls.__module__), "__file__", None)
+        while frame is not None and frame.f_code.co_filename != file:
+            frame = frame.f_back
+        if frame is None or file is None or id(cls) in self.class_lines:
+            return
+        try:
+            tree = ast.parse(importlib.util.decode_source(Path(file).read_bytes()))
+        except (OSError, SyntaxError, ValueError):
+            return
+        lines = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ClassDef)
+            and node.name == cls.__name__
+            and min(one.lineno for one in (node, *node.decorator_list)) <= frame.f_lineno
+        ]
+        if lines:
+            self.class_lines[id(cls)] = (cls, max(lines))
 
     def made(self, frame: types.FrameType, path: str) -> _Registration | None:
         if self.watched is None or self.depth:
@@ -599,7 +626,9 @@ def def_location(func: Callable[..., object], repo_root: Path | None) -> tuple[s
     except _SOURCE_ERRORS:
         return None, None
     line = start
-    if inspect.isclass(target):
+    if inspect.isclass(target) and (kept := REGISTRATIONS.class_lines.get(id(target))) is not None:
+        line = kept[1]
+    elif inspect.isclass(target):
         line += next((k for k, text in enumerate(lines) if text.lstrip().startswith("class ")), 0)
     elif getattr(target, "__name__", "") != "<lambda>":
         line += next((k for k, text in enumerate(lines) if _DEF_RE.match(text)), 0)

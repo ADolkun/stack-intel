@@ -5,6 +5,7 @@ checkout that imports a real FastAPI app.
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import io
 import os
@@ -1109,3 +1110,48 @@ def test_without_a_backend_table_there_is_no_app_to_compare(tmp_path: Path) -> N
     assert err.getvalue() == (
         "runtime-check: .stack-intel/config.toml has no [backend] table; there is no app to compare\n"
     )
+
+
+SAME_NAMED = """\
+def hand(cls):
+    locate(cls, sys._getframe(1))
+    return cls
+
+
+@hand
+class C:
+    pass
+
+
+first = C
+
+
+@hand
+class C:
+    pass
+
+
+second = C
+hand(first)
+"""
+
+
+def test_a_class_endpoint_is_located_by_the_line_that_registers_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "same_named.py"
+    path.write_text(SAME_NAMED, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("same_named", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "same_named", module)
+    registrations = fastapi_oracle.REGISTRATIONS
+    monkeypatch.setattr(registrations, "class_lines", {})
+    vars(module).update(sys=sys, locate=registrations.locate_class)
+    spec.loader.exec_module(module)
+    found = vars(module)
+    # Before 3.13 ``inspect`` answers the first class of the name for both.
+    monkeypatch.setattr(inspect, "getsourcelines", lambda _: (["class C:\n"], 7))
+    lines = [fastapi_oracle.def_location(found[name], tmp_path) for name in ("first", "second")]
+    assert lines == [("same_named.py", 7), ("same_named.py", 15)]
