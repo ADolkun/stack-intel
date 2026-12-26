@@ -402,6 +402,7 @@ class RoutesAnalyzer {
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
     this.overrides = new Map(); // a class member -> readOverrides of it
+    this.redeclared = new Map(); // a class member -> the class that calls it -> redeclaredAt
     this.writesByName = new Map(); // a member name -> writesNamed of it
     this.mixedByName = null; // the members of the classes of an opaque base, by name
     this.handedNames = null; // readHandedNames
@@ -7078,17 +7079,37 @@ class RoutesAnalyzer {
     return found;
   }
 
-  async readOverrides(decl) {
+  // Whether a subclass of the class whose `this` makes the call declares the method `decl` again, so what `this` runs
+  // is not known. A call on any other value is read as TypeScript types it.
+  async redeclaredAt(callee, decl) {
+    const ts = this.ts;
+    const access = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee);
+    if (!access || !decl?.parent || !ts.isClassLike(decl.parent) || !decl.name || ts.isPrivateIdentifier(decl.name)) return false;
+    let receiver = unwrap(ts, callee.expression);
+    if (ts.isIdentifier(receiver)) {
+      const held = (await this.declsOf(receiver))[0];
+      if (held && this.isConstDeclaration(held) && held.initializer?.kind === ts.SyntaxKind.ThisKeyword) receiver = held.initializer;
+    }
+    const cls = receiver.kind === ts.SyntaxKind.ThisKeyword ? this.thisContainer(receiver)?.parent : null;
+    if (!cls || !ts.isClassLike(cls)) return false;
+    let byClass = this.redeclared.get(decl);
+    if (!byClass) this.redeclared.set(decl, (byClass = new Map()));
+    let found = byClass.get(cls);
+    if (found === undefined) byClass.set(cls, (found = (await this.readOverrides(decl, cls, true)).length > 0));
+    return found;
+  }
+
+  async readOverrides(decl, from = decl.parent, declared = false) {
     const ts = this.ts;
     const name = await this.classMemberName(decl.name);
     if (typeof name !== "string") return [];
     const isStatic = (member) => hasModifier(ts, member, ts.SyntaxKind.StaticKeyword);
     const { subclasses, unnamed } = await this.classIndex();
-    const family = new Set([decl.parent]);
+    const family = new Set([from]);
     for (const cls of family) for (const sub of subclasses.get(cls) || []) family.add(sub);
-    const members = [...family].flatMap((cls) => (cls === decl.parent ? [] : [...cls.members]));
-    const writes = await this.writesNamed(name);
-    const mixedIn = unnamed.size > 0 ? await this.mixedMembers(unnamed, name) : [];
+    const members = [...family].flatMap((cls) => (cls === from ? [] : [...cls.members]));
+    const writes = declared ? [] : await this.writesNamed(name);
+    const mixedIn = !declared && unnamed.size > 0 ? await this.mixedMembers(unnamed, name) : [];
     // A class that extends what a mixin is handed extends each class of the family that is handed on.
     const mixed = (mixedIn.length > 0 || writes.some((write) => unnamed.has(write.within))) && (await this.isHandedOn(family));
     if (mixed) members.push(...mixedIn);
@@ -11904,6 +11925,8 @@ class RoutesAnalyzer {
     }
     const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
     if (written && this.functionOfDecl(decl)) return this.hole(call, written);
+    // A subclass's method may run in this one's place, so what this one returns is not what the call gives.
+    if (!this.ts.isIdentifier(callee) && (await this.redeclaredAt(callee, decl))) return this.hole(call);
     return await this.evalFunctionCall(call, decl, env, ctx, depth);
   }
 
