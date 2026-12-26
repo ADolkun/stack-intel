@@ -11,9 +11,8 @@ standard input and prints nothing, or one JSON object the harness reads:
   session started, each once per session. Claude Code reads it inside
   ``hookSpecificOutput``, Copilot CLI at the top level.
 - ``stop`` (Stop) checks what the session changed since it started, committed
-  or not, made by any tool. A ``broken`` reference sends the turn back once per
-  finding set (``decision: block``); a ``changed`` one is one line to the user
-  (``systemMessage``).
+  or not, made by any tool. A ``broken`` reference sends the turn back
+  (``decision: block``), once for each; anything less certain says nothing.
 - ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
   handler and the frontend call sites of a route path the search names.
 
@@ -93,7 +92,6 @@ POST_EDIT_FINDINGS = 5
 POST_EDIT_CHARS = 1_200
 STOP_LINES = 8
 STOP_CHARS = 1_500
-MESSAGE_CHARS = 300
 ROUTE_CHARS = 600
 SESSION_DAYS = 7
 # The changed files a session's start keeps: docs, code and command definition files first.
@@ -798,10 +796,6 @@ def _occurrence_keys(impacts: Sequence[Impact]) -> list[str]:
     return keys
 
 
-def _set_key(impacts: Iterable[Impact]) -> str:
-    return hashlib.sha256("\n".join(sorted({_key(i) for i in impacts})).encode()).hexdigest()
-
-
 def _finding(impact: Impact) -> str:
     from stack_intel.terminal import printable
 
@@ -917,19 +911,15 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
     session.defer("stop_digest", digest)
     if report is None:
         return None
-    impacts = _in_scope(report.impacts, start)
-    broken = [impact for impact in impacts if impact.cls == "broken"]
-    changed = [impact for impact in impacts if impact.cls != "broken"]
-    since = start.head or "HEAD"
-    out: dict[str, Any] = {}
-    if broken and (key := _set_key(broken)) not in session.events("blocked"):
-        session.defer("blocked", key)
-        out["decision"] = "block"
-        out["reason"] = _block_reason(broken, _doc_impact(config, since))
-    if changed and (key := _set_key(changed)) not in session.events("told"):
-        session.defer("told", key)
-        out["systemMessage"] = _changed_message(changed, _launcher(config), f"doc-impact --base {since[:12]}")
-    return out or None
+    broken = [impact for impact in _in_scope(report.impacts, start) if impact.cls == "broken"]
+    broken.sort(key=lambda i: (i.doc, i.line))
+    told = {key for value in session.events("blocked") if isinstance(value, list) for key in value}
+    new = [(impact, key) for impact, key in zip(broken, _occurrence_keys(broken), strict=True) if key not in told]
+    if not new:
+        return None
+    session.defer("blocked", sorted(key for _, key in new))
+    command = _doc_impact(config, start.head or "HEAD")
+    return {"decision": "block", "reason": _block_reason([impact for impact, _ in new], command)}
 
 
 def _launcher(config: Config) -> str:
@@ -949,20 +939,6 @@ def _block_reason(broken: Sequence[Impact], command: str) -> str:
         f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"
     )
     return _fit(head, [_finding(impact) for impact in broken], STOP_LINES, STOP_CHARS, command)
-
-
-def _changed_message(changed: Sequence[Impact], launcher: str, args: str) -> str:
-    from stack_intel.terminal import printable
-
-    places = ", ".join(dict.fromkeys(f"{impact.doc}:{impact.line}" for impact in changed))
-    noun = "reference" if len(changed) == 1 else "references"
-    tail = f" (`{launcher} {args}`)"
-    if len(tail) > MESSAGE_CHARS // 2:
-        tail = f" (`{args}` through [agents] launcher)"
-    text = f"stack-intel: {len(changed)} doc {noun} name code this session changed: {places}"
-    if len(text) + len(tail) > MESSAGE_CHARS:
-        text = text[: MESSAGE_CHARS - len(tail) - 1] + "…"
-    return printable(text + tail)
 
 
 def route_context(payload: dict[str, Any], root: Path, config: Config) -> dict[str, Any] | None:

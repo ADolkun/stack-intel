@@ -406,39 +406,25 @@ def test_work_found_at_session_start_and_left_alone_is_not_reported(repo: Path) 
     assert stop(repo) is None
 
 
-def test_the_same_finding_set_is_not_blocked_twice(repo: Path) -> None:
+def test_a_finding_is_blocked_once_and_a_later_one_comes_alone(repo: Path) -> None:
     start(repo)
     _remove_render_page(repo)
     assert stop(repo) is not None
     _put(repo, "docs/other.md", "# Other\n\nAn unrelated edit.\n")
     assert stop(repo, active=True) is None
+    _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
+    later = stop(repo, active=True)
+    assert later is not None
+    assert "render_list" in later["reason"]
+    assert "render_page" not in later["reason"]
 
 
-def test_a_changed_signature_only_tells_the_user(repo: Path) -> None:
+def test_a_changed_signature_says_nothing(repo: Path) -> None:
     start(repo)
     _put(
         repo, "backend/svc/models.py", MODELS.replace("force: bool = False", "force: bool = False, quiet: bool = True")
     )
-    out = stop(repo)
-    assert out is not None
-    assert "decision" not in out
-    message = out["systemMessage"]
-    assert "docs/api.md:3" in message
-    assert "\n" not in message
-    assert len(message) <= hooks.MESSAGE_CHARS
-
-
-def test_the_changed_message_runs_doc_impact_through_the_launcher(repo: Path) -> None:
-    _put(repo, ".stack-intel/config.toml", f'{CONFIG}\n[agents]\nlauncher = "uv run stack-intel"\n')
-    _commit(repo)
-    base = _git(repo, "rev-parse", "HEAD")[:12]
-    start(repo)
-    _put(
-        repo, "backend/svc/models.py", MODELS.replace("force: bool = False", "force: bool = False, quiet: bool = True")
-    )
-    out = stop(repo)
-    assert out is not None
-    assert out["systemMessage"].endswith(f" (`uv run stack-intel doc-impact --base {base}`)")
+    assert stop(repo) is None
 
 
 def test_a_launcher_with_braces_keeps_the_hooks_speaking(repo: Path) -> None:
@@ -453,23 +439,6 @@ def test_a_launcher_with_braces_keeps_the_hooks_speaking(repo: Path) -> None:
     assert out is not None
     assert "render_page" in out["reason"]
     assert "render_list" in out["reason"]
-
-
-def test_a_long_launcher_keeps_the_changed_message_in_its_budget(repo: Path) -> None:
-    launcher = "uv run --project " + "x" * 400 + " stack-intel"
-    _put(repo, ".stack-intel/config.toml", f'{CONFIG}\n[agents]\nlauncher = "{launcher}"\n')
-    _commit(repo)
-    start(repo)
-    _put(
-        repo, "backend/svc/models.py", MODELS.replace("force: bool = False", "force: bool = False, quiet: bool = True")
-    )
-    out = stop(repo)
-    assert out is not None
-    message = out["systemMessage"]
-    assert len(message) <= hooks.MESSAGE_CHARS
-    assert "docs/api.md:3" in message
-    assert message.endswith("` through [agents] launcher)")
-    assert "doc-impact --base" in message
 
 
 def test_the_more_line_names_the_command_as_given() -> None:
