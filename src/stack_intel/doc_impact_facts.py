@@ -66,7 +66,9 @@ class Definition:
     ``paths``: the URL paths its header names. ``indexed``: the symbol index lists
     definitions of its file, so a doc's name for it is resolved against them.
     ``decorators``: the source of its decorators; ``routes``: the ``(method or None,
-    path)`` its route decorators declare.
+    path)`` its route decorators declare. Two readings of a declaration to compare: ``method_free``,
+    the signature and each decorator, a route's without its HTTP method, and ``route_free``, the same
+    without the route decorators. They differ in length by the number of route decorators.
     """
 
     name: str
@@ -80,6 +82,8 @@ class Definition:
     indexed: bool = True
     decorators: str = ""
     routes: tuple[tuple[str | None, str], ...] = ()
+    method_free: tuple[str, ...] = ()
+    route_free: tuple[str, ...] = ()
 
     @property
     def key(self) -> tuple[str | None, str]:
@@ -152,6 +156,36 @@ def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
     return tuple(out)
 
 
+def _without_routes(
+    lines: Sequence[str], node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, end: int
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``Definition.method_free`` and ``route_free``. A route decorator may name its path by ``""`` or by a
+    constant; a literal that is no path (``mock.patch("a.b")``) makes it none.
+    """
+    method_free = ["\n".join(lines[node.lineno - 1 : end])]
+    route_free = list(method_free)
+    for decorator in node.decorator_list:
+        compared = decorator
+        func = decorator.func if isinstance(decorator, ast.Call) else None
+        path = _string_argument(decorator) if isinstance(decorator, ast.Call) else None
+        if (
+            isinstance(decorator, ast.Call)
+            and isinstance(func, ast.Attribute)
+            and func.attr in _ROUTE_DECORATORS
+            and (not path or path.startswith("/"))
+        ):
+            if func.attr != "websocket":
+                compared = ast.Call(
+                    ast.Attribute(func.value, "route", ast.Load()),
+                    decorator.args,
+                    [keyword for keyword in decorator.keywords if keyword.arg != "methods"],
+                )
+        else:
+            route_free.append(ast.dump(decorator))
+        method_free.append(ast.dump(compared))
+    return tuple(method_free), tuple(route_free)
+
+
 def _call_route(call: ast.Call) -> str | None:
     """The URL path a call declares: ``add_api_route``'s, or a router prefix (``APIRouter(prefix=...)``,
     ``include_router(..., prefix=...)``).
@@ -221,6 +255,7 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
         decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
         found = _decorator_routes(node) if node is not None else ()
+        method_free, route_free = _without_routes(lines, node, end) if node is not None else ((), ())
         out.append(
             Definition(
                 symbol.name,
@@ -233,6 +268,8 @@ def python_file(rel: str, data: bytes) -> PythonFile:
                 paths,
                 decorators=decorators,
                 routes=found,
+                method_free=method_free,
+                route_free=route_free,
             )
         )
     return PythonFile(out, routes)

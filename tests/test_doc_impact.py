@@ -311,6 +311,102 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+def test_a_changed_route_method_flags_no_doc_that_only_names_the_handler(repo: Path, run: Run) -> None:
+    _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
+    _put(repo, "docs/url.md", "`/api/printers/{id}/test`\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace("@app.post(", "@app.put("))
+    _, out, _ = run()
+    broken, changed = _lines(out)
+    assert broken.startswith("docs/api.md:3: broken: POST /api/printers/{id}/test (")
+    assert changed == (
+        "docs/url.md:1: changed: /api/printers/{id}/test (route method changed from POST to PUT in "
+        "backend/svc/main.py:7)"
+    )
+
+
+HANDLER = (
+    MAIN
+    + """\
+ITEM = "/items"
+
+
+def admin(handler):
+    return handler
+
+
+class Places:
+    @app.patch("/api/places")
+    @admin
+    def update_place(self):
+        return 1
+"""
+)
+PATCHED = '    @app.patch("/api/places")\n'
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "cause"),
+    [
+        (PATCHED, PATCHED.replace("patch", "put"), None),
+        ('patch("/api/places")', 'put("")', "route declaration changed"),
+        ('patch("/api/places")', 'patch("/api/places", dependencies=[])', "route declaration changed"),
+        (PATCHED + "    @admin\n", "    @admin\n" + PATCHED, "route declaration changed"),
+        (PATCHED, PATCHED + PATCHED.replace("patch", "put"), "route declaration changed"),
+        ("def update_place(self)", "def update_place(self, force: bool = False)", "signature changed"),
+    ],
+)
+def test_a_handlers_name_is_listed_unless_only_its_method_changed(
+    repo: Path, run: Run, base: str, head: str, cause: str | None
+) -> None:
+    _put(repo, "backend/svc/main.py", HANDLER)
+    _put(repo, "docs/plan.md", "`Places.update_place` needs an admin.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", HANDLER.replace(base, head))
+    _, out, _ = run()
+    listed = [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    assert [line.partition(" (")[2].partition(" in ")[0] for line in listed] == ([cause] if cause else [])
+
+
+@pytest.mark.parametrize("path", ['""', "ITEM", 'f"{ITEM}/all"'])
+def test_a_method_change_on_a_path_not_written_out_lists_no_name(repo: Path, run: Run, path: str) -> None:
+    text = HANDLER.replace('"/api/places"', path)
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "Extend `Places.update_place` next.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
+    _, out, _ = run()
+    assert not [line for line in _lines(out) if line.startswith("docs/plan.md")]
+
+
+def test_a_handler_with_two_routes_names_no_method(repo: Path, run: Run) -> None:
+    text = HANDLER.replace(PATCHED, '    @app.get("/api/spots")\n' + PATCHED)
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "Call `GET /api/spots`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    assert line.startswith("docs/plan.md:1: changed: GET /api/spots (route declaration changed in ")
+
+
+# Not run as broken impacts alone, which picks no doc by a changed name (#362).
+@pytest.mark.parametrize("head_report", ["scoped"], indirect=True)
+def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run: Run) -> None:
+    text = MAIN.replace(
+        "app = FastAPI()\n",
+        'app = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\nclass Places:\n    @router.patch("/{id}")\n'
+        "    def update_place(self):\n        return 1\n\n\napp.include_router(router)\n",
+    ).replace("import FastAPI", "import APIRouter, FastAPI")
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "`Places` serves `PATCH /places/{id}`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("router.patch", "router.put"))
+    code, out, _ = run("--fail-on-broken")
+    assert any(line.startswith("docs/plan.md:1: broken: PATCH /places/{id} (") for line in _lines(out))
+    assert code == 1
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")
