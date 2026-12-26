@@ -82,6 +82,17 @@ def environment(values: Mapping[str, str]) -> Generator[None]:
         _OVERRIDES.update(previous)
 
 
+@contextmanager
+def no_environment() -> Generator[None]:
+    """Undo ``environment`` while the block runs, for git commands meant for another repository."""
+    previous = dict(_OVERRIDES)
+    _OVERRIDES.clear()
+    try:
+        yield
+    finally:
+        _OVERRIDES.update(previous)
+
+
 def git_bytes(
     repo_root: Path,
     *args: str,

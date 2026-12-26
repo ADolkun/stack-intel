@@ -20,6 +20,7 @@ import json
 import posixpath
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -364,8 +365,9 @@ def scan_frontend(
     run_helper: Callable[..., Mapping[str, Any]] = ts_bridge.run_helper,
     propose_wrappers: bool = False,
     set_aside_replaced: bool = False,
+    only: AbstractSet[str] | None = None,
 ) -> FrontendScan | FrontendUnavailable:
-    """Run the ``routes`` helper over the frontend.
+    """Run the ``routes`` helper over the frontend, or over the files of ``only`` among them.
 
     ``files`` defaults to every git-visible ``TS_SUFFIXES`` file under the
     frontend root (``RepoFilesError`` when git cannot list the repository). A
@@ -394,6 +396,8 @@ def scan_frontend(
             # The app's requests: agent skills, CI scripts and Storybook make none of them.
             dot_directories=False,
         )
+    if only is not None:
+        files = [file for file in files if file.rel in only]
     if not toolchain.available:
         return FrontendUnavailable.from_problem(ts_bridge.incomplete_toolchain_problem(toolchain), walk_problems)
     try:
@@ -773,6 +777,7 @@ def compute_routes(
     *,
     toolchain: ts_bridge.Toolchain | None = None,
     model_builder: Callable[[Path, BackendConfig], BackendModel | CapturedApp] | None = None,
+    frontend_files: AbstractSet[str] | None = None,
 ) -> RoutesResult:
     """Build the backend model and scan the frontend concurrently, then match.
 
@@ -782,7 +787,7 @@ def compute_routes(
     backend, frontend = config.require_backend(), config.require_frontend()
     toolchain = toolchain or provision.find_toolchain(repo_root, frontend_root=frontend.root)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        scan_future = pool.submit(scan_frontend, repo_root, frontend, toolchain)
+        scan_future = pool.submit(scan_frontend, repo_root, frontend, toolchain, only=frontend_files)
         model = (model_builder or build_backend_model)(repo_root, backend)
         scan = scan_future.result()
     result = build_routes(model, scan)

@@ -85,11 +85,11 @@ Key = tuple[str, str]  # method, path with its parameters unnamed
 Result = Mapping[str, Any]
 
 
-class _Blind(Exception):
+class Blind(Exception):
     """A side of the app at the work tree was not analyzed, so there is nothing to compare."""
 
 
-class _NoFrontend(_Blind):
+class _NoFrontend(Blind):
     """The frontend side, which a machine without its toolchain cannot analyze."""
 
 
@@ -212,7 +212,7 @@ def _run(args: argparse.Namespace, repo_root: Path, config: Config, source: Path
         return EXIT_USAGE
     try:
         report = _compare(repo_root, config, bases, config_arg)
-    except _Blind as exc:
+    except Blind as exc:
         # A push is not held up for a tool this machine lacks: CI compares with --base and fails there.
         if args.pushed and isinstance(exc, _NoFrontend):
             print(printable(f"{PROG}: not checked: {exc}"), file=sys.stderr)
@@ -291,17 +291,19 @@ def _pushed_bases(repo_root: Path) -> list[str]:
     return sorted(edges, key=behind)
 
 
-def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None) -> Report:
+def analyze(
+    repo_root: Path, config: Config, base: str, config_arg: Path | None, runtime: AnalysisRuntime | None = None
+) -> Report:
     change = _changed(repo_root, config, base)
     if change is None:
         return Report(base, identical=True)
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.config import ConfigFile
 
-    runtime = AnalysisRuntime(repo_root, ConfigFile.locate(repo_root, config_arg), [])
+    runtime = runtime or AnalysisRuntime(repo_root, ConfigFile.locate(repo_root, config_arg), [])
     head = runtime.get_routes()
     if unresolved := problems.why_no_app(head["diagnostics"]):
-        raise _Blind(unresolved)
+        raise Blind(unresolved)
     for row in head["diagnostics"]:
         if row["kind"] == "frontend_unavailable":
             message = problems.strip_fix(row["message"], row.get("fix"))
@@ -331,7 +333,7 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
     compared = len(head["frontend_calls"])
     if not rows and not caught and not doubtful:
         return Report(base, notes=tuple(notes), compared=compared, set_aside=set_aside)
-    before = _routes_at(runtime, config, base, change)
+    before = _base_of(runtime, config, base, change, head, (*rows, *caught, *doubtful))
     if isinstance(before, str):
         calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in (*rows, *caught))
         if not rows and not caught:
@@ -536,7 +538,18 @@ class _Judge:
         if not had:
             return _call("new", row, f"no backend route{_other(self.head, key)}")
         now = "; only a catch-all route takes it now" if caught else _other(self.head, key)
-        return _call("lost", row, f"was served by {_where(had[0])}{now}")
+        return _call("lost", row, f"was served by {_where(had[0])}{now}{self._moved_to(had[0]['backend'])}")
+
+    def _moved_to(self, route: Mapping[str, Any]) -> str:
+        """Where the route's handler is served now, or else the one route the change added beside it."""
+        added = [
+            r
+            for r in self.head["backend_routes"]
+            if r["method"] == route["method"] and _route_key(r["method"], r["path"]) not in self.was_mounted
+        ]
+        same = [r for r in added if (r["file"], r["handler"]) == (route["file"], route["handler"])]
+        same = same or [r for r in added if r["file"] == route["file"]]
+        return f"; likely now {same[0]['method']} {same[0]['path']}" if len(same) == 1 else ""
 
     def _stood(self, key: Key) -> bool:
         """Whether the base had every route that takes the call now."""
@@ -665,13 +678,47 @@ def _other(head: Result, key: Key) -> str:
 def outside_the_hook() -> Generator[None]:
     held = {name: os.environ.pop(name) for name in _HOOK_REPOSITORY if name in os.environ}
     try:
-        yield
+        with git_history.no_environment():
+            yield
     finally:
         os.environ.update(held)
 
 
-def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Change) -> _Base | str:
-    """The routes and calls of ``base``, or why they could not be read whole."""
+def _base_of(
+    runtime: AnalysisRuntime,
+    config: Config,
+    base: str,
+    change: _Change,
+    head: Result,
+    candidates: Sequence[Mapping[str, Any]],
+) -> _Base | str:
+    """``_routes_at``, over the files of ``candidates`` and the client modules alone where the change touched
+    nothing the frontend is read from: every call of the base is then one of the work tree's, and few of an
+    app's files hold the ones judged. The helper reads a call with every file it is given in view, so where
+    one of them reads otherwise than in ``head``, it reads them all.
+    """
+    assert config.frontend is not None
+    if not change.frontend:
+        modules = (posixpath.normpath(c.module) for c in config.frontend.clients if c.module)
+        only = frozenset((*(row["file"] for row in candidates), *modules))
+        before = _routes_at(runtime, config, base, change, only)
+        if not isinstance(before, str) and _read(before.routes, only) == _read(head, only):
+            return before
+    return _routes_at(runtime, config, base, change, None)
+
+
+def _read(result: Result, files: frozenset[str]) -> Counter[tuple[str, int, str, str]]:
+    return Counter(
+        (c["file"], c["line"], c["method"], c["path"]) for c in result["frontend_calls"] if c["file"] in files
+    )
+
+
+def _routes_at(
+    runtime: AnalysisRuntime, config: Config, base: str, change: _Change, only: frozenset[str] | None
+) -> _Base | str:
+    """The routes of ``base`` and the calls of its files in ``only`` (None: all), or why they could not be
+    read whole.
+    """
     from stack_intel.doc_impact_facts import write_inside
 
     repo_root, backend, frontend = runtime.repo_root, config.backend, config.frontend
@@ -709,7 +756,7 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
         stdin = "".join(f"{path}\0" for path in written).encode("utf-8", "surrogateescape")
         if (
             git_history.run_git(root, "init", "-q") is None
-            or git_history.git_bytes(root, "update-index", "--add", "-z", "--stdin", stdin=stdin)[0] != 0
+            or git_history.git_bytes(root, "update-index", "--add", "--info-only", "-z", "--stdin", stdin=stdin)[0] != 0
         ):
             return "git could not set up a scratch copy"
         (root / ".git" / "info").mkdir(exist_ok=True)
@@ -724,6 +771,7 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
             model_builder=None
             if captured
             else lambda at, table: runtime.build_backend_at(table, at, route_map.list_repo_files(at).files),
+            frontend_files=only,
         )
         gaps = frozenset(route_judgement.gap_identity(root, gap) for gap in _gaps(result))
     if any(d["kind"] == "frontend_unavailable" for d in result["diagnostics"]):
