@@ -22,6 +22,7 @@ from fixture_repo import git_init, hermetic_git, partial_clone
 
 from stack_intel import (
     cli,
+    code_paths,
     doc_impact,
     doc_impact_facts,
     doc_sites,
@@ -3019,6 +3020,58 @@ def test_a_repo_root_below_the_top_of_the_git_repository(
     assert "`drop`" in out, out
     assert "changed: `load`" in out, out
     assert "docs/deep/guide.md was moved from docs/guide.md" in out, out
+
+
+@pytest.mark.parametrize("work_tree", [None, "."])
+def test_a_git_hook_of_a_linked_worktree_reads_a_subfolder(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    work_tree: str | None,
+) -> None:
+    _put(repo, "svc/.stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    _put(repo, "svc/app/rules.py", "def helper():\n    return 1\n")
+    _put(repo, "svc/docs/a.md", "See `app/rules.py`.\n")
+    _commit(repo)
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", str(linked), "-b", "other")
+    _git(linked, "mv", "svc/app/rules.py", "svc/app/limits.py")
+    # What git exports to such a hook: the git directory, and under ``git --work-tree=.`` that too.
+    if work_tree is not None:
+        monkeypatch.setenv("GIT_WORK_TREE", work_tree)
+        monkeypatch.chdir(linked)
+    monkeypatch.setenv("GIT_DIR", _git(linked, "rev-parse", "--absolute-git-dir"))
+
+    code = cli.main(["doc-impact", "--repo-root", str(linked / "svc"), "--staged", "--fail-on-broken"])
+    out, err = capsys.readouterr()
+
+    assert code == 1, out + err
+    assert "could not be read" not in err, err
+    assert "app/rules.py was renamed to app/limits.py" in out, out
+
+
+def test_a_removed_current_folder_is_no_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    assert cli.main(["doc-check"]) == 2
+    assert "pass --repo-root" in capsys.readouterr().err
+
+
+def test_a_git_dir_no_folder_leads_to_stays_in_the_environment(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(bare))
+    for folder in (tmp_path, repo):
+        with code_paths.hook_git_variables(folder):
+            assert os.environ["GIT_DIR"] == str(bare)
 
 
 @pytest.mark.parametrize(
