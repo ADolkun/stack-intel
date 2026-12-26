@@ -145,6 +145,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A function that only passes on the URL it is handed, and is not exported, is no longer an `unresolved_frontend_path` diagnostic where every use of it is a call whose URL is read, so route answers no longer open `INCOMPLETE` for it. An exported one still is, as is one handed on, stored or called through `call`, `apply` or `bind` ([#386](https://github.com/ADolkun/stack-intel/issues/386)).
 - `doc-check` and `doc-impact` no longer name a new path for a file moved in one commit, or staged change, with others of the same content, or for an empty one: git pairs them by chance, so the fix could point at another package's file ([#485](https://github.com/ADolkun/stack-intel/issues/485)).
 - A configured client whose module git does not show, as a generated one that is ignored, no longer fails the files that call it with `analysis_failed`, and what such files do with a client is read as for tracked ones, where their method or URL could be stated wrongly ([#507](https://github.com/ADolkun/stack-intel/issues/507)). The calls written in those files are still not read.
+- `doc-impact` no longer lists a mention of a name as `added in` when the change adds another definition of a name the mention already resolved to, such as a second class with a `line` field. This holds where the older definition is shown to stay: a Python one, or a TypeScript one in a changed file. No check newly fails ([#512](https://github.com/ADolkun/stack-intel/issues/512)).
 
 ## 0.3.0rc11 - 2026-12-25
 
