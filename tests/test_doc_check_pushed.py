@@ -80,7 +80,7 @@ def test_the_kept_copy_moves_to_the_next_commit(repo: Path, cache: Path, capsys:
     _put(repo, "docs/billing.md", "# Billing\n\nThe taxes are in `app/tax_rules.py`.\n")
     _git(repo, "commit", "-q", "-m", "c", "docs")
     assert _check(repo, capsys, "--pushed")[0] == 1
-    (copy,) = cache.glob("pushed/*/tree")
+    (copy,) = cache.glob("pushed/*/tree/*")
     _put(copy, "app/tax_rules.py", "left behind\n")
     _put(copy, "docs/billing.md", "changed by hand\n")
     assert _check(repo, capsys, "--pushed")[0] == 1
@@ -153,3 +153,88 @@ def test_a_reference_into_a_submodule_is_checked_in_the_copy(
     assert code == 1
     assert "stale path: vendor/lib/gone.py" in out
     assert "submodule_missing" not in out
+
+
+def _clean_commit_with_work_beside_it(repo: Path, rel: str, text: str) -> None:
+    _put(repo, rel, text)
+    _commit(repo)
+    _put(repo, "scratch.txt", "x\n")
+
+
+def test_the_copy_reads_the_repositorys_own_remotes(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _git(repo, "remote", "add", "origin", "https://github.com/acme/shop.git")
+    link = "[`GoneWidget`](https://github.com/acme/shop/blob/main/app/money.py)"
+    _clean_commit_with_work_beside_it(repo, "docs/widgets.md", f"# Widgets\n\nSee {link}.\n")
+    code, out = _check(repo, capsys, "--pushed")
+    assert code == 1
+    assert "symbol not found: GoneWidget" in out
+
+
+@pytest.mark.parametrize("edit", ["[docs\n", None], ids=["half-edited", "deleted"])
+def test_uncommitted_work_on_the_config_does_not_refuse_the_push(
+    repo: Path, capsys: pytest.CaptureFixture[str], edit: str | None
+) -> None:
+    config = repo / ".stack-intel" / "config.toml"
+    if edit is None:
+        config.unlink()
+    else:
+        config.write_text(edit, encoding="utf-8")
+    code, out = _check(repo, capsys, "--pushed")
+    assert code == 0, out
+
+
+def test_untracked_files_git_is_told_to_hide_still_count(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _git(repo, "config", "status.showUntrackedFiles", "no")
+    _put(repo, "docs/billing.md", "# Billing\n\nThe taxes are in `app/tax_rules.py`.\n")
+    _commit(repo)
+    _put(repo, "app/tax_rules.py", "RATE = 1\n")
+    assert _check(repo, capsys, "--pushed")[0] == 1
+
+
+def test_a_change_git_is_told_to_overlook_still_counts(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "docs/billing.md", "# Billing\n\nThe taxes are in `app/tax_rules.py`.\n")
+    _commit(repo)
+    _git(repo, "update-index", "--assume-unchanged", "docs/billing.md")
+    _put(repo, "docs/billing.md", "# Billing\n")
+    assert _check(repo, capsys, "--pushed")[0] == 1
+
+
+def test_a_damaged_copy_never_reaches_a_work_tree_around_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, ".gitignore", "cache/\n")
+    _commit(repo)
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", "-b", "other", str(linked))
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(repo / "cache"))
+    _put(linked, "scratch.txt", "x\n")
+    assert _check(linked, capsys, "--pushed")[0] == 0
+    (copy,) = (repo / "cache").glob("pushed/*/tree/*")
+    (copy / ".git" / "HEAD").unlink()
+    _put(repo, "app/money.py", "UNCOMMITTED = 1\n")
+    assert _check(linked, capsys, "--pushed")[0] == 0
+    assert (repo / "app" / "money.py").read_text(encoding="utf-8") == "UNCOMMITTED = 1\n"
+    assert _git(repo, "branch", "--show-current") != ""
+
+
+def test_a_lock_a_killed_run_left_in_the_copy_is_cleared(
+    repo: Path, cache: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, "scratch.txt", "x\n")
+    assert _check(repo, capsys, "--pushed")[0] == 0
+    (copy,) = cache.glob("pushed/*/tree/*")
+    (copy / ".git" / "index.lock").write_text("", encoding="utf-8")
+    code, out = _check(repo, capsys, "--pushed")
+    assert code == 0
+    assert "checked commit" in out
+
+
+def test_a_repo_root_below_the_top_level_gets_a_copy_too(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "service/.stack-intel/config.toml", CONFIG)
+    _put(repo, "service/rules.py", "X = 1\n")
+    _put(repo, "service/docs/a.md", "# A\n\nSee `rules.py` and `docs/a.md`.\n")
+    _commit(repo)
+    (repo / "service" / "docs" / "a.md").unlink()
+    code, out = _check(repo / "service", capsys, "--pushed")
+    assert code == 0, out
+    assert "checked commit" in out

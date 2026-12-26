@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, TextIO, cast
 
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, problems, repo_files, timings
 from stack_intel.analysis_runtime import AnalysisRuntime
-from stack_intel.config import ConfigFile, NotConfigured
+from stack_intel.config import ConfigFile, NotConfigured, load_config
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -302,30 +302,33 @@ def check(
 
 
 def run(args: argparse.Namespace, context: Context) -> int:
-    if args.pushed:
-        return _run_pushed(args, context.repo_root)
     return _run_at(args, context.repo_root, args.config)
 
 
-def _run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
+def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
+    """``--pushed``: ``HEAD``'s config, docs and code. Raises ``ConfigError`` as a plain run does."""
     from stack_intel import git_history, pushed_copy
 
-    config, needed = args.config, ConfigFile.locate(repo_root, args.config).display
+    config = args.config
+    needed = ConfigFile.locate(repo_root, config).display
     if config is not None:
-        given = Path(os.path.realpath(config))
-        if given.is_relative_to(Path(os.path.realpath(repo_root))):
-            needed = given.relative_to(Path(os.path.realpath(repo_root))).as_posix()
+        given, top = Path(os.path.realpath(config)), Path(os.path.realpath(repo_root))
+        if given.is_relative_to(top):
+            needed = given.relative_to(top).as_posix()
             config = Path(needed)
     try:
         with pushed_copy.of_head(repo_root, needed) as copy:
             if copy is not None:
-                code = _run_at(args, copy, None if config is None else copy / config)
+                at = None if config is None else copy / config
+                load_config(copy, at)
+                code = _run_at(args, copy, at)
                 head = git_history.head_commit(copy) or ""
                 sys.stderr.write(f"{PROG}: checked commit {head[:12]}, not the uncommitted changes\n")
                 return code
     except pushed_copy.CopyFailed as exc:
         why = printable(f"{PROG}: checked the work tree, uncommitted changes included: {exc}")
         sys.stderr.write(f"{why}\n")
+    load_config(repo_root, args.config)
     return _run_at(args, repo_root, args.config)
 
 

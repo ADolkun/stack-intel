@@ -1060,6 +1060,19 @@ def test_the_pre_push_check_runs_plain_on_a_release_without_pushed(uvx: Path, tm
     assert " doc-check\n" in ran
 
 
+def test_a_push_checked_on_the_work_tree_alone_says_so_though_it_passes(uvx: Path, tmp_path: Path) -> None:
+    note = "doc-check: checked the work tree, uncommitted changes included: git checkout failed"
+    out = run_line(
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSE_EXIT="0",
+        REFUSAL=note,
+    )
+    assert (out.returncode, out.stdout) == (0, note + "\n"), out.stdout + out.stderr
+
+
 def test_the_pre_push_script_skips_a_recorded_release_without_route_check(uvx: Path, tmp_path: Path) -> None:
     refusal = "stack-intel: error: argument command: invalid choice: 'route-check' (choose from 'doc-check')"
     out = run_line(
