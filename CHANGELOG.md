@@ -33,6 +33,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- The MCP server kept an old route answer after a module the scan reads but does not walk, such as a gitignored generated client, was rewritten or first generated, or a package link was pointed elsewhere ([#515](https://github.com/ADolkun/stack-intel/issues/515)). A first scan of a large frontend takes longer, as what it looks up is now recorded.
+- A `/// <reference>` to an installed type package no longer lets the package change a route answer, which made a machine with `node_modules` and one without answer differently.
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

@@ -334,7 +334,8 @@ async function run(ts, request) {
       client_names: analyzer.req.clients.map((spec) => spec.label),
       ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches }),
       files_failed: failures,
-      config_reads: configReads,
+      program_reads: await compiler.programReads(readSourceText),
+      config_reads: configReads(),
       timings_ms: { program: tProgram - t0, extract: tExtract - tProgram },
     };
   } finally {

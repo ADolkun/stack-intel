@@ -91,7 +91,7 @@ if TYPE_CHECKING:
     from stack_intel.protocol_match import ClassRec
     from stack_intel.queries import ProtocolFound
     from stack_intel.registries import Answer
-    from stack_intel.route_map import FrontendScan, FrontendUnavailable
+    from stack_intel.route_map import FrontendScan, FrontendUnavailable, ScanReads
     from stack_intel.router_graph import BackendBuilder
     from stack_intel.symbol_resolve import SymbolIndex, SymbolLayout, SymbolResult
     from stack_intel.ts_facts import FactsCache
@@ -841,13 +841,6 @@ class _NamedRoutes:
     result: dict[str, Any]
 
 
-def _file_digest(path: Path) -> str | None:
-    try:
-        return code_paths.bytes_digest(code_paths.read_file_bytes(path))
-    except OSError:
-        return None
-
-
 def _extra_state(repo_root: Path, rel: str) -> str:
     """What the backend model gets when it reads ``rel``, one of the files
     beside its sources: the digest of the bytes, or why there are none. Read
@@ -863,43 +856,6 @@ def _extra_state(repo_root: Path, rel: str) -> str:
         return f"refused {type(exc).__name__}: {exc}"
     except OSError as exc:
         return f"unreadable {type(exc).__name__} {exc.errno}"
-
-
-def _path_stamp(path: Path) -> FileStamp | None:
-    try:
-        return FileStamp.from_stat(path.stat())
-    except OSError:
-        return None
-
-
-@dataclass
-class _ScanConfigs:
-    """The config reads a scan's options came from (`route_map.ConfigReads`).
-    They are only known once the helper has run, so they are checked against
-    what the helper got, not against stamps taken before the scan.
-    """
-
-    reads: Any
-    # The stamps of the read files when their content last matched, once
-    # they are past the racy window: equal stamps then confirm without a read.
-    confirmed: str | None = None
-
-    def confirm(self, now: int) -> bool:
-        for path, kind, exists in self.reads.probes:
-            if (path.is_file() if kind == "file" else path.is_dir()) != exists:
-                return False
-        stamps = [(path, _path_stamp(path)) for path, _ in self.reads.files]
-        digest = hashlib.sha256(usedforsecurity=False)
-        digest.update("\n".join(f"{path}\0{stamp}" for path, stamp in stamps).encode("utf-8", "surrogateescape"))
-        key = digest.hexdigest()
-        if key == self.confirmed:
-            return True
-        # Stamps first, then content: an edit after the stamps changes them.
-        if any(_file_digest(path) != sha256 for path, sha256 in self.reads.files):
-            return False
-        if not any(stamp is not None and code_paths.is_racy(stamp, now) for _, stamp in stamps):
-            self.confirmed = key
-        return True
 
 
 @dataclass(frozen=True)
@@ -1019,7 +975,7 @@ def route_inputs_digest(repo_root: Path, backend: BackendConfig, files: Iterable
     digest = hashlib.sha256(usedforsecurity=False)
     digest.update(repr(backend).encode("utf-8", "surrogateescape"))
     for file in files:
-        content = _file_digest(file.path)
+        content = code_paths.file_digest(file.path)
         if content is None:
             return None
         digest.update(f"\0{file.rel}\0{content}".encode("utf-8", "surrogateescape"))
@@ -1123,7 +1079,7 @@ class RouteInputs:
     @classmethod
     def of(cls, repo_root: Path, backend: BackendConfig, walk: SourceWalk, now: int) -> RouteInputs:
         digest = None if walk.problems else route_inputs_digest(repo_root, backend, walk.files)
-        racy = tuple((str(path), _file_digest(path)) for path in walk.racy_paths(repo_root, now))
+        racy = tuple((str(path), code_paths.file_digest(path)) for path in walk.racy_paths(repo_root, now))
         return cls(digest, walk.stamps(), racy)
 
 
@@ -1362,9 +1318,9 @@ class AnalysisRuntime:
         self._scan: FrontendScan | FrontendUnavailable | None = None
         self._scan_key: tuple[object, ...] | None = None
         self._scan_built: _Fingerprint | None = None
-        # The config reads of the cached scan; None when the helper recorded
-        # none, and then only the tsconfig in the frontend fingerprint counts.
-        self._scan_configs: _ScanConfigs | None = None
+        # What the cached scan read beside the fingerprinted files; None when
+        # there was no scan, and then only the frontend fingerprint counts.
+        self._scan_reads: ScanReads | None = None
         # Why the cached routes result has no frontend, when it has none.
         self._routes_frontend: FrontendProblem | None = None
         # The last helper crash per helper mode (`ts_bridge.HelperMode`), until
@@ -1648,9 +1604,9 @@ class AnalysisRuntime:
             )
             return self._fingerprint(walk)
 
-    def _scan_configs_settled(self) -> bool:
-        configs = self._scan_configs
-        return configs is None or configs.confirm(self._clock())
+    def _scan_reads_settled(self) -> bool:
+        reads = self._scan_reads
+        return reads is None or reads.confirm(self._clock())
 
     def _backend_model(
         self, analyzer: str, config: Config, key: _Fingerprint, visible: AbstractSet[str]
@@ -1730,6 +1686,8 @@ class AnalysisRuntime:
         key changes when either is fixed. A raised error never reaches the
         cache, and `get_routes` drops a crashed-helper scan.
         """
+        from stack_intel import route_map
+
         key = self._scan_cache_key(frontend, toolchain)
         built = self._scan_built
         if (
@@ -1737,7 +1695,7 @@ class AnalysisRuntime:
             and self._scan_key == key
             and built is not None
             and settled(built, frontend)
-            and self._scan_configs_settled()
+            and self._scan_reads_settled()
         ):
             return self._backend_model("route_map", config, backend, visible), self._scan, False
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -1753,8 +1711,8 @@ class AnalysisRuntime:
             with self._step("route_map", STEP_ROUTES_HELPER):
                 scan = future.result()
         self._scan, self._scan_key, self._scan_built = scan, key, frontend
-        reads = getattr(scan, "config_reads", None)
-        self._scan_configs = None if reads is None else _ScanConfigs(reads)
+        config_reads, program_reads = getattr(scan, "config_reads", None), getattr(scan, "program_reads", None)
+        self._scan_reads = route_map.ScanReads(self.repo_root, config_reads, program_reads)
         return model, scan, True
 
     def get_routes(self) -> dict[str, Any]:
@@ -1863,7 +1821,7 @@ class AnalysisRuntime:
         racy: list[Path] = []
         for rel in rels:
             path = self.repo_root / rel
-            stamp = _path_stamp(path)
+            stamp = code_paths.path_stamp(path)
             digest.update(f"{rel}\0{stamp}\n".encode("utf-8", "surrogateescape"))
             if stamp is not None and code_paths.is_racy(stamp, now):
                 racy.append(path)
@@ -1883,7 +1841,7 @@ class AnalysisRuntime:
             built is not None
             and settled(built[0], backend)
             and settled(built[1], frontend)
-            and self._scan_configs_settled()
+            and self._scan_reads_settled()
         )
 
     def routes_frontend_problem(self) -> FrontendProblem | None:
@@ -2794,7 +2752,7 @@ class AnalysisRuntime:
             self._named = self._unread = None
             self._scan = self._scan_key = None
             self._scan_built = None
-            self._scan_configs = None
+            self._scan_reads = None
             self._routes_frontend = None
             self._helper_failures.clear()
             if isinstance(self.analyzers.build_backend_model, _BackendBuilds):

@@ -16,9 +16,12 @@ Exit codes: 0 complete, 2 incomplete (diagnostics present), 1 refused or failed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import posixpath
 import sys
+import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
@@ -26,8 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO, cast
 
+from stack_intel import code_paths, provision, queries, route_matching, route_strings, ts_bridge
 from stack_intel import include_model as include_models
-from stack_intel import provision, queries, route_matching, route_strings, ts_bridge
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import (
@@ -219,6 +222,8 @@ class FrontendScan:
     client_names: tuple[str, ...] = ()
     # None when the helper could not record them (no host filesystem API).
     config_reads: ConfigReads | None = None
+    # The files the scan read that it was not given.
+    program_reads: ConfigReads | None = None
     # Asked for by ``init`` alone (``propose_wrappers``).
     wrappers: tuple[Wrapper, ...] = ()
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
@@ -230,23 +235,97 @@ class FrontendScan:
 
 @dataclass(frozen=True)
 class ConfigReads:
-    """What the helper's config reader read: each file with the SHA-256 of the
-    bytes it got (None when it could not read it), and each existence probe
-    (``kind`` "file" or "directory") with its answer. Other answers to the same
-    reads would give other compiler options.
+    """What a scan looked up: each file read with the SHA-256 of its bytes (None
+    when it could not be read), each existence probe (``kind`` "file" or
+    "directory") with its answer, and each path asked for its link with where
+    it led inside the repository (None: outside, or an installed package).
+    Other answers to the same lookups could give another reading.
     """
 
     files: tuple[tuple[Path, str | None], ...]
     probes: tuple[tuple[Path, str, bool], ...]
+    links: tuple[tuple[Path, str | None], ...] = ()
 
     @classmethod
-    def from_response(cls, raw: RoutesConfigReadsJson | None) -> ConfigReads | None:
+    def from_response(cls, raw: RoutesConfigReadsJson | None, root: Path) -> ConfigReads | None:
         if raw is None:
             return None
+        real_root = root.resolve()
         return cls(
             files=tuple((Path(f["path"]), f["sha256"]) for f in raw["files"]),
             probes=tuple((Path(p["path"]), p["kind"], p["exists"]) for p in raw["probes"]),
+            links=tuple((Path(k["path"]), _link_target(k["target"], real_root)) for k in raw.get("links", ())),
         )
+
+    def to_row(self, root: Path) -> ConfigReads:
+        """With every path relative to ``root``, to keep for another checkout."""
+        return self._moved(lambda path: Path(os.path.relpath(path, root)))
+
+    def from_row(self, root: Path) -> ConfigReads:
+        return self._moved(lambda path: Path(os.path.normpath(root / path)))
+
+    def _moved(self, move: Callable[[Path], Path]) -> ConfigReads:
+        return ConfigReads(
+            files=tuple((move(path), sha256) for path, sha256 in self.files),
+            probes=tuple((move(path), kind, exists) for path, kind, exists in self.probes),
+            links=tuple((move(path), target) for path, target in self.links),
+        )
+
+
+def _link_target(real: str, real_root: Path) -> str | None:
+    # The helper gets the name as the disk has it and Python the name as written, which differ in case or accent form
+    # where the filesystem takes either.
+    path, root = Path(_folded(real)), Path(_folded(str(real_root)))
+    if not path.is_relative_to(root) or "node_modules" in path.parts:
+        return None
+    return path.relative_to(root).as_posix()
+
+
+def _folded(path: str) -> str:
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+@dataclass
+class ScanReads:
+    """What a scan read that the frontend fingerprint does not cover: what its
+    config reader and module resolution looked up, and its program's unlisted
+    files (`ConfigReads`). They are only known once the helper has run, so they
+    are checked against what the helper got, not against stamps taken before the
+    scan: whoever keeps a scan stores these beside it and asks `confirm`.
+    """
+
+    root: Path
+    config: ConfigReads | None
+    program: ConfigReads | None = None
+    # The stamps of the read files when their content last matched, once
+    # they are past the racy window: equal stamps then confirm without a read.
+    confirmed: str | None = None
+
+    def confirm(self, now: int) -> bool:
+        recorded = [reads for reads in (self.config, self.program) if reads is not None]
+        for path, kind, exists in (probe for reads in recorded for probe in reads.probes):
+            if (path.is_file() if kind == "file" else path.is_dir()) != exists:
+                return False
+        real_root = self.root.resolve()
+        for path, target in (link for reads in recorded for link in reads.links):
+            if _link_target(os.path.realpath(path), real_root) != target:
+                return False
+        files = [file for reads in recorded for file in reads.files]
+        stamps = [(path, code_paths.path_stamp(path)) for path, _ in files]
+        digest = hashlib.sha256(usedforsecurity=False)
+        digest.update("\n".join(f"{path}\0{stamp}" for path, stamp in stamps).encode("utf-8", "surrogateescape"))
+        key = digest.hexdigest()
+        if key == self.confirmed:
+            return True
+        # No digest for a program file: the helper could not show that the compiler read what is there.
+        if self.program is not None and any(sha256 is None for _, sha256 in self.program.files):
+            return False
+        # Stamps first, then content: an edit after the stamps changes them.
+        if any(code_paths.file_digest(path) != sha256 for path, sha256 in files):
+            return False
+        if not any(stamp is not None and code_paths.is_racy(stamp, now) for _, stamp in stamps):
+            self.confirmed = key
+        return True
 
 
 @dataclass(frozen=True)
@@ -439,6 +518,15 @@ def _missing_module_message(rel: str, frontend_root: str, scanned: frozenset[str
     return message
 
 
+def _unlisted(
+    reads: RoutesConfigReadsJson | None, repo_root: Path, scanned: frozenset[str]
+) -> RoutesConfigReadsJson | None:
+    """The program's reads without the files the scan was given, whose stamps the caller holds."""
+    if reads is None:
+        return None
+    return {**reads, "files": [f for f in reads["files"] if _rel(f["path"], repo_root) not in scanned]}
+
+
 def _scan_from_response(
     response: RoutesResponse, repo_root: Path, frontend_root: str, scanned: frozenset[str], problems: list[Problem]
 ) -> FrontendScan:
@@ -536,7 +624,10 @@ def _scan_from_response(
         files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
-        config_reads=ConfigReads.from_response(response.get("config_reads")),
+        config_reads=ConfigReads.from_response(response.get("config_reads"), repo_root),
+        program_reads=ConfigReads.from_response(
+            _unlisted(response.get("program_reads"), repo_root, scanned), repo_root
+        ),
         wrappers=wrappers,
         refused_wrappers=refused,
         unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),
