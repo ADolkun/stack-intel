@@ -5135,17 +5135,18 @@ _LISTED = {"name": "m", "plugins": [{"name": "n", "source": "./plugins/n"}]}
             id="from-elsewhere",
         ),
         pytest.param("{", "plugins/n/SKILL.md", "outer.sh", "ok", id="unreadable"),
+        pytest.param({"plugins": {"source": "./plugins/n"}}, "plugins/n/SKILL.md", "outer.sh", "ok", id="not-a-list"),
     ],
 )
 def test_a_plugin_only_a_marketplace_declares_is_read_from_its_source(
     tmp_path: Path, marketplace: object, doc: str, href: str, status: str
 ) -> None:
     files = {
-        ".claude-plugin/plugin.json": '{"name": "outer"}\\n',
+        ".claude-plugin/plugin.json": '{"name": "outer"}\n',
         ".claude-plugin/marketplace.json": marketplace if isinstance(marketplace, str) else json.dumps(marketplace),
-        "outer.sh": "true\\n",
-        "plugins/n/scripts/n.sh": "true\\n",
-        doc: "[x](${CLAUDE_PLUGIN_ROOT}/" + href + ")\\n",
+        "outer.sh": "true\n",
+        "plugins/n/scripts/n.sh": "true\n",
+        doc: "[x](${CLAUDE_PLUGIN_ROOT}/" + href + ")\n",
     }
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
     report = build(tmp_path, files, cfg=config)

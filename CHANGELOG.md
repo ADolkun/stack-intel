@@ -29,7 +29,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- A plugin that only `.claude-plugin/marketplace.json` declares is read from its `source` folder for a `${CLAUDE_PLUGIN_ROOT}/` link. It was read from the outer plugin's folder, so a link to a file that exists was reported as broken ([#457](https://github.com/ADolkun/stack-intel/issues/457)).
+- A plugin that only `.claude-plugin/marketplace.json` declares is read from its `source` folder for a `${CLAUDE_PLUGIN_ROOT}/` link. It was read from the outer plugin's folder, so a link to a file that exists was reported as broken, and a link to a file only the outer plugin holds passed ([#457](https://github.com/ADolkun/stack-intel/issues/457)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

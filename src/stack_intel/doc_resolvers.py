@@ -872,6 +872,7 @@ def _listed_plugin(folder: str, read: Callable[[str], str | None]) -> bool:
         root = posixpath.dirname(root)
 
 
+@functools.lru_cache(maxsize=16)
 def _plugin_sources(text: str) -> frozenset[str]:
     """The folders a marketplace gives its plugins by path, from its own root: ``./folder``, ``.``, or a bare
     name under ``metadata.pluginRoot``.
