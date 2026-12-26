@@ -168,6 +168,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A list that opens with `Delete:` or `Removed:` says of each of its paths that it is gone, so one that git shows deleted is no finding, as in a removal sentence. No check can now fail where it passed.
 - The MCP server kept an old route answer after a module the scan reads but does not walk, such as a gitignored generated client, was rewritten or first generated, or a package link was pointed elsewhere ([#515](https://github.com/ADolkun/stack-intel/issues/515)). A first scan of a large frontend takes longer, as what it looks up is now recorded.
 - A `/// <reference>` to an installed type package no longer lets the package change a route answer, which made a machine with `node_modules` and one without answer differently.
+- A lone surrogate in a UTF-16 config file or in a module name such as `"\ud800"` no longer loses the whole route scan or fails `refs`, nor does a class member named with one, and `verify declaration-oracle` no longer reports a name that holds one as found by the oracle alone ([#544](https://github.com/ADolkun/stack-intel/issues/544)).
 
 ## 0.3.0rc11 - 2026-12-25
 
