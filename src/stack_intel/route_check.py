@@ -380,9 +380,9 @@ def _confirmed(
     calls: set[Call],
 ) -> set[Call]:
     """``calls``, those reported as new judged again against the whole repository at ``base``, for a project in a
-    subfolder of it whose first copy held its folder alone. The project may read an extended config or a workspace package from outside its
-    folder, which the copy of the project alone lacks, and a call ``base`` had can read as another there. Only a
-    ``new`` call is judged again, so this fails nothing that the first reading passed.
+    subfolder of it whose first copy held its folder alone. The project may read an extended config or a workspace
+    package from outside its folder, which that copy lacks, and a call ``base`` had can read as another there. Only
+    a ``new`` call is judged again, so this fails nothing that the first reading passed.
     """
 
     def place(call: Call) -> tuple[str, int, str, str]:
