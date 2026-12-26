@@ -4904,6 +4904,15 @@ class RoutesAnalyzer {
     return false;
   }
 
+  // The first use of `decl` as a value other than a call of it, else null.
+  async useOtherThanCall(decl) {
+    for (const use of await this.valueUses(decl)) {
+      const { node, parent } = parentThroughTransparent(this.ts, use);
+      if (!this.ts.isCallExpression(parent) || parent.expression !== node) return node;
+    }
+    return null;
+  }
+
   // Whether the function `fn` is only ever called, and `accepts` each of its calls.
   async isOnlyCalled(fn, accepts) {
     const ts = this.ts;
@@ -11798,15 +11807,22 @@ class RoutesAnalyzer {
     return out;
   }
 
-  // Literal values passed for a component or hook parameter (or one of its
-  // props) at every call and JSX site, with the parameter's default for sites
-  // that omit it; null when the function is neither a component nor a hook.
+  // Literal values passed for a parameter (or one of its props) of a named
+  // function at every call and JSX site, with the parameter's default for sites
+  // that omit it; null when the function is none that is followed.
   async propValues(param, propPath, src, read) {
     const ts = this.ts;
     const fn = param.parent;
     if (!fn || !ts.isFunctionLike(fn)) return null;
-    const target = this.propFlowTarget(fn);
-    if (target === null) return null;
+    let target = this.propFlowTarget(fn);
+    let others = null;
+    if (target === null) {
+      // A plain function is followed where it is called; used any other way, it may have callers no site shows.
+      const decl = ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ? parentThroughTransparent(ts, fn).parent : fn;
+      if (!decl.name || !ts.isIdentifier(decl.name)) return null;
+      target = { name: decl.name.text, key: decl.name.text };
+      others = await this.useOtherThanCall(decl);
+    }
     const { name, key } = target;
     const index = fn.parameters.indexOf(param);
     if (index < 0) return null;
@@ -11823,6 +11839,7 @@ class RoutesAnalyzer {
       if (await this.collectSiteValue(site, index, propPath, name, acc, unreadable) === "omitted") omitted = true;
     }
     if (omitted) await this.collectDefault(param, propPath, acc, unreadable);
+    if (others && acc.literals.size > 0) unreadable(this.sourceOf(others), others, "its function is also used as a value, so not every caller is seen");
     const binding = this.boundName(param, propPath);
     const reaching = binding ? await this.writesReaching(binding, read) : [];
     const literals = [];
@@ -12031,7 +12048,11 @@ class RoutesAnalyzer {
 
   async tieDecl(decl, fn, depth) {
     const ts = this.ts;
-    if (ts.isParameter(decl) || ts.isBindingElement(decl)) return "untied"; // a component passed in as a value
+    if (ts.isBindingElement(decl)) {
+      const held = await this.returnedMember(decl);
+      return held ? await this.tieDecls(held, fn, depth + 1) : "untied";
+    }
+    if (ts.isParameter(decl)) return "untied"; // a component passed in as a value
     // A default import of `export default memo(X)` denotes the exported value.
     if (ts.isExportAssignment(decl)) return await this.tieExpr(decl.expression, fn, depth + 1);
     if (!ts.isVariableDeclaration(decl)) return "other";
@@ -12039,6 +12060,22 @@ class RoutesAnalyzer {
     const tie = await this.tieExpr(decl.initializer, fn, depth + 1);
     // A `let` that starts out as `fn` may be reassigned before the site runs.
     return tie === "fn" && !this.isConstDeclaration(decl) ? "untied" : tie;
+  }
+
+  // The declarations of what `const { run } = useRun()` binds: of the member `run` of the object literal that the one
+  // return of `useRun` gives; null where it is not so.
+  async returnedMember(binding) {
+    const ts = this.ts;
+    const declaration = binding.parent.parent;
+    if (!ts.isObjectBindingPattern(binding.parent) || !ts.isVariableDeclaration(declaration) || !this.isConstDeclaration(declaration)) return null;
+    const call = declaration.initializer && unwrap(ts, declaration.initializer);
+    const helper = call && ts.isCallExpression(call) ? await this.helperOf(call) : null;
+    const returned = helper?.returns.length === 1 ? unwrap(ts, helper.returns[0]) : null;
+    if (!returned || !ts.isObjectLiteralExpression(returned)) return null;
+    const wanted = (binding.propertyName || binding.name).getText();
+    const member = returned.properties.find((p) => p.name?.getText() === wanted);
+    if (member && ts.isShorthandPropertyAssignment(member)) return this.declsOf(member.name);
+    return member && ts.isPropertyAssignment(member) && ts.isIdentifier(member.initializer) ? this.declsOf(member.initializer) : null;
   }
 
   // An initializer ties to `fn` only through a name, a member, or a call one

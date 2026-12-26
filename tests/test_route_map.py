@@ -6520,6 +6520,49 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
     ]
 
 
+# (a helper that hands its URL to `apiFetch`; the call that gives it one)
+_HELPERS_HANDED_A_URL = {
+    "a-parameter": ("function get(url: string) { return apiFetch(url); }", 'get("/export");'),
+    "a-member-of-a-parameter": (
+        "function download(o: { url: string }) { return apiFetch(o.url); }",
+        'download({ url: "/export" });',
+    ),
+    "a-destructured-parameter": (
+        "const save = ({ url }: { url: string }) => apiFetch(url);",
+        'save({ url: "/export" });',
+    ),
+    "a-helper-a-hook-returns": (
+        "export function useSave() { const run = ({ url }: { url: string }) => apiFetch(url); return { run }; }",
+        'export function useExport() { const { run } = useSave(); return run({ url: "/export" }); }',
+    ),
+}
+
+
+def _helper_scan(scan_tree: Callable[..., Scan], helper: str, call: str) -> Scan:
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/api.ts": "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n",
+        "lib/use.ts": f'import {{ apiFetch }} from "./api";\n{helper}\n{call}\n',
+    }
+    return scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+
+
+@pytest.mark.parametrize(("helper", "call"), _HELPERS_HANDED_A_URL.values(), ids=_HELPERS_HANDED_A_URL)
+def test_the_url_handed_to_a_helper_is_followed_to_its_calls(
+    scan_tree: Callable[..., Scan], helper: str, call: str
+) -> None:
+    scan = _helper_scan(scan_tree, helper, call)
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
+
+
+def test_a_helper_also_used_as_a_value_keeps_its_unresolved_call(scan_tree: Callable[..., Scan]) -> None:
+    helper = "function get(url: string) { return apiFetch(url); }"
+    scan = _helper_scan(scan_tree, helper, 'get("/export");\nexport const all = ["/a", "/b"].map(get);')
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
+
+
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
     api = (
         "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"
