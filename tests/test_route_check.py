@@ -932,6 +932,7 @@ def _scans(monkeypatch: pytest.MonkeyPatch) -> list[tuple[bool, str]]:
     return seen
 
 
+@pytest.mark.usefixtures("kept_toolchain")
 def test_a_backend_change_reads_the_frontend_once(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -943,6 +944,7 @@ def test_a_backend_change_reads_the_frontend_once(
     assert scans == [(True, "read"), (True, "kept")]
 
 
+@pytest.mark.usefixtures("kept_toolchain")
 def test_the_base_takes_the_reading_made_before_a_frontend_edit(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
