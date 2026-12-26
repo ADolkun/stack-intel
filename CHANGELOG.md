@@ -120,6 +120,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - Of two page scripts that each declare a hook of one name, each keeps its own callers. A call from a third script is `unresolved_prop_value` where the two differ.
   - Code after an `if` whose `else` alone goes on, or alone returns, is read as under its test, also for the method a client gives. A function declared below an early `return` is no longer read as behind it: it is hoisted.
 - `doc-check` names the new path of a file whose rename is staged, instead of asking to restore it ([#377](https://github.com/ADolkun/stack-intel/issues/377)). No check can now fail where it passed.
+- A frontend call is matched as the backend's locked Starlette matches it: from 1.11.2, `ver` in `/files/{name}-{ver}` holds no `-`, so `/files/a--` reaches no such route. Where the lock does not say which Starlette runs and the two differ, the match is `possible` (`starlette_version`).
 
 ## 0.3.0rc11 - 2026-12-25
 
