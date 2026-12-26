@@ -59,6 +59,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` no longer leaves `[backend]` out because an image has a `RUN`, `ENV` or `ARG` it cannot read, when a server
   command of that image names the app's module and no other file in the repository can be that module (#347). Every
   other check on the image still has to pass, and it has to install the project in a step `init` can read.
+- A check no longer passes over an app that did not resolve, such as an app factory (`app = "app.main:create_app()"`), where no route is read: every `verify` check that needs the backend could not run, and says why with the fix (some passed over zero routes), `route-check` exits 2 instead of 0, and `doc-impact` notes `unresolved_app` instead of printing nothing (#301).
+- `route-check` exits 2, not 0, when the frontend was not analyzed, such as without TypeScript (#301). `route-check --pushed`, which the pre-push script runs, says `not checked` and exits 0 there, so such a machine can still push.
 
 ## 0.3.0rc11 - 2026-12-25
 

@@ -312,6 +312,15 @@ def hidden_under(gap: Mapping[str, Any]) -> str | None:
     return named if isinstance(named, str) else None
 
 
+def why_no_app(diagnostics: Iterable[Mapping[str, Any]]) -> str | None:
+    """Why the static analysis serves no route since ``backend.app`` did not resolve, and the fix."""
+    for row in diagnostics:
+        if row.get("kind") == "unresolved_app":
+            fix = row.get("fix") or "set backend.app to the module:attribute that binds the FastAPI app"
+            return f"{strip_fix(str(row.get('message')), row.get('fix'))}. Fix: {fix}"
+    return None
+
+
 @dataclass(frozen=True)
 class Problem:
     """One diagnostic (``category`` set) or limitation (``category`` None).
