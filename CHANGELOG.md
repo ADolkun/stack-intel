@@ -17,7 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `init` says that the pre-push hook and the CI job it installs refuse every push until the findings already there are fixed, and shows the `[[docs.ignore]]` entry that accepts one on purpose ([#376](https://github.com/ADolkun/stack-intel/issues/376)).
+- `init` says that the pre-push hook refuses every push, and the CI job fails every pull request, until the findings already there are fixed, where the run leaves such a check, and shows the `[[docs.ignore]]` entry that accepts one on purpose ([#376](https://github.com/ADolkun/stack-intel/issues/376)).
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).

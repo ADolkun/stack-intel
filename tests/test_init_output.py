@@ -700,13 +700,13 @@ Docs check: 12 problems (3 docs, 2 agent files)
 Next
   1. Fix each problem in its doc. To list them all, run:
        uvx -p 3.14 'stack-intel[locked]@latest' doc-check
-     The pre-push hook runs the whole docs check, so until these are fixed it refuses every push,
-     whatever it changes.
+     The pre-push hook runs the whole docs check: once the hooks are on, it refuses every push until
+     these are fixed, whatever the change.
   2. To accept a finding on purpose, where the doc is right and the check cannot know it, add to
      .stack-intel/config.toml, never to silence a true one:
        [[docs.ignore]]
        file = "docs/guide.md"
-       kind = "route"  # the kind of the finding
+       kind = "route"  # link, path, route, symbol, command or file_claim
        text = "/api/external"  # the text it names, as the doc writes it
        reason = "Served by another service."
   3. Review and commit what init wrote:

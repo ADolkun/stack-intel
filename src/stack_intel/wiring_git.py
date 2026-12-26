@@ -876,6 +876,21 @@ def _own_files(setup: Setup) -> list[Change]:
     ]
 
 
+def checks_before_push(setup: Setup) -> bool:
+    """Whether the hooks the run leaves run the whole docs check before a push."""
+    if _uses_pre_commit(setup):
+        data = _pre_commit_data(setup.text(PRE_COMMIT_REL)) or {}
+        return any(
+            hook.get("id") == SCRIPT_NAME or _runs(_command(hook), "doc-check")
+            for item in _repos(data)
+            for hook in _hooks(item)
+            if "pre-push" in str(hook.get("stages"))
+        )
+    main = _main_config(setup)
+    text = setup.text(main) if main is not None else None
+    return main is not None and text is not None and (_extends_ours(main, text) or _skipped_check(main, text))
+
+
 @dataclass
 class GitHooksPiece:
     """Two git hooks, through lefthook or pre-commit: ``doc-impact --staged`` before a commit, ``doc-check``
@@ -1196,6 +1211,12 @@ def _other_workflow(setup: Setup) -> str | None:
         if (text := setup.text(rel)) is not None and _runs(text, "doc-check"):
             return rel
     return None
+
+
+def ci_checks(setup: Setup) -> bool:
+    """Whether a workflow the run leaves runs the whole docs check."""
+    text = setup.text(WORKFLOW_REL)
+    return _other_workflow(setup) is not None or (text is not None and _runs(text, "doc-check"))
 
 
 @dataclass

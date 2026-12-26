@@ -557,6 +557,27 @@ def _check_written(root: Path) -> _Check:
     return _Check(_first_check(root, file), _launcher(config), missing=missing)
 
 
+def _gated(state: _Run, setup: repo_wiring.Setup) -> str:
+    """What the gates this run leaves do while the docs check has findings."""
+    from stack_intel import wiring_git
+
+    planned = {piece.name for piece in state.planned}
+    hook = "git-hooks" in planned and wiring_git.checks_before_push(setup)
+    ci = "ci" in planned and wiring_git.ci_checks(setup)
+    if hook:
+        also = " and the CI job fails every pull request" if ci else ""
+        return (
+            "The pre-push hook runs the whole docs check: once the hooks are on, it refuses every push"
+            f"{also} until these are fixed, whatever the change."
+        )
+    if ci:
+        return (
+            "The CI job runs the whole docs check, so it fails every pull request until these are fixed, "
+            "whatever the change."
+        )
+    return ""
+
+
 def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool) -> list[Item]:
     """The left-out tables, fixing the problems and committing, when they apply, then the steps the pieces added."""
     from stack_intel import doc_check
@@ -564,16 +585,7 @@ def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool)
     steps = [init_output.use_what_init_found()] if state.suggested else []
     steps += state.left_out
     if isinstance(check.checked, doc_check.Checked) and check.checked.result.findings:
-        runs = {"git-hooks": "the pre-push hook", "ci": "the CI job"}
-        gates = [what for name, what in runs.items() if any(piece.name == name for piece in state.planned)]
-        after = ""
-        if gates:
-            refuses = "refuse" if len(gates) > 1 else "refuses"
-            said = " and ".join(gates)
-            after = (
-                f"{said[0].upper()}{said[1:]} {'run' if len(gates) > 1 else 'runs'} the whole docs check, so until "
-                f"these are fixed {'they' if len(gates) > 1 else 'it'} {refuses} every push, whatever it changes."
-            )
+        after = _gated(state, setup)
         if check.launcher is None:
             steps.append(Item("Fix each problem in its doc.", after=after))
         else:
@@ -591,7 +603,7 @@ def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool)
                 block=(
                     "[[docs.ignore]]",
                     'file = "docs/guide.md"',
-                    'kind = "route"  # the kind of the finding',
+                    'kind = "route"  # link, path, route, symbol, command or file_claim',
                     'text = "/api/external"  # the text it names, as the doc writes it',
                     'reason = "Served by another service."',
                 ),
