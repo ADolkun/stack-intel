@@ -5266,13 +5266,15 @@ class RoutesAnalyzer {
       return owner && { from: owner.moduleSpecifier.text, exported };
     }
     const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
+    // A rest is what is left of the module, not the export of its name.
+    const takenName = (element) => (element.dotDotDotToken ? null : nameText(ts, element.propertyName || element.name));
     if (ts.isParameter(holder) && holder.parent.parameters[0] === holder) {
       const from = this.thenedModule(holder.parent);
-      return from === null ? null : { from, exported: holder === decl ? "*" : nameText(ts, decl.propertyName || decl.name) };
+      return from === null ? null : { from, exported: holder === decl ? "*" : takenName(decl) };
     }
     const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
     if (!init) return null;
-    const name = holder === decl ? null : nameText(ts, decl.propertyName || decl.name);
+    const name = holder === decl ? null : takenName(decl);
     const whole = this.importedNamespace(init);
     if (whole !== null) return { from: whole, exported: holder === decl ? "*" : name };
     if (holder === decl && ts.isPropertyAccessExpression(init) && init.name.text === "default") {

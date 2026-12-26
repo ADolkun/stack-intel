@@ -6697,6 +6697,25 @@ def test_an_imported_namespace_of_another_package_is_not_its_default_client(
     assert not scan.problems
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        'const { ...api } = await import("@acme/api"); return api.get("/items");',
+        'return import("@acme/api").then(({ ...api }) => api.get("/items"));',
+        'const { ...api } = require("@acme/api"); return api.get("/items");',
+    ],
+    ids=["awaited", "in-then", "required"],
+)
+def test_the_rest_of_a_module_is_not_the_export_of_its_name(scan_tree: Callable[..., Scan], body: str) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"@acme/api":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="@acme/api", export="api", base_path="/api")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert not scan.calls
+
+
 def test_a_method_taken_from_an_imported_default_is_reported(scan_tree: Callable[..., Scan]) -> None:
     source = (
         'export async function f() { const { get } = (await import("axios")).default; return get("/api/items"); }\n'
@@ -6713,6 +6732,7 @@ _UNNAMED_KEY = {
     "of-the-namespace": 'const { ["get"]: send } = await import("axios"); return send("/api/items");',
     "of-the-default": 'const { ["get"]: send } = (await import("axios")).default; return send("/api/items");',
     "in-then": 'return import("axios").then(({ ["get"]: send }) => send("/api/items"));',
+    "numeric": 'const { 0: send } = await import("axios"); return send("/api/items");',
 }
 
 
