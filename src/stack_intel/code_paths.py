@@ -63,13 +63,14 @@ MAX_PARSE_SIZE = 5 * 1024 * 1024
 GIT_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 
 
-def git_environment(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
+def git_environment(overrides: Mapping[str, str] | None = None, *, without: tuple[str, ...] = ()) -> dict[str, str]:
     """The environment of every ``git`` stack-intel starts: messages in English (some are matched), and
     no lazy fetch from a promisor remote, so an object a partial clone lacks reads as absent instead
     of starting a download. Git older than 2.45 ignores ``GIT_NO_LAZY_FETCH``, which is why a partial
     clone is also treated as limited history (``git_history.history_state``).
     """
-    return {**os.environ, **(overrides or {}), "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1"}
+    inherited = {name: value for name, value in os.environ.items() if name not in without}
+    return {**inherited, **(overrides or {}), "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1"}
 
 
 def spawn_git(
@@ -78,8 +79,10 @@ def spawn_git(
     env: Mapping[str, str] | None = None,
     stdin: bytes | None = None,
     timeout: float | None = None,
+    without: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[bytes]:
-    """``git`` in ``directory``, in ``git_environment(env)``, its output captured; raises ``GIT_ERRORS``.
+    """``git`` in ``directory``, in ``git_environment(env, without=without)``, its output captured; raises
+    ``GIT_ERRORS``.
 
     Called so that Python starts it with ``posix_spawn``: the program by its path, ``-C`` for ``cwd``
     and descriptors left open. A forked child has to be scheduled before its parent goes on, which cost
@@ -91,7 +94,7 @@ def spawn_git(
     def run(program: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             [program, "-C", str(directory), *args],
-            env=git_environment(env),
+            env=git_environment(env, without=without),
             input=stdin,
             capture_output=True,
             timeout=timeout,
@@ -144,7 +147,8 @@ def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> N
     if asked is not None and here == hooked and asked != hooked:
         # The hook's repository is not the one asked about, so its index is not either.
         index = exported.get("GIT_INDEX_FILE")
-        if index and Path(index).resolve().parent == hooked:
+        # git reads a relative one from the top of the work tree, which holds ``.git``.
+        if index and hooked is not None and (hooked.parent / index).resolve().parent == hooked:
             del os.environ["GIT_INDEX_FILE"]
     elif named is not None:
         os.environ["GIT_DIR"] = exported["GIT_DIR"]
