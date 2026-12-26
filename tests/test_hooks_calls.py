@@ -280,23 +280,33 @@ def test_a_comparison_that_cannot_be_made_is_said_once(repo: Path, session: str)
 
 
 def _cut_stop(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, docs: bool = False
+    repo: Path,
+    session: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    docs: bool = False,
+    event: str = "stop",
+    **fields: Any,
 ) -> dict[str, Any]:
-    """The reply of a Stop whose comparison, or with ``docs`` whose docs check, runs past the limit."""
+    """The reply of a Stop whose comparison, or with ``docs`` whose docs check, runs past the limit, or of
+    another ``event`` whose docs check does.
+    """
     from stack_intel import hook_calls
 
     with monkeypatch.context() as patch:
         patch.setattr(*(hooks, "_analyze") if docs else (hook_calls, "compare"), lambda *_: time.sleep(60))
-        patch.setitem(hooks.GIVE_UP_S, "stop", 4.0)
+        patch.setitem(hooks.GIVE_UP_S, event, 4.0)
         patch.setattr(
-            "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo)}).encode()))
+            "sys.stdin",
+            io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo), **fields}).encode())),
         )
         printed = tmp_path / "printed"
         with printed.open("wb") as out:
             saved = os.dup(1)
             os.dup2(out.fileno(), 1)
             try:
-                hooks._watch(hooks.GIVE_UP_S["stop"], lambda: hooks._serve("stop", experimental=False))
+                hooks._watch(hooks.GIVE_UP_S[event], lambda: hooks._serve(event, experimental=False))
             finally:
                 os.dup2(saved, 1)
                 os.close(saved)
@@ -315,14 +325,22 @@ def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
     assert "frontend calls were not checked" in reply["reason"]
 
 
+@pytest.mark.parametrize("after_an_edit_s_check_was_cut", [False, True], ids=["first", "after-a-cut-edit"])
 def test_a_stop_cut_in_the_docs_check_says_the_calls_were_not_compared(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after_an_edit_s_check_was_cut: bool
 ) -> None:
+    start = _git(repo, "rev-parse", "HEAD").strip()
     _rename_route(repo)
+    _git(repo, "commit", "-q", "-am", "rename")
+    if after_an_edit_s_check_was_cut:
+        edited = {"tool_name": "Edit", "tool_input": {"file_path": str(repo / MAIN_FILE)}}
+        told = _cut_stop(repo, session, tmp_path, monkeypatch, docs=True, event="post-edit", **edited)
+        assert "did not finish" in told["hookSpecificOutput"]["additionalContext"]
     reply = _cut_stop(repo, session, tmp_path, monkeypatch, docs=True)
 
-    assert "did not finish" in reply["reason"]
     assert "calls were not compared with the routes" in reply["reason"]
+    assert f"route-check --base {start[:12]}`" in reply["reason"]
+    assert _cut_stop(repo, session, tmp_path, monkeypatch, docs=True) == {}
 
 
 def test_the_stop_after_a_cut_one_compares_again_and_after_two_no_more(

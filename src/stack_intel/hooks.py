@@ -189,9 +189,11 @@ def _if_cut(
     session: Session, config: Config, event: str, start: Start | None, *, copilot: bool = False, calls: bool = False
 ) -> None:
     """Have the check said unfinished if this run ends without a reply, unless the session was told once
-    already. The text is built only then: its launcher costs imports every edit would pay.
+    already, or with ``calls``, was not yet told that calls went uncompared. The text is built only then:
+    its launcher costs imports every edit would pay.
     """
-    if start is not None and not session.events("unfinished_told", every_tree=True):
+    told = "calls_unchecked_told" if calls else "unfinished_told"
+    if start is not None and not session.events(told, every_tree=True):
         launcher = config.agents.launcher if config.agents is not None else None
         _note(
             {
@@ -221,7 +223,9 @@ def _unfinished_reply(note: Mapping[str, Any]) -> dict[str, Any]:
         "This is said once: later checks can end the same way."
     )
     if note.get("calls"):
-        text += f" The frontend calls were not compared with the routes either: run `{run} route-check`."
+        # Against the session's start: what it committed differs from HEAD no more.
+        against = f" --base {since[:12]}" if since is not None else ""
+        text += f" The frontend calls were not compared with the routes either: run `{run} route-check{against}`."
     if not post_edit:
         return {"decision": "block", "reason": text}
     if note["copilot"]:
@@ -245,6 +249,8 @@ def _say_unfinished(notes: int) -> None:
         return
     try:
         _append_event(Path(cut["folder"]), cut["tree"], "unfinished_told", value=True)
+        if cut.get("calls"):
+            _append_event(Path(cut["folder"]), cut["tree"], "calls_unchecked_told", value=True)
     except OSError:
         # Unrecorded, the note would send every Stop back, without end.
         return
