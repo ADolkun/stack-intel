@@ -141,6 +141,26 @@ def test_a_head_no_folder_leads_to_is_said_to_leave_the_work_tree_checked(
     assert "checked the work tree, uncommitted changes included: git reads no HEAD commit" in out
 
 
+def test_another_repository_s_head_is_not_checked_in_place_of_the_pushed_one(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A private overlay inside a public checkout, which excludes the overlay's files.
+    outer = git_init(tmp_path / "outer")
+    _put(outer, "readme.txt", "public\n")
+    _commit(outer)
+    _put(outer, ".git/info/exclude", "/.overlay/\n/.stack-intel/\n/docs/\n/app/\n")
+    (repo / ".git").rename(outer / ".overlay")
+    for name in (".stack-intel", "app", "docs"):
+        (repo / name).rename(outer / name)
+    monkeypatch.setenv("GIT_DIR", str(outer / ".overlay"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(outer))
+
+    code, out = _check(outer, capsys, "--pushed")
+
+    assert code == 0, out
+    assert "checked the work tree, uncommitted changes included: git reads another repository's HEAD" in out
+
+
 def test_a_linked_worktree_checks_its_own_commit(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
