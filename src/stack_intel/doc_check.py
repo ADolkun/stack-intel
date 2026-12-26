@@ -54,7 +54,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, cast
 
-from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, problems, repo_files, timings
+from stack_intel import (
+    analysis_runtime,
+    doc_presenters,
+    doc_queries,
+    doc_records,
+    presenters,
+    problems,
+    repo_files,
+    timings,
+)
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured, load_config
 from stack_intel.doc_rules import matches_any
@@ -351,6 +360,10 @@ def check(
             print(line, file=out)
         for line in [*(printable(note) for note in result.notes), *notes]:
             print(line, file=err)
+        if files is None and result.findings:
+            docs = runtime.config().docs
+            for line in doc_records.note_lines(runtime.repo_root, result.findings, docs.rules if docs else ()):
+                print(printable(f"{PROG}: {line}" if line[0].isdigit() else line), file=err)
     print(summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
