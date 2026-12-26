@@ -2008,7 +2008,7 @@ CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
 @pytest.mark.parametrize(
     ("shape", "before", "after", "listed"),
     [
-        pytest.param(FACTORY, {"path": '"/v1/me"'}, {"path": '"/v1/me"', "method": "put"}, ["3"], id="factory"),
+        pytest.param(FACTORY, {"path": '"/v1/me"'}, {"path": '"/v2/me"'}, ["3"], id="factory"),
         pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "method": "put"}, ["3"], id="short-path"),
         pytest.param(
             CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "ME", "method": "put"}, ["3"], id="constant-path"
