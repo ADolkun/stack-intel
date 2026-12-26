@@ -3290,6 +3290,7 @@ class RoutesAnalyzer {
     const url = known.applied && !applied ? node.arguments[1] : (applied || node.arguments)[spec.urlArg];
     if ((known.applied || known.unsure) && (await this.isInReadClient(node, url))) return;
     if (!known.applied && (await this.ownRequestOfClient(node, spec, verb))) return;
+    if (!known.applied && !known.unsure && (await this.sendsCallersUrl(node, known))) return this.addUnresolved(src, node, spec.label, "url_not_static");
     if (await this.passesOnReplacedFetch(node, known)) return;
     // `init` judges these by what the replacement changes, not by what of them is read or matches.
     if (this.req.setAsideReplaced && (await this.isReplacementRequest(node, known)) && !(await this.replacementIsCalled(node)) && (await this.isCallersRequest(node, known))) return;
@@ -4870,6 +4871,16 @@ class RoutesAnalyzer {
     return false;
   }
 
+  // Whether `call` sends the URL a configured client around it was given in a way that is not its own request as
+  // written, say behind a base nobody can read. As a row it would match every route under what stands before the URL.
+  async sendsCallersUrl(call, known) {
+    for (const { owner, params } of await this.clientsAround(call)) {
+      const [param] = params;
+      if (param && (owner.kind === "call" || owner.kind === "method") && (await this.requestsOwnUrl(call, known, param, owner))) return true;
+    }
+    return false;
+  }
+
   // The configured clients written as a call whose function `fn` is, so that what it requests is read where they are
   // called. A maker that anything else uses also makes what no config names, and then none.
   async madeClientsOf(fn) {
@@ -5985,7 +5996,8 @@ class RoutesAnalyzer {
     }
     // `send(...arguments)` gives the helper what the client was given.
     if (names && this.forwardsArguments(call)) return { holders: fallback.holders, sets: fallback.sets.map((set) => ({ ...set, absent: true })) };
-    if (!(await this.requestsOwnUrl(call, known, k, spec))) return null;
+    const own = spec.kind === "call" || spec.kind === "method" ? k.parent.parameters[spec.urlArg] : k;
+    if (!(await this.requestsOwnUrl(call, known, own, spec))) return null;
     return names && none ? fallback : this.newInit(call, known, arg, k, property);
   }
 
@@ -6023,12 +6035,11 @@ class RoutesAnalyzer {
 
   // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives, with at
   // most a query added.
-  async requestsOwnUrl(call, known, k, spec) {
+  async requestsOwnUrl(call, known, param, spec) {
     const url = await this.requestUrl(call, known.spec, known.verb);
     if (!url) return false;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
-    const param = spec.kind === "call" || spec.kind === "method" ? k.parent.parameters[spec.urlArg] : k;
     ctx.ownUrl = new Set([param]);
     const variants = await this.evalExpr(url.expr, url.env, ctx, 0);
     const own = (variant) => {

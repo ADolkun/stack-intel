@@ -6520,6 +6520,31 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
     ]
 
 
+_PREFIX_WHERE_MISSING = (
+    'const base = process.env.NEXT_PUBLIC_BASE ?? "";\n'
+    'function apiPath(path: string) { return path.startsWith("/api") ? path : `/api${path}`; }\n'
+)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["`${base}${apiPath(path)}`", "apiPath(path)", "`${base}/api${path}`"],
+    ids=["behind-a-base-and-prefix-where-missing", "prefix-where-missing", "behind-a-base"],
+)
+def test_a_clients_own_request_never_matches_every_route_under_its_prefix(
+    scan_tree: Callable[..., Scan], url: str
+) -> None:
+    api = f"{_PREFIX_WHERE_MISSING}export function apiFetch(path: string, init?: RequestInit) {{ return fetch({url}, init); }}\n"
+    use = 'import { apiFetch } from "./api";\nexport const a = () => apiFetch("/items");\n'
+    client = ClientSpec(
+        kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1, base_path="/api"
+    )
+    frontend = replace(FRONTEND, clients=(FETCH_SPEC, client))
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/use.ts": use}, frontend)
+    assert [(c["file"], render(c["urls"][0])) for c in scan.calls] == [("frontend/lib/use.ts", "/api/items")]
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [3]
+
+
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
     api = (
         "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"
