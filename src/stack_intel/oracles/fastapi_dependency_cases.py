@@ -1392,3 +1392,42 @@ INEXACT_DEPENDENCIES: dict[str, frozenset[str]] = {
     "d08": frozenset({"opaque_decorator"}),
     "d28": frozenset({"shared_dependency_id"}),
 }
+
+
+# d32_generic_base: a base written with its type arguments is still the class.
+DEPENDENCY_CASES["d32"] = _case(
+    "d32",
+    {
+        "main.py": """
+            from dataclasses import dataclass
+            from typing import Generic, TypeVar
+            from fastapi import Depends, FastAPI
+            from APP_PKG.deps import get_db, get_user
+            app = FastAPI()
+            T = TypeVar("T")
+
+            class Repo(Generic[T]):
+                def __init__(self, db=Depends(get_db)):
+                    self.db = db
+
+            class UserRepo(Repo[int]):
+                pass
+
+            @dataclass
+            class Record(Generic[T]):
+                user: str = Depends(get_user)
+
+            @dataclass
+            class UserRecord(Record[int]):
+                db: str = Depends(get_db)
+
+            @app.get("/repo")
+            def repo(found: UserRepo = Depends(UserRepo)):
+                return None
+
+            @app.get("/record")
+            def record(found: UserRecord = Depends(UserRecord)):
+                return None
+            """,
+    },
+)

@@ -102,6 +102,7 @@ SECURITY_LEAVES = {
 DATACLASS_DECORATORS = frozenset({"dataclasses.dataclass", "pydantic.dataclasses.dataclass"})
 # Pydantic's accepts only init=False and still generates its own __init__.
 STDLIB_DATACLASS = frozenset({"dataclasses.dataclass"})
+NAMED_TUPLE = frozenset({"typing.NamedTuple", "typing_extensions.NamedTuple"})
 DATACLASS_FIELD = frozenset({"dataclasses.field", "pydantic.dataclasses.Field", "pydantic.Field"})
 PARTIAL = "functools.partial"
 WRAPS = "functools.wraps"
@@ -1102,7 +1103,9 @@ class DependencyResolver:
             if generated is not False:
                 return fields if generated is True else generated
         for base in cls.node.bases:
-            for target in _distinct(self._targets(cls.module, base, base, depth=0)):
+            if self._is_external(cls.module, base, base, NAMED_TUPLE):
+                return "a NamedTuple's parameters are its fields, which are not read"
+            for target in _distinct(self._base_targets(cls.module, base)):
                 if isinstance(target, Def) and isinstance(target.node, ast.ClassDef):
                     found = self._constructor(target, seen)
                     if isinstance(found, str):
@@ -1110,6 +1113,11 @@ class DependencyResolver:
                     if found is not None:
                         return found
         return None
+
+    def _base_targets(self, module: str, base: ast.expr) -> list[_Resolved]:
+        """What a base names: ``Repo[int]`` is the class ``Repo``."""
+        named = base.value if isinstance(base, ast.Subscript) else base
+        return self._targets(module, named, named, depth=0)
 
     def _generates_init(self, cls: Def) -> bool | str:
         """Whether the dataclass decorator on ``cls`` generates ``__init__``;
@@ -1315,7 +1323,7 @@ class DependencyResolver:
         """The fields of a dataclass's dataclass bases, or why one cannot be read."""
         fields: dict[str, tuple[ast.AnnAssign, ast.expr | None, str]] = {}
         for base in reversed(node.bases):
-            for target in _distinct(self._targets(module, base, base, depth=0)):
+            for target in _distinct(self._base_targets(module, base)):
                 if isinstance(target, Def) and isinstance(target.node, ast.ClassDef):
                     inherited = self._dataclass_params(target)
                     if isinstance(inherited, str):
@@ -1475,7 +1483,7 @@ class DependencyResolver:
             if isinstance(stmt, _FUNCTION_NODES) and stmt.name == name:
                 return _Member(cls.module, f"{cls.qualname}.{name}", stmt, via_instance=False)
         for base in cls.node.bases:
-            for target in _distinct(self._targets(cls.module, base, base, depth=0)):
+            for target in _distinct(self._base_targets(cls.module, base)):
                 if isinstance(target, Def) and isinstance(target.node, ast.ClassDef):
                     found = self._class_member(target, name, seen)
                     if found is not None:

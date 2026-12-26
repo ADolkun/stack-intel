@@ -1573,3 +1573,10 @@ def test_an_id_the_package_cannot_be_matched_to_is_not_found(
     """
     a = analyze({"pkg/things.py": THINGS})
     assert a.resolver.leaf(leaf_id) is None
+
+
+def test_a_named_tuple_dependency_is_reported(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
+    source = "from typing import NamedTuple\nfrom fastapi import Depends\nclass K(NamedTuple):\n    q: int = 1\n"
+    a = analyze({"pkg/a.py": source + "def f(k=Depends(K)):\n    pass\n"})
+    a.params("pkg.a", "f")
+    assert [p[0] for p in a.problems()] == ["unresolved_dependency"]
