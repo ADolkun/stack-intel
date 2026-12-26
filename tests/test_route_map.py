@@ -7508,24 +7508,28 @@ def test_a_private_method_under_a_method_client_is_still_read_at_its_callers(sca
     assert ("PUT", "/api/items") in [(c["method"], render(c["urls"][0])) for c in scan.calls]
 
 
-# (a helper that hands its URL to `apiFetch`; the call that gives it one)
-_HELPERS_HANDED_A_URL = {
+# (a helper that hands its URL to `apiFetch`; the call that gives it one; the lines still named as unread)
+_HELPERS_HANDED_A_URL: dict[str, tuple[str, str, list[int]]] = {
     "used-after-the-request": (
         "async function download(url: string) { busy(true); try { const res = await apiFetch(url); if (!res.ok) return; } finally {} }",
         'download("/export");',
+        [],
     ),
-    "a-parameter": ("function get(url: string) { return apiFetch(url); }", 'get("/export");'),
+    "a-parameter": ("function get(url: string) { return apiFetch(url); }", 'get("/export");', []),
     "a-member-of-a-parameter": (
         "function download(o: { url: string }) { return apiFetch(o.url); }",
         'download({ url: "/export" });',
+        [2],
     ),
     "a-destructured-parameter": (
         "const save = ({ url }: { url: string }) => apiFetch(url);",
         'save({ url: "/export" });',
+        [2],
     ),
     "a-helper-a-hook-returns": (
         "export function useSave() { const run = ({ url }: { url: string }) => apiFetch(url); return { run }; }",
         'export function useExport() { const { run } = useSave(); return run({ url: "/export" }); }',
+        [2],
     ),
 }
 
@@ -7540,15 +7544,14 @@ def _helper_scan(scan_tree: Callable[..., Scan], helper: str, call: str) -> Scan
     return scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
 
 
-@pytest.mark.parametrize(("helper", "call"), _HELPERS_HANDED_A_URL.values(), ids=_HELPERS_HANDED_A_URL)
+@pytest.mark.parametrize(("helper", "call", "unread"), _HELPERS_HANDED_A_URL.values(), ids=_HELPERS_HANDED_A_URL)
 def test_the_url_handed_to_a_helper_is_followed_to_its_calls(
-    scan_tree: Callable[..., Scan], helper: str, call: str
+    scan_tree: Callable[..., Scan], helper: str, call: str, unread: list[int]
 ) -> None:
     scan = _helper_scan(scan_tree, helper, call)
     assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
     # A member of an object, and a function a hook returns, may be given more than is read, so their own call stays named.
-    whole_parameter = helper.startswith(("function get(", "async function download(url"))
-    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == ([] if whole_parameter else [2])
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == unread
 
 
 _PLAIN = "function request(path: string, init?: RequestInit) { return fetch(path, init); }\n"
@@ -16634,6 +16637,8 @@ def _use(body: str) -> dict[str, str]:
 
 
 _DOWNLOAD = "function download(url: string) { return apiFetch(url); }\n"
+_DEFAULTED = 'function download(url = "/d") { return apiFetch(url); }\n'
+_ONE_OF_TWO = 'function pathOf(kind: string) { if (kind === "daily") return "/b"; else return "/c"; }\n'
 
 # (the files beside the client, the URLs listed): every use of the helper is a call whose URL is read
 _HELPERS_WHOSE_CALLS_ARE_ALL_READ: dict[str, tuple[dict[str, str], list[str]]] = {
@@ -16664,6 +16669,18 @@ _HELPERS_WHOSE_CALLS_ARE_ALL_READ: dict[str, tuple[dict[str, str], list[str]]] =
     "a-default-for-a-call-that-passes-none": (
         _use('function download(url = "/d") { return apiFetch(url); }\ndownload(); download("/a");'),
         ["/a", "/d"],
+    ),
+    "arguments-written-out-to-a-default": (
+        _use(
+            _DEFAULTED + "declare const id: string;\ndeclare const all: boolean;\n"
+            'download(); download("/a"); download(`/b/${id}`); download("/c/" + id);\n'
+            'download(all ? "/e" : ("/f" as string));'
+        ),
+        ["/a", "/b/{param:id}", "/c/{param:id}", "/d", "/e", "/f"],
+    ),
+    "a-result-to-a-parameter-with-no-default": (
+        _use(_DOWNLOAD + _ONE_OF_TWO + "export const open = (kind: string) => download(pathOf(kind));"),
+        ["/b", "/c"],
     ),
     "a-name-another-scope-takes": (
         _use(_DOWNLOAD + 'download("/a");\nexport const size = (download: string) => download.length;'),
@@ -16766,6 +16783,43 @@ _HELPERS_THAT_MAY_SEND_MORE: dict[str, dict[str, str]] = {
         "export function useSend() { const download = useCallback((url: string) => apiFetch(url), []);\n"
         'return download("/a"); }\n'
     },
+    # An argument that may be `undefined` sends the default, which no row names where the call passes one.
+    "a-default-and-a-function-that-may-not-return": _called_and(
+        'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
+        "export const open = (kind: string) => download(pathOf(kind));",
+        _DEFAULTED,
+    ),
+    "a-default-and-an-optional-object": _called_and(
+        'declare const all: boolean;\nconst o = all ? { p: "/b" } : undefined;\ndownload(o?.p);', _DEFAULTED
+    ),
+    "a-default-and-a-bare-return": _called_and(
+        'function pathOf(kind: string) { if (kind !== "daily") return; return "/b"; }\n'
+        "export const open = (kind: string) => download(pathOf(kind));",
+        _DEFAULTED,
+    ),
+    "a-default-and-a-switch-with-no-default": _called_and(
+        'function pathOf(kind: string) { switch (kind) { case "daily": return "/b"; } }\n'
+        "export const open = (kind: string) => download(pathOf(kind));",
+        _DEFAULTED,
+    ),
+    "a-default-and-a-method-that-may-not-return": _called_and(
+        'const paths = { of(kind: string) { if (kind === "daily") return "/b"; } };\n'
+        "export const open = (kind: string) => download(paths.of(kind));",
+        _DEFAULTED,
+    ),
+    "a-default-and-a-result-held-in-a-const": _called_and(
+        'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
+        "export const open = (kind: string) => { const path = pathOf(kind); return download(path); };",
+        _DEFAULTED,
+    ),
+    "a-default-and-a-choice-of-which-one-side-may-be-nothing": _called_and(
+        'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
+        'export const open = (kind: string) => download(kind ? "/c" : pathOf(kind));',
+        _DEFAULTED,
+    ),
+    "a-default-and-a-function-that-always-returns": _called_and(
+        _ONE_OF_TWO + "export const open = (kind: string) => download(pathOf(kind));", _DEFAULTED
+    ),
     "a-member-of-a-parameter": _use(
         'function download(o: { url: string }) { return apiFetch(o.url); }\ndownload({ url: "/a" });'
     ),

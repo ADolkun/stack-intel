@@ -12757,7 +12757,9 @@ class RoutesAnalyzer {
         options.push(found);
       }
       if (options.every((each) => each.length === 0)) continue;
-      listed.add(site.node);
+      // The default stands in for `undefined`, and what is read of an argument may leave that out.
+      const passed = helper && wanted[0].param.initializer && site.node.arguments[wanted[0].index];
+      if (!passed || isNeverUndefined(ts, passed)) listed.add(site.node);
       // Which value of one goes with which of another is not known.
       if (options.filter((each) => each.length > 1).length > 1) {
         for (const [i, each] of options.entries()) {
@@ -13772,6 +13774,14 @@ function assignedValue(ts, expr) {
 
 function isUndefinedValue(ts, expr) {
   return expr.kind === ts.SyntaxKind.VoidExpression || (ts.isIdentifier(expr) && expr.text === "undefined");
+}
+
+// Whether the value of `expr` cannot be `undefined`, by how it is written.
+function isNeverUndefined(ts, expr) {
+  const e = unwrap(ts, expr);
+  if (ts.isStringLiteralLike(e) || ts.isTemplateExpression(e)) return true;
+  if (ts.isConditionalExpression(e)) return isNeverUndefined(ts, e.whenTrue) && isNeverUndefined(ts, e.whenFalse);
+  return ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken;
 }
 
 // Whether the assignment `a`, through any parentheses and binary expressions around it, is a whole statement of its file
