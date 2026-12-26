@@ -1085,6 +1085,9 @@ _JSON_WORD = re.compile(
     r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\$\{\w+\}|\$\([^()'"]*\)|\$\w+)+"""
 )
 _OBJECT_START = re.compile(r'\{(?=\s*")')
+# A variable or a command substitution, as a heredoc splices one into the text.
+_SPLICE = re.compile(r"\$\{\w+\}|\$\w+|\$\([^()]*\)|`[^`\n]*`")
+_UNREAD_TIMES = 4
 _SHELL_PIECE = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\$\{\w+\}|\$\([^()'"]*\)|\$\w+)""")
 _EXPANSION = re.compile(r"\$\{\w+\}|\$\([^()]*\)|\$\w+|\\(.)")
 
@@ -1107,24 +1110,35 @@ def json_payloads(lines: Sequence[str], *, unquoted: bool) -> list[list[range]]:
 
 
 def _objects(text: str) -> Iterator[tuple[int, int]]:
-    """Where ``text`` writes a JSON object with a member, outside any other. One that holds a command substitution is
-    left out: the shell runs what it names.
+    """The parts of ``text`` that a JSON object with a member holds, one no quotes wrap. A value the shell splices in
+    is read as a value of its length; what a command substitution names is left out, since the shell runs it, and so
+    is the whole object of a substitution with parentheses of its own.
     """
+    read = _SPLICE.sub(lambda found: "1" * len(found[0]), text)
     decoder = json.JSONDecoder()
-    end = 0
-    for match in _OBJECT_START.finditer(text):
+    end = unread = 0
+    for match in _OBJECT_START.finditer(read):
         if match.start() < end:
             continue
         try:
-            _, stop = decoder.raw_decode(text, match.start())
-        except ValueError:
+            _, stop = decoder.raw_decode(read, match.start())
+        except json.JSONDecodeError as exc:
+            # Objects nested in one that never closes are each read up to where it fails: a bound keeps that linear.
+            unread += exc.pos - match.start()
+            if unread > _UNREAD_TIMES * len(text):
+                return
             continue
         except RecursionError:
             return
         end = stop
-        held = text[match.start() : stop]
-        if "$(" not in held and "`" not in held:
-            yield match.start(), stop
+        if "$(" in read[match.start() : stop] or "`" in read[match.start() : stop]:
+            continue
+        start = match.start()
+        for run in _SPLICE.finditer(text, match.start(), stop):
+            if run[0].startswith(("$(", "`")):
+                yield start, run.start()
+                start = run.end()
+        yield start, stop
 
 
 def _data_spans(word: str) -> Iterator[tuple[int, int]]:
