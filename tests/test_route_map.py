@@ -6592,8 +6592,33 @@ _OVERRIDDEN: dict[str, tuple[str, list[tuple[str, str]]]] = {
     ),
     "unrelated-class": (_resource(_SENDS_PATH, after=f"class Other {{ {_SUB_PATH} }}"), [("GET", "/api/base")]),
     "new-subclass": (_resource(_BASE_PATH, _SUB_PATH, "requestJson(new Items().path());"), [("GET", "/api/sub")]),
-    # Which class runs is not read from `new`, so the answer stays open here too.
-    "new-base": (_resource(_BASE_PATH, _SUB_PATH, "requestJson(new Resource().path());"), []),
+    "new-base": (_resource(_BASE_PATH, _SUB_PATH, "requestJson(new Resource().path());"), [("GET", "/api/base")]),
+    "static-by-class-name": (
+        _resource(
+            'static path() { return "/api/base"; }',
+            'static path() { return "/api/sub"; }',
+            "requestJson(Resource.path());",
+        ),
+        [("GET", "/api/base")],
+    ),
+    "overridden-in-a-sibling": (
+        _resource(_BASE_PATH, _SUB_PATH, "class Good extends Resource { go() { return requestJson(this.path()); } }"),
+        [("GET", "/api/base")],
+    ),
+    "private": (
+        _resource(
+            '#path() { return "/api/base"; } go() { return requestJson(this.#path()); }',
+            '#path() { return "/api/sub"; }',
+        ),
+        [("GET", "/api/base")],
+    ),
+    "same-name-written-on-another-object": (
+        _resource(
+            _SENDS_PATH,
+            after="interface Config { path?: string }\nexport function rewrite(c: Config, p: string) { c.path = p; return c; }",
+        ),
+        [("GET", "/api/base")],
+    ),
 }
 
 
