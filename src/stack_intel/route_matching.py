@@ -519,7 +519,9 @@ def _read(url: FrontendUrl, compiled: CompiledRoute) -> tuple[Confidence, MatchR
     if reading is None:
         return None
     confidence, reason = _combine([result for _, result in reading])
-    if confidence == EXACT and compiled.regex.fullmatch(_filled(url, compiled, reading)) is None:
+    # The regex of a convertor Starlette was not born with says nothing about what the route takes.
+    known = _NEVER not in compiled.regex.pattern
+    if confidence == EXACT and known and compiled.regex.fullmatch(_filled(url, compiled, reading)) is None:
         # From 1.11.2 a second ``path`` param may not run over the text between the two, which the segments
         # one by one do not see.
         confidence, reason = POSSIBLE, "mixed_segment"

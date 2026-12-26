@@ -565,6 +565,12 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
             [text("/x.json/"), hole("h"), text("/y/z")],
             [("/{w}/{x}/{y}/{z}", "possible"), ("/{p:path}.json/{a}/{b}/{r:path}", "possible")],
         ),
+        (("/items/{x:slug}",), [text("/items/"), hole("s")], [("/items/{x:slug}", "exact")]),
+        (
+            ("/items/{x:slug}", "/items/{y}"),
+            [text("/items/"), hole("s")],
+            [("/items/{x:slug}", "exact"), ("/items/{y}", "exact")],
+        ),
         (
             ("/{p:path}.j/{q:path}/{x}",),
             [text("/x.j/"), hole("h"), text(".j/"), hole("g")],
@@ -592,6 +598,8 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
         "second-path-guarded",
         "second-path-guarded-int",
         "shadowed-span",
+        "own-convertor",
+        "own-convertor-before-a-param",
         "second-path-guarded-alone",
     ],
 )
