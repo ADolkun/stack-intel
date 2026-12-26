@@ -307,7 +307,7 @@ def test_each_pre_commit_hook_runs_its_line_through_sh() -> None:
     hooks = pre_commit_hooks(f"repos:\n{wiring_git.pre_commit_text(L)}")
     lines = [
         L.git_hook(wiring_git.IMPACT_ARGS),
-        L.git_hook(wiring_git.CHECK_ARGS, quiet=True),
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
         L.git_hook(wiring_git.ROUTE_PUSH_ARGS, quiet=True, added=True),
     ]
     assert [[*shlex.split(str(hook["entry"])), *hook["args"]] for hook in hooks] == [
@@ -1043,6 +1043,21 @@ def test_the_pre_push_script_runs_both_checks_and_fails_with_either(uvx: Path, t
     ran = (tmp_path / "uvx.log").read_text(encoding="utf-8")
     assert " doc-check" in ran
     assert " route-check --pushed" in ran
+
+
+def test_the_pre_push_check_runs_plain_on_a_release_without_pushed(uvx: Path, tmp_path: Path) -> None:
+    out = run_line(
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSES_ARG="--pushed",
+        REFUSAL="stack-intel: error: unrecognized arguments: --pushed",
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    ran = (tmp_path / "uvx.log").read_text(encoding="utf-8")
+    assert " doc-check --pushed\n" in ran
+    assert " doc-check\n" in ran
 
 
 def test_the_pre_push_script_skips_a_recorded_release_without_route_check(uvx: Path, tmp_path: Path) -> None:

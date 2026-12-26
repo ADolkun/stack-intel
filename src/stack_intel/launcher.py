@@ -407,12 +407,19 @@ class Launcher:
             f"case $_si_rc:$_si_out in 2:*\"invalid choice: '{command}'\"*) "
             f'echo "stack-intel: $_si_v has no {command}; skipped"; exit 0;; esac; '
         )
+        # Releases without `doc-check --pushed` check the work tree, as their own hooks did.
+        older = (
+            f'case $_si_rc:$_si_out in 2:*"unrecognized arguments: --pushed"*) '
+            f'_si_out=$("$@" {command} 2>&1); _si_rc=$?;; esac; '
+            if args == "doc-check --pushed"
+            else ""
+        )
         succeeded = "[ $_si_rc -eq 0 ] && exit 0; "
         leave = succeeded + shown if quiet else '[ -z "$_si_out" ] || ' + shown + succeeded
         return (
             "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
             f"skipped'; exit 0; }}; {self.record}; {self.ready} || {{ {self._cannot_start('; skipped')}; exit 0; }}; "
-            f"{self.refresh}; {_NOTE}; {run}{newest}{unknown if added else ''}"
+            f"{self.refresh}; {_NOTE}; {run}{newest}{older}{unknown if added else ''}"
             f"{leave}"
             f'case {first} in error:*) echo "stack-intel: uv could not start stack-intel $_si_v; skipped"; '
             "exit 0;; esac; "

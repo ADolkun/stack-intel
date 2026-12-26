@@ -71,7 +71,13 @@ PROG = "doc-check"
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print the result as one JSON document")
-    parser.add_argument(
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--pushed",
+        action="store_true",
+        help="check what HEAD holds, not the uncommitted changes beside it (the pre-push hook)",
+    )
+    scope.add_argument(
         "--files",
         nargs="+",
         metavar="PATH",
@@ -296,9 +302,37 @@ def check(
 
 
 def run(args: argparse.Namespace, context: Context) -> int:
-    config_file = ConfigFile.locate(context.repo_root, args.config)
-    runtime = AnalysisRuntime(context.repo_root, config_file, [])
-    files = None if args.files is None else repo_relative(args.files, context.repo_root, Path.cwd())
+    if args.pushed:
+        return _run_pushed(args, context.repo_root)
+    return _run_at(args, context.repo_root, args.config)
+
+
+def _run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
+    from stack_intel import git_history, pushed_copy
+
+    config, needed = args.config, ConfigFile.locate(repo_root, args.config).display
+    if config is not None:
+        given = Path(os.path.realpath(config))
+        if given.is_relative_to(Path(os.path.realpath(repo_root))):
+            needed = given.relative_to(Path(os.path.realpath(repo_root))).as_posix()
+            config = Path(needed)
+    try:
+        with pushed_copy.of_head(repo_root, needed) as copy:
+            if copy is not None:
+                code = _run_at(args, copy, None if config is None else copy / config)
+                head = git_history.head_commit(copy) or ""
+                sys.stderr.write(f"{PROG}: checked commit {head[:12]}, not the uncommitted changes\n")
+                return code
+    except pushed_copy.CopyFailed as exc:
+        why = printable(f"{PROG}: checked the work tree, uncommitted changes included: {exc}")
+        sys.stderr.write(f"{why}\n")
+    return _run_at(args, repo_root, args.config)
+
+
+def _run_at(args: argparse.Namespace, repo_root: Path, config: Path | None) -> int:
+    config_file = ConfigFile.locate(repo_root, config)
+    runtime = AnalysisRuntime(repo_root, config_file, [])
+    files = None if args.files is None else repo_relative(args.files, repo_root, Path.cwd())
     if not args.timings:
         return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files)
     timings.enable()
