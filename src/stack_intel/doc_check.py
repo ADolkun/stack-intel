@@ -363,29 +363,13 @@ def run(args: argparse.Namespace, context: Context) -> int:
 
 def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
     """``--pushed``: ``HEAD``'s config, docs and code. Raises ``ConfigError`` as a plain run does."""
-    from stack_intel import git_history, pushed_copy
+    from stack_intel import pushed_copy
 
-    config = args.config
-    needed = ConfigFile.locate(repo_root, config).display
-    if config is not None:
-        given, top = Path(os.path.realpath(config)), Path(os.path.realpath(repo_root))
-        if given.is_relative_to(top):
-            needed = given.relative_to(top).as_posix()
-            config = Path(needed)
-    try:
-        with pushed_copy.of_head(repo_root, needed) as copy:
-            if copy is not None:
-                at = None if config is None else copy / config
-                load_config(copy, at)
-                code = _run_at(args, copy, at)
-                head = git_history.head_commit(copy) or ""
-                sys.stderr.write(f"{PROG}: checked commit {head[:12]}, not the uncommitted changes\n")
-                return code
-    except pushed_copy.CopyFailed as exc:
-        why = printable(f"{PROG}: checked the work tree, uncommitted changes included: {exc}")
-        sys.stderr.write(f"{why}\n")
-    load_config(repo_root, args.config)
-    return _run_at(args, repo_root, args.config)
+    def at(root: Path, config: Path | None) -> int:
+        pushed_copy.link_interpreter(repo_root, root, load_config(root, config))
+        return _run_at(args, root, config)
+
+    return pushed_copy.run_on_head(repo_root, args.config, PROG, at)
 
 
 def _run_at(args: argparse.Namespace, repo_root: Path, config: Path | None) -> int:
