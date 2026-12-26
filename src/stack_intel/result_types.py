@@ -652,9 +652,13 @@ class RoutesRefusedJson(TypedDict):
     replaced: NotRequired[bool]
 
 
-class RoutesPatchJson(TypedDict):
+class RoutesSiteJson(TypedDict):
     file: str
     line: int
+
+
+class RoutesFetchSiteJson(RoutesSiteJson):
+    unsure: bool  # what is called may also be something else
 
 
 class RoutesResponse(TypedDict):
@@ -678,10 +682,12 @@ class RoutesResponse(TypedDict):
     limitations: list[RoutesLimitationJson]
     missing_client_modules: list[str]
     client_names: list[str]
+    # Each call that is or may be of the configured global ``fetch``, where it is written.
+    fetch_sites: list[RoutesFetchSiteJson]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
     timings_ms: dict[str, int]
     # Only in the answer to ``propose_wrappers``.
     wrappers: NotRequired[list[RoutesWrapperJson]]
     refused_wrappers: NotRequired[list[RoutesRefusedJson]]
-    unproven_patches: NotRequired[list[RoutesPatchJson]]
+    unproven_patches: NotRequired[list[RoutesSiteJson]]

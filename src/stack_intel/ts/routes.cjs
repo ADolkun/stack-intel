@@ -317,6 +317,7 @@ async function run(ts, request) {
       unresolved: analyzer.unresolved,
       limitations: analyzer.limitations,
       missing_client_modules: analyzer.missingClientModules,
+      fetch_sites: analyzer.fetchSites,
       // The name each entry of `clients` goes by, in the request's order.
       client_names: analyzer.req.clients.map((spec) => spec.label),
       ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches }),
@@ -342,6 +343,8 @@ class RoutesAnalyzer {
     this.unresolved = [];
     this.limitations = [];
     this.missingClientModules = [];
+    // Each call that is or may be of the global `fetch`, where it is written; a row may stand at a caller of the function it is in.
+    this.fetchSites = [];
     this.clientByDecl = new Map(); // declaration node -> client spec
     this.configured = []; // [declaration node, spec] of every configured client: two may name one declaration
     this.madeClients = new Map(); // declaration of a client written as a call -> { fn, args }: the function that call makes, and its maker's parameters
@@ -3267,6 +3270,7 @@ class RoutesAnalyzer {
     const known = await this.knownClientCall(node);
     if (!known) return;
     const { spec, verb, nameNode } = known;
+    if (spec.kind === "global" && spec.label === "fetch") this.fetchSites.push({ file: src.path, line: this.location(node, src).line, unsure: !!known.unsure });
     if (nameNode) this.handledRefs.add(nameNode);
     // `axios.create().get(url)` names `axios` for the client, and `get` is no reference to a client called that.
     if (known.memberNode) this.handledRefs.add(known.memberNode);

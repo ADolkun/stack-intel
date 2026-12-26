@@ -106,8 +106,6 @@ _BUILT_DIRS = frozenset(
     {"dist", "build", "out", ".next", ".output", "vendor", "vendors", "third_party", "node_modules"}
 )
 _MINIFIED = re.compile(r"\.min\.[mc]?js$")
-# Where the route helper reports a request it cannot read whole.
-_REQUEST_KINDS = frozenset({"unparsed_frontend_callsite", "unresolved_frontend_path", "unresolved_http_method"})
 
 # The global fetch, by its name or as a global object's member, called directly or through `.call`.
 _GLOBAL = r"(?:(?:window|globalThis|self)\s*\??\.\s*)?"
@@ -1133,9 +1131,9 @@ def _refusal_row(
 def _placed_fetch(
     survey: Survey, frontend: FrontendConfig, found: list[_Client], toolchain: ts_bridge.Toolchain
 ) -> list[_Client]:
-    """``found`` with ``fetch`` placed in the file the route helper reads most of its requests in: the first text match
-    may be a comment, a string or another function of that name. With no request read, ``fetch`` has no place and is
-    not named.
+    """``found`` with ``fetch`` placed in the file that calls it most, as the route helper reads the calls: the first
+    text match may be a comment, a string or another function of that name. With no call read, ``fetch`` has no place
+    and is not named.
     """
     fetch = next((c for c in found if c.spec is not None and c.spec.kind == "global"), None)
     if fetch is None or fetch.spec is None or not toolchain.available:
@@ -1143,12 +1141,11 @@ def _placed_fetch(
     scan = _scan(survey, frontend, [fetch.spec], toolchain)
     if isinstance(scan, str):
         return found
-    sites = {(row["file"], row["line"]) for row in scan.calls}
-    sites.update((p.file, p.line) for p in scan.problems if p.kind in _REQUEST_KINDS and p.file and p.line)
-    lines: dict[str, list[int]] = {}
-    for rel, line in sites:
-        if rel in survey.files.files and not code_paths.is_test_path(rel):
-            lines.setdefault(rel, []).append(line)
+    read = [site for site in scan.fetch_sites if site[0] in survey.files.files and not code_paths.is_test_path(site[0])]
+    certain = [site for site in read if not site[2]]
+    lines: dict[str, set[int]] = {}
+    for rel, line, _unsure in certain or read:
+        lines.setdefault(rel, set()).add(line)
     most = min(lines, key=lambda rel: (-len(lines[rel]), rel), default=None)
     where = "" if most is None else f"{most}:{min(lines[most])}"
     return [replace(client, where=where) if client is fetch else client for client in found]
@@ -1159,11 +1156,14 @@ def _clients_row(
 ) -> Row[tuple[ClientSpec, ...]]:
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
-    found = _placed_fetch(survey, frontend, _found_clients(survey, frontend), toolchain)
-    named = tuple(client.unmatched() for client in found if client.where)
+    found = _found_clients(survey, frontend)
+    line = _Client.unmatched
+
+    def placed() -> list[_Client]:
+        return [client for client in _placed_fetch(survey, frontend, found, toolchain) if client.where]
 
     def left_out(reason: str, *more: str) -> Row[tuple[ClientSpec, ...]]:
-        return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*named, *more))
+        return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*map(line, placed()), *more))
 
     if not found:
         return Row(CLIENTS_LABEL, Absent(), _place_clients, lines=("no fetch, axios or other HTTP client call found",))
@@ -1203,7 +1203,10 @@ def _clients_row(
     # What a wrapper's `via` names them by.
     proposing = dict(zip(specs, scan.client_names, strict=True))
     if scan.refused_wrappers:
-        return _refusal_row(found, scan, _tallies(survey, frontend, model, scan))
+        # Unfiltered: the row pairs every client with its name in the scan.
+        return _refusal_row(
+            _placed_fetch(survey, frontend, found, toolchain), scan, _tallies(survey, frontend, model, scan)
+        )
     patched = tuple(
         Item(f"{file}:{line} replaces `fetch` and may change what is sent; calls are read as their callers write them.")
         for file, line in scan.unproven_patches
@@ -1227,7 +1230,7 @@ def _clients_row(
             "would show as unreached"
         )
     tallies = _tallies(survey, frontend, model, scan)
-    named = tuple(client.text() for client in found if client.where)
+    line = _Client.text
     bases = [spec for spec in specs if spec.base_path]
     stripped: dict[str, _Tally] = {}
     if bases:
