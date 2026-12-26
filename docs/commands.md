@@ -96,7 +96,7 @@ It could not run, and exits 2 with the fix, when `backend.app` did not resolve i
 
 To accept a call with no route on purpose, add a [`[[route_check.ignore]]`](configuration.md#route_check) entry with a reason.
 
-**Cost**, on a FastAPI and React app with 1,354 Python files, on the same laptop, about 0.2 s when the change touches no code, 3 s for a code change that leaves every call with a route, and 8 s when a call has none, since the base is then read too. A CI runner also installs TypeScript once per job (15 s in all, measured with an empty cache on the laptop). No agent hook runs it: a turn should not wait 3 s for it.
+**Cost**, on a FastAPI and React app with 1,354 Python files, on the same laptop, about 0.2 s when the change touches no code, 3 s for a code change that leaves every call with a route, and 8 s when a call has none, since the base is then read too. In a project in a subfolder of its git repository, a call about to be reported `new` reads the base once more, from the whole repository. A CI runner also installs TypeScript once per job (15 s in all, measured with an empty cache on the laptop). No agent hook runs it: a turn should not wait 3 s for it.
 
 It reads the work tree, so uncommitted changes count. A change that touches no Python, TypeScript, JavaScript, JSON, TOML or lock file, and removes or renames nothing, is not analyzed.
 
