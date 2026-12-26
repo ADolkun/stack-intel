@@ -9618,20 +9618,36 @@ class RoutesAnalyzer {
     return this.isFactoryExport(fn) ? "an export that a UMD factory writes" : null;
   }
 
-  // Whether `fn` is written to a member of the `exports` parameter of a factory passed to a function called in place.
+  // Whether `fn` is written to a member of the `exports` parameter of a factory passed to a function called in place,
+  // where a hand-written entry reads it: one plain write in a JavaScript file that assigns no whole `module.exports`.
   isFactoryExport(fn) {
     const ts = this.ts;
     const c = parentThroughTransparent(ts, fn);
     const assignment = c?.parent;
-    if (!assignment || !ts.isBinaryExpression(assignment) || assignment.right !== c.node) return false;
+    const writes = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    if (!assignment || !writes(assignment) || assignment.right !== c.node) return false;
+    const member = (node) => {
+      const at = this.accessPath(node);
+      return at?.root.text === "exports" && at.path.length === 1 ? at.path[0] : null;
+    };
     const read = this.accessPath(assignment.left);
-    if (read?.root.text !== "exports" || read.path.length !== 1 || read.path[0] === null) return false;
+    const name = member(assignment.left);
+    const sf = fn.getSourceFile();
+    const { isModule, wholeExports } = this.fileFacts(sf);
+    if (name === null || name === "default" || isModule || wholeExports.length > 0 || !/\.[cm]?jsx?$/.test(sf.fileName)) return false;
     const factory = this.bindingScope(read.root.parent, "exports");
     if (!factory || !factory.parameters?.some((p) => ts.isIdentifier(p.name) && p.name.text === "exports")) return false;
     const passed = parentThroughTransparent(ts, factory);
     const call = passed?.parent;
     if (!call || !ts.isCallExpression(call) || !call.arguments.includes(passed.node)) return false;
-    return ts.isFunctionExpression(unwrap(ts, call.expression)) && !this.fileFacts(fn.getSourceFile()).isModule;
+    if (!ts.isFunctionExpression(unwrap(ts, call.expression))) return false;
+    let written = 0;
+    const count = (node) => {
+      if (writes(node) && sameMember(member(node.left), name)) written += 1;
+      ts.forEachChild(node, count);
+    };
+    count(factory);
+    return written === 1;
   }
 
   unnamedKind(fn) {
