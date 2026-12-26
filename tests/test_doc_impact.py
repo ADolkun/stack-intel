@@ -3122,7 +3122,7 @@ def test_an_overlay_s_store_stays_for_the_work_tree_it_is_laid_over(
     monkeypatch.chdir(repo)
     for folder in (repo, repo / "backend"):
         with code_paths.hook_git_variables(folder):
-            assert os.environ["GIT_DIR"] == str(store)
+            assert (os.environ["GIT_DIR"], os.environ["GIT_WORK_TREE"]) == (str(store), str(Path.cwd()))
 
 
 def test_a_removed_current_folder_is_no_traceback(
