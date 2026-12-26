@@ -1568,3 +1568,23 @@ def test_the_mcp_piece_asks_for_the_approval_when_this_run_adds_the_server(tmp_p
     setup.added_servers.add(agent_json.CLAUDE_MCP)
     piece.finish(setup)
     assert setup.next_steps == [wiring_json.APPROVE]
+
+
+HAND_ROUTING = "# Agent instructions\n\n## Which tool answers what\n\n- Anything: `grep`.\n"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [{"AGENTS.md": HAND_ROUTING}, {"CLAUDE.md": HAND_ROUTING + "\n@AGENTS.md\n", "AGENTS.md": "# Notes\n"}],
+    ids=["agents", "claude-that-imports-agents"],
+)
+def test_a_hand_written_routing_section_gets_no_second_one(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
+) -> None:
+    servers_file = json.dumps({"mcpServers": {"other-docs": {"command": "x"}}})
+    repo = repo_with(tmp_path, {**files, ".mcp.json": servers_file})
+    out = set_up_twice(repo, capsys, "--yes")
+    assert {rel: read(repo, rel) for rel in files} == files
+    held = next(rel for rel, text in files.items() if "Which tool" in text)
+    assert f"{held}:3 already says which tool answers what" in " ".join(out.split())
+    assert ".mcp.json also serves other-docs." in " ".join(out.split())

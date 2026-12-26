@@ -13,6 +13,7 @@ repository and a file that changed while it was written.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -186,10 +187,64 @@ def _claude_notes(setup: Setup, targets: Sequence[str]) -> None:
         )
 
 
+def _own_routing(rel: str, text: str) -> int | None:
+    """The line of a section ``rel`` writes itself under the routing block's title, outside the block."""
+    facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
+    if facts is None:
+        return None
+    blocks = [(r.begin, r.end) for r in facts.regions if r.kind == agent_card.ROUTING_KIND]
+    title = agent_card.ROUTING_TITLE.lstrip("# ").casefold()
+    return next(
+        (h.line for h in facts.headings if h.text.casefold() == title and not any(a < h.line < b for a, b in blocks)),
+        None,
+    )
+
+
+def _hand_written_routing(setup: Setup) -> bool:
+    """Whether an instruction file routes agents to tools in its own words, noted with how to hand the section
+    over: a block beside it would give one question two answers.
+    """
+    own: dict[str, tuple[str, int]] = {}
+    for rel in (AGENTS_REL, *CLAUDE_FILES):
+        if (
+            _seen(setup, rel)
+            and (text := setup.text(rel)) is not None
+            and (line := _own_routing(rel, text)) is not None
+        ):
+            own.setdefault(os.path.realpath(setup.root / rel), (rel, line))
+    if not own:
+        return False
+    where = " and ".join(f"{rel}:{line}" for rel, line in own.values())
+    rel = next(iter(own.values()))[0]
+    served = _other_servers(setup)
+    also = f" .mcp.json also serves {', '.join(served)}." if served else ""
+    begin, end = _MARKERS
+    setup.notes.append(
+        Item(
+            f"{where} already says which tool answers what, so init adds no second section.{also}",
+            after=(
+                f"To have stack-intel keep its lines, put `{begin}` and `{end}` in place of the lines they replace, "
+                f"under another heading, then run `stack-intel doc-sync {rel}`."
+            ),
+        )
+    )
+    return True
+
+
+def _other_servers(setup: Setup) -> list[str]:
+    try:
+        servers = json.loads(setup.text(".mcp.json") or "{}").get("mcpServers", {})
+    except json.JSONDecodeError, AttributeError:
+        return []
+    return sorted(name for name in servers if name != "stack-intel") if isinstance(servers, dict) else []
+
+
 def _agents_marked(setup: Setup) -> list[Change]:
     """The routing block's markers in each file it goes into. ``doc_sync`` fills the regions later."""
     changes: list[Change] = []
     targets = _block_files(setup)
+    if _hand_written_routing(setup):
+        targets = [rel for rel in targets if (text := setup.text(rel)) is not None and _has_region(rel, text)]
     for rel in targets:
         if _unreadable(setup, rel):
             raise Stop(f"{rel} is not a UTF-8 text file inside the repository, so init does not change it")
