@@ -427,6 +427,8 @@ def test_a_path_matches_as_the_installed_starlette_matches_it(path: str) -> None
         ("/a/{x}-{y}", "/a/a--", (True, False)),
         ("/a/{p:path}-{q}", "/a/x--", (True, False)),
         ("/a/{x:int}-{y}-{z}", "/a/1-a--", (True, False)),
+        ("/a/{x}-{y}{z}", "/a/a-b--", (True, False)),
+        ("/a/{p:path}/b/{q:path}/c", "/a/x/b/y/b/c", (True, False)),
     ],
 )
 def test_each_way_of_matching_reaches(path: str, request_path: str, reaches: tuple[bool, bool]) -> None:
