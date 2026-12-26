@@ -201,6 +201,7 @@ CORPUS_TS: dict[str, str | bytes] = {
     # corpus3/frontend/bad.ts: a UTF-16 byte-order mark and nothing else.
     "corpus3/bad.ts": b"\xff\xfe",
     "corpus3/double_bom.ts": "\ufeff\ufeffexport const Marked = 1;\nexport function marked() {}\n",
+    "corpus3/utf16_lone.ts": "\ufeff// \ud800\nexport const Lone = 1;\n".encode("utf-16-be", "surrogatepass"),
     "corpus3/utf16be.ts": "\ufeffexport function Utf16Big() {}\n".encode("utf-16-be"),
     "corpus3/utf16le.ts": "\ufeffexport const Utf16Little = 1;\n".encode("utf-16-le"),
 }
