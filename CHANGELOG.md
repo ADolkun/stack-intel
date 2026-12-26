@@ -17,7 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- **A check can now fail where it passed.** A route the change removes or renames is `broken` in `doc-impact`, and in the hooks that run it, although a router the analysis cannot read shares its prefix, where the change edits nothing else the backend reads: one Python module, in those handlers alone ([#370](https://github.com/ADolkun/stack-intel/issues/370)).
+- **A check can now fail where it passed.** A route the change removes is `broken` in `doc-impact`, and in the hooks that run it, although a part of the app the analysis cannot read might have served it, such as a router sharing its prefix, unless the change handed it to that part ([#370](https://github.com/ADolkun/stack-intel/issues/370)).
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
@@ -56,6 +56,15 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - **A check can now fail where it passed.** A rename or deletion that is not committed yet counts as history, so a sentence cue no longer hides the old path from `doc-check` and `doc-impact` until the commit ([#328](https://github.com/ADolkun/stack-intel/issues/328)).
 - **A check can now fail where it passed.** Where the checked root is a subfolder of the git repository, deleted paths are now read relative to that folder, so its own committed renames count as history, and a file the parent folder deleted no longer does.
 - **A check can now fail where it passed.** In a skill file, a `~/` path that `[docs.home_paths]` maps to a file the repository no longer has, but once had, is reported instead of being `not_checked` as another project's ([#327](https://github.com/ADolkun/stack-intel/issues/327)).
+- **A check can now fail where it passed.** A code span whose file moved into a subfolder (`rules/x.md` to `agent/rules/x.md`) no longer passes by matching the end of the new path, when the doc naming it has not changed since before the move and no other file ends that way ([#329](https://github.com/ADolkun/stack-intel/issues/329)).
+- `init` no longer leaves `[backend]` out because an image has a `RUN`, `ENV` or `ARG` it cannot read, when a server
+  command of that image names the app's module and no other file in the repository can be that module (#347). Every
+  other check on the image still has to pass, and it has to install the project in a step `init` can read.
+- `init` no longer adds its routing block beside a `Which tool answers what` section an instruction file writes
+  itself; it says where the section is and how to hand it over (#349).
+- `doc-impact` no longer says a signature changed where only a handler's route decorators did. Where only the HTTP method changed, a doc that names the function is not listed. No check can now fail where it passed ([#358](https://github.com/ADolkun/stack-intel/issues/358)).
+- A URL or method built from a method of `this` that a subclass declares again (`requestJson(this.path(), { method: this.verb() })`) was read from the class that writes the call. It is unresolved: an `unresolved_frontend_path` diagnostic, a path parameter where the method gives only a later part of the URL, or an `UNKNOWN` method (#236).
+- With an `instance` client for `axios` or `ky`, a call on the instance from `await import(…)` or in an `import(…).then(…)` callback got no row and no diagnostic. It is listed (#237). A wrapper that sends through axios loaded this way is now read like one with a static import, so a row of it can move from `GET` to `UNKNOWN`. So does a call through `.default` of a namespace of any configured package (`import * as m from "…"; m.default.get(…)`).
 
 ## 0.3.0rc11 - 2026-12-25
 

@@ -13,7 +13,6 @@ against the head report.
 from __future__ import annotations
 
 import ast
-import copy
 import io
 import os
 import posixpath
@@ -22,13 +21,13 @@ import stat
 import tempfile
 import tokenize
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from stack_intel import git_history
+from stack_intel import git_history, route_judgement
 from stack_intel.code_paths import (
     PY_SUFFIXES,
     TS_SUFFIXES,
@@ -67,7 +66,9 @@ class Definition:
     ``paths``: the URL paths its header names. ``indexed``: the symbol index lists
     definitions of its file, so a doc's name for it is resolved against them.
     ``decorators``: the source of its decorators; ``routes``: the ``(method or None,
-    path)`` its route decorators declare.
+    path)`` its route decorators declare. Two readings of a declaration to compare: ``method_free``,
+    the signature and each decorator, a route's without its HTTP method, and ``route_free``, the same
+    without the route decorators. They differ in length by the number of route decorators.
     """
 
     name: str
@@ -81,6 +82,8 @@ class Definition:
     indexed: bool = True
     decorators: str = ""
     routes: tuple[tuple[str | None, str], ...] = ()
+    method_free: tuple[str, ...] = ()
+    route_free: tuple[str, ...] = ()
 
     @property
     def key(self) -> tuple[str | None, str]:
@@ -153,93 +156,34 @@ def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
     return tuple(out)
 
 
-def _is_route_decorator(decorator: ast.expr) -> bool:
-    """A route decorator, whatever names its path: a literal, ``""`` or a constant."""
-    if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
-        return False
-    path = _string_argument(decorator)
-    return decorator.func.attr in _ROUTE_DECORATORS and (not path or path.startswith("/"))
-
-
-class _Without(ast.NodeTransformer):
-    def __init__(self, names: AbstractSet[str]) -> None:
-        self.names = names
-
-    @override
-    def visit(self, node: ast.AST) -> ast.AST | None:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in self.names:
-            return None
-        return self.generic_visit(node)
-
-
-def rewritten_handlers(before: bytes, after: bytes) -> list[range] | None:
-    """For a Python module changed only by removing route handlers, renaming them or changing the path
-    they are written with: the lines of each handler whose decorators changed. None for any other change:
-    the functions aside the two versions differ, a handler left moved among the other statements or
-    changed more of its decorators, or a version does not parse.
+def _without_routes(
+    lines: Sequence[str], node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, end: int
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``Definition.method_free`` and ``route_free``. A route decorator may name its path by ``""`` or by a
+    constant; a literal that is no path (``mock.patch("a.b")``) makes it none.
     """
-    try:
-        return _rewritten(ast.parse(before), ast.parse(after))
-    except SyntaxError, ValueError, RecursionError:
-        return None
-
-
-def _rewritten(*trees: ast.Module) -> list[range] | None:
-    handlers = {
-        node.name for tree in trees for node in _functions(tree) if any(map(_is_route_decorator, node.decorator_list))
-    }
-    old, new = (list(_places(tree, handlers)) for tree in trees)
-    if not Counter((at, _shape(node)) for at, node in new) <= Counter((at, _shape(node)) for at, node in old):
-        return None
-    stripped = [ast.dump(_Without(handlers).generic_visit(tree)) for tree in trees]
-    if stripped[0] != stripped[1]:
-        return None
-    # ``_Without`` took the handlers out of the trees; the nodes in ``old`` and ``new`` are still whole.
-    held = Counter((at, _written(node)) for at, node in old)
-    rewritten: list[range] = []
-    for at, node in new:
-        key = at, _written(node)
-        if held[key]:
-            held[key] -= 1
+    method_free = ["\n".join(lines[node.lineno - 1 : end])]
+    route_free = list(method_free)
+    for decorator in node.decorator_list:
+        compared = decorator
+        func = decorator.func if isinstance(decorator, ast.Call) else None
+        path = _string_argument(decorator) if isinstance(decorator, ast.Call) else None
+        if (
+            isinstance(decorator, ast.Call)
+            and isinstance(func, ast.Attribute)
+            and func.attr in _ROUTE_DECORATORS
+            and (not path or path.startswith("/"))
+        ):
+            if func.attr != "websocket":
+                compared = ast.Call(
+                    ast.Attribute(func.value, "route", ast.Load()),
+                    decorator.args,
+                    [keyword for keyword in decorator.keywords if keyword.arg != "methods"],
+                )
         else:
-            rewritten.append(range(min(d.lineno for d in node.decorator_list), node.lineno + 1))
-    return rewritten
-
-
-def _places(
-    node: ast.AST, handlers: AbstractSet[str], at: tuple[tuple[str, int], ...] = ()
-) -> Iterator[tuple[tuple[object, ...], ast.FunctionDef | ast.AsyncFunctionDef]]:
-    """Each decorated handler with where it stands: the path to its block, and how many of the block's
-    other statements come before it.
-    """
-    for name, value in ast.iter_fields(node):
-        index = 0
-        for child in value if isinstance(value, list) else [value]:
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name in handlers:
-                if child.decorator_list:
-                    yield (at, name, index), child
-            elif isinstance(child, ast.AST):
-                yield from _places(child, handlers, (*at, (name, index)))
-                index += 1
-
-
-def _functions(tree: ast.AST) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
-    return (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
-
-
-def _written(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    return "\n".join(map(ast.dump, function.decorator_list))
-
-
-def _shape(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    """A function's decorators, without the route paths they are written with."""
-    decorators = copy.deepcopy(function.decorator_list)
-    for decorator in decorators:
-        if isinstance(decorator, ast.Call) and _is_route_decorator(decorator):
-            for value in (*decorator.args[:1], *(k.value for k in decorator.keywords if k.arg == "path")):
-                if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    value.value = ""
-    return "\n".join(map(ast.dump, decorators))
+            route_free.append(ast.dump(decorator))
+        method_free.append(ast.dump(compared))
+    return tuple(method_free), tuple(route_free)
 
 
 def _call_route(call: ast.Call) -> str | None:
@@ -311,6 +255,7 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
         decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
         found = _decorator_routes(node) if node is not None else ()
+        method_free, route_free = _without_routes(lines, node, end) if node is not None else ((), ())
         out.append(
             Definition(
                 symbol.name,
@@ -323,6 +268,8 @@ def python_file(rel: str, data: bytes) -> PythonFile:
                 paths,
                 decorators=decorators,
                 routes=found,
+                method_free=method_free,
+                route_free=route_free,
             )
         )
     return PythonFile(out, routes)
@@ -926,10 +873,17 @@ def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
     return file
 
 
+class BaseRoutes(NamedTuple):
+    """``routes`` as ``(method, path, file, handler)``; ``gaps`` as ``route_judgement.gap_identity`` names them."""
+
+    routes: tuple[tuple[str, str, str, str], ...]
+    gaps: frozenset[tuple[object, ...]]
+
+
 def base_routes(
     repo_root: Path, backend: BackendConfig, base: str, build_at: BuildAt | None = None
-) -> tuple[tuple[str, str], ...] | None:
-    """The ``(method, path)`` of every route the app mounted at ``base``: the backend package, its
+) -> BaseRoutes | None:
+    """Every route the app mounted at ``base``, and what hid others from the analysis: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
     the fact store of ``repo_root``. None when the base cannot be read or analyzed.
@@ -967,4 +921,8 @@ def base_routes(
                 )
         except Exception:  # noqa: BLE001 - the base routes only ever prove a break; without them nothing is proven
             return None
-    return tuple((route.method, route.path) for route in model.routes)
+        gaps = frozenset(
+            route_judgement.gap_identity(root, problem.as_limitation())
+            for problem in (*model.diagnostics, *model.limitations)
+        )
+    return BaseRoutes(tuple((route.method, route.path, route.file, route.handler) for route in model.routes), gaps)

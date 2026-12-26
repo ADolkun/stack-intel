@@ -17,7 +17,7 @@ A row is rendered only when the repository can serve it: a docs-only repository 
 
 ## The routing block
 
-`init` puts the block at the end of the instruction files the repository has: `AGENTS.md`, and `CLAUDE.md` (or `.claude/CLAUDE.md`) unless it already loads `AGENTS.md` through an import or a symlink. It creates `AGENTS.md` only when there is neither, and `doc-sync` keeps the copies equal. A block already in one of them stays where it is. By hand, put two marker lines in `AGENTS.md` where the block belongs, then run `stack-intel doc-sync`:
+`init` puts the block at the end of the instruction files the repository has: `AGENTS.md`, and `CLAUDE.md` (or `.claude/CLAUDE.md`) unless it already loads `AGENTS.md` through an import or a symlink. It creates `AGENTS.md` only when there is neither, and `doc-sync` keeps the copies equal. A block already in one of them stays where it is. Where `AGENTS.md`, a Claude file, a file a Claude file imports directly or a rule without `paths` has its own section under the block's title, `init` adds no block and says where that section is, so a question never gets two answers. By hand, put two marker lines in `AGENTS.md` where the block belongs, then run `stack-intel doc-sync`:
 
 ```markdown
 <!-- stack-intel:begin agents -->

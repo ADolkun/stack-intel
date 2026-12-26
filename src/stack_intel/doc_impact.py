@@ -45,9 +45,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
 from urllib.parse import unquote
 
-from stack_intel import git_history
+from stack_intel import git_history, problems, route_judgement
 from stack_intel.agent_globs import path_glob
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, in_test_dir, is_under
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_under
 from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
 from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE
@@ -428,6 +428,10 @@ def _intersects(header: range, lines: Iterable[range]) -> bool:
     return any(line.start < header.stop and header.start < line.stop for line in lines)
 
 
+_BaseRow = tuple[str, tuple[str, ...], str, str, str]  # method, segments, path, file, handler
+_ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
+
+
 class _Analysis:
     def __init__(
         self,
@@ -709,7 +713,8 @@ class _Classifier:
     _blobs: dict[str, str | None] = field(init=False)
     _doc_lines: dict[str, list[str] | None] = field(init=False)
     _types: dict[str, str | None] = field(init=False)
-    _routes: tuple[tuple[str, tuple[str, ...], str], ...] | None = field(init=False)
+    _routes: tuple[_BaseRow, ...] | None = field(init=False)
+    _base_gaps: frozenset[tuple[object, ...]] = field(init=False)
 
     def __post_init__(self) -> None:
         self.gone = {}
@@ -723,6 +728,7 @@ class _Classifier:
         self._doc_lines = {}
         self._types = {}
         self._routes = None
+        self._base_gaps = frozenset()
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
             if change.status == "D":
@@ -807,7 +813,7 @@ class _Classifier:
             lambda: self._removed_command(ref),
             lambda: self._link_of_moved_doc(ref),
         )
-        if (cause := self._removed_under_unread(ref)) is not None:
+        if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
         if not ref.broken:
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
@@ -926,20 +932,19 @@ class _Classifier:
                     return _Cause(cause, None, lambda: self._served_at_base(ref))
         return None
 
-    def _removed_under_unread(self, ref: Reference) -> _Cause | None:
-        """A route the change removed or renamed in place, whose mention is only ``not_checked`` because a
-        router registration was not read. Anything else the change did that could serve the path keeps it so.
+    def _lost_under_gap(self, ref: Reference) -> _Cause | None:
+        """A route the base served that nothing serves now, whose mention is only ``not_checked`` because
+        part of the app was not read: broken unless the change may have handed it to that part.
         """
-        from stack_intel.doc_resolvers import ROUTER_REGISTRATIONS
-
         if ref.kind != "route" or ref.status != "not_checked" or not ref.unread:
             return None
-        if not all(gap.partition(" ")[0] in ROUTER_REGISTRATIONS for gap in ref.unread):
+        had = self._serving_at_base(ref)
+        if not had or self._still_fits(ref) or any(self._may_be_hidden(row) for row in had):
             return None
-        cause = self._removed_route(ref)
-        if cause is None or not cause.proof() or self._still_fits(ref):
-            return None
-        return cause if self._edits_handlers_alone else None
+        _, _, path, file, handler = had[0]
+        return self._removed_route(ref) or _Cause(
+            f"{path} was served by {handler} in {file}", None, _settled(value=True)
+        )
 
     def _still_fits(self, ref: Reference) -> bool:
         """Whether something the app serves now could answer the mention, by a parameter, a catch-all or a
@@ -970,36 +975,43 @@ class _Classifier:
             gap.get("static_files") is True for gap in report.route_limitations
         )
 
-    @functools.cached_property
-    def _edits_handlers_alone(self) -> bool:
-        """Whether everything changed since the base, not only what the caller asked about, drops or
-        repaths route handlers in one Python module, the rest in files the backend does not read: docs,
-        frontend files, test directories. A route can move, or an unread router start to serve it,
-        through anything else.
+    def _may_be_hidden(self, row: _BaseRow) -> bool:
+        """The route check's judgement, but for one gap: a router registration the change left as it was
+        does not excuse the route by sharing its prefix, as it did not stop the base from serving it.
         """
-        from stack_intel.doc_impact_facts import rewritten_handlers
+        method, _, path, file, handler = row
+        report = self.result.report
+        covering = [gap for gap in self._head_gaps if route_judgement.covers(gap, method, route_judgement.shape(path))]
+        if any(
+            route_judgement.gap_identity(self.analysis.repo_root, gap) not in self._base_gaps
+            or (problems.hidden_under(gap) is not None and gap.get("kind") not in _ROUTER_REGISTRATIONS)
+            for gap in covering
+        ):
+            return True
+        mounted = {(row.file, row.handler) for row in report.routes}
+        return bool(covering) and route_judgement.within_reach(
+            ((file, handler),), mounted, lambda: self._added[0], lambda: self._added[1]
+        )
 
-        root = self.analysis.repo_root
-        listed = git_history.changed_files(root, Scope("base", self._base))
-        if listed is None:
-            return False
-        unread = [
-            change
-            for change in listed
-            if not all(_backend_ignores(path) for path in (change.path, change.old_path) if path)
-        ]
-        if len(unread) != 1 or unread[0].status == "D" or not unread[0].path.endswith(PY_SUFFIXES):
-            return False
-        path, old = unread[0].path, unread[0].old_path or unread[0].path
-        before = git_history.blob_contents(root, self._base, [old]).get(old)
-        try:
-            after = (root / path).read_bytes()
-        except OSError:
-            return False
-        rewritten = None if before is None else rewritten_handlers(before, after)
-        served = {row.line for row in self.result.report.routes if row.file == path}
-        # A rewritten handler the app is not known to serve may have gone where the analysis cannot read.
-        return rewritten is not None and all(not served.isdisjoint(lines) for lines in rewritten)
+    @functools.cached_property
+    def _head_gaps(self) -> list[Mapping[str, Any]]:
+        report = self.result.report
+        found = (
+            {"kind": p.kind, "file": p.file, "line": p.line, "message": p.message}
+            for p in report.problems
+            if p.category is not None and p.stage not in route_judgement.FRONTEND_STAGES
+        )
+        return [gap for gap in (*report.route_limitations, *found) if problems.may_hide_routes(gap)]
+
+    @functools.cached_property
+    def _added(self) -> tuple[str, list[str]]:
+        """What the change added that a mount could read: its lines, and its new files whole."""
+        root, backend = self.analysis.repo_root, self.analysis.config.backend
+        assert backend is not None
+        changes = git_history.changed_files(root, Scope("base", self._base)) or []
+        added = [change.path for change in changes if change.status in ("A", "R")]
+        text = route_judgement.added_text(root, self._base, added, backend)
+        return text, [route_judgement.text(root / path) for path in added]
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
@@ -1219,7 +1231,7 @@ class _Classifier:
             return True
         return not any(self._type_at_base(posixpath.join(root, first)) == "tree" for root in roots)
 
-    def _base_route_table(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    def _base_route_table(self) -> tuple[_BaseRow, ...]:
         """The routes the app served at the base, as ``(method, segments, path)``, root catch-alls left out
         as the docs check leaves them out of its matching; empty with a limitation when they cannot be read.
         """
@@ -1234,8 +1246,9 @@ class _Classifier:
                 if backend is not None and not captured
                 else None
             )
+            if found is not None:
+                self._base_gaps = found.gaps
             if found is None:
-                found = ()
                 message = (
                     "the routes come from a captured table, which is not read at the base, so a failing route "
                     "mention is broken only as new text"
@@ -1245,11 +1258,17 @@ class _Classifier:
                 )
                 self.analysis.limitations.append(_note("base_routes_unavailable", message))
             prefixes = self.result.report.config.route_prefixes
-            rows = ((method, backend_route_segments(path), path) for method, path in found)
+            rows = (
+                (method, backend_route_segments(path), path, file, handler)
+                for method, path, file, handler in (found.routes if found is not None else ())
+            )
             self._routes = tuple(row for row in rows if not is_root_catch_all(row[1], prefixes))
         return self._routes
 
     def _served_at_base(self, ref: Reference) -> bool:
+        return bool(self._serving_at_base(ref))
+
+    def _serving_at_base(self, ref: Reference) -> list[_BaseRow]:
         """Whether a route mention resolved at the base: a base route with a method it allows fits its
         whole path (as written, or with a configured prefix left out or added), or, for a ``.../tail``,
         the routes it ends are one path.
@@ -1268,9 +1287,10 @@ class _Classifier:
         tail = route_tail(path)
         if tail is not None:
             segments = mention_segments(tail)
-            return len({row[2] for row in rows if match_suffix(segments, row[1]) == "exact"}) == 1
+            found = [row for row in rows if match_suffix(segments, row[1]) == "exact"]
+            return found if len({row[2] for row in found}) == 1 else []
         variants = [mention_segments(v) for v in route_path_variants(path, self.result.report.config.route_prefixes)]
-        return any(match_segments(variant, row[1]) == "exact" for variant in variants for row in rows)
+        return [row for row in rows if any(match_segments(variant, row[1]) == "exact" for variant in variants)]
 
     def _through_target(self, ref: Reference) -> Impact | None:
         """A failing reference on a line the change did not write: broken only when it resolved at the
@@ -1328,14 +1348,44 @@ class _Classifier:
                 continue
             at = int(number)
             for definition in self.changed:
-                if definition.file == file and at in definition.header:
+                if definition.file != file or at not in definition.header:
+                    continue
+                where = f"{file}:{definition.line}"
+                before = self._before_route_change(definition)
+                if before is None:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
-                    return f"{word} changed in {file}:{definition.line}"
+                    return f"{word} changed in {where}"
+                if ref.kind == "route":
+                    return f"{_route_change(before, definition)} in {where}"
+                if before.method_free != definition.method_free:
+                    return f"route declaration changed in {where}"
         return None
 
+    def _before_route_change(self, definition: Definition) -> Definition | None:
+        """The base definition, when only route decorators differ from it."""
+        before, after = (
+            [d for d in side.get(definition.file, ()) if d.key == definition.key]
+            for side in (self.delta.base, self.delta.head)
+        )
+        if len(before) != 1 or len(after) != 1 or before[0].decorators == definition.decorators:
+            return None
+        routed = _route_count(before[0]) or _route_count(definition)
+        return before[0] if routed and before[0].route_free == definition.route_free else None
 
-def _backend_ignores(path: str) -> bool:
-    return in_test_dir(path) or path.endswith((".md", ".mdx", ".markdown", *TS_SUFFIXES))
+
+def _route_count(definition: Definition) -> int:
+    return len(definition.method_free) - len(definition.route_free)
+
+
+def _route_change(before: Definition, after: Definition) -> str:
+    """The methods are named only where the handler serves one route: with more, the change may be to
+    another one than the doc mentions.
+    """
+    if _route_count(before) == _route_count(after) == len(before.routes) == len(after.routes) == 1:
+        ((old_method, old_path),), ((new_method, new_path),) = before.routes, after.routes
+        if old_path == new_path and old_method and new_method and old_method != new_method:
+            return f"route method changed from {old_method} to {new_method}"
+    return "route declaration changed"
 
 
 def _fits(mention: Sequence[str], fragment: Sequence[str], start: int, param: str) -> bool:

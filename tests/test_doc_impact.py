@@ -311,6 +311,102 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+def test_a_changed_route_method_flags_no_doc_that_only_names_the_handler(repo: Path, run: Run) -> None:
+    _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
+    _put(repo, "docs/url.md", "`/api/printers/{id}/test`\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace("@app.post(", "@app.put("))
+    _, out, _ = run()
+    broken, changed = _lines(out)
+    assert broken.startswith("docs/api.md:3: broken: POST /api/printers/{id}/test (")
+    assert changed == (
+        "docs/url.md:1: changed: /api/printers/{id}/test (route method changed from POST to PUT in "
+        "backend/svc/main.py:7)"
+    )
+
+
+HANDLER = (
+    MAIN
+    + """\
+ITEM = "/items"
+
+
+def admin(handler):
+    return handler
+
+
+class Places:
+    @app.patch("/api/places")
+    @admin
+    def update_place(self):
+        return 1
+"""
+)
+PATCHED = '    @app.patch("/api/places")\n'
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "cause"),
+    [
+        (PATCHED, PATCHED.replace("patch", "put"), None),
+        ('patch("/api/places")', 'put("")', "route declaration changed"),
+        ('patch("/api/places")', 'patch("/api/places", dependencies=[])', "route declaration changed"),
+        (PATCHED + "    @admin\n", "    @admin\n" + PATCHED, "route declaration changed"),
+        (PATCHED, PATCHED + PATCHED.replace("patch", "put"), "route declaration changed"),
+        ("def update_place(self)", "def update_place(self, force: bool = False)", "signature changed"),
+    ],
+)
+def test_a_handlers_name_is_listed_unless_only_its_method_changed(
+    repo: Path, run: Run, base: str, head: str, cause: str | None
+) -> None:
+    _put(repo, "backend/svc/main.py", HANDLER)
+    _put(repo, "docs/plan.md", "`Places.update_place` needs an admin.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", HANDLER.replace(base, head))
+    _, out, _ = run()
+    listed = [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    assert [line.partition(" (")[2].partition(" in ")[0] for line in listed] == ([cause] if cause else [])
+
+
+@pytest.mark.parametrize("path", ['""', "ITEM", 'f"{ITEM}/all"'])
+def test_a_method_change_on_a_path_not_written_out_lists_no_name(repo: Path, run: Run, path: str) -> None:
+    text = HANDLER.replace('"/api/places"', path)
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "Extend `Places.update_place` next.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
+    _, out, _ = run()
+    assert not [line for line in _lines(out) if line.startswith("docs/plan.md")]
+
+
+def test_a_handler_with_two_routes_names_no_method(repo: Path, run: Run) -> None:
+    text = HANDLER.replace(PATCHED, '    @app.get("/api/spots")\n' + PATCHED)
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "Call `GET /api/spots`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    assert line.startswith("docs/plan.md:1: changed: GET /api/spots (route declaration changed in ")
+
+
+# Not run as broken impacts alone, which picks no doc by a changed name (#362).
+@pytest.mark.parametrize("head_report", ["scoped"], indirect=True)
+def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run: Run) -> None:
+    text = MAIN.replace(
+        "app = FastAPI()\n",
+        'app = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\nclass Places:\n    @router.patch("/{id}")\n'
+        "    def update_place(self):\n        return 1\n\n\napp.include_router(router)\n",
+    ).replace("import FastAPI", "import APIRouter, FastAPI")
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "`Places` serves `PATCH /places/{id}`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("router.patch", "router.put"))
+    code, out, _ = run("--fail-on-broken")
+    assert any(line.startswith("docs/plan.md:1: broken: PATCH /places/{id} (") for line in _lines(out))
+    assert code == 1
+
+
 AUTH = """\
 from fastapi import APIRouter
 
@@ -354,12 +450,6 @@ OWN = (
     WIRED.replace("app = FastAPI()\n", 'app = FastAPI()\nsecure = APIRouter(prefix="/api/auth")\n')
     + 'app.include_router(library.limited(secure))\n\n\n@app.post("/api/auth/reset")\ndef own_reset():\n    return 1\n'
 )
-PROMOTE = OWN.replace("def own_reset", "def reset") + '\n\n@secure.post("/v2/reset")\ndef reset_v2():\n    return 2\n'
-REBOUND = (
-    "from fastapi import APIRouter, FastAPI\nfrom vendor_auth import library\n\napp = FastAPI()\n"
-    'router = APIRouter(prefix="/api/auth")\n\n\n@router.post("/reset")\ndef reset():\n    return 1\n\n\n'
-    "app.include_router(library.limited(router))\nrouter = APIRouter()\n"
-)
 VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = library.router()\n").replace(
     "library.router(), prefix", "sessions, prefix"
 )
@@ -371,7 +461,7 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
         pytest.param({"main": WIRED}, {"auth": RENAMED}, True, id="renamed"),
         pytest.param({"main": WIRED}, {"auth": GONE}, True, id="removed"),
         pytest.param({"main": CALLED}, {"auth": RENAMED}, True, id="opaque-call"),
-        pytest.param({"main": WIRED}, {"main": LOWER, "auth": RENAMED}, False, id="two-modules-edited"),
+        pytest.param({"main": WIRED}, {"main": LOWER, "auth": RENAMED}, True, id="two-modules-edited"),
         pytest.param(
             {"main": WIRED},
             {
@@ -379,7 +469,7 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
                     'library.router(), prefix="/api/session"', 'library.router(), prefix="/api/auth"'
                 )
             },
-            False,
+            True,
             id="own-prefix-changed-beside-the-unread-include",
         ),
         pytest.param({"main": MOUNTED}, {"auth": RENAMED}, False, id="mount"),
@@ -449,15 +539,9 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
             id="unread-call-arguments-changed",
         ),
         pytest.param(
-            {"main": VARIABLE},
-            {"main": VARIABLE.replace("library.router()", "library.router(reset=True)"), "auth": GONE},
-            False,
-            id="unread-router-built-differently",
-        ),
-        pytest.param(
             {"main": WIRED, "wiring": "FEATURES = [1]\n"},
             {"wiring": "FEATURES = [1, 2]\n", "auth": GONE},
-            False,
+            True,
             id="settings-in-another-file",
         ),
         pytest.param(
@@ -473,20 +557,8 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
         pytest.param(
             {"main": WIRED},
             {"auth": GONE, "../pyproject.toml": '[project]\nname = "x"\n'},
-            False,
+            True,
             id="dependency-file-changed",
-        ),
-        pytest.param(
-            {"main": OWN},
-            {"main": OWN.replace('@app.post("/api/auth/reset")', '@secure.post("/reset")')},
-            False,
-            id="moved-to-another-router",
-        ),
-        pytest.param(
-            {"main": OWN},
-            {"main": OWN.replace('@app.post("/api/auth/reset")', '@library.expose(app, "/api/auth/reset")')},
-            False,
-            id="moved-to-an-unread-decorator",
         ),
         pytest.param(
             {"main": OWN, "auth": GONE},
@@ -496,60 +568,9 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
         ),
         pytest.param(
             {"main": WIRED},
-            {"auth": GONE, "../requirements/base.txt": "vendor-auth>=2\n"},
-            False,
-            id="requirements-folder",
-        ),
-        pytest.param(
-            {"main": WIRED},
-            {"auth": GONE, "../config/auth.yaml": "features: [login, reset]\n"},
-            False,
-            id="settings-in-a-data-file",
-        ),
-        pytest.param(
-            {"main": WIRED},
-            {"auth": GONE, "../plugins/test_runs.py": "RUNS = 1\n"},
-            False,
-            id="module-named-like-a-test",
-        ),
-        pytest.param(
-            {"main": WIRED},
             {"auth": GONE, "../tests/test_auth.py": "AUTH = 1\n", "../web/api.ts": "export {};\n"},
             True,
             id="tests-and-frontend-changed",
-        ),
-        pytest.param(
-            {
-                "main": OWN.replace(
-                    '@app.post("/api/auth/reset")\ndef own_reset', '@app.post("/api/auth/reset")\ndef reset'
-                ),
-                "auth": GONE,
-            },
-            {
-                "main": OWN.replace('@app.post("/api/auth/reset")\ndef own_reset():\n    return 1\n', "")
-                + '\n\n@secure.post("/reset")\ndef reset():\n    return 1\n'
-            },
-            False,
-            id="moved-to-another-router-as-a-new-function",
-        ),
-        pytest.param(
-            {"main": PROMOTE, "auth": GONE},
-            {
-                "main": PROMOTE.replace('@app.post("/api/auth/reset")\ndef reset():\n    return 1\n', "pass\n").replace(
-                    '"/v2/reset"', '"/reset"'
-                )
-            },
-            False,
-            id="promoted-on-a-wrapped-router",
-        ),
-        pytest.param(
-            {"main": REBOUND, "auth": GONE},
-            {
-                "main": REBOUND.replace('@router.post("/reset")\ndef reset():\n    return 1\n\n\n', "")
-                + '\n\n@router.post("/reset")\ndef reset():\n    return 1\n'
-            },
-            False,
-            id="moved-below-a-rebound-router",
         ),
     ],
 )
@@ -576,7 +597,7 @@ def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_
     asked = [git_history.FileChange("M", "backend/svc/auth.py")]
     broken = doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).impacts
     assert [impact.cls for impact in broken] == ["broken"]
-    _put(repo, "backend/settings.yaml", "features: [reset]\n")
+    _put(repo, "backend/svc/moved.py", AUTH)
     assert doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).silent
 
 

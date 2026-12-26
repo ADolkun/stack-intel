@@ -1023,11 +1023,17 @@ class PathResolver:
     """
 
     def __init__(
-        self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, history: RemovedReader = lambda: None
+        self,
+        ctx: ResolutionContext,
+        remotes: RemotesReader = frozenset,
+        history: RemovedReader = lambda: None,
+        moved: Callable[[str, int, str, str], bool] = lambda _doc, _line, _old, _new: False,
     ) -> None:
+        """``moved``: whether history moved the file ``old`` to ``new`` since a doc's line named it."""
         self.ctx = ctx
         self.remotes = remotes
         self.history = history
+        self.moved = moved
         self._ignores: TrackedIgnores | None = None
         self._parents: dict[str, tuple[str, ...]] = {}
         # `(doc, line, path)` of each token that reads as a Go name (`go_import_name`) but stays a
@@ -1524,8 +1530,8 @@ class PathResolver:
         groups = [[expansion] for expansion in literal] + ([patterns] if patterns else [])
         for group in groups:
             found, tries = self._find(cls, bases, group)
+            expansion = group[0] if len(group) == 1 else path
             if found is None:
-                expansion = group[0] if len(group) == 1 else path
                 missed = self._miss(draft, cls, bases, path, expansion, tries)
                 if (
                     missed.status == "missing"
@@ -1535,9 +1541,23 @@ class PathResolver:
                     missed.set("not_checked", why, checked=False)
                 # An earlier command may have made the file (a download, a build output).
                 return None if unchecked_before and missed.status == "missing" else missed
+            if self._moved_under(draft, bases, expansion, found):
+                draft.target = expansion
+                return mark_missing(self.ctx, draft, [expansion], f"moved to {found}")
             if draft.target == path:
                 draft.target = found
         return draft
+
+    def _moved_under(self, draft: Draft, bases: Sequence[str], path: str, found: str) -> bool:
+        """Whether ``found`` is only a tail match of ``path`` and is where ``path`` itself went, into a subfolder:
+        the path as written no longer names it, but for a doc inside the new parent folder, which may write it
+        from there. Another file with that tail may be the one the doc means.
+        """
+        if _is_pattern(path) or not found.endswith("/" + path) or self.resolve_in(bases, path)[0] is not None:
+            return False
+        ending = [p for p in self.ctx.by_basename.get(posixpath.basename(path), ()) if p.endswith("/" + path)]
+        inside = draft.doc.startswith(found[: -len(path)])
+        return ending == [found] and not inside and self.moved(draft.doc, draft.line, path, found)
 
     def _find(self, cls: str, bases: Sequence[str], alternatives: Sequence[str]) -> tuple[str | None, list[str]]:
         """The first of ``alternatives`` found by ``resolve_in``, else, for a
@@ -2063,11 +2083,11 @@ def _page_hit(
 # A hidden route at the mention's path with its method would turn each of these into a pass, and a
 # hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
 # literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
-# as written (`_served_as_written`): that path is known, and `ROUTER_REGISTRATIONS` leave it failing.
+# as written (`_served_as_written`): that path is known, and `_ROUTER_REGISTRATIONS` leave it failing.
 _HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "weak_param", "unmounted"})
 # The gaps that, without `may_mount`, hide router registrations. Any other may hide a mount, which
 # takes a request that a route matches with another method only.
-ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
+_ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
 # What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
 # A route hidden outside the mention's path or its prefix can only win at the last stages of `match`
@@ -2261,7 +2281,7 @@ class RouteResolver:
                 gaps = tuple(
                     (prefix, gap)
                     for prefix, gap in gaps
-                    if gap.get("kind") not in ROUTER_REGISTRATIONS or gap.get("may_mount")
+                    if gap.get("kind") not in _ROUTER_REGISTRATIONS or gap.get("may_mount")
                 )
             if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
                 draft.target, draft.defined_in = None, ()
