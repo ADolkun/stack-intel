@@ -365,6 +365,8 @@ class LiveRoute:
     # A route that is not static lists the places that decide whether it runs: its own registration and each
     # include, along its chain, with the import of the module that holds it when that import is under a branch.
     sites: tuple[MountSite, ...] = ()
+    # The calls this registration runs in, innermost first: (file, line) of each, up to module level.
+    calls: tuple[tuple[str, int], ...] = ()
 
     @property
     def library(self) -> Library | None:

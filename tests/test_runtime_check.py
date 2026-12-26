@@ -5,6 +5,7 @@ checkout that imports a real FastAPI app.
 
 from __future__ import annotations
 
+import inspect
 import io
 import os
 import signal
@@ -14,6 +15,7 @@ import time
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -500,6 +502,387 @@ def test_an_incomplete_analysis_exits_2_and_the_app_is_not_imported(
     assert fix in err
 
 
+LOOPS_AND_BRANCHES = """
+
+import os
+
+from fastapi import APIRouter
+
+optional = APIRouter()
+
+
+def alive() -> str:
+    return ""
+
+
+@optional.get("/optional")
+def extra() -> str:
+    return ""
+
+
+for path in ("/alive", "/alive-too"):
+    app.add_api_route(path, alive)
+
+for name in ("first", "second"):
+
+    @app.get(f"/looped/{name}")
+    def listing() -> str:
+        return ""
+
+
+for _ in (1, 2):
+    app.add_api_route("/twice", alive)
+
+
+if os.environ.get("USE_V2"):
+
+    @app.get("/versioned")
+    def versioned_v2() -> str:
+        return ""
+
+else:
+
+    @app.get("/versioned")
+    def versioned_v1() -> str:
+        return ""
+
+
+if os.environ.get("USE_V2"):
+    app.add_api_route("/same", alive)
+else:
+    app.add_api_route(
+        "/same",
+        alive,
+    )
+
+if os.environ.get("USE_V2"):
+    app.include_router(optional)
+
+for never in ():
+    app.add_api_route("/never", alive)
+"""
+
+
+def append_to_main(repo: Path, text: str) -> None:
+    (repo / "backend" / "service_backend" / "main.py").write_text(MAIN + text, encoding="utf-8")
+    git(repo, "add", "-A")
+
+
+@pytest.mark.parametrize("setting", [[], ["--set", "USE_V2=1"]], ids=["else", "if"])
+def test_routes_registered_in_a_loop_or_a_branch_are_explained(repo: Path, setting: list[str]) -> None:
+    append_to_main(repo, LOOPS_AND_BRANCHES)
+    code, out, err = run_cli(repo, *setting)
+    assert code == 0, out + err
+    assert out.splitlines()[-1].endswith(" 0 unexplained"), out
+    assert "handler_mismatch: 0" in out
+
+
+def test_a_real_difference_beside_a_loop_or_a_branch_is_still_reported(repo: Path) -> None:
+    append_to_main(
+        repo,
+        LOOPS_AND_BRANCHES
+        + """
+exec("app.add_api_route('/hidden', alive)")
+exec("app.add_api_route('/hidden-too', extra)")
+
+if not os.environ.get("USE_V2"):
+
+    @app.get("/removed-in-branch")
+    def removed_in_branch() -> str:
+        return ""
+
+    app.router.routes.pop()
+
+for path in ("/removed-in-loop",):
+    app.add_api_route(path, extra)
+    app.router.routes.pop()
+""",
+    )
+    code, out, err = run_cli(repo)
+    assert code == 1, out + err
+    open_rows = [line.removeprefix("  ! ") for line in out.splitlines() if line.startswith("  ! ")]
+    lost = [row for row in open_rows if row.endswith("then taken out of its router")]
+    assert [row.partition(":")[0] for row in lost] == ["/removed-in-branch", "/removed-in-loop"], out
+    assert [row for row in open_rows if row not in lost] == [
+        "GET /hidden",
+        "GET /hidden-too",
+        "GET /removed-in-branch",
+        "GET <unresolved: path> #2",
+    ], out
+
+
+LOOPED = """
+
+from fastapi import APIRouter
+
+sub = APIRouter()
+
+
+def alive() -> str:
+    return ""
+
+
+"""
+IN_A_LOOP = 'for path in ("/a", "/b"):\n    sub.add_api_route(path, alive)\n'
+ON_THE_APP = 'for path in ("/a", "/b"):\n    app.add_api_route(path, alive)\n'
+# Each app has one real difference beside a loop or a branch. The two router models count it differently
+# (FastAPI up to 0.136 copies the routes of an include, so more of them move or go), so each names a row.
+REAL_DIFFERENCES = {
+    "one of two includes lost": (
+        IN_A_LOOP + 'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n'
+        "app.router.routes.pop()\n"
+    ),
+    "one route of the loop lost": ON_THE_APP + "app.router.routes.pop()\n",
+    "an include the analysis missed": (
+        IN_A_LOOP + "app.include_router(sub)\n\ndef plugins():\n    return [sub]\n\n"
+        'for found in plugins():\n    app.include_router(found, prefix="/admin")\n'
+    ),
+    "a second include at the same path": (
+        IN_A_LOOP + "app.include_router(sub)\nfor found in [sub] * 1:\n    app.include_router(found)\n"
+    ),
+    "a prefix that only extends the analyzed one": (
+        IN_A_LOOP + 'PREFIXES = {"x": "/api-internal"}\napp.include_router(sub, prefix="/api")\n'
+        "exec(\"app.include_router(sub, prefix=PREFIXES['x'])\")\n"
+    ),
+    "the order changed": (
+        '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n'
+        + ON_THE_APP
+        + "app.router.routes.reverse()\n"
+    ),
+    "the tracer put aside while a branch registers": (
+        "import sys\nold = sys.gettrace()\nsys.settrace(None)\nif not sys.flags.optimize:\n"
+        '    app.add_api_route("/gone", alive)\n    app.router.routes.pop()\nsys.settrace(old)\n'
+    ),
+    "a mount before the loop on the router": (
+        "from starlette.staticfiles import StaticFiles\n"
+        'sub.mount("/files", StaticFiles(directory=".", check_dir=False))\n'
+        + IN_A_LOOP
+        + "app.include_router(sub)\nexec(\"app.add_api_route('/hidden', alive)\")\n"
+    ),
+}
+
+
+EXPECTED = {
+    "one of two includes lost": "then taken out of its router",
+    "one route of the loop lost": "then taken out of its router",
+    "an include the analysis missed": "! GET /admin/a",
+    "a second include at the same path": "! GET /a #2",
+    "a prefix that only extends the analyzed one": "! GET /api-internal/a",
+    "the order changed": "! GET /b: not served in the order",
+    "the tracer put aside while a branch registers": "! GET /gone",
+    "a mount before the loop on the router": "! GET /hidden",
+    "a call through a helper a branch also uses": "! GET /secret",
+    "a catch-all moved behind another loop": "GET /b: not served in the order",
+    "two uses of a helper swapped": "GET /c: not served in the order",
+    "an unseen include of one of two routers of a helper": "! GET /health #2",
+    "a method taken off one route of a loop": "registers POST",
+    "a method taken off one include of a loop": "registers POST",
+    "one loop's routes sorted": "in another order than its router added them",
+    "two includes of one loop swapped": "in another order than its router added them",
+    "a route of a call over several lines moved": "in another order than its router added them",
+    "an include of a nested router moved": "in another order than its router added them",
+}
+REAL_DIFFERENCES |= {
+    "a call through a helper a branch also uses": (
+        "def proxy(path):\n    app.add_api_route(path, alive)\n\n"
+        'for path in ("/a", "/b"):\n    proxy(path)\n'
+        'if os.environ.get("DEBUG"):\n    for path in ("/debug",):\n        proxy(path)\n'
+        'HOOKS = {"p": proxy}\nHOOKS["p"]("/secret")\n'
+    ),
+    "a catch-all moved behind another loop": (
+        "def anything(name: str) -> str:\n    return name\n\n"
+        'for path in ("/{name}",):\n    app.add_api_route(path, anything)\n'
+        + ON_THE_APP
+        + "app.router.routes.reverse()\n"
+    ),
+    "two uses of a helper swapped": (
+        "def add(path):\n    app.add_api_route(path, alive)\n\n"
+        'for path in ("/a",):\n    add(path)\n'
+        '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n'
+        'for path in ("/c",):\n    add(path)\n'
+        "routes = app.router.routes\nroutes[-3], routes[-1] = routes[-1], routes[-3]\n"
+    ),
+    "an unseen include of one of two routers of a helper": (
+        "def register(target):\n"
+        '    for path in ("/health",):\n        target.add_api_route(path, alive)\n\n'
+        "public, internal = APIRouter(), APIRouter()\nregister(public)\nregister(internal)\n"
+        "app.include_router(public)\nfor found in [public] * 1:\n    app.include_router(found)\n"
+        'app.include_router(internal, prefix="/internal")\n'
+    ),
+    "a method taken off one route of a loop": (
+        'for path in ("/a", "/b"):\n    app.add_api_route(path, alive, methods=["GET", "POST"])\n'
+        'app.router.routes[-1].methods.discard("POST")\n'
+    ),
+    "a method taken off one include of a loop": (
+        'for path in ("/a", "/b"):\n    sub.add_api_route(path, alive, methods=["GET", "POST"])\n'
+        'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n'
+        # The copy of the second include on the copying model, the one route both includes read on the other.
+        "last = app.router.routes[-1]\n"
+        '(last if hasattr(last, "methods") else sub.routes[-1]).methods.discard("POST")\n'
+    ),
+    "one loop's routes sorted": (
+        "def other(kind: str) -> str:\n    return kind\n\n"
+        'for name in ("users",):\n    sub.add_api_route("/{kind}/list", other)\n'
+        '    sub.add_api_route(f"/{name}/list", alive)\n'
+        'sub.routes.sort(key=lambda route: "{" in route.path)\napp.include_router(sub)\n'
+    ),
+    "two includes of one loop swapped": (
+        IN_A_LOOP + 'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n'
+        "app.router.routes[-2:] = app.router.routes[:-3:-1]\n"
+    ),
+    # The call starts on another line than the one its frame reports, as a decorator does before Python 3.11.
+    "a route of a call over several lines moved": (
+        "def other(kind: str) -> str:\n    return kind\n\n"
+        'for name in ("users",):\n'
+        '    (\n        app.router\n        .add_api_route("/{kind}/list", other)\n    )\n'
+        '    app.add_api_route(f"/{name}/list", alive)\n'
+        "routes = app.router.routes\nroutes[-2], routes[-1] = routes[-1], routes[-2]\n"
+    ),
+    "an include of a nested router moved": (
+        "def other(kind: str) -> str:\n    return kind\n\n"
+        "late, outer = APIRouter(), APIRouter()\n"
+        'for name in ("users",):\n    sub.add_api_route("/{kind}/list", other)\n'
+        '    late.add_api_route(f"/{name}/list", alive)\n'
+        "outer.include_router(sub)\napp.include_router(outer)\napp.include_router(late)\n"
+        "app.router.routes[-2:] = app.router.routes[:-3:-1]\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(REAL_DIFFERENCES))
+def test_a_loop_or_a_branch_does_not_hide_a_difference(repo: Path, name: str) -> None:
+    append_to_main(repo, "import os\n" + LOOPED + REAL_DIFFERENCES[name])
+    code, out, err = run_cli(repo)
+    assert code == 1, out + err
+    assert any(line.startswith("  ! ") and EXPECTED[name] in line for line in out.splitlines()), out
+
+
+def frames(repo: Path, *calls: tuple[str, int]) -> Any:
+    """A stack as Python 3.10 shows it, from (code name, current line), innermost first."""
+    frame = None
+    for name, line in reversed(calls):
+        flags = 0 if name == "<module>" else inspect.CO_OPTIMIZED
+        code = SimpleNamespace(co_filename=str(repo / "main.py"), co_name=name, co_flags=flags)
+        frame = SimpleNamespace(f_code=code, f_lineno=line, f_lasti=0, f_back=frame)
+    return frame
+
+
+@pytest.mark.parametrize(
+    ("calls", "stack"),
+    [
+        ([("<listcomp>", 5), ("<module>", 4)], [(5, True)]),
+        ([("<listcomp>", 5), ("<listcomp>", 4), ("<module>", 3)], [(5, True)]),
+        ([("<dictcomp>", 5), ("build", 4), ("<module>", 8)], [(5, False), (8, True)]),
+        ([("register", 2), ("<setcomp>", 7), ("<module>", 6)], [(2, False), (7, True)]),
+    ],
+    ids=["registers", "nested", "in a function", "calls a helper"],
+)
+def test_a_comprehension_frame_is_no_call_of_its_own(
+    tmp_path: Path, calls: list[tuple[str, int]], stack: list[tuple[int, bool]]
+) -> None:
+    root = tmp_path.resolve()
+    made = fastapi_oracle._Watched(root, []).registration(frames(root, *calls), "/a")
+    assert [(found.start, found.module) for found in made.stack] == stack
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        IN_A_LOOP + 'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n',
+        (
+            "def register(target):\n"
+            '    for path in ("/a", "/b"):\n        target.add_api_route(path, alive)\n\n'
+            "register(app)\nregister(sub)\n"
+            'app.include_router(sub, prefix="/sub")\n'
+        ),
+        '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n' + ON_THE_APP,
+        (
+            "def add(path):\n    app.add_api_route(path, alive)\n\n"
+            'for path in ("/a", "/b"):\n    add(path)\n'
+            '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n'
+            'for path in ("/c", "/d"):\n    add(path)\n'
+        ),
+        (
+            "def add(path):\n    app.add_api_route(path, alive)\n\n"
+            'add("/one")\nfor path in ("/a", "/b"):\n    add(path)\n'
+        ),
+        (
+            "def add(path):\n    app.add_api_route(path, alive)\n\n"
+            'add("/one")\nif os.environ.get("DEBUG"):\n    add("/debug")\n'
+        ),
+        (
+            'for path in ("/a", "/b"):\n'
+            '    app.add_api_route(path, alive)\n    app.add_api_route(path, alive, methods=["POST"])\n'
+        ),
+        (
+            "import threading\nworker = threading.Thread(target=alive)\nworker.start()\nworker.join()\n"
+            'if os.environ.get("DEBUG"):\n    app.add_api_route("/debug", alive)\n'
+        ),
+        (
+            "from starlette.staticfiles import StaticFiles\n"
+            'sub.mount("/files", StaticFiles(directory=".", check_dir=False))\n'
+            + IN_A_LOOP
+            + "app.include_router(sub)\n"
+        ),
+    ],
+    ids=[
+        "a router included twice",
+        "a helper called twice",
+        "a catch-all before the loop",
+        "a helper used in two loops around a catch-all",
+        "a helper called plainly and in a loop",
+        "a helper also called under an untaken branch",
+        "two registrations in one loop",
+        "a thread started before an untaken branch",
+        "a mount before the loop on the router",
+    ],
+)
+def test_loops_shared_by_routers_and_helpers_are_explained(repo: Path, body: str) -> None:
+    append_to_main(repo, "import os\n" + LOOPED + body)
+    code, out, err = run_cli(repo)
+    assert code == 0, out + err
+
+
+LOOPED_MODULE = """\
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+def alive() -> str:
+    return ""
+
+
+for path in ("/a", "/b"):
+    router.add_api_route(path, alive)
+
+
+class Extra:
+    for path in ("/c", "/d"):
+        router.add_api_route(path, alive)
+"""
+
+
+def test_a_loop_in_a_module_a_factory_imports_is_explained(repo: Path) -> None:
+    (repo / "backend" / "service_backend" / "looped.py").write_text(LOOPED_MODULE, encoding="utf-8")
+    append_to_main(
+        repo,
+        """
+
+def mount() -> None:
+    from service_backend.looped import router as looped
+
+    app.include_router(looped)
+
+
+mount()
+""",
+    )
+    code, out, err = run_cli(repo)
+    assert code == 0, out + err
+    assert "route_missing: 4 (4 explained)" in out
+
+
 ENDPOINTS_WITH_NO_DEF = """\
 import functools
 
@@ -558,12 +941,14 @@ def test_set_and_env_file_reach_the_app_before_it_is_imported(repo: Path, tmp_pa
     main.write_text("import os\n" + gated, encoding="utf-8")
     git(repo, "add", "-A")
     code, out, _ = run_cli(repo)
-    assert code == 1
-    assert "route_extra: 1" in out
-    assert run_cli(repo, "--set", "EXTRA_ROUTES=1")[0] == 0
+    assert code == 0
+    assert "route_extra: 1 (1 explained)" in out
     env_file = tmp_path / "app.env"
     env_file.write_text("# comment\nEXTRA_ROUTES=1\n", encoding="utf-8")
-    assert run_cli(repo, "--env-file", str(env_file))[0] == 0
+    for arguments in (("--set", "EXTRA_ROUTES=1"), ("--env-file", str(env_file))):
+        code, out, _ = run_cli(repo, *arguments)
+        assert code == 0
+        assert "3 runtime routes, 3 analyzed" in out
 
 
 def test_an_app_that_does_not_import_exits_2_with_its_error(repo: Path) -> None:
@@ -637,9 +1022,9 @@ def test_the_app_is_imported_with_a_clean_environment(repo: Path, monkeypatch: p
     )
     git(repo, "add", "-A")
     code, out, _ = run_cli(repo)
-    assert code == 1
+    assert code == 0
     assert "2 runtime routes, 3 analyzed" in out
-    assert "  ! GET /ambient" in out
+    assert "    ~ GET /ambient" in out
 
 
 LEFTOVERS = """\
