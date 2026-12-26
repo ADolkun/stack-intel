@@ -18,10 +18,13 @@ const UNREAD = Object.freeze({ unread: true });
 // level, so this is far above what a person writes.
 const MAX_CIRCLE_ROUNDS = 256;
 
-// What Origins follows: a key path this long and helper calls this deep, past which `a = a.next` only repeats itself.
+// What Origins follows: a key path this long and helper calls this deep, past which `a = a.next` only repeats itself,
+// and this many paths under one value. A walker that calls itself on many members has that many to the power of the
+// path's length; what is past the limit is not traced back, so a write there leaves the value as it was set.
 const ANY = "*";
 const MAX_PATH = 8;
 const MAX_CALLS = 3;
+const MAX_PATHS = 64;
 // Array methods that give an element, those that give another array of the same elements, and those that hand each
 // element to their callback, by the position of the parameter that gets it.
 const ELEMENT_OF = new Set(["at", "find", "findLast", "get", "pop", "shift"]);
@@ -103,8 +106,12 @@ class Origins {
     this.ts = writes.ts;
     this.found = new Map(); // state -> what it may be, once it is whole
     this.ids = new Map(); // node -> a number that stands for it
+    this.paths = new Map(); // node -> the states of it, MAX_PATHS at most
     this.callees = new Map(); // source file -> ByKey: its calls by what they call
     this.givers = new Map(); // parameter -> what gives it its values
+    this.callers = new Map(); // name -> by function, the calls made under it and the callbacks it is given to
+    this.assigned = new Map(); // member name -> by object literal, what is written to the literal's member
+    this.thisWrites = new Map(); // member name -> by class, what `this.name = …` gives there
     this.held = null; // function -> the calls of an element that may run it
     this.pushed = null; // array name -> the calls that add to it
     this.added = new WeakMap(); // declaration -> addedTo of it
@@ -150,10 +157,18 @@ class Origins {
     const known = this.found.get(key);
     if (known) return this.join(frame, known);
     const open = walk.open.get(key);
-    if (!open) return this.openState(walk, next, key);
+    if (!open) return this.admits(next.node, key) ? this.openState(walk, next, key) : undefined;
     // One already closed, while calls of elements are being read, has its set; an open one is of this group.
     if (open.closed) return this.join(frame, open.out);
     frame.low = Math.min(frame.low, open.at);
+  }
+
+  admits(node, key) {
+    let keys = this.paths.get(node);
+    if (!keys) this.paths.set(node, (keys = new Set()));
+    if (!keys.has(key) && keys.size >= MAX_PATHS) return false;
+    keys.add(key);
+    return true;
   }
 
   // Adds `found` to the set of `frame`, which takes it as it is where it has none of its own: thousands of writes on
@@ -199,7 +214,10 @@ class Origins {
     const e = unwrap(ts, node);
     const branches = objectSources(ts, e);
     if (branches.length > 1 || branches[0] !== e) return branches.map((each) => ({ node: each, path, call }));
-    if (ts.isObjectLiteralExpression(e)) return path.length > 0 ? this.inLiteral(e, path, call) : this.madeAnew(e, call) ? [] : [{ found: e }];
+    if (ts.isObjectLiteralExpression(e)) {
+      if (path.length === 0) return this.madeAnew(e, call) ? [] : [{ found: e }];
+      return [...(await this.inLiteral(e, path, call)), ...(await this.assignedInto(e, path, call))];
+    }
     if (ts.isArrayLiteralExpression(e)) return path.length === 0 ? [] : this.inArray(e, path, call);
     if (ts.isFunctionLike(e)) return path.length === 0 ? [{ found: e }] : [];
     if (ts.isIdentifier(e)) return this.ofName(e, path, call);
@@ -224,7 +242,8 @@ class Origins {
     return false;
   }
 
-  inLiteral(literal, [key, ...path], call) {
+  // Read from the last member back, to the first that certainly gives the key: it replaces every one before it.
+  async inLiteral(literal, [key, ...path], call) {
     const ts = this.ts;
     const out = [];
     for (const p of this.membersNamed(literal, key)) {
@@ -233,23 +252,77 @@ class Origins {
       else if (ts.isShorthandPropertyAssignment(p)) out.push({ node: p.name, path, call });
       else if (ts.isMethodDeclaration(p) && path.length === 0) out.push({ found: p });
       else if (ts.isGetAccessor(p) && p.body) out.push(...this.a.returnsOf(p).map((each) => ({ node: each, path, call })));
+      if (key !== ANY && (ts.isSpreadAssignment(p) ? await this.surelyHas(p.expression, key, call) : p.name && nameText(ts, p.name) === key)) break;
     }
     return out;
   }
 
-  // The members of `literal` that may give `key`: those of that name, and each spread and unreadable name.
+  // The members of `literal` that may give `key`, last first: those of that name, each spread and unreadable name.
   membersNamed(literal, key) {
-    if (key === ANY) return literal.properties;
+    if (key === ANY) {
+      const all = [...literal.properties];
+      all.reverse();
+      return all;
+    }
     let found = this.members.get(literal);
     if (!found) {
       this.members.set(literal, (found = { named: new Map(), other: [] }));
-      for (const p of literal.properties) {
+      literal.properties.forEach((p, at) => {
         const name = p.name && nameText(this.ts, p.name);
-        if (name === null || name === undefined) found.other.push(p);
-        else fileUnder(found.named, name, p);
+        if (name === null || name === undefined) found.other.push(at);
+        else fileUnder(found.named, name, at);
+      });
+    }
+    return [...(found.named.get(key) || []), ...found.other].sort((x, y) => y - x).map((at) => literal.properties[at]);
+  }
+
+  // Whether every value `expr` may be has member `key` for certain: an object written out, the constant or argument
+  // that holds one, or `Object.assign` of one.
+  async surelyHas(expr, key, call, seen = new Set()) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    // `on && {…}` gives nothing where `on` is false.
+    if (seen.has(e) || (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)) return false;
+    seen.add(e);
+    const allHave = async (values) => {
+      for (const value of values) if (!(await this.surelyHas(value, key, call, seen))) return false;
+      return values.length > 0;
+    };
+    const branches = objectSources(ts, e);
+    if (branches.length > 1 || branches[0] !== e) return allHave(branches);
+    const oneHas = async (values, under) => {
+      for (const value of values) if (await this.surelyHas(value, key, under, seen)) return true;
+      return false;
+    };
+    if (ts.isObjectLiteralExpression(e)) {
+      const named = e.properties.some((p) => p.name && nameText(ts, p.name) === key);
+      return named || (await oneHas(e.properties.filter((p) => ts.isSpreadAssignment(p)).map((p) => p.expression), call));
+    }
+    if (ts.isCallExpression(e)) return calledMember(ts, e) === "Object.assign" && (await oneHas(e.arguments, call));
+    const [d] = ts.isIdentifier(e) ? await this.a.declsOf(e) : [];
+    if (!d) return false;
+    if (ts.isExportAssignment(d)) return oneHas([d.expression], null);
+    if (this.a.isConstDeclaration(d)) return Boolean(d.initializer) && ts.isIdentifier(d.name) && (await oneHas([d.initializer], null));
+    for (let c = call; ts.isParameter(d) && c; c = c.outer) {
+      const argument = c.fn === d.parent && c.at.arguments[this.writes.positional(c.fn).indexOf(d)];
+      if (argument) return oneHas([argument], c.outer);
+    }
+    return false;
+  }
+
+  // What `o.key = …` puts into the literal's member, under whatever name the write has for the literal.
+  async assignedInto(literal, [key, ...path], call) {
+    if (key === ANY) return [];
+    let found = this.assigned.get(key);
+    if (!found) {
+      this.assigned.set(key, (found = new Map()));
+      const sites = this.writes.sitesNamed(key).filter((write) => write.value);
+      await this.writes.prefetch(sites);
+      for (const write of sites) {
+        for (const holder of await this.writes.holdersOf(write.object)) fileUnder(found, holder, write.value);
       }
     }
-    return [...(found.named.get(key) || []), ...found.other];
+    return (found.get(literal) || []).map((node) => ({ node, path, call }));
   }
 
   inArray(array, [key, ...path], call) {
@@ -272,7 +345,7 @@ class Origins {
     const out = [];
     for (const holder of await this.writes.holdersOf(expr)) {
       if (holder === UNREAD || holder.package || !this.ts.isObjectLiteralExpression(holder)) continue;
-      out.push(...(path.length === 0 ? [{ found: holder }] : this.inLiteral(holder, path, null)));
+      out.push(...(path.length === 0 ? [{ found: holder }] : await this.inLiteral(holder, path, null)));
     }
     return out;
   }
@@ -297,7 +370,7 @@ class Origins {
     if (key === undefined) return [];
     const out = [];
     for (const holder of await this.writes.exportsOf(sf)) {
-      if (holder !== UNREAD && this.ts.isObjectLiteralExpression(holder)) out.push(...this.inLiteral(holder, [key, ...path], null));
+      if (holder !== UNREAD && this.ts.isObjectLiteralExpression(holder)) out.push(...(await this.inLiteral(holder, [key, ...path], null)));
     }
     const symbol = await this.a.checker.getSymbolAtLocation(sf);
     const module = symbol && (await this.a.asModule(symbol));
@@ -314,14 +387,21 @@ class Origins {
     if (d.initializer) give(d.initializer);
     const loop = d.parent.parent;
     if (loop && ts.isForOfStatement(loop) && loop.initializer === d.parent) give(loop.expression, [ANY, ...path]);
-    if (ts.isCatchClause(d.parent)) {
-      walkNodes(ts, d.parent.parent.tryBlock, (n) => {
-        if (ts.isThrowStatement(n) && n.expression) give(n.expression);
-        return true;
-      });
-    }
+    for (const thrown of this.thrownTo(d)) give(thrown);
     for (const assigned of await this.a.assignmentsOf(d)) if (assigned.value) give(assigned.value);
     if (path.length > 0) for (const added of await this.addedTo(d)) give(added, path.slice(1));
+    return out;
+  }
+
+  // What the `try` of the clause that declares `d` throws.
+  thrownTo(d) {
+    const ts = this.ts;
+    const out = [];
+    if (!ts.isCatchClause(d.parent)) return out;
+    walkNodes(ts, d.parent.parent.tryBlock, (n) => {
+      if (ts.isThrowStatement(n) && n.expression) out.push(n.expression);
+      return true;
+    });
     return out;
   }
 
@@ -374,7 +454,7 @@ class Origins {
     }
     const under = [...keys, ...path];
     if (ts.isParameter(d)) return [...out, ...(await this.ofParameter(d, under, call))];
-    if (d.initializer) out.push({ node: d.initializer, path: under, call });
+    for (const node of [...(d.initializer ? [d.initializer] : []), ...this.thrownTo(d)]) out.push({ node, path: under, call });
     const loop = d.parent.parent;
     if (loop && ts.isForOfStatement(loop) && loop.initializer === d.parent) out.push({ node: loop.expression, path: [ANY, ...under], call });
     return out;
@@ -388,10 +468,11 @@ class Origins {
     if (at < 0) return out;
     const rest = Boolean(param.dotDotDotToken);
     if (rest && path.length === 0) return out;
-    // Argument `index` of `from`, as the parameter gets it.
+    // Argument `index` of `from`, as the parameter gets it; of a rest, the one its key picks, or any from there on.
     const give = (from, index, outer) => {
       const list = from.arguments || [];
-      for (const argument of rest ? list.slice(index) : list.slice(index, index + 1)) {
+      const start = rest && /^\d+$/.test(path[0]) ? index + Number(path[0]) : index;
+      for (const argument of rest && path[0] === ANY ? list.slice(index) : list.slice(start, start + 1)) {
         out.push({ node: ts.isSpreadElement(argument) ? argument.expression : argument, path: rest ? path.slice(1) : path, call: outer });
       }
     };
@@ -402,15 +483,15 @@ class Origins {
     }
     for (const giver of await this.giversOf(param, at)) {
       if (giver.over) out.push({ node: giver.over, path: [ANY, ...path], call: null });
-      else give(giver.call, at, null);
+      else give(giver.call, at + (giver.shift || 0), null);
     }
     // The names the states read next are asked for together.
     await this.writes.prefetch(out.map(({ node }) => ({ object: node })));
     return out;
   }
 
-  // What gives `param`, at position `at`, its values: { call } that runs its function, or { over }, the array whose
-  // elements a callback's parameter gets.
+  // What gives `param`, at position `at`, its values: { call, shift } that runs its function, `shift` arguments in,
+  // or { over }, the array whose elements a callback's parameter gets.
   async giversOf(param, at) {
     let out = this.givers.get(param);
     if (out) return out;
@@ -420,23 +501,54 @@ class Origins {
     let site = fn;
     while (isTransparent(ts, site.parent)) site = site.parent;
     const parent = site.parent;
-    const callbacks = [];
     if (parent && ts.isCallExpression(parent)) {
       if (parent.expression === site) out.push({ call: parent });
-      else callbacks.push(...this.callbackOf(parent, site));
+      else out.push(...this.callbackOf(parent, site).filter((callback) => callback.at === at));
     }
     for (const name of await this.namesOf(fn)) {
-      // A name says which calls to ask; what each runs says whether it is one.
-      const named = this.callsNamed(name);
-      await this.a.checker.prefetchSymbols(named.map(({ call }) => this.a.calleeName(call.expression)).filter(Boolean));
-      for (const { call } of named) {
-        if ((await this.writes.parametersOf({ call, index: at })).includes(param)) out.push({ call });
+      for (const giver of (await this.callersUnder(name)).get(fn) || []) {
+        if (giver.over ? giver.at === at : !giver.call.arguments?.slice(0, at + giver.shift).some((a) => ts.isSpreadElement(a))) out.push(giver);
       }
-      for (const { call, index } of this.writes.argumentsNamed(name)) callbacks.push(...this.callbackOf(call, call.arguments[index]));
     }
-    out.push(...callbacks.filter((callback) => callback.at === at));
     for (const call of (await this.heldCalls()).get(fn) || []) out.push({ call });
     if (this.held !== "reading") this.givers.set(param, out);
+    return out;
+  }
+
+  // By function, the calls made under `name` that run it and the callbacks it is given to as `name`. A name says which
+  // calls to ask; what each names says which function it is. Each call is asked once, however many share the name.
+  async callersUnder(name) {
+    let out = this.callers.get(name);
+    if (out) return out;
+    out = new Map();
+    const named = this.callsNamed(name);
+    await this.a.checker.prefetchSymbols(named.map(({ callee }) => this.a.calleeName(callee)).filter(Boolean));
+    for (const { call, callee, shift } of named) {
+      for (const fn of await this.functionsAs(callee)) fileUnder(out, fn, { call, shift });
+    }
+    const passed = this.writes.argumentsNamed(name).map(({ call, index }) => ({ argument: call.arguments[index], callbacks: this.callbackOf(call, call.arguments[index]) }));
+    const callbacks = passed.filter((each) => each.callbacks.length > 0);
+    await this.a.checker.prefetchSymbols(callbacks.map(({ argument }) => this.a.calleeName(argument)).filter(Boolean));
+    for (const each of callbacks) {
+      for (const fn of await this.functionsAs(each.argument)) for (const callback of each.callbacks) fileUnder(out, fn, callback);
+    }
+    this.callers.set(name, out);
+    return out;
+  }
+
+  // The functions `expr` names, through the constants and members that hold one under another name.
+  async functionsAs(expr) {
+    const ts = this.ts;
+    const out = [];
+    const seen = new Set();
+    for (let e = unwrap(ts, expr); e && !seen.has(e); ) {
+      seen.add(e);
+      out.push(...(await this.writes.functionsCalled(e)));
+      const name = this.a.calleeName(e);
+      const [d] = name ? await this.a.declsOf(name) : [];
+      const held = d && (ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d)) ? d.initializer : null;
+      e = held && unwrap(ts, held);
+    }
     return out;
   }
 
@@ -468,7 +580,15 @@ class Origins {
   callsNamed(name) {
     return this.writes.entriesNamed(this.callees, name, (sf, filed) => {
       const facts = this.a.fileFacts(sf);
-      for (const call of [...facts.calls, ...facts.constructions]) for (const leaf of this.writes.leavesOf(call.expression)) filed.add(leaf, { call });
+      const add = (callee, call, shift) => {
+        for (const leaf of this.writes.leavesOf(callee)) filed.add(leaf, { call, callee, shift });
+      };
+      for (const call of [...facts.calls, ...facts.constructions]) {
+        const callee = unwrap(this.ts, call.expression);
+        add(callee, call, 0);
+        // `f.call(thisArg, x)` hands `x` to the first parameter of `f`.
+        if (this.ts.isPropertyAccessExpression(callee) && callee.name.text === "call") add(callee.expression, call, 1);
+      }
     });
   }
 
@@ -510,26 +630,38 @@ class Origins {
     if (path.length === 0 || !cls || !this.ts.isClassLike(cls)) return [];
     const { subclasses } = await this.a.classIndex();
     const extended = cls.heritageClauses?.find((clause) => clause.token === this.ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
-    const family = new Set([cls, ...((extended && (await this.writes.classChain(extended))) || [])]);
+    const family = new Set([cls]);
     for (const each of family) for (const sub of subclasses.get(each) || []) family.add(sub);
-    return this.ofClasses([...family], path, call);
+    const bases = (extended && (await this.writes.classChain(extended))) || [];
+    return this.ofClasses([...family, ...bases], path, call);
   }
 
-  // What the fields of `classes` hold under the first key of `path`: their first values and each `this.key = …`.
+  // What the fields of `classes` hold under the first key of `path`: their first values, constructor parameters that
+  // declare one and each `this.key = …`.
   ofClasses(classes, [key, ...path], call) {
     const ts = this.ts;
     const out = [];
+    const writes = this.writtenOnThis(key);
     for (const cls of classes || []) {
       for (const member of cls.members) {
         if (ts.isPropertyDeclaration(member) && member.initializer && (key === ANY || memberNameText(ts, member.name) === key)) out.push({ node: member.initializer, path, call });
+        if (!ts.isConstructorDeclaration(member)) continue;
+        for (const p of member.parameters) if (p.modifiers && nameText(ts, p.name) === key) out.push({ node: p, path, call, decl: true });
       }
-    }
-    for (const write of this.writes.sitesNamed(key)) {
-      const object = unwrap(ts, write.object);
-      if (!write.value || object.kind !== ts.SyntaxKind.ThisKeyword) continue;
-      if ((classes || []).includes(this.a.thisContainer(object)?.parent)) out.push({ node: write.value, path, call });
+      for (const node of writes.get(cls) || []) out.push({ node, path, call });
     }
     return out;
+  }
+
+  writtenOnThis(key) {
+    let found = this.thisWrites.get(key);
+    if (found) return found;
+    this.thisWrites.set(key, (found = new Map()));
+    for (const write of this.writes.sitesNamed(key)) {
+      const object = unwrap(this.ts, write.object);
+      if (write.value && object.kind === this.ts.SyntaxKind.ThisKeyword) fileUnder(found, this.a.thisContainer(object)?.parent, write.value);
+    }
+    return found;
   }
 
   // What a call gives: what a helper returns, or what the built-in methods of objects and arrays hand back.
@@ -537,11 +669,13 @@ class Origins {
     const ts = this.ts;
     const callee = unwrap(ts, e.expression);
     const helper = ts.isFunctionLike(callee) ? callee : await this.a.helperNamed(e);
-    if (helper) {
-      let depth = 0;
-      for (let c = call; c; c = c.outer) depth += 1;
-      const into = depth < MAX_CALLS ? { at: e, fn: helper, outer: call } : null;
-      return this.a.returnsOf(helper).map((each) => ({ node: each, path, call: into }));
+    if (helper) return this.returned(helper, e, path, call);
+    // `make(a)(b)` runs what `make` returns.
+    const factory = ts.isCallExpression(callee) && (await this.a.helperNamed(callee));
+    if (factory) {
+      const outer = { at: callee, fn: factory, outer: call };
+      const made = this.a.returnsOf(factory).map((each) => unwrap(ts, each)).filter((each) => ts.isFunctionLike(each));
+      return made.flatMap((fn) => this.returned(fn, e, path, outer));
     }
     if (this.writes.isLoad(e)) {
       const module = await this.a.moduleOf(e, 0);
@@ -550,7 +684,28 @@ class Origins {
     return this.ofBuiltin(e, path, call);
   }
 
-  ofBuiltin(e, path, call) {
+  // The states of what `fn`, run by `at`, returns: its parameters take that call's arguments.
+  returned(fn, at, path, call) {
+    let depth = 0;
+    for (let c = call; c; c = c.outer) depth += 1;
+    const into = depth < MAX_CALLS ? { at, fn, outer: call } : null;
+    return this.a.returnsOf(fn).map((each) => ({ node: each, path, call: into }));
+  }
+
+  // The arguments of `Object.assign` from the last back, to the first that certainly gives the key: its target alone
+  // where no key is read.
+  async assignArguments(e, path, call) {
+    if (path.length === 0) return e.arguments.slice(0, 1);
+    const out = [];
+    for (let i = e.arguments.length - 1; i >= 0; i--) {
+      const argument = e.arguments[i];
+      out.push(argument);
+      if (path[0] !== ANY && (await this.surelyHas(argument, path[0], call))) break;
+    }
+    return out;
+  }
+
+  async ofBuiltin(e, path, call) {
     const ts = this.ts;
     const [first] = e.arguments;
     const from = (node, under) => ({ node, path: under, call });
@@ -559,7 +714,7 @@ class Origins {
     // `entries[i][1]` is a member of the object.
     if (member === "Object.entries") return first && path.length > 1 ? [from(first, [ANY, ...path.slice(2)])] : [];
     // `Object.assign` gives its target, which holds what the sources hold.
-    if (member === "Object.assign") return e.arguments.slice(0, path.length > 0 ? undefined : 1).map((each) => from(each, path));
+    if (member === "Object.assign") return (await this.assignArguments(e, path, call)).map((each) => from(each, path));
     if (member === "Array.from") return first && path.length > 0 ? [from(first, path)] : [];
     const callee = unwrap(ts, e.expression);
     if (!ts.isPropertyAccessExpression(callee)) return [];
@@ -1913,13 +2068,36 @@ class MemberWrites {
     const literal = (e) => (e && (ts.isStringLiteralLike(unwrap(ts, e)) || ts.isNumericLiteral(unwrap(ts, e))) ? unwrap(ts, e).text : null);
     if (literal(expr) !== null) return [literal(expr)];
     const e = unwrap(ts, expr);
+    // Read from declarations alone, here and below: evaluating a key reads writes, which the caller may be indexing.
+    if (ts.isPropertyAccessExpression(e)) {
+      const [member] = await this.a.declsOf(e.name);
+      const constant = member && (ts.isEnumMember(member) || (ts.isPropertyAssignment(member) && this.isAsConst(member.parent)));
+      return constant && literal(member.initializer) !== null ? [literal(member.initializer)] : null;
+    }
     const d = ts.isIdentifier(e) ? await this.a.rawDeclOf(e) : null;
     if (!d || !(ts.isVariableDeclaration(d) || ts.isParameter(d))) return null;
     if (ts.isVariableDeclaration(d) && this.a.isConstDeclaration(d) && literal(d.initializer) !== null) return [literal(d.initializer)];
+    const typed = ts.isParameter(d) && d.type ? this.literalsTyped(d.type) : null;
+    if (typed) return typed;
     const list = this.goneOver(d);
     const array = list && unwrap(ts, list);
     if (!array || !ts.isArrayLiteralExpression(array) || (await this.a.isRewritten(d.name, d))) return null;
     const names = array.elements.map(literal);
+    return names.includes(null) ? null : names;
+  }
+
+  isAsConst(literal) {
+    const ts = this.ts;
+    let node = literal;
+    while (ts.isPropertyAssignment(node.parent) || ts.isObjectLiteralExpression(node.parent)) node = node.parent;
+    return ts.isAsExpression(node.parent) && node.parent.type.getText() === "const";
+  }
+
+  // The strings a type written as literals allows, `"a" | "b"`; null for any other type.
+  literalsTyped(type) {
+    const ts = this.ts;
+    const types = ts.isUnionTypeNode(type) ? [...type.types] : [type];
+    const names = types.map((t) => (ts.isLiteralTypeNode(t) && ts.isStringLiteralLike(t.literal) ? t.literal.text : null));
     return names.includes(null) ? null : names;
   }
 
@@ -2655,6 +2833,11 @@ class MemberWrites {
 
   // Where the argument at `position` arrives in each function `callee` may call.
   async argumentsOf(callee, position) {
+    return (await this.functionsCalled(callee)).filter((fn) => this.readsArgument(fn, position)).map((fn) => this.argumentAt(fn, position));
+  }
+
+  // The functions `callee` may call.
+  async functionsCalled(callee) {
     const ts = this.ts;
     // `((o) => {})(x)` calls the function written there.
     const fns = ts.isFunctionLike(callee) ? [callee] : [];
@@ -2683,7 +2866,7 @@ class MemberWrites {
       const made = cls && (await this.constructorOf(cls, new Set(), true));
       if (made) fns.push(made);
     }
-    return fns.filter((fn) => this.readsArgument(fn, position)).map((fn) => this.argumentAt(fn, position));
+    return fns;
   }
 
   // The constructor that runs for `new` of what `d` declares: the class's own, else that of the class it extends; with

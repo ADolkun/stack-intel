@@ -17095,7 +17095,42 @@ UNSEEN_WRITES = {
     "got-from-a-map": _presets_case('const m = new Map(); m.set("a", presets.save); m.get("a").method = "PUT";'),
     "returned-by-a-getter": _presets_case('const s = { get cur() { return presets.save; } }; s.cur.method = "PUT";'),
     "a-pattern-over-the-values": _presets_case('const [first] = Object.values(presets); first.method = "PUT";'),
+    "a-spread-no-later-property-replaces": _presets_case('const s = { save: {}, ...presets }; s.save.method = "PUT";'),
+    "a-spread-an-overlay-may-replace": _presets_case(
+        'const s = { ...presets, ...(on ? { save: {} } : {}) }; s.save.method = "PUT";'
+    ),
+    "a-logger-method-given-as-a-callback": _presets_case(
+        'const logger = { log: (e) => { e.method = "PUT"; } }; Object.values(presets).forEach(logger.log);'
+    ),
+    "an-alias-given-as-a-callback": _presets_case(
+        'function patch(o) { o.method = "PUT"; } const h = patch; Object.values(presets).forEach(h);'
+    ),
+    "a-method-of-this-given-as-a-callback": _presets_case(
+        'class B { add(o) { o.method = "PUT"; } run() { Object.values(presets).forEach(this.add); } } new B().run();'
+    ),
+    "kept-by-a-constructor-parameter": _presets_case(
+        "class Holder { constructor(private o: any) {} "
+        'arm() { this.o.ctx.save.method = "PUT"; } } new Holder({ ctx: presets }).arm();'
+    ),
+    "a-base-field-a-subclass-writes": _presets_case(
+        'class Base { req = presets.save; } class Sub extends Base { arm() { this.req.method = "PUT"; } } new Sub().arm();'
+    ),
+    "caught-by-a-pattern": _presets_case(
+        'try { throw { req: presets.save }; } catch ({ req }) { req.method = "PUT"; }'
+    ),
+    "assigned-to-a-member": _presets_case('const st: any = {}; st.cur = presets.save; st.cur.method = "PUT";'),
+    "a-patch-run-with-call": _presets_case(
+        'function arm(o) { o.method = "PUT"; } arm.call(null, Object.values(presets)[0]);'
+    ),
+    "a-picker-a-function-makes": _presets_case(
+        'function pick(name) { return (all) => all[name]; } pick("save")(presets).method = "PUT";'
+    ),
 }
+
+
+def _presets_two(write: str) -> str:
+    return 'const presets = { save: { method: "GET" }, drop: { method: "DELETE" } };\n' + write + "\n" + _PRESET_READ
+
 
 # Each writes a copy, or another object: the object the request is read from keeps its method.
 UNSEEN_COPIES = {
@@ -17107,6 +17142,46 @@ UNSEEN_COPIES = {
     'const pick = (x) => x.drop; pick(presets).method = "PUT";\n' + _PRESET_READ,
     "another-caller-of-the-picker": _presets_case(
         'const pick = (x) => x.save; pick(presets); pick({ save: {} }).method = "PUT";'
+    ),
+    "a-spread-a-later-property-replaces": _presets_case(
+        'const s = { ...presets, save: { ...presets.save } }; s.save.method = "PUT";'
+    ),
+    "a-spread-a-later-spread-replaces": _presets_case(
+        'const over = { save: {} }; const s = { ...presets, ...over }; s.save.method = "PUT";'
+    ),
+    "a-source-a-later-source-replaces": _presets_case(
+        'const merged = Object.assign({}, presets, { save: {} }); merged.save.method = "PUT";'
+    ),
+    "a-copy-a-function-makes": _presets_case(
+        'function fresh(all) { return { ...all, save: { ...all.save } }; } fresh(presets).save.method = "PUT";'
+    ),
+    "an-overlay-a-function-is-handed": _presets_case(
+        'function merge(a, b) { return Object.assign({}, a, b); } merge(presets, { save: {} }).save.method = "PUT";'
+    ),
+    "another-objects-method-given-as-a-callback": _presets_case(
+        'const logger = { log: (e) => { e.method = "PUT"; } }; Object.values(presets).map(console.log);'
+    ),
+    "another-loggers-method-given-as-a-callback": _presets_case(
+        'const api = { log: (e) => e }; const logger = { log: (e) => { e.method = "PUT"; } }; '
+        "Object.values(presets).forEach(api.log);"
+    ),
+    "another-classes-method-given-as-a-callback": _presets_case(
+        "class A { add(o) {} run() { Object.values(presets).forEach(this.add); } } "
+        'class B { add(o) { o.method = "PUT"; } } new A().run();'
+    ),
+    "a-sibling-classes-field": _presets_case(
+        "class Base {} class A extends Base { req = presets.save; } "
+        'class B extends Base { req = { method: "x" }; arm() { this.req.method = "PUT"; } } new B().arm();'
+    ),
+    "an-entry-an-enum-picks": _presets_two('enum K { B = "drop" }\npresets[K.B].method = "PUT";'),
+    "an-entry-a-constant-object-picks": _presets_two('const K = { b: "drop" } as const; presets[K.b].method = "PUT";'),
+    "an-entry-a-literal-type-picks": _presets_two(
+        'function arm(all: any, name: "drop") { all[name].method = "PUT"; } arm(presets, "drop");'
+    ),
+    # Working out such a key by its value reads the writes of `cfg` while the arguments are still being indexed.
+    "a-key-read-from-a-written-object": _presets_case(
+        'const cfg = { key: "save" }; function rename(o) { o.key = "x"; } rename({});\n'
+        'function touch(o) { o.method = "PUT"; } touch({});\nfunction keep(o) {} keep(presets[cfg.key]);'
     ),
 }
 
@@ -17171,6 +17246,31 @@ def test_the_same_way_to_an_object_that_only_reads_it_keeps_the_method(
 def test_a_write_to_a_copy_or_another_object_leaves_the_method(scan_tree: Callable[..., Scan], name: str) -> None:
     copies = _unseen(scan_tree, {name: {"use": _UNSEEN_HEAD + body} for name, body in UNSEEN_COPIES.items()})
     assert _unseen_row(copies, name) == ("GET", "init", ["/api/items"], 0)
+
+
+# Each walks a tree through itself by many members, so the keys under a value have no end to them.
+_WALKERS = """\
+export function visit(node) {
+  if (!node) return;
+  visit(node.test); visit(node.consequent); visit(node.alternate); visit(node.left); visit(node.right);
+  visit(node.body); visit(node.init); visit(node.update); visit(node.argument); visit(node.callee);
+  if (node.type === "Property") node.method = true;
+}
+export function resolve(s) {
+  if (!s) return;
+  resolve(s.items); resolve(s.properties); resolve(s.allOf); resolve(s.anyOf); resolve(s.oneOf); resolve(s.not);
+  s.url = s.$ref;
+}
+export function climb(n, u) {
+  while (n) { n.url = u; n = n.child || n.next || n.parent || n.prev || n.alternate; }
+}
+"""
+
+
+def test_a_walker_that_recurses_by_many_members_ends(scan_tree: Callable[..., Scan]) -> None:
+    body = 'const cfg = { list: { method: "GET", url: "/api/items" } };\nrequestJson(cfg.list.url, { method: cfg.list.method });\n'
+    walked = _unseen(scan_tree, {"walk": {"use": _UNSEEN_HEAD + body, "tree": _WALKERS}})
+    assert _unseen_row(walked, "walk") == ("GET", "init", ["/api/items"], 0)
 
 
 _MOVED_URL = (
