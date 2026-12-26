@@ -79,7 +79,9 @@ def main(argv: Sequence[str]) -> None:
     with suppress(OSError):
         os.nice(_NICE)
     # Nothing reads what it says, and a reading it could not make is made by whoever needs it.
-    with suppress(Exception, _Expired):
+    from stack_intel import reading_turns  # noqa: PLC0415 -- the hooks import this module to start a reader
+
+    with suppress(Exception, _Expired), reading_turns.nobody_asked():
         _read(Path(root), backend=sides == "both")
 
 

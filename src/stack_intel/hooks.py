@@ -86,6 +86,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel.process_group import KILL_S, end_group
+from stack_intel.reading_turns import nobody_asked
 
 if TYPE_CHECKING:
     from stack_intel.config import Config
@@ -433,6 +434,7 @@ def _uninterrupted() -> Generator[None]:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 
+@nobody_asked()
 def respond(
     event: str,
     payload: dict[str, Any],
