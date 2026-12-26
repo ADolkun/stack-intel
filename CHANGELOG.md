@@ -121,6 +121,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - Code after an `if` whose `else` alone goes on, or alone returns, is read as under its test, also for the method a client gives. A function declared below an early `return` is no longer read as behind it: it is hoisted.
 - `doc-check` names the new path of a file whose rename is staged, instead of asking to restore it ([#377](https://github.com/ADolkun/stack-intel/issues/377)). No check can now fail where it passed.
 - A frontend call is matched as the backend's locked Starlette matches it: from 1.11.2, `ver` in `/files/{name}-{ver}` holds no `-`, so `/files/a--` reaches no such route. Where the lock does not say which Starlette runs and the two differ, the match is `possible` (`starlette_version`).
+- A module with aliases that loop, such as `node = node.next` followed by a change to `node`, no longer makes a command or a git hook take memory until the machine runs out. The standard library's `contextlib.py` passed 3 GB ([#469](https://github.com/ADolkun/stack-intel/issues/469)).
 
 ## 0.3.0rc11 - 2026-12-25
 
