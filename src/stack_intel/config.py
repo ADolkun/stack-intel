@@ -225,6 +225,13 @@ class DocIgnore:
 
 
 @dataclass(frozen=True)
+class RouteIgnore:
+    method: str
+    path: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class DocsConfig:
     scope: tuple[str, ...]  # empty: only the agent files are checked
     route_prefixes: tuple[str, ...]  # a mention may add or omit any of these
@@ -332,6 +339,7 @@ class Config:
     agents: AgentsConfig | None
     display: str = CONFIG_REL  # how errors name the file
     registries: tuple[RegistryConfig, ...] = ()
+    route_ignore: tuple[RouteIgnore, ...] = ()  # [[route_check.ignore]]
 
     @property
     def tables(self) -> tuple[str, ...]:
@@ -835,6 +843,17 @@ def _parse_registries(top: _Table) -> tuple[RegistryConfig, ...]:
     return tuple(_parse_registry(entry, seen) for entry in top.tables("registries"))
 
 
+def _parse_route_check(table: _Table | None) -> tuple[RouteIgnore, ...]:
+    if table is None:
+        return ()
+    entries: list[RouteIgnore] = []
+    for entry in table.tables("ignore"):
+        entries.append(RouteIgnore(entry.text("method").upper(), entry.text("path"), entry.text("reason")))
+        entry.done()
+    table.done()
+    return tuple(entries)
+
+
 def parse_config(text: str, display: str = CONFIG_REL, path: Path | None = None) -> Config:
     """Validate the config text. ``display`` is how errors name the file. Raises ``ConfigError``."""
     try:
@@ -853,6 +872,7 @@ def parse_config(text: str, display: str = CONFIG_REL, path: Path | None = None)
         agents=_parse_agents(agents) if (agents := top.table("agents")) is not None else None,
         display=display,
         registries=_parse_registries(top),
+        route_ignore=_parse_route_check(top.table("route_check")),
     )
     top.done()
     if not config.tables:
