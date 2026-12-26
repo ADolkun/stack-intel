@@ -827,6 +827,20 @@ def test_the_clients_are_offered_and_not_written_beside_a_file_outside_the_front
     assert any(line.startswith("These clients match") for line in row.lines), row.lines
 
 
+def test_the_offered_clients_are_a_commented_table_that_reads_back(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = {**BACKEND_FILES, "Procfile": "web: uvicorn app.main:app\n", **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**tree, "site/index.html": "<script>fetch('/x')</script>\n"})
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    offered = "".join(line.removeprefix("# ") + "\n" for line in text.splitlines() if line.startswith("# "))
+    table = offered[offered.index("[[frontend.clients]]") :]
+    (repo / CONFIG_REL).write_text(text + "\n" + table.split("\n\n")[0] + "\n", encoding="utf-8")
+    assert (frontend := load_config(repo).frontend) is not None
+    assert frontend.clients == (FETCH_CLIENT,)
+
+
 @pytest.mark.parametrize(
     ("files", "what"),
     [
