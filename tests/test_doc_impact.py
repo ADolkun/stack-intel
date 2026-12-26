@@ -1152,6 +1152,7 @@ class _Counting(doc_impact.RuntimeHead):
         super().__init__(repo, None)
         self.asked: list[Sequence[str]] = []
         self.options: list[tuple[Lines | None, bool]] = []
+        self.wanted: list[Loaded | None] = []
 
     @override
     def report(
@@ -1159,11 +1160,30 @@ class _Counting(doc_impact.RuntimeHead):
     ) -> DocReportResult:
         self.asked.append(list(docs))
         self.options.append((lines, symbols))
+        self.wanted.append(wanted)
         return super().report(docs, lines=lines, symbols=symbols, wanted=wanted)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:
     return load_config(repo, None), _Counting(repo)
+
+
+@pytest.mark.parametrize(
+    ("file", "source", "symbols"),
+    [
+        ("backend/svc/main.py", MAIN.replace("printers/{id}/test", "printers/{id}/probe"), False),
+        ("backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""), True),
+        ("docs/api.md", DOC + "\nSee `render_page()` too.\n", True),
+    ],
+    ids=["a route path", "a removed definition", "a written doc line"],
+)
+def test_broken_impacts_alone_ask_for_symbols_only_when_one_can_break(
+    repo: Path, file: str, source: str, *, symbols: bool
+) -> None:
+    config, head = _analysis(repo)
+    _put(repo, file, source)
+    doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [wanted is not None and wanted.symbols for wanted in head.wanted] == [symbols]
 
 
 def test_a_doc_that_never_names_what_changed_is_not_asked_for(repo: Path) -> None:
