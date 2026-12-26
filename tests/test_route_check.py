@@ -361,6 +361,8 @@ def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, b
                 ("a test import", "backend/tests/test_items.py", "from svc.items import create_item\n"),
                 ("a changelog", "CHANGELOG.md", "- items\n"),
                 ("a translation", "frontend/public/en.json", '{"items": "Items"}\n'),
+                ("a backend import", "backend/svc/extra.py", "from svc.items import create_item\n"),
+                ("a table name", "backend/svc/models.py", '__tablename__ = "items"\n'),
             )
         ],
         _case(
@@ -642,6 +644,18 @@ def test_pushed_leaves_out_what_a_merged_branch_already_broke(
     _edit(repo, ITEMS_FILE, '@router.post("/items")', '@router.put("/items")')
     _commit(repo, "broken here")
     assert _calls(repo, capsys, "--pushed") == (1, [LOST_CREATE])
+
+
+@pytest.mark.parametrize("setting", ["diff.noprefix", "diff.mnemonicPrefix"])
+def test_the_user_s_diff_settings_do_not_hide_an_added_name(
+    repo: Path, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    _put(repo, MAIN_FILE, MAIN + LISTED)
+    _commit(repo, "a list")
+    _git(repo, "config", setting, "true")
+    _edit(repo, MAIN_FILE, INCLUDE, "")
+    _edit(repo, MAIN_FILE, '["svc.users"]', '["svc.users", "svc.items"]')
+    assert _calls(repo, capsys) == (0, UNPROVEN_BOTH)
 
 
 def test_pushed_fails_what_a_merge_of_an_older_side_dropped(

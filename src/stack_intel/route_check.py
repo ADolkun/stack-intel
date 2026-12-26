@@ -420,7 +420,9 @@ class _Judge:
             module = posixpath.splitext(backend["file"])[0].removesuffix("/__init__")
             stem = re.escape(posixpath.basename(module))
             dotted = rf"{re.escape(posixpath.basename(posixpath.dirname(module)))}\.{stem}\b"
-            if re.search(rf"""{dotted}|["']{stem}["']|^\s*-\s*{stem}\s*$""", self.added_text, re.MULTILINE):
+            # A quoted name counts where a list or a call holds it, not where it is assigned.
+            listed = rf"""(?:^|[\[({{,])\s*["']{stem}["']\s*(?:[,)\]}}]|$)"""
+            if re.search(rf"""{dotted}|{listed}|^\s*-\s*{stem}\s*$""", self.added_text, re.MULTILINE):
                 return True
             defined = re.compile(rf"^\s*(?:async\s+)?def {re.escape(backend['handler'])}\(", re.MULTILINE)
             if any(defined.search(_text(self.repo_root / path)) for path in self.change.added):
@@ -621,7 +623,8 @@ def _added_text(repo_root: Path, base: str, change: _Change, backend: BackendCon
             path.endswith(PY_SUFFIXES) and _within(path, posixpath.normpath(backend.source_dir))
         )
 
-    diff = git_history.run_git(repo_root, "diff", "--unified=0", "--no-ext-diff", base) or ""
+    options = ("--unified=0", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
+    diff = git_history.run_git(repo_root, "diff", *options, base) or ""
     lines: list[str] = []
     wanted = False
     for line in diff.split("\n"):
@@ -629,7 +632,9 @@ def _added_text(repo_root: Path, base: str, change: _Change, backend: BackendCon
             wanted = read(line.removeprefix("+++ b/").removeprefix(prefix))
         elif wanted and line.startswith("+"):
             lines.append(line[1:])
-    return "\n".join([*lines, *(_text(repo_root / path) for path in change.added if read(path))])
+    lines += [line for path in change.added if read(path) for line in _text(repo_root / path).split("\n")]
+    # An import of a name hands it to nothing.
+    return "\n".join(line for line in lines if not line.lstrip().startswith(("from ", "import ")))
 
 
 def _gap_identity(root: Path, gap: Mapping[str, Any]) -> tuple[object, ...]:
