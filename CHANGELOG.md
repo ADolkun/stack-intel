@@ -88,6 +88,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A route in a code span whose sentence says the route is gone ("the old `POST /x` is gone") is no longer a finding, whose fix made the doc false ([#371](https://github.com/ADolkun/stack-intel/issues/371)). No check can now fail where it passed.
 - With git's `color.ui` or `color.grep` set to `always`, `doc-impact` no longer misses every doc that a change touches. A check can now fail where it passed on such a machine.
 - A class of Python's standard library or of the browser (`HTMLParser`, `IntersectionObserver`) that no code of the repository uses is `unresolved`, not `symbol not found` ([#373](https://github.com/ADolkun/stack-intel/issues/373)). No check can now fail where it passed.
+- A class dependency that FastAPI reads from a metaclass's `__call__` or from `__new__` is reported as `unresolved_dependency`. The dependency map lists what `__init__` takes, and said that was complete (#230).
+- A class dependency under a base written with type arguments (`class UserRepo(Repo[int])`) keeps the parameters of that base, and a `NamedTuple` dependency those of its fields. Both lost them and said the map was complete (#414).
 
 ## 0.3.0rc11 - 2026-12-25
 
