@@ -6,6 +6,45 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+0.3.0rc12 follows 0.3.0rc11. Upgrade: rc11 can take all of a machine's memory on ordinary Python, where a module's aliases loop ([#469](https://github.com/ADolkun/stack-intel/issues/469)). New is a check of frontend calls: `route-check` fails a change that leaves one with no backend route, and the Stop hook says so in a Claude Code session. `doc-check`, `doc-impact` and the route scan get many fixes to what they report. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved.
+
+**After upgrading:** the release reaches your repositories by itself. Run `uvx stack-intel@latest init` once in each one it set up (template 0.3.0rc12) and commit what it writes, to get:
+
+- `route-check` in the pre-push script and the pull request workflow. From then on they fail on a lost frontend call.
+- A pre-push doc check that reads the commit being pushed, not the work tree, in a script that passes shellcheck and shfmt.
+- An MCP entry that starts `.stack-intel/mcp.sh`. The script is a new file, so `git commit -a` leaves it out: `git add` it.
+- Where no class names `Protocol`, agent texts that no longer name `protocol_implementers`. Until `init` or `doc-sync` writes them, `doc-check` prints a note and nothing fails.
+
+**What can fail where it passed before:**
+
+- The Stop hook sends the turn back once where the session left a frontend call with no backend route. This needs no `init`.
+- `doc-check`, and so the pre-push and CI checks, can report:
+  - a `~/` link that leaves the repository, where git ignores `*~`;
+  - a route written with a method it does not serve, also beside a router the analysis cannot read;
+  - a path renamed or deleted but not committed yet, or renamed in a project that is a subfolder of its git repository;
+  - a `~/` path in a skill file that `[docs.home_paths]` maps to a file the repository has removed;
+  - a path whose file moved into a subfolder, or moved in one commit with others of the same content.
+- `doc-check` exits 2, not 0, where `[docs] scope` names files and matches none, and a command that fails on an incomplete report now fails where an unexpected error was passed over in silence.
+- `doc-impact --fail-on-broken`, and the hooks that run it, can fail on:
+  - a removed route that an unread part of the app might have served, or whose own path is only a parameter or has no word, such as `GET /{id}`;
+  - a route written short, without its prefix or from a constant, in a doc that names a changed definition;
+  - a doc that `.gitignore` also matches, a removed definition in a dot directory, or a removed file or heading behind a `${CLAUDE_SKILL_DIR}` or `${CLAUDE_PLUGIN_ROOT}` link;
+  - anything at all on a machine with git's `color.ui` or `color.grep` set to `always`, where it listed nothing.
+- An `[[docs.ignore]]` entry can now be unused, which is a finding: one for a `${CLAUDE_SKILL_DIR}` or `${CLAUDE_PLUGIN_ROOT}` link, for prose such as `a GET / POST pair`, or for a route that a second FastAPI app serves. Delete it.
+- `verify` checks that need the backend say they could not run on an app that does not resolve, where some passed over zero routes, and `runtime-check` exits 2 on an incomplete static analysis, where it could exit 1.
+- `capture --check` fails on a captured table that holds the interpreter's absolute path: run `stack-intel capture` once and commit the file.
+- A git hook of your own that runs stack-intel below the top of a linked worktree after `cd` must pass `--repo-root .`.
+
+**Replies that change:** an uncalled route that only prose or a test names is listed as backend-only again. A backend-only list is not confirmed where a file outside the frontend may call the backend. More client calls have the method `UNKNOWN`, with the line, where another method may be sent. `--callers` says "no proven caller" where it cannot show there is none. `doc_refs` for a file counts the mentions of its symbols by doc. ty moves to 1.5.0.
+
+**Known limits, for a later release:**
+
+- `doc-check` can report a CamelCase name of another system as a missing symbol ([#574](https://github.com/ADolkun/stack-intel/issues/574)).
+- Some client forms still list the caller's method where another is sent, or are not read ([#280](https://github.com/ADolkun/stack-intel/issues/280), [#590](https://github.com/ADolkun/stack-intel/issues/590)).
+- Some client options read as `UNKNOWN` where nothing changes them ([#238](https://github.com/ADolkun/stack-intel/issues/238), [#239](https://github.com/ADolkun/stack-intel/issues/239)).
+
+Each entry below gives the details of one change.
+
 ### Added
 
 - `route-check` fails a change that leaves a frontend call with no backend route, compared with a base revision: a call that had a route and has none, or a new call with no route while the backend analysis is complete. What the analysis could not read is named and never fails. `[[route_check.ignore]]` accepts one call, with a reason. The pre-push script and the pull request workflow `init` writes run it ([#305](https://github.com/ADolkun/stack-intel/issues/305)).
