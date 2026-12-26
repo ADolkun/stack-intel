@@ -61,6 +61,7 @@ DIAGNOSTIC_KINDS: Mapping[str, tuple[Category, str]] = {
         "resolver",
         "a frontend API call's URL does not evaluate to a path starting with /",
     ),
+    "docs_scope_empty": ("resolver", "[docs] scope names files and matches none, so no doc was checked"),
     "routes_capture_absent": (
         "resolver",
         (
@@ -312,6 +313,23 @@ def hidden_under(gap: Mapping[str, Any]) -> str | None:
     return named if isinstance(named, str) else None
 
 
+def diagnostic_text(row: Mapping[str, Any], *, named: bool = True) -> str:
+    """A diagnostic's file, message and fix. ``named=False`` where the caller shows the file itself."""
+    file, fix = row.get("file"), row.get("fix")
+    message = strip_fix(str(row.get("message")), fix)
+    if named and file and str(file) not in message:
+        message = f"{file}: {message}"
+    return f"{message.removesuffix('.')}. Fix: {fix}" if fix else message
+
+
+def why_no_app(diagnostics: Iterable[Mapping[str, Any]], *, named: bool = True) -> str | None:
+    """Why the static analysis serves no route since ``backend.app`` did not resolve, and the fix."""
+    for row in diagnostics:
+        if row.get("kind") == "unresolved_app":
+            return diagnostic_text(row, named=named)
+    return None
+
+
 @dataclass(frozen=True)
 class Problem:
     """One diagnostic (``category`` set) or limitation (``category`` None).
@@ -522,6 +540,7 @@ _KIND_PHRASES: Mapping[str, tuple[str, str]] = {
     "unparsed_frontend_callsite": ("API client reference could not be read", "API client references could not be read"),
     "unresolved_frontend_path": ("frontend URL is not a path", "frontend URLs are not paths"),
     "unresolved_app": ("app could not be resolved", "apps could not be resolved"),
+    "docs_scope_empty": ("[docs] scope matches no file", "[docs] scopes match no file"),
     "routes_capture_absent": (
         "captured route table is not in the commit",
         "captured route tables are not in the commit",
@@ -573,6 +592,12 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
     content_lost = any(_field(p, "category") == "content_lost" for p in diagnostics)
     tail = "counts may be undercounts" if content_lost else "results may be imprecise"
     return f"⚠ INCOMPLETE — {', '.join(parts) or 'no diagnostics recorded'}; {tail}."
+
+
+def diagnostic_rows(diagnostics: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One indented line per diagnostic, naming its file, with its fix when it has one."""
+    # Each row is escaped here: callers join rows into one text.
+    return [printable(f"  [{row['kind']}] {diagnostic_text(row)}") for row in diagnostics]
 
 
 def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None = None) -> str:
