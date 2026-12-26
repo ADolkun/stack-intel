@@ -59,6 +59,7 @@ from stack_intel.shell_words import (
     repo_join,
     shell_tokens,
 )
+from stack_intel.yaml_failures import raised_by_pyyaml
 
 # command: a server or fastapi command naming ``module:attribute`` (``path``: a ``.py`` file); fastapi-default:
 # ``fastapi run`` with no path, which serves the ``[tool.fastapi] entrypoint`` of the directory it runs in;
@@ -754,10 +755,12 @@ def _compose_lines(text: str) -> dict[tuple[str, str], tuple[int, ...]]:
 def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     try:
         data = yaml.safe_load(text)
-        lines = _compose_lines(text)
-    except Exception:  # noqa: BLE001 - PyYAML raises YAMLError, ValueError, RecursionError
+    except Exception as exc:
+        if not raised_by_pyyaml(exc):
+            raise
         yield from _parse_failed(text)
         return
+    lines = _compose_lines(text)
     services = data.get("services") if isinstance(data, dict) else None
     here = posixpath.dirname(rel)
     merged = ("include" in data if isinstance(data, dict) else False) or _merged_compose(repo, rel)

@@ -195,9 +195,14 @@ class _Run:
         text = config_text.render(proposal)
         if not text:
             return ""
+        for row in self.rows:
+            if row.comment:
+                above = "\n".join(_commented("\n".join(row.comment)))
+                text = text.replace(f"[{row.label}]\n", f"{above}\n[{row.label}]\n", 1)
         comments: list[str] = []
         for row in self.rows:
-            if isinstance(row.finding, LeftOut):
+            # A comment outlives the backend being chosen, and this reason would then be false.
+            if isinstance(row.finding, LeftOut) and row.finding.reason != shape_frontend.NEEDS_BACKEND:
                 comments.extend(_commented(f"{row.label}: {row.finding.reason}"))
                 for candidate in row.finding.candidates:
                     comments.extend(_commented(init_output.table_toml(row, candidate, self.base)))
@@ -399,7 +404,7 @@ def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_
 
 
 def _has_candidates(row: Row[Any]) -> bool:
-    return isinstance(row.finding, LeftOut) and bool(row.finding.candidates)
+    return isinstance(row.finding, LeftOut) and bool(row.finding.candidates) and not row.finding.unasked
 
 
 def _left_out_step(state: _Run, row: Row[Any], *, written: bool) -> Item:

@@ -307,13 +307,15 @@ def test_each_pre_commit_hook_runs_its_line_through_sh() -> None:
     hooks = pre_commit_hooks(f"repos:\n{wiring_git.pre_commit_text(L)}")
     lines = [
         L.git_hook(wiring_git.IMPACT_ARGS),
-        L.git_hook(wiring_git.CHECK_ARGS, quiet=True),
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
         L.git_hook(wiring_git.ROUTE_PUSH_ARGS, quiet=True, added=True),
     ]
     assert [[*shlex.split(str(hook["entry"])), *hook["args"]] for hook in hooks] == [
         ["sh", "-c", line] for line in lines
     ]
     assert [hook["stages"] for hook in hooks] == [["pre-commit"], ["pre-push"], ["pre-push"]]
+    # pre-commit drops a passing hook's output, and doc-check says there when it read the work tree instead.
+    assert [hook.get("verbose", False) for hook in hooks] == [False, True, False]
     text = f"repos:\n{wiring_git.pre_commit_text(L)}"
     assert launcher.move(text, NEW) == f"repos:\n{wiring_git.pre_commit_text(NEW)}", "every launcher in it moves"
 
@@ -1043,6 +1045,34 @@ def test_the_pre_push_script_runs_both_checks_and_fails_with_either(uvx: Path, t
     ran = (tmp_path / "uvx.log").read_text(encoding="utf-8")
     assert " doc-check" in ran
     assert " route-check --pushed" in ran
+
+
+def test_the_pre_push_check_runs_plain_on_a_release_without_pushed(uvx: Path, tmp_path: Path) -> None:
+    out = run_line(
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSES_ARG="--pushed",
+        REFUSAL="stack-intel: error: unrecognized arguments: --pushed",
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    ran = (tmp_path / "uvx.log").read_text(encoding="utf-8")
+    assert " doc-check --pushed\n" in ran
+    assert " doc-check\n" in ran
+
+
+def test_a_push_checked_on_the_work_tree_alone_says_so_though_it_passes(uvx: Path, tmp_path: Path) -> None:
+    note = "doc-check: checked the work tree, uncommitted changes included: git checkout failed"
+    out = run_line(
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSE_EXIT="0",
+        REFUSAL=note,
+    )
+    assert (out.returncode, out.stdout) == (0, note + "\n"), out.stdout + out.stderr
 
 
 def test_the_pre_push_script_skips_a_recorded_release_without_route_check(uvx: Path, tmp_path: Path) -> None:
