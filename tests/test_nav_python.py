@@ -1565,3 +1565,14 @@ def test_a_line_without_the_name_is_called_unwritten_in_any_file(
     hermetic_git(monkeypatch, tmp_path / "home")
     ask = asker(nav_fixture.build(tmp_path / "repo", _LATIN | {"doc.md": "call thing\nno name\n"}).resolve())
     assert ask("thing", at="doc.md:2").detail == "`thing` is not written on doc.md:2"
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("written", ["{root}/shop/latin.py", "shop/../shop/latin.py", "./shop/latin.py"])
+def test_a_place_is_read_however_its_path_is_typed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    files: dict[str, str | bytes] = _LATIN | {"shop/latin.py": "def thing():\n    pass\n"}
+    root = nav_fixture.build(tmp_path / "repo", files).resolve()
+    assert asker(root)("thing", at=f"{written.format(root=root)}:1").status == "proven"

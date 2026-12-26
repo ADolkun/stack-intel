@@ -749,7 +749,7 @@ def unsearched(
     rel, line = PurePosixPath(at[0]).as_posix().removeprefix("./"), at[1]
     suffix = PurePosixPath(rel).suffix
     language = "backend" if suffix in SOURCE_SUFFIXES else "frontend" if suffix in TS_SUFFIXES else None
-    if not suffix and _is_script(rel, root / rel):
+    if not suffix and rel in visible and _is_script(rel, root / rel):
         language = "backend"
     if rel in visible and language is not None and searched in (language, "both"):
         return None
