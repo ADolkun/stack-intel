@@ -12,6 +12,7 @@
 const path = require("path");
 const { openCompiler } = require("./tsapi.cjs");
 const { MemberWrites } = require("./member_writes.cjs");
+const { SecondSenders } = require("./second_senders.cjs");
 const {
   ProtocolError,
   unwrap: unwrapTypes,
@@ -106,6 +107,8 @@ const OPEN = Symbol("open");
 const STRING_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "search", "charAt", "charCodeAt"]);
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
+// A path, also behind an origin, that has not reached its query.
+const PATH_BEFORE = /^(?:(?:[a-z][a-z\d+.-]*:)?\/\/[^/?#]*)?\/[^?#]*$/i;
 const GLOBAL_BASES = new Set([
   "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError",
   "Element", "Node", "EventTarget", "Event", "CustomEvent", "Array", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Object",
@@ -425,6 +428,7 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
+    this.secondSenders = new SecondSenders(this);
     this.overrides = new Map(); // a class member -> readOverrides of it
     this.redeclared = new Map(); // a class member -> the class that calls it -> redeclaredAt
     this.comparing = new Set(); // the declarations agreedValue is comparing
@@ -5060,25 +5064,36 @@ class RoutesAnalyzer {
   }
 
   // Whether `expr` may be the URL the parameter `param` is given, after `basePath` at most and with a query at most.
-  async carriesUrl(expr, env, param, basePath) {
+  // With `sender`, after any path, and also where no text shows the parameter any more, as after `url.replace(…)`: the
+  // caller has then seen that `expr` comes of it.
+  async carriesUrl(expr, env, param, basePath, sender = false) {
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     ctx.ownUrl = new Set([param]);
-    return (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).some((variant) => {
-      const parts = compress(variant.parts);
+    const operand = await this.urlOperand(expr);
+    const variants = (await this.evalExpr(operand, env, ctx, 0)).map((variant) => compress(variant.parts));
+    const reshaped = sender && !this.ts.isObjectLiteralExpression(unwrap(this.ts, operand));
+    if (reshaped && !variants.some((parts) => parts.some((part) => part.param === param))) return true;
+    return variants.some((parts) => {
       const at = parts.findIndex((part) => part.param === param);
       if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
       const before = parts.slice(0, at).map((part) => part.text || "").join("");
-      return before === "" || before === basePath || this.isOrigin(before);
+      return before === "" || before === basePath || (sender && PATH_BEFORE.test(before)) || this.isOrigin(before);
     });
   }
 
   // Whether `call` opens an XMLHttpRequest to the URL the parameter `param` is given.
   async isXhrSend(call, param, basePath) {
+    const url = await this.xhrUrl(call);
+    return Boolean(url) && (await this.carriesUrl(url, new Map(), param, basePath));
+  }
+
+  // The URL that `call` opens an XMLHttpRequest to, else null.
+  async xhrUrl(call) {
     const ts = this.ts;
     const callee = unwrap(ts, call.expression);
     const url = call.arguments[1];
-    if (!url || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "open") return false;
+    if (!url || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "open") return null;
     const receiver = unwrap(ts, callee.expression);
     const decl = ts.isIdentifier(receiver) && (await this.declsOf(receiver))[0];
     const values = [receiver];
@@ -5087,7 +5102,7 @@ class RoutesAnalyzer {
       const made = unwrap(ts, value);
       return ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "XMLHttpRequest";
     };
-    return values.some(isXhr) && (await this.carriesUrl(url, new Map(), param, basePath));
+    return values.some(isXhr) ? url : null;
   }
 
   // `fetch` as `.call` takes it: the URL and the init stand one argument later.
@@ -6491,6 +6506,7 @@ class RoutesAnalyzer {
           await applyCall(call);
         }
         if (!requested && !spec.helper && (spec.kind === "call" || spec.kind === "method")) use(await this.otherSends(fn, k, spec, property, absent, applyCall));
+        uses.sets.push(...(await this.secondSenders.setsOf(fn, k, spec, property)));
         if (absent && spec.defaultMethod !== "GET") uses.sets = uses.sets.filter((set) => set.value !== null || set.dropped);
       }
     } finally {
@@ -8889,6 +8905,7 @@ class RoutesAnalyzer {
     const { member, file, line } = this.writtenAt(change);
     let what = `the init ${change.may ? "may be changed" : "is changed"} inside ${spec.label}`;
     if (change.unsent) what = `what ${spec.label} requests its URL with cannot be read`;
+    if (change.sender) what = `${spec.label} may send its URL another way`;
     if (change.dropped) what = `${spec.label} ${change.may ? "may not" : "does not"} pass the ${change.whole ? "init" : "init's method"} on`;
     return `${what}, \`${member}\` at ${this.repoPath(file)}:${line}`;
   }

@@ -78,6 +78,8 @@ class Piece:
     prefix: str = ""
     # It puts a path before the URL that no config can name.
     varies: bool = False
+    # Its ``code`` may request the URL itself and return.
+    returns: bool = False
     # The axios instance that ``head`` exports, which a config names as a client of its own.
     instance: str = ""
 
@@ -88,6 +90,12 @@ class Piece:
         return len(re.findall(writes, self.code)) + self.new.startswith("o:")
 
 
+_SDK = 'import sdk from "sdk";\n'
+# A package no config names as a client.
+_SDK_MODULE = (
+    'const sdk = {\n  put: (url) => fetch(url, { method: "PUT" }),\n'
+    "  send: (o) => fetch(o.url, { method: o.method }),\n  warn: () => {},\n  join: (base, url) => base + url,\n};\nexport default sdk;\n"
+)
 # A piece is in a program once, and no two declare one name.
 _AUTH = "Authorization: `Bearer ${token}`"
 _STORE = 'export const store = { org: "a" };\nexport function setOrg(org) {\n  store.org = org;\n}\n'
@@ -315,6 +323,19 @@ PIECES = (
         head=_HOOK_EFFECT,
         imports='import { useEffect } from "react";\nimport { useState } from "react";\n',
     ),
+    # A second sender in a branch of its own, and a package that is only told the URL.
+    Piece("sdk-put", "if (@O.body) return sdk.put(@U);", imports=_SDK, object=True, returns=True, phase=7, weight=3),
+    Piece(
+        "sdk-send",
+        'if (@O.method === "DELETE") return sdk.send({ url: @U, method: "POST" });',
+        imports=_SDK,
+        object=True,
+        returns=True,
+        phase=7,
+        weight=3,
+    ),
+    Piece("sdk-join", '@D @N = sdk.join("", @U);', imports=_SDK, new="u:joined", phase=2),
+    Piece("sdk-report", 'console.warn("request", @U);\nsdk.warn(@U);', imports=_SDK, phase=7),
     # How it requests.
     Piece("global-fetch", "globalThis.fetch(@U, @O)", kind="send"),
     Piece("send-helper", "send(@U, @O)", kind="send", head="const send = (url, options) => fetch(url, options);\n"),
@@ -421,14 +442,16 @@ CALLERS = {
     "form": ("", '"/x"', '{ method: "POST", body: new FormData() }'),
 }
 LIBRARY = {
-    "package.json": '{ "dependencies": { "axios": "1", "ky": "1", "react": "1" } }\n',
+    "package.json": '{ "dependencies": { "axios": "1", "ky": "1", "react": "1", "sdk": "1" } }\n',
     "node_modules/react/index.js": (
         "export const useState = (value) => [value, () => {}];\n"
         "export const useEffect = () => {};\nexport const useCallback = (fn) => fn;\n"
     ),
     "node_modules/react/package.json": '{ "type": "module", "main": "index.js" }\n',
-    **{f"node_modules/{name}/index.js": module for name, module in PACKAGES.items()},
-    **{f"node_modules/{name}/package.json": '{ "type": "module", "main": "index.js" }\n' for name in PACKAGES},
+    **{f"node_modules/{name}/index.js": module for name, module in (PACKAGES | {"sdk": _SDK_MODULE}).items()},
+    **{
+        f"node_modules/{name}/package.json": '{ "type": "module", "main": "index.js" }\n' for name in [*PACKAGES, "sdk"]
+    },
 }
 # What a config names beside the wrapper: the global, and the packages some pieces send with.
 SHARED_CLIENTS = (
@@ -484,7 +507,7 @@ def _base_path(statements: Sequence[Piece], shape: str) -> str | None:
     for piece in statements:
         if piece.varies:
             return None
-        if piece.early[0]:
+        if piece.early[0] or piece.returns:
             sent.add(path)
         path = piece.prefix + path
     return path if sent <= {path} else None
