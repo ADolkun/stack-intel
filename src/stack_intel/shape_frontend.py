@@ -1247,6 +1247,7 @@ def _clients_row(
         stripped = _tallies(survey, frontend, model, rescan)
     kept: list[ClientSpec] = []
     dropped: list[str] = []
+    uncalled: list[tuple[str, ClientSpec]] = []
     # A wrapper with no call of its own is kept only beside the client it passes the URL to, so that client's
     # call inside it reads as the wrapper's own request rather than a URL the analysis cannot read.
     links: list[tuple[str, ClientSpec, route_map.Wrapper]] = []
@@ -1264,7 +1265,7 @@ def _clients_row(
                 f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
             )
         if not tally.calls:
-            dropped.append(f"{what}: no call of it found in tracked files, so init does not propose it")
+            uncalled.append((what, spec))
         elif not tally.exact:
             unmatched = f"none of its {_calls(tally.calls)} matches a route"
             if reached := _reached(tally):
@@ -1301,6 +1302,15 @@ def _clients_row(
         if spec not in linked and wrapper.endpoint_calls
     )
     kept = [spec for spec in specs if spec in kept or spec in linked]
+    for what, spec in uncalled:
+        # A wrapper's own request is not counted, so a client only wrappers call has no calls of its own.
+        over = [other.label for other in kept if (wrapper := wrappers.get(other)) and spec.label in wrapper.via]
+        dropped.append(
+            f"{what}: {', '.join(over)} {'calls' if len(over) == 1 else 'call'} it and "
+            f"{'is' if len(over) == 1 else 'are'} proposed in its place"
+            if over
+            else f"{what}: no call of it found in tracked files, so init does not propose it"
+        )
     if not kept:
         certain = " for certain" if any(tally.possible for tally in tallies.values()) else ""
         return left_out(f"no client's calls match a backend route{certain}", *dropped)

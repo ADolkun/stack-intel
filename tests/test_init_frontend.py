@@ -1395,7 +1395,7 @@ def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_tool
     row = clients(repo)
     assert row.finding == Proven((APIFETCH_CLIENT,))
     assert row.detail == ("apiFetch (web/src/api.ts, via fetch): 2 calls, 2 match a route",)
-    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
+    assert row.lines == ("fetch: apiFetch calls it and is proposed in its place",)
 
 
 def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
@@ -1425,7 +1425,7 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
         (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
     )
     assert row.detail == ("apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route",)
-    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
+    assert row.lines == ("fetch: apiJson calls it and is proposed in its place",)
 
 
 def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
@@ -3469,7 +3469,7 @@ def test_a_method_wrapper_is_proposed_as_a_method_client_and_fetch_dropped(with_
     files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT})}
     row = clients(committed_repo(with_toolchain / "repo", files))
     assert row.finding == Proven((ITEMS_CLIENT_SPEC,))
-    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
+    assert row.lines == ("fetch: ItemsClient.request calls it and is proposed in its place",)
 
 
 def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_reason(with_toolchain: Path) -> None:
@@ -4146,3 +4146,18 @@ def test_fetch_is_placed_at_its_own_call(with_toolchain: Path, source: str) -> N
     assert clients(repo, backend).lines == (
         "Found fetch in web/src/a.ts:6, not proposed: its calls were not matched to routes",
     )
+
+
+def test_the_fetch_inside_a_wrapper_is_said_to_be_called_by_it(with_toolchain: Path) -> None:
+    source = (
+        "export async function requestJson(url: string, options?: RequestInit) {\n"
+        '  return fetch(url, { cache: "no-store", ...options });\n'
+        "}\n"
+        'export const items = () => requestJson("/items");\n'
+        'export const add = () => requestJson("/items", { method: "POST" });\n'
+    )
+    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})}
+    row = clients(committed_repo(with_toolchain / "repo", tree))
+    assert isinstance(row.finding, Proven)
+    assert [spec.export for spec in row.finding.value] == ["requestJson"]
+    assert row.lines == ("fetch: requestJson calls it and is proposed in its place",)
