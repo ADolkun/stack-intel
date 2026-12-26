@@ -70,6 +70,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `route-check` exits 2, not 0, when the frontend was not analyzed, such as without TypeScript (#301). `route-check --pushed`, which the pre-push script runs, says `not checked` and exits 0 there, so such a machine can still push.
 - A function that requests the URL it is handed, as it is (`apiFetch(url)`, `apiFetch(o.url)`, also destructured or returned by a hook), is followed to the literals its callers pass, so the route they reach is no longer listed as uncalled or named only by a string. A component or hook was already followed (#321).
 - A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).
+- Where only scripts or templates outside the frontend root keep `init` from writing the frontend clients, it now offers the ones that match as a table to uncomment, beside the names of those files ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
 
 ## 0.3.0rc11 - 2026-12-25
 
