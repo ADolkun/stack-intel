@@ -173,7 +173,7 @@ def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
     def at(root: Path, config: Path | None) -> int:
         return _run(args, root, load_config(root, config), repo_root)
 
-    return pushed_copy.check(repo_root, args.config, PROG, at)
+    return pushed_copy.run_on_head(repo_root, args.config, PROG, at)
 
 
 def _run(args: argparse.Namespace, repo_root: Path, config: Config, source: Path) -> int:

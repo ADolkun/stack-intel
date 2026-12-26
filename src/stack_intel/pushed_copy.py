@@ -29,7 +29,7 @@ class CopyFailed(Exception):
     """``HEAD`` differs from the work tree and could not be checked out."""
 
 
-def check(repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None], int]) -> int:
+def run_on_head(repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None], int]) -> int:
     """``run(root, config)`` on what ``HEAD`` holds, for ``prog``'s ``--pushed``: on a copy where the work
     tree differs, else, or when no copy can be made, on the work tree, which the last line on stderr says.
     """
