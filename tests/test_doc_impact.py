@@ -735,6 +735,35 @@ def test_a_tail_mention_is_not_the_route_of_an_edited_parameter_only_handler(rep
     assert not any(": broken: " in line for line in _lines(run()[1]))
 
 
+TWO_ITEMS = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nitems = APIRouter(prefix="/items")\n\n\n'
+PLAIN = '@items.get("/{id}")\ndef read(id: int):\n    return id\n\n\n'
+PREFIXED = '@app.patch("/api/items/{id}")\ndef write(id: int):\n    return id\n\n\n'
+BOTH_ON_ONE = '@items.get("/{id}")\n@items.patch("")\ndef read(id: int):\n    return id\n\n\n'
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(PLAIN + PREFIXED, "", id="both-removed"),
+        pytest.param(
+            BOTH_ON_ONE + PREFIXED,
+            BOTH_ON_ONE.replace('patch("")', 'patch("", summary="x")') + PREFIXED,
+            id="second-decorator-edited",
+        ),
+    ],
+)
+def test_a_mention_that_failed_at_the_base_is_not_broken_by_the_change(
+    repo: Path, run: Run, before: str, after: str
+) -> None:
+    tail = "app.include_router(items)\n"
+    _put(repo, "backend/svc/main.py", TWO_ITEMS + before + tail)
+    _put(repo, "docs/items.md", "`PATCH /items/{id}` updates an item.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", TWO_ITEMS + after + tail)
+    _, out, _ = run()
+    assert not any("items.md" in line and ": broken: " in line for line in _lines(out)), out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")
