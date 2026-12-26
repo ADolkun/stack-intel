@@ -553,7 +553,7 @@ class _Analysis:
             found = self.base_routes if handlers else None
             self._unnamed = [
                 (method, path)
-                for method, path, file, handler in (found.routes if found is not None else ())
+                for method, path, file, handler in (found.served if found is not None else ())
                 if (file, handler) in handlers
             ]
         return self._unnamed
@@ -1002,7 +1002,8 @@ class _Classifier:
         if self._on_changed_line(ref.doc, ref.line):
             self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
             return None
-        return self._through_target(ref) or self._removed_unnamed_route(ref)
+        found = self._through_target(ref) or self._removed_unnamed_route(ref)
+        return found or self._lost_from_a_second_app(ref)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
@@ -1479,6 +1480,46 @@ class _Classifier:
         return bool(self._serving_at_base(ref))
 
     def _serving_at_base(self, ref: Reference) -> list[_BaseRow]:
+        """The base routes that served a route mention: the configured app's, else a second app's."""
+        return self._serving_in_app(ref) or self._serving_in_a_second_app(ref)
+
+    def _serving_in_a_second_app(self, ref: Reference) -> list[_BaseRow]:
+        """As the docs check excuses a mention: a base route of a second app that serves its whole path
+        with its method, or ends with its ``.../tail``.
+        """
+        from stack_intel.doc_rules import (
+            backend_route_segments,
+            match_suffix,
+            mention_segments,
+            methods_compatible,
+            route_path_variants,
+            route_tail,
+            serves_whole,
+        )
+
+        method, path = cast("tuple[str, str]", ref.route)
+        found = self.analysis.base_routes
+        rows = [
+            (verb, backend_route_segments(route), route, file, handler)
+            for verb, route, file, handler in (found.others if found is not None else ())
+            if methods_compatible(method, verb)
+        ]
+        tail = route_tail(path)
+        if tail is not None:
+            segments = mention_segments(tail)
+            configured = self._base_route_table()
+            ends = {
+                r[2] for r in configured if methods_compatible(method, r[0]) and match_suffix(segments, r[1]) == "exact"
+            }
+            # The check excuses no `ambiguous` tail: it was failing at the base.
+            if len(ends) > 1:
+                return []
+            return [row for row in rows if match_suffix(segments, row[1], in_catch_all=False) == "exact"]
+        prefixes = self.result.report.config.route_prefixes
+        variants = [mention_segments(variant) for variant in route_path_variants(path, prefixes)]
+        return [row for row in rows if serves_whole(variants, row[1], prefixes)]
+
+    def _serving_in_app(self, ref: Reference) -> list[_BaseRow]:
         """Whether a route mention resolved at the base: a base route with a method it allows fits its
         whole path (as written, or with a configured prefix left out or added), or, for a ``.../tail``,
         the routes it ends are one path.
@@ -1539,6 +1580,16 @@ class _Classifier:
                     continue
                 return self._make(ref, "changed", f"route declaration changed at {where}", None)
         return None
+
+    def _lost_from_a_second_app(self, ref: Reference) -> Impact | None:
+        """A failing mention that at the base only a second app's route served."""
+        if ref.kind != "route" or ref.route is None or not self._backend_touched or self._serving_in_app(ref):
+            return None
+        had = self._serving_in_a_second_app(ref)
+        if not had:
+            return None
+        _, _, path, file, handler = had[0]
+        return self._make(ref, "broken", f"{path} was served by {handler} in {file}", ref.fix)
 
     def _removed_unnamed_route(self, ref: Reference) -> Impact | None:
         """A failing mention the base served by a route from ``_Analysis.unnamed_served``."""

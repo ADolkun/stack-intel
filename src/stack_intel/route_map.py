@@ -22,6 +22,7 @@ import json
 import os
 import posixpath
 import sys
+import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -272,10 +273,16 @@ class ConfigReads:
 
 
 def _link_target(real: str, real_root: Path) -> str | None:
-    path = Path(real)
-    if not path.is_relative_to(real_root) or "node_modules" in path.parts:
+    # The helper gets the name as the disk has it and Python the name as written, which differ in case or accent form
+    # where the filesystem takes either.
+    path, root = Path(_folded(real)), Path(_folded(str(real_root)))
+    if not path.is_relative_to(root) or "node_modules" in path.parts:
         return None
-    return path.relative_to(real_root).as_posix()
+    return path.relative_to(root).as_posix()
+
+
+def _folded(path: str) -> str:
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 @dataclass
