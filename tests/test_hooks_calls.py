@@ -155,7 +155,34 @@ def test_a_second_call_of_one_path_in_a_file_is_said_too(repo: Path, session: st
     reason = _stop(repo, session)
 
     assert "1 frontend call with no backend route" in reason
-    assert "frontend/src/api.ts" in reason
+    assert "frontend/src/api.ts:1:" in reason
+
+
+def test_the_base_copy_is_made_in_the_session_folder_and_a_left_one_removed(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stack_intel import hook_calls
+
+    folder = Path(os.environ[ts_bridge.CACHE_ENV]) / "hooks" / session / "scratch"
+    left = folder / "stack-intel-base-left"
+    left.mkdir(parents=True)
+    os.utime(left, (0, 0))
+    made: list[str] = []
+    real = hook_calls.compare
+
+    def spy(*args: Any) -> Any:
+        made.append(tempfile.gettempdir())
+        return real(*args)
+
+    monkeypatch.setattr(hook_calls, "compare", spy)
+    before = tempfile.gettempdir()
+    _rename_route(repo)
+
+    assert "download.ts:4" in _stop(repo, session)
+
+    assert made == [str(folder)]
+    assert tempfile.gettempdir() == before
+    assert not left.exists()
 
 
 def _stop(repo: Path, session: str) -> str:
@@ -253,9 +280,6 @@ def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
     monkeypatch.setattr(
         "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo)}).encode()))
     )
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     printed = tmp_path / "printed"
     with printed.open("wb") as out:
         saved = os.dup(1)
@@ -274,4 +298,3 @@ def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
     # Said, so the same changes are not waited for again.
     monkeypatch.setattr(hook_calls, "compare", lambda *_: pytest.fail("compared again"))
     assert _stop(repo, session) == ""
-    assert not list(scratch.iterdir())

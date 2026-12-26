@@ -106,6 +106,7 @@ STOP_LINES = 8
 STOP_CHARS = 1_500
 ROUTE_CHARS = 600
 SESSION_DAYS = 7
+SCRATCH_S = 60
 # The changed files a session's start keeps: docs, code and command definition files first.
 SNAPSHOT_FILES = 200
 SNAPSHOT_BYTES = 4 << 20
@@ -300,8 +301,6 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     # Held until the parent has its handlers: before that, SIGINT prints a traceback, and SIGTERM or SIGHUP kills
     # the parent, so the run gets its lifeline's SIGKILL with no grace.
     before = signal.pthread_sigmask(signal.SIG_BLOCK, _FORWARDED)
-    # The run's temporary files go here: a run ended by a signal removes none, so this process does.
-    scratch = tempfile.mkdtemp(prefix="stack-intel-run-")
     child = os.fork()
     if child == 0:
         try:
@@ -309,7 +308,6 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             os.close(line)
             os.close(said)
             _notes = say
-            tempfile.tempdir = scratch
             os.setpgid(0, 0)
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.alarm(math.ceil(seconds) + 2)
@@ -349,7 +347,6 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         for sig in _FORWARDED:
             signal.signal(sig, signal.SIG_IGN)
         _end_group(child)
-        shutil.rmtree(scratch, ignore_errors=True)
         os._exit(0)
 
     # CPython runs a handler between bytecodes: a signal that lands just before `select`'s system call would have
@@ -368,7 +365,6 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         os.waitpid(child, 0)
     else:
         _end_group(child)
-    shutil.rmtree(scratch, ignore_errors=True)
     _say_unfinished(said)
 
 
@@ -1125,12 +1121,33 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
             calls, unsaid = _calls_block(config, session, start, unfinished)
             # The digest too: the next Stop of the same changes would only wait out the limit again.
             _keep_if_cut(session, _joined(docs, calls), [("stop_digest", digest), *records, *unsaid])
-            found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
+            with _scratch(session):
+                found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)
     for kind, value in [("stop_digest", digest), *records, *said]:
         session.defer(kind, value)
     reason = _joined(docs, calls)
     return None if reason is None else {"decision": "block", "reason": reason}
+
+
+@contextmanager
+def _scratch(session: Session) -> Generator[None]:
+    """Make the block's temporary files in the session's folder. A run ended at its limit removes none, and
+    removing a copy of a large base would hold its reply past the hook's timeout: the next comparison and the
+    session's end of life do.
+    """
+    folder = session.folder / "scratch"
+    with suppress(OSError):
+        for left in folder.iterdir():
+            # No run lasts this long, so no run is using it.
+            if left.stat().st_mtime < time.time() - SCRATCH_S:
+                shutil.rmtree(left, ignore_errors=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    before, tempfile.tempdir = tempfile.tempdir, str(folder)
+    try:
+        yield
+    finally:
+        tempfile.tempdir = before
 
 
 def _joined(*parts: str | None) -> str | None:
@@ -1181,7 +1198,7 @@ def _calls_block(
     seen: Counter[str] = Counter()
     keys = []
     for call in found.calls:
-        key = f"{call.cls}\0{call.method} {call.path}\0{call.file}"
+        key = f"{call.cls}\0{call.method} {call.path}\0{call.file}\0{call.function}"
         seen[key] += 1
         keys.append(f"{key}\0{seen[key]}")
     new = [(call, key) for call, key in zip(found.calls, keys, strict=True) if key not in told]
