@@ -894,11 +894,11 @@ def test_a_later_run_moves_inits_entries_and_adds_nothing_deleted(
     release.python = "3.15"
     out = set_up_twice(repo, capsys)
     assert data(repo, ".mcp.json") == servers(NEW)
+    assert read(repo, wiring_json.MCP_SCRIPT_REL) == wiring_json.mcp_script_text(NEW)
     expected = wiring_json.settings(NEW)
     assert isinstance(expected["hooks"], dict)
     del expected["hooks"]["Stop"]
     assert data(repo, SETTINGS) == expected
-    assert ".mcp.json stack-intel command updated" in flat(out)
     assert ".claude/settings.json stack-intel command updated" in flat(out)
     assert wiring_json.APPROVE.text not in flat(out)
 
@@ -1045,6 +1045,125 @@ def test_the_documented_mcp_entry_is_what_init_writes() -> None:
     assert entries == [servers(L)]
 
 
+def test_an_entry_that_held_the_whole_program_becomes_the_short_one_and_its_script(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    held = {"mcpServers": {"stack-intel": {"command": "sh", "args": NEW.mcp()}}}
+    repo = repo_with(tmp_path, {".mcp.json": json.dumps(held, indent=2) + "\n"})
+    assert init(repo) == 0
+    assert data(repo, ".mcp.json") == servers(L)
+    assert read(repo, wiring_json.MCP_SCRIPT_REL) == wiring_json.mcp_script_text(L)
+
+
+def test_a_root_below_the_top_names_the_script_where_it_is(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    top = repo_with(tmp_path, {"sub project/README.md": "# Sub\n"})
+    root = top / "sub project"
+    assert init(root) == 0
+    mcp = data(root, ".mcp.json")
+    assert isinstance(mcp, dict)
+    command = mcp["mcpServers"]["stack-intel"]["args"][1]
+    assert command == 'exec sh "$(git rev-parse --show-toplevel)/sub project/.stack-intel/mcp.sh"'
+    capsys.readouterr()
+    assert init(root) == 0
+    assert "Nothing to write." in capsys.readouterr().out
+    assert data(root, ".mcp.json") == mcp
+
+
+MCP_AT = {
+    ".mcp.json": ("mcpServers", "command"),
+    ".github/mcp.json": ("mcpServers", "command"),
+    ".vscode/mcp.json": ("servers", "type"),
+}
+
+
+def held_entry(rel: str, form: str) -> dict[str, object]:
+    entry: dict[str, object] = {"command": "sh", "args": NEW.mcp()}
+    if rel == ".vscode/mcp.json":
+        entry = {"type": "stdio", **entry}
+    return {**entry, "env": {"A": "1"}} if form == "edited" else entry
+
+
+def script_named(root: Path, rel: str) -> Path:
+    servers = json.loads(read(root, rel))[MCP_AT[rel][0]]
+    command = servers["stack-intel"]["args"][1]
+    named = re.fullmatch(r'exec sh "\$\(git rev-parse --show-toplevel\)/(.+)"', command)
+    assert named, command
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True, check=True)
+    return Path(top.stdout.strip()) / named[1]
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("place", ["top", "below", "moved"])
+@pytest.mark.parametrize("form", ["release", "edited"])
+@pytest.mark.parametrize("rel", list(MCP_AT))
+def test_every_upgraded_entry_names_the_script_init_wrote(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str, form: str, place: str
+) -> None:
+    held = {MCP_AT[rel][0]: {"stack-intel": held_entry(rel, form)}}
+    folder = "" if place == "top" else "ren/"
+    top = repo_with(tmp_path, {f"{folder}{rel}": json.dumps(held, indent=2) + "\n"})
+    root = top / folder
+    assert init(root, "--add", "mcp") == 0
+    if place == "moved":
+        root = root.rename(top / "ren2")
+        assert init(root) == 0
+    assert script_named(root, rel).is_file()
+    assert script_named(root, rel).parent.parent == root.resolve()
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {".github/mcp.json": '{"servers": {}}\n'},
+        {".github/mcp.json": '{"mcpServers": {},}\n'},
+        {".mcp.json": '// ours\n{"mcpServers": {}}\n'},
+    ],
+    ids=["servers-key", "copilot-trailing-comma", "claude-comment"],
+)
+def test_a_run_that_only_prints_the_entry_writes_the_script_it_starts(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
+) -> None:
+    top = repo_with(tmp_path, {f"sub/{rel}": text for rel, text in files.items()})
+    assert init(top / "sub") == 0
+    out = capsys.readouterr().out
+    assert "sub/.stack-intel/mcp.sh" in out
+    script = top / "sub" / wiring_json.MCP_SCRIPT_REL
+    assert script.is_file()
+    # A later run prints it again only where --add asks for the server.
+    script.unlink()
+    assert init(top / "sub", "--add", "mcp") == 0
+    assert script.is_file()
+
+
+@pytest.mark.parametrize("rel", [".github/mcp.json", ".vscode/mcp.json"])
+def test_a_later_run_that_says_to_change_an_entry_by_hand_writes_the_script(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    (repo / ".mcp.json").unlink()
+    (repo / wiring_json.MCP_SCRIPT_REL).unlink()
+    held = {MCP_AT[rel][0]: {"stack-intel": held_entry(rel, "release")}}
+    write(repo / rel, "// ours\n" + json.dumps(held) + "\n")
+    capsys.readouterr()
+    assert init(repo) == 0
+    assert 'set "args" to:' in flat(capsys.readouterr().out)
+    assert (repo / wiring_json.MCP_SCRIPT_REL).is_file()
+
+
+def test_a_line_someone_changed_in_a_file_init_does_not_edit_gets_no_args_to_set(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    changed = [NEW.mcp()[0], NEW.mcp()[1] + " --repo-root ."]
+    held = json.dumps({"servers": {"stack-intel": {"command": "sh", "args": changed}}})
+    write(repo / ".vscode/mcp.json", f"// ours\n{held}\n")
+    assert init(repo) == 0
+    assert 'set "args" to:' not in flat(capsys.readouterr().out)
+
+
 @pytest.fixture
 def fake_uvx(tmp_path: Path) -> Path:
     return fake_uvx_script.install(tmp_path / "bin")
@@ -1063,8 +1182,8 @@ def lines(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     found = {event: groups[0]["hooks"][0]["command"] for event, groups in settings["hooks"].items()}
     server = mcp["mcpServers"]["stack-intel"]
     assert server["command"] == "sh"
-    assert server["args"][0] == "-c"
-    return {**found, "mcp": server["args"][1]}
+    assert server == wiring_json.mcp_entry(Launcher())
+    return {**found, "mcp": read(repo, wiring_json.MCP_SCRIPT_REL)}
 
 
 def sh(line: str, tmp_path: Path, bin_dir: Path | None, **env: str) -> subprocess.CompletedProcess[str]:
@@ -1300,9 +1419,12 @@ def test_no_file_init_writes_holds_a_brace_expansion(release: Release, tmp_path:
     repo = repo_with(tmp_path, files)
     assert init(repo) == 0
     for rel in rels:
-        commands = _commands(rel, read(repo, rel))
-        assert commands, rel
-        assert all("${" not in command for command in commands), rel
+        text = read(repo, rel)
+        assert "${" not in text, rel
+        # A server's entry only starts the script, which holds the lines.
+        if "hooks" in rel or "settings" in rel:
+            assert _commands(rel, text), rel
+    assert "${" not in read(repo, wiring_json.MCP_SCRIPT_REL)
 
 
 @pytest.mark.parametrize("python", ["3.14", "3.15"])
@@ -1331,7 +1453,12 @@ def test_one_init_moves_the_braced_lines_to_what_it_writes_now(
         write(repo / rel, BRACED_INIT[build][python][rel])
     capsys.readouterr()
     assert init(repo) == 0
-    assert {rel: read(repo, rel) for rel in rels} == {rel: read(fresh, rel) for rel in rels}
+
+    def held(root: Path, rel: str) -> object:
+        # A replaced entry is laid out anew.
+        return json.loads(read(root, rel)) if rel.endswith("mcp.json") else read(root, rel)
+
+    assert {rel: held(repo, rel) for rel in rels} == {rel: held(fresh, rel) for rel in rels}
 
 
 # Lines of someone's own that read like the braced ones, in the files bbb27b8's `init` wrote: each stays as it is.

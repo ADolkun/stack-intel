@@ -43,7 +43,7 @@ from typing import Literal, cast
 from stack_intel import fact_store, router_bases
 from stack_intel.backend_model import ModuleRouterFacts, PyModule
 from stack_intel.code_paths import FileStamp, SourceFile, parse_python
-from stack_intel.problems import Problem
+from stack_intel.problems import Problem, diagnostic
 from stack_intel.py_sources import (
     AttributeRead,
     ImportRun,
@@ -114,6 +114,8 @@ class ModuleRecord:
         self._summary = summary
         self._summarized = summary is not None
         self.analysis: ModuleAnalysis | None = None
+        # The error that left this module without a summary.
+        self.problem: Problem | None = None
 
     @property
     def parsed(self) -> bool:
@@ -158,8 +160,11 @@ class ModuleRecord:
                 return self._summary
             try:
                 summary = summarize(mod, self.scope())
-            except Exception:  # noqa: BLE001 - the readers compute it without the summary
+            except Exception as exc:  # noqa: BLE001 - the readers compute it without the summary
                 summary = None
+                self.problem = diagnostic(
+                    "analysis_failed", stage=router_bases.STAGE, step="analyze module", file=mod.rel, exc=exc
+                )
             self._summary = summary
             self._summarized = True
         if summary is not None:
@@ -204,6 +209,11 @@ class Stats:
     analyses_loaded: int = 0
     analyzed: int = 0
     parsed_lazily: int = 0
+
+
+def summary_problems(modules: Iterable[PyModule]) -> list[Problem]:
+    """What kept a module of ``modules`` from being summarized."""
+    return [mod.record.problem for mod in modules if isinstance(mod, CachedModule) and mod.record.problem is not None]
 
 
 class ModuleCache:

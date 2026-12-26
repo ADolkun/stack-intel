@@ -2018,3 +2018,60 @@ def test_fastapi_run_discovering_the_app_says_why_it_is_unproven(isolated: Path)
     _, notes = left_out(scratch_repo(isolated / "repo", files))
     cause = "Dockerfile:4 runs it, but init cannot tell it runs from ./: a .dockerignore may leave app/main.py out"
     assert any(cause in note for note in notes), notes
+
+
+_TWO_APPS = {
+    "src/pkg/__init__.py": "",
+    "src/pkg/main.py": APP + "\n\ndef run():\n    pass\n",
+    "src/pkg/demo.py": FACTORY.replace("create_app", "create_demo_app")
+    + "\n\ndef main():\n    import uvicorn\n\n    uvicorn.run(create_demo_app())\n",
+    "pyproject.toml": '[project]\nname = "pkg"\n\n[project.scripts]\npkg-api = "pkg.main:run"\npkg-demo = "pkg.demo:main"\n',
+}
+
+
+def test_each_app_of_a_choice_is_followed_by_where_the_repository_names_it(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            **_TWO_APPS,
+            "Dockerfile": "FROM python\nCMD uvicorn pkg.main:app\n",
+            "README.md": "# Pkg\n\nRun `python -m pkg.demo`.\n",
+            "scripts/serve.sh": "fastapi run src/pkg/main.py\n",
+            # Not mentions: a test, a longer module, a lock file and a package of the same name's end.
+            "tests/test_demo.py": 'APP = "pkg.demo:main"\n',
+            "notes.md": "pkg.demo_old:main, other.pkg.demo:main, pkg.demo.helpers:x\n",
+            "uv.lock": 'entry = "pkg.demo:main"\n',
+        },
+    )
+
+    _, said = left_out(repo)
+
+    assert [line for line in said if " is named at " in line] == [
+        "src/pkg/demo.py is named at pyproject.toml:6, README.md:3, src/pkg/demo.py:17",
+        "src/pkg/main.py is named at Dockerfile:2, pyproject.toml:5, scripts/serve.sh:1",
+    ]
+
+
+def test_a_module_name_two_files_share_names_neither(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            "one/demo.py": FACTORY,
+            "two/demo.py": APP,
+            "Procfile": "web: uvicorn demo:app\n",
+            "one/Procfile": "web: uvicorn one.demo:create_app\n",
+        },
+    )
+
+    _, said = left_out(repo)
+
+    assert [line for line in said if " is named at " in line] == ["one/demo.py is named at one/Procfile:1"]
+
+
+def test_many_places_that_name_an_app_are_counted(isolated: Path) -> None:
+    repo = scratch_repo(isolated / "repo", {**_TWO_APPS, **{f"run{n}.sh": "uvicorn pkg.main:app\n" for n in range(6)}})
+
+    _, said = left_out(repo)
+
+    (line,) = [line for line in said if line.startswith("src/pkg/main.py is named at ")]
+    assert line.endswith("pyproject.toml:5, run0.sh:1, run1.sh:1 and 4 more")

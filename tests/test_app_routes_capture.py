@@ -943,6 +943,42 @@ def captured_then_cloned_check(repo: Path, tmp_path: Path) -> None:
     assert route_verdicts(clean)["GET /api/items"][0] == "ok"
 
 
+@pytest.mark.parametrize("command", ["doc-check", "route-check"])
+def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typescript_toolchain: ts_bridge.Toolchain,
+    command: str,
+) -> None:
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    # A template directory of hooks alone, which a clone takes no `info/` from.
+    (tmp_path / "template" / "hooks").mkdir(parents=True)
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(tmp_path / "template"))
+    if command == "route-check":
+        frontend = '[frontend]\nroot = "web"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\nurl_arg = 0\n'
+        write(repo, ".stack-intel/config.toml", CONFIG + frontend)
+        write(repo, "web/api.ts", 'export const items = () => fetch("/api/items");\n')
+        test_verify.git(repo, "add", "-A")
+    capture_and_commit(repo)
+    test_verify.git(repo, "commit", "-q", "-m", "routes")
+    if command == "route-check":
+        origin = tmp_path / "origin.git"
+        test_verify.git(repo, "clone", "-q", "--bare", str(repo), str(origin))
+        test_verify.git(repo, "remote", "add", "origin", str(origin))
+        test_verify.git(repo, "fetch", "-q", "origin")
+        write(repo, "web/api.ts", 'export const items = () => fetch("/api/gone");\n')
+        test_verify.git(repo, "commit", "-q", "-a", "-m", "calls a route that is not there")
+    write(repo, "notes.txt", "not committed\n")
+    code, out, err = run_cli(command, "--repo-root", str(repo), "--pushed")
+    assert "not the uncommitted changes" in err
+    assert "stale" not in out + err
+    assert code == (1 if command == "route-check" else 0), out + err
+    # The copy is cleaned each time, which must not reach through the link.
+    assert run_cli(command, "--repo-root", str(repo), "--pushed")[0] == code
+    assert (repo / "backend/.venv/pyvenv.cfg").is_file()
+
+
 def test_a_file_whose_name_starts_with_a_quote_is_hashed_as_itself(repo: Path) -> None:
     write(repo, "backend/pkg/x.txt", "a\n")
     write(repo, 'backend/pkg/"x.txt', "b\n")

@@ -10,6 +10,7 @@ spent budget or a missing file only make the text less exact.
 from __future__ import annotations
 
 import difflib
+import functools
 import posixpath
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
@@ -17,7 +18,7 @@ from dataclasses import replace
 from typing import Protocol
 from urllib.parse import quote, unquote
 
-from stack_intel import timings
+from stack_intel import git_history, timings
 from stack_intel.code_words import CodeWords
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
@@ -348,7 +349,7 @@ class FixBuilder:
                 self._renames_asked.add(current)
                 timings.count("renames", 1)
             with timings.span("renames"):
-                rename = self.history.renamed_path(current)
+                rename = self._uncommitted_renames.get(current) or self.history.renamed_path(current)
             if rename is None or rename.new in seen:
                 return None
             similarity = min(similarity, rename.similarity)
@@ -358,14 +359,16 @@ class FixBuilder:
             current = rename.new
         return None
 
+    @functools.cached_property
+    def _uncommitted_renames(self) -> dict[str, Rename]:
+        return git_history.uncommitted_renames(self.ctx.repo.repo_root)
+
     def _written(self, draft: Draft, rename: Rename) -> str:
         new = self._written_path(draft, rename.new)
+        where = f" in {rename.sha}" if rename.sha else ", not committed yet"
         if rename.similarity == IDENTICAL:
-            return f"renamed to {new} in {rename.sha}; point the mention at {new}"
-        return (
-            f"possibly renamed to {new} in {rename.sha} ({rename.similarity}% similar); check, then point the "
-            "mention there"
-        )
+            return f"renamed to {new}{where}; point the mention at {new}"
+        return f"possibly renamed to {new}{where} ({rename.similarity}% similar); check, then point the mention there"
 
     @staticmethod
     def _under_alias(draft: Draft, path: str) -> str:

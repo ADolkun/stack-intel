@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from stack_intel.cli import Context
     from stack_intel.config import BackendConfig, Config
     from stack_intel.doc_commands import CommandMention
-    from stack_intel.doc_impact_facts import BuildAt, CodeDelta, Definition
+    from stack_intel.doc_impact_facts import BaseRoutes, BuildAt, CodeDelta, Definition
     from stack_intel.doc_report import Reference
     from stack_intel.ts_facts import FactsCache
 
@@ -291,6 +291,10 @@ def unstaged_changes(repo_root: Path, config: Config) -> bool:
     return any(relevance.relevant(change) for change in changes or ())
 
 
+def _base_routes_unavailable(why: str) -> dict[str, Any]:
+    return _note("base_routes_unavailable", f"{why}, so a failing route mention is broken only as new text")
+
+
 def _note(kind: str, message: str, file: str | None = None) -> dict[str, Any]:
     return {"kind": kind, "file": file, "message": message}
 
@@ -425,6 +429,17 @@ def _route_terms(fragments: Iterable[str]) -> set[str]:
     return out
 
 
+def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
+    """The base definitions the change redeclared or removed that serve a route whose path, a parameter
+    alone, gives no segment to tell it by: a doc writes such a route with a prefix declared elsewhere.
+    """
+    now = {(file, d.key): d.decorators for file, definitions in delta.head.items() for d in definitions}
+    before = [
+        d for file, definitions in delta.base.items() for d in definitions if now.get((file, d.key)) != d.decorators
+    ]
+    return [d for d in (*before, *delta.removed) if any(not _route_terms((path,)) for _, path in d.routes)]
+
+
 def _may_declare_route(path: Path) -> bool:
     """A file that cannot be read or parsed may declare one. A dangling symlink, an editor's lock, holds nothing."""
     if not path.is_file():
@@ -471,6 +486,38 @@ class _Analysis:
         self.broken_only = broken_only
         self.focused = focused
         self.limitations: list[dict[str, Any]] = []
+        self._unnamed: list[tuple[str, str]] | None = None
+
+    @functools.cached_property
+    def base_routes(self) -> BaseRoutes | None:
+        """The routes the app served at the base; None when they cannot be read."""
+        from stack_intel.doc_impact_facts import BaseBuildError, base_routes
+
+        backend = self.config.backend
+        if backend is None or backend.source == "capture":
+            return None
+        error = ""
+        try:
+            found = base_routes(self.repo_root, backend, self.scope.base or "", self.head.backend_at(backend))
+        except BaseBuildError as exc:
+            found, error = None, f" ({type(exc.__cause__).__name__})"
+        if found is None:
+            self.limitations.append(_base_routes_unavailable(f"the routes at the base could not be analyzed{error}"))
+        return found
+
+    def unnamed_served(self, delta: CodeDelta) -> list[tuple[str, str]]:
+        """``(method, path)`` of the base routes of the handlers ``_unnamed_routes`` gives: their words are
+        a prefix declared elsewhere, so only the mounted path holds them.
+        """
+        if self._unnamed is None:
+            handlers = {(d.file, name) for d in _unnamed_routes(delta) for name in (d.name, d.qualified)}
+            found = self.base_routes if handlers else None
+            self._unnamed = [
+                (method, path)
+                for method, path, file, handler in (found.routes if found is not None else ())
+                if (file, handler) in handlers
+            ]
+        return self._unnamed
 
     def run(self, kind: str) -> ImpactReport:
         from stack_intel.doc_impact_facts import code_delta, touches_cargo_or_go
@@ -493,7 +540,8 @@ class _Analysis:
             self._note_captured_routes(self._captured_stale())
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
         focus = self._focus(docs, source, lines) if self.focused else None
-        impacts = self._classify(candidates, docs, lines, delta, changed, focus)
+        own = [d for d in changed if _intersects(d.own, lines.get(d.file, ()))]
+        impacts = self._classify(candidates, docs, lines, delta, own, focus)
         if self.broken_only:
             impacts = [impact for impact in impacts if impact.cls == "broken"]
         return ImpactReport(kind, self.scope.base, tuple(impacts), tuple(self.limitations))
@@ -528,6 +576,7 @@ class _Analysis:
         """
         words = _identifier_words(delta, () if self.broken_only else changed)
         literals = _route_terms(delta.fragments)
+        literals |= _route_terms(path for _, path in self.unnamed_served(delta))
         for definition in changed:
             literals |= _route_terms(definition.paths)
         for change in changes:
@@ -619,7 +668,7 @@ class _Analysis:
         (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
         When none can hold, leaving the route references out of the head report lists the same impacts.
         """
-        if delta.fragments or any(lines.get(doc) for doc in candidates):
+        if delta.fragments or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
             return True
         for file, definitions in delta.head.items():
             before: dict[tuple[str | None, str], str] = {}
@@ -863,7 +912,7 @@ class _Classifier:
         if self._on_changed_line(ref.doc, ref.line):
             self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
             return None
-        return self._through_target(ref)
+        return self._through_target(ref) or self._removed_unnamed_route(ref)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
@@ -1028,11 +1077,15 @@ class _Classifier:
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
+        from stack_intel.doc_rules import STAGE as DOCS_STAGE
+
         report = self.result.report
+        # What a doc could not be read for hides no route.
+        apart = {*route_judgement.FRONTEND_STAGES, DOCS_STAGE}
         found = (
             {"kind": p.kind, "file": p.file, "line": p.line, "message": p.message}
             for p in report.problems
-            if p.category is not None and p.stage not in route_judgement.FRONTEND_STAGES
+            if p.category is not None and p.stage not in apart
         )
         return [gap for gap in (*report.route_limitations, *found) if problems.may_hide_routes(gap)]
 
@@ -1306,28 +1359,22 @@ class _Classifier:
         """The routes the app served at the base, as ``(method, segments, path)``, root catch-alls left out
         as the docs check leaves them out of its matching; empty with a limitation when they cannot be read.
         """
-        from stack_intel.doc_impact_facts import base_routes
         from stack_intel.doc_rules import backend_route_segments, is_root_catch_all
 
         if self._routes is None:
             backend = self.analysis.config.backend
             captured = backend is not None and backend.source == "capture"
-            found = (
-                base_routes(self.analysis.repo_root, backend, self._base, self.analysis.head.backend_at(backend))
-                if backend is not None and not captured
-                else None
-            )
+            found = self.analysis.base_routes
             if found is not None:
                 self._base_gaps = found.gaps
-            if found is None:
-                message = (
-                    "the routes come from a captured table, which is not read at the base, so a failing route "
-                    "mention is broken only as new text"
+            # A backend that was read says for itself what it could not do.
+            if found is None and (backend is None or captured):
+                why = (
+                    "the routes come from a captured table, which is not read at the base"
                     if captured
-                    else "the routes at the base could not be analyzed, so a failing route mention is broken only "
-                    "as new text"
+                    else "the routes at the base could not be analyzed"
                 )
-                self.analysis.limitations.append(_note("base_routes_unavailable", message))
+                self.analysis.limitations.append(_base_routes_unavailable(why))
             prefixes = self.result.report.config.route_prefixes
             rows = (
                 (method, backend_route_segments(path), path, file, handler)
@@ -1345,23 +1392,30 @@ class _Classifier:
         the routes it ends are one path.
         """
         from stack_intel.doc_rules import (
+            added_prefix_variants,
             match_segments,
             match_suffix,
             mention_segments,
             methods_compatible,
-            route_path_variants,
+            omitted_prefix_variants,
             route_tail,
         )
 
         method, path = cast("tuple[str, str]", ref.route)
-        rows = [row for row in self._base_route_table() if methods_compatible(method, row[0])]
+        table = self._base_route_table()
         tail = route_tail(path)
         if tail is not None:
             segments = mention_segments(tail)
-            found = [row for row in rows if match_suffix(segments, row[1]) == "exact"]
+            found = [r for r in table if methods_compatible(method, r[0]) and match_suffix(segments, r[1]) == "exact"]
             return found if len({row[2] for row in found}) == 1 else []
-        variants = [mention_segments(v) for v in route_path_variants(path, self.result.report.config.route_prefixes)]
-        return [row for row in rows if any(match_segments(variant, row[1]) == "exact" for variant in variants)]
+        prefixes = self.result.report.config.route_prefixes
+        # The docs check's order: a path served as written, with any method, is not read under another prefix.
+        for variants in ((path, *omitted_prefix_variants(path, prefixes)), added_prefix_variants(path, prefixes)):
+            mentions = [mention_segments(variant) for variant in variants]
+            fitting = [row for row in table if any(match_segments(m, row[1]) == "exact" for m in mentions)]
+            if fitting:
+                return [row for row in fitting if methods_compatible(method, row[0])]
+        return []
 
     def _through_target(self, ref: Reference) -> Impact | None:
         """A failing reference on a line the change did not write: broken only when it resolved at the
@@ -1378,7 +1432,7 @@ class _Classifier:
                 file, _, number = loc.rpartition(":")
                 if not number.isdigit() or file not in self.delta.head:
                     continue
-                definition = next((d for d in self.delta.head[file] if int(number) in d.header), None)
+                definition = next((d for d in self.delta.head[file] if int(number) in d.own), None)
                 if definition is None:
                     continue
                 before = next((d for d in self.delta.base.get(file, ()) if d.key == definition.key), None)
@@ -1386,29 +1440,23 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 if ref.status == "method_differs":
-                    if before is not None and self._served(before, ref.route) and self._served_at_base(ref):
+                    handlers = {(before.file, before.name), (before.file, before.qualified)} if before else set()
+                    if any((row[3], row[4]) in handlers for row in self._serving_at_base(ref)):
                         cause = f"the route declaration at {where} no longer serves {ref.route[0]}"
                         return self._make(ref, "broken", cause, ref.fix)
                     continue
                 return self._make(ref, "changed", f"route declaration changed at {where}", None)
         return None
 
-    @staticmethod
-    def _served(definition: Definition, route: tuple[str | None, str]) -> bool:
-        """Whether a route decorator of ``definition`` served ``route``: the same method, and its path
-        ends the mention's path (a router prefix may come before it).
-        """
-        from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, route_tail
-
-        method, path = route
-        tail = route_tail(path)
-        mention = mention_segments(path if tail is None else tail)
-        for served_method, served_path in definition.routes:
-            parsed = backend_route_segments(served_path)
-            start = len(mention) - len(parsed)
-            if served_method == method and start >= 0 and _fits(mention, parsed, start, PARAM):
-                return True
-        return False
+    def _removed_unnamed_route(self, ref: Reference) -> Impact | None:
+        """A failing mention the base served by a route from ``_Analysis.unnamed_served``."""
+        if ref.kind != "route" or ref.route is None:
+            return None
+        unnamed = set(self.analysis.unnamed_served(self.delta))
+        for method, _, path, _, _ in self._serving_at_base(ref) if unnamed else ():
+            if (method, path) in unnamed:
+                return self._make(ref, "broken", f"the route {method} {path} was removed", ref.fix)
+        return None
 
     def _changed_definition(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
@@ -1419,7 +1467,7 @@ class _Classifier:
                 continue
             at = int(number)
             for definition in self.changed:
-                if definition.file != file or at not in definition.header:
+                if definition.file != file or at not in definition.own:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)

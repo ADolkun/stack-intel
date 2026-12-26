@@ -89,7 +89,13 @@ class _StrictServer(MCPServer):
     ) -> CallToolResult | InputRequiredResult:
         tool = self._tool_manager.get_tool(name)
         if tool is not None:
-            allowed = sorted(tool.parameters.get("properties", {}))
+            properties = tool.parameters.get("properties", {})
+            # Models write "null" for an argument they leave out; mcp up to 2.3 read it as None, 2.4 as text.
+            arguments = {
+                key: None if value == "null" and {"type": "null"} in properties.get(key, {}).get("anyOf", ()) else value
+                for key, value in arguments.items()
+            }
+            allowed = sorted(properties)
             unknown = sorted(set(arguments) - set(allowed))
             if unknown:
                 body = presenters.unknown_arguments(name, unknown, arguments[unknown[0]], allowed)

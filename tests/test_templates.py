@@ -48,6 +48,7 @@ def test_the_newest_snapshot_is_what_init_writes_now(tmp_path: Path) -> None:
         template_snapshots.WORKFLOW,
         template_snapshots.LEFTHOOK,
         template_snapshots.SCRIPT,
+        template_snapshots.MCP_SCRIPT,
     ):
         assert (template_snapshots.DIRECTORY / newest / name).read_text(encoding="utf-8") == (written / name).read_text(
             encoding="utf-8"
