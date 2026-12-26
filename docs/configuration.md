@@ -392,6 +392,19 @@ URL builders are found in the modules of the configured clients: exported functi
 
 `next-app` reads pages and route handlers from the `app/` tree under `frontend.root`, or from `src/app/` when there is no `app/`, as Next.js does (with both, Next.js reads `app/` alone). The docs check counts a directory when git tracks a file in it; an `app` that is a symlink or a submodule, checked out or not, leaves the pages unread (`next_app_unread`), so a path only a page could match is `not_checked`. `init` decides from the files git sees, tracked or not, and notes when an `app/` hides pages under `src/app/` (`page.*` and `route.*` files with a `.ts`, `.tsx`, `.js` or `.jsx` suffix; `(group)` and `@slot` directories do not appear in the URL, a `_private` directory is not routable; `[id]` is a parameter, `[...rest]` and `[[...rest]]` catch the rest). `react-router` reads the string-literal `path` of every `<Route>` in `modules` through the TypeScript helper (so it needs Node.js or Bun, and TypeScript), joins nested paths onto the nearest enclosing route's, and understands `:id`, optional `:id?` (the page with and without it) and a trailing `*`. See [React Router limits](analysis.md#react-router-limits).
 
+## `[route_check]`
+
+[`route-check`](commands.md#route-check) needs no table. `[[route_check.ignore]]` accepts a frontend call that has no backend route on purpose:
+
+```toml
+[[route_check.ignore]]
+method = "GET"
+path = "/api/exports/{id}"
+reason = "served by the gateway, not by this backend"
+```
+
+`method` and `path` are the call's, as `route-check` prints them; the name inside `{}` does not matter. All three keys are required. An entry that accepts nothing is named in the output.
+
 ## `[symbols]`
 
 `primary_prefixes`: repository-relative path prefixes whose definitions rank first in `symbol_resolve` (see [Symbols](#symbols)).

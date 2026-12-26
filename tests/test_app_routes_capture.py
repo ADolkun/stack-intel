@@ -3307,3 +3307,30 @@ def test_init_leaves_the_clients_out_when_git_ignores_the_table(init_repo: Path)
         f"the route capture {CAPTURE_FILE} is ignored by git, so it is not tracked: "
         f"remove the ignore rule for {CAPTURE_FILE}, or run git add -f {CAPTURE_FILE}"
     )
+
+
+def test_route_check_reads_the_committed_table_of_the_base(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    # The `repo` fixture moved HOME, and the cache with it.
+    assert typescript_toolchain.typescript_dir is not None
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(typescript_toolchain.typescript_dir.parents[3]))
+    frontend = '\n[frontend]\nroot = "frontend"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'
+    config = repo / ".stack-intel" / "config.toml"
+    config.write_text(CONFIG + frontend, encoding="utf-8")
+    api = repo / "frontend" / "src" / "api.ts"
+    api.parent.mkdir(parents=True)
+    api.write_text('export const items = () => fetch("/api/items");\n', encoding="utf-8")
+
+    def commit(message: str) -> None:
+        test_verify.git(repo, "add", "-A")
+        capture_and_commit(repo)
+        test_verify.git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message)
+
+    commit("base")
+    served = repo / "backend" / "pkg" / "api.py"
+    served.write_text(API.replace('@router.get("/items")', '@router.get("/things")'), encoding="utf-8")
+    commit("moved")
+    code, out, err = run_cli("route-check", "--repo-root", str(repo), "--base", "HEAD~1")
+    assert code == 1, out + err
+    assert "lost GET /api/items  frontend/src/api.ts:1" in out
