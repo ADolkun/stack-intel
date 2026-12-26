@@ -17005,3 +17005,188 @@ def test_a_helper_that_may_send_more_stays_an_unread_path(
     assert "/a" in [render(u) for c in scan.calls for u in c["urls"]], scan.problems
     helpers = [p for p in scan.kinds("unresolved_frontend_path") if str(p.file).startswith("frontend/lib/use")]
     assert len(helpers) == 1, scan.problems
+
+
+_PLAIN_CLIENT = "export function requestJson(url: string, init: any = {}) { return fetch(url, init); }\n"
+_UNSEEN_FRONTEND = parse_config(
+    MINIMAL_CONFIG + '\n[[frontend.clients]]\nkind = "call"\nmodule = "frontend/lib/api.ts"\nexport = "requestJson"\n'
+).require_frontend()
+_UNSEEN_HEAD = (
+    'import { requestJson } from "../../lib/api";\n'
+    'declare const key: "save";\ndeclare const on: boolean;\ndeclare const k: string;\n'
+)
+_PRESET_HEAD = 'const presets = { save: { method: "GET" } };\n'
+_PRESET_READ = 'requestJson("/api/items", { method: presets.save.method });\n'
+_CFG_HEAD = 'const cfg = { init: { method: "GET" } };\n'
+_CFG_READ = 'requestJson("/api/items", { method: cfg.init.method });\n'
+_O_HEAD = 'const o = { method: "GET" };\n'
+_O_READ = 'requestJson("/api/items", o);\n'
+_KEPT_HEAD = 'const kept = { method: "GET" };\n'
+_KEPT_READ = 'requestJson("/api/items", { method: kept.method });\n'
+_PUT = ' = "PUT"'
+
+
+def _presets_case(write: str) -> str:
+    return _PRESET_HEAD + write + "\n" + _PRESET_READ
+
+
+def _cfg_case(write: str) -> str:
+    return _CFG_HEAD + write + "\n" + _CFG_READ
+
+
+# Each writes the method of the object the request is read from, through a way to it that no name spells.
+UNSEEN_WRITES = {
+    "returned-by-a-picker": _presets_case('const pick = (x) => x.save; pick(presets).method = "PUT";'),
+    "a-key-handed-with-the-object": _presets_case(
+        'function arm(all, name) { all[name].method = "PUT"; } arm(presets, "save");'
+    ),
+    "assigned-after-the-declaration": _presets_case('let p; p = presets[key]; p.method = "PUT";'),
+    "a-literal-chosen-among-others": _presets_case(
+        'const box = on ? { held: presets[key] } : {}; box.held.method = "PUT";'
+    ),
+    "a-function-given-to-for-each": _presets_case(
+        'function patch(o) { o.method = "PUT"; } Object.values(presets).forEach(patch);'
+    ),
+    "an-index-of-the-values": _presets_case('Object.values(presets)[0].method = "PUT";'),
+    "a-hook-called-from-an-array": _presets_case(
+        'const hooks = []; hooks.push((o) => { o.method = "PUT"; }); for (const h of hooks) h(presets.save);'
+    ),
+    "handed-on-inside-a-literal": _presets_case(
+        'function set(w) { w.ctx.save.method = "PUT"; } const ctx = presets; set({ ctx });'
+    ),
+    "thrown-and-caught": _presets_case('try { throw presets.save; } catch (e) { e.method = "PUT"; }'),
+    "returned-by-a-function-called-in-place": _presets_case(
+        'const holder = { o: (() => presets.save)() }; function patch(h) { h.o.method = "PUT"; } patch(holder);'
+    ),
+    "a-literal-handed-to-a-patch": _O_HEAD
+    + 'const holder = { o: o }; function patch(h) { h.o.method = "PUT"; } patch(holder);\n'
+    + _O_READ,
+    "a-spread-copy-handed-over": _cfg_case('function f(c) { c.init.method = "PUT"; } f({ ...cfg });'),
+    "the-key-as-an-argument": _cfg_case('function f(c, k) { c[k].method = "PUT"; } f(cfg, "init");'),
+    "held-by-two-objects": _cfg_case('function f(c) { c.init.method = "PUT"; } const r = { init: cfg.init }; f(r);'),
+    "taken-from-an-array-by-a-pattern": _cfg_case('function f(c) { const [d] = [c.init]; d.method = "PUT"; } f(cfg);'),
+    "at-of-an-array": _O_HEAD + '[o].at(0).method = "PUT";\n' + _O_READ,
+    "found-in-an-array": _O_HEAD + 'const list = [o]; list.find(Boolean).method = "PUT";\n' + _O_READ,
+    "a-getters-result-handed-to-a-patch": _KEPT_HEAD
+    + 'const get = () => kept; function patch(o) { o.method = "PUT"; } const g = get(); patch(g);\n'
+    + _KEPT_READ,
+    "a-getters-result-under-an-unread-key": _KEPT_HEAD
+    + 'function get() { return kept; } const g = get(); g[k] = "PUT";\n'
+    + _KEPT_READ,
+    "a-field-a-subclass-declares-again": "const FROZEN = Object.freeze({ headers: {} });\n"
+    'class Base { defaults = FROZEN; patch() { this.defaults.method = "PUT"; } }\n'
+    "class Sub extends Base { defaults = { headers: {} }; }\nconst s = new Sub(); s.patch();\n"
+    'requestJson("/api/items", { ...s.defaults });\n',
+    "kept-by-a-constructor": _presets_case(
+        "class Holder { ctx: any; constructor(ctx: any) { this.ctx = ctx; } "
+        'arm() { this.ctx.save.method = "PUT"; } } new Holder(presets).arm();'
+    ),
+    "copied-by-object-assign": _cfg_case('function f(c) { c.init.method = "PUT"; } f(Object.assign({}, cfg));'),
+    "taken-apart-by-a-callback": _cfg_case('[cfg].forEach(({ init }) => { init.method = "PUT"; });'),
+    "hooks-written-in-an-array": _presets_case(
+        'const hooks = [(o) => { o.method = "PUT"; }]; for (const h of hooks) h(presets.save);'
+    ),
+    "hooks-run-by-for-each": _presets_case(
+        'const hooks = [(o) => { o.method = "PUT"; }]; hooks.forEach((h) => h(presets.save));'
+    ),
+    "a-handler-picked-by-a-key": _presets_case(
+        'const table = { a: (o) => { o.method = "PUT"; } }; table[k](presets.save);'
+    ),
+    "got-from-a-map": _presets_case('const m = new Map(); m.set("a", presets.save); m.get("a").method = "PUT";'),
+    "returned-by-a-getter": _presets_case('const s = { get cur() { return presets.save; } }; s.cur.method = "PUT";'),
+    "a-pattern-over-the-values": _presets_case('const [first] = Object.values(presets); first.method = "PUT";'),
+}
+
+# Each writes a copy, or another object: the object the request is read from keeps its method.
+UNSEEN_COPIES = {
+    "a-spread-copy": _presets_case('const c = { ...presets.save }; c.method = "PUT";'),
+    "a-spread-copy-handed-over": _cfg_case('function f(c) { c.method = "PUT"; } f({ ...cfg.init });'),
+    "a-rest-copy": _presets_case('const { ...r } = presets.save; r.method = "PUT";'),
+    "a-copy-of-each-value": _presets_case('Object.values(presets).map((p) => ({ ...p }))[0].method = "PUT";'),
+    "another-entry-picked": 'const presets = { save: { method: "GET" }, drop: { method: "DELETE" } };\n'
+    'const pick = (x) => x.drop; pick(presets).method = "PUT";\n' + _PRESET_READ,
+    "another-caller-of-the-picker": _presets_case(
+        'const pick = (x) => x.save; pick(presets); pick({ save: {} }).method = "PUT";'
+    ),
+}
+
+
+def _unseen(scan_tree: Callable[..., Scan], sources: Mapping[str, Mapping[str, str]]) -> Scan:
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": _PLAIN_CLIENT}
+    for name, files in sources.items():
+        tree.update({f"src/{name}/{rel}.ts": source for rel, source in files.items()})
+    return scan_tree(tree, _UNSEEN_FRONTEND)
+
+
+def _unseen_forms() -> dict[str, dict[str, str]]:
+    forms = {name: {"use": _UNSEEN_HEAD + body} for name, body in UNSEEN_WRITES.items()}
+    reader = _UNSEEN_HEAD + _PRESET_READ
+    declared = 'declare const key: "save";\nexport const presets = { save: { method: "GET" } };\n'
+    for name, exported, importer in (
+        ("a-default-export-of-an-entry", "export default presets[key];", 'import entry from "./p";\nentry'),
+        (
+            "an-exported-entry-on-a-namespace",
+            "export const entry = presets[key];",
+            'import * as p from "./p";\np.entry',
+        ),
+    ):
+        forms[name] = {
+            "p": declared + exported + "\n",
+            "use": 'import { presets } from "./p";\n' + reader,
+            "other": importer + '.method = "PUT";\n',
+        }
+    return forms
+
+
+UNSEEN_FORMS = _unseen_forms()
+# The same shapes where nothing is written.
+UNSEEN_READS = {
+    name: {rel: source.replace(_PUT, "") for rel, source in files.items()} for name, files in UNSEEN_FORMS.items()
+}
+
+
+def _unseen_row(scan: Scan, name: str) -> tuple[str, str, list[str], int]:
+    rel = f"frontend/src/{name}/use.ts"
+    [call] = [c for c in scan.calls if c["file"] == rel]
+    limits = [p for p in scan.kinds("unresolved_http_method") if p.file == rel]
+    return call["method"], call["method_source"], [render(u) for u in call["urls"]], len(limits)
+
+
+@pytest.mark.parametrize("name", UNSEEN_FORMS)
+def test_a_write_through_a_way_no_name_spells_leaves_the_method_unknown(
+    scan_tree: Callable[..., Scan], name: str
+) -> None:
+    assert _unseen_row(_unseen(scan_tree, UNSEEN_FORMS), name) == UNKNOWN_METHOD
+
+
+@pytest.mark.parametrize("name", UNSEEN_READS)
+def test_the_same_way_to_an_object_that_only_reads_it_keeps_the_method(
+    scan_tree: Callable[..., Scan], name: str
+) -> None:
+    source = "default" if name == "a-field-a-subclass-declares-again" else "init"
+    assert _unseen_row(_unseen(scan_tree, UNSEEN_READS), name) == ("GET", source, ["/api/items"], 0)
+
+
+@pytest.mark.parametrize("name", UNSEEN_COPIES)
+def test_a_write_to_a_copy_or_another_object_leaves_the_method(scan_tree: Callable[..., Scan], name: str) -> None:
+    copies = _unseen(scan_tree, {name: {"use": _UNSEEN_HEAD + body} for name, body in UNSEEN_COPIES.items()})
+    assert _unseen_row(copies, name) == ("GET", "init", ["/api/items"], 0)
+
+
+_MOVED_URL = (
+    'const ctx = { options: { url: "/api/items" } };\n'
+    'function move(c) { c.options.url = "/api/other"; } move(ctx);\n'
+    "const { options: { url } } = ctx;\nrequestJson(url);\n"
+)
+
+
+def test_a_url_written_through_a_parameter_and_read_by_a_pattern_is_a_diagnostic(
+    scan_tree: Callable[..., Scan],
+) -> None:
+    moved = _unseen(scan_tree, {"url": {"use": _UNSEEN_HEAD + _MOVED_URL}})
+    assert [p.file for p in moved.kinds("unresolved_frontend_path")] == ["frontend/src/url/use.ts"]
+    kept = _unseen(scan_tree, {"url": {"use": _UNSEEN_HEAD + _MOVED_URL.replace(' = "/api/other"', "")}})
+    assert [render(u) for c in kept.calls if c["file"] == "frontend/src/url/use.ts" for u in c["urls"]] == [
+        "/api/items"
+    ]
+    assert not kept.kinds("unresolved_frontend_path")

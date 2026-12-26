@@ -18,6 +18,17 @@ const UNREAD = Object.freeze({ unread: true });
 // level, so this is far above what a person writes.
 const MAX_CIRCLE_ROUNDS = 256;
 
+// What Origins follows: a key path this long and helper calls this deep, past which `a = a.next` only repeats itself.
+const ANY = "*";
+const MAX_PATH = 8;
+const MAX_CALLS = 3;
+// Array methods that give an element, those that give another array of the same elements, and those that hand each
+// element to their callback, by the position of the parameter that gets it.
+const ELEMENT_OF = new Set(["at", "find", "findLast", "get", "pop", "shift"]);
+const ARRAY_OF = new Set(["concat", "filter", "flat", "reverse", "slice", "sort", "splice", "toReversed", "toSorted"]);
+const CALLBACK_AT = new Map([...["every", "filter", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "forEach", "map", "some"].map((m) => [m, 0]), ["reduce", 1], ["reduceRight", 1]]);
+const STORES = new Set(["add", "push", "set", "unshift"]);
+
 // Entries filed under the key of a leaf. A leaf is grouped by how it is written, which costs next to nothing, and its
 // scope is looked up only once a key written that way is asked for: a bundle has leaves by the hundred thousand.
 class ByKey {
@@ -79,10 +90,493 @@ function objectSources(ts, expr) {
   });
 }
 
+// The object literals the object of a write may be, followed back through whatever may give it: assignments,
+// arguments, returns, throws, and what holds it in a literal or an array. holdersOf proves what a value is; here a
+// literal too many only leaves a value UNKNOWN, and one missed reports what the program does not send.
+//
+// A state is a value `node`, or where `decl` a declaration, the keys `path` under it that lead to the object written,
+// and the helper call whose arguments its function's parameters take.
+class Origins {
+  constructor(writes) {
+    this.writes = writes;
+    this.a = writes.a;
+    this.ts = writes.ts;
+    this.found = new Map(); // state -> what it may be, once it is whole
+    this.ids = new Map(); // node -> a number that stands for it
+    this.callees = new Map(); // source file -> ByKey: its calls by what they call
+    this.givers = new Map(); // parameter -> what gives it its values
+    this.held = null; // function -> the calls of an element that may run it
+    this.pushed = null; // array name -> the calls that add to it
+    this.added = new WeakMap(); // declaration -> addedTo of it
+    this.members = new WeakMap(); // object literal -> membersByName of it
+  }
+
+  // The object literals and functions `expr` may be: a set that expressions which lead to the same values share.
+  // States that lead to each other are closed as one group, by Tarjan's algorithm, and each state's set is kept: a
+  // chain of parameters is walked once, not once for each write.
+  async mayBe(expr) {
+    const walk = { frames: [], group: [], open: new Map() };
+    const root = { node: expr, path: [], call: null };
+    const key = this.stateKey(root);
+    let done = this.found.get(key);
+    if (done) return done;
+    await this.openState(walk, root, key);
+    while (walk.frames.length > 0) {
+      const frame = walk.frames[walk.frames.length - 1];
+      const next = frame.next.pop();
+      if (next) await this.followState(walk, frame, next);
+      else done = this.closeState(walk, frame);
+    }
+    return done.out;
+  }
+
+  stateKey({ node, path, call, decl }) {
+    let calls = "";
+    for (let c = call; c; c = c.outer) calls += `,${this.id(c.at)}`;
+    return `${decl ? "d" : ""}${this.id(node)}:${JSON.stringify(path)}${calls}`;
+  }
+
+  async openState(walk, state, key) {
+    const frame = { key, at: walk.open.size, low: walk.open.size, out: null, shared: false, next: [] };
+    walk.open.set(key, frame);
+    walk.group.push(frame);
+    walk.frames.push(frame);
+    if (state.path.length <= MAX_PATH) frame.next = await (state.decl ? this.ofDecl(state.node, state.path, state.call) : this.statesBefore(state));
+  }
+
+  async followState(walk, frame, next) {
+    if (next.found) return this.join(frame, new Set([next.found]));
+    const key = this.stateKey(next);
+    const known = this.found.get(key);
+    if (known) return this.join(frame, known);
+    const open = walk.open.get(key);
+    if (!open) return this.openState(walk, next, key);
+    // One already closed, while calls of elements are being read, has its set; an open one is of this group.
+    if (open.closed) return this.join(frame, open.out);
+    frame.low = Math.min(frame.low, open.at);
+  }
+
+  // Adds `found` to the set of `frame`, which takes it as it is where it has none of its own: thousands of writes on
+  // an entry of one object then share its set.
+  join(frame, found) {
+    if (!found || found === frame.out || found.size === 0) return;
+    if (!frame.out) [frame.out, frame.shared] = [found, true];
+    else {
+      if (frame.shared) [frame.out, frame.shared] = [new Set(frame.out), false];
+      for (const each of found) frame.out.add(each);
+    }
+  }
+
+  // Closes `frame`, and with the first state of a group the whole group, which shares one set.
+  closeState(walk, frame) {
+    walk.frames.pop();
+    if (frame.low === frame.at) {
+      const group = walk.group.splice(walk.group.lastIndexOf(frame));
+      for (const each of group) if (each !== frame) this.join(frame, each.out);
+      frame.out ||= new Set();
+      for (const each of group) {
+        Object.assign(each, { out: frame.out, shared: true, closed: true });
+        // What is found while the calls of elements are being read is not whole.
+        if (this.held !== "reading") this.found.set(each.key, frame.out);
+      }
+    }
+    const parent = walk.frames[walk.frames.length - 1];
+    if (parent) {
+      parent.low = Math.min(parent.low, frame.low);
+      this.join(parent, frame.out);
+    }
+    return frame;
+  }
+
+  id(node) {
+    if (!this.ids.has(node)) this.ids.set(node, this.ids.size);
+    return this.ids.get(node);
+  }
+
+  // The states one step back from this one.
+  async statesBefore({ node, path, call }) {
+    const ts = this.ts;
+    const e = unwrap(ts, node);
+    const branches = objectSources(ts, e);
+    if (branches.length > 1 || branches[0] !== e) return branches.map((each) => ({ node: each, path, call }));
+    if (ts.isObjectLiteralExpression(e)) return path.length > 0 ? this.inLiteral(e, path, call) : this.madeAnew(e, call) ? [] : [{ found: e }];
+    if (ts.isArrayLiteralExpression(e)) return path.length === 0 ? [] : this.inArray(e, path, call);
+    if (ts.isFunctionLike(e)) return path.length === 0 ? [{ found: e }] : [];
+    if (ts.isIdentifier(e)) return this.ofName(e, path, call);
+    if (e.kind === ts.SyntaxKind.ThisKeyword) return this.ofThis(e, path, call);
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return (await this.keysRead(e)).map((key) => ({ node: e.expression, path: [key, ...path], call }));
+    if (ts.isCallExpression(e)) return this.ofCall(e, path, call);
+    if (ts.isNewExpression(e)) return path.length === 0 ? [] : this.ofClasses(await this.writes.classChain(e.expression), path, call);
+    return ts.isAwaitExpression(e) ? [{ node: e.expression, path, call }] : [];
+  }
+
+  // The keys `access` may read by.
+  async keysRead(access) {
+    const name = this.a.calleeName(access);
+    return name ? [name.text] : (await this.writes.keysPicked(access.argumentExpression)) || [ANY];
+  }
+
+  // Whether `literal` is written in a helper that `call` runs: each run makes a new one, and a write on what one call
+  // gave is not on what another gives.
+  madeAnew(literal, call) {
+    const within = (fn) => literal.getSourceFile() === fn.getSourceFile() && literal.pos >= fn.pos && literal.end <= fn.end;
+    for (let c = call; c; c = c.outer) if (within(c.fn)) return true;
+    return false;
+  }
+
+  inLiteral(literal, [key, ...path], call) {
+    const ts = this.ts;
+    const out = [];
+    for (const p of this.membersNamed(literal, key)) {
+      if (ts.isSpreadAssignment(p)) out.push({ node: p.expression, path: [key, ...path], call });
+      else if (ts.isPropertyAssignment(p)) out.push({ node: p.initializer, path, call });
+      else if (ts.isShorthandPropertyAssignment(p)) out.push({ node: p.name, path, call });
+      else if (ts.isMethodDeclaration(p) && path.length === 0) out.push({ found: p });
+      else if (ts.isGetAccessor(p) && p.body) out.push(...this.a.returnsOf(p).map((each) => ({ node: each, path, call })));
+    }
+    return out;
+  }
+
+  // The members of `literal` that may give `key`: those of that name, and each spread and unreadable name.
+  membersNamed(literal, key) {
+    if (key === ANY) return literal.properties;
+    let found = this.members.get(literal);
+    if (!found) {
+      this.members.set(literal, (found = { named: new Map(), other: [] }));
+      for (const p of literal.properties) {
+        const name = p.name && nameText(this.ts, p.name);
+        if (name === null || name === undefined) found.other.push(p);
+        else fileUnder(found.named, name, p);
+      }
+    }
+    return [...(found.named.get(key) || []), ...found.other];
+  }
+
+  inArray(array, [key, ...path], call) {
+    const ts = this.ts;
+    const index = /^\d+$/.test(key);
+    if (!index && key !== ANY) return [];
+    const spread = array.elements.some((each) => ts.isSpreadElement(each));
+    const at = index && !spread ? [array.elements[Number(key)]].filter(Boolean) : [...array.elements];
+    return at.map((each) => (ts.isSpreadElement(each) ? { node: each.expression, path: [key, ...path], call } : { node: each, path, call }));
+  }
+
+  async ofName(id, path, call) {
+    if (id.text === "exports" && this.a.isCommonJsName(id)) return this.proven(id, path);
+    const [d] = await this.a.declsOf(id);
+    return d ? [{ node: d, path, call, decl: true }] : this.proven(id, path);
+  }
+
+  // What holdersOf gives for a value not followed here, such as a CommonJS module's exports.
+  async proven(expr, path) {
+    const out = [];
+    for (const holder of await this.writes.holdersOf(expr)) {
+      if (holder === UNREAD || holder.package || !this.ts.isObjectLiteralExpression(holder)) continue;
+      out.push(...(path.length === 0 ? [{ found: holder }] : this.inLiteral(holder, path, null)));
+    }
+    return out;
+  }
+
+  async ofDecl(d, path, call) {
+    const ts = this.ts;
+    if (d.getSourceFile().isDeclarationFile) return [];
+    if (ts.isVariableDeclaration(d)) return ts.isIdentifier(d.name) ? this.ofVariable(d, path, call) : [];
+    if (ts.isBindingElement(d)) return this.ofBinding(d, path, call);
+    if (ts.isParameter(d)) return this.ofParameter(d, path, call);
+    if (ts.isExportAssignment(d)) return [{ node: d.expression, path, call: null }];
+    if (ts.isBinaryExpression(d)) return [{ node: d.right, path, call: null }];
+    if (ts.isPropertyAssignment(d)) return [{ node: d.initializer, path, call: null }];
+    if (ts.isShorthandPropertyAssignment(d)) return [{ node: d.name, path, call: null }];
+    if (ts.isSourceFile(d)) return this.ofModule(d, path);
+    if (ts.isFunctionDeclaration(d)) return path.length === 0 ? [{ found: d }] : [];
+    return ts.isClassDeclaration(d) && path.length > 0 ? this.ofClasses([d], path, call) : [];
+  }
+
+  // What a module exports under the first key of `path`, as read through its namespace or a load of it.
+  async ofModule(sf, [key, ...path]) {
+    if (key === undefined) return [];
+    const out = [];
+    for (const holder of await this.writes.exportsOf(sf)) {
+      if (holder !== UNREAD && this.ts.isObjectLiteralExpression(holder)) out.push(...this.inLiteral(holder, [key, ...path], null));
+    }
+    const symbol = await this.a.checker.getSymbolAtLocation(sf);
+    const module = symbol && (await this.a.asModule(symbol));
+    const target = module && (await this.a.resolveAlias(await this.a.listedExport(module, key)));
+    const [d] = target ? await target.declarationNodes() : [];
+    if (d && d !== sf) out.push({ node: d, path, call: null, decl: true });
+    return out;
+  }
+
+  async ofVariable(d, path, call) {
+    const ts = this.ts;
+    const out = [];
+    const give = (node, under = path) => out.push({ node, path: under, call });
+    if (d.initializer) give(d.initializer);
+    const loop = d.parent.parent;
+    if (loop && ts.isForOfStatement(loop) && loop.initializer === d.parent) give(loop.expression, [ANY, ...path]);
+    if (ts.isCatchClause(d.parent)) {
+      walkNodes(ts, d.parent.parent.tryBlock, (n) => {
+        if (ts.isThrowStatement(n) && n.expression) give(n.expression);
+        return true;
+      });
+    }
+    for (const assigned of await this.a.assignmentsOf(d)) if (assigned.value) give(assigned.value);
+    if (path.length > 0) for (const added of await this.addedTo(d)) give(added, path.slice(1));
+    return out;
+  }
+
+  // What `push`, `unshift`, `add` and `set` put into the array or collection `d` declares.
+  async addedTo(d) {
+    let out = this.added.get(d);
+    if (out) return out;
+    if (this.pushed === null) this.pushed = this.readStores();
+    out = [];
+    for (const { target, call, method } of this.pushed.get(d.name.text) || []) {
+      if ((await this.a.declsOf(target))[0] === d) out.push(...call.arguments.slice(method === "set" ? 1 : 0));
+    }
+    this.added.set(d, out);
+    return out;
+  }
+
+  readStores() {
+    const ts = this.ts;
+    const out = new Map();
+    for (const call of this.allCalls()) {
+      const callee = unwrap(ts, call.expression);
+      if (!ts.isPropertyAccessExpression(callee) || !STORES.has(callee.name.text)) continue;
+      const target = this.a.calleeName(callee.expression);
+      if (target && ts.isIdentifier(target)) fileUnder(out, target.text, { target, call, method: callee.name.text });
+    }
+    return out;
+  }
+
+  *allCalls() {
+    for (const src of this.a.readByPath) if (!src.isTest) yield* this.a.fileFacts(src.sf).calls;
+  }
+
+  // A pattern's name: the value taken apart, under the keys that lead to it.
+  async ofBinding(element, path, call) {
+    const ts = this.ts;
+    let keys = [];
+    let d = element;
+    const out = [];
+    for (; ts.isBindingElement(d); d = d.parent.parent) {
+      if (d.initializer) out.push({ node: d.initializer, path: [...keys, ...path], call });
+      const array = ts.isArrayBindingPattern(d.parent);
+      // A rest is a new object or array of the same members.
+      if (d.dotDotDotToken) {
+        if (keys.length + path.length === 0) return out;
+        if (array) [keys, path] = keys.length > 0 ? [[ANY, ...keys.slice(1)], path] : [keys, [ANY, ...path.slice(1)]];
+        continue;
+      }
+      const name = d.propertyName || d.name;
+      keys.unshift(array ? String(d.parent.elements.indexOf(d)) : nameText(ts, name) ?? ANY);
+    }
+    const under = [...keys, ...path];
+    if (ts.isParameter(d)) return [...out, ...(await this.ofParameter(d, under, call))];
+    if (d.initializer) out.push({ node: d.initializer, path: under, call });
+    const loop = d.parent.parent;
+    if (loop && ts.isForOfStatement(loop) && loop.initializer === d.parent) out.push({ node: loop.expression, path: [ANY, ...under], call });
+    return out;
+  }
+
+  async ofParameter(param, path, call) {
+    const ts = this.ts;
+    const fn = param.parent;
+    const at = this.writes.positional(fn).indexOf(param);
+    const out = param.initializer ? [{ node: param.initializer, path, call }] : [];
+    if (at < 0) return out;
+    const rest = Boolean(param.dotDotDotToken);
+    if (rest && path.length === 0) return out;
+    // Argument `index` of `from`, as the parameter gets it.
+    const give = (from, index, outer) => {
+      const list = from.arguments || [];
+      for (const argument of rest ? list.slice(index) : list.slice(index, index + 1)) {
+        out.push({ node: ts.isSpreadElement(argument) ? argument.expression : argument, path: rest ? path.slice(1) : path, call: outer });
+      }
+    };
+    for (let c = call; c; c = c.outer) {
+      if (c.fn !== fn) continue;
+      give(c.at, at, c.outer);
+      return out;
+    }
+    for (const giver of await this.giversOf(param, at)) {
+      if (giver.over) out.push({ node: giver.over, path: [ANY, ...path], call: null });
+      else give(giver.call, at, null);
+    }
+    // The names the states read next are asked for together.
+    await this.writes.prefetch(out.map(({ node }) => ({ object: node })));
+    return out;
+  }
+
+  // What gives `param`, at position `at`, its values: { call } that runs its function, or { over }, the array whose
+  // elements a callback's parameter gets.
+  async giversOf(param, at) {
+    let out = this.givers.get(param);
+    if (out) return out;
+    const ts = this.ts;
+    const fn = param.parent;
+    out = [];
+    let site = fn;
+    while (isTransparent(ts, site.parent)) site = site.parent;
+    const parent = site.parent;
+    const callbacks = [];
+    if (parent && ts.isCallExpression(parent)) {
+      if (parent.expression === site) out.push({ call: parent });
+      else callbacks.push(...this.callbackOf(parent, site));
+    }
+    for (const name of await this.namesOf(fn)) {
+      // A name says which calls to ask; what each runs says whether it is one.
+      const named = this.callsNamed(name);
+      await this.a.checker.prefetchSymbols(named.map(({ call }) => this.a.calleeName(call.expression)).filter(Boolean));
+      for (const { call } of named) {
+        if ((await this.writes.parametersOf({ call, index: at })).includes(param)) out.push({ call });
+      }
+      for (const { call, index } of this.writes.argumentsNamed(name)) callbacks.push(...this.callbackOf(call, call.arguments[index]));
+    }
+    out.push(...callbacks.filter((callback) => callback.at === at));
+    for (const call of (await this.heldCalls()).get(fn) || []) out.push({ call });
+    if (this.held !== "reading") this.givers.set(param, out);
+    return out;
+  }
+
+  callbackOf(call, argument) {
+    const callee = unwrap(this.ts, call.expression);
+    if (call.arguments[0] !== argument || !this.ts.isPropertyAccessExpression(callee)) return [];
+    const at = CALLBACK_AT.get(callee.name.text);
+    return at === undefined ? [] : [{ over: callee.expression, at }];
+  }
+
+  // The keys the calls of `fn` may name it by.
+  async namesOf(fn) {
+    const ts = this.ts;
+    if (ts.isConstructorDeclaration(fn)) return fn.parent.name ? (await this.writes.reachOf(fn.parent)).names : [];
+    if (ts.isMethodDeclaration(fn)) {
+      const name = memberNameText(ts, fn.name);
+      return name === null ? [] : [name];
+    }
+    if (ts.isFunctionDeclaration(fn)) return fn.name ? (await this.writes.reachOf(fn)).names : [];
+    const p = fn.parent;
+    if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) return (await this.writes.reachOf(p)).names;
+    if (ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) {
+      const name = memberNameText(ts, p.name);
+      return name === null ? [] : [name];
+    }
+    return [];
+  }
+
+  callsNamed(name) {
+    return this.writes.entriesNamed(this.callees, name, (sf, filed) => {
+      const facts = this.a.fileFacts(sf);
+      for (const call of [...facts.calls, ...facts.constructions]) for (const leaf of this.writes.leavesOf(call.expression)) filed.add(leaf, { call });
+    });
+  }
+
+  // The calls of an element of a collection by each function they may run: `for (const hook of hooks) hook(o)` names
+  // none of them.
+  async heldCalls() {
+    if (this.held === "reading") return new Map();
+    if (this.held === null) {
+      this.held = "reading";
+      const out = new Map();
+      for (const call of this.allCalls()) {
+        if (!this.callsElement(call)) continue;
+        for (const fn of await this.mayBe(call.expression)) if (this.ts.isFunctionLike(fn)) fileUnder(out, fn, call);
+      }
+      this.held = out;
+    }
+    return this.held;
+  }
+
+  // Whether what `call` calls is picked from a collection by a key, or is the name of a loop variable or of an array
+  // callback's parameter.
+  callsElement(call) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    if (ts.isElementAccessExpression(callee)) return !this.a.calleeName(callee);
+    if (!ts.isIdentifier(callee)) return false;
+    const declares = (list) => list.some((d) => ts.isIdentifier(d.name) && d.name.text === callee.text);
+    for (let n = call.parent; n; n = n.parent) {
+      if (ts.isForOfStatement(n) && ts.isVariableDeclarationList(n.initializer) && declares([...n.initializer.declarations])) return true;
+      if (ts.isFunctionLike(n) && declares([...n.parameters])) return ts.isCallExpression(n.parent) && this.callbackOf(n.parent, n).length > 0;
+    }
+    return false;
+  }
+
+  async ofThis(node, path, call) {
+    const [literal] = this.writes.literalOfThis(node);
+    if (literal) return [{ node: literal, path, call }];
+    const cls = this.a.thisContainer(node)?.parent;
+    if (path.length === 0 || !cls || !this.ts.isClassLike(cls)) return [];
+    const { subclasses } = await this.a.classIndex();
+    const extended = cls.heritageClauses?.find((clause) => clause.token === this.ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+    const family = new Set([cls, ...((extended && (await this.writes.classChain(extended))) || [])]);
+    for (const each of family) for (const sub of subclasses.get(each) || []) family.add(sub);
+    return this.ofClasses([...family], path, call);
+  }
+
+  // What the fields of `classes` hold under the first key of `path`: their first values and each `this.key = …`.
+  ofClasses(classes, [key, ...path], call) {
+    const ts = this.ts;
+    const out = [];
+    for (const cls of classes || []) {
+      for (const member of cls.members) {
+        if (ts.isPropertyDeclaration(member) && member.initializer && (key === ANY || memberNameText(ts, member.name) === key)) out.push({ node: member.initializer, path, call });
+      }
+    }
+    for (const write of this.writes.sitesNamed(key)) {
+      const object = unwrap(ts, write.object);
+      if (!write.value || object.kind !== ts.SyntaxKind.ThisKeyword) continue;
+      if ((classes || []).includes(this.a.thisContainer(object)?.parent)) out.push({ node: write.value, path, call });
+    }
+    return out;
+  }
+
+  // What a call gives: what a helper returns, or what the built-in methods of objects and arrays hand back.
+  async ofCall(e, path, call) {
+    const ts = this.ts;
+    const callee = unwrap(ts, e.expression);
+    const helper = ts.isFunctionLike(callee) ? callee : await this.a.helperNamed(e);
+    if (helper) {
+      let depth = 0;
+      for (let c = call; c; c = c.outer) depth += 1;
+      const into = depth < MAX_CALLS ? { at: e, fn: helper, outer: call } : null;
+      return this.a.returnsOf(helper).map((each) => ({ node: each, path, call: into }));
+    }
+    if (this.writes.isLoad(e)) {
+      const module = await this.a.moduleOf(e, 0);
+      return module ? this.ofModule((await module.declarationNodes())[0], path) : [];
+    }
+    return this.ofBuiltin(e, path, call);
+  }
+
+  ofBuiltin(e, path, call) {
+    const ts = this.ts;
+    const [first] = e.arguments;
+    const from = (node, under) => ({ node, path: under, call });
+    const member = calledMember(ts, e);
+    if (member === "Object.values") return first && path.length > 0 ? [from(first, [ANY, ...path.slice(1)])] : [];
+    // `entries[i][1]` is a member of the object.
+    if (member === "Object.entries") return first && path.length > 1 ? [from(first, [ANY, ...path.slice(2)])] : [];
+    // `Object.assign` gives its target, which holds what the sources hold.
+    if (member === "Object.assign") return e.arguments.slice(0, path.length > 0 ? undefined : 1).map((each) => from(each, path));
+    if (member === "Array.from") return first && path.length > 0 ? [from(first, path)] : [];
+    const callee = unwrap(ts, e.expression);
+    if (!ts.isPropertyAccessExpression(callee)) return [];
+    const name = callee.name.text;
+    if (ELEMENT_OF.has(name)) return [from(callee.expression, [ANY, ...path])];
+    if (path.length === 0) return [];
+    if (ARRAY_OF.has(name)) return [from(callee.expression, path), ...(name === "concat" ? e.arguments.map((each) => from(each, path)) : [])];
+    if ((name === "map" || name === "flatMap") && first && ts.isFunctionLike(first)) return this.a.returnsOf(first).map((each) => from(each, path.slice(1)));
+    return [];
+  }
+}
+
 class MemberWrites {
   constructor(analyzer) {
     this.a = analyzer;
     this.ts = analyzer.ts;
+    this.origins = new Origins(this);
     this.sites = null; // member name, or null for a key the syntax does not give -> its writes, outside test files
     this.byName = new Map(); // member name -> Map of holder -> writes
     this.settled = new WeakMap(); // expression -> holdersOf, once it is whole
@@ -1095,16 +1589,39 @@ class MemberWrites {
     return found;
   }
 
+  // By holder, the writes on what holdersOf finds for their objects and on every literal those may be.
   async resolveWrites(sites) {
     await this.prefetch(sites);
     const byHolder = new Map();
+    const shared = new Map(); // a set of literals -> the writes whose object may be any of them
     for (const w of sites) {
-      for (const holder of await this.targetsOf(w.object)) {
-        if (!byHolder.has(holder)) byHolder.set(holder, []);
-        byHolder.get(holder).push(w);
-      }
+      for (const holder of await this.targetsOf(w.object)) fileUnder(byHolder, holder, w);
+      const found = await this.origins.mayBe(w.object);
+      if (found.size > 0) fileUnder(shared, found, w);
     }
-    return byHolder;
+    return this.joinShared(sites, byHolder, shared);
+  }
+
+  // A literal's lists are put together only once it is asked for: each of thousands of writes may be on each of
+  // thousands of literals.
+  joinShared(sites, byHolder, shared) {
+    const groups = new Map();
+    for (const [found, writes] of shared) {
+      for (const each of found) if (this.ts.isObjectLiteralExpression(each)) fileUnder(groups, each, writes);
+    }
+    const joined = new Map();
+    let order = null;
+    return {
+      get: (holder) => {
+        if (!groups.has(holder)) return byHolder.get(holder);
+        if (!joined.has(holder)) {
+          order ||= new Map(sites.map((w, at) => [w, at]));
+          const writes = new Set([...(byHolder.get(holder) || []), ...groups.get(holder).flat()]);
+          joined.set(holder, [...writes].sort((x, y) => order.get(x) - order.get(y)));
+        }
+        return joined.get(holder);
+      },
+    };
   }
 
   // Every name the writes' objects are reached through, asked for together.
@@ -1950,6 +2467,12 @@ class MemberWrites {
         }
       }
     }
+    for (const node of facts.returns) {
+      const fn = ts.isArrowFunction(node) ? node : this.enclosingFunction(node);
+      const name = fn && this.functionName(fn);
+      const value = ts.isArrowFunction(node) ? node.body : node.expression;
+      if (name && value) bindValue(value, `()${name}`, value);
+    }
     for (const w of facts.memberWrites) if (w.value && w.member !== null) bindValue(w.value, w.member, w.at);
     for (const value of facts.wholeExports) bindValue(value, WHOLE, value);
     for (const s of sf.statements) {
@@ -1971,6 +2494,21 @@ class MemberWrites {
     }
   }
 
+  enclosingFunction(node) {
+    let p = node.parent;
+    while (p && !this.ts.isFunctionLike(p)) p = p.parent;
+    return p;
+  }
+
+  // The name a call of `fn` is written with; null where it has none.
+  functionName(fn) {
+    const ts = this.ts;
+    if (fn.name) return memberNameText(ts, fn.name);
+    const p = fn.parent;
+    const holds = ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p);
+    return holds ? memberNameText(ts, p.name) : null;
+  }
+
   // The expressions `expr` takes its value from, through `await` of anything but a load.
   leavesOf(expr) {
     return objectSources(this.ts, expr).flatMap((e) => (this.ts.isAwaitExpression(e) && !this.isLoad(e) ? this.leavesOf(e.expression) : [e]));
@@ -1982,6 +2520,10 @@ class MemberWrites {
     if (this.isLoad(e)) return WHOLE;
     if (ts.isIdentifier(e)) return e.text === "exports" && this.a.isCommonJsName(e) ? WHOLE : e.text;
     if (e.kind === ts.SyntaxKind.ThisKeyword) return "this";
+    if (ts.isCallExpression(e)) {
+      const called = this.a.calleeName(e.expression);
+      return called ? `()${called.text}` : null;
+    }
     if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return null;
     const base = unwrap(ts, e.expression);
     const name = this.a.calleeName(e)?.text ?? null;

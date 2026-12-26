@@ -2004,7 +2004,7 @@ ENTRY_WRITES += [
     }.items()
 ]
 
-# Followed only through a container or a flow the analysis does not take, so the write goes unseen.
+# Writes through a flow no name spells. Those expected_violations lists still go unseen.
 LIMITS = [
     use(
         f"limit {name}",
@@ -2939,23 +2939,10 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
     return [
         (
             FALSE_ROW,
-            (
-                "limit: a write through a container, a return value, a class, a destructured parameter, a callback or "
-                "a variable assigned later is not followed"
-            ),
-            [case.name for case in LIMITS if case.name not in ("limit eval", "limit replaced-global-fetch")],
+            "limit: a write through `...arguments` or by a function that calls what it is handed is not followed",
+            ["limit spread-arguments", "limit callback-param"],
         ),
         (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),
-        (
-            FALSE_ROW,
-            "limit: a name is not taken to hold an entry where what gives it one is declared after it",
-            ["circle value entry 11", "circle value entry 11 flipped"],
-        ),
-        (
-            FALSE_ROW,
-            "limit: a literal chosen among others is not taken to keep an entry",
-            ["circle value entry 32", "circle value entry 32 flipped"],
-        ),
         (
             FALSE_ROW,
             "limit: a write through a computed `import()` or a name published on the global object is not followed",

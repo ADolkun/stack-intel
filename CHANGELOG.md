@@ -33,6 +33,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- The route scan answers `UNKNOWN`, or `url_written` for a URL, where a write reaches the object it reads by a way no name spells: a function that returns it or writes what it is handed, a variable assigned later, a literal or array that holds it, a `catch`, an array method or a hook in a list, a default or namespace import of an entry, or a subclass's field. It reported the value from before the write. A write now counts for every literal its object may be, so where a caller, a branch or a key that cannot be read decides which, each of them is `UNKNOWN` ([#240](https://github.com/ADolkun/stack-intel/issues/240)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
