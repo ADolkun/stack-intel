@@ -7,11 +7,11 @@ import os
 import shutil
 import subprocess
 import sys
-import time
+import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from subprocess import CompletedProcess, Popen
-from typing import Any, Unpack
+from typing import Any, Unpack, override
 from unittest.mock import ANY
 
 import pytest
@@ -1030,16 +1030,17 @@ def test_a_git_pass_that_outlives_the_budget_is_killed_and_leaves_only_a_partial
     _put(repo, "a.py", "")
     _commit(repo, "drop")
     real = subprocess.Popen
+    printed, fired = _kill_once_printed(monkeypatch, tmp_path)
+    stall = "import sys, time; open(sys.argv[1], 'w').close(); time.sleep(60)"
 
     def stalled(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
-            argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+            argv = [sys.executable, "-c", stall, str(printed)]
         return real(argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", stalled)
-    started = time.monotonic()
-    assert _removed(repo, "gone", cache_dir=tmp_path / "cache", budget=git_history.Budget(0.5)) == {}
-    assert time.monotonic() - started < 30
+    assert _removed(repo, "gone", cache_dir=tmp_path / "cache", budget=git_history.Budget(600)) == {}
+    assert fired == [600]
     [cached] = (tmp_path / "cache").glob("removed-*.json")
     assert '"partial": true' in cached.read_text().replace('":true', '": true')
 
@@ -1081,18 +1082,58 @@ STALLS_IN_THE_SECOND_COMMIT = (
     "sys.stdout.write('\\x01def5678\\t2025-12-31\\t' + '0' * 40 + '\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 "
     "@@\\n-def other():\\n')\n"
     "sys.stdout.flush()\n"
+    "open(sys.argv[2], 'w').close()\n"
     "time.sleep(60)\n"
 )
 
 
-def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]]) -> None:
+def _kill_once_printed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, list[float]]:
+    """Every ``Budget`` reads a clock that stands still until a stalled pass creates the returned file. Its
+    watchdog then fires and the clock moves by the time it was given, so what a pass prints before it is
+    cut does not depend on the speed of the machine. Also returns the times the fired watchdogs were given.
+    """
+    printed, now, fired = tmp_path / "printed", [0.0], list[float]()
+    monkeypatch.setattr(git_history.Budget.__init__, "__defaults__", (lambda: now[0],))
+
+    class Watchdog(threading.Thread):
+        def __init__(self, interval: float, function: Callable[[], None]) -> None:
+            super().__init__(daemon=True)
+            self.interval, self.function, self.off = interval, function, threading.Event()
+
+        @override
+        def run(self) -> None:
+            while not self.off.wait(0.01):
+                if printed.exists():
+                    printed.unlink()
+                    now[0] += self.interval
+                    fired.append(self.interval)
+                    self.function()
+                    return
+
+        def cancel(self) -> None:
+            self.off.set()
+
+    monkeypatch.setattr(git_history.threading, "Timer", Watchdog)
+    real_git = git_history.git
+
+    def listed_without_a_budget(repo_root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, str]:
+        # A pass lists its commits while git prints: the clock must not move under a listing that has not started.
+        if args[:1] == ("rev-list",):
+            kwargs.pop("budget", None)
+        return real_git(repo_root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git", listed_without_a_budget)
+    return printed, fired
+
+
+def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]], printed: Path) -> None:
     real = subprocess.Popen
 
     def stalled(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
             head = argv[argv.index("--") - 1].rpartition("..")[2]
-            argv = [sys.executable, "-c", STALLS_IN_THE_SECOND_COMMIT, head]
+            argv = [sys.executable, "-c", STALLS_IN_THE_SECOND_COMMIT, head, str(printed)]
         return real(argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", stalled)
@@ -1114,21 +1155,22 @@ def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_s
     _put(repo, "a.py", "def early():\n    pass\n")
     _commit(repo)
     runs: list[list[str]] = []
-    _stall(monkeypatch, runs)
+    printed, _ = _kill_once_printed(monkeypatch, tmp_path)
+    _stall(monkeypatch, runs, printed)
     cache = tmp_path / "cache"
     _seed_defined(repo, cache, "early", "other")
-    first = _removed(repo, "early", "other", cache_dir=cache, budget=git_history.Budget(0.5))
+    first = _removed(repo, "early", "other", cache_dir=cache, budget=git_history.Budget(600))
     assert {name: change.sha for name, change in first.items()} == {"early": "abc1234"}
     assert len(runs) == 1
 
-    second = _removed(repo, "early", "other", cache_dir=cache, budget=git_history.Budget(0.5))
+    second = _removed(repo, "early", "other", cache_dir=cache, budget=git_history.Budget(600))
     assert second == first
     assert len(runs) == 1
 
     _put(repo, "a.py", "def early():\n    pass\n# more\n")
     _commit(repo, "next head")
     _seed_defined(repo, cache, "early", "other")
-    _removed(repo, "other", cache_dir=cache, budget=git_history.Budget(0.5))
+    _removed(repo, "other", cache_dir=cache, budget=git_history.Budget(600))
     assert len(runs) == 2
 
 
@@ -1147,7 +1189,8 @@ def test_a_changed_line_outside_any_files_diff_is_not_read(repo: Path, monkeypat
 
 
 PRINTS_A_FILE_AND_STALLS = (
-    "import sys, time\nsys.stdout.buffer.write(open(sys.argv[1], 'rb').read())\nsys.stdout.flush()\ntime.sleep(60)\n"
+    "import sys, time\nsys.stdout.buffer.write(open(sys.argv[1], 'rb').read())\nsys.stdout.flush()\n"
+    "open(sys.argv[2], 'w').close()\ntime.sleep(60)\n"
 )
 
 
@@ -1165,6 +1208,7 @@ def test_a_commit_the_budget_cut_short_is_no_removal(
     _commit(repo, "move")
     real = subprocess.Popen
     printed_by_then = tmp_path / "cut.patch"
+    printed, _ = _kill_once_printed(monkeypatch, tmp_path)
 
     def killed_between_the_files(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
@@ -1174,12 +1218,12 @@ def test_a_commit_the_budget_cut_short_is_no_removal(
             assert b"+def moved():" in after
             assert b"+def moved():" not in before
             printed_by_then.write_bytes(before + removal)
-            argv = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)]
+            argv = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then), str(printed)]
         return real(argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", killed_between_the_files)
     cache = tmp_path / "cache"
-    assert _removed(repo, "moved", cache_dir=cache, budget=git_history.Budget(0.5)) == {}
+    assert _removed(repo, "moved", cache_dir=cache, budget=git_history.Budget(600)) == {}
     assert printed_by_then.exists()
     [cached] = cache.glob("removed-*.json")
     assert '"partial": true' in cached.read_text().replace('":true', '": true')
@@ -1197,23 +1241,23 @@ def test_a_capped_search_stops_at_its_cap_and_is_tried_once_per_head(
     _put(repo, "a.py", "def early():\n    pass\n")
     _commit(repo)
     runs: list[list[str]] = []
-    _stall(monkeypatch, runs)
+    printed, fired = _kill_once_printed(monkeypatch, tmp_path)
+    _stall(monkeypatch, runs, printed)
     cache = tmp_path / "cache"
     groups = [["*.py"], ["*.js"]]
     _seed_defined(repo, cache, "early", "other", groups=(("*.py",), ("*.js",)))
-    reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(30.0))
-    started = time.monotonic()
-    reader.find_removed(["early", "other"], groups, seconds=0.5)
-    assert time.monotonic() - started < 5
+    reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(3600))
+    reader.find_removed(["early", "other"], groups, seconds=600)
+    assert fired == [600]
     assert (reader.removed("early") is not None, len(runs)) == (True, 1)
     assert not reader.budget.expired
-    again = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(30.0))
-    again.find_removed(["early", "other"], groups, seconds=0.5)
+    again = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(3600))
+    again.find_removed(["early", "other"], groups, seconds=600)
     assert (again.removed("early") is not None, len(runs)) == (True, 1)
     _put(repo, "a.py", "def early():\n    pass\n# more\n")
     _commit(repo, "next head")
     _seed_defined(repo, cache, "early", "other", groups=(("*.py",), ("*.js",)))
-    git_history.HistoryReader(repo, cache_dir=cache).find_removed(["other"], groups, seconds=0.5)
+    git_history.HistoryReader(repo, cache_dir=cache).find_removed(["other"], groups, seconds=600)
     assert len(runs) == 2
 
 
@@ -1516,11 +1560,13 @@ def test_a_rename_map_cut_short_leaves_budget_for_the_lookups_and_searches_after
     _commit(repo, "drop gone")
     real_popen = subprocess.Popen
     printed_by_then, newest = _cut_after_the_newest(repo, tmp_path)
-    runs = _log_passes(monkeypatch, lambda argv: [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)])
+    printed, _ = _kill_once_printed(monkeypatch, tmp_path)
+    stall = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then), str(printed)]
+    runs = _log_passes(monkeypatch, lambda argv: stall)
     cache = tmp_path / "cache"
     expected = git_history.renamed_path(repo, "a.md")
     asked = _asked_alone(monkeypatch)
-    reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(3.0))
+    reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(600))
     assert reader.renamed_path("a.md") == expected is not None
     assert asked == ["a.md"]
     reader.find_removed(["gone"], [("*.py",)])
@@ -1545,9 +1591,11 @@ def test_a_rename_map_cut_short_carries_over_to_a_head_that_descends_from_it(
     paths = _rename_history(repo)
     real_popen = subprocess.Popen
     printed_by_then, newest = _cut_after_the_newest(repo, tmp_path)
-    _log_passes(monkeypatch, lambda argv: [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)])
+    printed, _ = _kill_once_printed(monkeypatch, tmp_path)
+    stall = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then), str(printed)]
+    _log_passes(monkeypatch, lambda argv: stall)
     cache = tmp_path / "cache"
-    assert not git_history.renames(repo, cache_dir=cache, budget=git_history.Budget(0.5)).complete
+    assert not git_history.renames(repo, cache_dir=cache, budget=git_history.Budget(600)).complete
     cut_at = _git(repo, "rev-parse", "HEAD")
     _git(repo, "mv", "b.md", "f.md")
     _commit(repo, "b to f")
@@ -1634,9 +1682,11 @@ def test_a_rename_map_cut_short_asks_a_path_a_side_branch_deleted_on_its_own(
     expected = git_history.renamed_path(repo, "X.md")
     assert expected is not None
     printed_by_then, _ = _cut_after_the_newest(repo, tmp_path)
-    _log_passes(monkeypatch, lambda argv: [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)])
+    printed, _ = _kill_once_printed(monkeypatch, tmp_path)
+    stall = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then), str(printed)]
+    _log_passes(monkeypatch, lambda argv: stall)
     asked = _asked_alone(monkeypatch)
-    reader = git_history.HistoryReader(repo, cache_dir=tmp_path / "cache", budget=git_history.Budget(3.0))
+    reader = git_history.HistoryReader(repo, cache_dir=tmp_path / "cache", budget=git_history.Budget(600))
     assert reader.renamed_path("X.md") == expected
     assert asked == ["X.md"]
 
@@ -1742,12 +1792,15 @@ def test_a_hint_from_the_map_is_abbreviated_after_the_lookups_spent_their_share(
     _git(repo, "merge", "-q", "--no-edit", "side")
     expected = git_history.renamed_path(repo, "a.md")
 
+    now = [0.0]
+    monkeypatch.setattr(git_history.Budget.__init__, "__defaults__", (lambda: now[0],))
+
     def slow(root: Path, path: str, budget: git_history.Budget | None) -> tuple[bool, None, str]:
-        time.sleep((budget.remaining() or 0.0) if budget is not None else 0.0)
+        now[0] += (budget.remaining() or 0.0) if budget is not None else 0.0
         return False, None, ""
 
     monkeypatch.setattr(git_history, "_renamed_alone", slow)
-    reader = git_history.HistoryReader(repo, cache_dir=tmp_path / "cache", budget=git_history.Budget(2.0))
+    reader = git_history.HistoryReader(repo, cache_dir=tmp_path / "cache", budget=git_history.Budget(600))
     reader.renamed_paths(["y.md", "a.md"])
     assert not reader.budget.expired
     assert reader.renamed_path("a.md") == expected is not None
