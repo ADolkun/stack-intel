@@ -250,15 +250,23 @@ def _empty_scope_fails(
     )
 
 
-def _name_empty_patterns(config: Config, report: DocReport, result: doc_queries.DocCheck) -> doc_queries.DocCheck:
+def _name_empty_patterns(
+    runtime: AnalysisRuntime, config: Config, report: DocReport, result: doc_queries.DocCheck
+) -> doc_queries.DocCheck:
     """``result`` with a note for each ``[docs] scope`` pattern that matches no file, unless they all match none, which
     ``_empty_scope_fails`` says. A note only: a pattern may be there for files to come.
     """
-    scope = () if config.docs is None else config.docs.scope
+    scope = tuple(dict.fromkeys(() if config.docs is None else config.docs.scope))
     empty = [pattern for pattern in scope if not any(matches_any(doc, (pattern,)) for doc in report.docs)]
-    if len(empty) == len(scope):
+    if not empty or len(empty) == len(scope):
         return result
-    notes = [f"[docs] scope pattern matches no file, so nothing is checked by it: {pattern}" for pattern in empty]
+    absent = runtime.analyzers.list_repo_files(runtime.repo_root).uninitialized_submodules
+    notes = []
+    for pattern in empty:
+        note = f"[docs] scope pattern matches no file git sees, so nothing is checked by it: {pattern}"
+        if any(pattern.startswith(f"{sub}/") for sub in absent):
+            note += " (its submodule is not checked out: git submodule update --init --recursive)"
+        notes.append(note)
     return dataclasses.replace(result, notes=[*result.notes, *notes])
 
 
@@ -304,7 +312,7 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
             result = _absent_route_table_fails(runtime, result)
             if report is not None:
                 result = _empty_scope_fails(runtime, report, result)
-                result = _name_empty_patterns(runtime.config(PROG), report, result)
+                result = _name_empty_patterns(runtime, runtime.config(PROG), report, result)
         return Checked(result, skipped)
     except analysis_runtime.AnalysisFailed as exc:
         return CannotRun(exc.message)
