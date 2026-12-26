@@ -34,9 +34,9 @@ another module in ways the module's own text never shows, so the value is
   plain text spells ``NAME`` or an alias of it, or that cannot be read at all
   (``an unreadable or unparsable Python file (path) may change it``).
 
-A test file (``code_paths.is_test_path``) does none of these unless a file that is no test imports it,
-directly or through test files, or the value asked for is a test file's own or one it reads: a test runs
-in its own process.
+With ``apart_from_tests`` set, a test's own file (``conftest.py``, or one under a ``test`` or ``tests``
+directory) does none of these unless a file outside those imports it, directly or through them: a test runs
+in its own process. A file that only has a test's name (``ab_test.py``) counts, since the app may run it.
 
 An import inside a function counts as one at module level would: a change or
 hand-on through the name it binds, anywhere in that function's body, is one
@@ -65,7 +65,6 @@ from typing import Protocol, cast
 
 from stack_intel import py_escapes
 from stack_intel.ast_nodes import FunctionNode, body_nodes
-from stack_intel.code_paths import is_test_path
 from stack_intel.code_words import CodeWords
 from stack_intel.py_index import Import, module_imports
 from stack_intel.py_sources import (
@@ -208,6 +207,7 @@ class ChangesElsewhere[F: ModuleFile]:
 
     def __init__(self, host: ModuleHost[F]) -> None:
         self._host = host
+        self.apart_from_tests = False
         self._changed: dict[tuple[str, str, bool], str | None] = {}
         self._escaped: dict[tuple[str, str, bool], bool] = {}
         self._imported: dict[str, bool] = {}
@@ -225,16 +225,16 @@ class ChangesElsewhere[F: ModuleFile]:
         self._computed_lookups: list[_Lookup[F]] = []
         self._globals_hits: list[_Hit[F]] = []
 
-    def changed_elsewhere(self, module: str, name: str, reader: str = "") -> str | None:
+    def changed_elsewhere(self, module: str, name: str) -> str | None:
         """Why another module may change ``module.name`` in place or rebind it (see the module docstring);
-        None when none does. ``reader`` is the module whose value is being read.
+        None when none does.
         """
-        key = (module, name, self._in_tests(module, reader))
+        key = (module, name, self.apart_from_tests)
         if key not in self._changed:
-            self._changed[key] = self._changed_by_other(*key)
+            self._changed[key] = self._changed_by_other(module, name)
         return self._changed[key]
 
-    def _changed_by_other(self, module: str, name: str, in_tests: bool) -> str | None:  # noqa: FBT001 -- a cache key part
+    def _changed_by_other(self, module: str, name: str) -> str | None:
         host = self._host
         own = host.own_file(module)
         scope = host.module_scope(module)
@@ -246,7 +246,7 @@ class ChangesElsewhere[F: ModuleFile]:
         words = names | {part for o in objects for part in o.split(".")}
         self._index_spelling(words)
         ancestors = {p for o in objects for p in _prefixes(o)}
-        counts = self._counted(in_tests)
+        counts = self._counts
         changed = [hit for t in targets for hit in self._changes_under.get(t, ())]
         changed += [hit for p in ancestors for hit in self._changes_exact.get(p, ())]
         changed += [hit for p in ancestors for hit in self._changes_under.get(f"{p}.__dict__", ())]
@@ -278,46 +278,38 @@ class ChangesElsewhere[F: ModuleFile]:
         opaque = [rel for name in names for rel in host.opaque_spellers(name)]
         return unreadable_reason(min(opaque)) if opaque else None
 
-    def escaped_elsewhere(self, module: str, name: str, reader: str = "") -> bool:
+    def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
         value is only read: through ``from module import name`` (under any
         name, also re-exported), ``import module`` or a star import.
         """
-        key = (module, name, self._in_tests(module, reader))
+        key = (module, name, self.apart_from_tests)
         cached = self._escaped.get(key)
         if cached is None:
             aliases = self._aliases(module, name)
             targets = {f"{m}.{n}" for m, n in aliases}
-            counts = self._counted(key[2])
             self._index_spelling({n for _, n in aliases} | {part for m, _ in aliases for part in m.split(".")})
             names = {n for _, n in aliases}
             cached = (
-                any(counts(h.file) for t in targets for h in self._escapes_under.get(t, ()))
+                any(self._counts(h.file) for t in targets for h in self._escapes_under.get(t, ()))
                 or any(
-                    counts(h.file)
+                    self._counts(h.file)
                     for t in targets
                     for p in _prefixes(t)
                     if p != t
                     for h in self._escapes_exact.get(p, ())
                 )
-                or any(counts(site.file) for name in names for site in self._lookups_by_attr.get(name, ()))
+                or any(self._counts(site.file) for name in names for site in self._lookups_by_attr.get(name, ()))
             )
             self._escaped[key] = cached
         return cached
 
-    def _in_tests(self, module: str, reader: str) -> bool:
-        """Whether the value of a test file, or one a test file reads, is asked for."""
-        files = (self._host.own_file(module), self._host.own_file(reader))
-        return any(file is not None and is_test_path(file.rel) for file in files)
-
-    def _counted(self, in_tests: bool) -> Callable[[F], bool]:  # noqa: FBT001 -- a cache key part
-        """Whether what a file does to a module counts. A test runs in its own process, so outside the tests
-        a test file changes nothing, unless the app imports it.
-        """
-        return lambda file: in_tests or not is_test_path(file.rel) or self._imported_by_app(file)
+    def _counts(self, file: F) -> bool:
+        """Whether what ``file`` does to a module counts."""
+        return not (self.apart_from_tests and _is_tests_own(file.rel)) or self._imported_by_app(file)
 
     def _imported_by_app(self, file: F) -> bool:
-        """Whether a file that is no test imports ``file``, directly or through test files."""
+        """Whether a file that is not a test's own imports ``file``, directly or through ones that are."""
         if file.key not in self._imported:
             seen = {file.key}
             todo = [file]
@@ -332,7 +324,7 @@ class ChangesElsewhere[F: ModuleFile]:
                         continue
                     seen.add(other.key)
                     todo.append(other)
-                    found = found or not is_test_path(other.rel)
+                    found = found or not _is_tests_own(other.rel)
             self._imported[file.key] = found
         return self._imported[file.key]
 
@@ -421,6 +413,11 @@ class ChangesElsewhere[F: ModuleFile]:
             else:
                 for reading in self._host.readings(site.named):
                     self._lookups_by_reading.setdefault(reading, []).append(site)
+
+
+def _is_tests_own(rel: str) -> bool:
+    *directories, name = rel.split("/")
+    return name == "conftest.py" or "test" in directories or "tests" in directories
 
 
 class ImportCycles:

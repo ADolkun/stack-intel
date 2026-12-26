@@ -29,8 +29,9 @@ from __future__ import annotations
 import ast
 import heapq
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from collections.abc import Set as AbstractSet
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -291,18 +292,27 @@ class RepoModules:
             raise KeyError(name)
         return self._scope(file, module)
 
-    def changed_elsewhere(self, module: str, name: str, reader: str = "") -> str | None:
+    def changed_elsewhere(self, module: str, name: str) -> str | None:
         """Why another module may change ``module.name`` in place or rebind it (``module_changes``);
         None when none does.
         """
-        return self._elsewhere.changed_elsewhere(module, name, reader)
+        return self._elsewhere.changed_elsewhere(module, name)
 
-    def escaped_elsewhere(self, module: str, name: str, reader: str = "") -> bool:
+    @contextmanager
+    def apart_from_tests(self, apart: bool) -> Generator[None]:  # noqa: FBT001 -- the one thing it is told
+        """Within it, with ``apart``, what a test does to a module does not count (``module_changes``)."""
+        self._elsewhere.apart_from_tests = apart
+        try:
+            yield
+        finally:
+            self._elsewhere.apart_from_tests = False
+
+    def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
         value is only read: through ``from module import name`` (under any
         name, also re-exported), ``import module`` or a star import.
         """
-        return self._elsewhere.escaped_elsewhere(module, name, reader)
+        return self._elsewhere.escaped_elsewhere(module, name)
 
     def import_cycle(self, reader: str, module: str) -> bool:
         """Whether ``reader`` and ``module`` import each other, directly or through other modules, by any

@@ -91,11 +91,11 @@ class ValueSources(Protocol):
         """The scope of a module ``module(name)`` gives."""
         ...
 
-    def changed_elsewhere(self, module: str, name: str, reader: str = "") -> str | None:
+    def changed_elsewhere(self, module: str, name: str) -> str | None:
         """Why another module may change ``module.name`` in place or rebind it; None when none does."""
         ...
 
-    def escaped_elsewhere(self, module: str, name: str, reader: str = "") -> bool:
+    def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its value is only read."""
         ...
 
@@ -133,8 +133,6 @@ class ValueEvaluator:
         self.max_depth = max_depth
         self._active: set[tuple[object, ...]] = set()
         self._depth = 0
-        # The module whose code the outermost evaluation in progress reads.
-        self._reader = ""
         # Nonzero while a value (string, sequence, mapping, boolean) is evaluated:
         # then a name whose value may have been changed in place has no value.
         self._values = 0
@@ -158,8 +156,6 @@ class ValueEvaluator:
             raise _Limit("cycle")
         if self._depth >= self.max_depth:
             raise _Limit("depth")
-        if not self._depth:
-            self._reader = str(key[1])
         self._active.add(key)
         self._depth += 1
         try:
@@ -220,7 +216,7 @@ class ValueEvaluator:
         """
         if any(b.kind not in _IMPORT_KINDS for b in reaching) and self.sources.scope(module).mutated(name, at, node):
             return Unknown("changed in place", name)
-        if (reason := self.sources.changed_elsewhere(module, name, self._reader)) is not None:
+        if (reason := self.sources.changed_elsewhere(module, name)) is not None:
             return Unknown(reason, f"{module}.{name}")
         if self._containers and self._containers[-1] and self._container_escaped(module, name, reaching, at, node):
             return Unknown(ESCAPED_REASON, name)
@@ -238,9 +234,7 @@ class ValueEvaluator:
             for b in reaching
         ):
             return False
-        return self.sources.scope(module).escaped(name, at, node) or self.sources.escaped_elsewhere(
-            module, name, self._reader
-        )
+        return self.sources.scope(module).escaped(name, at, node) or self.sources.escaped_elsewhere(module, name)
 
     def _binding_targets(self, module: str, name: str, binding: Binding) -> list[Target]:  # noqa: PLR0911 -- one return per kind of binding
         kind = binding.kind
@@ -386,7 +380,7 @@ class ValueEvaluator:
     def _star_exports_bound(self, source: str | None, name: str, seen: frozenset[str]) -> StarExport:
         if source is None or source in seen or self.sources.module(source) is None:
             return "maybe"
-        if self.sources.changed_elsewhere(source, "__all__", self._reader) is not None:
+        if self.sources.changed_elsewhere(source, "__all__") is not None:
             return "maybe"
         scope = self.sources.scope(source)
         if scope.bindings.get("__all__"):

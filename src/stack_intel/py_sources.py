@@ -1855,18 +1855,18 @@ class PySources:
         self._scopes[name] = (mod, scope)
         return scope
 
-    def changed_elsewhere(self, module: str, name: str, reader: str = "") -> str | None:
+    def changed_elsewhere(self, module: str, name: str) -> str | None:
         """Why another module of the package may change ``module.name`` in place or rebind it
         (``module_changes``); None when none does.
         """
-        return self._changes().changed_elsewhere(module, name, reader)
+        return self._changes().changed_elsewhere(module, name)
 
-    def escaped_elsewhere(self, module: str, name: str, reader: str = "") -> bool:
+    def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
         value is only read: through ``from module import name`` (under any
         name, also re-exported), ``import module`` or a star import.
         """
-        return self._changes().escaped_elsewhere(module, name, reader)
+        return self._changes().escaped_elsewhere(module, name)
 
     def import_cycle(self, reader: str, module: str) -> bool:
         """Whether ``reader`` and ``module`` import each other, directly or through other modules of the
