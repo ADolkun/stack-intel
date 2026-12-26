@@ -1739,6 +1739,64 @@ _CLASSES = (
 )
 
 
+# The test double does not see a definition inside a block.
+@pytest.mark.parametrize("analyze", ["evaluator"], indirect=True)
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("if FLAG:\n" + _ONE + "else:\n" + _OTHER, True, id="in both branches"),
+        pytest.param("if FLAG:\n" + _ONE + "elif FLAG:\n    pass\nelse:\n" + _OTHER, True, id="past an elif"),
+        pytest.param("if FLAG:\n" + _CLASSES, True, id="a class in both branches"),
+        pytest.param("if TYPE_CHECKING:\n" + _ONE + "else:\n" + _OTHER, False, id="one for the type checker"),
+        pytest.param("if FLAG:\n" + _ONE + "else:\n" + _ONE, False, id="with the same parameters"),
+        pytest.param("try:\n" + _ONE + "except ImportError:\n" + _OTHER, False, id="an import fallback"),
+        pytest.param(
+            "if FLAG:\n    def h():\n        pass\nelse:\n    def h(limit: int = 1):\n        pass\n",
+            False,
+            id="neither with a dependency",
+        ),
+        pytest.param(
+            "if FLAG:\n    class h:\n        def __init__(self, db=Depends(get_db)):\n            pass\n"
+            "else:\n    class h:\n        def __init__(self, db=Depends(get_db)):\n            self.db = db\n",
+            False,
+            id="classes that differ in their bodies",
+        ),
+        pytest.param(
+            "if FLAG:\n" + _ONE + "else:\n" + _ONE.replace("db=", "session="),
+            False,
+            id="the same dependency under another name",
+        ),
+    ],
+)
+def test_a_definition_in_each_branch_of_an_if_is_reported(
+    analyze: Callable[[Mapping[str, str]], Analysis], source: str, reported: bool
+) -> None:
+    head = "from typing import TYPE_CHECKING\nfrom fastapi import Depends\n" + _TWICE
+    a = analyze({"pkg/a.py": head + source + "def f(k=Depends(h)):\n    pass\n"})
+    (use,) = a.params("pkg.a", "f")
+    a.resolver.sub_deps(use.target)
+    assert [p[0] for p in a.problems()] == (["unresolved_dependency"] if reported else [])
+
+
+def test_a_route_decorated_in_each_branch_is_not_in_doubt(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
+    source = (
+        "from fastapi import Depends\n"
+        + _TWICE
+        + "if FLAG:\n    @app.get('/a')\n"
+        + _ONE
+        + "else:\n    @app.get('/a')\n"
+        + _OTHER
+    )
+    a = analyze({"pkg/a.py": source})
+    module = a.sources.module("pkg.a")
+    assert module is not None
+    handlers = [n for n in ast.walk(module.tree) if isinstance(n, ast.FunctionDef) and n.name == "h"]
+    a.resolver.route_decorators.update(id(dec) for node in handlers for dec in node.decorator_list)
+    for node in handlers:
+        a.resolver.endpoint_deps(Located("pkg.a", node, None))
+    assert a.problems() == []
+
+
 @pytest.mark.parametrize("analyze", ["evaluator"], indirect=True)
 def test_a_definition_in_each_branch_is_reported_from_another_module(
     analyze: Callable[[Mapping[str, str]], Analysis],
