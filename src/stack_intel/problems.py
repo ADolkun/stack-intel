@@ -338,6 +338,8 @@ class Problem:
     # asgi_mount only: the mounted app is StaticFiles keeping Starlette's `__call__` and `get_response`, so it
     # adds no route and answers 405 to every method but GET and HEAD.
     static_files: bool = False
+    # opaque_router_call only: the code the analysis saw uses ``mount`` or a Starlette registration.
+    may_mount: bool = False
 
     @property
     def is_diagnostic(self) -> bool:
@@ -360,6 +362,8 @@ class Problem:
             out["prefix"] = self.prefix
         if self.static_files:
             out["static_files"] = True
+        if self.may_mount:
+            out["may_mount"] = True
         return out
 
     def as_diagnostic(self) -> DiagnosticDict:

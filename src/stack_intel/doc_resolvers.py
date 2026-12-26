@@ -2058,8 +2058,8 @@ def _page_hit(
 # literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
 # as written (`_served_as_written`): that path is known, and `_ROUTER_REGISTRATIONS` leave it failing.
 _HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "weak_param", "unmounted"})
-# The gaps that hide router registrations and nothing else. Any other may hide a mount, which takes a
-# request that a route matches with another method only.
+# The gaps that, without `may_mount`, hide router registrations. Any other may hide a mount, which
+# takes a request that a route matches with another method only.
 _ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
 # What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
@@ -2251,7 +2251,11 @@ class RouteResolver:
             reach = self._reach(mention, tail, draft)
             gaps = self.gaps
             if draft.status == "method_differs" and tail is None and self._served_as_written(mention.path):
-                gaps = tuple((prefix, gap) for prefix, gap in gaps if gap.get("kind") not in _ROUTER_REGISTRATIONS)
+                gaps = tuple(
+                    (prefix, gap)
+                    for prefix, gap in gaps
+                    if gap.get("kind") not in _ROUTER_REGISTRATIONS or gap.get("may_mount")
+                )
             if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
