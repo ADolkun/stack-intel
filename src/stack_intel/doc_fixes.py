@@ -350,7 +350,7 @@ class FixBuilder:
                 timings.count("renames", 1)
             with timings.span("renames"):
                 rename = self._uncommitted_renames.get(current) or self.history.renamed_path(current)
-            if rename is None or rename.new in seen:
+            if rename is None or not rename.sure or rename.new in seen:
                 return None
             similarity = min(similarity, rename.similarity)
             if rename.new in self.ctx.repo.files:
