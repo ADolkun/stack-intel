@@ -2279,6 +2279,7 @@ def test_what_a_replaced_fetch_requests_does_not_hide_a_call_that_is_not_read(wi
 
 
 _EXPORTING = "(url, init) => fetch(url, init);\n"
+_UMD = "(function (root, factory) {\n  factory(exports);\n})(this, function (exports) {\n"
 
 
 def _exporting_clients(repo: Path, api: str) -> Row[tuple[ClientSpec, ...]]:
@@ -2346,6 +2347,36 @@ _INSIDE = f"is a CommonJS export written inside a function or a block, {_HAND}"
         ),
         pytest.param(f"(() => {{\n  exports.api = {_EXPORTING}}})();\n", _INSIDE, id="in a function called at once"),
         pytest.param(f"try {{\n  exports.api = {_EXPORTING}}} catch {{}}\n", _INSIDE, id="in a block"),
+        pytest.param(
+            _UMD + f"  var x;\n  x = 1;\n  exports.api = void 0;\n  exports.api = {_EXPORTING}}});\n",
+            f"is an export that a UMD factory writes, {_HAND}",
+            id="in a UMD factory",
+        ),
+        pytest.param(
+            f"register(function (exports) {{\n  exports.api = {_EXPORTING}}});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="on a parameter of a callback",
+        ),
+        pytest.param(
+            _UMD + f"  exports.default = {_EXPORTING}" + "});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="the default export in a UMD factory",
+        ),
+        pytest.param(
+            _UMD + f"  exports.api = {_EXPORTING}" + "});\nmodule.exports = { other: 1 };\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="in a UMD factory beside a whole module.exports",
+        ),
+        pytest.param(
+            _UMD + f"  exports.api = {_EXPORTING}" + "  exports.api = () => null;\n});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="written twice in a UMD factory",
+        ),
+        pytest.param(
+            _UMD + f"  var send = exports.api || ({_EXPORTING[:-2]});\n" + "});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="beside an operator in a UMD factory",
+        ),
     ],
 )
 def test_a_commonjs_export_no_wrapper_is_made_of_says_what_it_is(with_toolchain: Path, api: str, why: str) -> None:
