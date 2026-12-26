@@ -20,6 +20,7 @@ from markdown_it import MarkdownIt
 
 from stack_intel import (
     agent_json,
+    cli,
     doc_sync,
     launcher,
     repo_init,
@@ -1666,3 +1667,35 @@ def test_an_unclosed_block_still_stops_init(
     assert init(repo, "--yes") == 2
     assert "already says" not in capsys.readouterr().out
     assert read(repo, "AGENTS.md") == text
+
+
+def rule_shown(out: str) -> str:
+    lines = out.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.strip() == "[[docs.rules]]")
+    return "\n" + "".join(line.strip() + "\n" for line in lines[start : start + 4])
+
+
+def test_a_skill_folder_is_checked_as_skills(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    skill = "---\nname: tidy\ndescription: Tidy up.\n---\n\nRun [it](../../src/missing.py).\n"
+    repo = repo_with(
+        tmp_path, {"skills/tidy/SKILL.md": skill, "examples/skills/demo/SKILL.md": skill, "scripts/real.py": ""}
+    )
+    out = set_up_twice(repo, capsys, "--yes")
+    assert 'skill_dirs = ["skills"]' in read(repo, CONFIG_REL)
+    assert "Checked as skills: skills/" in flat(out)
+    assert "outside the docs scope: examples/" in flat(out)
+    write(repo / CONFIG_REL, read(repo, CONFIG_REL) + rule_shown(out))
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "src/missing.py" in capsys.readouterr().out
+
+
+def test_a_kept_agents_table_is_told_of_a_skill_folder(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"skills/tidy/SKILL.md": "x\n", CONFIG_REL: "[agents]\n"})
+    assert init(repo, "--yes") == 0
+    out = capsys.readouterr().out
+    assert "Skills not checked: skills/" in flat(out)
+    assert 'skill_dirs = ["skills"]' in out

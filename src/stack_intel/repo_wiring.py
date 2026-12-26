@@ -326,6 +326,30 @@ def _before_comments(text: str, table: str) -> str:
     return appended(head, table.splitlines()) + ("\n" + tail.lstrip("\n") if tail.strip() else "")
 
 
+def _skills_note(folders: tuple[str, ...], agents: AgentsConfig | None) -> Item:
+    """How to have the skills in ``folders`` checked. The rule is for the person to add: a skill may describe
+    another project, and init cannot tell.
+    """
+    named = ", ".join(f"{folder}/" for folder in folders)
+    rule = (
+        "[[docs.rules]]",
+        config_text.line("paths", tuple(f"{folder}/**" for folder in folders)),
+        config_text.line("checks", ("paths", "symbols", "links", "commands", "routes")),
+        config_text.line("reason", "these skills describe this project"),
+    )
+    judged = "a path outside a skill's own folder is judged only under a rule of yours"
+    if agents is None:
+        return Item(
+            f"Checked as skills: {named}. But {judged}; where they describe this repository, add to {CONFIG_REL}:",
+            block=rule,
+        )
+    return Item(
+        f"Skills not checked: {named}. To check them, add to [agents] in {CONFIG_REL} (and, since {judged}, "
+        "the rule below it where they describe this repository):",
+        block=(config_text.line("skill_dirs", (*agents.skill_dirs, *folders)), "", *rule),
+    )
+
+
 def _agents_config(setup: Setup) -> list[Change]:
     """``[agents]`` with the launcher this run proved: a table appended when there is none, its ``tools``
     what something serves; in one ``init`` wrote (its launcher is ``init``'s form), the launcher moved and
@@ -338,10 +362,12 @@ def _agents_config(setup: Setup) -> list[Change]:
     if text is None and os.path.lexists(setup.root / CONFIG_REL):
         return []
     agents = setup.config.agents if setup.config is not None else None
+    folders = repo_shape.skill_folders(setup.files, agents or AgentsConfig())
+    if folders:
+        setup.notes.append(_skills_note(folders, agents))
     if agents is None:
-        table = config_text.render(
-            replace(repo_shape.empty_config(setup.root / CONFIG_REL), agents=AgentsConfig(launcher=proved, tools=tools))
-        )
+        proposed = AgentsConfig(skill_dirs=folders, launcher=proved, tools=tools)
+        table = config_text.render(replace(repo_shape.empty_config(setup.root / CONFIG_REL), agents=proposed))
         if setup.launcher is None:
             setup.notes.append(
                 Item(

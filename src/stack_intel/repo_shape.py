@@ -18,7 +18,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from stack_intel import agent_files, doc_sites, shape_backend, shape_frontend
+from stack_intel import agent_files, code_paths, doc_sites, shape_backend, shape_frontend
+from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.config import CONFIG_REL, AgentsConfig, Config, DocsConfig, SymbolsConfig
 from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import read_regular_file
@@ -132,16 +133,41 @@ def _readmes(paths: Iterable[str]) -> list[str]:
     return sorted(rel for rel in paths if "/" not in rel and rel.lower() == "readme.md")
 
 
+def skill_folders(survey_files: RepoFiles, agents: AgentsConfig) -> tuple[str, ...]:
+    """The folders that hold ``<name>/SKILL.md`` and are not checked as skills yet: not an agent's own folder
+    (checked already or an installed copy), a test's or an example's.
+    """
+    found = set()
+    for rel in survey_files.files:
+        parts = rel.split("/")
+        if len(parts) < 3 or parts[-1] != "SKILL.md":
+            continue
+        folder = parts[:-2]
+        if any(part.startswith(".") or part.lower() in NOT_RUN_DIRS for part in folder):
+            continue
+        if not code_paths.is_test_path(rel):
+            found.add("/".join(folder))
+    return tuple(sorted(found - set(agent_files.skill_roots(agents))))
+
+
 def _other_markdown(survey: Survey, scope: Sequence[str]) -> list[str]:
     """The top-level directories and root files, not hidden, with Markdown that neither the scope nor the
     agents' own loading takes in.
     """
     agents = survey.existing.agents if survey.existing is not None and survey.existing.agents else AgentsConfig()
     loaded = set(agent_files.instruction_scope(survey.root, survey.files, agents))
+    # init checks these as skills, not as docs.
+    skills = tuple(f"{folder}/" for folder in skill_folders(survey.files, agents))
     found = set()
     for rel in survey.files.files:
         top, sep, _ = rel.partition("/")
-        if top.startswith(".") or not is_markdown(rel) or rel in loaded or matches_any(rel, scope):
+        if (
+            top.startswith(".")
+            or not is_markdown(rel)
+            or rel in loaded
+            or matches_any(rel, scope)
+            or rel.startswith(skills)
+        ):
             continue
         found.add(f"{top}/" if sep else top)
     return sorted(found)
