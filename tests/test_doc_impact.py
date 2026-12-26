@@ -505,6 +505,26 @@ def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run:
     assert code == 1
 
 
+@pytest.mark.parametrize(
+    ("doc", "text"),
+    [
+        (".claude/skills/jobs/SKILL.md", "Use `TaskGroup` for jobs.\n"),
+        ("docs/groups.md", "[`TaskGroup`](https://docs.python.org/3/library/asyncio-task.html)\n"),
+        ("docs/groups.md", "```python\nclass TaskGroup: ...\n```\n\n`TaskGroup` runs.\n"),
+    ],
+    ids=["skill", "linked", "declared"],
+)
+def test_a_platform_named_mention_the_docs_check_excuses_is_not_broken(
+    repo: Path, run: Run, doc: str, text: str
+) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, doc, text)
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _, out, _ = run()
+    assert not any(line.startswith(f"{doc}:") and ": broken: " in line for line in _lines(out)), out
+
+
 AUTH = """\
 from fastapi import APIRouter
 
@@ -760,26 +780,6 @@ def test_a_page_mention_is_not_broken_because_the_pages_could_not_be_read(repo: 
     _put(repo, "backend/svc/auth.py", GONE)
     broken = [line for line in _lines(run()[1]) if ": broken: " in line]
     assert [line.split(":")[1] for line in broken] == ["1"], broken
-
-
-@pytest.mark.parametrize(
-    ("doc", "text"),
-    [
-        (".claude/skills/jobs/SKILL.md", "Use `TaskGroup` for jobs.\n"),
-        ("docs/groups.md", "[`TaskGroup`](https://docs.python.org/3/library/asyncio-task.html)\n"),
-        ("docs/groups.md", "```python\nclass TaskGroup: ...\n```\n\n`TaskGroup` runs.\n"),
-    ],
-    ids=["skill", "linked", "declared"],
-)
-def test_a_platform_named_mention_the_docs_check_excuses_is_not_broken(
-    repo: Path, run: Run, doc: str, text: str
-) -> None:
-    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
-    _put(repo, doc, text)
-    _commit(repo)
-    _put(repo, "backend/svc/groups.py", "")
-    _, out, _ = run()
-    assert not any(line.startswith(f"{doc}:") and ": broken: " in line for line in _lines(out)), out
 
 
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
