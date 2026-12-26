@@ -14,6 +14,9 @@
 const fs = require("fs");
 const path = require("path");
 
+// As the helper writes a name, so the two agree on one that holds a lone surrogate.
+const wellFormed = (s) => Buffer.from(s, "utf8").toString("utf8");
+
 const [tsDir, root, outPath, repoArg, visiblePath] = process.argv.slice(2);
 if (!tsDir || !root || !outPath) {
   process.stderr.write("usage: node decl_oracle.cjs <typescript_dir> <frontend_root> <out.json> [repo_root]\n");
@@ -116,7 +119,7 @@ async function loadTypeScript(dir) {
       if (!big && !(bytes[0] === 0xff && bytes[1] === 0xfe)) return blank(bytes.toString("utf8").replace(/^\uFEFF/, ""));
       const body = Buffer.from(bytes.subarray(2, bytes.length - ((bytes.length - 2) % 2)));
       // Through UTF-8 and back: a lone surrogate becomes U+FFFD, and the client dies on one.
-      return blank(Buffer.from((big ? body.swap16() : body).toString("utf16le")).toString());
+      return blank(wellFormed((big ? body.swap16() : body).toString("utf16le")));
     },
     // [source file, number of syntax errors]
     parse: async (file, text, scriptKind) => {
@@ -442,13 +445,13 @@ async function main() {
       const [line, column] = pos(nameNode);
       rows.push({
         file: rel,
-        name,
+        name: wellFormed(name),
         kind,
         line,
         end_line: lineAt(owner.end) + 1,
         column,
         scope,
-        container,
+        container: container && wellFormed(container),
         exported,
         is_test: isTest,
         form,

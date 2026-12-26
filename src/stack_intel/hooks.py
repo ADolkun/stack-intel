@@ -714,7 +714,11 @@ def view(session: Session) -> Generator[None]:
     try:
         index = scratch / "index"
         with suppress(FileNotFoundError):
+            # No newer than the original, or git trusts the stat of a file changed in the second it was staged.
+            # Read before the copy: too old only makes git read more.
+            staged = session.repo.index.stat().st_mtime_ns
             shutil.copyfile(session.repo.index, index)
+            os.utime(index, ns=(staged, staged))
         env = {
             "GIT_INDEX_FILE": str(index),
             "GIT_OBJECT_DIRECTORY": str(objects),

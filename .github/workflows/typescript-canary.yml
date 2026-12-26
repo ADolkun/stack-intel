@@ -68,6 +68,8 @@ jobs:
           STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
         run: |
           uv sync --locked
+          # The kept scan's tests run with the pinned install: nothing another TypeScript reads is kept.
+          uv run --no-sync stack-intel setup
           uv run --no-sync pytest -n auto --dist worksteal
 
   # The newest Bun against the packaged lockfile and the pinned TypeScript: a

@@ -24,7 +24,6 @@ import contextvars
 import dataclasses
 import hashlib
 import json
-import os
 import posixpath
 import re
 import stat
@@ -85,6 +84,7 @@ if TYPE_CHECKING:
     from stack_intel.backend_model import BackendModel
     from stack_intel.doc_refs import DocIndex, Loaded
     from stack_intel.doc_report import DocReport
+    from stack_intel.doc_resolvers import Draft
     from stack_intel.doc_rules import DocRefsConfig
     from stack_intel.jsx_usage import JsxUsage
     from stack_intel.protocol_match import ClassRec
@@ -777,15 +777,6 @@ class StatusSnapshot:
     @property
     def analysis(self) -> dict[str, Any]:
         return {"complete": self.complete, "diagnostics": self.diagnostics, "analysis_limitations": self.limitations}
-
-
-def _path_in(root: Path, path: str) -> str:
-    normalized = Path(os.path.normpath(path))
-    if normalized.is_absolute():
-        for base in (root, root.resolve()):
-            if normalized.is_relative_to(base):
-                return normalized.relative_to(base).as_posix()
-    return normalized.as_posix()
 
 
 @dataclass(frozen=True)
@@ -2068,6 +2059,19 @@ class AnalysisRuntime:
         """
         from stack_intel import nav_python, nav_ts, symbol_resolve
 
+        owner, leaf = nav.split_name(name)
+        place = nav.parse_at(at) if at is not None else None
+        beyond: str | None = None
+        if place is not None:
+            # Every side reads a place by its path in the repository, however it was typed.
+            inside = code_paths.path_in(self.repo_root, place[0])
+            if inside is None:
+                beyond = f"`{leaf}` on {at} is not searched: {place[0]} is outside the repository"
+                if not Path(place[0]).is_absolute():
+                    beyond += "; a relative path is read from the repository root"
+            else:
+                place = (inside, place[1])
+                at = f"{place[0]}:{place[1]}"
         seconds = nav_python.DEADLINE_S
         until = time.monotonic() + seconds
         if not self._lock.acquire(blocking=False):
@@ -2086,12 +2090,6 @@ class AnalysisRuntime:
                     strings=(),
                     comments=0,
                 )
-        owner, leaf = nav.split_name(name)
-        place = nav.parse_at(at) if at is not None else None
-        if place is not None:
-            # Every side reads a place by its path in the repository, however it was typed.
-            place = (_path_in(self.repo_root, place[0]), place[1])
-            at = f"{place[0]}:{place[1]}"
         problems: list[Any] = []
         python: list[nav.Candidate] = []
         in_python: list[nav.Candidate] = []
@@ -2116,6 +2114,8 @@ class AnalysisRuntime:
             return nav.narrow(hinted, of)
 
         try:
+            if beyond is not None:
+                return nav.NavAnswer(name=name, view=view, status="not_found", detail=beyond)
             with one_listing():
                 config = self.config("symbol_refs")
                 searched, _ = symbol_resolve.configured_side(config, side)
@@ -2349,6 +2349,7 @@ class AnalysisRuntime:
         whole_reads: bool = False,
         prose_commands: bool = False,
         wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2412,7 +2413,9 @@ class AnalysisRuntime:
         name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
         shows no detail or fix of a passing reference. ``prose_commands``
         keeps a code span such as `just works` as a command when no recipe or
-        task has its word (`DocIndex.report`).
+        task has its word (`DocIndex.report`). ``history_for`` says which
+        failing references git history is searched for
+        (`doc_fixes.FixBuilder.apply`); a report with it is not kept.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`). Only a report of every
@@ -2443,7 +2446,8 @@ class AnalysisRuntime:
                 )
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
-            inputs = self._report_inputs(config, files) if docs is None and hints and not prose_commands else None
+            whole = docs is None and hints and not prose_commands and history_for is None
+            inputs = self._report_inputs(config, files) if whole else None
             kept_report = self._kept_report
             if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
                 return kept_report.result
@@ -2513,6 +2517,7 @@ class AnalysisRuntime:
                         index_problems=list(dict.fromkeys(p for p in symbol_problems if kept(p.file))),
                         prose_commands=prose_commands,
                         wanted=wanted,
+                        history_for=history_for,
                         frontend_cause=None if unindexed is None else (unindexed.message, unindexed.fix),
                     )
                 except RepoFilesError as exc:
