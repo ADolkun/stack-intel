@@ -23,6 +23,7 @@ the compiler finds there are counted.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -155,6 +156,8 @@ class _File:
     lines: list[str]
     stamp: tuple[int, int]
     unchecked: nav.Reason | None = None
+    # The compiler has to be given the file as it is read here for its places in it to fit.
+    reread: bool = False
     _words: list[Position] | None = field(default=None, repr=False)
 
 
@@ -164,6 +167,8 @@ class _Scan:
     unread: tuple[str, ...]
     candidates: int
     stopped_after: int | None = None
+    # Every TypeScript file that is `_File.reread`, whether or not it spells the name: the compiler reads it anyway.
+    reread: list[str] = field(default_factory=list)
 
 
 def _unescaped(token: str) -> str:
@@ -265,6 +270,21 @@ def _may_spell(data: bytes, needle: bytes) -> bool:
     return needle in data or b"\\u" in data or data.startswith(_UTF16_BOMS)
 
 
+def _read_otherwise(data: bytes) -> bool:
+    """Whether the compiler, left to read the file, would not hold the text `_decode` gives: bytes that are not
+    UTF-8, or a second byte order mark.
+    """
+    if data.startswith(_UTF16_BOMS):
+        return data.decode("utf-16", "replace").startswith("\ufeff")
+    if data.startswith(codecs.BOM_UTF8 * 2):
+        return True
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
 def words(found: _File, leaf: str) -> list[Position]:
     if found._words is None:  # noqa: SLF001 -- _File's cache, filled here
         found._words = _positions(found.lines, leaf)  # noqa: SLF001 -- _File's cache, filled here
@@ -282,10 +302,11 @@ def _read(root: Path, rel: str, needle: bytes | None = None) -> _File | None:
         data = path.read_bytes()
     except OSError:
         return None
+    reread = rel.endswith(TS_SUFFIXES) and _read_otherwise(data)
     if needle is not None and not _may_spell(data, needle):
-        return _File([], (status.st_mtime_ns, status.st_size))
+        return _File([], (status.st_mtime_ns, status.st_size), reread=reread)
     text, plain = _decode(data)
-    entry = _File(_lines(text), (status.st_mtime_ns, status.st_size))
+    entry = _File(_lines(text), (status.st_mtime_ns, status.st_size), reread=reread)
     if not rel.endswith(TS_SUFFIXES):
         entry.unchecked = "unsupported_file"
     elif linked:
@@ -313,6 +334,8 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
         if entry is None:
             unread.append(rel)
             continue
+        if entry.reread:
+            found.reread.append(rel)
         try:
             entry._words = _positions(entry.lines, leaf, expired)  # noqa: SLF001 -- _File's cache, filled here
         except _Expired:
@@ -665,8 +688,7 @@ def navigate(
         "name": leaf,
         "owner": owner.rpartition(".")[2] if owner else None,
         "files": [absolute(rel) for rel, found in scanned.files.items() if found.unchecked is None],
-        # Not proven in, but the compiler has to read them as `_decode` does for its places in them to fit.
-        "undecoded": [absolute(rel) for rel, found in scanned.files.items() if found.unchecked == "encoding"],
+        "reread": [absolute(rel) for rel in scanned.reread],
         "view": view,
         "max_sites": MAX_RESIDUAL,
     }
@@ -834,9 +856,7 @@ def navigate_many(
                 "name": started.leaf,
                 "targets": [{"file": absolute(wanted.file), "line": wanted.line}],
                 "files": [absolute(rel) for rel, found in started.scanned.files.items() if found.unchecked is None],
-                "undecoded": [
-                    absolute(rel) for rel, found in started.scanned.files.items() if found.unchecked == "encoding"
-                ],
+                "reread": [absolute(rel) for rel in started.scanned.reread],
                 "view": view,
                 "max_sites": MAX_RESIDUAL,
             }
@@ -1030,8 +1050,11 @@ def _prove(
             others[alias].append((position, verdict, owner, flags, caller))
         if entry.unchecked is not None:
             # Read through a link or in another encoding: the helper's places are not this module's.
+            # The end of this function lists the words of `leaf` there, so they are named too.
+            named[rel].update(words(entry, leaf))
             for alias, rows in others.items():
                 sites = [nav.Site(rel, position[0], position[1] + 1, alias=alias) for position, *_ in rows]
+                named[rel].update(position for position, *_ in rows)
                 groups.setdefault(("not_checked", entry.unchecked), []).extend(sites)
                 identifier_sites += len(sites)
             continue

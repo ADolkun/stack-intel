@@ -340,7 +340,7 @@ function readRequest(request) {
     owners: places(request, "owners", ["name"]),
     use: request.use === undefined || request.use === null ? null : places({ use: [request.use] }, "use")[0],
     files: strings("files"),
-    undecoded: "undecoded" in request ? strings("undecoded") : [],
+    reread: "reread" in request ? strings("reread") : [],
     callers: request.view === "callers",
     maxSites: whole("max_sites", 5000),
     stopAt: whole("deadline_at_ms", null),
@@ -1553,7 +1553,7 @@ async function run(ts, request) {
   const response = { protocol: request.protocol, mode: "nav", schema: NAV_SCHEMA };
   if (ts.navigationProblem) return { ...response, status: "unsupported", detail: ts.navigationProblem };
   const clock = new Clock(read.stopAt);
-  const listed = [...new Set((batch ?? [read]).flatMap((item) => [...item.files, ...item.undecoded]))];
+  const listed = [...new Set((batch ?? [read]).flatMap((item) => [...item.files, ...item.reread]))];
   const opened = await openProjects(ts, read.frontendRoot, read.configs, listed, readSourceText);
   const answers = [];
   try {
