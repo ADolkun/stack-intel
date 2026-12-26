@@ -2701,8 +2701,13 @@ def test_a_mention_that_failed_at_the_base_is_not_broken_by_the_change(
     assert not any("items.md" in line and ": broken: " in line for line in _lines(out)), out
 
 
-@pytest.mark.parametrize("outer", ["class Places:\n", "def Places():\n"], ids=["class", "factory"])
-def test_a_first_member_s_route_change_leaves_the_outer_name_unlisted(repo: Path, run: Run, outer: str) -> None:
+@pytest.mark.parametrize(
+    ("outer", "listed"),
+    [pytest.param("class Places:\n", ["3"], id="class"), pytest.param("def Places():\n", [], id="factory")],
+)
+def test_a_first_member_s_route_change_leaves_the_outer_name_unlisted(
+    repo: Path, run: Run, outer: str, listed: list[str]
+) -> None:
     head = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
     member = '    @router.patch("/{id}")\n    def update_place(id: int):\n        return id\n\n\n'
     member += ("Places()\n" if outer.startswith("def") else "") + "app.include_router(router)\n"
@@ -2712,7 +2717,7 @@ def test_a_first_member_s_route_change_leaves_the_outer_name_unlisted(repo: Path
     _put(repo, "backend/svc/main.py", head + outer + member.replace("patch", "put"))
     _, out, _ = run()
     found = [line.partition("docs/places.md:")[2].split(": ")[0] for line in _lines(out) if "places.md" in line]
-    assert found == ["3"], out
+    assert found == listed, out
 
 
 CALLER = (

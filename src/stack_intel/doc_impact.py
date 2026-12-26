@@ -779,7 +779,7 @@ class _Analysis:
         impacts alone needs the routes. A failing route mention is broken in these ways: a route path the
         change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
         (``_on_changed_line``), the decorators of a definition that serves it changed (``_through_target``),
-        or the base served it and the change took wiring away (``_lost_route``, ``delta.rewired``).
+        or the base served it (``_lost_route``, which needs ``delta.rewired`` for a route of the app).
         When none can hold, leaving the route references out of the head report lists the same impacts.
         """
         if delta.fragments or delta.rewired or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
@@ -1643,8 +1643,11 @@ class _Classifier:
         return None
 
     def _lost_route(self, ref: Reference) -> Impact | None:
-        """A failing mention the base served, by the app or a second one, when the backend changed."""
+        """A failing mention the base served, where the change took wiring away, or only a second app served it."""
         if ref.kind != "route" or ref.route is None or not self._backend_touched:
+            return None
+        # Without removed wiring nothing tells a report of broken impacts which docs to open for an app's route.
+        if not self.delta.rewired and self._serving_in_app(ref):
             return None
         had = self._serving_at_base(ref)
         if not had:
