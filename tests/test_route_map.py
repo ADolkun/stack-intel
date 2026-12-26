@@ -6545,6 +6545,26 @@ def test_a_clients_own_request_never_matches_every_route_under_its_prefix(
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [3]
 
 
+def test_a_private_method_under_a_method_client_is_still_read_at_its_callers(scan_tree: Callable[..., Scan]) -> None:
+    api = (
+        "export class Api {\n"
+        '  put() { return this.#request("PUT", "/items"); }\n'
+        "  async #request(method: string, path: string) { return fetch(`/api${path}`, { method }); }\n"
+        "}\n"
+    )
+    client = ClientSpec(
+        kind="method",
+        module="frontend/lib/api.ts",
+        export="Api",
+        member="#request",
+        url_arg=1,
+        init_arg=2,
+        base_path="/api",
+    )
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api}, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert ("PUT", "/api/items") in [(c["method"], render(c["urls"][0])) for c in scan.calls]
+
+
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
     api = (
         "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"

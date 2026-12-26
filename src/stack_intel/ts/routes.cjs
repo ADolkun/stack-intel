@@ -3290,7 +3290,6 @@ class RoutesAnalyzer {
     const url = known.applied && !applied ? node.arguments[1] : (applied || node.arguments)[spec.urlArg];
     if ((known.applied || known.unsure) && (await this.isInReadClient(node, url))) return;
     if (!known.applied && (await this.ownRequestOfClient(node, spec, verb))) return;
-    if (!known.applied && !known.unsure && (await this.sendsCallersUrl(node, known))) return this.addUnresolved(src, node, spec.label, "url_not_static");
     if (await this.passesOnReplacedFetch(node, known)) return;
     // `init` judges these by what the replacement changes, not by what of them is read or matches.
     if (this.req.setAsideReplaced && (await this.isReplacementRequest(node, known)) && !(await this.replacementIsCalled(node)) && (await this.isCallersRequest(node, known))) return;
@@ -3301,6 +3300,7 @@ class RoutesAnalyzer {
       return this.clientCall(node, spec, src, { env: new Map(), site: node, args: applied });
     }
     if (await this.readAtForwardedSites(node, spec, verb, src)) return;
+    if (!known.applied && !known.unsure && (await this.sendsCallersUrl(node, known))) return this.addUnresolved(src, node, spec.label, "url_not_static");
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);
     else await this.clientCall(node, spec, src);
   }
