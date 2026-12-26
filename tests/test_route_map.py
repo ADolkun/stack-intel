@@ -6562,20 +6562,74 @@ def test_the_url_handed_to_a_helper_is_followed_to_its_calls(
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
 
 
-def test_a_member_call_that_only_shares_a_helpers_name_is_no_site_of_it(scan_tree: Callable[..., Scan]) -> None:
+_DECLARED = "export function get(url: string) { return apiFetch(url); }"
+_DEFAULT = "export default function get(url: string) { return apiFetch(url); }"
+_ARROW = "export const get = (url: string) => apiFetch(url);"
+# (the helper's line, the barrel between, the caller, whether the URL it hands over is listed)
+_CALLEE_FORMS = {
+    "by-name": (_DECLARED, "", 'import { get } from "./get";\nget("/export");', True),
+    "a-const-arrow": (_ARROW, "", 'import { get } from "./get";\nget("/export");', True),
+    "an-import-alias": (_DECLARED, "", 'import { get as load } from "./get";\nload("/export");', True),
+    "a-re-export": (
+        _DECLARED,
+        'export { get as load } from "./get";',
+        'import { load } from "./index";\nload("/export");',
+        True,
+    ),
+    "a-default-import": (_DEFAULT, "", 'import load from "./get";\nload("/export");', True),
+    "a-const-alias": (_DECLARED, "", 'import { get } from "./get";\nconst load = get;\nload("/export");', True),
+    "a-namespace": (_DECLARED, "", 'import * as http from "./get";\nhttp.get("/export");', True),
+    "a-namespace-by-element": (_DECLARED, "", 'import * as http from "./get";\nhttp["get"]("/export");', True),
+    "an-exported-namespace": (
+        _DECLARED,
+        'export * as http from "./get";',
+        'import { http } from "./index";\nhttp.get("/export");',
+        True,
+    ),
+    # Not followed: the name there is bound by no import. A site that cannot be traced is named as a limitation.
+    "a-required-module": (_DECLARED, "", 'const http = require("./get");\nhttp.get("/export");', False),
+    "an-imported-module": (
+        _DECLARED,
+        "",
+        'export async function f() { const { get } = await import("./get"); get("/export"); }',
+        False,
+    ),
+    "taken-from-a-namespace": (
+        _DECLARED,
+        "",
+        'import * as http from "./get";\nconst { get } = http;\nget("/export");',
+        False,
+    ),
+    "an-optional-call": (_DECLARED, "", 'import { get } from "./get";\nget?.("/export");', True),
+    "a-cast-callee": (_DECLARED, "", 'import { get } from "./get";\n(get as any)("/export");', True),
+    "a-member-of-another-object": (
+        _DECLARED,
+        "",
+        'export function read(cache: any) { return cache.get("/export") || new Map().get("/export"); }',
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize(("helper", "barrel", "caller", "listed"), _CALLEE_FORMS.values(), ids=_CALLEE_FORMS)
+def test_the_calls_of_a_plain_helper_are_those_made_by_its_name_or_on_its_module(
+    scan_tree: Callable[..., Scan], helper: str, barrel: str, caller: str, listed: bool
+) -> None:
     tree = {
         "tsconfig.json": TSCONFIG,
         "lib/api.ts": "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n",
-        "lib/get.ts": 'import { apiFetch } from "./api";\nexport function get(url: string) { return apiFetch(url); }\n',
-        "lib/use.ts": (
-            'import * as http from "./get";\nhttp.get("/export");\n'
-            "export function read(cache: any, key: string) { return cache.get(key) || new Map().get(key); }\n"
-        ),
+        "lib/get.ts": f'import {{ apiFetch }} from "./api";\n{helper}\n',
+        "lib/index.ts": f"{barrel}\n",
+        "lib/use.ts": f"{caller}\n",
     }
     client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
     scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
-    assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
-    assert not scan.kinds("unresolved_prop_value")
+    assert [render(c["urls"][0]) for c in scan.calls] == (["/export"] if listed else [])
+    # The helper's own call stays named whichever callers are found.
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
+    # A member call that only shares the helper's name is no site of it, traced or not.
+    if "cache.get" in caller:
+        assert not scan.kinds("unresolved_prop_value")
 
 
 # (a helper and its calls; the URLs listed for them), each a case where following would state more than is sent
