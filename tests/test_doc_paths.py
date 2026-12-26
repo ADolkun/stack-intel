@@ -1209,6 +1209,23 @@ def test_a_line_suffix_on_a_moved_path_is_missing(tmp_path: Path, monkeypatch: p
     assert after_move(tmp_path, monkeypatch, "Read `rules/style.md:1`.\n") == ["missing"]
 
 
+@pytest.mark.parametrize("held", ["x\n", ""], ids=["same line", "empty"])
+def test_files_of_one_content_moved_with_their_folders_are_still_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """git pairs these by chance, and may cross them: the new path is told by the names."""
+    names = ["rules/x.md", "notes/x.md"]
+    markdown = "".join(f"Read `{name}`.\n" for name in names)
+    root = checkout(tmp_path, monkeypatch, {**dict.fromkeys(names, held), "docs/a.md": markdown})
+    (root / "agent").mkdir()
+    for folder in ("rules", "notes"):
+        (root / folder).rename(root / "agent" / folder)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "move")
+
+    assert [status for _, status in statuses(root)[0]] == ["missing", "missing"]
+
+
 def test_many_moved_paths_read_the_old_doc_and_the_work_tree_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

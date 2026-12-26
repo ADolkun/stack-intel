@@ -314,8 +314,8 @@ def uncommitted_deletions(repo_root: Path) -> RemovedPaths:
 
 
 def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
-    """The renames staged against ``HEAD``, by old path; ``sha`` is empty, no commit has them yet. A pair git
-    may have chosen by chance (``_paired_by_chance``) is left out. Empty where git did not answer.
+    """The renames staged against ``HEAD``, by old path; ``sha`` is empty, no commit has them yet. Only those
+    the listing proves (``_sure_renames``). Empty where git did not answer.
     """
     code, out = git_bytes(
         repo_root,
@@ -333,16 +333,12 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
         timeout=REMOVED_PATHS_TIMEOUT_S,
     )
     entries = list(_raw_entries(out.decode("utf-8", "replace").split("\0") if code == 0 else []))
-    chance = _paired_by_chance(entries)
-    renames: dict[str, Rename] = {}
-    for entry in entries:
-        if not entry.status.startswith("R") or entry.old in chance:
-            continue
-        # git scores a file whose lines were only reordered as identical.
-        score = int(entry.status[1:])
-        score = IDENTICAL - 1 if score == IDENTICAL and entry.before != entry.after else score
-        renames[entry.old] = Rename(entry.old, entry.new, "", score)
-    return renames
+    # git scores a file whose lines were only reordered as identical.
+    reordered = {entry.old for entry in entries if entry.status == f"R{IDENTICAL}" and entry.before != entry.after}
+    return {
+        old: Rename(old, new, "", IDENTICAL - 1 if old in reordered and score == IDENTICAL else score)
+        for old, (new, score) in _sure_renames(entries).items()
+    }
 
 
 class _RawEntry(NamedTuple):
@@ -367,17 +363,39 @@ def _raw_entries(fields: Iterable[str]) -> Iterator[_RawEntry]:
             yield _RawEntry(status, before, after, old, next(fields, "") if status[0] in "RC" else "")
 
 
-def _paired_by_chance(entries: Sequence[_RawEntry]) -> frozenset[str]:
-    """The old paths of the renames git may have chosen by chance: another file removed, or added, beside them
-    held the same content.
+def _sure_renames(entries: Sequence[_RawEntry]) -> dict[str, tuple[str, int]]:
+    """``{old path: (new path, similarity)}`` for the renames a listing proves. git pairs files of one content by
+    chance: among them a path is known only where the new one is the old one under another folder, and else
+    only where one removed and one added file hold the content.
     """
-    removed = Counter(entry.before for entry in entries if entry.status[0] in "DR")
+    removed: dict[str, set[str]] = {}
+    for entry in entries:
+        if entry.status[0] in "DR":
+            removed.setdefault(entry.before, set()).add(entry.old)
     added = Counter(entry.after for entry in entries if entry.status[0] in "AR")
-    return frozenset(
-        entry.old
-        for entry in entries
-        if entry.status[0] == "R" and (removed[entry.before] > 1 or added[entry.after] > 1)
-    )
+    sure: dict[str, tuple[str, int]] = {}
+    moved: dict[str, list[tuple[str, int]]] = {}
+    for entry in entries:
+        kind = entry.status[0]
+        if kind not in "AR":
+            continue
+        new = entry.new if kind == "R" else entry.old
+        score = int(entry.status[1:]) if kind == "R" else IDENTICAL
+        if kind == "R" and len(removed[entry.before]) == added[entry.after] == 1:
+            sure[entry.old] = new, score
+        elif old := _moved_from(new, removed.get(entry.after, set())):
+            moved.setdefault(old, []).append((new, IDENTICAL))
+        elif kind == "R" and new.endswith("/" + entry.old):
+            moved.setdefault(entry.old, []).append((new, score))
+    sure.update({old: news[0] for old, news in moved.items() if len(news) == 1})
+    return sure
+
+
+def _moved_from(new: str, removed: Collection[str]) -> str | None:
+    """The longest of ``removed`` that ``new`` is, under another folder."""
+    parts = new.split("/")
+    tails = ("/".join(parts[start:]) for start in range(1, len(parts)))
+    return next((tail for tail in tails if tail in removed), None)
 
 
 def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:
@@ -575,11 +593,9 @@ def _renamed_alone(repo_root: Path, path: str, budget: Budget | None) -> tuple[b
     )
     if code != 0:
         return False, None, ""
-    entries = list(_raw_entries(listing.split("\0")))
-    if path not in _paired_by_chance(entries):
-        for entry in entries:
-            if entry.status[0] == "R" and entry.old == path and entry.new:
-                return True, Rename(entry.old, entry.new, sha, int(entry.status[1:] or 0)), full
+    found = _sure_renames(list(_raw_entries(listing.split("\0")))).get(path)
+    if found is not None:
+        return True, Rename(path, found[0], sha, found[1]), full
     return True, None, ""
 
 
@@ -825,15 +841,11 @@ def _read_deletions(
     found: dict[str, _Deletion] = {}
     for sha, when, fields in commits:
         entries = list(_raw_entries(fields))
-        chance = _paired_by_chance(entries)
+        sure = _sure_renames(entries)
         for entry in entries:
-            if entry.status[0] == "R" and entry.old not in chance and entry.new:
-                deletion = _Deletion(sha, when, entry.new, int(entry.status[1:] or 0), 1)
-            elif entry.status[0] in "DR":
-                deletion = _Deletion(sha, when, None, 0, 1)
-            else:
-                continue
-            found[entry.old] = _newer(found.get(entry.old), deletion)
+            if entry.status[0] in "DR":
+                new, similarity = sure.get(entry.old, (None, 0))
+                found[entry.old] = _newer(found.get(entry.old), _Deletion(sha, when, new, similarity, 1))
     last = None if not commits else _Deletion(commits[-1][0], commits[-1][1], None, 0, 1)
     return found, last, complete
 
@@ -1823,11 +1835,17 @@ def flag_chance_renames(
         for path in read:
             after.pop(path, None)
         after.update(_work_tree_ids(repo_root, read, length, budget))
+    holding: dict[str, set[str]] = {}
+    for path in removed:
+        if path in before:
+            holding.setdefault(before[path], set()).add(path)
     olds = Counter(before[path] for path in removed if path in before)
     news = Counter(after[path] for path in added if path in after)
 
     def by_chance(change: FileChange) -> bool:
         old, new = before.get(change.old_path or ""), after.get(change.path)
+        if change.old_path == _moved_from(change.path, holding.get(old or "", set())):
+            return False
         if old is None or new is None or olds[old] > 1 or news[new] > 1:
             return True
         return change.similarity == IDENTICAL and old == _blob_id(b"", len(old))
