@@ -1205,6 +1205,7 @@ class _Run:
         self._uncommitted: frozenset[str] = frozenset()
         self._history_reader: HistoryReader | None = None
         self._docs_before: dict[tuple[str, str], list[str]] = {}
+        self._files_at: dict[str, list[str]] = {}
         # `(doc, line)` of each config-fence line a tracked file the fence may quote holds: the repository's own.
         self._quoted_lines: set[tuple[str, int]] = set()
         self._modules: ModuleBindings = NO_MODULES
@@ -1269,7 +1270,8 @@ class _Run:
         """Whether history moved the file ``old`` to ``new``, as what to say of it, by the renames of its commits or, not yet committed,
         by ``old`` deleted and ``new`` not in ``HEAD``, while ``line`` of ``doc`` has ``old`` as a code span of its
         own and ``doc`` reads as it did before the move. An edit since may give the folder the path is read from, or
-        record the move. Past a pair git may have chosen by chance, ``old`` moved but not knowably to ``new``.
+        record the move. Past a pair git may have chosen by chance, ``old`` moved but not knowably to ``new``, unless a
+        file ending in ``/old`` was there before, which the doc may have meant.
         """
         history = self.removed_paths()
         if history is None or not history.had(old):
@@ -1288,19 +1290,29 @@ class _Run:
             if self._history_reader is None:
                 self._history_reader = HistoryReader(root, cache_dir=git_history.history_cache_dir(root))
             first = rename = self._history_reader.renamed_path(old)
+            unsure = first is not None and not first.sure
             for _ in range(RENAME_HOPS - 1):
-                if rename is None or not rename.sure or rename.new == new:
+                if rename is None or rename.new == new:
                     break
                 rename = self._history_reader.renamed_path(rename.new)
-            if first is None or rename is None or (rename.sure and rename.new != new):
+                unsure = unsure or (rename is not None and not rename.sure)
+            if first is None:
                 return None
-            if not rename.sure:
-                said = "moved, and git cannot say where"
             before = f"{first.sha}^"
+            if (rename is None or rename.new != new) and (not unsure or self._had_tail(before, old)):
+                return None
+            if unsure:
+                said = "moved, and git cannot say where"
         if (before, doc) not in self._docs_before:
             text = git_history.show(root, before, f"./{doc}")
             self._docs_before[before, doc] = (text or b"").decode("utf-8", "replace").splitlines()
         return said if lines == self._docs_before[before, doc] else None
+
+    def _had_tail(self, rev: str, path: str) -> bool:
+        """Whether ``rev`` had a file ending in ``/path``."""
+        if rev not in self._files_at:
+            self._files_at[rev] = git_history.tree_files(self.repo.repo_root, rev) or []
+        return any(held.endswith("/" + path) for held in self._files_at[rev])
 
     def once_defined(self, name: str) -> bool:
         """Whether this repository defines ``name`` at ``HEAD`` or its history removed a definition of it:
