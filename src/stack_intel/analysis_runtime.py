@@ -1796,29 +1796,15 @@ class AnalysisRuntime:
         """
         if any(d.get("kind") == "frontend_unavailable" for d in result["diagnostics"]):
             return result
-        # These modules import this one.
-        from stack_intel.repo_shape import Survey
-        from stack_intel.route_map import STAGE
-        from stack_intel.shape_frontend import SCRIPT_SUFFIXES, unread_sites
+        # shape_frontend imports this module.
+        from stack_intel.shape_frontend import SCRIPT_SUFFIXES, name_unread
 
         rels = tuple(sorted(rel for rel in visible if rel.endswith(SCRIPT_SUFFIXES)))
         stamps = self._stamps(rels)
         memo = self._unread
         if memo is not None and memo[0] is result and memo[1] == rels and _unchanged(memo[2], stamps):
             return memo[3]
-        survey = Survey(self.repo_root, self._repo_files("route_map"), (), None)
-        sites = unread_sites(survey, config.require_frontend())
-        named = result
-        if sites:
-            more = f" and {len(sites) - 5} more" if len(sites) > 5 else ""
-            found = problems.limitation(
-                "unread_caller",
-                stage=STAGE,
-                file=None,
-                line=None,
-                message=f"not read, outside the frontend root, and may call the backend: {', '.join(sites[:5])}{more}",
-            )
-            named = {**result, "analysis_limitations": [*result["analysis_limitations"], found.as_limitation()]}
+        named = name_unread(result, self.repo_root, config, self._repo_files("route_map"))
         self._unread = (result, rels, stamps, named)
         return named
 

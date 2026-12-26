@@ -763,6 +763,7 @@ _EFFECT_NOTES = {
     queries.CALLS_UNPLACED: "A frontend-only call's hole may hold '/' and reach a route listed as backend-only",
     queries.STRINGS_UNREAD: "A file the route string search covers could not be read",
     queries.NAMED_APART: "Routes named by a string are listed apart, and some of them may be unused",
+    queries.CALLERS_UNREAD: "A file outside the frontend root is not read and may call a route listed as backend-only",
 }
 
 
@@ -784,6 +785,8 @@ def _orphan_notes(gaps: queries.OrphanGaps, figure: str, count: int) -> list[str
         lines.append(
             f"  ⚠ Not confirmed: a {entry} here may have a {lacks} ({_gap_list(gaps.rows(figure, queries.DOWN))})."
         )
+    # The files by name, not only the kind: a route listed may be called from one of them.
+    lines.extend(f"  ⚠ {printable(str(row['message']))}" for row in gaps.rows(figure) if row["kind"] == "unread_caller")
     if gaps.bound(figure, count) in _INCOMPLETE:
         lines.append(
             f"  ⚠ May be incomplete: a {entry} with no {lacks} may be missing here "
@@ -1331,12 +1334,6 @@ def route_unmatched(result: queries.UnmatchedRoutes, *, budget: int | None = Non
         confirmed, bound = payload["backend_only_confirmed"], payload["backend_only_count_bound"]
         lines.append(_orphan_heading("Backend-only routes", bo.total, confirmed=confirmed, bound=bound))
         lines.extend(_orphan_notes(result.gaps, "backend_only", bo.total))
-        # Named here, not only in status: a route listed below may be called from one of them.
-        lines.extend(
-            f"  ⚠ {printable(str(lim.get('message')))}"
-            for lim in result.relevance.relevant
-            if lim.get("kind") == "unread_caller"
-        )
         rows = [
             f"  {r['method']:<6} {r['path']:<50} {r['handler']}()  [{route_where(r)}]{route_strings.mention_note(r)}"
             f"{_mounted(result.relevance, r)}"

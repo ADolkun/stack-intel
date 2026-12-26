@@ -838,14 +838,37 @@ def test_route_answers_name_the_outside_files_as_possible_callers(
     with_toolchain: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     tree = {**BACKEND_FILES, "Procfile": "web: uvicorn app.main:app\n", **frontend_files(**{"src/api.ts": FETCH})}
+    tree["app/main.py"] += '\n\n@app.delete("/stale")\ndef stale():\n    return {}\n'
     repo = committed_repo(with_toolchain / "repo", {**tree, "site/index.html": "<script>fetch('/x')</script>\n"})
     assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
     assert (frontend := load_config(repo).frontend) is not None
     assert frontend.clients == (FETCH_CLIENT,)
     capsys.readouterr()
-    assert cli.main(["route-unmatched", "--repo-root", str(repo)]) == 0
-    out = capsys.readouterr().out
-    assert out.count("may call the backend: site/index.html:1") == 1
+    for command in (["route-unmatched"], ["route-match", "--handler", "stale"], ["dump", "routes"]):
+        assert cli.main([*command, "--repo-root", str(repo)]) == 0
+        assert "may call the backend: site/index.html:1" in capsys.readouterr().out, command
+    assert cli.main(["route-unmatched", "--repo-root", str(repo), "--json"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["backend_only_confirmed"] is False
+    assert "unread_caller" in {gap["kind"] for gap in answer["backend_only_gaps"]}
+
+
+@pytest.mark.parametrize(
+    ("outside", "named"),
+    [
+        ("app/static/scripts/main.js", True),
+        ("embed/Widget.svelte", True),
+        ("embed/widget.ts", True),
+        ("scripts/seed.ts", False),
+        ("demo/index.html", False),
+    ],
+)
+def test_the_outside_files_an_answer_names(isolated: Path, outside: str, named: bool) -> None:
+    repo = committed_repo(isolated / "repo", {outside: "<script>fetch('/x')</script>\n"})
+    survey = Survey(repo, list_repo_files(repo), (), None)
+    sites = shape_frontend.unread_sites(survey, FrontendConfig("./web/", None, None, (), PagesConfig()))
+    # A plain JavaScript file is named whole.
+    assert sites == ([outside if outside.endswith(".js") else f"{outside}:1"] if named else [])
 
 
 def test_only_ten_outside_files_are_named(with_toolchain: Path) -> None:

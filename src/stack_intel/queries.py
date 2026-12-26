@@ -907,6 +907,7 @@ CALLS_CAUGHT = "calls_caught"  # a mount it misses may catch requests for routes
 CALLS_UNPLACED = "calls_unplaced"  # a frontend-only call's hole may hold "/" and reach a route
 STRINGS_UNREAD = "strings_unread"  # a file the route string search covers was not read
 NAMED_APART = "named_apart"  # routes some string names are listed apart, and some may be unused
+CALLERS_UNREAD = "callers_unread"  # a file outside the frontend may call a route listed as backend-only
 
 # Frontend findings by effect. Not listed: `unresolved_http_method` (an UNKNOWN
 # method matches any route) and `unresolved_prop_value` (a non-literal prop is
@@ -1000,6 +1001,7 @@ ROUTE_STRING_GAPS: Mapping[str, frozenset[str]] = {
     route_strings.UNREAD: frozenset({STRINGS_UNREAD}),
     route_strings.UNSCANNED_IMPORT: frozenset({CALLS_MISSED}),
     route_strings.UNPLACED_HOLE_CALL: frozenset({CALLS_UNPLACED}),
+    "unread_caller": frozenset({CALLERS_UNREAD}),
 }
 
 UP, DOWN = "up", "down"
@@ -1066,6 +1068,13 @@ FIGURE_MOVES: Mapping[str, Mapping[str, frozenset[str]]] = {
     },
     STRINGS_UNREAD: {"backend_only": _FALLS},
     NAMED_APART: {"backend_only": _RISES},
+    CALLERS_UNREAD: {
+        "matched_routes": _RISES,
+        "matched_calls": _RISES,
+        "match_rows": _RISES,
+        "backend_only": _FALLS,
+        "coverage_pct": _RISES,
+    },
 }
 
 SUMMARY_FIGURES = (
