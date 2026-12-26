@@ -1197,12 +1197,16 @@ class _Classifier:
 
     @functools.cached_property
     def _added(self) -> tuple[str, list[str]]:
-        """What the change added that a mount could read: its lines, and its new files whole."""
+        """What the change added that a mount could read: its lines, its new files whole and the route
+        handlers it wrote into other files.
+        """
         root, backend = self.analysis.repo_root, self.analysis.config.backend
         assert backend is not None
         added = [change.path for change in self._since_base if change.status in ("A", "R")]
         text = route_judgement.added_text(root, self._base, added, backend)
-        return text, [route_judgement.text(root / path) for path in added]
+        modified = [change.path for change in self._since_base if change.status == "M"]
+        handlers = route_judgement.declared_since(root, self._base, modified)
+        return text, [*(route_judgement.text(root / path) for path in added), *handlers]
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:

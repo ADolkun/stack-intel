@@ -458,7 +458,12 @@ class _Judge:
         assert backend is not None
         # Read only where an old gap makes them matter: a large merge adds many files.
         self.added_text = cache(lambda: route_judgement.added_text(repo_root, base, change.added, backend))
-        self.added_sources = cache(lambda: [route_judgement.text(repo_root / path) for path in change.added])
+        self.added_sources = cache(
+            lambda: [
+                *(route_judgement.text(repo_root / path) for path in change.added),
+                *route_judgement.declared_since(repo_root, base, change.touched.difference(change.added)),
+            ]
+        )
         self.mounted_handlers = {(r["file"], r["handler"]) for r in head["backend_routes"]}
         self.broken_backend = [d for d in head["diagnostics"] if d.get("stage") not in route_judgement.FRONTEND_STAGES]
         self.guessed = {_key(row) for row in head["frontend_calls"] if row["confidence"] != "exact"}

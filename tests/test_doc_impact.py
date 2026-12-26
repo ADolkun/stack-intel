@@ -780,6 +780,24 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
             True,
             id="tests-and-frontend-changed",
         ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {"auth": GONE, "../shared/routes.py": AUTH},
+            False,
+            id="moved-into-a-file-outside-the-package",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": AUTH},
+            {"auth": GONE, "../shared/routes.py": AUTH + "\nLIMIT = 1\n"},
+            True,
+            id="a-handler-the-other-file-already-had",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {"auth": GONE, "../shared/routes.py": BOTH + "\n\ndef reset():\n    return 1\n"},
+            True,
+            id="a-plain-function-of-the-handler-s-name",
+        ),
     ],
 )
 def test_a_removed_route_under_an_unread_router(

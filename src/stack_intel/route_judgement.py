@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 FRONTEND_STAGES = frozenset({"frontend routes", "route strings"})
 _STATIC_METHODS = frozenset({"GET", "HEAD"})
 _HOLE = re.compile(r"\{[^{}]*\}")
+_ROUTE_DECORATORS = frozenset(
+    {"api_route", "delete", "get", "head", "options", "patch", "post", "put", "route", "trace", "websocket"}
+)
 
 
 def shape(path: str) -> str:
@@ -95,6 +98,35 @@ def added_text(repo_root: Path, base: str, added: Sequence[str], backend: Backen
     lines += [line for path in added if read(path) for line in text(repo_root / path).split("\n")]
     # An import of a name hands it to nothing.
     return "\n".join(line for line in lines if not line.lstrip().startswith(("from ", "import ")))
+
+
+def declared_since(repo_root: Path, base: str, modified: Iterable[str]) -> list[str]:
+    """A ``def`` line for each route handler the change newly declares in a Python file it ``modified``,
+    in the package or outside it.
+    """
+    paths = sorted(path for path in modified if path.endswith(PY_SUFFIXES) and not is_test_path(path))
+    before = git_history.blob_contents(repo_root, base, paths)
+    return [
+        f"def {name}("
+        for path in paths
+        for name in sorted(_handlers(text(repo_root / path)) - _handlers(before.get(path, b"")))
+    ]
+
+
+def _handlers(source: str | bytes) -> set[str]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError, ValueError:
+        return set()
+    return {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        for decorator in node.decorator_list
+        if isinstance(decorator, ast.Call)
+        and isinstance(decorator.func, ast.Attribute)
+        and decorator.func.attr in _ROUTE_DECORATORS
+    }
 
 
 def within_reach(

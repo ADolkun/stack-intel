@@ -335,6 +335,13 @@ def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, b
             calls=UNPROVEN_BOTH,
         ),
         _case(
+            "router's handler moved into a file outside the package",
+            (ITEMS_FILE, READ_HANDLER, ""),
+            ("backend/shared/routes.py", READ_HANDLER),
+            before=((MAIN_FILE, MAIN + LISTED), ("backend/shared/routes.py", "router = None\n")),
+            calls=[("unproven", "GET", "/api/items/{id}")],
+        ),
+        _case(
             "include dropped beside an unread call with an unchanged list",
             (MAIN_FILE, INCLUDE, ""),
             before=((MAIN_FILE, MAIN + LISTED),),
