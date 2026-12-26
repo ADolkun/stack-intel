@@ -183,6 +183,7 @@ class FixBuilder:
         self.history = history
         self._moved: dict[str, Rename | None] = {}
         self._renames_asked: set[str] = set()
+        self._history_for: Callable[[Draft], bool] | None = None
         self._pools: dict[str, Typos] = {}
         self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
             ("path", "missing"): self._gone,
@@ -200,20 +201,27 @@ class FixBuilder:
             ("region", "invalid_region"): lambda draft: draft.fix or "fix or delete the marker",
         }
 
-    def apply(self, drafts: Iterable[Draft], *, hints: bool = True) -> None:
+    def apply(
+        self, drafts: Iterable[Draft], *, hints: bool = True, history_for: Callable[[Draft], bool] | None = None
+    ) -> None:
         """Symbols go last: their history pass is the slow one, and a path's
         rename costs little. Then a name that passes gets the commit that
         removed a definition of it as information (``_hint``), within
         ``_HINT_SECONDS`` of what the budget leaves: an ``unresolved`` single
         name in the fix, a ``historical`` one in the detail. ``hints=False``
         leaves that second search out, for a caller that shows no detail or fix
-        of a reference that passes.
+        of a reference that passes. ``history_for`` says which failing references
+        git history is searched for: the others get the fix the work tree gives,
+        for a caller that does not show it.
         """
+        self._history_for = history_for
         drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
         gone = [
-            draft for draft in broken if not draft.untracked and self.rows.get((draft.kind, draft.status)) == self._gone
+            draft
+            for draft in broken
+            if not draft.untracked and self.rows.get((draft.kind, draft.status)) == self._gone and self._traced(draft)
         ]
         if gone:
             paths = list(dict.fromkeys(path for draft in gone for path in self._renamed_candidates(draft)))
@@ -227,7 +235,7 @@ class FixBuilder:
             elif draft not in symbols:
                 draft.fix = self.rows.get((draft.kind, draft.status), self._generic)(draft)
         if symbols:
-            names = {self._symbol_name(draft) for draft in symbols}
+            names = {self._symbol_name(draft) for draft in symbols if self._traced(draft)}
             timings.count("removed definitions", len(names))
             with timings.span("removed definitions"):
                 self.history.find_removed(names, CODE_PATHSPEC_GROUPS)
@@ -241,6 +249,9 @@ class FixBuilder:
                 self.history.find_removed(names, CODE_PATHSPEC_GROUPS, seconds=_HINT_SECONDS)
             for draft in hinted:
                 self._hint(draft)
+
+    def _traced(self, draft: Draft) -> bool:
+        return self._history_for is None or self._history_for(draft)
 
     def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> Typos:
         """The typo pool of ``kind``, built on first use."""
@@ -289,7 +300,7 @@ class FixBuilder:
             return f"remove the mention, or add a file that matches {self._under_alias(draft, path)}"
         if draft.kind == "link" and (linked := self._linked(draft, path)) is not None:
             return linked
-        for candidate in self._candidates(draft, path):
+        for candidate in self._candidates(draft, path) if self._traced(draft) else ():
             if (moved := self._moved_to(candidate)) is not None:
                 return self._written(draft, moved)
         base = posixpath.basename(path)

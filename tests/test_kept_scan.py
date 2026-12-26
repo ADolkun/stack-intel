@@ -70,6 +70,11 @@ def _link(repo: Path, target: str) -> None:
 
 
 @pytest.fixture
+def typescript_toolchain(kept_toolchain: ts_bridge.Toolchain) -> ts_bridge.Toolchain:
+    return kept_toolchain
+
+
+@pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
     root = git_init(tmp_path / "repo")
