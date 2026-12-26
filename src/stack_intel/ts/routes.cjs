@@ -5370,7 +5370,7 @@ class RoutesAnalyzer {
   async emitClientCall(call, spec, urlExpr, urlEnv, method, src, at = null) {
     const site = at ? at.site : call;
     const ctx = this.newContext({ propFlow: true, record: true, src });
-    ctx.requestAt = call;
+    ctx.asked = { at: call, url: urlExpr };
     const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
       kind: spec.rowKind || spec.kind,
@@ -11766,7 +11766,7 @@ class RoutesAnalyzer {
       let changed = false;
       const next = [];
       for (const v of out) {
-        const expanded = await this.expandPropFlow(v, src, ctx.requestAt);
+        const expanded = await this.expandPropFlow(v, src, ctx.asked);
         if (expanded === null) next.push(v);
         else {
           changed = true;
@@ -11782,12 +11782,11 @@ class RoutesAnalyzer {
   // The variants for the first parameter hole not yet expanded: one per
   // literal passed for it, plus the hole itself when some site passes a value
   // the evaluator cannot read. Null when no hole is left to expand.
-  async expandPropFlow(v, src, at) {
+  async expandPropFlow(v, src, asked) {
     const idx = v.parts.findIndex((p) => p.hole !== undefined && p.param && !p.propFlowDone);
     if (idx === -1) return null;
     const part = v.parts[idx];
-    const first = idx === 0 && v.parts.filter((p) => p.hole !== undefined).length === 1;
-    const values = await this.propValues(part.param, part.propPath, src, part.read, first, at);
+    const values = await this.propValues(part.param, part.propPath, src, part.read, v.parts.length === 1, asked);
     const flagged = replacePart(v, idx, { ...part, propFlowDone: true });
     if (values === null || (values.literals.length === 0 && !values.nonLiteral)) return [flagged];
     const out = values.literals.map((parts) =>
@@ -11803,19 +11802,19 @@ class RoutesAnalyzer {
 
   // Literal values passed for a component or hook parameter (or one of its
   // props) at every call and JSX site, with the parameter's default for sites
-  // that omit it. Those of any other function only where the parameter is the one
-  // unknown of the URL and stands `first`, and every call of the function
-  // reaches the request `at`; its value stays unknown beside them, since not
-  // every caller can be told. Null when the function is not followed.
-  async propValues(param, propPath, src, read, first, at) {
+  // that omit it. Those of any other function only where the parameter is the
+  // whole URL, `whole`, of a request `at` that it makes as handed; its value
+  // stays unknown beside them, since not every caller can be told. Null when the
+  // function is not followed.
+  async propValues(param, propPath, src, read, whole, asked) {
     const ts = this.ts;
     const fn = param.parent;
     if (!fn || !ts.isFunctionLike(fn)) return null;
     let target = this.propFlowTarget(fn);
     const helper = target === null;
     if (helper) {
-      const decl = first && at && this.helperDeclaration(fn);
-      if (!decl || !this.reachedByEveryCall(at, fn)) return null;
+      const decl = whole && asked && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
+      if (!decl) return null;
       target = { name: decl.name.text, key: decl.name.text };
     }
     const { name, key } = target;
@@ -11834,7 +11833,11 @@ class RoutesAnalyzer {
       if (await this.collectSiteValue(site, index, propPath, name, acc, unreadable) === "omitted") omitted = true;
     }
     if (omitted) await this.collectDefault(param, propPath, acc, unreadable);
-    if (helper) acc.nonLiteral = true;
+    if (helper) {
+      // A list that is cut would leave callers out, the unknown value with them.
+      if (acc.literals.size >= this.req.limits.max_url_variants) return null;
+      acc.nonLiteral = true;
+    }
     const binding = this.boundName(param, propPath);
     const reaching = binding ? await this.writesReaching(binding, read) : [];
     const literals = [];
@@ -11856,43 +11859,75 @@ class RoutesAnalyzer {
     return { literals, nonLiteral: acc.nonLiteral, assigned };
   }
 
+  // The declaration that names `fn` where it is a function declaration or a `const` function, also one kept by
+  // `useCallback`, that is the only one a call of the name can run; a method or a member may be called through the
+  // object that holds it.
+  async helperDeclaration(fn) {
+    const ts = this.ts;
+    if (fn.asteriskToken || fn.parameters.some((p) => p.dotDotDotToken || p.name.getText() === "this")) return null;
+    let decl = null;
+    if (ts.isFunctionDeclaration(fn)) decl = fn.name ? fn : null;
+    else if (ts.isArrowFunction(fn) || (ts.isFunctionExpression(fn) && !fn.name)) {
+      let { node, parent } = parentThroughTransparent(ts, fn);
+      if (ts.isCallExpression(parent) && this.calleeName(parent.expression)?.text === "useCallback" && parent.arguments[0] === node) {
+        parent = parentThroughTransparent(ts, parent).parent;
+      }
+      if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) && this.isConstDeclaration(parent)) decl = parent;
+    }
+    if (!decl || (await this.assignmentsOf(decl)).length > 0) return null;
+    // Global scripts of several pages may declare the name, and the checker merges them.
+    return (await this.sharedDecls(decl.name.text))?.decls.length > 1 ? null : decl;
+  }
+
+  // Whether `fn` requests, in the call `at`, the URL `url` as it was handed it: a parameter of `fn`, or a member or a
+  // destructured name of one, that `fn` never writes, with nothing before the request that could turn it back.
+  async requestsAsHanded(fn, at, url) {
+    const ts = this.ts;
+    let root = url && unwrap(ts, url);
+    while (root && ts.isPropertyAccessExpression(root)) root = unwrap(ts, root.expression);
+    if (!root || !ts.isIdentifier(root)) return false;
+    let param = (await this.declsOf(root))[0];
+    while (param && (ts.isBindingElement(param) || ts.isObjectBindingPattern(param))) param = param.parent;
+    if (!param || !ts.isParameter(param) || param.parent !== fn) return false;
+    let node = at;
+    // What is done with the response comes after the request.
+    const chained = (parent) =>
+      ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent) || ts.isAsExpression(parent) ||
+      ((ts.isPropertyAccessExpression(parent) || ts.isCallExpression(parent)) && parent.expression === node);
+    while (node !== ts.bodyOf(fn) && node.parent && chained(node.parent)) node = node.parent;
+    if (node !== ts.bodyOf(fn)) {
+      let statement = node.parent;
+      if (statement && ts.isVariableDeclaration(statement) && statement.initializer === node) statement = statement.parent.parent;
+      else if (!statement || !(ts.isReturnStatement(statement) || ts.isExpressionStatement(statement))) return false;
+      while (statement !== ts.bodyOf(fn)) {
+        const holder = statement.parent;
+        if (!holder) return false;
+        if (ts.isBlock(holder)) {
+          const before = holder.statements.slice(0, holder.statements.indexOf(statement));
+          if (!before.every((each) => ts.isExpressionStatement(each) || ts.isVariableStatement(each))) return false;
+        } else if (!(ts.isTryStatement(holder) && statement === holder.tryBlock)) return false;
+        statement = holder;
+      }
+    }
+    let written = false;
+    const names = (target) => {
+      let each = unwrap(ts, target);
+      while (ts.isPropertyAccessExpression(each) || ts.isElementAccessExpression(each)) each = unwrap(ts, each.expression);
+      return !ts.isIdentifier(each) || each.text === root.text;
+    };
+    walkNodes(ts, ts.bodyOf(fn), (each) => {
+      if (ts.isBinaryExpression(each) && each.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && each.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+        written ||= names(each.left);
+      }
+      return true;
+    });
+    return !written;
+  }
+
   // The function's display name and the name its sites are found by, or null
   // when it is neither a component nor a hook. An anonymous component
   // exported as the default (`export default memo(({ path }) => ...)`) is
   // found through the module's default key.
-  // The declaration that names `fn` where it is a function declaration or a `const` function, also one kept by
-  // `useCallback`; a method or a member may be called through the object that holds it.
-  helperDeclaration(fn) {
-    const ts = this.ts;
-    if (fn.parameters.some((p) => p.dotDotDotToken || p.name.getText() === "this")) return null;
-    if (ts.isFunctionDeclaration(fn)) return fn.name ? fn : null;
-    if (!ts.isArrowFunction(fn) && !(ts.isFunctionExpression(fn) && !fn.name)) return null;
-    let { node, parent } = parentThroughTransparent(ts, fn);
-    if (ts.isCallExpression(parent) && this.calleeName(parent.expression)?.text === "useCallback" && parent.arguments[0] === node) {
-      parent = parentThroughTransparent(ts, parent).parent;
-    }
-    return ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) && this.isConstDeclaration(parent) ? parent : null;
-  }
-
-  // Whether each call of `fn` runs `at`: no branch or loop holds it, and nothing returns or throws before it.
-  reachedByEveryCall(at, fn) {
-    const ts = this.ts;
-    const eitherOr = [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken];
-    for (let node = at; node !== fn; node = node.parent) {
-      const { parent } = node;
-      if (!parent || (parent !== fn && ts.isFunctionLike(parent))) return false;
-      if ((ts.isIfStatement(parent) && node !== parent.expression) || (ts.isConditionalExpression(parent) && node !== parent.condition)) return false;
-      if (ts.isBinaryExpression(parent) && node === parent.right && eitherOr.includes(parent.operatorToken.kind)) return false;
-      if (ts.isCaseClause(parent) || ts.isDefaultClause(parent) || ts.isCatchClause(parent) || ts.isIterationStatement(parent, false)) return false;
-    }
-    let left = false;
-    walkNodes(ts, ts.bodyOf(fn), (node) => {
-      left ||= (ts.isReturnStatement(node) || ts.isThrowStatement(node)) && node.end <= at.pos;
-      return !ts.isFunctionLike(node);
-    });
-    return !left;
-  }
-
   propFlowTarget(fn) {
     const ts = this.ts;
     const name = callerName(ts, fn);
@@ -12100,7 +12135,8 @@ class RoutesAnalyzer {
     const ts = this.ts;
     if (ts.isBindingElement(decl)) {
       const held = await this.returnedMember(decl);
-      return held ? await this.tieDecls(held, fn, depth + 1) : "untied";
+      // What the member holds may be a choice that cannot be told.
+      return held && (await this.tieDecls(held, fn, depth + 1)) === "fn" ? "fn" : "untied";
     }
     if (ts.isParameter(decl)) return "untied"; // a component passed in as a value
     // A default import of `export default memo(X)` denotes the exported value.

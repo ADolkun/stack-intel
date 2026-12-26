@@ -6522,6 +6522,10 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
 
 # (a helper that hands its URL to `apiFetch`; the call that gives it one)
 _HELPERS_HANDED_A_URL = {
+    "used-after-the-request": (
+        "async function download(url: string) { busy(true); try { const res = await apiFetch(url); if (!res.ok) return; } finally {} }",
+        'download("/export");',
+    ),
     "a-parameter": ("function get(url: string) { return apiFetch(url); }", 'get("/export");'),
     "a-member-of-a-parameter": (
         "function download(o: { url: string }) { return apiFetch(o.url); }",
@@ -6572,6 +6576,29 @@ _HELPERS_NOT_FOLLOWED = {
         'function get(url: string) { if (url === "/a") return null; return apiFetch(url); }',
         'get("/a");',
     ),
+    "a-choice-in-the-url": (
+        'function get(url: string) { const full = url.startsWith("http") ? url : `/things${url}`; return apiFetch(full); }',
+        'get("/a");',
+    ),
+    "a-choice-as-the-url": ("function get(a: string, b?: string) { return apiFetch(b ?? a); }", 'get("/a", "/b");'),
+    "a-url-built-around-it": ("function get(url: string) { return apiFetch(`${url}?page=1`); }", 'get("/a");'),
+    "a-url-written-first": ('function get(url: string) { url = "/x" + url; return apiFetch(url); }', 'get("/a");'),
+    "a-member-written-first": (
+        'function get(o: { url: string }) { o.url = "/x"; return apiFetch(o.url); }',
+        'get({ url: "/a" });',
+    ),
+    "a-reassigned-function": (
+        "function get(url: string) { return apiFetch(url); }",
+        'get = (u: string) => u as never; get("/a");',
+    ),
+    "a-conditional-assignment": (
+        "function get(url: string, p?: unknown) { p ||= apiFetch(url); return p; }",
+        'get("/a");',
+    ),
+    "more-callers-than-are-listed": (
+        "function get(url: string) { return apiFetch(url); }",
+        " ".join(f'get("/n/{n}");' for n in range(17)),
+    ),
     "a-method": ("class Api { get(url: string) { return apiFetch(url); } }", 'new Api().get("/a");'),
     "a-member-of-an-object": ("const api = { get: (url: string) => apiFetch(url) };", 'api.get("/a");'),
     "a-hook-that-spreads-over-it": (
@@ -6586,8 +6613,18 @@ def test_a_url_is_not_followed_where_a_call_may_not_request_it(
     scan_tree: Callable[..., Scan], helper: str, call: str
 ) -> None:
     scan = _helper_scan(scan_tree, helper, call)
-    assert [render(c["urls"][0]) for c in scan.calls] == []
+    # A branch of the URL with a hole in it is listed as before; no caller's literal is.
+    assert [url for url in (render(c["urls"][0]) for c in scan.calls) if "{" not in url] == []
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
+
+
+def test_functions_of_one_name_in_two_page_scripts_are_not_followed(scan_tree: Callable[..., Scan]) -> None:
+    tree = {
+        "a.js": 'function load(url) { return fetch(url); }\nload("/api/a");\n',
+        "b.js": 'function load(url) { return fetch(url, { method: "POST" }); }\nload("/api/b");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC,)))
+    assert [render(c["urls"][0]) for c in scan.calls] == []
 
 
 def test_a_path_segment_handed_to_a_helper_stays_a_hole(scan_tree: Callable[..., Scan]) -> None:
