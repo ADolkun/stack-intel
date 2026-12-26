@@ -548,23 +548,24 @@ def test_two_cuts_are_the_last_word_only_once_the_reader_is_done(
     assert ("download.ts:4" in _stop(repo, session)) is compared_again
 
 
-def test_a_reader_that_gave_way_leaves_the_changes_open_until_the_fourth_cut(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("cuts", "compared_again"), [pytest.param(2, True, id="two"), pytest.param(hooks.STOP_CUTS, False, id="the-last")]
+)
+def test_a_reader_that_gave_way_leaves_the_changes_open_until_the_last_cut(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuts: int, compared_again: bool
 ) -> None:
     class GaveWay:
         def wait(self) -> int:
             return 1
 
-    from stack_intel import hook_calls
-
     _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
     _rename_route(repo)
-    monkeypatch.setattr(read_ahead, "start", lambda *_, **__: GaveWay())
-    for _ in range(hooks.STOP_CUTS):
-        _cut_stop(repo, session, tmp_path, monkeypatch)
-    monkeypatch.setattr(hook_calls, "compare", lambda *_: pytest.fail("compared again"))
+    with monkeypatch.context() as patch:
+        patch.setattr(read_ahead, "start", lambda *_, **__: GaveWay())
+        for _ in range(cuts):
+            _cut_stop(repo, session, tmp_path, monkeypatch)
 
-    assert _stop(repo, session) == ""
+    assert ("download.ts:4" in _stop(repo, session)) is compared_again
 
 
 def test_a_change_of_the_same_size_in_the_second_it_was_staged_is_seen(repo: Path) -> None:
