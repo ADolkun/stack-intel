@@ -429,6 +429,8 @@ def _failure(code: int | None) -> HistoryUnknown:
 
 
 IDENTICAL = 100
+# How many renames of one file are followed.
+RENAME_HOPS = 5
 
 
 @dataclass(frozen=True)
