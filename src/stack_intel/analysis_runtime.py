@@ -1060,10 +1060,19 @@ def walk_sources(
     stage: str,
     visible: AbstractSet[str],
     generated_parent: Path | None = None,
+    *,
+    dot_directories: bool = True,
 ) -> SourceWalk:
     walk_problems: list[problems.Problem] = []
     files = code_paths.iter_source_files(
-        root, suffixes, repo_root, walk_problems, stage=stage, generated_parent=generated_parent, visible=visible
+        root,
+        suffixes,
+        repo_root,
+        walk_problems,
+        stage=stage,
+        generated_parent=generated_parent,
+        visible=visible,
+        dot_directories=dot_directories,
     )
     return SourceWalk(
         tuple(files),
@@ -1613,8 +1622,9 @@ class AnalysisRuntime:
                 + [posixpath.join(frontend.root, "package.json"), *route_map.package_manifests(visible)],
                 "fingerprint frontend sources",
                 visible,
-                # The same walk the routes scan does, so build output is never scanned.
+                # The same walk the routes scan does, so build output and dot directories are never scanned.
                 generated_parent=root,
+                dot_directories=False,
             )
             return self._fingerprint(walk)
 
@@ -1907,6 +1917,13 @@ class AnalysisRuntime:
                 except ts_bridge.HelperError as exc:
                     raise self._helper_failed("jsx_usage", exc) from exc
             self._helper_failures.pop(FACTS_MODE, None)
+            if not usages:
+                from stack_intel.jsx_usage import resolve_root
+
+                scanned = resolve_root(Path(root), self.repo_root).relative_to(self.repo_root.resolve()).as_posix()
+                index = self._symbol_index(self.config("jsx_usage"))
+                if (unread := index.unread_files(component, "frontend", jsx_root=scanned)) is not None:
+                    found.append(unread)
             return JsxResult(list(usages), found)
 
     def symbol_side(self, side: str) -> str:
@@ -1974,6 +1991,8 @@ class AnalysisRuntime:
 
                 if protocol is None:
                     listing = tuple(entry(rec) for rec in queries.listed_protocols(table.records, file_hint))
+                    if not listing and (unread := index.unread_files("Protocol", "backend")) is not None:
+                        found.append(unread)
                     return queries.ProtocolFound("listing", listing=listing, problems=tuple(found))
                 protocols, others = queries.named_classes(table.records, protocol, file_hint)
                 if len(protocols) > 1:
@@ -1987,6 +2006,8 @@ class AnalysisRuntime:
                     )
                 if not protocols:
                     suggestions = tuple(queries.protocol_suggestions(table.records, protocol))
+                    if (unread := index.unread_files(protocol, "backend")) is not None:
+                        found.append(unread)
                     return queries.ProtocolFound("not_found", suggestions=suggestions, problems=tuple(found))
                 lists = matcher.implementers(protocols[0])
                 chosen = entry(protocols[0])
@@ -2016,6 +2037,12 @@ class AnalysisRuntime:
                 answer = registries.resolve(index, modules, config.registries)
                 self._registries = (key, answer)
                 return answer
+
+    def unread_python(self, name: str) -> list[Any]:
+        """The `files_not_read` limitation of a Python answer that found nothing, if any."""
+        with self._lock:
+            unread = self._symbol_index(self.config("registry_lookup")).unread_files(name, "backend")
+        return [] if unread is None else [unread]
 
     def symbol_refs(
         self, name: str, *, view: nav.View, at: str | None, file_hint: str | None, side: str
@@ -2226,7 +2253,9 @@ class AnalysisRuntime:
             answer = unchecked(answer, f"{unbuilt.detail}. Fix: {unbuilt.fix}")
         # A file that does not parse is in the answer as not checked when it spells the name, and
         # says nothing about it otherwise.
-        kept = tuple(p for p in problems if p.kind not in _NOT_PARSED)
+        # One language's miss says nothing about an answer the other one gave.
+        found = answer.status != "not_found"
+        kept = tuple(p for p in problems if p.kind not in _NOT_PARSED and not (found and p.kind == "files_not_read"))
         return dataclasses.replace(answer, problems=kept)
 
     def consumers(self, definitions: Sequence[Any]) -> list[nav.NavAnswer] | FrontendProblem:

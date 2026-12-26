@@ -2788,6 +2788,14 @@ class _Emitter:
             return ()
         return tuple(dict.fromkeys((*through, *self._event_sites(module, file, line, frame, why))))
 
+    def _calls_of(self, frame: _Frame | None) -> tuple[tuple[str, int], ...]:
+        calls: list[tuple[str, int]] = []
+        while frame is not None:
+            mod = self.b.sources.module(frame.site.module)
+            calls.append((mod.rel if mod else frame.site.module, frame.call.lineno))
+            frame = frame.parent
+        return tuple(calls)
+
     def _record_include_prefix(self, event: IncludeCall, frame_key: _FrameKey | None, above: str) -> None:
         """Note the full prefix an unresolved include has on this emission: what the includes above it and its
         router give, then its own. None when any part is not known, or the router is not reached from the app.
@@ -3214,6 +3222,7 @@ class _Emitter:
                 order=0,
                 endpoint=endpoint,
                 sites=self._route_sites(route_mount, sites, module, file, event.call.lineno, frame, where),
+                calls=self._calls_of(frame),
             )
             for method in self._methods(module, event, lookup, file)
         )

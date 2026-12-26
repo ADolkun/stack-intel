@@ -1380,8 +1380,11 @@ def jsx_usage(result: queries.JsxUsageResult, *, budget: int | None = None) -> B
         filters.append("self-closing tags excluded")
     filters.append("test files included" if result.include_tests else "test files excluded")
     scope = f" ({', '.join(filters)})"
+    named: frozenset[str] = frozenset()
     if not usages.total:
         lines = [f"No JSX usages of <{result.component}> found under {result.root}/{scope}."]
+        unread, named = _not_looked_for(result.problems)
+        lines.extend(unread)
     else:
         lines = [
             f"Found {usages.total} JSX usages of <{result.component}> across {result.file_count} file(s){scope}:",
@@ -1411,7 +1414,7 @@ def jsx_usage(result: queries.JsxUsageResult, *, budget: int | None = None) -> B
         "include_self_close": result.include_self_close,
         "include_tests": result.include_tests,
     }
-    return Body("\n".join(lines), payload, relevance=result.relevance)
+    return Body("\n".join(lines), payload, relevance=result.relevance, named_kinds=named)
 
 
 def _symbol_row(row: queries.SymbolRow) -> dict[str, Any]:
@@ -1465,6 +1468,12 @@ def _protocols_line(protocols: list[Any], method: str) -> str:
     return f"{line}; may implement (undecided): {where(undecided)}" if undecided else line
 
 
+def _not_looked_for(found: Sequence[object]) -> tuple[list[str], frozenset[str]]:
+    """The `files_not_read` messages of a "none found" answer, and the kind to leave out of the note line."""
+    messages = dict.fromkeys(p["message"] for p in queries.problem_dicts(found) if p.get("kind") == "files_not_read")
+    return list(messages), frozenset({"files_not_read"} if messages else ())
+
+
 def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = None) -> Body:
     rows = result.candidates
     payload: dict[str, Any] = {
@@ -1489,7 +1498,8 @@ def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = 
 
     if not rows.total:
         text = f"No candidates found for '{result.name}' (side={result.side}, kind={result.kind or 'any'})."
-        return Body("\n".join([text, *tail]), payload, relevance=result.relevance)
+        unread, named = _not_looked_for(result.problems)
+        return Body("\n".join([text, *unread, *tail]), payload, relevance=result.relevance, named_kinds=named)
 
     blocks = []
     for idx, row in enumerate(rows.items, start=1):
@@ -1706,6 +1716,8 @@ def _nav_payload(result: queries.NavResult) -> dict[str, Any]:
             "not_calls": answer.not_calls,
             "unlisted": answer.unlisted,
             "unlisted_callers": answer.unlisted_callers,
+            "handed_to": list(answer.handed_to),
+            "imported_as": list(answer.imported_as),
             "engine_added": answer.engine_added,
         },
         "unread": list(answer.unread),
@@ -1841,8 +1853,14 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     capped = budget is not None
     if answer.status == "not_found":
         text = answer.detail or f"No definition of '{answer.name}' found."
-        lines = [text, *(f"not checked: {note}" for note in answer.unchecked)]
-        return Body("\n".join(lines), payload, says_what_it_lacks=not (answer.unread or answer.residuals))
+        unread, named = _not_looked_for(answer.problems)
+        lines = [text, *unread, *(f"not checked: {note}" for note in answer.unchecked)]
+        return Body(
+            "\n".join(lines),
+            payload,
+            named_kinds=named,
+            says_what_it_lacks=not (answer.unread or answer.residuals),
+        )
     if answer.status == "ambiguous":
         lines = [
             f"'{answer.name}' has {len(answer.candidates)} definitions; pass at=\"file:line\" of one, or file_hint:"
@@ -1873,12 +1891,21 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
         references = f"{_plural(len(answer.sites), 'reference')} in {_plural(files, 'file')}"
         if answer.view == "callers":
             calls = sum(len(caller.lines) for caller in answer.callers)
-            head.append(f"{_plural(len(answer.callers), 'caller')}, {_plural(calls, 'call site')} {scope}")
+            if not answer.callers and _may_be_called(answer):
+                head.append(f"no proven caller, which does not show that there is none {scope}")
+            else:
+                head.append(f"{_plural(len(answer.callers), 'caller')}, {_plural(calls, 'call site')} {scope}")
             rows = [
                 f"    {caller.name}  {caller.file}:{caller.line}  calls at {','.join(map(str, caller.lines))}"
                 for caller in (answer.callers if result.limit is None else answer.callers[: result.limit])
             ]
             after.append(f'{references}, {answer.not_calls} of them not calls (view="references" lists them)')
+            if answer.handed_to:
+                named = ", ".join(f"@{name}" for name in answer.handed_to)
+                after.append(f"{named} receives it and may call it")
+            if answer.imported_as:
+                named = ", ".join(f"`{name}`" for name in answer.imported_as)
+                after.append(f"imported as {named}; uses of that name other than calls are not followed")
             if answer.unlisted_callers:
                 after.append(
                     f"{_plural(answer.unlisted_callers, 'more caller')} not named: the call is not a proven "
@@ -1924,6 +1951,24 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
         left_out = _nav_left_out(spelled, len(shown))
     lines = [*head, *shown, *([left_out] if left_out else []), *tail]
     return Body("\n".join(lines), payload, says_what_it_lacks=True)
+
+
+def _may_be_called(answer: nav.NavAnswer) -> bool:
+    """Whether a callers answer with no caller leaves room for one: anything not read or not proven, a
+    string or a use as a value, a decorator or a renaming import that passes the function on, or a
+    special method, which syntax calls.
+    """
+    name = answer.target.name.rpartition(".")[2] if answer.target is not None else ""
+    return bool(
+        (name.startswith("__") and name.endswith("__"))
+        or answer.unlisted_callers
+        or answer.handed_to
+        or answer.imported_as
+        or answer.unread
+        or answer.unchecked
+        or any(site.role != "imports" for site in answer.sites)
+        or any(residual.reason != "another_definition" for residual in answer.residuals)
+    )
 
 
 # What fails while the last helper run in a mode crashed, keyed by helper mode.
@@ -2621,6 +2666,7 @@ def _protocol_not_found(result: queries.ProtocolAnswer) -> Body:
     """``ambiguous``, ``not_found`` or ``not_a_protocol``: every list empty."""
     query = printable(result.query)
     where = f" in files matching '{printable(result.file_hint)}'" if result.file_hint else ""
+    named: frozenset[str] = frozenset()
     if result.status == "ambiguous":
         lines = [
             f"{len(result.candidates)} Protocols named '{query}'{where}; pass file_hint or the module:qualname id:"
@@ -2634,7 +2680,8 @@ def _protocol_not_found(result: queries.ProtocolAnswer) -> Body:
             lines.append("Other classes of that name:")
             lines.extend(_class_row(other, other.id) for other in result.candidates[1:])
     else:
-        lines = [f"No Protocol named '{query}'{where}."]
+        unread, named = _not_looked_for(result.analysis["analysis_limitations"])
+        lines = [f"No Protocol named '{query}'{where}.", *unread]
         if result.suggestions:
             lines.append(f"Did you mean {', '.join(result.suggestions)}?")
         lines.append("With no protocol, the tool lists every Protocol.")
@@ -2651,7 +2698,7 @@ def _protocol_not_found(result: queries.ProtocolAnswer) -> Body:
         **_empty_lists(),
         "rule": None,
     }
-    return Body("\n".join(lines), payload, relevance=result.relevance)
+    return Body("\n".join(lines), payload, relevance=result.relevance, named_kinds=named)
 
 
 # While the reply has a budget, a line of an entry or a row is cut to this many characters.
@@ -2837,6 +2884,7 @@ def registry_lookup(result: queries.RegistryAnswer, *, budget: int | None = None
         where = f" in {result.registry}" if result.registry else ""
         if result.status == "not_found":
             lines.append(f'No entry holds the key "{query}"{where}.')
+            lines.extend(_not_looked_for(result.problems)[0])
             if result.suggestions:
                 close = ", ".join(_suggestion_text(s) for s in result.suggestions)
                 lines.append(_fit_parts("", [(f"Did you mean {close}?", True)], budget))

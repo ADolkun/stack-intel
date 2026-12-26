@@ -37,7 +37,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from stack_intel import nav, ts_bridge
-from stack_intel.code_paths import TS_SUFFIXES
+from stack_intel.code_paths import FRAMEWORK_SUFFIXES, TS_SUFFIXES
 from stack_intel.lsp_session import LspTimeout
 from stack_intel.nav_python import (
     DEADLINE_S,
@@ -58,7 +58,7 @@ from stack_intel.symbol_resolve import file_hint_matches
 ENGINE = "typescript"
 # The helper stops itself this long before the deadline, so that it can say what it had left.
 HELPER_MARGIN_S = 0.5
-UNREAD_SUFFIXES = (".vue", ".svelte", ".astro", ".mdx", ".html", ".htm")
+UNREAD_SUFFIXES = (*FRAMEWORK_SUFFIXES, ".html", ".htm")
 CONFIG_NAME = re.compile(r"tsconfig(\.[^/]+)?\.json")
 
 FIX_NO_PROJECT = (

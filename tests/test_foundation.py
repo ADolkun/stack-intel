@@ -547,6 +547,7 @@ EXPECTED_LIMITATIONS = {
     "next_app_unread",
     "frontend_provisioning",
     "not_configured",
+    "files_not_read",
     "string_search_unread",
     "unscanned_import",
     "unplaced_hole_call",
@@ -1000,3 +1001,16 @@ def test_helper_typescript_version(tmp_path: Path) -> None:
 
 def test_the_packaged_helper_lock_pins_typescript_7_1() -> None:
     assert toolchain_pins.helper_typescript_version() == "7.1.2"
+
+
+def test_dot_directories_are_walked_when_git_names_their_files(tmp_path: Path) -> None:
+    visible = [".github/scripts/a.py", "pkg/.hidden/b.py", "c.py"]
+    skipped = [".venv/d.py", ".tox/e.py", ".nox/f.py", ".yarn/sdks/g.py"]
+    for rel in (*visible, *skipped):
+        _write(tmp_path / rel)
+    found: list[problems.Problem] = []
+    files = code_paths.iter_source_files(
+        tmp_path, code_paths.PY_SUFFIXES, tmp_path, found, visible=frozenset([*visible, *skipped])
+    )
+    assert [f.rel for f in files] == [".github/scripts/a.py", "c.py", "pkg/.hidden/b.py"]
+    assert found == []

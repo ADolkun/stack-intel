@@ -194,6 +194,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "the config has no [backend] or no [frontend] table, so that side is not analyzed; "
         "the message names what is missing from the answer"
     ),
+    "files_not_read": (
+        "no definition was found, and some source files of the repository are never read, so the name may be "
+        "defined in one of them; the message counts them"
+    ),
     "string_search_unread": (
         "a file the route string search covers could not be read, so a route a string in it names may be listed "
         "as backend-only"
