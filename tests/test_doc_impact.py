@@ -472,6 +472,31 @@ SENT = "Send `POST /api/reports`."
 
 
 @pytest.mark.parametrize(
+    ("path", "mention", "listed"),
+    [
+        ("/", "`GET /` shows the home page.", True),
+        ("/", "Call GET / to see it.", True),
+        ("/me", "`GET /me` returns the account.", True),
+        ("/{day}", "`GET /{id}` returns one.", True),
+        ("/{day}", "Then GET /:day, once.", True),
+        ("/", "`POST /` makes one.", False),
+        ("/me", "`GET /menu` lists the dishes.", False),
+    ],
+)
+def test_removing_a_route_whose_path_has_no_word_lists_its_mention(
+    repo: Path, path: str, mention: str, *, listed: bool
+) -> None:
+    home = f'\n\n@app.get("{path}")\ndef home():\n    return 1\n'
+    _put(repo, "backend/svc/main.py", MAIN + home)
+    _put(repo, "docs/home.md", f"# Home\n\n{mention}\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN)
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [impact.doc for impact in report.impacts] == (["docs/home.md"] if listed else []), report.limitations
+
+
+@pytest.mark.parametrize(
     ("before", "after", "mention", "cause"),
     [
         (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/all"'), BARE, "route declaration changed"),

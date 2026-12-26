@@ -32,6 +32,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- `doc-impact` lists a doc that names a removed or redeclared route whose path has no word to search by, such as `GET /` or `GET /{id}`, when the doc does not name its handler. **`--fail-on-broken` can now fail where it passed** ([#533](https://github.com/ADolkun/stack-intel/issues/533)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

@@ -479,6 +479,15 @@ def _route_mention_patterns() -> tuple[tuple[str, bool], ...]:
     )
 
 
+def _wordless_mention(method: str, path: str) -> str:
+    """The pattern of a mention ``METHOD path`` of a route whose path has no word to search by (``/``,
+    ``/{id}``): a parameter may be written in any form, and nothing may follow the path.
+    """
+    segments = ["[^/[:space:]`]+" if s.startswith(("{", ":", "<", "[")) else re.escape(s) for s in path.split("/")]
+    verb = "[A-Z]+" if method == "*" else method
+    return rf"{verb}[[:blank:]]+{'/'.join(segments)}($|[^[:alnum:]/_{{.~-])"
+
+
 def _may_declare_route(path: Path) -> bool:
     """A file that cannot be read or parsed may declare one. A dangling symlink, an editor's lock, holds nothing."""
     if not path.is_file():
@@ -636,8 +645,15 @@ class _Analysis:
         words, literals = self._terms(delta, changed, changes)
         # A redeclared route can break a mention in a doc told only by a name; a changed name alone cannot.
         handlers = {d.name for d in changed} - words if self.broken_only and _redeclares_route(delta) else set()
+        wordless = sorted(
+            {
+                _wordless_mention(method, path)
+                for method, path in self.unnamed_served(delta)
+                if not _route_terms((path,))
+            }
+        )
         found = set(changed_docs)
-        if not words and not literals and not handlers:
+        if not words and not literals and not handlers and not wordless:
             return sorted(found)
         every = self._scope_docs()
         if len(words) + len(literals) + len(handlers) > _MAX_TERMS:
@@ -651,6 +667,11 @@ class _Analysis:
                 if routed is None:
                     return sorted(found | set(every))
                 found |= routed
+        for pattern in wordless:
+            matched = self._grep([pattern], every, regex=True)
+            if matched is None:
+                return sorted(found | set(every))
+            found |= matched
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
                 matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words=whole_words)
