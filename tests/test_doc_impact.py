@@ -390,6 +390,8 @@ def test_a_handler_with_two_routes_names_no_method(repo: Path, run: Run) -> None
     assert line.startswith("docs/plan.md:1: changed: GET /api/spots (route declaration changed in ")
 
 
+# Not run as broken impacts alone, which picks no doc by a changed name (#362).
+@pytest.mark.parametrize("head_report", ["scoped"], indirect=True)
 def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run: Run) -> None:
     text = MAIN.replace(
         "app = FastAPI()\n",
