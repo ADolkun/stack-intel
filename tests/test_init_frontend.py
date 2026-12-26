@@ -1421,7 +1421,7 @@ def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_tool
     row = clients(repo)
     assert row.finding == Proven((APIFETCH_CLIENT,))
     assert row.detail == ("apiFetch (web/src/api.ts, via fetch): 2 calls, 2 match a route",)
-    assert row.lines == ("fetch: only called through apiFetch",)
+    assert row.lines == ("fetch: called through apiFetch",)
 
 
 def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
@@ -1451,7 +1451,7 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
         (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
     )
     assert row.detail == ("apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route",)
-    assert row.lines == ("fetch: only called through apiRequest and apiJson",)
+    assert row.lines == ("fetch: called through apiRequest and apiJson",)
 
 
 def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
@@ -3526,7 +3526,7 @@ def test_a_method_wrapper_is_proposed_as_a_method_client_and_fetch_dropped(with_
     files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT})}
     row = clients(committed_repo(with_toolchain / "repo", files))
     assert row.finding == Proven((ITEMS_CLIENT_SPEC,))
-    assert row.lines == ("fetch: only called through ItemsClient.request",)
+    assert row.lines == ("fetch: called through ItemsClient.request",)
 
 
 def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_reason(with_toolchain: Path) -> None:
@@ -4229,22 +4229,39 @@ def caller(name: str, client: str, path: str = "/items") -> str:
 
 
 AXIOS = 'import axios from "axios";\n'
-UNUSED = "no call of it found in tracked files, so init does not propose it"
+UNUSED = "no call to this app through it found in tracked files, so init does not propose it"
 UNCALLED_CLIENTS = {
     "one-wrapper": (
         {"src/api.ts": wrapper("requestJson") + caller("items", "requestJson")},
-        ["fetch: only called through requestJson"],
+        ["fetch: called through requestJson"],
     ),
     "two-wrappers": (
         {"src/api.ts": wrapper("req") + wrapper("send") + caller("a", "req") + caller("b", "send")},
-        ["fetch: only called through req and send"],
+        ["fetch: called through req and send"],
     ),
     "a-wrapper-nothing-calls": (
         {
             "src/api.ts": wrapper("req"),
             "src/b.ts": AXIOS + "export const api = axios.create({});\n" + caller("items", "api.get"),
         },
-        ["fetch: only called through req"],
+        ["fetch: called through req"],
+    ),
+    "a-direct-call-elsewhere-beside-a-wrapper": (
+        {
+            "src/api.ts": wrapper("req") + caller("items", "req"),
+            "src/c.ts": 'export const repo = () => fetch("https://api.github.com/repos/x/y");\n',
+        },
+        ["fetch: called through req"],
+    ),
+    "two-clients-of-one-name": (
+        {
+            "src/a.ts": AXIOS
+            + "export const api = axios.create({});\n"
+            + "export const getA = (url: string) => api.get(url);\n"
+            + caller("one", "getA"),
+            "src/b.ts": AXIOS + "export const api = axios.create({});\n" + caller("two", "api.get"),
+        },
+        ["api (web/src/a.ts): called through getA"],
     ),
     "an-unused-client-named-like-a-wrapper": (
         {

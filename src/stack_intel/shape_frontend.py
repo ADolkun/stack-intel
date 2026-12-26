@@ -1295,16 +1295,16 @@ def _clients_row(
                 f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
             )
         if not tally.calls:
-            # A wrapper's own request is not counted, so a client only wrappers call has no calls of its own.
+            # A wrapper's own request is not counted, so a client may have calls only inside wrappers.
             over = [
                 name
                 for other, name in zip(specs, labels, strict=True)
                 if (outer := wrappers.get(other)) and outer.via[-1] == proposing.get(spec)
             ]
             dropped.append(
-                f"{what}: only called through {_names(over)}"
+                f"{what}: called through {_names(over)}"
                 if over
-                else f"{what}: no call of it found in tracked files, so init does not propose it"
+                else f"{what}: no call to this app through it found in tracked files, so init does not propose it"
             )
         elif not tally.exact:
             unmatched = f"none of its {_calls(tally.calls)} matches a route"
@@ -1337,7 +1337,7 @@ def _clients_row(
     kept_names = {proposing[spec] for spec in kept if spec in proposing}
     linked = [spec for _what, spec, wrapper in links if wrapper.via[-1] in kept_names]
     dropped.extend(
-        f"{what}: no call of it found in tracked files, so init does not propose it"
+        f"{what}: no call to this app through it found in tracked files, so init does not propose it"
         for what, spec, wrapper in links
         if spec not in linked and wrapper.endpoint_calls
     )
