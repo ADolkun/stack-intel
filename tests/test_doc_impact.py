@@ -3580,6 +3580,85 @@ def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Ru
     assert not [line for line in _lines(out) if "broken" in line], out
 
 
+_ROUTERS = (
+    "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter()\n\n\n"
+    '@router.get("/v1/me")\ndef me():\n    return 1\n\n\n'
+)
+_UNROUTED: dict[str, tuple[str, tuple[str, str], str]] = {
+    "a short module constant": (
+        'ME = "/v1/me"\n\n\n@app.get(ME)\ndef me():\n    return 1\n',
+        ('"/v1/me"', '"/v1/zz"'),
+        "GET /v1/me",
+    ),
+    "a prefix on a settings class": (
+        (
+            'class Settings:\n    prefix: str = "/v1"\n\n\nrouter = APIRouter(prefix=Settings.prefix)\n\n\n'
+            '@router.get("/users")\ndef users():\n    return 1\n\n\napp.include_router(router)\n'
+        ),
+        ('"/v1"', '"/v2"'),
+        "GET /v1/users",
+    ),
+    "an include that is gone": (
+        _ROUTERS + "app.include_router(router)\n",
+        ("app.include_router(router)\n", ""),
+        "GET /v1/me",
+    ),
+    "a removed route whose path is kept in a name": (
+        '@app.get("/v1/me")\ndef me():\n    return 1\n',
+        ('@app.get("/v1/me")\ndef me():\n    return 1\n', 'OLD = "/v1/me"\n'),
+        "GET /v1/me",
+    ),
+    "an added route that is gone": (
+        'def me():\n    return 1\n\n\napp.add_api_route("/v1" + "/me", me)\n',
+        ('app.add_api_route("/v1" + "/me", me)\n', ""),
+        "GET /v1/me",
+    ),
+}
+_UNREAD = '\n\nfrom svc import plugins\n\napp.include_router(getattr(plugins, "extra"))\n'
+
+
+@pytest.mark.parametrize("edit", ["", "the app partly unread", "the mention's line reworded"])
+@pytest.mark.parametrize("form", _UNROUTED)
+def test_a_route_the_change_takes_away_is_broken(repo: Path, run: Run, form: str, edit: str) -> None:
+    source, (old, new), mention = _UNROUTED[form]
+    main = "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\n" + source
+    if edit == "the app partly unread":
+        main += _UNREAD
+        _put(repo, "backend/svc/plugins.py", "")
+    _put(repo, "backend/svc/main.py", main)
+    _put(repo, "docs/api.md", f"# API\n\nCall `{mention}`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", main.replace(old, new))
+    if edit == "the mention's line reworded":
+        _put(repo, "docs/api.md", f"# API\n\nPlease call `{mention}` now.\n")
+
+    code, out, _ = run("--fail-on-broken")
+
+    assert code == 1
+    assert [line.split(" (")[0] for line in _lines(out)] == [f"docs/api.md:3: broken: {mention}"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [('ME = "/api/me"\n', "from svc.paths import ME\n"), ('DATA = "/srv/data"\n', "")],
+    ids=["a constant that moved", "a file path constant removed"],
+)
+def test_a_route_still_served_is_not_broken_by_a_removed_path_constant(
+    repo: Path, run: Run, old: str, new: str
+) -> None:
+    main = (
+        'from fastapi import FastAPI\n\napp = FastAPI()\nME = "/api/me"\nDATA = "/srv/data"\n\n\n'
+        "@app.get(ME)\ndef me():\n    return 1\n"
+    )
+    _put(repo, "backend/svc/main.py", main)
+    _put(repo, "docs/api.md", "# API\n\nCall `GET /api/me`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/paths.py", 'ME = "/api/me"\n')
+    _put(repo, "backend/svc/main.py", main.replace(old, new))
+
+    assert run("--fail-on-broken") == (0, "", "")
+
+
 _UNSEARCHABLE: dict[str, tuple[dict[str, str], str]] = {
     "a link": ({"docs/link.md": "../notes/run.md"}, "docs/link.md"),
     "a chain of links": ({"notes/hop.md": "run.md", "docs/link.md": "../notes/hop.md"}, "docs/link.md"),
