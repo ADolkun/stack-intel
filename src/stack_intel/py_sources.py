@@ -1494,7 +1494,9 @@ def _passed_on(fn: FunctionNode, names: set[str], tree: ast.Module) -> set[str]:
     for node in ast.walk(fn):
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             passed.update(names.intersection(node.names))
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names - passed:
+        elif (
+            isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names and node.id not in passed
+        ):
             ctx = py_escapes.tree_context(tree)
             call = ctx.parents.get(id(node))
             # ``type(x)`` reads ``x`` and hands on its class, which shares its attributes.
