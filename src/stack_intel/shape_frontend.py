@@ -1167,19 +1167,6 @@ def _placed_fetch(
 
 
 def _clients_row(
-    survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
-) -> Row[tuple[ClientSpec, ...]]:
-    found = _found_clients(survey, frontend)
-    aside = [client for client in found if client.outside and _not_of_the_app(survey, client.outside, backend)]
-    rest = [client for client in found if client not in aside]
-    if not aside or not rest:
-        return _matched_row(survey, frontend, backend, toolchain, found)
-    # Named beside the proposal, not blocking it.
-    row = _matched_row(survey, frontend, backend, toolchain, rest)
-    return replace(row, lines=(*row.lines, *(client.text() for client in aside)))
-
-
-def _matched_row(
     survey: Survey,
     frontend: FrontendConfig,
     backend: BackendConfig,
@@ -1351,6 +1338,19 @@ def _matched_row(
     return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), notes=patched, lines=tuple(dropped))
 
 
+def _clients_beside(
+    survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
+) -> Row[tuple[ClientSpec, ...]]:
+    found = _found_clients(survey, frontend)
+    aside = [client for client in found if client.outside and _not_of_the_app(survey, client.outside, backend)]
+    rest = [client for client in found if client not in aside]
+    if not aside or not rest:
+        return _clients_row(survey, frontend, backend, toolchain, found)
+    # Named beside the proposal, not blocking it.
+    row = _clients_row(survey, frontend, backend, toolchain, rest)
+    return replace(row, lines=(*row.lines, *(client.text() for client in aside)))
+
+
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
     """``[frontend]``, with what its TypeScript reading needs that is missing."""
     row, detected = _frontend_finding(survey)
@@ -1385,7 +1385,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     if frontend is None or frontend.clients:
         return
     if existing is not None and existing.backend is not None:
-        yield _clients_row(
+        yield _clients_beside(
             survey, frontend, existing.backend, provision.find_toolchain(survey.root, frontend_root=frontend.root)
         )
         return
@@ -1393,7 +1393,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     if backend is None or isinstance(backend.finding, Absent):
         return
     if isinstance(backend.finding, Proven):
-        yield _clients_row(
+        yield _clients_beside(
             survey, frontend, backend.finding.value, provision.find_toolchain(survey.root, frontend_root=frontend.root)
         )
         return
