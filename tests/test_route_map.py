@@ -6546,6 +6546,10 @@ _HELD_INITS = {
         "GET",
     ),
     "handed-and-only-read": ("const req = { init }; log(req); return fetch(url, req.init);", "GET"),
+    "behind-a-cast": (
+        'const req = ({ init: { ...init } }) as any; req.init.method = "PUT"; return fetch(url, req.init);',
+        "UNKNOWN",
+    ),
     "built-by-a-helper": ("const r = build(init); return fetch(url, r.init);", "GET"),
     "a-member-given-the-init-later": (
         "const ref = { current: {} as RequestInit }; ref.current = init; return fetch(url, ref.current);",

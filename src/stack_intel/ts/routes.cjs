@@ -5955,7 +5955,8 @@ class RoutesAnalyzer {
     const paths = [];
     for (const path of await this.memberWrites.pathsOf(sent)) {
       const { base } = path;
-      const kept = base.pos >= fn.pos && base.end <= fn.end && this.isConstDeclaration(base.parent) && base.parent.initializer === base;
+      const { node, parent } = parentThroughTransparent(ts, base);
+      const kept = base.pos >= fn.pos && base.end <= fn.end && this.isConstDeclaration(parent) && parent.initializer === node;
       const held = kept ? this.writtenOut(base, path.keys) : null;
       if (!held) continue;
       const names = async (node) => ts.isIdentifier(node) && (await this.declsOf(node))[0] === k;
