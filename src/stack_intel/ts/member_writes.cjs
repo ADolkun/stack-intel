@@ -487,7 +487,7 @@ class MemberWrites {
     const ts = this.ts;
     this.fieldInners = new Set();
     const values = [];
-    for (const src of this.a.writeSources) {
+    for (const src of this.a.readByPath) {
       if (src.isTest) continue;
       const { bindings, memberWrites } = this.a.fileFacts(src.sf);
       for (const binding of bindings) if (ts.isPropertyDeclaration(binding)) values.push(binding.initializer);
@@ -960,7 +960,7 @@ class MemberWrites {
     let found = this.takingReads.get(name);
     if (!found) {
       this.takingReads.set(name, (found = []));
-      for (const { sf, isTest } of this.a.writeSources) if (!isTest) this.collectTaken(sf, name, found);
+      for (const { sf, isTest } of this.a.readByPath) if (!isTest) this.collectTaken(sf, name, found);
     }
     return found;
   }
@@ -1074,7 +1074,7 @@ class MemberWrites {
     if (this.sites === null) {
       this.sites = new Map();
       // By path, so that which write is named does not depend on the order files are given in.
-      for (const src of this.a.writeSources) {
+      for (const src of this.a.readByPath) {
         if (src.isTest) continue;
         for (const write of this.a.fileFacts(src.sf).memberWrites) {
           if (!this.sites.has(write.member)) this.sites.set(write.member, []);
@@ -1793,7 +1793,7 @@ class MemberWrites {
 
   allArguments() {
     const out = [];
-    for (const src of this.a.writeSources) {
+    for (const src of this.a.readByPath) {
       if (src.isTest) continue;
       const facts = this.a.fileFacts(src.sf);
       for (const call of [...facts.calls, ...facts.constructions]) {
@@ -1881,7 +1881,7 @@ class MemberWrites {
       if (typeof key === "object") this.index(key.scope.getSourceFile());
       else if (!everywhere) {
         everywhere = true;
-        for (const file of files || this.a.writeSources.filter((src) => !src.isTest).map((src) => src.sf)) this.index(file);
+        for (const file of files || this.a.readByPath.filter((src) => !src.isTest).map((src) => src.sf)) this.index(file);
       }
       for (const b of this.bindings.get(key)) if (within(b.node)) names.add(this.boundKey(b.to));
     }
@@ -2026,7 +2026,7 @@ class MemberWrites {
       this.imports = (async () => {
         const ts = this.ts;
         const specifiers = [];
-        for (const src of this.a.writeSources) {
+        for (const src of this.a.readByPath) {
           if (src.isTest) continue;
           const add = (specifier, load) => specifier && ts.isStringLiteralLike(specifier) && specifiers.push({ sf: src.sf, specifier, load });
           for (const s of src.sf.statements) if (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) add(s.moduleSpecifier, false);
@@ -2083,7 +2083,7 @@ class MemberWrites {
   // What `indexes` files under `name`, in the order of the files. A file is indexed once a name asked for can be read
   // in it, which for a variable and a literal is their own file only: a bundle has calls by the hundred thousand.
   entriesNamed(indexes, name, index) {
-    this.order ||= new Set(this.a.writeSources.filter((src) => !src.isTest).map((src) => src.sf));
+    this.order ||= new Set(this.a.readByPath.filter((src) => !src.isTest).map((src) => src.sf));
     const own = typeof name === "object" ? (name.kind === undefined ? name.scope : name).getSourceFile() : null;
     const out = [];
     for (const sf of own ? [own] : this.order) {

@@ -396,7 +396,10 @@ class RoutesAnalyzer {
     this.namedSites = null; // siteIndex, built on demand
     this.sources = []; // [{sf, path, isTest}]
     this.sourcesByPath = []; // the same, for a walk whose reply names the first of what it finds
-    this.writeSources = []; // sourcesByPath and the client modules that are not among them
+    // `sources` and sourcesByPath, each with what the clients read that is not scanned: for what a client does, not
+    // for its calls.
+    this.readSources = [];
+    this.readByPath = [];
     this.limitationKeys = new Set();
     this.renameEdges = null; // [{from, to, wrapper, exported, copy, ends}], built on first use
     this.writtenProperties = null; // [{key, held}], built on first use
@@ -619,7 +622,7 @@ class RoutesAnalyzer {
   // Whether the program writes a `baseURL`, as `axios.defaults.baseURL = …` or an interceptor does: which requests take
   // it is not followed.
   writesBaseUrl() {
-    this.baseUrlWritten ??= this.writeSources.some((src) => !src.isTest && WRITES_BASE_URL.test(src.sf.text));
+    this.baseUrlWritten ??= this.readSources.some((src) => !src.isTest && WRITES_BASE_URL.test(src.sf.text));
     return this.baseUrlWritten;
   }
 
@@ -937,11 +940,35 @@ class RoutesAnalyzer {
       this.sources.push({ sf, path: file.path, isTest: file.is_test });
     }
     this.sourcesByPath = [...this.sources].sort(byPath);
-    // The calls of a client's module that is not scanned, as a gitignored one, are not read, but what the client
-    // does with what its callers pass is.
+    this.readSources = [...this.sources, ...(await this.unscannedBehindClients())];
+    this.readByPath = [...this.readSources].sort(byPath);
+  }
+
+  // The files a configured client's module is, or takes something from, that are not scanned, as those of a
+  // gitignored generated client.
+  async unscannedBehindClients() {
+    const ts = this.ts;
     const modules = await Promise.all(this.req.clients.map((spec) => (spec.module ? this.moduleFile(spec.module) : undefined)));
-    const hidden = [...new Set(modules)].filter((sf) => sf && !sf.isDeclarationFile && !this.sources.some((src) => src.sf === sf));
-    this.writeSources = [...this.sources, ...hidden.map((sf) => ({ sf, path: sf.fileName, isTest: false }))].sort(byPath);
+    const queue = [...new Set(modules.filter(Boolean))];
+    const seen = new Set(queue);
+    const scanned = new Set(this.sources.map((src) => src.sf));
+    const found = [];
+    for (let i = 0; i < queue.length; i += 1) {
+      const sf = queue[i];
+      if (sf.isDeclarationFile) continue;
+      if (!scanned.has(sf)) found.push({ sf, path: sf.fileName, isTest: false });
+      for (const statement of sf.statements) {
+        const specifier = ts.isImportEqualsDeclaration(statement) ? statement.moduleReference.expression : statement.moduleSpecifier;
+        if (!specifier || !ts.isStringLiteralLike(specifier)) continue;
+        const file = await this.compiler.resolveFileName(specifier.text, sf.fileName);
+        const next = file && this.compiler.isInternal(file) ? await this.program.getSourceFile(file) : undefined;
+        if (next && !seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    return found;
   }
 
   async perFile(fn) {
@@ -1254,8 +1281,7 @@ class RoutesAnalyzer {
       return;
     }
     if (defined.some(isStatic) && defined.some((m) => !isStatic(m))) {
-      const src = this.sourceOf(classes[0]);
-      if (src) this.addUnresolved(src, classes[0].name, spec.label, "client_ambiguous");
+      this.addUnresolved(this.sourceOf(classes[0]), classes[0].name, spec.label, "client_ambiguous");
       return;
     }
     this.methodClasses.push({ spec, classes });
@@ -1287,15 +1313,12 @@ class RoutesAnalyzer {
     for (const sub of subclasses.get(cls) || []) {
       this.subclassedSpecs.add(spec);
       const clause = sub.heritageClauses.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
-      const subSrc = this.sourceOf(sub);
-      if (subSrc) this.addUnresolved(subSrc, clause.types[0].expression, spec.label, "client_subclassed");
+      this.addUnresolved(this.sourceOf(sub), clause.types[0].expression, spec.label, "client_subclassed");
     }
     for (const use of await this.opaqueSubclassUses(cls)) {
       this.subclassedSpecs.add(spec);
-      const useSrc = this.sourceOf(use);
-      if (useSrc) this.addUnresolved(useSrc, use, spec.label, "client_subclassed");
+      this.addUnresolved(this.sourceOf(use), use, spec.label, "client_subclassed");
     }
-    if (!src) return;
     walkNodes(ts, cls, (n) => {
       if (n.kind !== ts.SyntaxKind.ThisKeyword) return true;
       const access = n.parent;
@@ -1480,7 +1503,7 @@ class RoutesAnalyzer {
   async collectRenameEdges() {
     const edges = [];
     const holds = this.followsFetch();
-    for (const src of this.sources) {
+    for (const src of this.readSources) {
       // The walk that lists the file's facts lists these too: a second walk of every node costs more than all of this.
       await this.guarded(src, async () => {
         for (const node of this.fileFacts(src.sf).renameSites) {
@@ -5481,7 +5504,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const names = new Set();
     if (this.packageClients.length === 0) return names;
-    for (const src of this.sources) {
+    for (const src of this.readSources) {
       for (const statement of src.sf.statements) {
         if (ts.isImportEqualsDeclaration(statement)) names.add(statement.name.text);
         if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
@@ -7686,7 +7709,7 @@ class RoutesAnalyzer {
   readHandedNames() {
     const ts = this.ts;
     const names = new Set();
-    this.eachSource(this.sourcesByPath, (src) => {
+    this.eachSource(this.readByPath, (src) => {
       if (src.isTest) return;
       walkNodes(ts, src.sf, (id) => {
         if (id.kind !== ts.SyntaxKind.Identifier || !this.isValueReference(id)) return true;
@@ -9215,7 +9238,7 @@ class RoutesAnalyzer {
   // moduleNames, which is synchronous. A declared package is skipped unless a file of the program has its name.
   async resolveBareReexports() {
     const ts = this.ts;
-    const bases = new Set(this.sources.map((src) => moduleBase(src.sf.fileName)));
+    const bases = new Set(this.readSources.map((src) => moduleBase(src.sf.fileName)));
     const pending = [];
     const resolves = (src, specifier) => {
       // A specifier written without quotes does not parse to a string.
@@ -9226,7 +9249,7 @@ class RoutesAnalyzer {
       (ts.isExportAssignment(st) && !st.isExportEquals && ts.isIdentifier(unwrap(ts, st.expression))) ||
       (ts.isExportDeclaration(st) && !st.moduleSpecifier && st.exportClause && ts.isNamedExports(st.exportClause)) ||
       (ts.isVariableStatement(st) && (st.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword) && st.declarationList.declarations.some((d) => d.initializer && ts.isIdentifier(unwrap(ts, d.initializer))));
-    this.eachSource(this.sources, (src) => {
+    this.eachSource(this.readSources, (src) => {
       const defaultImports = [];
       for (const statement of src.sf.statements) {
         if (ts.isImportDeclaration(statement) && statement.importClause?.name) defaultImports.push(statement.moduleSpecifier.text);
@@ -10809,7 +10832,7 @@ class RoutesAnalyzer {
       return typeof key === "string" || key === declared || aliases.has(key);
     };
     const ids = [];
-    this.eachSource(this.sourcesByPath, (src) => {
+    this.eachSource(this.readByPath, (src) => {
       if (!src.isTest) for (const id of identifiersNamed(ts, src.sf, names)) if (mayRead(id)) ids.push(id);
     });
     await this.checker.prefetchSymbols(ids);
@@ -12074,7 +12097,7 @@ class RoutesAnalyzer {
     // Found first and read after, so that the names of all of them are asked for at once.
     const found = [];
     const names = [];
-    for (const src of this.sourcesByPath) {
+    for (const src of this.readByPath) {
       if (src.isTest) continue;
       await this.guarded(src, () => walkNodes(ts, src.sf, (node) => {
         if (node.heritageClauses && ts.isClassLike(node)) {
