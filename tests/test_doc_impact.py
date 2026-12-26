@@ -325,6 +325,60 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+_SAVE = "    def save(self, force: bool = False):\n"
+_SAVE_CHANGED = ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
+
+
+@pytest.mark.parametrize(
+    ("new", "expected"),
+    [
+        pytest.param(_SAVE + "        # Kept for a retry.\n", [], id="comment"),
+        pytest.param(_SAVE + "\n", [], id="blank"),
+        pytest.param(_SAVE + "\n        # One.\n\n        # Two.\n", [], id="several"),
+        pytest.param(_SAVE + "# At the margin.\n", [], id="unindented"),
+        pytest.param(_SAVE.replace("False", "True") + "        # Now forced.\n", _SAVE_CHANGED, id="default"),
+        pytest.param(
+            "    @staticmethod\n" + _SAVE + "        # Static.\n",
+            [_SAVE_CHANGED[0].replace("py:2", "py:3")],
+            id="decorator",
+        ),
+        pytest.param(_SAVE.replace("):", "):  # noqa"), _SAVE_CHANGED, id="comment-on-the-line"),
+        pytest.param(_SAVE + "        # type: (int) -> int\n", _SAVE_CHANGED, id="type-comment"),
+        pytest.param(
+            _SAVE.replace("):", ",\n        # why\n        extra: int = 0,\n    ):"),
+            _SAVE_CHANGED,
+            id="parameter-after-a-comment",
+        ),
+    ],
+)
+def test_a_comment_above_the_first_statement_is_no_signature_change(
+    repo: Path, run: Run, new: str, expected: list[str]
+) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace(_SAVE, new))
+    code, out, _ = run()
+    assert (code, _lines(out)) == (0, expected)
+
+
+@pytest.mark.parametrize(
+    ("source", "header", "own"),
+    [
+        pytest.param("def f():\n    # c\n    return 1\n", 1, 1, id="function"),
+        pytest.param("def f(): return 1\n", 1, 1, id="one-line"),
+        pytest.param("def f(\n    a: int,\n) -> int:\n    # c\n\n    return a\n", 3, 3, id="signature-lines"),
+        pytest.param("async def f():\n\n    # c\n    return 1\n", 1, 1, id="async"),
+        pytest.param("class C:\n    # c\n    x = 1\n", 1, 1, id="class"),
+        pytest.param("class C:\n    # c\n    @property\n    def x(self): return 1\n", 3, 1, id="decorated-member"),
+        pytest.param('def f():\n    """Doc."""\n', 1, 1, id="docstring"),
+        pytest.param('def f(a="""\n#"""):\n    return a\n', 2, 2, id="hash-in-a-default"),
+    ],
+)
+def test_where_a_declaration_ends(source: str, header: int, own: int) -> None:
+    built = doc_impact_facts.python_file("m.py", source.encode()).definitions
+    assert built is not None
+    (found,) = (d for d in built if d.name in ("f", "C"))
+    assert (found.header.stop - 1, found.own.stop - 1) == (header, own)
+
+
 def test_a_new_name_written_into_the_doc_by_the_change_is_not_listed(repo: Path, run: Run) -> None:
     for rel in ("backend/svc/models.py", "docs/api.md"):
         path = repo / rel
@@ -1813,12 +1867,23 @@ def test_the_routes_of_one_base_are_built_once_and_of_other_inputs_again(repo: P
     [
         [],
         {"routes": []},
-        {"routes": [["GET", "/a", "a.py"]], "gaps": []},
-        {"routes": [["GET", "/a", "a.py", 1]], "gaps": []},
-        {"routes": [], "gaps": [["kind", None, "message"]]},
-        {"routes": [], "gaps": [["kind", 1, "message", ""]]},
+        {"routes": [], "gaps": []},
+        {"routes": [["GET", "/a", "a.py"]], "gaps": [], "others": []},
+        {"routes": [["GET", "/a", "a.py", 1]], "gaps": [], "others": []},
+        {"routes": [], "gaps": [], "others": [["GET"]]},
+        {"routes": [], "gaps": [["kind", None, "message"]], "others": []},
+        {"routes": [], "gaps": [["kind", 1, "message", ""]], "others": []},
     ],
-    ids=["no table", "no gaps", "a short route", "a number in a route", "a short gap", "a number in a gap"],
+    ids=[
+        "no table",
+        "no gaps",
+        "no second app",
+        "a short route",
+        "a number in a route",
+        "a short second-app route",
+        "a short gap",
+        "a number in a gap",
+    ],
 )
 def test_a_stored_row_of_another_shape_is_not_taken_for_the_routes_of_a_base(repo: Path, value: object) -> None:
     backend = BackendConfig("backend", "svc", "svc.main:app", None, None)
@@ -3015,3 +3080,115 @@ def test_a_new_definition_of_a_name_that_already_resolved_is_not_listed(
     _, out, _ = run()
     found = [line.partition("docs/refs.md:")[2].split(": ")[0] for line in _lines(out) if "docs/refs.md:" in line]
     assert found == listed, out
+
+
+def test_a_route_a_second_app_no_longer_serves_is_broken(repo: Path, run: Run) -> None:
+    served = (
+        'from fastapi import FastAPI\n\nadmin = FastAPI()\n\n\n@admin.get("/admin/users")\ndef users():\n    pass\n'
+    )
+    _put(repo, "backend/svc/admin.py", served)
+    _put(repo, "docs/admin.md", "# Admin\n\nList with `GET /admin/users`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/admin.py", served.replace("/admin/users", "/admin/people"))
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert [line for line in _lines(out) if "docs/admin.md" in line and "broken" in line], out
+
+
+_SECOND = "from fastapi import FastAPI\n\nadmin = FastAPI()\n"
+
+
+def _admin(*routes: str) -> str:
+    return _SECOND + "".join(f"\n\n@admin.{route}\ndef h{n}():\n    pass\n" for n, route in enumerate(routes))
+
+
+_PRINT = '@app.post("/api/printers/{id}/test")'
+
+
+@pytest.mark.parametrize(
+    ("admin", "gap"),
+    [
+        pytest.param(_admin('post("/admin/api/printers/{id}/test")'), "", id="end-of-its-path"),
+        pytest.param(_admin('get("/api/printers/{id}/test")'), "", id="another-method"),
+        pytest.param(_admin('post("/api/printers/{id}/{action}")'), "", id="a-word-in-a-parameter"),
+        pytest.param(_admin('post("/{full_path:path}")'), "", id="its-catch-all"),
+        pytest.param(
+            _admin('get("/api/printers/{id}/test")'),
+            '\n\napp.include_router(getattr(__import__("x"), "router"))\n',
+            id="another-method-under-a-gap",
+        ),
+        pytest.param(
+            _admin('post("/api/printers/{a}/{b}")'),
+            '\n\napp.include_router(getattr(__import__("x"), "router"))\n',
+            id="weakly-under-a-gap",
+        ),
+    ],
+)
+def test_a_second_app_hides_no_removed_route_it_does_not_serve(repo: Path, run: Run, admin: str, gap: str) -> None:
+    _put(repo, "backend/svc/admin.py", admin)
+    _put(repo, "backend/svc/main.py", MAIN + gap)
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace(_PRINT, '@app.post("/api/printers/{id}/probe")') + gap)
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert [line for line in _lines(out) if line.startswith("docs/api.md:3: broken:")], out
+
+
+_GAP = '\n\napp.include_router(getattr(__import__("x"), "router"))\n'
+_USERS = _admin('get("/admin/users")')
+
+
+@pytest.mark.parametrize("gap", ["", _GAP], ids=["read", "under-a-gap"])
+@pytest.mark.parametrize(
+    ("after", "broken"),
+    [
+        pytest.param(_USERS + '\n\n@admin.get("/admin/new")\ndef new():\n    pass\n', False, id="another-route"),
+        pytest.param(_USERS.replace('users")', 'users", tags=["x"])'), False, id="another-keyword"),
+        pytest.param(_admin('post("/admin/users")'), True, id="another-method"),
+        pytest.param(_admin('get("/admin/people")'), True, id="another-path"),
+        pytest.param(_SECOND, True, id="removed"),
+    ],
+)
+def test_a_second_apps_route_is_broken_only_once_it_stops_serving_it(
+    repo: Path, run: Run, gap: str, after: str, *, broken: bool
+) -> None:
+    _put(repo, "backend/svc/admin.py", _USERS)
+    _put(repo, "backend/svc/main.py", MAIN + gap)
+    _put(repo, "docs/admin.md", "# Admin\n\nList with `GET /admin/users`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/admin.py", after)
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert bool([line for line in _lines(out) if line.startswith("docs/admin.md:3: broken:")]) is broken, out
+
+
+@pytest.mark.parametrize("gap", ["", _GAP], ids=["read", "under-a-gap"])
+def test_a_route_the_app_drops_and_a_second_app_serves_is_not_broken(repo: Path, run: Run, gap: str) -> None:
+    _put(repo, "backend/svc/admin.py", _admin('post("/api/printers/{id}/test")'))
+    _put(repo, "backend/svc/main.py", MAIN + gap)
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace(_PRINT, '@app.post("/api/printers/{id}/probe")') + gap)
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert not [line for line in _lines(out) if line.startswith("docs/api.md:3: broken:")], out
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param(_admin('get("/kiosk/checkout", tags=["x"])'), id="another-keyword"),
+        pytest.param(_SECOND, id="removed"),
+    ],
+)
+def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Run, after: str) -> None:
+    shop = "".join(f'\n\n@app.get("/{name}/checkout")\ndef {name}():\n    pass\n' for name in ("shop", "cart"))
+    _put(repo, "backend/svc/main.py", MAIN + shop)
+    _put(repo, "backend/svc/admin.py", _admin('get("/kiosk/checkout")'))
+    _put(repo, "docs/tail.md", "# Tail\n\nPay with `GET .../checkout`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/admin.py", after)
+    _put(repo, "backend/svc/main.py", MAIN + shop + "\nX = 1\n")
+    _put(repo, "docs/tail.md", "# Tail\n\nPay with `GET .../checkout`.\n\nMore.\n")
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert not [line for line in _lines(out) if "broken" in line], out

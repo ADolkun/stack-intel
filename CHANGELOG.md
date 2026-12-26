@@ -157,6 +157,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` no longer drops a removed route's mention because a Python file outside the backend could not be read; only what the backend route analysis could not read can hide a route (#498).
 - `doc-impact` no longer lists a bare dunder name such as `__init__` as changed when one class's method of that name changes; `Run.__init__` still is ([#492](https://github.com/ADolkun/stack-intel/issues/492)).
 - `doc-check` and `doc-impact` no longer name a new path for a file moved in one commit, or staged change, with others of the same content, or for an empty one: git pairs them by chance, so the fix could point at another package's file. A file moved with its folder under another keeps its new path. **A check can now fail where it passed:** a path whose file moved through such a pair is stale even where git's guess led elsewhere ([#485](https://github.com/ADolkun/stack-intel/issues/485)).
+- `doc-check` no longer reports a route of a second FastAPI app in the repository as `not mounted`: a mention such an app serves passes, and `doc-impact` reports it once that app stops serving it. A check can now fail where it passed: a `[[docs.ignore]]` entry added for such a mention is now unused, so delete it ([#528](https://github.com/ADolkun/stack-intel/issues/528)).
+- `doc-impact` no longer reports `signature changed` for a comment added above a function's or class's first statement.
 
 ## 0.3.0rc11 - 2026-12-25
 

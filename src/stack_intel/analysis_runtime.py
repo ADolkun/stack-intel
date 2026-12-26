@@ -57,6 +57,7 @@ from stack_intel import (
     ts_bridge,
 )
 from stack_intel import include_model as include_models
+from stack_intel.backend_model import other_apps
 from stack_intel.cargo_manifest import CargoProject
 from stack_intel.code_paths import GIT_CREATIONFLAGS as _GIT_CREATIONFLAGS
 from stack_intel.code_paths import GIT_ERRORS as _GIT_ERRORS
@@ -1132,9 +1133,14 @@ def route_inputs(repo_root: Path, backend: BackendConfig, visible: AbstractSet[s
 def doc_di_rows(repo_root: Path, di: Mapping[str, Any]) -> tuple[Mapping[str, list[Any]], bool]:
     """The four lists of ``di`` the docs check reads, as JSON gives them back, and
     whether they may be stored: they have no diagnostic (one may be a failure that
-    clears) and do not name this checkout's absolute path.
+    clears) and do not name this checkout's absolute path. An unmounted route of a
+    second FastAPI app is marked ``other_app``.
     """
-    rows: Mapping[str, list[Any]] = {name: di[name] for name in _NO_DI}
+    rows: dict[str, list[Any]] = {name: di[name] for name in _NO_DI}
+    apps = other_apps((node["id"], node["kind"], node["mounted"]) for node in di["routers"])
+    rows["unmounted_routes"] = [
+        {**row, "other_app": True} if row["chain"][0] in apps else row for row in rows["unmounted_routes"]
+    ]
     try:
         text = json.dumps(rows, allow_nan=False)
     except TypeError, ValueError:
