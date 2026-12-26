@@ -6520,39 +6520,96 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
     ]
 
 
-_OVERRIDDEN = (
-    'import { requestJson } from "../lib/api";\n'
-    "class Resource {\n"
-    '  path() { return "/api/other"; }\n'
-    '  verb() { return "GET"; }\n'
-    "  save() { return requestJson(this.path(), { method: this.verb() }); }\n"
-    '  read() { return requestJson("/api/read", { method: this.verb() }); }\n'
-    "}\n"
-    "class Items extends Resource {\n"
-    '  path() { return "/api/items"; }\n'
-    '  verb() { return "PUT"; }\n'
-    "}\n"
-    "new Items().save();\n"
-)
+def _resource(base: str, sub: str = "", after: str = "") -> str:
+    subclass = f"class Items extends Resource {{ {sub} }}\n" if sub else ""
+    return f'import {{ requestJson }} from "../lib/api";\nclass Resource {{ {base} }}\n{subclass}{after}\n'
 
 
-def test_a_url_or_method_from_an_overridden_method_is_not_the_base_class_value(scan_tree: Callable[..., Scan]) -> None:
+_BASE_PATH = 'path() { return "/api/base"; } '
+_SUB_PATH = 'path() { return "/api/sub"; }'
+_SENDS_PATH = _BASE_PATH + "go() { return requestJson(this.path()); }"
+_OVERRIDDEN: dict[str, tuple[str, list[tuple[str, str]]]] = {
+    "whole-url": (_resource(_SENDS_PATH, _SUB_PATH), []),
+    "element-access": (_resource(_BASE_PATH + 'go() { return requestJson(this["path"]()); }', _SUB_PATH), []),
+    "this-by-another-name": (
+        _resource(_BASE_PATH + "go() { const me = this; return requestJson(me.path()); }", _SUB_PATH),
+        [],
+    ),
+    "prefix": (
+        _resource(
+            'root() { return "/api"; } go() { return requestJson(`${this.root()}/items`); }', 'root() { return "/v2"; }'
+        ),
+        [],
+    ),
+    "suffix": (
+        _resource(
+            'name() { return "base"; } go() { return requestJson(`/api/items/${this.name()}`); }',
+            'name() { return "sub"; }',
+        ),
+        [("GET", "/api/items/{param:this.name()}")],
+    ),
+    "method": (
+        _resource(
+            'verb() { return "GET"; } go() { return requestJson("/api/items", { method: this.verb() }); }',
+            'verb() { return "PUT"; }',
+        ),
+        [("UNKNOWN", "/api/items")],
+    ),
+    "static": (
+        _resource(
+            'static path() { return "/api/base"; } static go() { return requestJson(this.path()); }',
+            'static path() { return "/api/sub"; }',
+        ),
+        [],
+    ),
+    "written-on-an-instance": (
+        _resource(_SENDS_PATH, after='const r = new Resource(); r.path = () => "/api/sub";'),
+        [],
+    ),
+    "mixin": (
+        _resource(
+            _SENDS_PATH,
+            after='const Mixed = <T extends new (...a: any[]) => {}>(B: T) => class extends B { path() { return "/api/sub"; } };\n'
+            "export const Both = Mixed(Resource);",
+        ),
+        [],
+    ),
+    "super": (
+        _resource(_BASE_PATH, 'go() { return requestJson(super.path()); } path() { return "/api/sub"; }'),
+        [("GET", "/api/base")],
+    ),
+    "no-subclass": (_resource(_SENDS_PATH), [("GET", "/api/base")]),
+    "another-member-declared": (_resource(_SENDS_PATH, 'other() { return "/api/sub"; }'), [("GET", "/api/base")]),
+    "static-beside-an-instance-method": (
+        _resource(_SENDS_PATH, 'static path() { return "/api/sub"; }'),
+        [("GET", "/api/base")],
+    ),
+    "bound-to-itself": (
+        _resource(
+            _BASE_PATH + "constructor() { this.path = this.path.bind(this); } go() { return requestJson(this.path()); }"
+        ),
+        [("GET", "/api/base")],
+    ),
+    "unrelated-class": (_resource(_SENDS_PATH, after=f"class Other {{ {_SUB_PATH} }}"), [("GET", "/api/base")]),
+    "new-subclass": (_resource(_BASE_PATH, _SUB_PATH, "requestJson(new Items().path());"), [("GET", "/api/sub")]),
+    # Which class runs is not read from `new`, so the answer stays open here too.
+    "new-base": (_resource(_BASE_PATH, _SUB_PATH, "requestJson(new Resource().path());"), []),
+}
+
+
+@pytest.mark.parametrize(("source", "rows"), _OVERRIDDEN.values(), ids=_OVERRIDDEN)
+def test_a_url_or_method_from_an_overridden_method_is_not_the_base_class_value(
+    scan_tree: Callable[..., Scan], source: str, rows: list[tuple[str, str]]
+) -> None:
     tree = {
         "lib/api.ts": "export function requestJson(url: string, init?: RequestInit) { return fetch(url, init); }\n",
-        "src/use.ts": _OVERRIDDEN,
+        "src/use.ts": source,
     }
-    scan = scan_tree(
-        tree,
-        replace(
-            FRONTEND,
-            tsconfig=None,
-            clients=(
-                ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1),
-            ),
-        ),
-    )
-    assert [(c["line"], c["method"], render(c["urls"][0])) for c in scan.calls] == [(6, "UNKNOWN", "/api/read")]
-    assert "unresolved_frontend_path" in [p.kind for p in scan.problems]
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(FRONTEND, tsconfig=None, clients=(client,)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == rows
+    unread = ["unresolved_http_method"] if ("UNKNOWN", "/api/items") in rows else []
+    assert [p.kind for p in scan.problems] == (unread if rows else ["unresolved_frontend_path"])
 
 
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
