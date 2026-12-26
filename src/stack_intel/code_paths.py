@@ -291,6 +291,10 @@ def under_skip_dir(rel: str) -> bool:
     return any(part in UNWALKED_DIRS for part in rel.split("/")[:-1])
 
 
+# Component files that hold code no walk reads.
+FRAMEWORK_SUFFIXES = (".vue", ".svelte", ".astro", ".mdx")
+
+
 def in_dot_dir(rel: str) -> bool:
     """Whether a directory above the file has a name that starts with a dot: agent skills and hooks, CI
     scripts, Storybook. Python cannot import from one, so what it defines is not the application's.

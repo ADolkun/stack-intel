@@ -3077,7 +3077,10 @@ class SymbolResolver:
         return len(parts) > 1 and (
             head in self.ctx.python_classes
             or bool(self.modules().get((head,)))
-            or any(row.language not in NATIVE_LANGUAGES for row in self.ctx.by_name.get(head, ()))
+            or any(
+                row.language not in NATIVE_LANGUAGES and not in_dot_dir(row.file)
+                for row in self.ctx.by_name.get(head, ())
+            )
         )
 
     def _in_go_package(self, row: SymbolRow, qualifier: Sequence[str]) -> bool:

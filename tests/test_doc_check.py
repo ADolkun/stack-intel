@@ -1210,3 +1210,22 @@ def test_a_definition_in_a_dot_directory_never_makes_a_mention_fail(
     assert "Settings.gone" in out
     assert "Client.stream" not in out
     assert "item.colour" not in out
+
+
+def test_a_class_in_a_dot_directory_takes_no_exemption_from_an_external_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {
+        ".stack-intel/config.toml": BACKEND_ONLY_CONFIG + '\n[docs]\nscope = ["docs/*.md"]\n',
+        "package.json": "{}\n",
+        "backend/service_backend/__init__.py": "",
+        "backend/service_backend/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n",
+        ".claude/hooks/x.py": "class Response:\n    pass\n",
+        "docs/g.md": "# G\n\nThe body is a `Response.BodyInit`.\n",
+    }
+    for rel, text in files.items():
+        write(tmp_path / rel, text)
+    git_init(tmp_path)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    cli.main(["doc-check", "--repo-root", str(tmp_path)])
+    assert "Response.BodyInit" not in capsys.readouterr().out

@@ -2855,6 +2855,7 @@ def registry_lookup(result: queries.RegistryAnswer, *, budget: int | None = None
         where = f" in {result.registry}" if result.registry else ""
         if result.status == "not_found":
             lines.append(f'No entry holds the key "{query}"{where}.')
+            lines.extend(_not_looked_for(result.problems)[0])
             if result.suggestions:
                 close = ", ".join(_suggestion_text(s) for s in result.suggestions)
                 lines.append(_fit_parts("", [(f"Did you mean {close}?", True)], budget))

@@ -17,7 +17,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const [tsDir, repoRoot, frontendArg, scanRoot, outPath, listPath] = process.argv.slice(2);
+const [tsDir, repoRoot, frontendArg, scanRoot, outPath, listPath, visiblePath] = process.argv.slice(2);
 if (!tsDir || !repoRoot || !frontendArg || !scanRoot || !outPath) {
   process.stderr.write(
     "usage: node jsx_oracle.cjs <typescript_dir> <repo_root> <frontend_root> <scan_root> <out.json> [file-list.json]\n",
@@ -175,13 +175,22 @@ async function main() {
   }
   const frontendRoot = realOrNull(path.resolve(repoRoot, frontendArg));
 
+  // A dot directory git shows no file in is a tool's output (`.vercel`, `.nuxt`), which the tool never reads.
+  const holds = new Set();
+  for (const rel of visiblePath ? JSON.parse(fs.readFileSync(visiblePath, "utf8")) : []) {
+    const parts = rel.split("/");
+    for (let i = 1; i < parts.length; i++) holds.add(parts.slice(0, i).join("/"));
+  }
+  const unseen = (name, dir) =>
+    !!visiblePath && name.startsWith(".") && !holds.has(path.relative(repoRoot, dir).split(path.sep).join("/"));
+
   function walk(dir, acc) {
     const atFrontendRoot = fs.realpathSync(dir) === frontendRoot;
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
         const generated = atFrontendRoot && GENERATED.has(e.name);
-        if (!SKIP.has(e.name) && !generated) walk(p, acc);
+        if (!SKIP.has(e.name) && !generated && !unseen(e.name, p)) walk(p, acc);
       } else if (e.isFile() && EXT.some((x) => e.name.endsWith(x))) {
         acc.push(p);
       }

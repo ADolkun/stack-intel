@@ -1230,3 +1230,9 @@ def test_only_a_miss_names_the_files_it_never_read(repo: Path, monkeypatch: pyte
     refs = tool_answers.symbol_refs("list_items", output_format="json")
     assert "list_items" in refs
     assert "files_not_read" not in refs
+
+
+def test_the_oracles_leave_a_dot_directory_git_shows_nothing_in(repo: Path) -> None:
+    write(repo / ".gitignore", ".vercel/\n")
+    write(repo / "frontend/.vercel/output/bundle.js", f"var x = {'0, ' * 4000}0;\n")
+    assert cli.main(["verify", "jsx-oracle", "declaration-oracle", "--repo-root", str(repo)]) == 0

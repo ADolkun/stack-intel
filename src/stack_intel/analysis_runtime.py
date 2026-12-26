@@ -1918,8 +1918,11 @@ class AnalysisRuntime:
                     raise self._helper_failed("jsx_usage", exc) from exc
             self._helper_failures.pop(FACTS_MODE, None)
             if not usages:
+                from stack_intel.jsx_usage import resolve_root
+
+                scanned = resolve_root(Path(root), self.repo_root).relative_to(self.repo_root.resolve()).as_posix()
                 index = self._symbol_index(self.config("jsx_usage"))
-                if (unread := index.unread_files(component, "frontend")) is not None:
+                if (unread := index.unread_files(component, "frontend", jsx_root=scanned)) is not None:
                     found.append(unread)
             return JsxResult(list(usages), found)
 
@@ -1988,6 +1991,8 @@ class AnalysisRuntime:
 
                 if protocol is None:
                     listing = tuple(entry(rec) for rec in queries.listed_protocols(table.records, file_hint))
+                    if not listing and (unread := index.unread_files("Protocol", "backend")) is not None:
+                        found.append(unread)
                     return queries.ProtocolFound("listing", listing=listing, problems=tuple(found))
                 protocols, others = queries.named_classes(table.records, protocol, file_hint)
                 if len(protocols) > 1:
@@ -2032,6 +2037,12 @@ class AnalysisRuntime:
                 answer = registries.resolve(index, modules, config.registries)
                 self._registries = (key, answer)
                 return answer
+
+    def unread_python(self, name: str) -> list[Any]:
+        """The `files_not_read` limitation of a Python answer that found nothing, if any."""
+        with self._lock:
+            unread = self._symbol_index(self.config("registry_lookup")).unread_files(name, "backend")
+        return [] if unread is None else [unread]
 
     def symbol_refs(
         self, name: str, *, view: nav.View, at: str | None, file_hint: str | None, side: str

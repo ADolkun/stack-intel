@@ -14,7 +14,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const [tsDir, root, outPath, repoArg] = process.argv.slice(2);
+const [tsDir, root, outPath, repoArg, visiblePath] = process.argv.slice(2);
 if (!tsDir || !root || !outPath) {
   process.stderr.write("usage: node decl_oracle.cjs <typescript_dir> <frontend_root> <out.json> [repo_root]\n");
   process.exit(2);
@@ -155,11 +155,21 @@ async function main() {
   const WRAPPERS = ["memo", "forwardRef", "lazy", "dynamic"];
   const K = ts.SyntaxKind;
 
+  // A dot directory git shows no file in is a tool's output (`.vercel`, `.nuxt`), which the tool never reads.
+  const holds = new Set();
+  for (const rel of visiblePath ? JSON.parse(fs.readFileSync(visiblePath, "utf8")) : []) {
+    const parts = rel.split("/");
+    for (let i = 1; i < parts.length; i++) holds.add(parts.slice(0, i).join("/"));
+  }
+  const unseen = (name, dir) =>
+    !!visiblePath && name.startsWith(".") && !holds.has(path.relative(repoRoot, dir).split(path.sep).join("/"));
+
   // `top` is the frontend root itself, where generated output lives.
   function walk(d, acc, top = true) {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       if (e.isDirectory()) {
-        if (!SKIP.has(e.name) && !(top && GENERATED.has(e.name))) walk(path.join(d, e.name), acc, false);
+        const p = path.join(d, e.name);
+        if (!SKIP.has(e.name) && !(top && GENERATED.has(e.name)) && !unseen(e.name, p)) walk(p, acc, false);
       } else if (e.isFile() && EXT.test(e.name)) {
         acc.push(path.join(d, e.name));
       }

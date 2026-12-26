@@ -31,7 +31,18 @@ from fixture_repo import (
 )
 from typing_extensions import TypedDict
 
-from stack_intel import cli, code_paths, fact_store, py_index, repo_files, symbol_resolve, ts_bridge, ts_facts
+from stack_intel import (
+    cli,
+    code_paths,
+    fact_store,
+    protocol_match,
+    py_index,
+    queries,
+    repo_files,
+    symbol_resolve,
+    ts_bridge,
+    ts_facts,
+)
 from stack_intel.config import parse_config
 from stack_intel.oracles import compare_facts
 from stack_intel.problems import Problem
@@ -2438,7 +2449,7 @@ def test_files_in_dot_directories_are_indexed_and_a_miss_names_the_files_never_r
             "files_not_read",
             (
                 "`outside` was not looked for in: Python files under skipped directories: 1 (e.g. venv/tool.py); "
-                "TypeScript or JavaScript files outside the frontend root `frontend`: 1 (e.g. scripts/outside.mjs); "
+                "TypeScript or JavaScript files outside `frontend`: 1 (e.g. scripts/outside.mjs); "
                 "TypeScript or JavaScript files under skipped or build output directories: 1 "
                 "(e.g. frontend/build/out.js)"
             ),
@@ -2455,3 +2466,37 @@ def test_a_name_found_in_neither_language_counts_stubs_as_unread(tmp_path: Path)
     index = _index(tmp_path, ts_facts.FactsCache(tmp_path, _no_toolchain), LAYOUT)
     [problem] = index.resolve("OnlyStub", side="backend").problems
     assert (problem.kind, "stubs/a.pyi" in problem.message) == ("files_not_read", True)
+
+
+def test_a_script_in_a_dot_directory_takes_no_module_name_from_the_application(tmp_path: Path) -> None:
+    models = "from typing import Protocol\n\n\nclass Exporter(Protocol):\n    def run(self) -> None: ...\n\n\nclass Base:\n    def run(self) -> None: ...\n"
+    files = {
+        "src/models.py": models,
+        ".claude/skills/demo/scripts/models.py": models,
+        "src/disk.py": "from models import Base, Exporter\n\n\nclass Csv(Exporter): ...\n\n\nclass Tsv(Base): ...\n",
+        ".claude/hooks/lone.py": "class Lone: ...\n",
+    }
+    for rel, text in files.items():
+        write(tmp_path / rel, text)
+    git_init(tmp_path)
+    index = _index(tmp_path, ts_facts.FactsCache(tmp_path, _no_toolchain), LAYOUT)
+    table = index.class_table([])
+    ids = sorted(rec.id for rec in table.records if rec.name in ("Exporter", "Lone"))
+    assert ids == [".claude/skills/demo/scripts/models.py:Exporter", "lone:Lone", "models:Exporter"]
+    protocols, _ = queries.named_classes(table.records, "Exporter", None)
+    assert [rec.file for rec in protocols] == ["src/models.py"]
+    matched = protocol_match.Matcher(table, index, []).implementers(protocols[0])
+    assert [m.cls.name for m in matched.implementers if m.cls.file == "src/disk.py"] == ["Csv", "Tsv"]
+
+
+def test_a_component_file_is_counted_as_unread(tmp_path: Path) -> None:
+    write(tmp_path / "frontend/A.vue", "<script>export function useVue() {}</script>\n")
+    write(tmp_path / "frontend/a.ts", "export const a = 1;\n")
+    git_init(tmp_path)
+    index = _index(tmp_path, ts_facts.FactsCache(tmp_path, _no_toolchain), LAYOUT)
+    problem = index.unread_files("useVue", "frontend")
+    assert problem is not None
+    assert "Vue, Svelte, Astro or MDX files: 1 (e.g. frontend/A.vue)" in problem.message
+    scanned = index.unread_files("Nope", "frontend", jsx_root=".")
+    assert scanned is not None
+    assert "outside" not in scanned.message
