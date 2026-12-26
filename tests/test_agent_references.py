@@ -77,10 +77,10 @@ def test_without_docs_other_markdown_is_not_checked(tmp_path: Path) -> None:
 
 
 def test_with_docs_a_stale_command_in_a_rule_outside_the_scope_is_a_finding(tmp_path: Path) -> None:
-    files = {"Makefile": MAKEFILE, ".claude/rules/x.md": "Run `make lnt` before committing.\n", "docs/a.md": "# A\n"}
+    files = {"Makefile": MAKEFILE, ".claude/rules/x.md": "Run `make lnit` before committing.\n", "docs/a.md": "# A\n"}
     assert findings(repo(tmp_path, DOCS, files)) == [
         (
-            ".claude/rules/x.md:1: command not found: make lnt (Makefile defines no target 'lnt'). "
+            ".claude/rules/x.md:1: command not found: make lnit (Makefile defines no target 'lnit'). "
             "Fix: did you mean make lint?"
         )
     ]
@@ -638,8 +638,8 @@ def test_the_doc_refs_tool_takes_agent_names(tmp_path: Path, monkeypatch: pytest
     root = repo(tmp_path, DOCS, {"AGENTS.md": text, **files})
     monkeypatch.setattr(tool_answers, "runtime", make_runtime(root, FakeAnalyzers(), code_files=[]))
 
-    def answer(**query: str) -> tuple[list[str], list[str]]:
-        body = json.loads(tool_answers.doc_refs(**query, limit=None, output_format="json"))
+    def answer(file: str | None = None, symbol: str | None = None) -> tuple[list[str], list[str]]:
+        body = json.loads(tool_answers.doc_refs(file=file, symbol=symbol, limit=None, output_format="json"))
         assert "error" not in body, body
         return [f"{d['file']}:{d['line']}" for d in body["definitions"] or []], [m["text"] for m in body["mentions"]]
 

@@ -107,13 +107,15 @@ async function loadTypeScript(dir) {
     isJsxSelfClosingElement: (n) => n.kind === K.JsxSelfClosingElement,
     forEachChild: (n, visit) => n.forEachChild(visit),
     // Text as the compiler reads a file: UTF-16 after a byte order mark (an odd
-    // trailing byte dropped), otherwise UTF-8 without its mark.
+    // trailing byte dropped), otherwise UTF-8 without its mark. A second mark
+    // is the space the compiler counts.
     readFile: (f) => {
       const bytes = fs.readFileSync(f);
       const big = bytes[0] === 0xfe && bytes[1] === 0xff;
-      if (!big && !(bytes[0] === 0xff && bytes[1] === 0xfe)) return bytes.toString("utf8").replace(/^\uFEFF/, "");
+      const blank = (text) => text.replace(/^\uFEFF+/, (marks) => " ".repeat(marks.length));
+      if (!big && !(bytes[0] === 0xff && bytes[1] === 0xfe)) return blank(bytes.toString("utf8").replace(/^\uFEFF/, ""));
       const body = Buffer.from(bytes.subarray(2, bytes.length - ((bytes.length - 2) % 2)));
-      return (big ? body.swap16() : body).toString("utf16le");
+      return blank((big ? body.swap16() : body).toString("utf16le"));
     },
     // [source file, number of syntax errors]
     parse: async (file, text, scriptKind) => {

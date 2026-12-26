@@ -2149,7 +2149,35 @@ def test_doc_refs_refuses_an_unknown_argument(docs: SimpleNamespace) -> None:
     assert result.is_error is True
     payload = j(_text(result))
     assert (payload["error"], payload["argument"]) == ("invalid_argument", "broken_only")
-    assert set(payload["allowed"]) == {"file", "route", "symbol", "doc", "limit", "output_format"}
+    assert set(payload["allowed"]) == {"file", "route", "symbol", "doc", "kind", "limit", "output_format"}
+    assert docs.fakes.calls == {}
+
+
+@pytest.mark.parametrize(
+    ("kind", "found"),
+    [("link", 1), ("path", 1), ("route", 3), ("symbol", 3), ("command", 0), ("file_claim", 0)],
+)
+def test_doc_refs_lists_one_kind_of_a_file_s_mentions(
+    docs: SimpleNamespace, kind: tool_answers.MentionKind, found: int
+) -> None:
+    payload = j(mcp_server.doc_refs(file=DOC_LOOKUP_ROUTE_FILE, kind=kind, output_format="json"))
+    assert ({row["kind"] for row in payload["mentions"]}, payload["mention_count"]) == (
+        {kind} if found else set(),
+        found,
+    )
+    assert (payload["mention_kind"], payload["symbol_docs"]) == (kind, None)
+    said = f"{found} {kind} mention(s) of " if found else f"No {kind} mention of "
+    assert said in mcp_server.doc_refs(file=DOC_LOOKUP_ROUTE_FILE, kind=kind)
+
+
+@pytest.mark.parametrize(
+    ("route", "symbol", "doc"), [("/items", None, None), (None, "Holder", None), (None, None, "docs/a.md")]
+)
+def test_doc_refs_refuses_a_kind_without_a_file(
+    docs: SimpleNamespace, route: str | None, symbol: str | None, doc: str | None
+) -> None:
+    payload = j(mcp_server.doc_refs(route=route, symbol=symbol, doc=doc, kind="link", output_format="json"))
+    assert (payload["error"], payload["argument"]) == ("invalid_argument", "kind")
     assert docs.fakes.calls == {}
 
 

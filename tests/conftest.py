@@ -18,7 +18,7 @@ import pytest
 import scaling_check
 import shards
 
-from stack_intel import code_paths, doc_fixes, fact_store, git_history, provision, ts_bridge
+from stack_intel import code_paths, fact_store, git_history, provision, ts_bridge
 
 REQUIRE_TOOLCHAIN_ENV = "STACK_INTEL_REQUIRE_TOOLCHAIN"
 
@@ -97,12 +97,9 @@ def no_automatic_setup(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def history_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
-    """The docs check keeps what git history answered, and the close names, in the user's cache; a test must
-    not read or write it.
-    """
+    """The docs check keeps what git history answered in the user's cache; a test must not read or write it."""
     cache = tmp_path_factory.mktemp("history-cache")
     monkeypatch.setattr(git_history, "history_cache_dir", lambda root: cache)
-    monkeypatch.setattr(doc_fixes, "hints_cache_dir", lambda root: cache / "hints")
 
 
 @pytest.fixture(autouse=True)

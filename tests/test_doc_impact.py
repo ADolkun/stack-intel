@@ -33,6 +33,7 @@ from stack_intel import (
 )
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import BackendConfig, load_config
+from stack_intel.doc_refs import Loaded
 
 CONFIG = """\
 [backend]
@@ -129,12 +130,13 @@ def _on_lines(entry: Any, lines: Sequence[range]) -> Any:
     return dataclasses.replace(entry, references=held)
 
 
-def _without_routes(entry: Any) -> Any:
-    """``entry`` with the references a report without ``route_refs`` holds of it: all but those reading the routes."""
+def _as_wanted(entry: Any, wanted: Loaded) -> Any:
+    """``entry`` with the references a report of ``wanted`` holds of it."""
     held = tuple(
         ref
         for ref in entry.references
-        if ref.kind != "route" and not (ref.kind == "region" and ref.text.startswith("routes "))
+        if (wanted.routes or (ref.kind != "route" and not (ref.kind == "region" and ref.text.startswith("routes "))))
+        and (wanted.symbols or ref.kind not in ("symbol", "file_claim"))
     )
     return dataclasses.replace(entry, references=held)
 
@@ -158,17 +160,17 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         *,
         lines: Lines | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
-        result = scoped(self, docs, lines=lines, symbols=symbols, route_refs=route_refs)
+        result = scoped(self, docs, lines=lines, symbols=symbols, wanted=wanted)
         whole = self.runtime.get_doc_report(hints=False)
         assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
         expected = {doc: whole.report.docs.get(doc) for doc in docs}
         if lines is not None:
             expected = {doc: entry and _on_lines(entry, lines.get(doc, ())) for doc, entry in expected.items()}
             assert result.report.config_findings == ()
-        if not route_refs:
-            expected = {doc: entry and _without_routes(entry) for doc, entry in expected.items()}
+        if wanted is not None:
+            expected = {doc: entry and _as_wanted(entry, wanted) for doc, entry in expected.items()}
         assert {doc: result.report.docs.get(doc) for doc in docs} == expected
         assert result.report.config == whole.report.config
         if symbols:
@@ -183,7 +185,7 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         *,
         lines: Lines | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
         return self.runtime.get_doc_report()
 
@@ -1282,18 +1284,38 @@ class _Counting(doc_impact.RuntimeHead):
         super().__init__(repo, None)
         self.asked: list[Sequence[str]] = []
         self.options: list[tuple[Lines | None, bool]] = []
+        self.wanted: list[Loaded | None] = []
 
     @override
     def report(
-        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, route_refs: bool = True
+        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, wanted: Loaded | None = None
     ) -> DocReportResult:
         self.asked.append(list(docs))
         self.options.append((lines, symbols))
-        return super().report(docs, lines=lines, symbols=symbols, route_refs=route_refs)
+        self.wanted.append(wanted)
+        return super().report(docs, lines=lines, symbols=symbols, wanted=wanted)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:
     return load_config(repo, None), _Counting(repo)
+
+
+@pytest.mark.parametrize(
+    ("file", "source", "symbols"),
+    [
+        ("backend/svc/main.py", MAIN.replace("printers/{id}/test", "printers/{id}/probe"), False),
+        ("backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""), True),
+        ("docs/api.md", DOC + "\nSee `render_page()` too.\n", True),
+    ],
+    ids=["a route path", "a removed definition", "a written doc line"],
+)
+def test_broken_impacts_alone_ask_for_symbols_only_when_one_can_break(
+    repo: Path, file: str, source: str, *, symbols: bool
+) -> None:
+    config, head = _analysis(repo)
+    _put(repo, file, source)
+    doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [wanted is not None and wanted.symbols for wanted in head.wanted] == [symbols]
 
 
 def test_a_doc_that_never_names_what_changed_is_not_asked_for(repo: Path) -> None:

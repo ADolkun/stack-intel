@@ -5,7 +5,6 @@ git repository for the renames.
 
 from __future__ import annotations
 
-import random
 import re
 import subprocess
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -17,8 +16,8 @@ from doc_config import doc_config
 from fixture_repo import hermetic_git, partial_clone
 from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
 
-from stack_intel import doc_fixes, doc_queries, doc_refs, git_history, ts_bridge
-from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, ClosePool, FixBuilder, _close
+from stack_intel import doc_queries, doc_refs, git_history, ts_bridge
+from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder, Typos
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_rules import BROKEN_STATUSES
 from stack_intel.git_history import Change, Rename
@@ -341,45 +340,68 @@ def test_a_symbol_git_knows_nothing_about_gets_a_close_name_or_the_ignore_hint(
     }
 
 
-def test_the_indexed_close_names_are_the_close_names_of_the_whole_pool() -> None:
-    rng = random.Random(18)
-    for _ in range(40):
-        pool = ["".join(rng.choice("abcde_") for _ in range(rng.randint(1, 14))) for _ in range(rng.randint(0, 400))]
-        indexed = ClosePool(pool, None, count=2, cutoff=0.75)
-        for word in [
-            *rng.sample(pool, min(5, len(pool))),
-            *("".join(rng.choice("abcde") for _ in range(rng.randint(1, 14))) for _ in range(20)),
-        ]:
-            assert indexed.close(word) == _close(word, pool, count=2, cutoff=0.75), (word, pool)
+@pytest.mark.parametrize(
+    ("word", "name", "typo"),
+    [
+        ("_helpr", "_helper", True),
+        ("fetch_userr", "fetch_user", True),
+        ("biuld", "build", True),
+        ("lnit", "lint", True),
+        ("getUsr", "getUser", True),
+        ("get_addres", "get_address", True),
+        ("create", "created", False),
+        ("decode", "decoder", False),
+        ("UsersRepository", "UserRepository", False),
+        ("count_user_by_day", "count_users_by_day", False),
+        ("lint", "list", False),
+        ("lnt", "lint", False),
+        ("min", "main", False),
+        ("add", "ad", False),
+        ("getName", "setName", False),
+        ("parse_config", "parse_conflict", False),
+        ("load_v1", "load_v2", False),
+        ("step", "step2", False),
+        ("v12", "v21", False),
+        ("load_v1_2", "load_v12", False),
+        ("get_user", "getUser", False),
+        ("UtcNow", "_utc_now", False),
+        ("MaxValue", "MAX_VALUE", False),
+        ("BigInt", "bigint", False),
+        ("IClock", "Clock", False),
+        ("AsyncCommand", "syncCommand", False),
+        ("run_async", "run_sync", False),
+        ("fetch_user", "etch_user", False),
+        ("get_user", "get_users", False),
+        ("loads", "load", False),
+        ("test-unit", "test:unit", False),
+    ],
+)
+def test_only_a_typo_of_a_name_is_suggested(word: str, name: str, *, typo: bool) -> None:
+    assert Typos([name, "unrelated_name"]).of(word) == ([name] if typo else [])
 
 
-def test_a_second_pool_of_the_same_names_answers_from_the_cache_and_a_changed_one_compares_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cache_file = tmp_path / "hints" / "close-names.json"
-    names = ["fetch_user", "fetch_users", "load_account", "save_account"]
-    first = ClosePool(names, cache_file, count=2, cutoff=0.75)
-    assert first.close("fetch_usr") == ["fetch_user", "fetch_users"]
-    first.save()
-
-    def compares(*args: object, **kwargs: object) -> list[str]:
-        raise AssertionError("compared again")
-
-    monkeypatch.setattr(doc_fixes.difflib, "get_close_matches", compares)
-    assert ClosePool(reversed(names), cache_file, count=2, cutoff=0.75).close("fetch_usr") == [
-        "fetch_user",
-        "fetch_users",
-    ]
-    with pytest.raises(AssertionError, match="compared again"):
-        ClosePool([*names, "fetch_usrs"], cache_file, count=2, cutoff=0.75).close("fetch_usr")
+@pytest.mark.parametrize(
+    ("word", "names", "suggested"),
+    [
+        ("test-unit", ["test:unit"], ["test:unit"]),
+        ("type-check", ["typecheck"], ["typecheck"]),
+        ("release-1.12", ["release-11.2"], []),
+        ("build-docs", ["build-doc", "build_docs"], ["build_docs"]),
+        ("tset-unit", ["test-unit", "tset:unit"], ["tset:unit", "test-unit"]),
+    ],
+)
+def test_a_command_may_also_differ_in_its_separators(word: str, names: list[str], suggested: list[str]) -> None:
+    assert Typos(names, separators=True).of(word) == suggested
 
 
-def test_a_symbols_close_name_is_kept_for_the_next_report(
-    tmp_path: Path, history: Callable[..., FakeHistory], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert fixes(tmp_path, "`_helpr()`\n") == {"_helpr()": "did you mean _helper?"}
-    monkeypatch.setattr(doc_fixes.difflib, "get_close_matches", lambda *args, **kwargs: [])
-    assert fixes(tmp_path, "`_helpr()`\n") == {"_helpr()": "did you mean _helper?"}
+def test_a_name_the_code_spells_is_not_called_a_typo(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    history()
+    mention = "AppointmentService.aprove"
+    found = fixes(tmp_path, f"`{mention}()` `_helpr()`\n", docs={"backend/words.py": "aprove = 1\n"})
+    assert found == {
+        f"{mention}()": "remove the mention, or ignore it with a reason in [[docs.ignore]]",
+        "_helpr()": "did you mean _helper?",
+    }
 
 
 def test_a_dotted_symbol_is_searched_by_its_last_part(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
@@ -390,8 +412,8 @@ def test_a_dotted_symbol_is_searched_by_its_last_part(tmp_path: Path, history: C
 
 def test_a_misspelled_target_script_or_task_names_the_close_one(tmp_path: Path) -> None:
     docs = {"Makefile": MAKEFILE, "package.json": '{"scripts": {"lint": "x", "build": "y"}}\n'}
-    assert fixes(tmp_path, "`make lnt` `npm run biuld`\n", docs=docs) == {
-        "make lnt": "did you mean make lint?",
+    assert fixes(tmp_path, "`make lnit` `npm run biuld`\n", docs=docs) == {
+        "make lnit": "did you mean make lint?",
         "npm run biuld": "did you mean npm run build?",
     }
 

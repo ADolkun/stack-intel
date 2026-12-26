@@ -54,6 +54,7 @@ _log = logging.getLogger("stack_intel.tool_answers")
 
 MatchMode = Literal["exact", "suffix", "contains", "auto"]
 Side = Literal["backend", "frontend", "both"]
+MentionKind = Literal["link", "path", "file_claim", "command", "route", "symbol"]
 OutputFormat = Literal["text", "json"]
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "WS"]
 SymbolKindArg = Literal[
@@ -766,6 +767,7 @@ def doc_refs(
     route: str | None = None,
     symbol: str | None = None,
     doc: str | None = None,
+    kind: MentionKind | None = None,
     limit: Limit = DEFAULT_LIMITS["doc_refs"],
     output_format: OutputFormat = "text",
 ) -> str:
@@ -777,7 +779,8 @@ def doc_refs(
     Args:
         file: Repository path of a file or directory; need not exist, so the
             docs naming a deleted file are found. Also finds docs naming a
-            route it handles or a symbol it defines.
+            route it handles or a symbol it defines; text counts the symbol
+            mentions by doc.
         route: "METHOD /path" or "/path" ("POST /items/{id}/checkout");
             parameter names are ignored, a mention without a method matches
             any method, and a configured route prefix may be added or omitted.
@@ -788,6 +791,7 @@ def doc_refs(
             A subagent, skill or command name ("code-review", "/deploy") finds
             the file that defines it.
         doc: A Markdown doc ("docs/items.md").
+        kind: With ``file``, list only mentions of this kind.
         limit: Max rows per list; default 50, null for every row.
         output_format: "text" (default) or "json".
     """
@@ -801,6 +805,9 @@ def doc_refs(
             argument = named[1] if named else "file"
             reason = "give exactly one of file, route, symbol or doc"
             return respond(presenters.invalid_argument(argument, given[argument], (), reason), output_format)
+        if kind is not None and file is None:
+            reason = "narrows a file query only"
+            return respond(presenters.invalid_argument("kind", kind, (), reason), output_format)
         if route is not None and doc_queries.parse_doc_route(route) is None:
             methods = ", ".join((*_METHODS, "WebSocket"))
             reason = f"must be 'METHOD /path' or '/path', with METHOD one of {methods}"
@@ -835,6 +842,7 @@ def doc_refs(
             route=route,
             symbol=symbol,
             doc=paths["doc"],
+            kind=kind,
             limit=limit,
             frontend_problems=found.frontend_problems if needs_frontend else (),
         )
