@@ -350,7 +350,7 @@ def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) 
     ],
 )
 def test_a_dunder_with_no_class_before_it_is_not_one_classs_method(
-    repo: Path, run: Run, mention: str, listed: bool
+    repo: Path, run: Run, mention: str, *, listed: bool
 ) -> None:
     _put(repo, "backend/svc/run.py", "class Printer:\n    def __init__(self) -> None:\n        self.a = 1\n")
     _put(repo, "docs/other.md", f"# Other\n\nEach folder has an {mention} that only re-exports.\n")
@@ -360,6 +360,15 @@ def test_a_dunder_with_no_class_before_it_is_not_one_classs_method(
     )
     _, out, _ = run()
     assert any(line.startswith("docs/other.md:3: changed:") for line in _lines(out)) == listed
+
+
+def test_a_removed_dunder_does_not_list_the_bare_name(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/run.py", "class Printer:\n    def __call__(self) -> None:\n        self.a = 1\n")
+    _put(repo, "docs/other.md", "# Other\n\nEvery handler may define `__call__`.\n")
+    _commit(repo, "a mention of the idea")
+    _put(repo, "backend/svc/run.py", "class Printer:\n    a = 1\n")
+
+    assert run() == (0, "", "")
 
 
 def test_a_mention_moved_to_a_new_doc_is_listed_when_what_it_names_changed(repo: Path, run: Run) -> None:

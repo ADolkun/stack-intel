@@ -75,7 +75,6 @@ _MAX_TERMS = 300
 _GREP_CHUNK = 100
 _PATH_CHUNK = 500
 _MIN_SEGMENT = 3
-_BARE_DUNDER = re.compile(r"__\w+__(\(.*\))?")
 
 AGENT_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md"})
 AGENT_FILE_PREFIXES = (
@@ -968,6 +967,11 @@ class _Classifier:
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
         if not ref.broken:
+            from stack_intel.doc_rules import is_dunder
+
+            # A doc's bare `__init__` means the idea or the package file, not one class's method.
+            if ref.kind == "symbol" and is_dunder(ref.target or ""):
+                return None
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)
@@ -1558,9 +1562,6 @@ class _Classifier:
 
     def _definition_change(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
-            return None
-        # A doc's bare `__init__` means the idea or the package file, not the one constructor that changed.
-        if ref.kind == "symbol" and _BARE_DUNDER.fullmatch(ref.text):
             return None
         for loc in ref.defined_in:
             file, _, number = loc.rpartition(":")
