@@ -32,6 +32,11 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   `protocol-implementers` or `jsx_usage` now counts the source files it never reads (`files_not_read`). What can
   fail where it passed before: `doc-impact --fail-on-broken` on a change that removes a definition in a dot
   directory which a doc names.
+- A registry id is no longer unresolved because a test (`conftest.py`, or a file under `test/` or `tests/`) passes
+  the module that holds it to something (`patch.object(module, "OTHER", ...)`, `inspect.getsource(module)`) or rebinds
+  a name of it, unless a file outside those imports that test. A method's f-string of its instance's attributes
+  (`f"size-{self.limit}"`) is a pattern, not "a parameter of" the method. Only `registry-lookup` answers move; no check
+  can fail where it passed before.
 
 ## 0.3.0rc11 - 2026-12-25
 
