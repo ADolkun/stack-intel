@@ -1564,6 +1564,27 @@ def test_a_hook_file_an_earlier_release_wrote_moves_to_the_script(
     assert "was edited" not in out
 
 
+@pytest.mark.parametrize("released", template_snapshots.released(template_snapshots.SCRIPT))
+@pytest.mark.parametrize("python", ["3.14", "3.15"])
+def test_a_script_an_earlier_release_wrote_is_written_as_it_is_now(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], released: str, python: str
+) -> None:
+    repo = repo_with(tmp_path, {SCRIPT: released.replace("3.14", python)})
+    assert init(repo) == 0
+    assert read(repo, SCRIPT) == wiring_git.script_text(L)
+    assert "was edited" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "edited",
+    [("#!/bin/sh\n", "#!/bin/sh\n# Copyright\n"), (f"{wiring_git._LEFTHOOK_HEADER}\n", "")],
+    ids=["a-line-above-the-header", "no-header"],
+)
+def test_an_edited_script_moves_the_record_it_reads_to_the_new_python(edited: tuple[str, str]) -> None:
+    script = wiring_git.script_text(L).replace(*edited)
+    assert "latest-3.14" not in launcher.move(script, NEW)
+
+
 def test_an_edited_hook_file_keeps_its_run_command_and_the_note_says_what_to_change(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

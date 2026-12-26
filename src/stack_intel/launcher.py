@@ -630,7 +630,7 @@ def _on_inits_lines(
     text: str, replacement: Callable[[re.Match[str]], str], python: str, first: Callable[[str], str] = str
 ) -> str:
     """``text`` with each launcher replaced, in the units that hold one naming no release (a locked one,
-    ``@latest``, or a learned version) or the step that learns it: each string of a JSON (or JSONC) file, each line of
+    ``@latest``, or a learned version), the step that learns it or the name of its record: each string of a JSON (or JSONC) file, each line of
     any other file; in a file that starts with ``HEADER``, everywhere. Elsewhere every line ``init`` generates (each
     caller's line, with its fallback) must stay in one unit: an unlocked launcher at a version, wrapped onto a line of
     its own, would read as someone else's pin, and would not move. In a JSON file a unit is one value, so a pin of the
@@ -650,7 +650,11 @@ def _on_inits_lines(
     for start, end in spans:
         unit = text[start:end]
         value = json.loads(unit) if literals else unit
-        if any(match["pin"] is None for match in _PATTERN.finditer(value)) or _LEARNING.search(value):
+        if (
+            any(match["pin"] is None for match in _PATTERN.finditer(value))
+            or _LEARNING.search(value)
+            or _PYTHONS.search(value)
+        ):
             new = replaced(value)
             if new != value:
                 out.append(text[done:start] + (json.dumps(new, ensure_ascii=False) if literals else new))

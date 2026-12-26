@@ -48,11 +48,10 @@ def test_shellcheck_finds_nothing_but_what_the_script_means_to_do(tmp_path: Path
     done = _run("shellcheck", "--norc", "--format=json", script=bare, tmp_path=tmp_path)
 
     assert done.returncode in {0, 1}, done.stderr
-    lines = bare.splitlines()
     assert not [
         f"SC{found['code']} line {found['line']} column {found['column']}: {found['message']}"
         for found in json.loads(done.stdout)
         if found["code"] not in ACCEPTED
         # A variable lost in a subshell the script waits for would be a defect.
         or (found["code"] == 2030 and "backgrounding &" not in found["message"])
-    ], lines
+    ]
