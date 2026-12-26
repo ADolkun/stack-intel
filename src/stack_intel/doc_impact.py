@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from stack_intel.config import BackendConfig, Config
     from stack_intel.doc_commands import CommandMention
     from stack_intel.doc_impact_facts import BuildAt, CodeDelta, Definition
+    from stack_intel.doc_refs import Loaded
     from stack_intel.doc_report import Reference
     from stack_intel.ts_facts import FactsCache
 
@@ -141,7 +142,7 @@ class Head(Protocol):
     """The work tree's doc report. ``docs`` are the docs that need checking; an
     implementation may check only those (``RuntimeHead`` does), and with
     ``lines`` only what `AnalysisRuntime.get_doc_report` resolves of them for
-    those lines, and without ``route_refs`` no route mention or routes region.
+    those lines; ``wanted`` (None: everything) leaves references out, as it takes it.
     Its settings are those of the whole report, and with ``symbols`` so are its
     symbol rows and frontend problems; without, they may be empty.
     """
@@ -152,7 +153,7 @@ class Head(Protocol):
         *,
         lines: Mapping[str, Sequence[range]] | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult: ...
 
     def facts_cache(self) -> FactsCache: ...
@@ -189,7 +190,7 @@ class RuntimeHead:
         *,
         lines: Mapping[str, Sequence[range]] | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
         # No hints: an impact is a failing reference, or a passing one touched by what the change itself did.
         return self.runtime.get_doc_report(
@@ -199,7 +200,7 @@ class RuntimeHead:
             lines=lines,
             whole_reads=self._whole_reads,
             prose_commands=True,
-            route_refs=route_refs,
+            wanted=wanted,
         )
 
     def facts_cache(self) -> FactsCache:
@@ -587,11 +588,15 @@ class _Analysis:
     ) -> list[Impact]:
         from stack_intel.analysis_runtime import AnalysisFailed
         from stack_intel.config import NotConfigured
+        from stack_intel.doc_refs import Loaded
 
-        route_refs = not self.broken_only or self._may_break_a_route(candidates, lines, delta)
+        wanted = Loaded(
+            routes=not self.broken_only or self._may_break_a_route(candidates, lines, delta),
+            symbols=not self.broken_only or self._may_break_a_symbol(candidates, lines, delta),
+        )
         try:
             # The symbol rows are read only to confirm a removed definition (`_confirmed_removals`, `_removal`).
-            result = self.head.report(candidates, lines=focus, symbols=bool(delta.removed), route_refs=route_refs)
+            result = self.head.report(candidates, lines=focus, symbols=bool(delta.removed), wanted=wanted)
         except NotConfigured:
             return []
         except AnalysisFailed as exc:
@@ -628,6 +633,15 @@ class _Analysis:
             if any(d.key in before and before[d.key] != d.decorators for d in definitions):
                 return True
         return False
+
+    @staticmethod
+    def _may_break_a_symbol(
+        candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
+    ) -> bool:
+        """Whether ``_Classifier._impact`` can find a symbol reference ``broken``: only through ``_removal``,
+        which needs a removed definition, or on a line the change wrote (``_on_changed_line``).
+        """
+        return bool(delta.removed) or any(lines.get(doc) for doc in candidates)
 
     def _captured_stale(self) -> str | None:
         """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:
