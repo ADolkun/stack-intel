@@ -447,6 +447,7 @@ def respond(
     if session is not None:
         if event == "session-start":
             session.start(config, payload.get("source"))
+            _read_ahead(config, session.root)
         elif event == "post-edit":
             out = post_edit(payload, config, session)
         elif event == "stop":
@@ -1091,6 +1092,14 @@ def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
     return rel.as_posix() if rel.parts and ".git" not in rel.parts[:1] else None
 
 
+def _read_ahead(config: Config, root: Path) -> None:
+    """Have both sides read before the first comparison, where calls are compared with routes."""
+    if config.backend is not None and config.frontend is not None and config.frontend.clients:
+        from stack_intel import read_ahead
+
+        read_ahead.start(root, backend=True)
+
+
 def stop(config: Config, session: Session) -> dict[str, Any] | None:
     session.never_started()
     if session.events("unchecked", every_tree=True) and not session.events("unchecked_told", every_tree=True):
@@ -1109,17 +1118,27 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         # The same changes as the last Stop that finished.
         if done and done[-1] == digest:
             return None
-        from stack_intel import doc_impact, hook_calls
+        from stack_intel import doc_impact, hook_calls, read_ahead
 
+        compared = hook_calls.applies(config, changes)
+        # Beside the docs check, and on after a cut: a frontend that changed takes longest to read.
+        reading = None
+        if compared and hook_calls.reads_frontend(config, changes):
+            reading = read_ahead.start(session.root, backend=False)
         head = doc_impact.RuntimeHead(session.root, None)
         report = _analyze(session.root, config, start, changes, head) if changes else None
         docs, records = _docs_block(config, session, start, report)
         found = hook_calls.Found()
-        if hook_calls.applies(config, changes):
+        if compared:
             unfinished = hook_calls.Found(unchecked="the comparison did not finish")
             calls, unsaid = _calls_block(config, session, start, unfinished)
-            # The digest too: the next Stop of the same changes would only wait out the limit again.
-            _keep_if_cut(session, _joined(docs, calls), [("stop_digest", digest), *records, *unsaid])
+            # The first cut leaves a reading behind for the next Stop to find. After a second of the same
+            # changes, the next would only wait out the limit again.
+            cut = session.events("stop_cut")
+            done_at_cut = "stop_digest" if cut and cut[-1] == digest else "stop_cut"
+            _keep_if_cut(session, _joined(docs, calls), [(done_at_cut, digest), *records, *unsaid])
+            if reading is not None:
+                reading.wait()
             with _scratch(session):
                 found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)

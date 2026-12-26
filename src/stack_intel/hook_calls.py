@@ -47,6 +47,11 @@ def _frontend(config: Config, path: str) -> bool:
     )
 
 
+def reads_frontend(config: Config, changes: Sequence[FileChange]) -> bool:
+    """Whether ``changes`` touch what a frontend call is read from."""
+    return any(_frontend(config, path) for change in changes for path in change.paths)
+
+
 def _unnamed(path: str) -> str:
     """``path`` with its parameters unnamed and their converters kept, which say what they take."""
     return _PARAMETER.sub("{", path)
@@ -90,8 +95,7 @@ def compare(
     changed before it that the start does not hold.
     """
     assert config.backend is not None
-    frontend = any(_frontend(config, path) for change in changes for path in change.paths)
-    if not frontend and _routes_stand(repo_root, config.backend, base, runtime):
+    if not reads_frontend(config, changes) and _routes_stand(repo_root, config.backend, base, runtime):
         return Found()
     if any(path.endswith((*PY_SUFFIXES, *TS_SUFFIXES)) for path in left_out):
         return Found(unchecked="code that was changed when the session started is not in its record")

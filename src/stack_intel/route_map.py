@@ -438,6 +438,7 @@ def scan_frontend(
     propose_wrappers: bool = False,
     set_aside_replaced: bool = False,
     store: fact_store.FactStore = fact_store.NO_STORE,
+    wait: bool = True,
 ) -> FrontendScan | FrontendUnavailable:
     """Run the ``routes`` helper over the frontend, or take the scan ``store`` keeps of the same one (``kept_scan``).
 
@@ -495,7 +496,7 @@ def scan_frontend(
     else:
         from stack_intel import kept_scan
 
-        scan = kept_scan.kept(store, repo_root, request, files, toolchain, read)
+        scan = kept_scan.kept(store, repo_root, request, files, toolchain, read, wait=wait)
     return dataclasses.replace(scan, problems=[*walk_problems, *scan.problems])
 
 

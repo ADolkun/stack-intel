@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -14,9 +15,18 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import hooks, ts_bridge
+from stack_intel import fact_store, hooks, read_ahead, route_map, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
+
+START_READER = read_ahead.start
+
+
+@pytest.fixture(autouse=True)
+def readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No hook here leaves a process behind; the tests of the reader start it themselves."""
+    monkeypatch.setattr(read_ahead, "start", lambda *_, **__: None)
+
 
 CONFIG = """\
 [backend]
@@ -269,32 +279,155 @@ def test_a_comparison_that_cannot_be_made_is_said_once(repo: Path, session: str)
     assert _stop(repo, session) == ""
 
 
+def _cut_stop(repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The reply of a Stop whose comparison runs past the limit."""
+    from stack_intel import hook_calls
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hook_calls, "compare", lambda *_: time.sleep(60))
+        patch.setitem(hooks.GIVE_UP_S, "stop", 4.0)
+        patch.setattr(
+            "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo)}).encode()))
+        )
+        printed = tmp_path / "printed"
+        with printed.open("wb") as out:
+            saved = os.dup(1)
+            os.dup2(out.fileno(), 1)
+            try:
+                hooks._watch(hooks.GIVE_UP_S["stop"], lambda: hooks._serve("stop", experimental=False))
+            finally:
+                os.dup2(saved, 1)
+                os.close(saved)
+    text = printed.read_bytes()
+    return json.loads(text) if text else {}
+
+
 def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rename_route(repo)
+    reply = _cut_stop(repo, session, tmp_path, monkeypatch)
+
+    assert reply["decision"] == "block"
+    assert "docs/api.md:3" in reply["reason"]
+    assert "frontend calls were not checked" in reply["reason"]
+
+
+def test_the_stop_after_a_cut_one_compares_again_and_after_two_no_more(
     repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from stack_intel import hook_calls
 
     _rename_route(repo)
-    monkeypatch.setattr(hook_calls, "compare", lambda *_: time.sleep(60))
-    monkeypatch.setitem(hooks.GIVE_UP_S, "stop", 4.0)
-    monkeypatch.setattr(
-        "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo)}).encode()))
-    )
-    printed = tmp_path / "printed"
-    with printed.open("wb") as out:
-        saved = os.dup(1)
-        os.dup2(out.fileno(), 1)
-        try:
-            hooks._watch(hooks.GIVE_UP_S["stop"], lambda: hooks._serve("stop", experimental=False))
-        finally:
-            os.dup2(saved, 1)
-            os.close(saved)
+    _cut_stop(repo, session, tmp_path, monkeypatch)
+    assert "download.ts:4" in _stop(repo, session)
 
-    reply = json.loads(printed.read_bytes())
-
-    assert reply["decision"] == "block"
-    assert "docs/api.md:3" in reply["reason"]
-    assert "frontend calls were not checked" in reply["reason"]
-    # Said, so the same changes are not waited for again.
+    _edit(repo, MAIN_FILE, '"/api/assets/download"', '"/api/assets/again"')
+    _cut_stop(repo, session, tmp_path, monkeypatch)
+    _cut_stop(repo, session, tmp_path, monkeypatch)
     monkeypatch.setattr(hook_calls, "compare", lambda *_: pytest.fail("compared again"))
     assert _stop(repo, session) == ""
+
+
+def _started(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen[bytes]]:
+    """The readers the hooks start from here on, sharing the store this process reads."""
+    monkeypatch.setattr(fact_store, "default_path", lambda: ts_bridge.cache_dir() / fact_store.FILE_NAME)
+    started: list[subprocess.Popen[bytes]] = []
+
+    def start(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes] | None:
+        reader = START_READER(*args, **kwargs)
+        assert reader is not None
+        started.append(reader)
+        return reader
+
+    monkeypatch.setattr(read_ahead, "start", start)
+    return started
+
+
+def _helper_runs(monkeypatch: pytest.MonkeyPatch, repo: Path) -> list[bool]:
+    """For each scan of the work tree from here on, whether the helper ran for it."""
+    ran: list[bool] = []
+    real = route_map.scan_frontend
+
+    def spy(root: Path, *args: Any, **kwargs: Any) -> Any:
+        scan = real(root, *args, **kwargs)
+        if root == repo:
+            assert isinstance(scan, route_map.FrontendScan)
+            ran.append(bool(scan.timings_ms))
+        return scan
+
+    monkeypatch.setattr(route_map, "scan_frontend", spy)
+    return ran
+
+
+def test_a_session_starts_without_waiting_for_the_reader_which_keeps_the_reading(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _started(monkeypatch)
+    assert _hook(repo, "session-start", "s", source="startup") is None
+    (reader,) = started
+    assert reader.poll() is None
+    assert reader.wait(60) == 0
+    ran = _helper_runs(monkeypatch, repo)
+    _rename_route(repo)
+
+    assert "download.ts:4" in _stop(repo, "s")
+    assert ran == [False]
+
+
+def test_after_a_frontend_edit_stop_takes_the_reading_of_its_reader(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _started(monkeypatch)
+    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
+    _rename_route(repo)
+    ran = _helper_runs(monkeypatch, repo)
+
+    assert "download.ts:4" in _stop(repo, session)
+    assert len(started) == 1
+    assert ran == [False]
+
+
+def _hanging_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A runtime whose helper never answers and has a child of its own, both marked with what this returns."""
+    node = shutil.which("node")
+    assert node is not None
+    mark = f"hangs-{tmp_path.name}-{os.getpid()}"
+    hang = f"'{node}' -e 'setInterval(()=>{{}}, 1000)' {mark}"
+    runtime = tmp_path / "node"
+    runtime.write_text(
+        f'#!/bin/sh\ncase "$*" in *helper.cjs*) {hang} & exec {hang} ;; esac\nexec \'{node}\' "$@"\n', encoding="utf-8"
+    )
+    runtime.chmod(0o755)
+    monkeypatch.setenv(ts_bridge.NODE_ENV, str(runtime))
+    return mark
+
+
+def _marked(mark: str) -> int:
+    listed = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, check=True).stdout
+    return sum(line.endswith(mark) for line in listed.splitlines())
+
+
+def _wait_for(done: Any, seconds: float = 30) -> None:
+    deadline = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+def test_nothing_of_a_reader_is_left_after_its_limit(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mark = _hanging_runtime(tmp_path, monkeypatch)
+    reader = START_READER(repo, backend=True, limit_s=10)
+    assert reader is not None
+    _wait_for(lambda: _marked(mark) == 2)
+    assert os.getpriority(os.PRIO_PROCESS, reader.pid) > os.getpriority(os.PRIO_PROCESS, 0)
+    # One state, one reading: a second reader leaves it to the first.
+    second = START_READER(repo, backend=True)
+    assert second is not None
+    assert second.wait(8) == 0
+    assert _marked(mark) == 2
+
+    assert reader.wait(20) == 0
+    _wait_for(lambda: _marked(mark) == 0, 5)
