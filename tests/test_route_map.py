@@ -17085,6 +17085,19 @@ def _deletes(made: str, head: str) -> str:
     return _sender_client(f"store.delete(url);\n{_REQUEST}", f"{head}\nconst store = {made};")
 
 
+def _sends(body: str, head: str = "") -> str:
+    return _sender_client("return send(url, init);", f"{head}\nfunction send(u, o) {{\n{body}\n}}")
+
+
+def _guarded(guard: str, head: str = "") -> str:
+    return _sender_client(f"if ({guard}) return got.get(url);\n{_REQUEST}", f"import got from 'got';\n{head}")
+
+
+_POSTED = "return fetch(u, { method: 'POST', body: o.body });"
+_BY_METHOD = f"if (o.method === 'POST') {_POSTED}\nreturn fetch(u, o);"
+_WRITES = "const WRITES = new Set(['POST', 'PUT']);"
+
+
 ONE_SENDER = {
     "a-react-effect": _sender_client(
         "const [data, set] = useState();\n"
@@ -17210,6 +17223,98 @@ ONE_SENDER = {
     "an-action-of-what-is-no-form": _sender_client(
         "state.action = url;\nmenu.action = url;\n" + _REQUEST, "const state = {};"
     ),
+    "a-helper-branch-on-the-method": _sends(_BY_METHOD),
+    "a-helper-ternary-on-the-method": _sends(
+        "return o.method === 'POST' ? post(u, o.body) : fetch(u, o);",
+        "const post = (u, b) => fetch(u, { method: 'POST', body: b });",
+    ),
+    "a-class-that-picks-by-the-method": _sender_client(
+        "return client.request(url, init);",
+        "class Client {\n  get(u) { return fetch(u, { method: 'GET' }); }\n"
+        "  request(u, o = {}) { if (!o.method || o.method === 'GET') return this.get(u); return fetch(u, o); }\n}\n"
+        "const client = new Client();",
+    ),
+    "a-helper-xhr-by-the-method": _sends(
+        "if (o.method === 'POST' && o.onprogress) { const x = new XMLHttpRequest(); x.open('POST', u); return x; }\n"
+        "return fetch(u, o);"
+    ),
+    "a-helper-that-returns-early-by-the-method": _sends(f"if (o.method !== 'POST') return fetch(u, o);\n{_POSTED}"),
+    "a-helper-switch-on-the-method": _sends(f"switch (o.method) {{ case 'POST': {_POSTED} }}\nreturn fetch(u, o);"),
+    "a-helper-branch-on-a-taken-method": _sends(
+        f"const {{ method = 'GET' }} = o;\nif (method === 'POST') {_POSTED}\nreturn fetch(u, o);"
+    ),
+    "a-helper-branch-on-a-renamed-method": _sends(
+        f"const {{ method: m }} = o;\nif (m === 'POST') {_POSTED}\nreturn fetch(u, o);"
+    ),
+    "a-helper-branch-on-a-held-method": _sends(
+        f"const kind = (o.method || 'GET').toUpperCase();\nif (kind === 'POST') {_POSTED}\nreturn fetch(u, o);"
+    ),
+    "a-helper-branch-on-a-method-by-its-text": _sends(f"if (o['method'] === 'POST') {_POSTED}\nreturn fetch(u, o);"),
+    "a-helper-branch-that-asks-about-the-init": _sends(
+        "if (isPost(o)) return got.post(u);\nreturn fetch(u, o);",
+        "import got from 'got';\nimport { isPost } from 'kinds';",
+    ),
+    "a-client-guard-of-a-set": _guarded("!WRITES.has(init.method)", _WRITES),
+    "a-client-guard-that-asks-about-the-init": _guarded("isGet(init)", "import { isGet } from 'kinds';"),
+    "a-client-guard-of-a-list-with-no-method": _guarded("['GET', undefined].includes(init.method)"),
+    "a-client-guard-of-a-held-answer": _sender_client(
+        "const read = isGet(init);\nif (read) return got.get(url);\n" + _REQUEST,
+        "import got from 'got';\nimport { isGet } from 'kinds';",
+    ),
+    "a-client-switch-on-a-kind-of-the-method": _sender_client(
+        "switch (kind(init.method)) { case 'read': return got.get(url); }\n" + _REQUEST,
+        "import got from 'got';\nimport { kind } from 'kinds';",
+    ),
+    "a-client-guard-above-a-helper": _sender_client(
+        "if (isGet(init)) return read(url);\n" + _REQUEST,
+        "import got from 'got';\nimport { isGet } from 'kinds';\nconst read = (u) => got.get(u);",
+    ),
+    "analytics-by-a-method": _sender_client(
+        "analytics.track({ url, method: 'fetch' });\n" + _REQUEST, "import analytics from 'analytics';"
+    ),
+    "a-gtag-event": _sender_client("gtag('event', 'share', { url, method: 'copy' });\n" + _REQUEST),
+    "a-message-to-navigate": _sender_client("window.postMessage({ url, method: 'navigate' }, '*');\n" + _REQUEST),
+    "a-signature": _sender_client(
+        "const s = sign({ path: url, method: 'sha256' });\nreturn fetch(url, init);", "import sign from 'sign';"
+    ),
+    "a-preflight-object": _sender_client(
+        "queue.add({ url, method: 'HEAD' });\n" + _REQUEST, "const queue = makeQueue();"
+    ),
+    "defaults-assigned-the-init": _sender_client(
+        "const config = { method: 'get', url };\nObject.assign(config, init);\nreturn axios(config);", _AXIOS_DEFAULT
+    ),
+    "settings-extended-by-the-init": _sender_client(
+        "const s = { url, method: 'GET' };\n$.extend(s, init);\nreturn $.ajax(s);", _JQUERY
+    ),
+    "a-job-given-the-method": _sender_client(
+        "const job = { method: 'GET', url };\nif (init.method) job.method = init.method;\nqueue.add(job);\n" + _REQUEST,
+        "import queue from 'queue';",
+    ),
+    "a-job-assigned-onto": _sender_client(
+        "const job = { method: 'GET', url };\nObject.assign(job, window.extra);\nqueue.add(job);\n" + _REQUEST,
+        "import queue from 'queue';",
+    ),
+    "a-job-extended": _sender_client(
+        "const job = { method: 'GET', url };\n$.extend(job, window.extra);\nqueue.add(job);\n" + _REQUEST,
+        _JQUERY + "\nimport queue from 'queue';",
+    ),
+    "a-job-merged-with-the-init": _sender_client(
+        "const job = { method: 'GET', url };\nmerge(job, init);\nqueue.add(job);\n" + _REQUEST,
+        "import merge from 'merge';\nimport queue from 'queue';",
+    ),
+    "an-assign-of-defaults-and-the-init": _sender_client(
+        "const o = Object.assign({ url, method: 'GET' }, init);\nreturn fetch(url, o);"
+    ),
+    "a-merge-of-defaults-and-the-init": _sender_client(
+        "const o = merge({ method: 'GET', url }, init);\nreturn fetch(url, o);", "import merge from 'merge';"
+    ),
+    "a-merge-of-defaults-and-a-copy-of-the-init": _sender_client(
+        "const o = merge({ method: 'GET', url }, { ...init });\nreturn fetch(url, o);", "import merge from 'merge';"
+    ),
+    "a-helper-merge-of-defaults-and-the-init": _sends(
+        "queue.add(merge({ method: 'GET', url: u }, o));\nreturn fetch(u, o);",
+        "import merge from 'merge';\nimport queue from 'queue';",
+    ),
 }
 
 
@@ -17218,7 +17323,7 @@ def test_a_use_of_the_url_that_spells_no_sender_keeps_the_callers_method(
     scan_tree: Callable[..., Scan], wrapper: str
 ) -> None:
     client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
-    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\n"
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE', body: 'x' });\n"
     tree = {"lib/api.js": wrapper, "lib/stores.js": "export const cacheClient = new Map();\n", "app/use.js": use}
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["GET", "DELETE"], scan.problems
@@ -17307,6 +17412,17 @@ SECOND_SENDER = {
     "an-xhr-beside-the-request": _xhr("XMLHttpRequest"),
     "an-xhr-of-the-window": _xhr("window.XMLHttpRequest"),
     "an-xhr-behind-an-unreadable-base-and-a-path": _xhr("XMLHttpRequest", "`${window.API}/v1${url}`"),
+    "an-xhr-of-a-field": _sender_client(
+        "return client.save(url, init);",
+        "class Client {\n  save(u, o) {\n    if (o.body) { this.x = new XMLHttpRequest();\n"
+        f"      {_MARK}this.x.open('PUT', u); return this.x.send(o.body); }}\n    return fetch(u, o);\n  }}\n}}\n"
+        "const client = new Client();",
+    ),
+    "jquery-post-of-the-window": _beside("window.$.post(url, init.body)"),
+    "a-form-made-by-the-window": _sender_client(
+        "if (init.body) { const f = window.document.createElement('form');\n"
+        f"{_MARK}f.action = url; return f.submit(); }}\n" + _REQUEST
+    ),
     "a-made-form": _sender_client(
         "if (init.body) { const f = document.createElement('form');\n"
         f"{_MARK}f.action = url; return f.submit(); }}\n" + _REQUEST
@@ -17349,6 +17465,25 @@ SECOND_SENDER = {
         f"const u = url.replace(/^\\/+/, '');\nif (init.body) return {_MARK}axios.put(u);\n" + _REQUEST, _AXIOS_DEFAULT
     ),
     "a-verb-of-an-encoded-url": _beside("axios.put(window.API + encodeURI(url))", _AXIOS_DEFAULT),
+    "a-helper-branch-on-the-body": _sends(f"if (o.body) {_MARK}{_POSTED}\nreturn fetch(u, o);"),
+    "a-helper-branch-on-a-held-body": _sends(f"const b = o.body;\nif (b) {_MARK}{_POSTED}\nreturn fetch(u, o);"),
+    "a-helper-retry-on-a-held-answer": _sends(
+        f"const r = fetch(u, {{ method: o.method }});\nif (r.status === 405) {_MARK}{_POSTED}\nreturn r;"
+    ),
+    "a-guard-on-the-url": _beside("WRITES.has(url) && got.put(url)", f"import got from 'got';\n{_WRITES}"),
+    "a-lower-case-method": _beside("queue.add({ url, method: 'put' })", "import queue from 'queue';"),
+    "a-patch-of-a-message": _beside(
+        "worker.postMessage({ url, method: 'Patch' })", "const worker = new Worker('w.js');"
+    ),
+    "an-untouched-job": _sender_client(
+        f"const job = {{ url, method: 'PUT' }};\nif (init.body) return {_MARK}queue.add(job);\n{_REQUEST}",
+        "import queue from 'queue';",
+    ),
+    "a-job-beside-a-merge-of-another": _sender_client(
+        "const o = merge({ a: 1 }, init);\nconst job = { url, method: 'PUT' };\n"
+        f"if (init.body) return {_MARK}queue.add(job);\nreturn fetch(url, o);",
+        "import merge from 'merge';\nimport queue from 'queue';",
+    ),
 }
 # The same of clients with no parameter for an init: `api('/a')`, listed `GET` if nothing is told.
 SECOND_SENDER_WITHOUT_AN_INIT = {

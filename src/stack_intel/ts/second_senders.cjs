@@ -1,6 +1,7 @@
 "use strict";
 // Where a client's URL goes into a sender that is spelled out, besides the requests the scan reads as the client's, with
-// the method written there. Nothing is inferred: any other use of the URL leaves the answer as it is.
+// the method written there. Nothing is inferred: any other use of the URL leaves the answer as it is, and so does a
+// sender that a condition on the method may keep a caller from, where that condition is not read.
 
 const { calledMember, nameText, unwrap, walkNodes } = require("./common.cjs");
 
@@ -12,11 +13,13 @@ const MAKERS = new Set(["create", "extend"]);
 const JQUERY_METHODS = new Map([["post", "POST"], ["get", "GET"], ["getJSON", "GET"], ["ajax", null]]);
 const URL_KEYS = ["url", "uri", "endpoint", "path"];
 const LOG_NAMES = new Set(["trace", "debug", "info", "log", "warn", "error"]);
-const PREFLIGHTS = new Set(["HEAD", "OPTIONS"]);
+const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+const EXTENDS = new Set(["$.extend", "jQuery.extend"]);
 const INSTALLED = /[\\/]node_modules[\\/]/;
 
 // A frame is one function the URL is followed into: the client's, or one of the program it hands the URL to. `url` is
-// its parameter that holds it, `urlAt` that one's place in its arguments.
+// its parameter that holds it, `urlAt` that one's place in its arguments, `inits` the parameters that may hold the
+// init: the client's own, and in a helper every other one.
 class SecondSenders {
   constructor(analyzer) {
     this.a = analyzer;
@@ -28,13 +31,14 @@ class SecondSenders {
     const named = spec.kind === "call" || spec.kind === "method";
     const url = named ? fn.parameters[spec.urlArg] : k;
     if (!url) return [];
-    const client = { spec, property };
-    const frame = { url, urlAt: named ? spec.urlArg : fn.parameters.indexOf(k), inner: false };
+    const client = { spec, property, taken: new Map() };
+    const frame = { url, urlAt: named ? spec.urlArg : fn.parameters.indexOf(k), inner: false, inits: [k] };
     const sets = [];
     for (const node of this.sites(fn)) {
       const found = await this.sentBy(node, frame, client, new Set());
       if (found.length === 0) continue;
       const where = await this.a.reachedWhen(node, fn, k, property);
+      for (const test of where.tests) test.mustRead = await this.readsMethod(test.condition || test.on, frame, property);
       sets.push(...this.a.within({ holders: [], sets: found }, where).sets);
     }
     return sets;
@@ -71,12 +75,20 @@ class SecondSenders {
   }
 
   send(out, at, method) {
-    if (!PREFLIGHTS.has(method)) out.push({ ...this.a.setAt(at, method, false), sender: true });
+    out.push({ ...this.a.setAt(at, method, false), sender: true });
   }
 
   // Whether the frame's URL goes into `expr` as what is sent to, also reshaped or at the end of a longer path.
   async takesUrl(expr, frame, client) {
-    return Boolean(expr) && (await this.a.namesParam(expr, frame.url)) && (await this.a.carriesUrl(expr, new Map(), frame.url, client.spec.basePath, true));
+    if (!expr || !(await this.a.namesParam(expr, frame.url))) return false;
+    // A const reads the same wherever it is named, and a chain of rewrites is slow to read.
+    const e = unwrap(this.ts, expr);
+    const decl = this.ts.isIdentifier(e) && (await this.a.declsOf(e))[0];
+    const key = decl && this.a.isConstDeclaration(decl) ? decl : e;
+    let found = client.taken.get(key);
+    if (!found) client.taken.set(key, (found = new Map()));
+    if (!found.has(frame.url)) found.set(frame.url, await this.a.carriesUrl(e, new Map(), frame.url, client.spec.basePath, true));
+    return found.get(frame.url);
   }
 
   // A function of the program that is handed the URL is read as the client is.
@@ -97,8 +109,51 @@ class SecondSenders {
     const url = fn.parameters[urlAt];
     if (!url || !this.ts.bodyOf(fn) || seen.has(url)) return;
     seen.add(url);
-    const frame = { url, urlAt, inner: true };
-    for (const node of this.sites(fn)) out.push(...(await this.sentBy(node, frame, client, seen)));
+    const frame = { url, urlAt, inner: true, inits: fn.parameters.filter((p) => p !== url) };
+    for (const node of this.sites(fn)) {
+      // No caller's method is followed into a helper, so what a condition on it picks is not counted.
+      if (!(await this.pickedByMethod(node, fn, frame, client.property))) out.push(...(await this.sentBy(node, frame, client, seen)));
+    }
+  }
+
+  async pickedByMethod(node, fn, frame, property) {
+    for (const { condition, clause } of this.a.conditionsAbove(node, fn)) {
+      const tested = clause ? clause.parent.parent.expression : condition;
+      if (tested && (await this.readsMethod(tested, frame, property))) return true;
+    }
+    return false;
+  }
+
+  // Whether `node`, of a condition, reads the method: a member or a name of it, also through a variable that holds what
+  // was read, or, in the condition itself, a call handed the init whole.
+  async readsMethod(node, frame, property, inCondition = true, met = new Set()) {
+    const ts = this.ts;
+    if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && this.a.calleeName(node)?.text === property) return true;
+    if (ts.isIdentifier(node)) {
+      if (node.text === property) return true;
+      const decl = (await this.a.declsOf(node))[0];
+      if (!decl || met.has(decl)) return false;
+      met.add(decl);
+      if (ts.isBindingElement(decl)) return nameText(ts, decl.propertyName || decl.name) === property;
+      return ts.isVariableDeclaration(decl) && Boolean(decl.initializer) && (await this.readsMethod(decl.initializer, frame, property, false, met));
+    }
+    if (inCondition && ts.isCallExpression(node) && (await this.initAmong(node.arguments, frame, property))) return true;
+    const children = [];
+    if (ts.isPropertyAssignment(node)) children.push(node.initializer);
+    // What another member is read of is not itself tested, as the answer `r` of `r.status`.
+    else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && !["toUpperCase", "toLowerCase"].includes(node.name.text)) return node.expression.text === property;
+    else ts.forEachChild(node, (child) => void children.push(child));
+    for (const child of children) if (await this.readsMethod(child, frame, property, inCondition, met)) return true;
+    return false;
+  }
+
+  // Whether the init, or a copy of it, is one of `args`.
+  async initAmong(args, frame, property) {
+    for (const arg of args) {
+      const given = this.ts.isSpreadElement(arg) ? arg.expression : arg;
+      for (const init of frame.inits) if (await this.a.isInit(given, init, property)) return true;
+    }
+    return false;
   }
 
   // `withRetry(postJson, url, init)`: a function of the program handed on beside the URL may be what requests it.
@@ -158,8 +213,9 @@ class SecondSenders {
     // A request the client makes itself is judged where its init is read.
     if (!frame.inner && ((await this.a.requestIn(call)) || (await this.a.packageRequest(call)))) return;
     if (this.isLog(callee, name)) return;
-    if (second && (await this.takesUrl(first, frame, client))) {
-      const method = await this.methodIn(second, client.property);
+    // A method written beside the init is a default that the caller's may replace.
+    if (second && !(await this.initAmong(call.arguments, frame, client.property)) && (await this.takesUrl(first, frame, client))) {
+      const method = await this.methodIn(second, client.property, frame);
       if (method !== undefined) this.send(out, call, method);
     }
     await this.handedObjects(call, frame, client, out);
@@ -174,13 +230,32 @@ class SecondSenders {
   // The method `expr` spells; else undefined.
   async methodAsWritten(expr) {
     const e = await this.a.constValue(expr);
-    return this.ts.isStringLiteralLike(e) ? e.text.toUpperCase() : undefined;
+    const text = this.ts.isStringLiteralLike(e) ? e.text.toUpperCase() : undefined;
+    return METHODS.has(text) ? text : undefined;
+  }
+
+  // The object literal `expr` is or names; else null. A name whose `keys` are written, or that is assigned onto after it
+  // is made, spells none: what it holds when sent is not what stands there.
+  async objectSpelled(expr, keys, frame) {
+    const ts = this.ts;
+    const literal = await this.a.constValue(expr);
+    if (!ts.isObjectLiteralExpression(literal)) return null;
+    const name = unwrap(ts, expr);
+    if (!ts.isIdentifier(name)) return literal;
+    const decl = (await this.a.declsOf(name))[0];
+    for (const key of keys) if (await this.a.memberWrites.findWrite([decl, literal], key)) return null;
+    for (const call of this.a.fileFacts(decl.getSourceFile()).calls) {
+      const [onto, ...rest] = call.arguments;
+      if (!onto || !ts.isIdentifier(onto) || (await this.a.declsOf(onto))[0] !== decl) continue;
+      if (EXTENDS.has(calledMember(ts, call)) || (await this.initAmong(rest, frame, keys[0]))) return null;
+    }
+    return literal;
   }
 
   // The method the object `expr` spells under `property`, with nothing spread over it; else undefined.
-  async methodIn(expr, property) {
-    const literal = await this.a.constValue(expr);
-    if (!this.ts.isObjectLiteralExpression(literal)) return undefined;
+  async methodIn(expr, property, frame) {
+    const literal = await this.objectSpelled(expr, [property], frame);
+    if (!literal) return undefined;
     const found = await this.a.literalProperty(literal, property);
     return found.value && !found.ambiguous ? this.methodAsWritten(found.value) : undefined;
   }
@@ -189,12 +264,15 @@ class SecondSenders {
   async handedObjects(node, frame, client, out) {
     const ts = this.ts;
     const name = this.a.calleeName(unwrap(ts, node.expression))?.text;
-    // What an error holds is not sent, and a text made of an object is a key or a message.
-    if (name?.endsWith("Error") || ts.isThrowStatement(node.parent) || (ts.isCallExpression(node) && calledMember(ts, node) === "JSON.stringify")) return;
+    // What an error holds is not sent, a text made of an object is a key or a message, and what `Object.assign` or a
+    // call handed the init makes may take another method.
+    const made = ts.isCallExpression(node) && calledMember(ts, node);
+    if (name?.endsWith("Error") || ts.isThrowStatement(node.parent) || made === "JSON.stringify" || made === "Object.assign") return;
+    if (await this.initAmong(node.arguments || [], frame, "method")) return;
     for (const arg of node.arguments || []) {
-      const literal = await this.a.constValue(arg);
-      if (!ts.isObjectLiteralExpression(literal)) continue;
-      const method = await this.methodIn(literal, "method");
+      const literal = await this.objectSpelled(arg, ["method"], frame);
+      if (!literal) continue;
+      const method = await this.methodIn(literal, "method", frame);
       if (method === undefined) continue;
       let url = null;
       for (const key of URL_KEYS) url ||= (await this.a.literalProperty(literal, key)).value;
@@ -203,7 +281,8 @@ class SecondSenders {
   }
 
   async isJQuery(receiver) {
-    const e = unwrap(this.ts, receiver);
+    let e = unwrap(this.ts, receiver);
+    if (this.ts.isPropertyAccessExpression(e) && (await this.a.isGlobalObject(e.expression))) e = e.name;
     if (!this.ts.isIdentifier(e)) return false;
     if (e.text === "$" || e.text === "jQuery") return true;
     const own = await this.a.rawDeclOf(e);
@@ -217,8 +296,8 @@ class SecondSenders {
     // `takesUrl` reads the `url` of settings handed as one object.
     if (!JQUERY_METHODS.has(name) || !(await this.takesUrl(first, frame, client))) return;
     let method = JQUERY_METHODS.get(name);
-    const settings = await this.a.constValue(name === "ajax" && second ? second : first);
-    if (ts.isObjectLiteralExpression(settings)) {
+    const settings = await this.objectSpelled(name === "ajax" && second ? second : first, ["method", "type"], frame);
+    if (settings) {
       const named = settings.properties.findLastIndex((p) => p.name && ["method", "type"].includes(nameText(ts, p.name)));
       // What is spread after may give the method, or change it.
       if (settings.properties.findLastIndex((p) => ts.isSpreadAssignment(p)) > named) return;
@@ -279,7 +358,7 @@ class SecondSenders {
     const saysSo = (value) => {
       const e = unwrap(ts, value);
       if (/\bHTMLFormElement\b/.test(value.getText()) || /^(?:window\.)?document\.forms\b/.test(e.getText())) return true;
-      return ts.isCallExpression(e) && calledMember(ts, e) === "document.createElement" && e.arguments[0]?.text === "form";
+      return ts.isCallExpression(e) && /^(?:window\.)?document\.createElement$/.test(e.expression.getText()) && e.arguments[0]?.text === "form";
     };
     if (saysSo(expr)) return true;
     const name = this.a.calleeName(unwrap(ts, expr));

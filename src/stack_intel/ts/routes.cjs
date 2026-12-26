@@ -5097,6 +5097,9 @@ class RoutesAnalyzer {
     const receiver = unwrap(ts, callee.expression);
     const decl = ts.isIdentifier(receiver) && (await this.declsOf(receiver))[0];
     const values = [receiver];
+    // `this.x = new XMLHttpRequest()`, which JavaScript takes as the member's declaration.
+    const member = ofGlobal && ts.isPropertyAccessExpression(receiver) && (await this.declsOf(receiver.name))[0];
+    if (member && ts.isBinaryExpression(member)) values.push(member.right);
     if (decl && ts.isVariableDeclaration(decl)) values.push(...[decl.initializer, ...(await this.assignmentsOf(decl)).map((write) => write.value)].filter(Boolean));
     for (const value of values) {
       const made = unwrap(ts, value);
@@ -7358,9 +7361,12 @@ class RoutesAnalyzer {
     return labels.every((label) => typeof label === "string") ? labels.includes(value) === test.holds : null;
   }
 
-  // Whether one of `tests` keeps `caller` from what stands under it.
+  // Whether one of `tests` keeps `caller` from what stands under it. A `mustRead` one does also where nothing decides it.
   async ruledOut(tests, property, caller) {
-    for (const test of tests) if ((await this.testHolds(test, property, caller)) === false) return true;
+    for (const test of tests) {
+      const holds = await this.testHolds(test, property, caller);
+      if (holds === false || (holds === null && test.mustRead)) return true;
+    }
     return false;
   }
 
