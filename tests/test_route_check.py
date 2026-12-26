@@ -1288,6 +1288,35 @@ def test_the_base_of_a_subfolder_project_resolves_as_the_work_tree_does(
 
 
 @pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("at", "package"),
+    [("apps/one/frontend", "packages/shared"), (".", "packages/shared"), ("apps/one/frontend", "apps/one/shared")],
+    ids=["linked-from-the-project", "linked-from-the-top", "a-package-inside-the-project"],
+)
+def test_a_changed_workspace_config_that_moves_a_call_of_a_subfolder_project_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], at: str, package: str
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(repo, f"{package}/base.json", "{}\n")
+    scope = repo / at / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / "shared").symlink_to(os.path.relpath(repo / package, scope), target_is_directory=True)
+    _put(repo, ".gitignore", "node_modules\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    _put(repo, f"{package}/base.json", SUFFIXES)
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("extended", ["../../config/base.json", "./near.json"], ids=["outside-it", "beside-it"])
 def test_a_config_a_workspace_package_extends_that_moves_a_call_fails(
     repo: Path, capsys: pytest.CaptureFixture[str], extended: str
