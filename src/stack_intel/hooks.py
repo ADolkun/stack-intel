@@ -17,12 +17,12 @@ standard input and prints nothing, or one JSON object the harness reads:
   (``decision: block``), once for each; anything less certain says nothing. A
   session that no ``session-start`` recorded a start for is sent back once
   instead, to run ``doc-check``.
+- ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
+  handler and the frontend call sites of a route path the search names.
 
 A check of ``post-edit`` or ``stop`` that does not finish (its time limit, or an
 error) says so, once per session, with the ``doc-impact`` command that does the
 same check without a limit. The next Stop analyzes the same changes again.
-- ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
-  handler and the frontend call sites of a route path the search names.
 
 Only what the session itself did is reported. Its start is a commit of its own,
 ``HEAD`` with the changed docs, code and definition files as they were then (at
@@ -184,7 +184,7 @@ def _if_cut(session: Session, config: Config, event: str, start: Start | None, *
     """Have the check said unfinished if this run ends without a reply, unless the session was told once
     already. The text is built only then: its launcher costs imports every edit would pay.
     """
-    if start is not None and not session.events("unfinished_told"):
+    if start is not None and not session.events("unfinished_told", every_tree=True):
         launcher = config.agents.launcher if config.agents is not None else None
         _note(
             {
@@ -208,7 +208,8 @@ def _unfinished_reply(note: Mapping[str, Any]) -> dict[str, Any]:
     text = (
         f"stack-intel: the docs check of {'this edit' if post_edit else 'the changes of this session'} did not "
         "finish within the hook's limits, so it says nothing either way. "
-        f"Run `{command}` once your edits are in, and fix what it lists as broken. "
+        f"Run `{command}` once your edits are in, and fix what this session broke or tell the user: "
+        "the list can hold what was broken before. "
         "This is said once: later checks can end the same way."
     )
     if not post_edit:
@@ -229,15 +230,18 @@ def _say_unfinished(notes: int) -> None:
     if not lines or any("decided" in line for line in lines):
         return
     cut = lines[-1]
-    with suppress(OSError):
+    try:
         _append_event(Path(cut["folder"]), cut["tree"], "unfinished_told", value=True)
+    except OSError:
+        # Unrecorded, the note would send every Stop back, without end.
+        return
     _print(_unfinished_reply(cut))
 
 
 def _watch(seconds: float, work: Callable[[], None]) -> None:
     """Run ``work`` in a child process, in a process group of its own, and end that group (SIGTERM,
     then SIGKILL) if it runs past ``seconds`` or this process is sent SIGTERM, SIGHUP or SIGINT. This
-    process never kills itself and prints nothing, so a shell running it has nothing to report.
+    process never kills itself, so a shell running it has no killed process to report.
 
     The group also ends when this process does, SIGKILL included: the child's lifeline thread reads a
     pipe only this process writes to, and kills the group when it closes. A child stuck in one call
@@ -855,24 +859,25 @@ def _made_since(repo: Repo, start: Start) -> dict[str, str] | None:
     return made
 
 
-def session_changes(session: Session, config: Config, start: Start) -> list[FileChange] | None:
+def session_changes(session: Session, config: Config, start: Start) -> list[FileChange]:
     """What the session changed since ``start`` (committed, staged, unstaged and untracked), less every
     change that touches a file the start left out or one past the snapshot's limits now. Only docs, code
-    and definition files are staged; the others are compared by name. Runs inside ``view``. None when
-    git cannot say.
+    and definition files are staged; the others are compared by name. Runs inside ``view``. Raises when
+    git cannot say, so that the check is said unfinished rather than pass for a clean one.
     """
     from stack_intel import git_history
 
+    unsaid = "git could not say what the session changed"
     listed = _worktree_changes(session.root)
     if listed is None:
-        return None
+        raise RuntimeError(unsaid)
     changed, untracked = listed
     staged, past, _ = _select(session.root, config, {*changed, *untracked} - start.out)
     if not _stage(session.root, staged):
-        return None
+        raise RuntimeError(unsaid)
     found = git_history.changed_files(session.root, git_history.Scope("base", start.commit))
     if found is None:
-        return None
+        raise RuntimeError(unsaid)
     out = start.out | past
     return [change for change in found if not out.intersection(change.paths)]
 
@@ -994,7 +999,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         return None
     with view(session):
         changes = session_changes(session, config, start)
-        edited = [change for change in changes or () if rel in change.paths]
+        edited = [change for change in changes if rel in change.paths]
         if not edited:
             return None
         report = _analyze(session.root, config, start, edited)
@@ -1041,8 +1046,6 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         return None
     with view(session):
         changes = session_changes(session, config, start)
-        if changes is None:
-            return None
         digest = _changes_digest(session.root, start, changes)
         done = session.events("stop_digest")
         # The same changes as the last Stop that finished.
@@ -1103,7 +1106,7 @@ def _doc_impact(config: Config, since: str | None = None) -> str:
 
 def _unchecked_reason(config: Config) -> str:
     return (
-        "stack-intel: there is no record of this session's start, so what it changed until now was not checked. "
+        "stack-intel: there is no record of this session's start, so some of what it changed may not have been checked. "
         f"Run `{_launcher(config)} doc-check` to check the docs as they are now, "
         "and fix what this session broke or tell the user."
     )

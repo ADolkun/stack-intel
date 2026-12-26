@@ -1461,6 +1461,77 @@ def test_a_check_that_fails_is_said_unfinished_once_a_session(
     assert said[1] == ""
 
 
+def _hook(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], event: str, **tool_input: str
+) -> list[dict[str, Any]]:
+    """What ``stack-intel hook event`` prints, one object a line, through the process that watches the run."""
+    name = {"stop": "Stop", "post-edit": "PostToolUse"}[event]
+    payload = _payload(repo, name, tool_input=tool_input or {"file_path": str(repo / "backend/svc/models.py")})
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+    assert cli.main(["hook", event]) == 0
+    return [json.loads(line) for line in capfd.readouterr().out.splitlines()]
+
+
+def _fail_the_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(hooks, "_analyze", broken)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_check_that_finishes_prints_its_reply_alone(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], event: str
+) -> None:
+    start(repo)
+    _put(repo, "backend/svc/models.py", MODELS + "\n")
+    assert _hook(repo, monkeypatch, capfd, event) == []
+    _remove_render_page(repo)
+    (reply,) = _hook(repo, monkeypatch, capfd, event)
+    assert "did not finish" not in json.dumps(reply)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_copilot_reads_the_unfinished_note_at_the_top_level(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    _fail_the_analysis(monkeypatch)
+    (reply,) = _hook(repo, monkeypatch, capfd, "post-edit", path=str(repo / "backend/svc/models.py"))
+    assert "did not finish" in reply["additionalContext"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_git_that_cannot_say_what_changed_is_not_taken_for_a_clean_check(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    monkeypatch.setattr(hooks, "_worktree_changes", lambda root: None)
+    (reply,) = _hook(repo, monkeypatch, capfd, "stop")
+    assert "did not finish" in reply["reason"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fork")
+def test_a_note_that_cannot_be_recorded_does_not_send_every_stop_back(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    _fail_the_analysis(monkeypatch)
+    events = _session(repo).folder / "events.jsonl"
+    events.unlink(missing_ok=True)
+    events.mkdir()
+    assert _hook(repo, monkeypatch, capfd, "stop") == []
+
+
+def test_the_unfinished_note_of_a_start_without_a_commit_names_doc_check() -> None:
+    reply = hooks._unfinished_reply({"event": "stop", "copilot": False, "since": None, "launcher": None})
+    assert "stack-intel doc-check`" in reply["reason"]
+
+
 def test_a_block_that_was_never_printed_is_not_recorded(repo: Path) -> None:
     def broken_pipe(out: dict[str, Any]) -> None:
         raise BrokenPipeError
