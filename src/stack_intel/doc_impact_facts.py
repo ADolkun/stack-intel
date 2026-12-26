@@ -212,6 +212,16 @@ def _call_route(call: ast.Call) -> str | None:
     return path if path is not None and path.startswith("/") else None
 
 
+def _path_constant(node: ast.Assign | ast.AnnAssign) -> str | None:
+    """A URL path assigned to a name, which a route or a prefix may be declared by (``@app.get(ME)``). Only a
+    mention the base served and nothing serves now is listed for it, so a file path held this way says nothing.
+    """
+    value = node.value
+    if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value.startswith("/"):
+        return value.value
+    return None
+
+
 def _decode_python(data: bytes) -> str | None:
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
@@ -267,6 +277,10 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             nodes[(node.lineno, node.col_offset)] = node
             routes.update(path for _, path in _decorator_routes(node))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            path = _path_constant(node)
+            if path is not None:
+                routes[path] += 1
     lines = split_source_lines(text)
     out = []
     for symbol in index_python_module(tree, text):

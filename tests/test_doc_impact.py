@@ -3424,3 +3424,44 @@ def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Ru
     code, out, err = run("--base", "HEAD")
     assert code == 0, err
     assert not [line for line in _lines(out) if "broken" in line], out
+
+
+_CONSTANT_PATHS = {
+    "a module constant": (
+        'ME = "/api/me"\n\n\n@app.get(ME)\ndef me():\n    return 1\n',
+        "GET /api/me",
+    ),
+    "a prefix on a settings class": (
+        (
+            'class Settings:\n    prefix: str = "/api/v1"\n\n\nrouter = APIRouter(prefix=Settings.prefix)\n\n\n'
+            '@router.get("/users")\ndef users():\n    return 1\n\n\napp.include_router(router)\n'
+        ),
+        "GET /api/v1/users",
+    ),
+}
+
+
+@pytest.mark.parametrize("form", _CONSTANT_PATHS)
+def test_a_route_whose_path_constant_changed_is_broken(repo: Path, run: Run, form: str) -> None:
+    source, mention = _CONSTANT_PATHS[form]
+    main = "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\n" + source
+    _put(repo, "backend/svc/main.py", main)
+    _put(repo, "docs/api.md", f"# API\n\nCall `{mention}`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", main.replace('"/api/', '"/api/new/'))
+
+    code, out, _ = run("--fail-on-broken")
+
+    assert code == 1
+    assert [line.split(" (")[0] for line in _lines(out)] == [f"docs/api.md:3: broken: {mention}"]
+
+
+def test_a_path_constant_that_only_moved_is_not_broken(repo: Path, run: Run) -> None:
+    main = 'from fastapi import FastAPI\n\napp = FastAPI()\nME = "/api/me"\n\n\n@app.get(ME)\ndef me():\n    return 1\n'
+    _put(repo, "backend/svc/main.py", main)
+    _put(repo, "docs/api.md", "# API\n\nCall `GET /api/me`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/paths.py", 'ME = "/api/me"\n')
+    _put(repo, "backend/svc/main.py", main.replace('ME = "/api/me"\n', "from svc.paths import ME\n"))
+
+    assert run("--fail-on-broken") == (0, "", "")
