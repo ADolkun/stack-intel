@@ -18,7 +18,16 @@ from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, earlier_release, flat, scratch_repo, snapshot
 from markdown_it import MarkdownIt
 
-from stack_intel import agent_json, launcher, repo_init, repo_wiring, template_snapshots, ts_bridge, wiring_json
+from stack_intel import (
+    agent_json,
+    doc_sync,
+    launcher,
+    repo_init,
+    repo_wiring,
+    template_snapshots,
+    ts_bridge,
+    wiring_json,
+)
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
@@ -1584,8 +1593,9 @@ BLOCK = "<!-- stack-intel:begin agents -->\n<!-- stack-intel:end agents -->\n"
         {"CLAUDE.md": HAND_ROUTING + "\n@AGENTS.md\n", "AGENTS.md": "# Notes\n"},
         {"CLAUDE.md": "@docs/routing.md\n", "docs/routing.md": HAND_ROUTING},
         {"CLAUDE.md": "# C\n", ".claude/rules/tools.md": HAND_ROUTING},
+        {"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "@docs/routing.md\n", "docs/routing.md": HAND_ROUTING},
     ],
-    ids=["agents", "question-mark", "claude-that-imports-agents", "imported-file", "rule"],
+    ids=["agents", "question-mark", "claude-that-imports-agents", "imported-file", "rule", "import-of-an-import"],
 )
 def test_a_hand_written_routing_section_gets_no_second_one(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
@@ -1622,6 +1632,29 @@ def test_a_handed_over_section_becomes_the_only_block(
     both = read(repo, "AGENTS.md") + read(repo, "CLAUDE.md")
     assert both.count("stack-intel:begin agents") == 1
     assert both.count("## Which tool answers what") == 1
+
+
+def test_an_unclosed_block_in_an_imported_file_is_not_called_the_users_section(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = "<!-- stack-intel:begin agents -->\n## Which tool answers what\n\n@AGENTS.md\n"
+    repo = repo_with(tmp_path, {"CLAUDE.md": broken, "AGENTS.md": "# A\n"})
+    init(repo, "--yes")
+    assert "already says" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("held", [".claude/CLAUDE.md", ".claude/rules/tools.md"])
+def test_doc_sync_suggests_no_markers_beside_a_hand_written_section(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": "# A\n", held: HAND_ROUTING})
+    set_up_twice(repo, capsys, "--yes")
+    (repo / ".stack-intel/agent-card.md").write_text("stale\n", encoding="utf-8")
+    config = parse_config(read(repo, CONFIG_REL), CONFIG_REL, repo / CONFIG_REL)
+    doc_sync.sync(repo, config, [], check=False, out=sys.stdout, err=sys.stderr)
+    said = capsys.readouterr()
+    assert "agent-card.md" in said.out + said.err
+    assert "has no agents region" not in said.err
 
 
 def test_an_unclosed_block_still_stops_init(

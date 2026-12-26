@@ -133,13 +133,7 @@ def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
 
 
 def _claude_loads(setup: Setup, claude: Sequence[str]) -> list[str]:
-    """The Claude files, what they import and the rules without ``paths``."""
-    imported = [
-        target
-        for rel in claude
-        if (text := setup.text(rel)) is not None
-        for target in agent_imports.claude_imports(rel, text)
-    ]
+    """The Claude files and the rules without ``paths``, with what they import."""
     rules = [
         rel
         for rel in setup.files.files
@@ -148,7 +142,15 @@ def _claude_loads(setup: Setup, claude: Sequence[str]) -> list[str]:
         and (text := setup.text(rel)) is not None
         and _loaded_always(text)
     ]
-    return list(dict.fromkeys((*claude, *imported, *sorted(rules))))
+    return _with_imports(setup, (*claude, *sorted(rules)))
+
+
+def _with_imports(setup: Setup, files: Sequence[str]) -> list[str]:
+    loaded = list(dict.fromkeys(files))
+    for rel in loaded:  # grows while it is read, so an import of an import is followed
+        if _seen(setup, rel) and (text := setup.text(rel)) is not None:
+            loaded += [target for target in agent_imports.claude_imports(rel, text) if target not in loaded]
+    return loaded
 
 
 def _loaded_always(rule: str) -> bool:
@@ -200,7 +202,7 @@ def _hand_written_routing(setup: Setup) -> bool:
     """
     claude = [rel for rel in CLAUDE_FILES if _seen(setup, rel)]
     own: dict[str, tuple[str, int]] = {}
-    for rel in (AGENTS_REL, *_claude_loads(setup, claude)):
+    for rel in _with_imports(setup, (AGENTS_REL, *_claude_loads(setup, claude))):
         if (
             _seen(setup, rel)
             and (text := setup.text(rel)) is not None
@@ -228,7 +230,7 @@ def _hand_written_routing(setup: Setup) -> bool:
             f"{where} already {says} which tool answers what, so init adds no second section.{also}",
             after=(
                 f"To have stack-intel keep this section instead, replace all of it{each}, heading included, with "
-                f"`{begin}` and `{end}` on lines of their own, {'delete the other, ' if each else ''}then run "
+                f"`{begin}` and `{end}` on lines of their own, {'remove the others, ' if each else ''}then run "
                 "init again."
             ),
         )
