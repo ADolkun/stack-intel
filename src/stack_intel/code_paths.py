@@ -155,9 +155,11 @@ def keep_descriptors_from_children() -> None:
                 os.set_inheritable(int(name), False)  # noqa: FBT003 -- os takes it by position only
 
 
-_TEST_DIR_SEGMENTS = frozenset({"__tests__", "__mocks__", "test", "tests", "e2e"})
+TEST_DIR_SEGMENTS = frozenset({"__tests__", "__mocks__", "test", "tests", "e2e"})
+# Also read by the route scan helper, so it stays a pattern JavaScript reads alike.
+TS_TEST_FILE_RE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
 _TEST_FILE_RES = (
-    re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$"),
+    TS_TEST_FILE_RE,
     re.compile(r"^test_.*\.py$"),
     re.compile(r"_test\.py$"),
 )
@@ -395,7 +397,7 @@ def is_test_path(rel: str) -> bool:
     ``test_*.py``, ``*_test.py`` or ``conftest.py``.
     """
     parts = rel.replace("\\", "/").split("/")
-    if any(part in _TEST_DIR_SEGMENTS for part in parts[:-1]):
+    if any(part in TEST_DIR_SEGMENTS for part in parts[:-1]):
         return True
     name = parts[-1]
     return name == "conftest.py" or any(rx.search(name) for rx in _TEST_FILE_RES)

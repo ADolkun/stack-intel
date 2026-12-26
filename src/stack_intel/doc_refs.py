@@ -1758,6 +1758,7 @@ class _Run:
             config_findings=tuple(config_findings),
             routes=self.ctx.routes,
             route_limitations=route_limitations,
+            route_diagnostics=self.route_diagnostics,
             symbols=self.ctx.symbols,
             problems=tuple(problems),
             config=self.config,

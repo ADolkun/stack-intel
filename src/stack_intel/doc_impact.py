@@ -432,14 +432,51 @@ def _route_terms(fragments: Iterable[str]) -> set[str]:
 
 
 def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
-    """The base definitions the change redeclared or removed that serve a route whose path, a parameter
-    alone, gives no segment to tell it by: a doc writes such a route with a prefix declared elsewhere.
+    """The base definitions the change redeclared or removed that serve a route whose path gives no segment
+    to tell it by (a parameter alone, short words, a constant): the mounted path holds what a doc writes.
     """
     now = {(file, d.key): d.decorators for file, definitions in delta.head.items() for d in definitions}
     before = [
         d for file, definitions in delta.base.items() for d in definitions if now.get((file, d.key)) != d.decorators
     ]
-    return [d for d in (*before, *delta.removed) if any(not _route_terms((path,)) for _, path in d.routes)]
+    return [
+        d
+        for d in (*before, *delta.removed)
+        if _route_count(d) > len(d.routes) or any(not _route_terms((path,)) for _, path in d.routes)
+    ]
+
+
+def _redeclares_route(delta: CodeDelta) -> bool:
+    """Whether a route path was removed, or the decorators of a route handler changed."""
+    # `_unnamed_routes` holds a handler that left its file, which `delta.removed` leaves out as moved.
+    if delta.fragments or _unnamed_routes(delta) or any(_route_count(d) for d in delta.removed):
+        return True
+    for file, definitions in delta.head.items():
+        before: dict[tuple[str | None, str], Definition] = {}
+        for definition in delta.base.get(file, ()):
+            before.setdefault(definition.key, definition)
+        if any(
+            d.key in before
+            and before[d.key].decorators != d.decorators
+            and (_route_count(before[d.key]) or _route_count(d))
+            for d in definitions
+        ):
+            return True
+    return False
+
+
+def _route_mention_patterns() -> tuple[tuple[str, bool], ...]:
+    """``(pattern, ignore case)``: a doc with a route mention holds one of them on some line. A method and a
+    path, a code span opening with a path, or an upper-case method that markup, a link or a line break parts
+    from its path.
+    """
+    from stack_intel.doc_rules import ROUTE_METHODS
+
+    plain = "|".join(ROUTE_METHODS)
+    return (
+        (rf"({plain})[[:blank:]]+(\.\.\.|…)?/|`[[:blank:]]*(\.\.\.|…)?/", True),
+        (rf"({plain}|WEBSOCKET)[^[:alnum:]]*(/|$)", False),
+    )
 
 
 def _may_declare_route(path: Path) -> bool:
@@ -597,12 +634,23 @@ class _Analysis:
         self, changed_docs: list[str], delta: CodeDelta, changed: list[Definition], changes: list[FileChange]
     ) -> list[str]:
         words, literals = self._terms(delta, changed, changes)
+        # A redeclared route can break a mention in a doc told only by a name; a changed name alone cannot.
+        handlers = {d.name for d in changed} - words if self.broken_only and _redeclares_route(delta) else set()
         found = set(changed_docs)
-        if not words and not literals:
+        if not words and not literals and not handlers:
             return sorted(found)
         every = self._scope_docs()
-        if len(words) + len(literals) > _MAX_TERMS:
+        if len(words) + len(literals) + len(handlers) > _MAX_TERMS:
             return sorted(found | set(every))
+        if handlers:
+            naming = self._grep(sorted(handlers), every, whole_words=True)
+            if naming is None:
+                return sorted(found | set(every))
+            for pattern, ignore_case in _route_mention_patterns():
+                routed = self._grep([pattern], sorted(naming), regex=True, ignore_case=ignore_case)
+                if routed is None:
+                    return sorted(found | set(every))
+                found |= routed
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
                 matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words=whole_words)
@@ -611,10 +659,21 @@ class _Analysis:
                 found |= matched
         return sorted(found)
 
-    def _grep(self, terms: Sequence[str], docs: Sequence[str], *, whole_words: bool) -> set[str] | None:
+    def _grep(
+        self,
+        terms: Sequence[str],
+        docs: Sequence[str],
+        *,
+        whole_words: bool = False,
+        regex: bool = False,
+        ignore_case: bool = False,
+    ) -> set[str] | None:
         if not terms or not docs:
             return set()
-        argv = ["--literal-pathspecs", "grep", "--no-color", "-l", "-z", "-F", "-I", "--untracked"]
+        syntax = ["-E" if regex else "-F", *(["-i"] if ignore_case else [])]
+        # `docs` is listed already: `--untracked` alone would drop a tracked one that .gitignore also matches.
+        argv = ["--literal-pathspecs", "grep", "--no-color", "-l", "-z", *syntax, "-I", "--untracked"]
+        argv.append("--no-exclude-standard")
         if whole_words:
             argv.append("-w")
         for term in terms:
@@ -669,7 +728,8 @@ class _Analysis:
         self, candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
     ) -> bool:
         """Whether ``_Classifier._impact`` can find a route reference ``broken``, so a report of broken
-        impacts alone needs the routes. A failing route mention is broken in three ways only: a route path
+        impacts alone needs the routes. A failing route mention is broken in three ways (and by
+        ``_lost_under_gap``, which this misses: #521): a route path
         the change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
         (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
         When none can hold, leaving the route references out of the head report lists the same impacts.
@@ -804,6 +864,7 @@ class _Classifier:
     pending: list[Impact] = field(init=False)
     _blobs: dict[str, str | None] = field(init=False)
     _doc_lines: dict[str, list[str] | None] = field(init=False)
+    _left_alone: dict[str, Sequence[Definition]] = field(init=False)
     _types: dict[str, str | None] = field(init=False)
     _routes: tuple[_BaseRow, ...] | None = field(init=False)
     _base_gaps: frozenset[tuple[object, ...]] = field(init=False)
@@ -819,6 +880,7 @@ class _Classifier:
         self.pending = []
         self._blobs = {}
         self._doc_lines = {}
+        self._left_alone = {}
         self._types = {}
         self._types_asked: set[str] = set()
         self._routes = None
@@ -912,6 +974,12 @@ class _Classifier:
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
         if not ref.broken:
+            from stack_intel.doc_rules import is_dunder
+
+            # A doc's bare `__init__` means the idea or the package file, not one class's method.
+            target = ref.target or ""
+            if ref.kind == "symbol" and "." not in target and is_dunder(target):
+                return None
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)
@@ -1099,17 +1167,8 @@ class _Classifier:
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
-        from stack_intel.doc_rules import STAGE as DOCS_STAGE
-
         report = self.result.report
-        # What a doc could not be read for hides no route.
-        apart = {*route_judgement.FRONTEND_STAGES, DOCS_STAGE}
-        found = (
-            {"kind": p.kind, "file": p.file, "line": p.line, "message": p.message}
-            for p in report.problems
-            if p.category is not None and p.stage not in apart
-        )
-        return [gap for gap in (*report.route_limitations, *found) if problems.may_hide_routes(gap)]
+        return [gap for gap in (*report.route_limitations, *report.route_diagnostics) if problems.may_hide_routes(gap)]
 
     @functools.cached_property
     def _since_base(self) -> list[FileChange]:
@@ -1515,8 +1574,10 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
-                if before is None and not any(d.key == definition.key for ds in self.delta.base.values() for d in ds):
+                if before is None and not self._key_at_base(definition):
                     if ref.kind == "symbol":
+                        if self._meant_an_older(ref, definition.name):
+                            continue
                         return f"added in {where}"
                     # A handler that was only renamed says nothing of the others the mention points at.
                     if (cause := self._new_handler(definition, where)) is not None:
@@ -1530,6 +1591,39 @@ class _Classifier:
                 if before.method_free != definition.method_free:
                     return f"route declaration changed in {where}"
         return None
+
+    def _key_at_base(self, definition: Definition) -> bool:
+        return any(d.key == definition.key for ds in self.delta.base.values() for d in ds)
+
+    def _meant_an_older(self, ref: Reference, name: str) -> bool:
+        """Whether the mention already meant a definition that is still there, so a new one of its name is
+        not what it was written about. One of that name that left its file may be what it meant: then it did not.
+        """
+        # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
+        for file, definitions in self.delta.base.items():
+            kept = {d.key for d in self.delta.head.get(file, ())}
+            if any(d.name == name and d.key not in kept for d in definitions):
+                return False
+        return any(self._defined_at_base(loc, name) for loc in ref.defined_in)
+
+    def _defined_at_base(self, loc: str, name: str) -> bool:
+        """True only where it can be proved: a compared file's own, or one in a Python file the change left
+        alone. Neither holds a definition inside a function body.
+        """
+        from stack_intel.doc_impact_facts import python_file
+
+        file, _, number = loc.rpartition(":")
+        if not number.isdigit():
+            return False
+        if file in self.delta.head:
+            kept = {d.key for d in self.delta.base.get(file, ())}
+            return any(d.line == int(number) and d.name == name and d.key in kept for d in self.delta.head[file])
+        if not file.endswith(".py") or file in self.touched_files:
+            return False
+        if file not in self._left_alone:
+            text = self._blob(file)
+            self._left_alone[file] = () if text is None else python_file(file, text.encode()).definitions or ()
+        return any(d.line == int(number) and d.name == name for d in self._left_alone[file])
 
     def _new_handler(self, definition: Definition, where: str) -> str | None:
         """What a handler of a name its file did not have means for a route it serves. It can replace only

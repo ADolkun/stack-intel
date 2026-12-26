@@ -365,12 +365,14 @@ def check_lines(
     verbose: bool,
     scratch: str = "",
     unread: Sequence[str] = (),
+    unwritten: bool = False,
 ) -> list[str]:
     """The ``Docs check`` line, its first findings and, when the check is incomplete, why. ``proposed``: the
     check read the config the run would write, not the one in the repository, from the file ``scratch``.
-    ``unread``: planned files the check could not read because they are not written yet.
+    ``unread``: planned files the check could not read because they are not written yet. ``unwritten``: the
+    repository has no config yet, so nothing is to be added to it before init writes one.
     """
-    from stack_intel import doc_check, doc_presenters
+    from stack_intel import doc_check, doc_presenters, doc_records
 
     label = "Docs check, against the config init would write" if proposed else "Docs check"
     if isinstance(checked, doc_check.CannotRun):
@@ -408,6 +410,12 @@ def check_lines(
     lines += [f"  {line}" for line in findings[:FINDINGS_SHOWN]]
     if problems > FINDINGS_SHOWN:
         lines.append(f"  … and {problems - FINDINGS_SHOWN} more.")
+    if checked.records:
+        counted, _, *block = checked.records
+        where = f"add at the end of {CONFIG_REL}"
+        if unwritten:
+            where = f"once init has written {CONFIG_REL}, add at its end"
+        lines += item_lines(Item(printable(f"{counted} {doc_records.advice(where)}"), block=tuple(block)), 2, "  ")
     incomplete = notes[: 1 + len(result.diagnostics)] if not result.complete else []
     limitations = notes[len(incomplete) :]
     lines += _notes_lines(incomplete, scratch)

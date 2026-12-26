@@ -342,6 +342,50 @@ def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) 
     assert _lines(out) == ["docs/other.md:3: changed: `render_list()` (added in backend/svc/models.py:18)"]
 
 
+@pytest.mark.parametrize(
+    ("mention", "listed"),
+    [
+        ("`__init__`", False),
+        ("`__init__()`", False),
+        ("`Printer.__init__`", True),
+    ],
+)
+def test_a_dunder_with_no_class_before_it_is_not_one_classs_method(
+    repo: Path, run: Run, mention: str, *, listed: bool
+) -> None:
+    _put(repo, "backend/svc/run.py", "class Printer:\n    def __init__(self) -> None:\n        self.a = 1\n")
+    _put(repo, "docs/other.md", f"# Other\n\nEach folder has an {mention} that only re-exports.\n")
+    _commit(repo, "a mention of the idea")
+    _put(
+        repo, "backend/svc/run.py", "class Printer:\n    def __init__(self, b: int = 0) -> None:\n        self.a = b\n"
+    )
+    _, out, _ = run()
+    assert any(line.startswith("docs/other.md:3: changed:") for line in _lines(out)) == listed
+
+
+def test_a_dunder_of_a_class_named_through_its_main_module_is_listed(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/__main__.py", "class Runner:\n    def __init__(self) -> None:\n        self.a = 1\n")
+    _put(repo, "docs/other.md", "# Other\n\nCall `__main__.Runner.__init__` first.\n")
+    _commit(repo, "a qualified mention")
+    _put(
+        repo,
+        "backend/svc/__main__.py",
+        "class Runner:\n    def __init__(self, b: int = 0) -> None:\n        self.a = b\n",
+    )
+    _, out, _ = run()
+
+    assert any(line.startswith("docs/other.md:3: changed:") for line in _lines(out)), out
+
+
+def test_a_removed_dunder_does_not_list_the_bare_name(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/run.py", "class Printer:\n    def __call__(self) -> None:\n        self.a = 1\n")
+    _put(repo, "docs/other.md", "# Other\n\nEvery handler may define `__call__`.\n")
+    _commit(repo, "a mention of the idea")
+    _put(repo, "backend/svc/run.py", "class Printer:\n    a = 1\n")
+
+    assert run() == (0, "", "")
+
+
 def test_a_mention_moved_to_a_new_doc_is_listed_when_what_it_names_changed(repo: Path, run: Run) -> None:
     moved = "Call `render_page()` with a.\n"
     _put(repo, "docs/other.md", "# Other\n\n" + moved)
@@ -807,6 +851,19 @@ def test_a_doc_that_could_not_be_read_hides_no_route(repo: Path, run: Run, monke
     _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n\nSee [`gone()`](missing-page).\n")
     _commit(repo)
     _put(repo, "backend/svc/auth.py", GONE)
+    _, out, _ = run()
+
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)), out
+
+
+def test_a_file_outside_the_backend_that_could_not_be_read_hides_no_route(repo: Path, run: Run) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "web/api.py", "")
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n\n`Printer.save` stores it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", RENAMED)
+    (repo / "web/api.py").chmod(0)
     _, out, _ = run()
 
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)), out
@@ -2467,8 +2524,6 @@ FACTORY = {"outer": "def Places():", "tail": "\n    Places()\n", "prefix": ""}
 CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
 
 
-# The hooks' broken-only report misses some of these: #458.
-@pytest.mark.parametrize("head_report", ["scoped", "whole", "focused"], indirect=True)
 @pytest.mark.parametrize(
     ("shape", "before", "after", "listed"),
     [
@@ -2477,6 +2532,8 @@ CLASS = {"outer": "class Places:", "tail": "", "prefix": 'prefix="/v1"'}
         pytest.param(
             CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "ME", "method": "put"}, ["3"], id="constant-path"
         ),
+        pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/you"'}, ["3"], id="short-path-moved"),
+        pytest.param(CLASS | {"prefix": ""}, {"path": "ME"}, {"path": "YOU"}, ["3"], id="constant-path-moved"),
         pytest.param(CLASS, {"path": '"/me"'}, {"path": '"/me"', "outer": "class Places(object):"}, ["1"], id="outer"),
     ],
 )
@@ -2490,6 +2547,129 @@ def test_a_first_member_s_route_change_still_opens_the_docs_of_its_path(
     _, out, _ = run()
     found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
     assert found == listed, out
+
+
+@pytest.mark.parametrize(
+    ("path", "written"),
+    [('"/"', "/"), ('"/{id}"', "/{id}"), ('"/api/me"', "/me"), ('"/a{id}"', "/a1")],
+)
+def test_a_redeclared_route_opens_a_doc_by_its_handler(repo: Path, run: Run, path: str, written: str) -> None:
+    text = "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}({})\ndef me():\n    return 1\n"
+    _put(repo, "backend/svc/main.py", text.format("get", path))
+    _put(repo, "docs/me.md", f"`me` serves the caller.\n\n`GET {written}` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("put", path))
+    _, out, _ = run()
+    found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
+    assert found == ["3"], out
+
+
+@pytest.mark.parametrize("head_report", ["broken"], indirect=True)
+@pytest.mark.parametrize(
+    ("decorated", "method", "opened"),
+    [
+        pytest.param("@cache", "get", [], id="unrelated-decorator"),
+        pytest.param("", "put", ["docs/route.md"], id="route-changed"),
+    ],
+)
+def test_the_hooks_open_by_handler_name_only_docs_a_route_change_can_break(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, decorated: str, method: str, opened: list[str]
+) -> None:
+    text = "from functools import cache\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}('/me')\ndef me():\n    return 1\n\n\n{}\ndef create():\n    return 2\n"
+    _put(repo, "backend/svc/main.py", text.format("get", ""))
+    _put(repo, "docs/route.md", "`me` serves the caller.\n\n`GET /api/x` is another.\n")
+    _put(repo, "docs/words.md", "Tell me how to create one.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format(method, decorated))
+    found: list[str] = []
+    candidates = doc_impact._Analysis._candidates
+
+    def spy(self: Any, *args: Any) -> list[str]:
+        out = candidates(self, *args)
+        if self.broken_only:
+            found.extend(doc for doc in out if doc in ("docs/route.md", "docs/words.md"))
+        return out
+
+    monkeypatch.setattr(doc_impact._Analysis, "_candidates", spy)
+    run("--fail-on-broken")
+    assert found == opened
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "**GET** /v1/me",
+        "GET [/v1/me](x.md)",
+        "**GET** [/v1/me](x.md)",
+        "GET **/v1/me**",
+        "GET */v1/me*",
+        "`GET\n/v1/me`",
+        "`  /v1/me  ` with `GET /v1/me`",
+        "get `GET /v1/me`",
+    ],
+)
+def test_the_hooks_open_every_form_of_a_route_mention(repo: Path, run: Run, written: str) -> None:
+    text = "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}('/v1/me')\ndef me():\n    return 1\n"
+    _put(repo, "backend/svc/main.py", text.format("get"))
+    _put(repo, "docs/x.md", "# X\n")
+    _put(repo, "docs/me.md", f"`me` serves the caller.\n\n{written} reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("put"))
+    _, out, _ = run()
+    assert any("docs/me.md:3: broken" in line for line in _lines(out)), out
+
+
+SERVED = (
+    'from fastapi import FastAPI\n\napp = FastAPI()\nP = "/api/me"\n\n\n'
+    "class Places:\n    @app.get(P)\n    def home(self):\n        return 1\n\n\ndef other():\n    return 2\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("named", "after"),
+    [
+        pytest.param("Places", SERVED.replace("app.get", "app.put").replace("home", "start"), id="renamed"),
+        pytest.param(
+            "other",
+            SERVED.replace("    @app.get(P)\n    def home(self):\n        return 1\n", "    pass\n").replace(
+                "def other():", "def other(limit=1):"
+            ),
+            id="deleted",
+        ),
+    ],
+)
+def test_a_constant_path_handler_that_is_gone_opens_docs_by_name(repo: Path, run: Run, named: str, after: str) -> None:
+    _put(repo, "backend/svc/main.py", SERVED)
+    _put(repo, "docs/me.md", f"`{named}` is here.\n\n`GET /me` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", after)
+    _, out, _ = run()
+    assert any("docs/me.md:3: broken" in line for line in _lines(out)), out
+
+
+def test_a_tracked_doc_that_gitignore_matches_is_still_opened(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/gone.py", "def vanishing_rule():\n    return 1\n")
+    _put(repo, "docs/kept/rules.md", "See `backend/svc/gone.py`.\n")
+    _commit(repo)
+    _put(repo, ".gitignore", "docs/kept/\n")
+    _commit(repo)
+    (repo / "backend/svc/gone.py").unlink()
+    _, out, _ = run()
+    assert any("docs/kept/rules.md:1:" in line for line in _lines(out)), out
+
+
+def test_a_root_handler_moved_to_another_file_with_a_new_method_opens_docs_by_name(repo: Path, run: Run) -> None:
+    head = "from fastapi import FastAPI\nfrom svc.pages import router\n\napp = FastAPI()\napp.include_router(router)\n"
+    handler = "\n\n@{}('/')\ndef home():\n    return 1\n"
+    pages = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
+    _put(repo, "backend/svc/main.py", head + handler.format("app.get"))
+    _put(repo, "backend/svc/pages.py", pages)
+    _put(repo, "docs/home.md", "`home` is the start.\n\n`GET /` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", head)
+    _put(repo, "backend/svc/pages.py", pages + handler.format("router.post"))
+    _, out, _ = run()
+    assert any("docs/home.md:3: broken" in line for line in _lines(out)), out
 
 
 def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
@@ -2861,3 +3041,65 @@ def test_the_fix_of_a_staged_change_says_only_what_git_shows(
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     out = capsys.readouterr().out
     assert fix in out, out
+
+
+KEPT = "class Ref:\n    line: int = 0\n\n    def read(self):\n        return self.line\n"
+ADDED = "\n\nclass Row:\n    line: int = 0\n"
+FETCH = "def fetch(url):\n    return url\n"
+METHOD = "class {}:\n    def fetch(self, url, retries):\n        return url\n"
+STORE = "\n\nclass SessionStore:\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("mention", "before", "after", "listed"),
+    [
+        pytest.param("line", {}, {"a.py": KEPT + ADDED}, [], id="new-field"),
+        pytest.param("line", {}, {"b.py": ADDED}, [], id="new-file"),
+        pytest.param("Row.line", {}, {"a.py": KEPT + ADDED}, ["3"], id="named-ahead"),
+        pytest.param("line", {}, {"a.py": KEPT.replace("line: int = 0", 'line: str = ""')}, ["3"], id="changed"),
+        pytest.param(
+            "line",
+            {},
+            {"a.py": "x = 1\n", "b.py": KEPT.replace("line: int = 0", 'line: str = ""')},
+            ["3"],
+            id="moved-and-changed",
+        ),
+        pytest.param(
+            "fetch()",
+            {"a.py": FETCH, "o.py": METHOD.format("Other")},
+            {"a.py": METHOD.format("Client")},
+            ["3"],
+            id="replaced",
+        ),
+        pytest.param(
+            "fetch()",
+            {"a.py": FETCH, "o.py": FETCH},
+            {"a.py": METHOD.format("Client"), "o.py": FETCH + "X = 1\n"},
+            ["3"],
+            id="replaced-beside-a-changed-twin",
+        ),
+        pytest.param(
+            "SessionStore", {}, {"a.py": KEPT + STORE, "s.rs": "pub struct SessionStore;\n"}, ["3"], id="rust-too"
+        ),
+        pytest.param(
+            "fetch()",
+            {"test_a.py": "def test_it():\n    def fetch(url):\n        return url\n"},
+            {"a.py": KEPT + "\n\n" + FETCH},
+            ["3"],
+            id="only-a-local-before",
+        ),
+    ],
+)
+def test_a_new_definition_of_a_name_that_already_resolved_is_not_listed(
+    repo: Path, run: Run, mention: str, before: dict[str, str], after: dict[str, str], listed: list[str]
+) -> None:
+    for name, text in ({"a.py": KEPT} | before).items():
+        _put(repo, f"backend/svc/{name}", text)
+    _put(repo, "docs/refs.md", f"# Refs\n\nEvery finding has a `{mention}`.\n")
+    _commit(repo)
+    for name, text in after.items():
+        _put(repo, f"backend/svc/{name}", text)
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    found = [line.partition("docs/refs.md:")[2].split(": ")[0] for line in _lines(out) if "docs/refs.md:" in line]
+    assert found == listed, out
