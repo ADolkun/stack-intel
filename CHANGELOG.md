@@ -156,6 +156,11 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `verify jsx-oracle` and `declaration-oracle` run on a UTF-16 file that holds a lone surrogate, where both stopped with `invalid surrogate pair` ([#520](https://github.com/ADolkun/stack-intel/issues/520)).
 - `doc-check` no longer reads prose such as `a GET / POST pair` or `WS / SS teams` as the root route. No check newly fails, except where a `[[docs.ignore]]` entry silenced such a mention: it is now unused, so delete it ([#529](https://github.com/ADolkun/stack-intel/issues/529)).
 - **A check can now fail where it passed.** `doc-impact` and its hooks list a tracked doc that `.gitignore` also matches; they never opened one ([#538](https://github.com/ADolkun/stack-intel/issues/538)).
+- A function's local alias (`items = COMMON`) that the function only reads no longer joins the module name spelled alike, so a change to the module's `items` does not count as one to `COMMON` ([#470](https://github.com/ADolkun/stack-intel/issues/470)).
+- `doc-impact` no longer drops a removed route's mention because a Python file outside the backend could not be read; only what the backend route analysis could not read can hide a route (#498).
+- `doc-impact` no longer lists a bare dunder name such as `__init__` as changed when one class's method of that name changes; `Run.__init__` still is ([#492](https://github.com/ADolkun/stack-intel/issues/492)).
+- `doc-check` and `doc-impact` no longer name a new path for a file moved in one commit, or staged change, with others of the same content, or for an empty one: git pairs them by chance, so the fix could point at another package's file. A file moved with its folder under another keeps its new path. **A check can now fail where it passed:** a path whose file moved through such a pair is stale even where git's guess led elsewhere ([#485](https://github.com/ADolkun/stack-intel/issues/485)).
+- `doc-impact` of a project in a subfolder of its git repository reads the paths the change touched from that folder. `doc-impact` listed nothing for a mention of a moved file, and said the file could not be read. `route-check` there no longer adds a sibling project's lines to its own change, and a route capture there no longer fails to hash its files ([#508](https://github.com/ADolkun/stack-intel/issues/508)).
 
 ## 0.3.0rc11 - 2026-12-25
 
