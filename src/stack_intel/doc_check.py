@@ -203,6 +203,8 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
         result,
         complete=False,
         diagnostics=[*result.diagnostics, dict(diagnostic.as_diagnostic())],
+        # The diagnostic says why; the line about unread routes only names it.
+        unread_reasons=("the route capture is not in the commit",),
         limitations=[lim for lim in result.limitations if lim is not absent],
     )
 

@@ -2785,7 +2785,9 @@ def test_a_capture_file_git_does_not_track_is_no_table_for_the_docs_check(repo: 
 def test_doc_check_is_incomplete_without_a_table_and_says_how_to_make_one(repo: Path) -> None:
     code, _, err = run_cli("doc-check", "--repo-root", str(repo))
     assert code == 2
-    assert err.startswith("⚠ INCOMPLETE — 1 captured route table is not in the commit; results may be imprecise.\n")
+    first, second = err.splitlines()[:2]
+    assert first.startswith("doc-check: 3 route references NOT CHECKED, ")
+    assert second == "⚠ INCOMPLETE — 1 captured route table is not in the commit; results may be imprecise."
     assert (
         f"  [routes_capture_absent] there is no route capture ({CAPTURE_FILE} does not exist), so no route mention "
         f"was checked Fix: run stack-intel capture and commit {CAPTURE_FILE}\n"
