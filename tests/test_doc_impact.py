@@ -531,6 +531,20 @@ def test_a_removed_route_fragment_with_no_word_lists_its_mention(repo: Path, bef
     assert [impact.doc for impact in report.impacts] == ["docs/home.md"], report.limitations
 
 
+@pytest.mark.parametrize("path", ["/", "/me", "/{n}.csv", "/v{n}/me"])
+@pytest.mark.parametrize("edit", ["a new signature", "a new handler"])
+def test_an_edited_route_with_no_word_lists_its_mention_as_changed(repo: Path, path: str, edit: str) -> None:
+    home = f'\n\n@app.get("{path}")\ndef home():\n    return 1\n'
+    before = MAIN + home if edit == "a new signature" else MAIN
+    _put(repo, "backend/svc/main.py", before)
+    _put(repo, "docs/home.md", f"# Home\n\n`GET {path}`\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN + home.replace("home()", "home(day: str = '')"))
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert [(impact.doc, impact.cls) for impact in report.impacts] == [("docs/home.md", "changed")], report
+
+
 @pytest.mark.parametrize(
     ("before", "after", "mention", "cause"),
     [

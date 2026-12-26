@@ -648,8 +648,12 @@ class _Analysis:
         words, literals = self._terms(delta, changed, changes)
         # A redeclared route can break a mention in a doc told only by a name; a changed name alone cannot.
         handlers = {d.name for d in changed} - words if self.broken_only and _redeclares_route(delta) else set()
-        # A removed prefix or `add_api_route` path is a fragment: no handler's decorators hold it.
-        wordless = self._serves_wordless(delta) or any(not _route_terms((path,)) for path in delta.fragments)
+        # A removed prefix or `add_api_route` path is a fragment: no handler's decorators hold it. An edited
+        # handler's path only makes a mention `changed`.
+        edited = () if self.broken_only else tuple(path for definition in changed for path in definition.paths)
+        wordless = self._serves_wordless(delta) or any(
+            not _route_terms((path,)) for path in (*delta.fragments, *edited)
+        )
         found = set(changed_docs)
         if not words and not literals and not handlers and not wordless:
             return sorted(found)
