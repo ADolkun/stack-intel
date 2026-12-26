@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -306,9 +306,8 @@ def uncommitted_deletions(repo_root: Path) -> RemovedPaths:
 
 
 def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
-    """The renames staged against ``HEAD``, by old path; ``sha`` is empty, no commit has them yet. A pair of
-    identical files is left out when another removed or added file has the same content, since git then
-    pairs them by chance. Empty where git did not answer.
+    """The renames staged against ``HEAD``, by old path; ``sha`` is empty, no commit has them yet. A pair git
+    may have chosen by chance (``_paired_by_chance``) is left out. Empty where git did not answer.
     """
     code, out = git_bytes(
         repo_root,
@@ -325,26 +324,52 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
         "--",
         timeout=REMOVED_PATHS_TIMEOUT_S,
     )
-    fields = iter(out.decode("utf-8", "replace").split("\0") if code == 0 else [])
-    pairs: list[tuple[str, str, str, str, int]] = []
-    removed: Counter[str] = Counter()
-    added: Counter[str] = Counter()
-    for header in filter(None, fields):
-        *_, before, after, status = header.split()
-        path = next(fields)
-        if status != "A":
-            removed[before] += 1
-        if status != "D":
-            added[after] += 1
-        if status.startswith("R"):
-            pairs.append((path, next(fields), before, after, int(status[1:])))
+    entries = list(_raw_entries(out.decode("utf-8", "replace").split("\0") if code == 0 else []))
+    chance = _paired_by_chance(entries)
     renames: dict[str, Rename] = {}
-    for old, new, before, after, similarity in pairs:
+    for entry in entries:
+        if not entry.status.startswith("R") or entry.old in chance:
+            continue
         # git scores a file whose lines were only reordered as identical.
-        score = IDENTICAL - 1 if similarity == IDENTICAL and before != after else similarity
-        if score < IDENTICAL or (removed[before] == 1 and added[before] == 1):
-            renames[old] = Rename(old, new, "", score)
+        score = int(entry.status[1:])
+        score = IDENTICAL - 1 if score == IDENTICAL and entry.before != entry.after else score
+        renames[entry.old] = Rename(entry.old, entry.new, "", score)
     return renames
+
+
+class _RawEntry(NamedTuple):
+    """One entry of a ``--raw -z`` listing: ``before`` and ``after`` are blob ids, ``new`` is "" except for a
+    rename.
+    """
+
+    status: str
+    before: str
+    after: str
+    old: str
+    new: str
+
+
+def _raw_entries(fields: Iterable[str]) -> Iterator[_RawEntry]:
+    fields = iter(fields)
+    for token in fields:
+        header = token.lstrip("\n")
+        if header.startswith(":"):
+            *_, before, after, status = header.split()
+            old = next(fields, "")
+            yield _RawEntry(status, before, after, old, next(fields, "") if status[0] in "RC" else "")
+
+
+def _paired_by_chance(entries: Sequence[_RawEntry]) -> frozenset[str]:
+    """The old paths of the renames git may have chosen by chance: another file removed, or added, beside them
+    held the same content.
+    """
+    removed = Counter(entry.before for entry in entries if entry.status[0] in "DR")
+    added = Counter(entry.after for entry in entries if entry.status[0] in "AR")
+    return frozenset(
+        entry.old
+        for entry in entries
+        if entry.status[0] == "R" and (removed[entry.before] > 1 or added[entry.after] > 1)
+    )
 
 
 def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:
@@ -527,19 +552,26 @@ def _renamed_alone(repo_root: Path, path: str, budget: Budget | None) -> tuple[b
         return False, None, ""
     if not sha:
         return True, None, ""
-    code, listing = git(repo_root, "show", "-M", "--relative", "--name-status", "-z", "--format=", full, budget=budget)
+    code, listing = git(
+        repo_root,
+        "show",
+        "-M",
+        "--no-rename-empty",
+        "--relative",
+        "--raw",
+        "--no-abbrev",
+        "-z",
+        "--format=",
+        full,
+        budget=budget,
+    )
     if code != 0:
         return False, None, ""
-    fields = iter(listing.split("\0"))
-    for status in fields:
-        if not status:
-            continue
-        if status[0] in "RC":
-            old, new = next(fields, ""), next(fields, "")
-            if status[0] == "R" and old == path and new:
-                return True, Rename(old, new, sha, int(status[1:] or 0)), full
-        else:
-            next(fields, "")
+    entries = list(_raw_entries(listing.split("\0")))
+    if path not in _paired_by_chance(entries):
+        for entry in entries:
+            if entry.status[0] == "R" and entry.old == path and entry.new:
+                return True, Rename(entry.old, entry.new, sha, int(entry.status[1:] or 0)), full
     return True, None, ""
 
 
@@ -734,8 +766,10 @@ def _read_deletions(
         "log",
         "--no-merges",
         "-M",
-        "--diff-filter=DR",
-        "--name-status",
+        "--no-rename-empty",
+        "--diff-filter=ADR",
+        "--raw",
+        "--no-abbrev",
         "--relative",
         "--no-show-signature",
         "-z",
@@ -770,29 +804,28 @@ def _read_deletions(
         proc.stdout.close()
         returncode = proc.wait()
     complete = returncode == 0
-    commits: list[tuple[str, int, list[tuple[str, str, str]]]] = []
-    tokens = iter(out.decode("utf-8", "replace").split("\0"))
-    for token in tokens:
+    commits: list[tuple[str, int, list[str]]] = []
+    for token in out.decode("utf-8", "replace").split("\0"):
         if token.startswith(_HEADER):
             sha, _, time_text = token[1:].partition(" ")
             commits.append((sha, int(time_text) if time_text.isdigit() else 0, []))
-            continue
-        status = token.lstrip("\n")
-        if not status or not commits:
-            continue
-        old = next(tokens, "")
-        new = next(tokens, "") if status[0] in "RC" else ""
-        commits[-1][2].append((status, old, new))
+        elif commits:
+            commits[-1][2].append(token)
     if not complete:
         # The commit git was killed in may be cut anywhere, a path included.
         commits = commits[:-1]
     found: dict[str, _Deletion] = {}
-    for sha, when, entries in commits:
-        for status, old, new in entries:
-            if status[0] == "R" and old and new:
-                found[old] = _newer(found.get(old), _Deletion(sha, when, new, int(status[1:] or 0), 1))
-            elif status[0] == "D" and old:
-                found[old] = _newer(found.get(old), _Deletion(sha, when, None, 0, 1))
+    for sha, when, fields in commits:
+        entries = list(_raw_entries(fields))
+        chance = _paired_by_chance(entries)
+        for entry in entries:
+            if entry.status[0] == "R" and entry.old not in chance and entry.new:
+                deletion = _Deletion(sha, when, entry.new, int(entry.status[1:] or 0), 1)
+            elif entry.status[0] in "DR":
+                deletion = _Deletion(sha, when, None, 0, 1)
+            else:
+                continue
+            found[entry.old] = _newer(found.get(entry.old), deletion)
     last = None if not commits else _Deletion(commits[-1][0], commits[-1][1], None, 0, 1)
     return found, last, complete
 
@@ -1542,6 +1575,8 @@ class FileChange(NamedTuple):
     (``old_path`` is where it was). ``similarity`` is git's percentage for a
     rename; ``untracked``: the new path is not in the index. ``unpaired``: an untracked
     new file that may be a moved file whose pairing was skipped (too many candidates).
+    ``chance``: a rename whose pair git may have chosen by chance, so its old content is this one's but its
+    old path need not be (``flag_chance_renames``).
     """
 
     status: Literal["A", "M", "D", "R"]
@@ -1550,6 +1585,7 @@ class FileChange(NamedTuple):
     similarity: int = 100
     untracked: bool = False
     unpaired: bool = False
+    chance: bool = False
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -1757,6 +1793,87 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
         if scope.kind == "base" and scope.base is not None:
             changes = _pair_moves(repo_root, scope.base, changes, budget)
     return sorted(changes, key=lambda change: change.path)
+
+
+def flag_chance_renames(
+    repo_root: Path, scope: Scope, changes: Sequence[FileChange], *, budget: Budget | None = None
+) -> list[FileChange]:
+    """``changes``, with ``chance`` set on each rename that may have been chosen by chance: another removed or
+    added file holds the same content, the files are empty, or git does not say what one of them holds.
+    """
+    if scope.base is None or not any(change.status == "R" for change in changes):
+        return list(changes)
+    removed = [change.old_path or change.path for change in changes if change.status in ("D", "R")]
+    added = [change.path for change in changes if change.status in ("A", "R")]
+    # ``git diff`` without a base compares the work tree with the index.
+    before = _index_ids(repo_root, budget) if scope.kind == "unstaged" else _tree_ids(repo_root, scope.base, budget)
+    after = _index_ids(repo_root, budget)
+    if scope.kind != "staged":
+        dirty = _dirty_paths(repo_root, budget)
+        read = [path for path in added if path not in after or path in dirty]
+        length = len(next(iter(before.values()), ""))
+        for path in read:
+            after.pop(path, None)
+        after.update(_work_tree_ids(repo_root, read, length, budget))
+    olds = Counter(before[path] for path in removed if path in before)
+    news = Counter(after[path] for path in added if path in after)
+
+    def by_chance(change: FileChange) -> bool:
+        old, new = before.get(change.old_path or ""), after.get(change.path)
+        if old is None or new is None or olds[old] > 1 or news[new] > 1:
+            return True
+        return change.similarity == IDENTICAL and old == _blob_id(b"", len(old))
+
+    return [
+        change._replace(chance=True) if change.status == "R" and by_chance(change) else change for change in changes
+    ]
+
+
+def _dirty_paths(repo_root: Path, budget: Budget | None) -> frozenset[str]:
+    """The paths whose file may differ from the index; git reads none of them to say so."""
+    code, out = git_bytes(repo_root, "diff-files", "--name-only", "-z", budget=budget)
+    return frozenset(_split_paths(out) if code == 0 else ())
+
+
+def _tree_ids(repo_root: Path, rev: str, budget: Budget | None) -> dict[str, str]:
+    """The blob id of each path ``rev`` holds, or nothing where git did not answer."""
+    code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", "--full-tree", rev, budget=budget)
+    entries = (item.partition("\t") for item in _split_paths(out) if code == 0)
+    return {path: meta.split()[2] for meta, tab, path in entries if tab}
+
+
+def _index_ids(repo_root: Path, budget: Budget | None) -> dict[str, str]:
+    """The blob id of each path in the index, or nothing where git did not answer."""
+    code, out = git_bytes(repo_root, "ls-files", "-s", "-z", "--full-name", "--", ":/", budget=budget)
+    entries = (item.partition("\t") for item in _split_paths(out) if code == 0)
+    return {path: meta.split()[1] for meta, tab, path in entries if tab}
+
+
+def _blob_id(data: bytes, length: int) -> str:
+    """The id git gives ``data``, in the object format whose ids are ``length`` long."""
+    algorithm = hashlib.sha256 if length == hashlib.sha256().digest_size * 2 else hashlib.sha1
+    return algorithm(b"blob %d\0%s" % (len(data), data), usedforsecurity=False).hexdigest()
+
+
+def _work_tree_ids(repo_root: Path, paths: Sequence[str], length: int, budget: Budget | None) -> dict[str, str]:
+    """The id git would store for each file or link of ``paths`` in the work tree, git's filters applied."""
+    found: dict[str, str] = {}
+    files: list[str] = []
+    for path in paths:
+        full = repo_root / path
+        try:
+            if full.is_symlink():
+                found[path] = _blob_id(os.fsencode(os.readlink(full)), length)  # noqa: PTH115 -- Path rewrites the target
+            elif full.is_file() and os.access(full, os.R_OK) and "\n" not in path:
+                files.append(path)
+        except OSError:
+            continue
+    if files:
+        asked = "".join(f"{path}\n" for path in files).encode("utf-8", "surrogateescape")
+        code, out = git_bytes(repo_root, "hash-object", "--stdin-paths", budget=budget, stdin=asked)
+        if code == 0:
+            found.update(zip(files, out.decode("ascii").split(), strict=False))
+    return found
 
 
 def _unquote(name: str) -> str:

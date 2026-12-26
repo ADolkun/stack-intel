@@ -386,6 +386,7 @@ def analyze(
     if listed is None:
         message = "git could not list the changes"
         return ImpactReport(kind, scope.base, limitations=(_note("history_unavailable", message),))
+    listed = git_history.flag_chance_renames(repo_root, scope, listed)
     relevance = Relevance(config)
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
@@ -795,6 +796,7 @@ class _Classifier:
     changed: Sequence[Definition]
     gone: dict[str, str | None] = field(init=False)
     moved_docs: dict[str, str] = field(init=False)
+    chance_docs: set[str] = field(init=False)
     old_paths: dict[str, str] = field(init=False)
     added: set[str] = field(init=False)
     touched_files: set[str] = field(init=False)
@@ -809,6 +811,7 @@ class _Classifier:
     def __post_init__(self) -> None:
         self.gone = {}
         self.moved_docs = {}
+        self.chance_docs = set()
         self.old_paths = {}
         self.added = set()
         self.touched_files = set()
@@ -827,10 +830,12 @@ class _Classifier:
             elif change.status == "A":
                 self.added.add(change.path)
             elif change.status == "R" and change.old_path:
-                self.gone[change.old_path] = change.path
+                self.gone[change.old_path] = None if change.chance else change.path
                 self.old_paths[change.path] = change.old_path
                 if self.analysis.relevance.is_doc(change.path):
                     self.moved_docs[change.path] = change.old_path
+                    if change.chance:
+                        self.chance_docs.add(change.path)
 
     def impacts(self) -> list[Impact]:
         report = self.result.report
@@ -1187,6 +1192,8 @@ class _Classifier:
         old_target = link_target(old_doc, written, self._exists_at_base, self._blob)
         if old_target is None or not self._link_at_base(ref):
             return None
+        if ref.doc in self.chance_docs:
+            return _Cause(f"{ref.doc} was moved, and {written} no longer resolves from it", None, _settled(value=True))
         cause = f"{ref.doc} was moved from {old_doc}, where {written} resolved"
         if old_target in self.gone or not (self.analysis.repo_root / old_target).exists():
             return _Cause(cause, None, _settled(value=True))
