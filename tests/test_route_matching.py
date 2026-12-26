@@ -508,8 +508,56 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
         (("/f/{a}-{p:path}",), [text("/f/x-y/"), hole("n")], [("/f/{a}-{p:path}", "possible")]),
         (("/f/{p:path}.json",), [text("/f/"), hole("d"), text("/report")], []),
         (("/f/{p:path}.json",), [text("/f/a/"), hole("n"), text(".json/")], []),
+        (
+            ("/{repo:path}.git/{rest:path}", "/{owner}/{name}/{rest:path}"),
+            [text("/"), hole("r"), text(".git/info/refs")],
+            [("/{repo:path}.git/{rest:path}", "exact")],
+        ),
+        (
+            ("/{repo:path}.git/{rest:path}",),
+            [text("/a/"), hole("r"), text(".git/info/refs")],
+            [("/{repo:path}.git/{rest:path}", "exact")],
+        ),
+        (
+            ("/f/{p:path}.zip/{m:path}",),
+            [text("/f/"), hole("n"), text(".zip/a/"), hole("x")],
+            [("/f/{p:path}.zip/{m:path}", "exact")],
+        ),
+        (
+            ("/f/v{p:path}/{q:path}", "/f/{r:path}"),
+            [text("/f/v1/"), hole("a"), text("/"), hole("b")],
+            [("/f/v{p:path}/{q:path}", "exact")],
+        ),
+        (
+            ("/f/{p:path}/b/{q:path}.json",),
+            [text("/f/x/b/c/"), hole("n"), text(".json")],
+            [("/f/{p:path}/b/{q:path}.json", "exact")],
+        ),
+        (
+            ("/f/{p:path}.json/{a}/{b}",),
+            [text("/f/"), hole("n"), text(".json/"), hole("ab")],
+            [("/f/{p:path}.json/{a}/{b}", "possible")],
+        ),
+        (("/f/v{p:path}/{a}/{b}",), [text("/f/v1/"), hole("ab")], [("/f/v{p:path}/{a}/{b}", "possible")]),
+        (("/v{p:path}", "/v{p:path}/{y}"), [text("/v1/"), hole("n")], [("/v{p:path}", "exact")]),
     ],
-    ids=["suffix", "literal-last", "rest-after", "last-hole", "str-opens", "cannot-end-so", "trailing-slash"],
+    ids=[
+        "suffix",
+        "literal-last",
+        "rest-after",
+        "last-hole",
+        "str-opens",
+        "cannot-end-so",
+        "trailing-slash",
+        "two-paths",
+        "two-paths-wide-first",
+        "two-paths-hole-after",
+        "two-paths-shadow",
+        "second-path-wide",
+        "hole-spans-after",
+        "hole-spans-after-glued",
+        "takes-the-rest",
+    ],
 )
 def test_a_path_param_with_more_beside_it_spans_segments_of_a_url_with_holes(
     paths: tuple[str, ...], parts: list[dict[str, str]], reached: list[tuple[str, str]]
@@ -518,6 +566,16 @@ def test_a_path_param_with_more_beside_it_spans_segments_of_a_url_with_holes(
     compiled = rmatch.compile_backend(rs, redirect_slashes=False, starlette=("1.11.2",))
 
     assert [(m[1], m[2]) for m in found(compiled, url(*parts))] == reached
+
+
+def test_a_hole_on_a_literal_after_a_path_param_with_more_beside_it_reaches_that_route() -> None:
+    rs = routes(("GET", "/f/{p:path}.json/meta"), ("GET", "/f/{rest:path}"))
+    compiled = rmatch.compile_backend(rs, redirect_slashes=False, starlette=("1.11.2",))
+
+    found_, earlier = compiled.readings(url(text("/f/a/"), hole("n"), text(".json/"), hole("x")))
+
+    assert [m.route.path for m in found_] == ["/f/{rest:path}"]
+    assert [m.route.path for m in earlier] == ["/f/{p:path}.json/meta"]
 
 
 @pytest.mark.parametrize(
