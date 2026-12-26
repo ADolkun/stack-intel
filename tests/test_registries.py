@@ -1447,3 +1447,174 @@ def test_a_write_on_what_a_generator_yields_reaches_the_instance(tmp_path: Path)
             (11, "name is set after construction at pkg/gen.py:17"),
         ],
     )
+
+
+AUDIT_PROTOCOL = """\
+    from typing import Protocol
+
+    class Audit(Protocol):
+        @property
+        def audit_id(self) -> str: ...
+        def run(self) -> None: ...
+"""
+AUDIT = RegistryConfig("audit", "protocol", "Audit", "audit_id")
+
+
+@pytest.mark.parametrize(
+    "test_file",
+    [
+        'from pkg import fresh\nfrom unittest.mock import patch\n\nwith patch.object(fresh, "OTHER", 1):\n    pass\n',
+        "import inspect\nfrom pkg import fresh\n\ninspect.getsource(fresh)\n",
+        'from pkg import fresh\n\nfresh.AUDIT_ID = "changed"\n',
+    ],
+)
+def test_what_a_test_file_does_to_a_module_does_not_change_the_id_the_app_reads(tmp_path: Path, test_file: str) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/protocol.py": AUDIT_PROTOCOL,
+        "pkg/fresh.py": """\
+            AUDIT_ID = "freshness"
+
+            class Freshness:
+                @property
+                def audit_id(self) -> str:
+                    return AUDIT_ID
+                def run(self) -> None: ...
+        """,
+        "tests/test_fresh.py": test_file,
+    }
+    found = _found(tmp_path, files, AUDIT)
+    assert _keys(found) == [("pkg/fresh.py", 3, "freshness")]
+    assert found.unresolved == ()
+
+
+def test_an_id_formatted_from_the_instance_is_a_pattern(tmp_path: Path) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/protocol.py": AUDIT_PROTOCOL,
+        "pkg/dyn.py": """\
+            KIND = "size"
+
+            class Dynamic:
+                def __init__(self, limit):
+                    self.limit = limit
+                @property
+                def audit_id(self) -> str:
+                    return f"{KIND}-{self.limit}"
+                def run(self) -> None: ...
+        """,
+    }
+    found = _found(tmp_path, files, AUDIT)
+    assert _keys(found) == [("pkg/dyn.py", 3, "pattern size-{self.limit}")]
+
+
+def test_a_test_file_that_patches_an_id_and_reads_it_is_not_given_the_apps_value(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/consts.py": 'ID = "plain"\n',
+            "tests/test_consts.py": """\
+                from pkg import consts
+                from pkg.spec import PluginSpec
+
+                def test_it(monkeypatch):
+                    monkeypatch.setattr(consts, "ID", "changed")
+                    PluginSpec(name=consts.ID)
+            """,
+        },
+    )
+    assert [e.key for e in found.entries] == []
+    assert [u.line for u in found.unresolved] == [6]
+
+
+def test_only_a_methods_own_instance_is_a_hole(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/a.py": """\
+                from pkg.spec import PluginSpec
+
+                class Factory:
+                    def make(me):
+                        return PluginSpec(name=f"m-{me.kind}")
+
+                def build(self):
+                    return PluginSpec(name=f"h-{self.kind}")
+
+                class A:
+                    kind = "a"
+
+                X = build(A)
+            """,
+        },
+    )
+    assert _keys(found) == [("pkg/a.py", 5, "pattern m-{me.kind}"), ("pkg/a.py", 13, "pattern h-{self.kind}")]
+
+
+PATCH_TEST = 'from pkg import consts\n\nconsts.ID = "changed"\n'
+
+
+@pytest.mark.parametrize(
+    ("files", "proven"),
+    [
+        ({"tests/test_patch.py": PATCH_TEST}, True),
+        ({"tests/conftest.py": PATCH_TEST}, True),
+        ({"tests/support.py": PATCH_TEST, "tests/test_a.py": "from tests import support\n"}, True),
+        ({"pkg/ab_test.py": PATCH_TEST}, False),
+        ({"tests/support.py": PATCH_TEST, "run.py": "import tests.support\n"}, False),
+        (
+            {
+                "tests/support.py": PATCH_TEST,
+                "tests/more.py": "from tests import support\n",
+                "run.py": "def go():\n    from tests import more\n",
+            },
+            False,
+        ),
+    ],
+    ids=["test", "conftest", "imported_by_tests", "test_name_only", "imported_by_app", "imported_through_a_test"],
+)
+def test_only_a_tests_own_file_is_set_apart(tmp_path: Path, files: dict[str, str], proven: bool) -> None:
+    app = "from pkg import consts\nfrom pkg.spec import PluginSpec\n\nX = PluginSpec(name=consts.ID)\n"
+    found = _found(tmp_path, {"pkg/consts.py": 'ID = "plain"\n', "pkg/app.py": app, **files})
+    assert [e.key for e in found.entries] == (["plain"] if proven else [])
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "pkg/h.py": "from pkg.spec import PluginSpec\n\ndef plugin(n):\n    return PluginSpec(name=n)\n",
+            "tests/test_a.py": """\
+                from pkg import consts
+                from pkg.h import plugin
+
+                def test_it(monkeypatch):
+                    monkeypatch.setattr(consts, "ID", "changed")
+                    plugin(consts.ID)
+            """,
+        },
+        {
+            "tests/conftest.py": PATCH_TEST,
+            "tests/test_a.py": "from pkg import consts\nfrom pkg.spec import PluginSpec\n\nPluginSpec(name=consts.ID)\n",
+        },
+    ],
+    ids=["through_an_app_helper", "patched_by_conftest"],
+)
+def test_a_binding_of_a_test_is_not_given_the_apps_value(tmp_path: Path, files: dict[str, str]) -> None:
+    found = _found(tmp_path, {"pkg/consts.py": 'ID = "plain"\n', **files})
+    assert found.entries == ()
+    assert found.unresolved
+
+
+def test_a_nested_functions_first_parameter_is_no_instance(tmp_path: Path) -> None:
+    source = """\
+        from pkg.spec import PluginSpec
+
+        def outer():
+            def inner(x):
+                return PluginSpec(name=f"i-{x.kind}")
+            return inner(1)
+    """
+    found = _found(tmp_path, {"pkg/a.py": source})
+    assert found.entries == ()
+    assert "parameter of outer.inner()" in found.unresolved[0].reason

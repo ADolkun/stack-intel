@@ -677,6 +677,20 @@ class Registries:
             self._fn_infos[key] = info
         return self._fn_infos[key]
 
+    def _reads_own_instance(self, part: UnknownParameter, node: ast.expr) -> bool:
+        """``self.x`` or ``self.a.b`` in a method: its value is the instance's own, which no caller passes."""
+        if not isinstance(node, ast.Attribute):
+            return False
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        code = self._module_code(part.module)
+        owner = part.qualname.rpartition(".")[0]
+        nested = not owner or owner.endswith("<locals>") or (code is not None and owner in code.functions)
+        if code is None or nested or not isinstance(node, ast.Name):
+            return False
+        fn = code.functions.get(part.qualname)
+        return fn is not None and _self_name(fn) == node.id
+
     def _site_lookup(self, frame: _Frame) -> LocalLookup | None:
         return self._lookup(frame.site.module, frame.ctx, frame.parent)
 
@@ -1176,7 +1190,9 @@ class Registries:
             out.unresolved.append(self._unresolved(registry, outermost, argument.reason))
             return out
         loc, local, text = argument
-        found = self._value(loc, local)
+        in_app = not any(is_test_path(self._place(s.module, s.node).file) for s in (inner, *chain))
+        with self.modules.apart_from_tests(in_app):
+            found = self._value(loc, local)
         if isinstance(found, UnknownParameter) and (found.module, found.qualname) == (
             outermost.module,
             outermost.ctx.owner,
@@ -1367,7 +1383,8 @@ class Registries:
                     if isinstance(part, str):
                         parts.append(part)
                         continue
-                    if isinstance(part, UnknownParameter):
+                    # `self.x` is this instance's own value: no caller passes it, so it is a hole.
+                    if isinstance(part, UnknownParameter) and not self._reads_own_instance(part, value.value):
                         return part
                     holes.append(self._text(loc.module, value.value))
                 else:
@@ -1939,7 +1956,8 @@ class Registries:
         local = self._lookup(member.module, member.ctx, None)
         at = self._at(member.module, member.node, member.ctx)
         loc = Located(member.module, member.node, at)
-        value = self._value(loc, local)
+        with self.modules.apart_from_tests(not is_test_path(rec.file)):
+            value = self._value(loc, local)
         if isinstance(value, Unknown):
             reason = f"{undecided}; {_reason(value)}" if undecided else _reason(value)
             out.unresolved.append(_at_class(registry, class_place, reason))
