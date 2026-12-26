@@ -11413,6 +11413,52 @@ def test_an_unreadable_default_is_reported_only_where_it_goes_somewhere(
     assert _rows_and_reported_lines(scan) == ([], [1] if reported else [])
 
 
+# A CommonJS `default` written where it is defined, which no other name of the program declares.
+_SENDS = "function (url) { return fetch(url); }"
+DEFAULTS_IN_PLACE = {
+    "exports-function": f"exports.default = {_SENDS};\n",
+    "exports-arrow": "exports.default = (url) => fetch(url);\n",
+    "module-exports": f"module.exports.default = {_SENDS};\n",
+    "literal-function": f"module.exports = {{ default: {_SENDS} }};\n",
+    "literal-method": "module.exports = { default(url) { return fetch(url); } };\n",
+    "marked-esm": f'Object.defineProperty(exports, "__esModule", {{ value: true }});\nexports.default = {_SENDS};\n',
+}
+_DEFAULT_TAKES = {
+    "member": '\nrequire("../lib/api.js").default("/api/x");\n',
+    "held": 'const m = require("../lib/api.js");\nm.default("/api/x");\n',
+    "destructured": 'const { default: send } = require("../lib/api.js");\nsend("/api/x");\n',
+}
+
+
+def _default_client_scan(scan_tree: Callable[..., Scan], api: str, use: str) -> Scan:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="default", url_arg=0, init_arg=1)
+    return scan_tree({"lib/api.js": api, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+
+
+@pytest.mark.parametrize("take", _DEFAULT_TAKES)
+@pytest.mark.parametrize("define", DEFAULTS_IN_PLACE)
+def test_a_commonjs_default_written_in_place_gives_its_rows(
+    scan_tree: Callable[..., Scan], define: str, take: str
+) -> None:
+    scan = _default_client_scan(scan_tree, DEFAULTS_IN_PLACE[define], _DEFAULT_TAKES[take])
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        DEFAULTS_IN_PLACE["exports-function"] + "exports.default = (u) => u;\n",
+        DEFAULTS_IN_PLACE["literal-function"] + "module.exports.default = (u) => u;\n",
+        "if (window.x) exports.default = (u) => u;\nelse " + DEFAULTS_IN_PLACE["exports-function"],
+    ],
+)
+def test_a_commonjs_default_that_may_not_hold_the_function_is_reported(
+    scan_tree: Callable[..., Scan], api: str
+) -> None:
+    scan = _default_client_scan(scan_tree, api, _DEFAULT_TAKES["member"])
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
 @pytest.mark.parametrize(
     "define",
     [
