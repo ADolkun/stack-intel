@@ -173,6 +173,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` lists as changed a mention of a tracked file, in an ignored or wholly removed directory, that the change deleted or moved; it listed nothing, as the docs check passes such a mention. It never fails `--fail-on-broken` ([#546](https://github.com/ADolkun/stack-intel/issues/546)).
 - A superproject's git hook that stays in the superproject can check a submodule with `--repo-root`, and its check of itself reads past its submodules: it stopped with `cannot change to 'vendor/vendor'` in a linked worktree, and in the main checkout read the submodule through the superproject's index ([#562](https://github.com/ADolkun/stack-intel/issues/562)).
 - `--pushed` says it checked the work tree where git reads no `HEAD` commit from the folder, as in a dotfiles repository whose git directory no folder leads to, or another repository's `HEAD`, as for a private overlay inside a checkout; it said nothing, or checked that other commit ([#563](https://github.com/ADolkun/stack-intel/issues/563)).
+- The pre-push script `init` writes passes `shellcheck` and `shfmt -i 2 -ci`, so a repository that checks every shell script no longer has to leave it out. It runs what it ran; a later `init` replaces one an earlier release wrote ([#583](https://github.com/ADolkun/stack-intel/issues/583)).
 
 ## 0.3.0rc11 - 2026-12-25
 
