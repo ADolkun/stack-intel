@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -1208,6 +1209,7 @@ def test_an_unread_file_above_a_subfolder_project_fails_nothing(
     project = _below(repo)
     _put(repo, "tsconfig.base.json", SUFFIXES)
     _commit(repo, "moved under apps/one")
+    _put(repo, "tsconfig.base.json", "{}\n")
     _put(project, API_FILE, API + 'export const gone = () => fetch("/api/gone", { method: "POST" });\n')
     held = git_history.blob_contents
 
@@ -1217,4 +1219,86 @@ def test_an_unread_file_above_a_subfolder_project_fails_nothing(
     monkeypatch.setattr(git_history, "blob_contents", lacking)
     code, out = _check(project, capsys)
     assert code == 0, out
-    assert "the base could not be read: this clone lacks" in out, out
+    assert "1 of the files above the project could not be read at the base" in out, out
+
+
+PROJECT = "apps/one/frontend"
+LAYOUTS = {
+    "a-package-s-own-dependency": (
+        {
+            "packages/shared/base.json": '{"extends": "vendor-config/base.json"}',
+            "packages/shared/node_modules/vendor-config/base.json": SUFFIXES,
+        },
+        [(PROJECT, "shared", "packages/shared")],
+    ),
+    "another-workspace-package": (
+        {"packages/shared/base.json": '{"extends": "@acme/root/base.json"}', "packages/root/base.json": SUFFIXES},
+        [(".", "shared", "packages/shared"), ("packages/shared", "root", "packages/root")],
+    ),
+    "a-config-git-ignores": (
+        {"packages/shared/base.json": '{"extends": "./dist/base.json"}', "packages/shared/dist/base.json": SUFFIXES},
+        [(PROJECT, "shared", "packages/shared")],
+    ),
+    "a-package-in-the-project": (
+        {
+            "apps/one/packages/shared/base.json": '{"extends": "../../../../config/base.json"}',
+            "config/base.json": SUFFIXES,
+        },
+        [(PROJECT, "shared", "apps/one/packages/shared")],
+    ),
+}
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_the_base_of_a_subfolder_project_resolves_as_the_work_tree_does(
+    repo: Path, capsys: pytest.CaptureFixture[str], layout: str
+) -> None:
+    files, links = LAYOUTS[layout]
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    for rel, text in files.items():
+        _put(repo, rel, text)
+    for at, name, package in links:
+        scope = repo / at / "node_modules" / "@acme"
+        scope.mkdir(parents=True, exist_ok=True)
+        (scope / name).symlink_to(os.path.relpath(repo / package, scope), target_is_directory=True)
+    _put(repo, ".gitignore", "node_modules\ndist\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    code, out = _check(project, capsys)
+    assert (code, "none lost" in out) == (0, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("extended", ["../../config/base.json", "./near.json"], ids=["outside-it", "beside-it"])
+def test_a_config_a_workspace_package_extends_that_moves_a_call_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], extended: str
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    moved = posixpath.normpath(f"packages/shared/{extended}")
+    _put(repo, "packages/shared/base.json", json.dumps({"extends": extended}))
+    _put(repo, moved, "{}\n")
+    scope = repo / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / "shared").symlink_to("../../packages/shared", target_is_directory=True)
+    _put(repo, ".gitignore", "node_modules\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    _put(repo, moved, SUFFIXES)
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out

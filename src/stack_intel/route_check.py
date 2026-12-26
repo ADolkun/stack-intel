@@ -38,6 +38,7 @@ import json
 import os
 import posixpath
 import re
+import shutil
 import sys
 import tempfile
 from collections import Counter
@@ -49,7 +50,7 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from stack_intel import agent_json, fact_store, git_history, problems, route_judgement, route_map
+from stack_intel import fact_store, git_history, problems, route_judgement, route_map
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES
 from stack_intel.terminal import printable
 
@@ -813,6 +814,13 @@ def _base_of(
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
     prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
+    changed = ""
+    if prefix and scan is None:
+        argv = ("diff", "--name-only", "--no-renames", "--no-relative", "--no-ext-diff", "-z", base)
+        listing = git_history.run_git(repo_root, *argv)
+        if listing is None:
+            return "git could not list what changed"
+        changed = listing
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
         # The copy lies as deep as the project does, so that a path out of it leads where it does in the work tree.
         top = Path(scratch).resolve()
@@ -821,13 +829,14 @@ def _base_of(
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
         if scan is None:
             if prefix:
+                repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1]
+                if lacking := _mirror_above(repo_top, base, prefix, top, changed.split("\0")[:-1]):
+                    return lacking
                 frontend = config.frontend
                 assert frontend is not None
-                repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1]
-                folders = [frontend.root, *(posixpath.dirname(path) for path in written)]
-                directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in ("", *folders)]
-                if lacking := _write_above(repo_top, base, prefix, top, frontend.tsconfig, directories):
-                    return lacking
+                folders = ["", frontend.root, *(posixpath.dirname(path) for path in written)]
+                # A package linked from the project that lies outside it is the copy's too.
+                link_packages(repo_top, top, [posixpath.normpath(f"{prefix}/{folder}") for folder in folders])
             made = _whole_copy(runtime, config, root, written)
             if isinstance(made, str):
                 return made
@@ -843,98 +852,74 @@ def _base_of(
     return _Base(result, gaps)
 
 
-def _write_above(
-    repo_top: Path, base: str, prefix: str, top: Path, tsconfig: str | None, directories: Sequence[str]
-) -> str | None:
-    """For a project in the subfolder ``prefix`` of its git repository ``repo_top``, what the compiler reads from
-    outside it, as ``base`` held it: the config files of the folders above, what ``tsconfig`` extends by a path,
-    and the workspace packages a ``node_modules`` of ``directories`` links to, which are then linked in the copy
-    ``top``. Why that could not be read whole, else None.
+def _mirror_above(repo_top: Path, base: str, prefix: str, top: Path, changed: Sequence[str]) -> str | None:
+    """For a project in the subfolder ``prefix`` of its git repository ``repo_top``, what lies outside it, in the copy
+    ``top``: links to the work tree's entries, except a file the change touched (``changed``), which is as ``base``
+    held it. Why ``base``'s could not be read, else None.
     """
     from stack_intel.doc_impact_facts import write_inside
 
+    changed = [path for path in changed if not path.startswith(f"{prefix}/")]
+    # A workspace package is found by its real path: a config in a linked one would be read, with what it extends,
+    # in the work tree. So where a config changed, their configs are copies.
+    packages = _workspace_packages(repo_top, prefix) if any(path.endswith(".json") for path in changed) else set()
+    copied = tuple(f"{package}/" for package in packages)
+    holding = (*changed, prefix, *(f"{package}/package.json" for package in packages))
+    real = {folder.as_posix() for path in holding for folder in PurePosixPath(path).parents}
+    folders = ["."]
+    for folder in folders:
+        for entry in (repo_top / folder).iterdir():
+            path = posixpath.normpath(f"{folder}/{entry.name}")
+            link = top / path
+            if path == prefix or path in changed or entry.name == ".git":
+                continue
+            if entry.name == "node_modules":
+                _link_each(repo_top, top, entry, link)
+            elif entry.is_symlink():
+                # A relative link leads within the copy, as it did within the repository.
+                link.symlink_to(entry.readlink(), target_is_directory=entry.is_dir())
+            elif entry.is_dir() and (path in real or path.startswith(copied)):
+                link.mkdir(exist_ok=True)
+                folders.append(path)
+            elif path.startswith(copied) and path.endswith(".json"):
+                shutil.copyfile(entry, link)
+            else:
+                link.symlink_to(entry, target_is_directory=entry.is_dir())
     listed = git_history.tree_files(repo_top, base)
     if listed is None:
         return "git could not list the files above the project"
-    above = {folder.as_posix() for folder in PurePosixPath(prefix).parents}
-    directories = [*above, *directories]
-    packages = tuple(f"{package}/" for package in _linked_packages(repo_top, prefix, directories))
-    wanted = [
-        path
-        for path in listed
-        if (path.endswith(".json") and (posixpath.dirname(path) or ".") in above)
-        or (path.endswith(_READ_AT_BASE) and path.startswith(packages))
-    ]
-    configs = [path for path in wanted if path.endswith(".json")]
-    if tsconfig is not None:
-        configs.append(posixpath.normpath(f"{prefix}/{tsconfig}"))
-    extended = _extended(repo_top, base, frozenset(listed), configs)
-    if extended is None:
-        return "this clone lacks a config file the project extends"
-    wanted = [
-        path
-        for path in dict.fromkeys([*wanted, *extended])
-        if not path.startswith(f"{prefix}/") and "node_modules" not in path.split("/")
-    ]
+    wanted = [path for path in set(listed).intersection(changed) if path.endswith(_READ_AT_BASE)]
     contents = git_history.blob_contents(repo_top, base, wanted)
     if len(contents) != len(wanted):
-        return f"this clone lacks {len(wanted) - len(contents)} of the files above the project"
+        return f"{len(wanted) - len(contents)} of the files above the project could not be read at the base"
     for path, data in contents.items():
         write_inside(top, path, data)
-    link_packages(repo_top, top, directories)
     return None
 
 
-def _linked_packages(repo_top: Path, prefix: str, directories: Sequence[str]) -> set[str]:
-    """The folders of the repository outside ``prefix`` that a ``node_modules`` of ``directories`` links to."""
+def _workspace_packages(repo_top: Path, prefix: str) -> set[str]:
+    """The folders of the repository that a ``node_modules`` of the project, of a folder above it or of such a package
+    links to.
+    """
     found: set[str] = set()
-    for directory in dict.fromkeys(directories):
-        installed = repo_top / directory / "node_modules"
+    folders = [folder.as_posix() for folder in PurePosixPath(prefix).parents]
+    folders += [
+        prefix,
+        *(path.parent.relative_to(repo_top).as_posix() for path in repo_top.glob(f"{prefix}/*/node_modules")),
+    ]
+    for folder in folders:
+        installed = repo_top / folder / "node_modules"
         entries = list(installed.iterdir()) if installed.is_dir() else []
         for entry in entries:
             if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
                 entries.extend(entry.iterdir())
-            elif entry.is_symlink() and (real := entry.resolve()).is_relative_to(repo_top):
-                parts = real.relative_to(repo_top).parts
-                if parts and "node_modules" not in parts:
-                    found.add("/".join(parts))
-    return {package for package in found if package != prefix and not package.startswith(f"{prefix}/")}
-
-
-def _extended(repo_top: Path, base: str, listed: frozenset[str], configs: Sequence[str]) -> list[str] | None:
-    """The files of ``base`` that ``configs`` extend by a path, and those these extend; None where one of them
-    could not be read.
-    """
-    found: list[str] = []
-    seen = set(configs)
-    queue = [path for path in seen if path in listed]
-    while queue:
-        contents = git_history.blob_contents(repo_top, base, queue)
-        if len(contents) != len(queue):
-            return None
-        queue = []
-        for path, data in contents.items():
-            for name in _extends(data):
-                if not name.startswith("."):
-                    continue
-                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), name))
-                if target not in listed:
-                    target += ".json"
-                if target in listed and target not in seen:
-                    seen.add(target)
-                    queue.append(target)
-                    found.append(target)
-    return found
-
-
-def _extends(data: bytes) -> list[str]:
-    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-    try:
-        config = json.loads(agent_json.strip_jsonc(data.decode(encoding, "replace")))
-    except ValueError, RecursionError:
-        return []
-    value = config.get("extends") if isinstance(config, dict) else None
-    return [name for name in (value if isinstance(value, list) else [value]) if isinstance(name, str)]
+            elif entry.is_symlink() and (target := entry.resolve()).is_relative_to(repo_top):
+                parts = target.relative_to(repo_top).parts
+                package = "/".join(parts)
+                if parts and "node_modules" not in parts and package not in found:
+                    found.add(package)
+                    folders.append(package)
+    return {package for package in found if not f"{package}/".startswith(f"{prefix}/")}
 
 
 def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str]) -> RoutesResult | str:
