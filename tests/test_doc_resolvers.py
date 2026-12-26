@@ -672,6 +672,9 @@ def test_code_words_are_read_only_when_the_index_has_no_definition(tmp_path: Pat
         ("mypackage.__init__", False, "unresolved", ()),
         ("value.__eq__", True, "unresolved", ()),
         ("Run.__init__", False, "ok", ("backend/app.py:2",)),
+        # `mp` is an alias the index does not know; the class before the dunder is one it does.
+        ("mp.Run.__init__", False, "ok", ("backend/app.py:2",)),
+        ("mp.Walk.__init__", False, "unresolved", ()),
         ("value.start", False, "ok", ("backend/app.py:3",)),
     ],
 )

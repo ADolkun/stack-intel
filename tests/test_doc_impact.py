@@ -350,6 +350,7 @@ def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) 
         ("`mypackage.__init__`", False),
         ("`self.__init__`", False),
         ("`self.__init__()`", False),
+        ("`mp.Printer.__init__`", True),
     ],
 )
 def test_a_dunder_with_no_class_before_it_is_not_one_classs_method(

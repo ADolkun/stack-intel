@@ -3364,7 +3364,7 @@ class SymbolResolver:
                 f"{module} may bind it at run time (a module __getattr__, or a star import that cannot be followed)",
             )
         if members := self._members(mention):
-            if is_dunder(parts[-1]):
+            if is_dunder(parts[-1]) and not any((m.container or "").split(".")[-1] == parts[-2] for m in members):
                 return draft.set("unresolved", "a dunder, which a value before it gives no one class", checked=False)
             if len(members) == 1:
                 draft.defined_in = (members[0].location,)
