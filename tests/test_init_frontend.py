@@ -4356,6 +4356,35 @@ def test_the_backend_that_answers_the_frontends_calls_is_written(
         assert row.source == written[1]
 
 
+def service(name: str) -> dict[str, str]:
+    return {
+        f"{name}/__init__.py": "",
+        f"{name}/main.py": (
+            "from fastapi import APIRouter, FastAPI\n\nfrom . import routes\n\napp = FastAPI()\n"
+            f'api = APIRouter()\napi.include_router(routes.router, prefix="/{name}")\napp.include_router(api)\n'
+        ),
+        f"{name}/routes.py": (
+            'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("")\ndef read():\n    return []\n'
+        ),
+    }
+
+
+def test_services_behind_a_gateway_are_not_copies_of_it(with_toolchain: Path) -> None:
+    gateway = app_serving(*SIX).replace('@app.get("/', '@app.get("/api/')
+    files = {
+        "gateway/__init__.py": "",
+        "gateway/main.py": gateway,
+        **service("items"),
+        **service("users"),
+        "Procfile": "web: uvicorn gateway.main:app\nitems: uvicorn items.main:app\nusers: uvicorn users.main:app\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX.replace('fetch("/', 'fetch("/api/')}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value.app == "gateway.main:app"
+
+
 def test_a_stale_doc_route_that_no_app_serves_does_not_stop_the_calls_deciding(with_toolchain: Path) -> None:
     files = {
         "first/__init__.py": "",
@@ -4475,6 +4504,14 @@ NOT_DECIDING: dict[str, dict[str, str]] = {
         "from .runs import router as runs_router", "runs_router"
     ),
     "the-docs-name-a-route-prefixed-at-the-include-of-a-dotted": included("import worker.runs", "worker.runs.router"),
+    "the-docs-name-a-route-included-by-an-import-two-folders-hold": {
+        **included("from worker import runs", "runs.router"),
+        "spare/worker/runs.py": "",
+    },
+    "the-docs-name-a-route-included-from-a-reexport": {
+        **included("from worker.routers import runs_router", "runs_router"),
+        "worker/routers/__init__.py": "from worker.runs import router as runs_router\n",
+    },
     "the-same-spec-runs-from-another-folder": {
         "backend/main.py": REAL_FACTORY,
         "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',

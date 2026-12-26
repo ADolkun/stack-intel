@@ -1141,9 +1141,40 @@ def _route_shape(path: str) -> str:
     return re.sub(r"\{[^}]*\}|<[^>]*>", "{}", path).rstrip("/")
 
 
-def _routers_named(files: _Files, rel: str, tree: ast.Module, child: ast.expr) -> set[tuple[str, str]]:
-    """The routers (file, name) that ``child``, a name or a module's attribute, can stand for in ``rel``:
-    imports anywhere in the file count, a factory's own among them.
+def _imported_near(files: _Files, rel: str, node: ast.ImportFrom) -> str | None:
+    """``_imported_from``, but of the files an absolute import can name, the one nearest above ``rel``."""
+    if not node.level and node.module:
+        path = node.module.replace(".", "/")
+        for base in _upward(posixpath.dirname(rel)):
+            for end in (f"{path}.py", f"{path}/__init__.py"):
+                if (candidate := posixpath.join(base, end)) in files.all:
+                    return candidate
+    return _imported_from(files, rel, node)
+
+
+def _followed(files: _Files, routers: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """``routers``, and what each name stands for where its file imports it in turn."""
+    todo = list(routers)
+    while todo:
+        rel, name = todo.pop()
+        facts = files.facts(rel)
+        for node in facts.tree.body if facts is not None else ():
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            for alias in node.names:
+                if (alias.asname or alias.name) != name or (source := _imported_near(files, rel, node)) is None:
+                    continue
+                if (source, alias.name) not in routers:
+                    routers.add((source, alias.name))
+                    todo.append((source, alias.name))
+    return routers
+
+
+def _routers_named(
+    files: _Files, rel: str, imports: Sequence[ast.Import | ast.ImportFrom], child: ast.expr
+) -> set[tuple[str, str]]:
+    """The routers (file, name) that ``child``, a name or a module's attribute, can stand for in ``rel``,
+    given every import in it, a factory's own among them.
     """
     parts: list[str] = []
     while isinstance(child, ast.Attribute):
@@ -1153,23 +1184,21 @@ def _routers_named(files: _Files, rel: str, tree: ast.Module, child: ast.expr) -
         return set()
     *module, name = (child.id, *reversed(parts))
     found = set() if module else {(rel, name)}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import) and module:
-            for alias in node.names:
-                if (alias.asname or alias.name) == ".".join(module) and (source := _module_file(files, alias.name)):
-                    found.add((source, name))
-        elif isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                if (alias.asname or alias.name) != (module[0] if module else name):
-                    continue
-                if not module:
-                    if source := _imported_from(files, rel, node):
-                        found.add((source, alias.name))
-                    continue
-                dotted = ".".join(filter(None, (node.module, alias.name, *module[1:])))
-                if source := _imported_from(files, rel, ast.ImportFrom(module=dotted, names=[], level=node.level)):
-                    found.add((source, name))
-    return found
+    for node in imports:
+        for alias in node.names:
+            source, bound = None, name
+            if isinstance(node, ast.Import):
+                if module and (alias.asname or alias.name) == ".".join(module):
+                    source = _imported_near(files, rel, ast.ImportFrom(module=alias.name, names=[], level=0))
+            elif (alias.asname or alias.name) == (module[0] if module else name):
+                if module:
+                    dotted = ".".join(filter(None, (node.module, alias.name, *module[1:])))
+                    source = _imported_near(files, rel, ast.ImportFrom(module=dotted, names=[], level=node.level))
+                else:
+                    source, bound = _imported_near(files, rel, node), alias.name
+            if source:
+                found.add((source, bound))
+    return _followed(files, found)
 
 
 def _include_prefixes(files: _Files) -> dict[tuple[str, str], set[str]]:
@@ -1179,26 +1208,29 @@ def _include_prefixes(files: _Files) -> dict[tuple[str, str], set[str]]:
         facts = files.facts(rel)
         if facts is None or "include_router" not in facts.text:
             continue
-        for node in ast.walk(facts.tree):
+        nodes = list(ast.walk(facts.tree))
+        imports = [node for node in nodes if isinstance(node, (ast.Import, ast.ImportFrom))]
+        for node in nodes:
             if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "include_router"):
                 continue
             prefix = router_bases.call_argument(node, 1, "prefix")
             child = router_bases.call_argument(node, 0, "router")
             if isinstance(prefix, ast.Constant) and isinstance(prefix.value, str) and child is not None:
-                for router in _routers_named(files, rel, facts.tree, child):
+                for router in _routers_named(files, rel, imports, child):
                     found.setdefault(router, set()).add(prefix.value)
     return found
 
 
-def _declared_elsewhere(files: _Files, model: BackendModel) -> set[tuple[str, str]]:
+def _declared_elsewhere(files: _Files, model: BackendModel) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """The routes, ``(verb, path)``, that decorators outside ``model``'s route files declare: what another app,
-    an old copy or code the analysis cannot read serves. The path carries the router's prefix where the same
-    file gives one, and also stands under each prefix an include gives that router. A path of parameters alone
+    an old copy or code the analysis cannot read serves. First as written, with the router's prefix where the
+    same file gives one; second under each prefix an include gives that router. A path of parameters alone
     says nothing.
     """
     own = {route.file for route in (*model.routes, *model.unmounted_routes)}
     included = _include_prefixes(files)
-    declared = set()
+    declared: set[tuple[str, str]] = set()
+    prefixed: set[tuple[str, str]] = set()
     for rel in files.python:
         if rel in own:
             continue
@@ -1206,11 +1238,11 @@ def _declared_elsewhere(files: _Files, model: BackendModel) -> set[tuple[str, st
         prefixes = dict(_ROUTER_PREFIX.findall(text or ""))
         for name, verb, path in _ROUTE_DECORATOR.findall(text or ""):
             written = prefixes.get(name, "") + path
-            for prefix in ("", *included.get((rel, name), ())):
-                shape = _route_shape(prefix + written)
+            for under, found in [("", declared), *((prefix, prefixed) for prefix in included.get((rel, name), ()))]:
+                shape = _route_shape(under + written)
                 if shape.replace("{}", "").strip("/"):
-                    declared.add((verb, shape))
-    return declared
+                    found.add((verb, shape))
+    return declared, prefixed
 
 
 def _also_declared(method: str, path: str, declared: set[tuple[str, str]]) -> bool:
@@ -1283,13 +1315,15 @@ def _answering(
     if not (any(_names(ref, chosen) for ref in commands) if commands else alone):
         return None
     model = built[best][1]
-    declared = _declared_elsewhere(files, model)
+    declared, prefixed = _declared_elsewhere(files, model)
+    # Not the include prefixes: a gateway's /api/users ends with the /users a service behind it includes.
     copies = sum(_also_declared(route.method, route.path, declared) for route in model.routes)
     if copies > 1 and 10 * copies > len(model.routes):
         return None
     missed = _missed_mentions(survey, chosen.config, _doc_prefixes(chosen))
     if not isinstance(missed, str) and any(
-        _also_declared(method, path, declared) for method, _, path in (text.rpartition(" ") for text in missed)
+        _also_declared(method, path, declared | prefixed)
+        for method, _, path in (text.rpartition(" ") for text in missed)
     ):
         return None
     said = f"answers {most} of {calls} frontend calls"
