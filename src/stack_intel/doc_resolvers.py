@@ -2055,8 +2055,8 @@ def _page_hit(
 
 # A hidden route at the mention's path with its method would turn each of these into a pass, and a
 # hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
-# literal routes (`Draft.literal`). `method_differs` joins them only for a tail: a whole path served
-# with another method is known to the analysis, and stays failing whatever else is unread.
+# literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
+# as written (`_served_as_written`): that path is known, and stays failing whatever else is unread.
 _HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "weak_param", "unmounted"})
 # What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
@@ -2163,6 +2163,7 @@ class RouteResolver:
         might be what the doc names (only a mention without a method can be one).
         """
         if method is None and not self.ctx.pages_available:
+            draft.unread = ("frontend pages that could not be read",)
             return draft.set("not_checked", "frontend pages could not be read", checked=False)
         return draft.set("missing", detail)
 
@@ -2241,7 +2242,7 @@ class RouteResolver:
         reach = None
         if (self.mounts or self.gaps) and (
             draft.status in _HIDDEN_ROUTE_OVERTURNS
-            or (draft.status == "method_differs" and tail is not None)
+            or (draft.status == "method_differs" and (tail is not None or not self._served_as_written(mention.path)))
             or (draft.status == "ambiguous" and not draft.literal)
         ):
             reach = self._reach(mention, tail, draft)
@@ -2293,6 +2294,17 @@ class RouteResolver:
         if bare or mention.gated or route_tail(mention.path) is not None or has_route_placeholder(mention.path):
             return None
         return route_root(mention_segments(mention.path), prefixes)
+
+    def _served_as_written(self, path: str) -> bool:
+        """Whether a live route serves ``path`` as the doc writes it, segment for segment. A fit through a
+        catch-all or a configured prefix does not say what else is served at the path.
+        """
+        written = mention_segments(path)
+        catches = {CATCH, CATCH_OPT}
+        return not catches & set(written) and any(
+            not catches & set(row.segments) and match_segments(written, row.segments) == "exact"
+            for row in self.live_routes
+        )
 
     def _reach(self, mention: RouteMention, tail: str | None, draft: Draft) -> _Reach:
         if tail is not None:

@@ -63,8 +63,8 @@ class DocCheck:
     ``home_outside``: the ``~/`` paths no ``[docs.home_paths]`` key maps and the ``~name/`` paths, which lie
     outside the repository and are left out of every count above.
     ``agent_files``: the part of the above that lies in agent files.
-    ``unread_mentions``: the route mentions left ``not_checked`` because the
-    analysis did not read every route, and ``unread_reasons``: what it did not
+    ``unread_routes``: the route mentions and route tables left ``not_checked``
+    because the analysis did not read every route, and ``unread_reasons``: what it did not
     read. Either makes the answer not complete, though ``complete`` (no
     diagnostic) alone decides the exit code.
     """
@@ -83,7 +83,7 @@ class DocCheck:
     notes: list[str] = field(default_factory=list)
     unchecked: dict[str, int] = field(default_factory=dict)
     home_outside: int = 0
-    unread_mentions: int = 0
+    unread_routes: int = 0
     unread_reasons: tuple[str, ...] = ()
 
     @property
@@ -92,13 +92,13 @@ class DocCheck:
 
     @property
     def analysis(self) -> dict[str, Any]:
-        complete = self.complete and not self.unread_mentions
+        complete = self.complete and not self.unread_routes
         return {"complete": complete, "diagnostics": self.diagnostics, "analysis_limitations": self.limitations}
 
     @property
     def relevance(self) -> Relevance:
         """A route limitation can hide or flip only a route reference, so it belongs to a check that reported one."""
-        routes = bool(self.reference_counts.get("route"))
+        routes = bool(self.reference_counts.get("route") or self.unread_routes)
         flags = tuple(routes or lim.get("kind") not in DOC_ROUTE_KINDS for lim in self.limitations)
         return Relevance(tuple(self.limitations), flags)
 
@@ -208,7 +208,7 @@ def doc_check(
         notes=list(report.notes),
         unchecked=dict(unchecked),
         home_outside=len(everything) - len(references),
-        unread_mentions=len(unread),
+        unread_routes=len(unread),
         unread_reasons=tuple(dict.fromkeys(reason for ref in unread for reason in ref.unread)),
     )
 

@@ -166,7 +166,8 @@ def routes(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
         scope = f"under {prefix}" if prefix else "in the table"
         return Unavailable(
             f"the route analysis cannot see every route {scope} ({gap_text(blocking)}); "
-            "see `stack-intel dump di` for each, and fix them or narrow the region with prefix="
+            "see `stack-intel dump di` for each, and fix them or narrow the region with prefix=",
+            unread=tuple(gap_text([gap]) for gap in blocking),
         )
     found = {
         (row.path, row.method, row.handler_id or row.handler) for row in sources.routes if _under(row.path, prefix)

@@ -24,7 +24,7 @@ from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_regions import Region, Unavailable
 from stack_intel.doc_report import route_rows
 from stack_intel.doc_resolvers import RouteResolver
-from stack_intel.doc_rules import BROKEN_STATUSES, DocRefsConfig, RouteMention
+from stack_intel.doc_rules import BROKEN_STATUSES, DocRefsConfig, PageSet, RouteMention
 from stack_intel.problems import BACKEND_ROUTE_GAP_KINDS, ROUTES_CAPTURE_STALE
 
 BILLING = {
@@ -678,11 +678,12 @@ OPAQUE_APP = (
 )
 
 
-def opaque_check(tmp_path: Path, doc: str, *, as_json: bool) -> tuple[int, str, str]:
+def opaque_check(tmp_path: Path, doc: str, *, as_json: bool, config: str = "") -> tuple[int, str, str]:
     files = {
         "main.py": OPAQUE_APP,
         "README.md": doc,
-        ".stack-intel/config.toml": '[backend]\nroot = "."\napp = "main:app"\n\n[docs]\nscope = ["README.md"]\n',
+        ".stack-intel/config.toml": '[backend]\nroot = "."\napp = "main:app"\n\n[docs]\nscope = ["README.md"]\n'
+        + config,
     }
     repo = make_repo(tmp_path / "repo", files).repo_root
     commit_all(repo)
@@ -697,9 +698,9 @@ def test_unread_routes_are_named_before_anything_else_and_in_the_summary(tmp_pat
     code, out, err = opaque_check(tmp_path, doc, as_json=False)
     lines = err.splitlines()
     assert (code, out) == (0, "")
-    assert lines[0].startswith("doc-check: 2 route mentions NOT CHECKED")
+    assert lines[0].startswith("doc-check: 2 route references NOT CHECKED")
     assert "opaque_router_call at main.py:" in lines[0]
-    assert "; 2 route mentions NOT CHECKED;" in lines[-1] or lines[-1].endswith("; 2 route mentions NOT CHECKED")
+    assert "; 2 route references NOT CHECKED;" in lines[-1] or lines[-1].endswith("; 2 route references NOT CHECKED")
 
 
 def test_unread_routes_make_the_json_incomplete_and_leave_the_findings_and_exit_code(tmp_path: Path) -> None:
@@ -708,7 +709,7 @@ def test_unread_routes_make_the_json_incomplete_and_leave_the_findings_and_exit_
     assert code == 1
     assert [(f["text"], f["status"]) for f in body["findings"]] == [("PATCH /places/{id}", "method_differs")]
     assert body["complete"] is False
-    assert body["routes_not_checked"]["mentions"] == 1
+    assert body["routes_not_checked"]["references"] == 1
     (reason,) = body["routes_not_checked"]["reasons"]
     assert reason.startswith("opaque_router_call at main.py:")
 
@@ -718,3 +719,63 @@ def test_a_check_that_read_every_mention_stays_complete(tmp_path: Path) -> None:
     body = json.loads(out)
     assert (code, body["complete"], body["routes_not_checked"]) == (0, True, None)
     assert "NOT CHECKED" not in err
+
+
+def one_route(method: str, path: str) -> list[dict[str, Any]]:
+    return [{"kind": "http", "file": "backend/app.py", "method": method, "path": path, "handler": "h", "line": 1}]
+
+
+@pytest.mark.parametrize(
+    ("served", "mention", "cfg"),
+    [
+        (("GET", "/api/{p:path}"), "POST /api/orders", {"route_prefixes": []}),
+        (("PUT", "/files/{p:path}"), "GET /files/reports/daily", {}),
+        (("PUT", "/files/{id}"), "GET /files/{p:path}", {}),
+        (("POST", "/api/status"), "GET /status", {"route_prefixes": ["/api"]}),
+        (("POST", "/status"), "GET /api/status", {"route_prefixes": ["/api"]}),
+    ],
+    ids=["catch-all-route", "catch-all-route-put", "catch-all-mention", "prefix-omitted", "prefix-added"],
+)
+def test_a_path_that_only_a_catch_all_or_a_prefix_fits_is_not_checked_under_a_gap(
+    tmp_path: Path, served: tuple[str, str], mention: str, cfg: dict[str, Any]
+) -> None:
+    routes = one_route(*served)
+    config = doc_config(**cfg)
+    assert verdict(tmp_path, mention, routes=routes, cfg=config).status == "method_differs"
+    not_checked(verdict(tmp_path / "gap", mention, gap("opaque_router_call"), routes=routes, cfg=config))
+
+
+@pytest.mark.parametrize(
+    ("path", "mention"),
+    [("/places/{place_id}", "PATCH /places/{id}"), ("/places/{place_id}", "PATCH /places/42")],
+    ids=["parameter", "digit-fill"],
+)
+def test_a_parameter_of_the_same_path_stays_a_known_path_under_a_gap(tmp_path: Path, path: str, mention: str) -> None:
+    found = verdict(tmp_path, mention, gap("opaque_router_call"), routes=one_route("PUT", path))
+    assert found.status == "method_differs"
+
+
+def test_a_routes_region_that_unread_routes_block_makes_the_check_incomplete(tmp_path: Path) -> None:
+    doc = (
+        "# A\n\n<!-- stack-intel:begin routes -->\n\n| Method | Path | Handler |\n| --- | --- | --- |\n"
+        "| `DELETE` | `/gone` | `g` |\n\n<!-- stack-intel:end routes -->\n"
+    )
+    code, out, _ = opaque_check(tmp_path, doc, as_json=True)
+    body = json.loads(out)
+    assert (code, body["complete"], body["routes_not_checked"]["references"]) == (0, False, 1)
+    assert [lim["relevant"] for lim in body["analysis_limitations"] if lim["kind"] == "opaque_router_call"] == [True]
+
+
+def test_an_ignored_mention_does_not_keep_the_check_incomplete(tmp_path: Path) -> None:
+    ignore = '\n[[docs.ignore]]\nfile = "README.md"\nkind = "route"\ntext = "GET /other"\nreason = "plugin"\n'
+    code, out, _ = opaque_check(tmp_path, "# A\n\n`GET /other`.\n", as_json=True, config=ignore)
+    body = json.loads(out)
+    assert (code, body["complete"], body["routes_not_checked"]) == (0, True, None)
+
+
+def test_a_page_the_analysis_could_not_read_counts_as_unread(tmp_path: Path) -> None:
+    context = _context(tmp_path, [], routes=ROUTES, page_set=PageSet(available=False))
+    found = RouteResolver(context).route(
+        "docs/a.md", RouteMention("/health/x", None, "/health/x"), 1, "code", bare=False
+    )
+    assert (found.status, found.unread) == ("not_checked", ("frontend pages that could not be read",))
