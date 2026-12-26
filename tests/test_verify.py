@@ -403,6 +403,27 @@ def test_a_route_passes_only_where_its_endpoint_is_defined_or_registered(
             assert accepted == {live.line}, live.path
 
 
+def test_handler_locations_parses_a_module_twice_at_most_however_many_routes_it_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    handlers = "".join(f"def h{n}():\n    return {n}\n\n\napp.add_api_route('/r{n}', h{n})\n" for n in range(20))
+    write(
+        root / "backend" / "service_backend" / "main.py", "from fastapi import FastAPI\n\napp = FastAPI()\n" + handlers
+    )
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+    assert len(subject.model.routes) == 20
+    parse = code_paths.parse_python
+    parsed: list[str] = []
+    monkeypatch.setattr(code_paths, "parse_python", lambda source: parsed.append(source) or parse(source))
+    assert verify.check_handler_locations(subject).rows == []
+    # Once for its definitions and once for its registering calls.
+    assert len(parsed) <= 2
+
+
 TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"
 
 
