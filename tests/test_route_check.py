@@ -138,6 +138,23 @@ READ_HANDLER = '@router.get("/items/{item_id}")\ndef read_item(item_id: str):\n 
 SPLIT = '@router.get("/items/daily")\ndef daily():\n    return 1\n\n\n@router.get("/items/weekly")\ndef weekly():\n    return 2\n'
 LISTED = 'from vendor import install\n\nMODULES = ["svc.users"]\ninstall(app, MODULES)\n'
 IMPORTED = "from vendor import install\n\nfrom svc.modules import MODULES\n\ninstall(app, MODULES)\n"
+AUTOLOAD = 'from vendor import autoload\n\nautoload(app, "svc.plugins")\n'
+FACTORY = """\
+from fastapi import FastAPI
+
+from svc.items import router
+from vendor import install
+
+
+def create_app():
+    app = FastAPI()
+    install(app)
+    app.include_router(router, prefix="/api")
+    return app
+
+
+app = create_app()
+"""
 UNPROVEN_BOTH = [("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")]
 HANDLER = "export const GET = () => new Response();\n"
 GENERATED = 'import { OLD } from "./generated";\n' + API.replace('"/api/never"', "OLD")
@@ -322,6 +339,28 @@ def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, b
             before=((MAIN_FILE, MAIN + LISTED),),
             code=1,
             calls=[LOST_READ, LOST_CREATE],
+        ),
+        _case(
+            "include dropped in a factory app with an unread call",
+            (MAIN_FILE, '    app.include_router(router, prefix="/api")\n', ""),
+            before=((MAIN_FILE, FACTORY),),
+            code=1,
+            calls=[LOST_READ, LOST_CREATE],
+        ),
+        _case(
+            "router moved where an unread call may look",
+            (ITEMS_FILE, None),
+            ("backend/svc/plugins/__init__.py", ""),
+            ("backend/svc/plugins/items.py", ITEMS),
+            (MAIN_FILE, f"from svc.items import router\n\napp = FastAPI()\n{INCLUDE}", "app = FastAPI()\n"),
+            before=((MAIN_FILE, MAIN + AUTOLOAD),),
+            calls=UNPROVEN_BOTH,
+        ),
+        _case(
+            "new call beside a same-named file under src/app",
+            ("frontend/src/app/api/nothing.ts", 'export const go = () => fetch("/api/nothing");\n'),
+            code=1,
+            calls=[("new", "GET", "/api/nothing")],
         ),
         _case(
             "new call a frontend catch-all handler serves",
@@ -579,6 +618,34 @@ def test_pushed_leaves_out_what_a_merged_branch_already_broke(
     _edit(repo, ITEMS_FILE, '@router.post("/items")', '@router.put("/items")')
     _commit(repo, "broken here")
     assert _calls(repo, capsys, "--pushed") == (1, [LOST_CREATE])
+
+
+def test_pushed_fails_what_a_merge_of_an_older_side_dropped(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The call had no route where the branch forked, main then served it, and the merge dropped it."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    _git(repo, "checkout", "-q", "-b", "topic")
+    _put(repo, "backend/svc/own.py", "OWN = 1\n")
+    _commit(repo, "own")
+    _git(repo, "push", "-q", "origin", "topic")
+    _git(repo, "checkout", "-q", "-b", "theirs", "HEAD~1")
+    _edit(
+        repo,
+        ITEMS_FILE,
+        "def create_item():",
+        'def create_item():\n    return 2\n\n\n@router.get("/never")\ndef never():',
+    )
+    _commit(repo, "serves it")
+    _git(repo, "push", "-q", "origin", "theirs:main")
+    _git(repo, "checkout", "-q", "topic")
+    _git(repo, "merge", "-q", "--no-edit", "--no-commit", "theirs")
+    _edit(repo, ITEMS_FILE, '@router.get("/never")', '@router.get("/gone")')
+    _commit(repo, "merge")
+    assert _calls(repo, capsys, "--pushed") == (1, [("lost", "GET", "/api/never")])
 
 
 @pytest.mark.os_dependent

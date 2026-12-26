@@ -2,7 +2,8 @@
 
 The change is the work tree against the commit its branch forked from
 (``--base REV``, ``HEAD`` by default), or, with ``--pushed``, against the newest
-commit a remote already has (after a merge, a call has to be broken against each). A call is the method and path it requests,
+commit a remote already has. A merge has one per merged side: a call broken against any of them
+fails, unless a side broke it itself, which its merge base shows. A call is the method and path it requests,
 parameters aside, so moving it or renaming a variable changes nothing. It fails
 the check when
 
@@ -70,7 +71,6 @@ _CONDITIONAL = ("conditional", "deferred")
 _FILE_ROUTE_DIRS = frozenset({"app", "pages", "routes", "server"})
 _HANDLER_NAMES = frozenset({"route", "index", "+server"})
 _SCRIPT = re.compile(r"\.[cm]?[jt]sx?$")
-_MUTATORS = frozenset({"add", "append", "extend", "insert", "pop", "remove", "update"})
 # What git exports to a hook names this repository, so a git command meant for another would write into it.
 _HOOK_REPOSITORY = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -126,16 +126,18 @@ class Report:
     base: str
     calls: tuple[Call, ...] = ()
     notes: tuple[str, ...] = ()
+    # The calls the base holds and proves it had no route for, whether it reads as the work tree does,
+    # and whether it was read at all.
+    unrouted: frozenset[Key] = frozenset()
+    identical: bool = False
+    whole: bool = True
 
     @property
     def broken(self) -> tuple[Call, ...]:
         return tuple(call for call in self.calls if call.cls != "unproven")
 
-    def also_broken_in(self, other: Report) -> Report:
-        """Less the calls that are not broken against ``other``'s base too."""
-        both = {(call.method, call.path, call.file) for call in other.broken}
-        kept = (c for c in self.calls if c.cls == "unproven" or (c.method, c.path, c.file) in both)
-        return replace(self, calls=tuple(kept))
+    def proves_unrouted(self, call: Call) -> bool:
+        return self.identical or (call.method, _shape(call.path)) in self.unrouted
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -176,11 +178,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
-    report = analyze(repo_root, config, bases[0], args.config)
-    for other in bases[1:]:
-        if not report.broken:
-            break
-        report = report.also_broken_in(analyze(repo_root, config, other, args.config))
+    report = _compare(repo_root, config, bases, args.config)
     if args.json:
         document = {
             "schema_version": SCHEMA_VERSION,
@@ -195,8 +193,27 @@ def run(args: argparse.Namespace, context: Context) -> int:
     return EXIT_BROKEN if report.broken else EXIT_OK
 
 
+def _compare(repo_root: Path, config: Config, bases: Sequence[str], config_arg: Path | None) -> Report:
+    reports = [analyze(repo_root, config, base, config_arg) for base in bases]
+    if len(reports) == 1:
+        return reports[0]
+    broken = {(c.method, c.path, c.file): c for report in reversed(reports) for c in report.broken}
+    if broken:
+        joined = (git_history.run_git(repo_root, "merge-base", "--octopus", *bases) or "").strip()
+        before = analyze(repo_root, config, joined, config_arg) if joined else Report(bases[0], whole=False)
+        # A side that lost the route, or added the call without one, broke it before this merge.
+        broken = {
+            key: call
+            for key, call in broken.items()
+            if not (before.whole and not before.proves_unrouted(call) and any(r.proves_unrouted(call) for r in reports))
+        }
+    unproven = [call for call in reports[0].calls if call.cls == "unproven"]
+    calls = sorted([*broken.values(), *unproven], key=lambda call: (call.cls, call.file, call.line, call.path))
+    return replace(reports[0], calls=tuple(calls))
+
+
 def _pushed_bases(repo_root: Path) -> list[str]:
-    """The commits under ``HEAD`` that a remote branch holds and a push builds on, the nearest first."""
+    """The newest commits under ``HEAD`` that a remote branch holds, one per merged side, the nearest first."""
     if not git_history.run_git(repo_root, "for-each-ref", "--count=1", "refs/remotes"):
         return []
     listed = git_history.run_git(repo_root, "rev-list", "--boundary", "HEAD", "--not", "--remotes")
@@ -206,6 +223,9 @@ def _pushed_bases(repo_root: Path) -> list[str]:
         head = git_history.head_commit(repo_root)
         return [head] if head is not None else []
     edges = [line[1:] for line in listed.split() if line.startswith("-")]
+    if len(edges) > 1:
+        # A side that another one contains, such as an old fork point, says nothing the newer one does not.
+        edges = (git_history.run_git(repo_root, "merge-base", "--independent", *edges) or "").split() or edges
 
     def behind(commit: str) -> int:
         return int(git_history.run_git(repo_root, "rev-list", "--count", f"{commit}..HEAD") or 0)
@@ -216,7 +236,7 @@ def _pushed_bases(repo_root: Path) -> list[str]:
 def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None) -> Report:
     change = _changed(repo_root, config, base)
     if change is None:
-        return Report(base)
+        return Report(base, identical=True)
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.config import ConfigFile
 
@@ -252,15 +272,16 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
         calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in (*rows, *caught))
         if not rows and not caught:
             notes.append(f"not checked: the base could not be read: {before}")
-        return Report(base, calls, tuple(notes))
+        return Report(base, calls, tuple(notes), whole=False)
     judge = _Judge(repo_root, head, before, base, config, change)
+    unrouted = frozenset(_key(row) for row in (*rows, *caught, *doubtful) if judge.was_unrouted(_key(row)))
     calls = [judge.without_route(row, caught=False) for row in rows]
     calls += [judge.without_route(row, caught=True) for row in caught]
     calls += [judge.replaced(row) for row in doubtful]
     ordered = sorted(
         {call for call in calls if call is not None}, key=lambda call: (call.cls, call.file, call.line, call.path)
     )
-    return Report(base, tuple(ordered), tuple(notes))
+    return Report(base, tuple(ordered), tuple(notes), unrouted)
 
 
 def _within(path: str, root: str) -> bool:
@@ -359,9 +380,11 @@ class _Judge:
         self.seen = {_key(row) for row in before.routes["frontend_calls"]}
         self.now_mounted, self.was_mounted = _mounts(head), _mounts(before.routes)
         self.gaps = _gaps(head)
-        assert config.backend is not None
-        root = config.backend.root
-        self.new_gaps = [gap for gap in self.gaps if _gap_identity(repo_root, root, gap) not in before.gaps]
+        self.new_gaps = [gap for gap in self.gaps if _gap_identity(repo_root, gap) not in before.gaps]
+        self.base_gaps = _gaps(before.routes)
+        self.base_broken = any(d.get("stage") not in _FRONTEND_STAGES for d in before.routes["diagnostics"])
+        self.repo_root = repo_root
+        self.added_text = _added_text(repo_root, base, change)
         self.broken_backend = [d for d in head["diagnostics"] if d.get("stage") not in _FRONTEND_STAGES]
         self.guessed = {_key(row) for row in head["frontend_calls"] if row["confidence"] != "exact"}
         self.base_unread = Counter(file for file, _ in _unread(before.routes))
@@ -375,6 +398,29 @@ class _Judge:
         listed = git_history.run_git(repo_root, "ls-files", "-z", "-co", "--exclude-standard") or ""
         self.files = [path for path in listed.split("\0") if path]
 
+    def was_unrouted(self, key: Key) -> bool:
+        """Whether the base holds the call and proves no route of its own served it."""
+        if key not in self.seen or self.base_broken or any(_covers(gap, key) for gap in self.base_gaps):
+            return False
+        return all(match["confidence"] != "exact" for match in self.served.get(key, ()))
+
+    def _within_reach(self, had: Sequence[Mapping[str, Any]]) -> bool:
+        """Whether the change may have handed the route to a mount the analysis cannot read: it
+        moved the handler, or newly names the handler's module.
+        """
+        for match in had:
+            backend = match["backend"]
+            module = posixpath.splitext(backend["file"])[0].removesuffix("/__init__")
+            stem = re.escape(posixpath.basename(module))
+            dotted = rf"{re.escape(posixpath.basename(posixpath.dirname(module)))}\.{stem}\b"
+            named = rf"""{dotted}|["']{stem}["']|^\s*(?:from|import)\b.*\b{stem}\b|^\s*-\s*{stem}\s*$"""
+            if re.search(named, self.added_text, re.MULTILINE):
+                return True
+            defined = re.compile(rf"^\s*(?:async\s+)?def {re.escape(backend['handler'])}\(", re.MULTILINE)
+            if any(defined.search(_text(self.repo_root / path)) for path in self.change.added):
+                return True
+        return False
+
     def _doubt(self, row: Mapping[str, Any], *, had: bool) -> str | None:
         """Why the analysis cannot say the call has no route now."""
         key = _key(row)
@@ -383,10 +429,12 @@ class _Judge:
         if key in self.guessed:
             return "its URL is one of several it may request"
         # A gap the base already had, at no known path, did not stop the base from serving the call.
+        reached = had and self._within_reach(self.served[key])
         gaps = [
             gap
             for gap in self.gaps
-            if _covers(gap, key) and (not had or gap in self.new_gaps or problems.hidden_under(gap) is not None)
+            if _covers(gap, key)
+            and (not had or reached or gap in self.new_gaps or problems.hidden_under(gap) is not None)
         ]
         if gaps:
             return f"a route the analysis could not read may serve it: {problems.gap_text(gaps)}"
@@ -491,7 +539,8 @@ def _served_by_frontend(files: Iterable[str], path: str) -> str | None:
 def _file_routes(file: str) -> Iterator[list[str]]:
     parts = _SCRIPT.sub("", file).split("/")
     for at, part in enumerate(parts[:-1]):
-        if part in _FILE_ROUTE_DIRS:
+        # `src/app` holds any code in many projects; Next serves only the `route` files under `app`.
+        if part in _FILE_ROUTE_DIRS and (part != "app" or parts[-1] == "route"):
             route = [s for s in parts[at + 1 :] if not (s.startswith("(") and s.endswith(")"))]
             yield route[:-1] if route and route[-1] in _HANDLER_NAMES else route
 
@@ -545,101 +594,39 @@ def _gaps(result: Result) -> list[Mapping[str, Any]]:
     ]
 
 
-def _gap_identity(root: Path, import_root: str, gap: Mapping[str, Any]) -> tuple[object, ...]:
+def _text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _added_text(repo_root: Path, base: str, change: _Change) -> str:
+    """The lines the change adds, its new files whole."""
+    diff = git_history.run_git(repo_root, "diff", "--unified=0", "--no-ext-diff", base) or ""
+    lines = [line[1:] for line in diff.split("\n") if line.startswith("+") and not line.startswith("+++ ")]
+    return "\n".join([*lines, *(_text(repo_root / path) for path in change.added)])
+
+
+def _gap_identity(root: Path, gap: Mapping[str, Any]) -> tuple[object, ...]:
     """A gap with the statement it stands at, so that one whose call or arguments changed is another gap."""
     message = re.sub(r"\d+", "", str(gap.get("message", "")))
-    return gap.get("kind"), gap.get("file"), message, _statement(root, import_root, gap.get("file"), gap.get("line"))
+    return gap.get("kind"), gap.get("file"), message, _statement(root, gap.get("file"), gap.get("line"))
 
 
-def _parsed(path: Path) -> ast.Module | None:
-    try:
-        return ast.parse(path.read_bytes())
-    except OSError, SyntaxError, ValueError:
-        return None
-
-
-def _statement(root: Path, import_root: str, file: object, line: object) -> str:
+def _statement(root: Path, file: object, line: object) -> str:
     if not isinstance(file, str) or not isinstance(line, int):
         return ""
-    tree = _parsed(root / file)
+    try:
+        tree = ast.parse((root / file).read_bytes())
+    except OSError, SyntaxError, ValueError:
+        return ""
     holding = [
         node
-        for node in ast.walk(tree or ast.Module([], []))
+        for node in ast.walk(tree)
         if isinstance(node, ast.stmt) and node.lineno <= line <= (node.end_lineno or node.lineno)
     ]
-    if not holding:
-        return ""
-    statement = min(holding, key=lambda node: (node.end_lineno or node.lineno) - node.lineno)
-    return "\n".join([ast.dump(statement), *_definitions(root, import_root, file, statement)])
-
-
-def _names(node: ast.AST) -> Iterator[str]:
-    """The names ``node`` reads, ``module.name`` among them."""
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name):
-            yield child.id
-        elif isinstance(child, ast.Attribute) and isinstance(child.value, ast.Name):
-            yield f"{child.value.id}.{child.attr}"
-
-
-def _binds(node: ast.AST, name: str) -> bool:
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return node.name == name
-    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        return any(isinstance(n, ast.Name) and n.id == name for target in targets for n in ast.walk(target))
-    if isinstance(node, ast.Expr) and isinstance(call := node.value, ast.Call):
-        func = call.func
-        if isinstance(func, ast.Attribute) and func.attr in _MUTATORS:
-            return isinstance(func.value, ast.Name) and func.value.id == name
-    return False
-
-
-def _imported(root: Path, import_root: str, file: str, node: ast.ImportFrom, name: str) -> Iterator[tuple[str, str]]:
-    """Where ``name`` of ``file`` is defined, when ``node`` imports it from the repository."""
-    bound, _, attribute = name.partition(".")
-    directory = posixpath.dirname(file) if node.level else import_root
-    for _ in range(node.level - 1):
-        directory = posixpath.dirname(directory)
-    module = posixpath.join(directory, *(node.module or "").split("."))
-    for alias in node.names:
-        if (alias.asname or alias.name) != bound:
-            continue
-        if submodule := _module_file(root, posixpath.join(module, alias.name)):
-            if attribute:
-                yield submodule, attribute
-        elif not attribute and (source := _module_file(root, module)):
-            yield source, alias.name
-
-
-def _module_file(root: Path, stem: str) -> str | None:
-    stem = posixpath.normpath(stem)
-    return next((path for path in (f"{stem}.py", f"{stem}/__init__.py") if (root / path).is_file()), None)
-
-
-def _definitions(root: Path, import_root: str, file: str, statement: ast.stmt) -> list[str]:
-    """What the names ``statement`` reads are bound to, following imports inside the repository: a
-    list a call is given may change while the call does not.
-    """
-    todo = [(file, name) for name in _names(statement)]
-    seen = set(todo)
-    found: set[str] = set()
-    trees: dict[str, ast.Module | None] = {}
-    while todo:
-        file, name = todo.pop()
-        if file not in trees:
-            trees[file] = _parsed(root / file)
-        for node in ast.walk(trees[file] or ast.Module([], [])):
-            if isinstance(node, ast.ImportFrom):
-                more = list(_imported(root, import_root, file, node, name))
-            elif _binds(node, name):
-                found.add(ast.dump(node))
-                more = [(file, used) for used in _names(node)]
-            else:
-                continue
-            todo += [item for item in more if item not in seen]
-            seen.update(more)
-    return sorted(found)
+    return ast.dump(min(holding, key=lambda node: (node.end_lineno or node.lineno) - node.lineno)) if holding else ""
 
 
 def _covers(gap: Mapping[str, Any], key: Key) -> bool:
@@ -726,7 +713,7 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
             if captured
             else lambda at, table: runtime.build_backend_at(table, at, route_map.list_repo_files(at).files),
         )
-        gaps = frozenset(_gap_identity(root, backend.root, gap) for gap in _gaps(result))
+        gaps = frozenset(_gap_identity(root, gap) for gap in _gaps(result))
     if any(d["kind"] == "frontend_unavailable" for d in result["diagnostics"]):
         return "its frontend could not be analyzed"
     if not result["frontend_calls"] or not result["backend_routes"]:
