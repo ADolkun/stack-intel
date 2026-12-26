@@ -177,6 +177,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
     **dict.fromkeys(("unresolved_route_path", "unresolved_route_prefix", "unresolved_include_prefix"), _MISPLACING),
     "mount_shadows_route": frozenset({ROUTE_LIST, ROUTE, DEPENDENCY}),
     "unresolved_redirect_slashes": frozenset({ROUTE_MISSING}),
+    "unread_caller": frozenset({ROUTE_LIST}),
     **dict.fromkeys(("unmounted_router", "deferred_router_mount", "deferred_route_registration"), _NOT_LIVE),
     **dict.fromkeys(("conditional_router_mount", "conditional_import"), _ON_CHAIN),
     **dict.fromkeys(

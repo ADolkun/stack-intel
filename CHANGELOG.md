@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- Where only scripts or templates outside the frontend root keep `init` from writing the frontend clients, it now offers the ones that match as a table to uncomment, beside the names of those files ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
+- `init` writes the frontend clients that match the backend's routes where only scripts or templates outside the frontend root stood in the way, and names those files; `route_unmatched` names them too, as possible callers ([#415](https://github.com/ADolkun/stack-intel/issues/415)).
 
 ### Added
 

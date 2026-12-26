@@ -561,6 +561,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `opaque_router_call` | a router or app is passed to code that may add routes or dependencies the analyzer cannot see |
 | `opaque_router_change` | a router's routes, prefix or dependencies are changed in place, or its route list is handed on, so routes the analysis counts may be moved or removed |
 | `asgi_mount` | `mount()` of a non-FastAPI ASGI app; its routes are not analyzed |
+| `unread_caller` | scripts or templates outside `frontend.root` are not read, so a route with no caller may be called from one of them; the message names the first five |
 | `router_include_cycle` | routers include each other in a cycle; the edge closing the cycle is cut |
 | `unsupported_route_registration` | a Starlette-level registration (`route`, `add_route`, `websocket_route`, `add_websocket_route`) or `host` |
 | `unsupported_router_argument` | a router or app is built with `routes=` (directly or through a `**mapping`), whose routes the analyzer does not read |

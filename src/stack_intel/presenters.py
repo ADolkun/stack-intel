@@ -1331,6 +1331,12 @@ def route_unmatched(result: queries.UnmatchedRoutes, *, budget: int | None = Non
         confirmed, bound = payload["backend_only_confirmed"], payload["backend_only_count_bound"]
         lines.append(_orphan_heading("Backend-only routes", bo.total, confirmed=confirmed, bound=bound))
         lines.extend(_orphan_notes(result.gaps, "backend_only", bo.total))
+        # Named here, not only in status: a route listed below may be called from one of them.
+        lines.extend(
+            f"  ⚠ {printable(str(lim.get('message')))}"
+            for lim in result.relevance.relevant
+            if lim.get("kind") == "unread_caller"
+        )
         rows = [
             f"  {r['method']:<6} {r['path']:<50} {r['handler']}()  [{route_where(r)}]{route_strings.mention_note(r)}"
             f"{_mounted(result.relevance, r)}"

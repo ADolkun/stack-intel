@@ -105,11 +105,19 @@ def note_texts(row: Row[Any]) -> tuple[str, ...]:
     return tuple(note.text for note in row.notes)
 
 
-def left_out_clients(repo: Path, *, offered: bool = False) -> tuple[str, tuple[str, ...]]:
+def left_out_clients(repo: Path) -> tuple[str, tuple[str, ...]]:
     row = clients(repo)
     assert isinstance(row.finding, LeftOut), row.finding
-    assert bool(row.finding.candidates) is offered
+    assert not row.finding.candidates
     return row.finding.reason, row.lines
+
+
+def named_outside(row: Row[tuple[ClientSpec, ...]]) -> str:
+    """The files a written clients row names as not read."""
+    assert isinstance(row.finding, Proven), row.finding
+    said = row.lines[0]
+    assert said.startswith("The route analysis does not read "), row.lines
+    return said
 
 
 def test_a_plain_tsconfig_is_the_tsconfig(isolated: Path) -> None:
@@ -817,39 +825,35 @@ def test_calls_on_a_catch_all_alone_are_counted_apart(with_toolchain: Path) -> N
     ],
     ids=["ci-script", "another-page", "the-apps-own-script"],
 )
-def test_the_clients_are_offered_and_not_written_beside_a_file_outside_the_frontend(
+def test_the_clients_are_written_beside_a_file_outside_the_frontend_and_it_is_named(
     with_toolchain: Path, outside: dict[str, str]
 ) -> None:
     tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **outside}
     row = clients(committed_repo(with_toolchain / "repo", tree))
-    assert isinstance(row.finding, LeftOut), row.finding
-    assert row.finding.candidates == ((FETCH_CLIENT,),)
-    assert next(iter(outside)) in row.finding.reason, row.finding.reason
-    assert any(line.startswith("These clients match") for line in row.lines), row.lines
-    assert not any("not proposed" in line for line in row.lines), row.lines
+    assert row.finding == Proven((FETCH_CLIENT,))
+    assert next(iter(outside)) in named_outside(row)
 
 
-def test_every_outside_file_is_named_beside_the_offer(with_toolchain: Path) -> None:
-    pages = {f"site/page{n:02}.js": "fetch('/x');\n" for n in range(12)}
-    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **pages}
-    row = clients(committed_repo(with_toolchain / "repo", tree))
-    assert isinstance(row.finding, LeftOut), row.finding
-    assert "site/page00.js, site/page01.js, " in row.finding.reason
-    assert "site/page09.js and 2 more, outside the frontend root" in row.finding.reason
-
-
-def test_the_offered_clients_are_a_commented_table_that_reads_back(
+def test_route_answers_name_the_outside_files_as_possible_callers(
     with_toolchain: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     tree = {**BACKEND_FILES, "Procfile": "web: uvicorn app.main:app\n", **frontend_files(**{"src/api.ts": FETCH})}
     repo = committed_repo(with_toolchain / "repo", {**tree, "site/index.html": "<script>fetch('/x')</script>\n"})
     assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
-    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
-    offered = "".join(line.removeprefix("# ") + "\n" for line in text.splitlines() if line.startswith("# "))
-    table = offered[offered.index("[[frontend.clients]]") :]
-    (repo / CONFIG_REL).write_text(text + "\n" + table.split("\n\n")[0] + "\n", encoding="utf-8")
     assert (frontend := load_config(repo).frontend) is not None
     assert frontend.clients == (FETCH_CLIENT,)
+    capsys.readouterr()
+    assert cli.main(["route-unmatched", "--repo-root", str(repo)]) == 0
+    out = capsys.readouterr().out
+    assert out.count("may call the backend: site/index.html:1") == 1
+
+
+def test_only_ten_outside_files_are_named(with_toolchain: Path) -> None:
+    pages = {f"site/page{n:02}.js": "fetch('/x');\n" for n in range(12)}
+    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **pages}
+    said = named_outside(clients(committed_repo(with_toolchain / "repo", tree)))
+    assert "site/page00.js, site/page01.js, " in said
+    assert "site/page09.js and 2 more, outside the frontend root" in said
 
 
 @pytest.mark.parametrize(
@@ -884,7 +888,7 @@ IMPORTS = (
     'import { fileURLToPath, URL } from "node:url";\nimport { defineConfig } from "vite";\n'
 )
 OUT = "../../app/static/chat"
-CHAT_CANDIDATE = "Found JavaScript outside the frontend root in app/static/chat/assets/"
+CHAT_CANDIDATE = "app/static/chat/assets/"
 
 
 def chat_files(config: str, **more: str) -> dict[str, str]:
@@ -1145,11 +1149,10 @@ def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_al
 def test_a_build_output_that_is_not_proven_leaves_the_outside_files_candidates(
     with_toolchain: Path, config: str
 ) -> None:
-    row = clients(committed_repo(with_toolchain / "repo", chat_files(config)))
-    assert isinstance(row.finding, LeftOut), row.finding
-    notes = row.lines
-    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
-    assert any(note.startswith("Found <script> in a template outside the frontend root") for note in notes)
+    # A vite config that does not parse also leaves the clients out; the files are named either way.
+    said = "\n".join(clients(committed_repo(with_toolchain / "repo", chat_files(config))).lines)
+    assert CHAT_CANDIDATE in said
+    assert ".html" in said
 
 
 @pytest.mark.parametrize(
@@ -1181,8 +1184,7 @@ def test_a_script_that_moves_the_build_leaves_the_outside_files_candidates(
     repo = committed_repo(with_toolchain / "repo", files)
     hand = FrontendConfig("web/chat", "web/chat/tsconfig.json", None, (), PagesConfig())
     row = detect(repo, proven_backend(), existing_config(frontend=hand))[shape_frontend.CLIENTS_LABEL]
-    assert isinstance(row.finding, LeftOut)
-    assert any(note.startswith(CHAT_CANDIDATE) for note in row.lines)
+    assert CHAT_CANDIDATE in named_outside(row)
 
 
 @pytest.mark.parametrize(
@@ -1208,26 +1210,20 @@ def test_a_helper_answer_with_another_schema_leaves_the_outside_files_candidates
 ) -> None:
     answer = {"vite_schema": 2, "out_dir": "../../app/static/chat", "reason": ""}
     monkeypatch.setattr(shape_frontend.ts_bridge, "run_helper", lambda *_a, **_k: answer)
-    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", chat_files(out_dir(f'"{OUT}"'))), offered=True)
-    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
+    row = clients(committed_repo(with_toolchain / "repo", chat_files(out_dir(f'"{OUT}"'))))
+    assert CHAT_CANDIDATE in named_outside(row)
 
 
 def test_two_vite_configs_leave_the_outside_files_candidates(with_toolchain: Path) -> None:
     files = chat_files(out_dir(f'"{OUT}"'), **{"web/chat/vite.config.js": out_dir(f'"{OUT}"')})
-    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files), offered=True)
-    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
+    assert CHAT_CANDIDATE in named_outside(clients(committed_repo(with_toolchain / "repo", files)))
 
 
-def test_output_outside_the_build_directory_is_still_a_candidate(with_toolchain: Path) -> None:
+def test_output_outside_the_build_directory_is_still_named(with_toolchain: Path) -> None:
     files = chat_files(out_dir(f'"{OUT}"'), **{"app/static/other/app.js": "fetch('/x');\n"})
-    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files), offered=True)
-    assert "outside the frontend root" in reason
-    assert [note for note in notes if "outside the frontend root" in note] == [
-        (
-            "Found JavaScript outside the frontend root in app/static/other/app.js, "
-            "whose requests the route analysis does not read"
-        )
-    ]
+    repo = committed_repo(with_toolchain / "repo", files)
+    said = named_outside(clients(repo))
+    assert "does not read app/static/other/app.js, outside" in said
 
 
 def test_without_a_toolchain_the_build_output_stays_a_candidate(
@@ -1235,7 +1231,7 @@ def test_without_a_toolchain_the_build_output_stays_a_candidate(
 ) -> None:
     monkeypatch.setenv("STACK_INTEL_NODE", str(isolated / "no-such-runtime"))
     _, notes = left_out_clients(scratch_repo(isolated / "repo", chat_files(out_dir(f'"{OUT}"'))))
-    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
+    assert any(note.startswith(f"Found JavaScript outside the frontend root in {CHAT_CANDIDATE}") for note in notes)
 
 
 def test_a_client_whose_calls_only_fetch_public_files_is_not_written(with_toolchain: Path) -> None:

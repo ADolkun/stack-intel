@@ -145,6 +145,7 @@ _VITE_BIN = re.compile(r"vite(?:\.m?js)?")
 _VITE_VALUE_OPTIONS = frozenset({"--mode", "-m", "--base", "--logLevel", "-l", "--target", "--assetsDir"})
 _VITE_SCHEMA = 1
 _TEMPLATES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".njk")
+SCRIPT_SUFFIXES = (*_PLAIN_JS, *_TEMPLATES)
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
 _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
@@ -1329,8 +1330,8 @@ def _clients_row(
 def _clients_beside(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
-    """The clients row, with the frontend's own clients still offered where only files outside it are in the way:
-    init cannot tell whose those files are, so it names them and leaves the choice.
+    """The clients row, written where only files outside the frontend stand in the way and the matches prove its
+    own clients: route answers then name those files as possible callers.
     """
     from stack_intel.repo_shape import LeftOut, Proven
 
@@ -1342,41 +1343,29 @@ def _clients_beside(
     offered = _clients_row(survey, frontend, backend, toolchain, inside)
     if not isinstance(offered.finding, Proven):
         return row
-    unread = _unread_outside(survey, frontend)
-    reason = (
-        f"the route analysis does not read {unread}, outside the frontend root; take the clients below when none "
-        "of those files calls the backend"
+    sites = unread_sites(survey, frontend)
+    more = f" and {len(sites) - _NAMED} more" if len(sites) > _NAMED else ""
+    said = (
+        f"The route analysis does not read {', '.join(sites[:_NAMED])}{more}, outside the frontend root: "
+        "route answers name them as possible callers"
     )
-    return replace(
-        row,
-        finding=LeftOut(reason, (offered.finding.value,)),
-        lines=(
-            # The outside files only: the rest of ``row`` says the clients were never matched.
-            *(client.text() for client in found if client.outside),
-            "These clients match the backend's routes:",
-            *offered.detail,
-            *offered.lines,
-        ),
-        notes=(*row.notes, *offered.notes),
-    )
+    return replace(offered, lines=(said, *offered.lines))
 
 
-def _unread_outside(survey: Survey, frontend: FrontendConfig) -> str:
-    """Every script and template outside the frontend root that is no build output of it: the first ones by name,
-    then how many more.
-    """
+def unread_sites(survey: Survey, frontend: FrontendConfig) -> list[str]:
+    """Every script and template outside the frontend root that is no build output of it."""
     root = "" if frontend.root == "." else frontend.root
-    built = _build_output(survey, frontend)
-    names = [
-        client.where
+    outside = [
+        rel
         for rel in sorted(survey.files.files)
-        if not code_paths.is_test_path(rel)
-        and not _under(rel, root)
-        and (built is None or not _under(rel, built))
-        and (client := _outside_script(survey, rel)) is not None
+        if rel.endswith(SCRIPT_SUFFIXES) and not code_paths.is_test_path(rel) and not _under(rel, root)
     ]
-    more = f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
-    return ", ".join(names[:_NAMED]) + more
+    built = _build_output(survey, frontend) if outside else None
+    return [
+        client.where
+        for rel in outside
+        if (built is None or not _under(rel, built)) and (client := _outside_script(survey, rel)) is not None
+    ]
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
