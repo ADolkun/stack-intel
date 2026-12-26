@@ -1444,6 +1444,13 @@ def test_a_full_run_ends_with_the_rule_for_records_and_a_run_on_named_files_does
         ("- Delete: `app/old.py`, `app/never.py`", 1),
         ("Do not delete: `app/old.py`.", 1),
         ("- Keep: `app/old.py`, `app/older.py`", 2),
+        # Only the list the label heads: not what a clause or the next line says of another path.
+        ("Remove: the retry loop in `app/old.py`.", 1),
+        ("Delete: `app/old.py`; keep `app/older.py` as the helper.", 1),
+        ("Delete: `app/old.py`\nModify: `app/older.py`", 1),
+        ("`app/kept.py` stays. Delete: `app/old.py`.", 0),
+        ("DELETE: `app/old.py` handles it.", 1),
+        pytest.param("- Delete: " + ", ".join(["`app/old.py`", "`app/older.py`"] * 12), 0, id="a long list"),
     ],
 )
 def test_a_removal_label_covers_the_deleted_paths_of_its_list(tmp_path: Path, sentence: str, findings: int) -> None:
