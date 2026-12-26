@@ -725,6 +725,92 @@ def test_end_to_end_a_route_behind_a_star_import_of_a_namespace_package_is_not_c
     assert gap["file"] == "backend/service_backend/main.py"
 
 
+SECOND_APP = """\
+from fastapi import APIRouter, FastAPI
+
+admin = FastAPI()
+sub = FastAPI()
+users = APIRouter()
+forgotten = APIRouter()
+
+
+@users.get("/users")
+def list_users() -> list[int]:
+    return []
+
+
+admin.include_router(users, prefix="/admin")
+
+
+@admin.get("/{full_path:path}")
+def spa(full_path: str) -> str:
+    return full_path
+
+
+@forgotten.get("/legacy")
+def legacy() -> None:
+    pass
+
+
+@admin.get("/shop/items")
+def shop_items() -> None:
+    pass
+
+
+@sub.get("/ping")
+def ping() -> None:
+    pass
+
+
+admin.mount("/sub", sub)
+"""
+
+
+def second_app_repo(root: Path) -> Path:
+    """The configured app and, beside it, a second one that nothing mounts."""
+    files = {
+        ".python-version": "3.14\n",
+        CONFIG_FILE: (
+            '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
+        ),
+        "docs/api.md": (
+            "`GET /items`\n`GET /admin/users`\n`PUT /admin/users`\n`GET /admin/gone`\n`GET /legacy`\n`GET .../items`\n`GET /sub/ping`\n"
+        ),
+        "app/__init__.py": "",
+        "app/main.py": UNTRACKED_APP,
+        "app/admin.py": SECOND_APP,
+    }
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    return root
+
+
+@pytest.mark.usefixtures("_hermetic_git")
+def test_end_to_end_a_route_of_a_second_app_is_served(tmp_path: Path) -> None:
+    """Its catch-all answers nothing for the doc: a path no app names is still a finding."""
+    code, out, err = run_cli(second_app_repo(tmp_path / "repo"))
+    assert code == 1, err
+    assert [line.split(". Fix:")[0] for line in out.splitlines()] == [
+        "docs/api.md:3: route not found: PUT /admin/users (not in the analyzed backend routes)",
+        "docs/api.md:4: route not found: GET /admin/gone (not in the analyzed backend routes)",
+        "docs/api.md:5: route not mounted: GET /legacy (legacy at app/admin.py:23 is not mounted on the app)",
+    ]
+
+
+@pytest.mark.usefixtures("_hermetic_git")
+def test_end_to_end_a_second_app_wrapped_in_middleware_is_still_one(tmp_path: Path) -> None:
+    root = second_app_repo(tmp_path / "repo")
+    wrap = "\nfrom starlette.middleware.gzip import GZipMiddleware\n\nadmin = GZipMiddleware(admin)\n"
+    (root / "app/admin.py").write_text(SECOND_APP + wrap, encoding="utf-8")
+    (root / "docs/api.md").write_text("`GET /admin/users`\n", encoding="utf-8")
+    code, out, err = run_cli(root)
+    assert (code, out) == (0, ""), err
+
+
 UNTRACKED_APP = """\
 from fastapi import FastAPI
 
