@@ -25,6 +25,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `runtime-check` no longer fails for routes registered in a loop, or in the branches of an `if`/`else` written as blocks. It traces the lines the analysis recorded as a loop, a branch or a path it could not evaluate while it imports the app: a runtime route that such a call registered, with the analyzed prefix and the listed handler, is explained and still compared (location and dependencies), and a route whose branch or loop did not run is explained with the line. A route the app takes out again, serves in another order or registers by another call still fails, and some forms still fail that need not: a one-line `if`, an `include_router` in a loop, and before Python 3.11 a decorator or a call over several lines. **A check can now pass where it failed before:** a route under a branch that the imported app did not take, as for a setting not given with `--set`, is listed as explained instead of failing the check ([#225](https://github.com/ADolkun/stack-intel/issues/225)).
 - **A check can now fail where it passed.** A route mention whose path, as written, a route serves with another method (`PATCH` in the doc, `PUT` in the code) is a `method_differs` finding even where a router it could not read, such as a plugin mounted by a name from the environment, could serve the path. One such call used to make it `not_checked`.
 - `doc-check` no longer looks complete when it left route mentions or `routes` tables unchecked because routes were not read: it says how many and why before the findings and in its summary (`init` says it too), and `--json` reports `complete: false` with `routes_not_checked`. The exit code does not change.
+- Source files in a dot directory (`.claude/hooks`, `.agents`, `.github/scripts`, `.storybook`) are read like any
+  other: their definitions, references and names were missing, and a repository whose code all lies in one had no
+  symbols. The route scan still reads no dot directory, and `.tox`, `.nox` and `.yarn` are skipped by name. A
+  definition in a dot directory makes a doc mention resolve and never fail. A miss of `symbol_resolve`, `refs`,
+  `protocol-implementers` or `jsx_usage` now counts the source files it never reads (`files_not_read`). What can
+  fail where it passed before: `doc-impact --fail-on-broken` on a change that removes a definition in a dot
+  directory which a doc names.
 
 ## 0.3.0rc11 - 2026-12-25
 

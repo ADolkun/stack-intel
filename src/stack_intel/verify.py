@@ -791,6 +791,12 @@ def run_oracle(runtime: Sequence[str], script: Path, args: Sequence[str]) -> Non
         raise CannotRun(f"{script.name} exited with code {proc.returncode}: {tail}")
 
 
+def _visible_list(directory: str, s: Subject) -> Path:
+    path = Path(directory) / "visible.json"
+    path.write_text(json.dumps(sorted(s.visible)), encoding="utf-8")
+    return path
+
+
 def _oracle_rows(path: Path, key: str) -> list[dict[str, Any]]:
     return json.loads(path.read_text(encoding="utf-8"))[key]
 
@@ -833,6 +839,8 @@ def check_jsx_oracle(s: Subject) -> Verdict:
                 frontend_root,
                 str(s.repo_root / frontend_root),
                 str(out),
+                "",
+                str(_visible_list(tmp, s)),
             ],
         )
         oracle_rows = [compare_facts.jsx_row(r) for r in _oracle_rows(out, "elements") if r["file"] in s.visible]
@@ -871,6 +879,7 @@ def check_declaration_oracle(s: Subject) -> Verdict:
                 str(s.repo_root / frontend_root),
                 str(out),
                 str(s.repo_root),
+                str(_visible_list(tmp, s)),
             ],
         )
         oracle_rows = [compare_facts.decl_row(r) for r in _oracle_rows(out, "decls") if r["file"] in s.visible]

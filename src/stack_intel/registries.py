@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Literal
 
 from stack_intel import router_bases
 from stack_intel.backend_model import Def, External, Located, Unknown, Value
-from stack_intel.code_paths import is_test_path
+from stack_intel.code_paths import in_dot_dir, is_test_path
 from stack_intel.config import RegistryConfig
 from stack_intel.problems import Problem
 from stack_intel.protocol_match import ClassRec, ClassTable, Matcher, Outside, ProtocolVerdict
@@ -605,6 +605,8 @@ class Registries:
             candidates = [found] if found is not None else []
         else:
             candidates = [rec for rec in self.table.records if not rec.local and rec.qualname == registry.target]
+        # A skill's example class of the same name does not make the application's ambiguous.
+        candidates = [rec for rec in candidates if not in_dot_dir(rec.file)] or candidates
         if not candidates:
             return Checked(registry, number, None, f"{what} names no class of the repository")
         if len(candidates) > 1:
