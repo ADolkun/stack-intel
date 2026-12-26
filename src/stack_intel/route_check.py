@@ -1,7 +1,7 @@
 """``stack-intel route-check``: a change that leaves a frontend call with no backend route.
 
 The change is the work tree against the commit its branch forked from
-(``--base REV``, ``HEAD`` by default), or, with ``--pushed``, against the newest
+(``--base REV``, ``HEAD`` by default), or, with ``--pushed``, what ``HEAD`` holds against the newest
 commit a remote already has. A merge has one per merged side: a call broken against any of them
 fails, unless a side broke it itself, which its merge base shows. A call is the method and path it requests,
 parameters aside, so moving it or renaming a variable changes nothing. It fails
@@ -162,7 +162,22 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace, context: Context) -> int:
-    repo_root, config = context.repo_root, context.config
+    return _run(args, context.repo_root, context.config, context.repo_root)
+
+
+def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
+    """``--pushed``: ``HEAD``'s config and code. Raises ``ConfigError`` as a plain run does."""
+    from stack_intel import pushed_copy
+    from stack_intel.config import load_config
+
+    def at(root: Path, config: Path | None) -> int:
+        return _run(args, root, load_config(root, config), repo_root)
+
+    return pushed_copy.check(repo_root, args.config, PROG, at)
+
+
+def _run(args: argparse.Namespace, repo_root: Path, config: Config, source: Path) -> int:
+    """Check ``repo_root``; ``source`` is the repository that knows what its remotes hold, which a copy does not."""
     if config.backend is None or config.frontend is None or not config.frontend.clients:
         what = "[backend]" if config.backend is None else "[[frontend.clients]] entry"
         print(f"{PROG}: off: {config.display} has no {what}")
@@ -171,7 +186,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(f"{PROG}: --base {args.base!r} is not a revision", file=sys.stderr)
         return EXIT_USAGE
     if args.pushed:
-        bases = _pushed_bases(repo_root)
+        bases = _pushed_bases(source)
     else:
         bases = [at] if (at := git_history.resolve_base(repo_root, args.base or "HEAD")) is not None else []
     if not bases:

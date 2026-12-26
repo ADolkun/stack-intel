@@ -19,6 +19,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- `route-check --pushed`, which the pre-push script runs, compared the work tree: an uncommitted change refused a push that did not carry it, and a fix not committed let a broken commit through. It reads `HEAD`, as `doc-check --pushed` does (#443).
 - **A check can now fail where it passed.** A route the change removes is `broken` in `doc-impact`, and in the hooks that run it, although a part of the app the analysis cannot read might have served it, such as a router sharing its prefix, unless the change handed it to that part ([#370](https://github.com/ADolkun/stack-intel/issues/370)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale

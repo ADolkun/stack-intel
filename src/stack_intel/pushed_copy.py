@@ -7,15 +7,18 @@ import hashlib
 import os
 import posixpath
 import shutil
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from stack_intel import git_history, route_check, ts_bridge
+from stack_intel.config import ConfigFile
+from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
 _GITLINK = "160000"
 # A checkout of a very large repository outlives the limit of a read.
@@ -24,6 +27,29 @@ _TIMEOUT_S = 600.0
 
 class CopyFailed(Exception):
     """``HEAD`` differs from the work tree and could not be checked out."""
+
+
+def check(repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None], int]) -> int:
+    """``run(root, config)`` on what ``HEAD`` holds, for ``prog``'s ``--pushed``: on a copy where the work
+    tree differs, else, or when no copy can be made, on the work tree, which the last line on stderr says.
+    """
+    in_copy = config
+    needed = ConfigFile.locate(repo_root, config).display
+    if config is not None:
+        given, top = Path(os.path.realpath(config)), Path(os.path.realpath(repo_root))
+        if given.is_relative_to(top):
+            needed = given.relative_to(top).as_posix()
+            in_copy = Path(needed)
+    try:
+        with of_head(repo_root, needed) as copy:
+            if copy is not None:
+                code = run(copy, None if in_copy is None else copy / in_copy)
+                head = git_history.head_commit(copy) or ""
+                sys.stderr.write(f"{prog}: checked commit {head[:12]}, not the uncommitted changes\n")
+                return code
+    except CopyFailed as exc:
+        sys.stderr.write(f"{printable(f'{prog}: checked the work tree, uncommitted changes included: {exc}')}\n")
+    return run(repo_root, config)
 
 
 @contextmanager

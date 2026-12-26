@@ -537,6 +537,21 @@ def test_pushed_compares_with_the_remote_s_default_branch(
     assert _calls(repo, capsys, "--pushed") == (1, [("lost", "GET", "/api/items/{id}")])
 
 
+def test_pushed_reads_the_commit_being_pushed_not_the_work_tree(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    _edit(repo, "backend/svc/items.py", READ_ROUTE, '@router.get("/things/{item_id}")')
+    assert cli.main(["route-check", "--repo-root", str(repo), "--pushed"]) == 0
+    assert "not the uncommitted changes" in capsys.readouterr().err
+    _commit(repo, "broken")
+    _edit(repo, "backend/svc/items.py", '@router.get("/things/{item_id}")', READ_ROUTE)
+    assert _calls(repo, capsys, "--pushed") == (1, [("lost", "GET", "/api/items/{id}")])
+
+
 def test_a_base_that_cannot_be_read_is_a_usage_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["route-check", "--repo-root", str(repo), "--base", "nowhere"]) == 2
     assert "fetch-depth: 0" in capsys.readouterr().err
@@ -744,6 +759,7 @@ def test_a_side_that_cannot_be_analyzed_is_not_passed(
     assert said in captured.err
     assert "Fix: " in captured.err
     _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _commit(repo, "moved, not pushed")
     # A push waits for no tool the machine lacks; a fault of the repository still stops it.
     assert cli.main(["route-check", "--repo-root", str(repo), "--pushed"]) == (2 if cannot == "app" else 0)
     assert ("could not run" if cannot == "app" else "not checked") in capsys.readouterr().err
