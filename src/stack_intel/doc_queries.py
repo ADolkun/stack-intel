@@ -324,6 +324,7 @@ class DocRefs:
     doc_count: int | None = None
     symbol_docs: Page[SymbolDocRow] | None = None
     symbol_count: int = 0
+    mention_kind: str | None = None
     links: Page[MentionRow] | None = None
     references: Page[MentionRow] | None = None
     inbound: Page[InboundRow] | None = None
@@ -626,6 +627,7 @@ def doc_refs_lookup(
         mentions=page(rows, limit),
         doc_count=len({row["file"] for row in rows}),
         symbol_docs=symbol_docs,
+        mention_kind=kind,
         symbol_count=sum(row["kind"] == "symbol" for row in rows),
         ambiguous=None if owners is None else len(owners) > 1,
         owners=owners,

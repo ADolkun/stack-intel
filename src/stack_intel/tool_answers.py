@@ -842,6 +842,7 @@ def doc_refs(
             route=route,
             symbol=symbol,
             doc=paths["doc"],
+            kind=kind,
             limit=limit,
             frontend_problems=found.frontend_problems if needs_frontend else (),
         )
