@@ -1603,8 +1603,46 @@ def test_an_untracked_file_outside_a_sparse_checkout_leaves_the_hooks_working(re
     _put(repo, "tools/extra.py", "print(2)\n")
     start(repo)
     _put(repo, "tools/later.py", "print(3)\n")
+    _put(repo, "tools/run.py", "print(4)\n")
     _put(repo, "docs/api.md", DOC + BROKEN_LINE)
     assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
+    out = stop(repo)
+    assert out is not None
+    assert out["decision"] == "block"
+
+
+@pytest.mark.parametrize("dirty_before", [False, True])
+def test_a_tracked_doc_in_an_ignored_directory_leaves_the_hooks_working(repo: Path, *, dirty_before: bool) -> None:
+    _put(repo, "docs/kept/rules.md", "Old.\n")
+    _commit(repo, "kept")
+    _put(repo, ".gitignore", "docs/kept/\n")
+    _commit(repo, "ignore")
+    if dirty_before:
+        _put(repo, "docs/kept/rules.md", "Changed before the session.\n")
+    start(repo)
+    _put(repo, "docs/kept/rules.md", "Changed in the session.\n")
+    _remove_render_page(repo)
+    out = stop(repo)
+    assert out is not None
+    assert out["decision"] == "block"
+
+
+@pytest.mark.parametrize("moved_before", [False, True])
+def test_a_directory_moved_behind_a_link_leaves_the_hooks_working(repo: Path, *, moved_before: bool) -> None:
+    _put(repo, "docs/notes/rules.md", "Old.\n")
+    _commit(repo, "notes")
+
+    def move() -> None:
+        (repo / "kept").mkdir()
+        (repo / "docs/notes").rename(repo / "kept/notes")
+        (repo / "docs/notes").symlink_to("../kept/notes")
+
+    if moved_before:
+        move()
+    start(repo)
+    if not moved_before:
+        move()
+    _remove_render_page(repo)
     out = stop(repo)
     assert out is not None
     assert out["decision"] == "block"
