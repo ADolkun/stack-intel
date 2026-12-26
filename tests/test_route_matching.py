@@ -540,6 +540,26 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
         ),
         (("/f/v{p:path}/{a}/{b}",), [text("/f/v1/"), hole("ab")], [("/f/v{p:path}/{a}/{b}", "possible")]),
         (("/v{p:path}", "/v{p:path}/{y}"), [text("/v1/"), hole("n")], [("/v{p:path}", "exact")]),
+        (
+            ("/repos/{repo:path}.git/{a}/{b}",),
+            [text("/repos/"), hole("r"), text(".git/"), hole("a"), text("/"), hole("b")],
+            [("/repos/{repo:path}.git/{a}/{b}", "exact")],
+        ),
+        (
+            ("/f/v{p:path}/{a}/{b}",),
+            [text("/f/v1/"), hole("a"), text("/"), hole("b")],
+            [("/f/v{p:path}/{a}/{b}", "exact")],
+        ),
+        (
+            ("/r/{p:path}/blob/{q:path}/raw", "/r/{o:path}"),
+            [text("/r/"), hole("h"), text("/blob/a/blob/raw")],
+            [("/r/{o:path}", "exact")],
+        ),
+        (
+            ("/{p:path}.j/{q:path}/{x}",),
+            [text("/x.j/"), hole("h"), text(".j/"), hole("g")],
+            [("/{p:path}.j/{q:path}/{x}", "possible")],
+        ),
     ],
     ids=[
         "suffix",
@@ -557,6 +577,10 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
         "hole-spans-after",
         "hole-spans-after-glued",
         "takes-the-rest",
+        "own-sure-match",
+        "own-sure-match-opened-by-text",
+        "second-path-guarded",
+        "second-path-guarded-alone",
     ],
 )
 def test_a_path_param_with_more_beside_it_spans_segments_of_a_url_with_holes(

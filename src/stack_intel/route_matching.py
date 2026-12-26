@@ -513,6 +513,31 @@ def _combine(results: Sequence[_SegmentResult]) -> tuple[Confidence, MatchReason
     return EXACT, next((r for r in _EXACT_REASONS if r in reasons), "literal")
 
 
+def _read(url: FrontendUrl, compiled: CompiledRoute) -> tuple[Confidence, MatchReason, _Reading] | None:
+    """The route's best reading of the URL and what it says of the whole."""
+    reading = _align(url.segments, compiled.segments)
+    if reading is None:
+        return None
+    confidence, reason = _combine([result for _, result in reading])
+    if confidence == EXACT and all(result.total for _, result in reading):
+        # Such a reading holds for every value, so one that fails disproves it: from 1.11.2 a second ``path``
+        # param may not run over the text between the two, which the segments one by one do not see.
+        request = "/" + "/".join(_sample(segment, "1") for segment in url.segments)
+        if compiled.regex.fullmatch(request) is None:
+            confidence, reason = POSSIBLE, "mixed_segment"
+    return confidence, reason, reading
+
+
+def _surely_read(url: FrontendUrl, compiled: CompiledRoute) -> bool:
+    """Whether the route's own exact reading stands against another of its readings, where a segment with more
+    beside its ``path`` param leaves room for both: ``{p:path}.json/{a}/{b}`` on ``${n}.json/${a}/${b}``.
+    """
+    if not any(s.kind == "path" and not _is_path_param(s) for s in compiled.segments):
+        return False
+    read = _read(url, compiled)
+    return read is not None and read[0] == EXACT
+
+
 def _either(one: Sequence[Match], two: Sequence[Match]) -> list[Match]:
     """In dispatch order, each match both hold as it is, and each other as possible: which one runs is unknown."""
     left, right = ({m.route.order: m for m in matches} for matches in (one, two))
@@ -601,11 +626,10 @@ class CompiledRoutes:
             method_conf = self._method_fits(url, compiled.route)
             if method_conf is None:
                 continue
-            reading = _align(url.segments, compiled.segments)
-            if reading is None:
+            read = _read(url, compiled)
+            if read is None:
                 continue
-            results = [result for _, result in reading]
-            confidence, reason = _combine(results)
+            confidence, reason, reading = read
             if method_conf == POSSIBLE:
                 confidence, reason = POSSIBLE, "method_unknown"
             rows.append((compiled, confidence, reason, reading))
@@ -613,7 +637,7 @@ class CompiledRoutes:
             # Starlette sends every request this URL can make to the first route
             # that matches it whatever the holes hold, so later routes are
             # unreachable from it. A possible match never shadows.
-            if confidence == EXACT and all(r.total for r in results):
+            if confidence == EXACT and all(result.total for _, result in reading):
                 break
         exact = [r for r in rows if r[1] == EXACT]
         kept = exact or rows
@@ -664,6 +688,7 @@ class CompiledRoutes:
                 method_conf is not None
                 and (c.has_path_param or len(c.segments) > len(url.segments))
                 and _spans(url.segments, c.segments)
+                and not _surely_read(url, c)
             ):
                 out.append(
                     Match(c.route, POSSIBLE, "method_unknown" if method_conf == POSSIBLE else "multi_segment_hole")
