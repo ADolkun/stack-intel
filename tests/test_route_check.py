@@ -1004,6 +1004,22 @@ def test_a_client_generated_between_two_renames_is_not_silent(repo: Path, capsys
     assert ("unproven", "GET", "/api/thing/1") in _calls(repo, capsys)[1]
 
 
+def test_an_ignored_client_s_call_that_gained_its_route_is_not_said(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", _one(FROM_GENERATED, "ITEM"))
+    _put(repo, "frontend/src/generated.ts", 'export const ITEM = "/api/files/latest";\n')
+    _commit(repo, "a generated client ahead of its route")
+    _put(
+        repo,
+        ITEMS_FILE,
+        f'{ITEMS}\n\n@router.get("/files/{{name}}")\ndef read_file(name: str):\n    return name\n',
+    )
+
+    assert _calls(repo, capsys) == (0, [])
+
+
 @pytest.mark.os_dependent
 def test_a_repointed_link_is_a_frontend_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _put(repo, "frontend/src/v1/paths.ts", ITEM_URL)

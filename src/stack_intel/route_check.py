@@ -382,7 +382,8 @@ def _proven(
     for row in candidates:
         place = (row["file"], row["line"], row["method"], row["path"])
         # A call with no route then and now is said nowhere, unless the then is not known.
-        silent = not judge.served.get(_key(row)) and _key(row) in judge.seen
+        key = _key(row)
+        silent = key in judge.seen and not judge.served.get(key) and not judge.served_now.get(key)
         if (place in lost or silent) and (file := _may_be_written_in(row, unlisted)):
             doubted.append((place, row, file))
     # A second base read starts the compiler, which a Stop has no time for.
