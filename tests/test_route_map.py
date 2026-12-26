@@ -6526,6 +6526,8 @@ _DYNAMICALLY_IMPORTED = {
     "held": 'async function f() { const ax = (await import("axios")).default; return ax.get("/api/items"); }',
     "then-namespace": 'export const f = () => import("axios").then((m) => m.default.get("/api/items"));',
     "then-destructured": 'export const f = () => import("axios").then(({ default: ax }) => ax.get("/api/items"));',
+    "namespace-held": 'async function f() { const m = await import("axios"); return m.get("/api/items"); }',
+    "namespace-in-place": 'async function f() { return (await import("axios")).get("/api/items"); }',
 }
 
 
@@ -6542,6 +6544,31 @@ def test_a_call_on_a_package_loaded_with_import_is_listed(
     client = ClientSpec(kind="instance", package=package, export="default")
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
     assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == [("GET", "/api/items")]
+
+
+_IMPORTED_HOUSE_CLIENT = {
+    "namespace-default": ('const m = await import("@acme/api"); return m.default.get("/items");', True),
+    "written-in-place-default": ('return (await import("@acme/api")).default.get("/items");', True),
+    "then-default": ('return import("@acme/api").then((m) => m.default.get("/items"));', True),
+    "namespace": ('const m = await import("@acme/api"); return m.get("/items");', False),
+    "written-in-place": ('return (await import("@acme/api")).get("/items");', False),
+    "named-export": ('const { get } = await import("@acme/api"); return get("/items");', False),
+    "then-namespace": ('return import("@acme/api").then((m) => m.get("/items"));', False),
+}
+
+
+@pytest.mark.parametrize(("body", "read"), _IMPORTED_HOUSE_CLIENT.values(), ids=_IMPORTED_HOUSE_CLIENT)
+def test_an_imported_namespace_of_another_package_is_not_its_default_client(
+    scan_tree: Callable[..., Scan], body: str, read: bool
+) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"@acme/api":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="@acme/api", export="default", base_path="/api")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == ([("GET", "/api/items")] if read else [])
+    assert not scan.problems
 
 
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
