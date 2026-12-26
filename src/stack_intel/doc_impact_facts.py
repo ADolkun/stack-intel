@@ -13,6 +13,7 @@ against the head report.
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
 import os
 import posixpath
@@ -33,6 +34,7 @@ from stack_intel.code_paths import (
     TS_SUFFIXES,
     FileStamp,
     SourceFile,
+    bytes_digest,
     is_test_path,
     is_under,
     parse_python,
@@ -926,6 +928,35 @@ class BaseRoutes(NamedTuple):
     gaps: frozenset[tuple[object, ...]]
 
 
+# The fact store's name for a `BaseRoutes`, kept under `_base_key`.
+_BASE_ROUTES = "doc_impact_facts.base_routes"
+
+
+def _base_key(backend: BackendConfig, contents: Mapping[str, bytes]) -> str:
+    """A digest of all the build of a base reads: the ``[backend]`` table and each file written out for it."""
+    digest = hashlib.sha256(usedforsecurity=False)
+    digest.update(repr(backend).encode("utf-8", "surrogateescape"))
+    for path in sorted(contents):
+        digest.update(f"\0{path}\0{bytes_digest(contents[path])}".encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+def _stored_base_routes(value: object) -> BaseRoutes | None:
+    """``value`` when it has the shape of a stored `BaseRoutes`, else None."""
+    if not isinstance(value, dict):
+        return None
+    routes, gaps = value.get("routes"), value.get("gaps")
+    if not isinstance(routes, list) or not isinstance(gaps, list):
+        return None
+    if not all(isinstance(row, list) and len(row) == 4 and all(isinstance(v, str) for v in row) for row in routes):
+        return None
+    if not all(
+        isinstance(gap, list) and len(gap) == 4 and all(v is None or isinstance(v, str) for v in gap) for gap in gaps
+    ):
+        return None
+    return BaseRoutes(tuple((m, p, f, h) for m, p, f, h in routes), frozenset(tuple(gap) for gap in gaps))
+
+
 def base_routes(
     repo_root: Path, backend: BackendConfig, base: str, build_at: BuildAt | None = None
 ) -> BaseRoutes | None:
@@ -933,6 +964,9 @@ def base_routes(
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
     the fact store of ``repo_root``. None when the base cannot be read or analyzed.
+
+    A result without a diagnostic (one may be a failure that clears) is kept in that store under what
+    was read from the base, so every later comparison with the same base takes it from there.
     """
     from stack_intel import fact_store, router_graph
 
@@ -946,6 +980,10 @@ def base_routes(
     capture = backend.capture.file if backend.capture is not None else None
     extras = [posixpath.normpath(path) for path in (backend.lock, backend.python_version_file, capture) if path]
     contents = git_history.blob_contents(repo_root, base, [*listed, *extras])
+    store = fact_store.shared(repo_root)
+    key = _base_key(backend, contents)
+    if (stored := _stored_base_routes(store.get(_BASE_ROUTES, key))) is not None:
+        return stored
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch:
         root = Path(scratch).resolve()
         if any(write_inside(root, path, data) is None for path, data in contents.items()):
@@ -963,7 +1001,7 @@ def base_routes(
                     library=capture,
                     visible=set(contents),
                     python_version_file=backend.python_version_file,
-                    store=fact_store.shared(repo_root),
+                    store=store,
                 )
         except Exception:  # noqa: BLE001 - the base routes only ever prove a break; without them nothing is proven
             return None
@@ -971,4 +1009,7 @@ def base_routes(
             route_judgement.gap_identity(root, problem.as_limitation())
             for problem in (*model.diagnostics, *model.limitations)
         )
-    return BaseRoutes(tuple((route.method, route.path, route.file, route.handler) for route in model.routes), gaps)
+    found = BaseRoutes(tuple((route.method, route.path, route.file, route.handler) for route in model.routes), gaps)
+    if not model.diagnostics:
+        store.put(_BASE_ROUTES, key, {"routes": [list(row) for row in found.routes], "gaps": [list(g) for g in gaps]})
+    return found
