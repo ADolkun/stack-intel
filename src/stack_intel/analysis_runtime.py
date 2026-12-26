@@ -2126,8 +2126,8 @@ class AnalysisRuntime:
                         try:
                             index_fix = nav_ts.fix_index(leaf, kept=self._facts_cache().keeps())
                             # A script in a dot directory does not stop the wait for TypeScript, whose
-                            # definition may be the application's.
-                            answered = any(not code_paths.in_dot_dir(c.file) for c in in_python)
+                            # definition may be the application's, unless `file_hint` chose it.
+                            answered = any(file_hint or not code_paths.in_dot_dir(c.file) for c in in_python)
                             if answered and not wants_typescript:
                                 # Python has an answer, so TypeScript's is taken only as far as its
                                 # index is built: no helper is started or waited for.

@@ -1245,3 +1245,13 @@ def test_a_hooks_function_does_not_stop_refs_looking_in_typescript(repo: Path, m
     answer = tool_answers.symbol_refs("loadItems")
     assert "frontend/components/Items.tsx" in answer
     assert ".claude/hooks/h.py" in answer
+    sides: list[str] = []
+    real = symbol_resolve.SymbolIndex.resolve
+
+    def resolve(self: symbol_resolve.SymbolIndex, name: str, *, side: str = "both") -> symbol_resolve.SymbolResult:
+        sides.append(side)
+        return real(self, name, side=side)
+
+    monkeypatch.setattr(symbol_resolve.SymbolIndex, "resolve", resolve)
+    assert ".claude/hooks/h.py" in tool_answers.symbol_refs("loadItems", file_hint=".claude")
+    assert sides == ["backend"]
