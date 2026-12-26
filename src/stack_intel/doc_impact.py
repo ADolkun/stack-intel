@@ -581,7 +581,9 @@ class _Analysis:
         )
         self._note_captured_routes(stale)
         self.limitations.extend(
-            _note(problem.kind, problem.message, problem.file)
+            _note(
+                problem.kind, f"{problem.message}. Fix: {problem.fix}" if problem.fix else problem.message, problem.file
+            )
             for problem in result.report.problems
             # Route mentions under an app that did not resolve are unchecked, not unaffected.
             if problem.kind in (UNTRACKED_CODE_FILE, "unresolved_app")

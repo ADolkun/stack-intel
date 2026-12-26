@@ -743,3 +743,7 @@ def test_a_side_that_cannot_be_analyzed_is_not_passed(
     assert "route-check: could not run" in captured.err
     assert said in captured.err
     assert "Fix: " in captured.err
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    # A push waits for no tool the machine lacks; a fault of the repository still stops it.
+    assert cli.main(["route-check", "--repo-root", str(repo), "--pushed"]) == (2 if cannot == "app" else 0)
+    assert ("could not run" if cannot == "app" else "not checked") in capsys.readouterr().err

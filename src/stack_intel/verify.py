@@ -1085,7 +1085,7 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         if missing := subject.config.missing(*check.needs):
             return Outcome(check.name, "skipped", f"the config has no {table_names(missing, 'or')} table")
         # With no live route, a check that compares with the routes would pass over nothing.
-        if "backend" in check.needs and (unresolved := subject.why_no_app):
+        if {"backend", "backend.capture"}.intersection(check.needs) and (unresolved := subject.why_no_app):
             return Outcome(check.name, "error", unresolved)
         verdict = check.run(subject)
         if isinstance(verdict, Skip):

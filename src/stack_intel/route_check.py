@@ -28,7 +28,7 @@ installed packages are the work tree's, and submodules are not in it.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
 ``--base`` revision cannot be read, the analysis failed, or the app or the frontend
-at the work tree was not analyzed.
+at the work tree was not analyzed (with ``--pushed``, a frontend not analyzed is 0).
 """
 
 from __future__ import annotations
@@ -91,6 +91,10 @@ Result = Mapping[str, Any]
 
 class _Blind(Exception):
     """A side of the app at the work tree was not analyzed, so there is nothing to compare."""
+
+
+class _NoFrontend(_Blind):
+    """The frontend side, which a machine without its toolchain cannot analyze."""
 
 
 @dataclass(frozen=True)
@@ -187,6 +191,10 @@ def run(args: argparse.Namespace, context: Context) -> int:
     try:
         report = _compare(repo_root, config, bases, args.config)
     except _Blind as exc:
+        # A push is not held up for a tool this machine lacks: CI compares with --base and fails there.
+        if args.pushed and isinstance(exc, _NoFrontend):
+            print(printable(f"{PROG}: not checked: {exc}"), file=sys.stderr)
+            return EXIT_OK
         print(printable(f"{PROG}: could not run: {exc}"), file=sys.stderr)
         return EXIT_USAGE
     if args.json:
@@ -257,7 +265,7 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
     for row in head["diagnostics"]:
         if row["kind"] == "frontend_unavailable":
             message = problems.strip_fix(row["message"], row.get("fix"))
-            raise _Blind(f"the frontend was not analyzed: {message}. Fix: {row.get('fix')}")
+            raise _NoFrontend(f"the frontend was not analyzed: {message}. Fix: {row.get('fix')}")
     accepted = {(entry.method, _shape(entry.path)) for entry in config.route_ignore}
     served = _served(head, config)
     rows = list(head["frontend_only"])
