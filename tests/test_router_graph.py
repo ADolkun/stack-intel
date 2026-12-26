@@ -3298,3 +3298,45 @@ def test_an_include_of_a_router_and_an_unresolved_candidate_lists_no_routes_and_
     (include,) = (p for p in model.limitations if p.kind == "unresolved_include")
     assert "listed" not in include.message
     assert "missing" in include.message
+
+
+HANDS_A_CLASS = {
+    "a name": 'app.add_api_route("/s", Search)',
+    "a module attribute": 'app.add_api_route("/s", found.Search)',
+    "a keyword": 'app.add_api_route("/s", endpoint=Search)',
+    "a websocket": 'app.add_api_websocket_route("/s", Search)',
+    "a decorator applied by hand": 'app.get("/s")(Search)',
+    "an alias": 'Other = Search\napp.add_api_route("/s", Other)',
+    "a nested class": 'app.add_api_route("/s", found.Outer.Search)',
+}
+
+
+@pytest.mark.parametrize("handed", list(HANDS_A_CLASS))
+def test_a_class_handed_to_a_registering_call_is_its_handler(tmp_path: Path, handed: str) -> None:
+    main = "from fastapi import FastAPI\nfrom pkg import found\nfrom pkg.found import Search\n\napp = FastAPI()\n"
+    found = "class Search:\n    pass\n\n\nclass Outer:\n    class Search:\n        pass\n"
+    model = build(tmp_path, {"pkg/found.py": found, "pkg/main.py": main + HANDS_A_CLASS[handed] + "\n"})
+    (route,) = model.routes
+    handler_id, line = ("pkg.found:Outer.Search", 6) if handed == "a nested class" else ("pkg.found:Search", 1)
+    assert (route.handler, route.handler_id, route.file, route.line) == ("Search", handler_id, "pkg/found.py", line)
+
+
+MAY_BE_ANOTHER = {
+    "either branch": "if FLAG:\n    S = A\nelse:\n    S = B\n",
+    "a failed import": "try:\n    from pkg.found import A as S\nexcept ImportError:\n    S = B\n",
+    "a function or a class": "if FLAG:\n    S = f\nelse:\n    S = A\n",
+}
+
+
+@pytest.mark.parametrize("bound", list(MAY_BE_ANOTHER))
+def test_a_name_that_may_be_one_of_several_is_no_class_handler(tmp_path: Path, bound: str) -> None:
+    main = (
+        "from fastapi import FastAPI\nfrom pkg.found import FLAG, A, B, f\n\napp = FastAPI()\n"
+        + MAY_BE_ANOTHER[bound]
+        + 'app.add_api_route("/s", S)\n'
+    )
+    found = "FLAG = True\n\n\nclass A:\n    pass\n\n\nclass B:\n    pass\n\n\ndef f():\n    pass\n"
+    model = build(tmp_path, {"pkg/found.py": found, "pkg/main.py": main})
+    (route,) = model.routes
+    expected = "pkg.found:f" if bound == "a function or a class" else "unresolved:pkg.main:S"
+    assert route.handler_id == expected

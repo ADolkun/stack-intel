@@ -284,7 +284,6 @@ UNREAD = [
     "functools.partial(base, q=2)",
     "functools.partial(base, q=10000000000000000000000000000000000000)",
     "other.instance",
-    "Plain",
 ]
 # Endpoints it reads to a `def`, by the file and the line of it.
 READ = {
@@ -293,6 +292,7 @@ READ = {
     "k.__call__": ("main.py", "    def __call__(self):"),
     "other.imported": ("other.py", "def imported():"),
     "decorated": ("main.py", "def decorated():"),
+    "Plain": ("main.py", "class Plain:"),
 }
 WAYS = ['app.add_api_route("/add{n}", {e})', 'app.get("/get{n}")({e})']
 # Other ways to write a registration, by the endpoint the route map names.
