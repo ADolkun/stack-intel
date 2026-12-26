@@ -59,6 +59,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` no longer leaves `[backend]` out because an image has a `RUN`, `ENV` or `ARG` it cannot read, when a server
   command of that image names the app's module and no other file in the repository can be that module (#347). Every
   other check on the image still has to pass, and it has to install the project in a step `init` can read.
+- `init` no longer adds its routing block beside a `Which tool answers what` section an instruction file writes
+  itself; it says where the section is and how to hand it over (#349).
 
 ## 0.3.0rc11 - 2026-12-25
 
