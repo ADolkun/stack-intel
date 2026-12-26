@@ -33,6 +33,7 @@ a name, path or route path the change touched (one ``git grep``).
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import posixpath
 import sys
@@ -383,9 +384,9 @@ def analyze(
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
         return ImpactReport(kind, scope.base)
-    report = _Analysis(
-        repo_root, config, scope, head, relevance, relevant, listed, broken_only=broken_only, focused=focus
-    ).run(kind)
+    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only=broken_only, focused=focus).run(
+        kind
+    )
     skipped = sum(1 for change in listed if change.unpaired)
     if not skipped:
         return report
@@ -436,7 +437,6 @@ class _Analysis:
         head: Head,
         relevance: Relevance,
         changes: list[FileChange],
-        listed: Sequence[FileChange],
         *,
         broken_only: bool = False,
         focused: bool = False,
@@ -447,8 +447,6 @@ class _Analysis:
         self.head = head
         self.relevance = relevance
         self.changes = changes
-        # Every changed path, the ones no doc can be touched by included.
-        self.listed = listed
         self.broken_only = broken_only
         self.focused = focused
         self.limitations: list[dict[str, Any]] = []
@@ -941,7 +939,7 @@ class _Classifier:
         cause = self._removed_route(ref)
         if cause is None or not cause.proof() or self._still_fits(ref):
             return None
-        return cause if self._edits_handlers_alone() else None
+        return cause if self._edits_handlers_alone else None
 
     def _still_fits(self, ref: Reference) -> bool:
         """Whether something the app serves now could answer the mention, by a parameter, a catch-all or a
@@ -972,28 +970,36 @@ class _Classifier:
             gap.get("static_files") is True for gap in report.route_limitations
         )
 
+    @functools.cached_property
     def _edits_handlers_alone(self) -> bool:
-        """Whether the change drops or repaths route handlers in one Python module, and every other file
-        in it is one the backend does not read: a doc, a frontend file, a file in a test directory. A route
-        can move, or an unread router start to serve it, through anything else.
+        """Whether everything changed since the base, not only what the caller asked about, drops or
+        repaths route handlers in one Python module, the rest in files the backend does not read: docs,
+        frontend files, test directories. A route can move, or an unread router start to serve it,
+        through anything else.
         """
-        from stack_intel.doc_impact_facts import only_drops_or_repaths_handlers
+        from stack_intel.doc_impact_facts import rewritten_handlers
 
+        root = self.analysis.repo_root
+        listed = git_history.changed_files(root, Scope("base", self._base))
+        if listed is None:
+            return False
         unread = [
             change
-            for change in self.analysis.listed
+            for change in listed
             if not all(_backend_ignores(path) for path in (change.path, change.old_path) if path)
         ]
-        if len(unread) != 1 or not unread[0].path.endswith(PY_SUFFIXES):
+        if len(unread) != 1 or unread[0].status == "D" or not unread[0].path.endswith(PY_SUFFIXES):
             return False
-        (change,) = unread
-        old = change.old_path or change.path
-        before = git_history.blob_contents(self.analysis.repo_root, self._base, [old]).get(old)
+        path, old = unread[0].path, unread[0].old_path or unread[0].path
+        before = git_history.blob_contents(root, self._base, [old]).get(old)
         try:
-            after = (self.analysis.repo_root / change.path).read_bytes()
+            after = (root / path).read_bytes()
         except OSError:
             return False
-        return before is not None and only_drops_or_repaths_handlers(before, after)
+        rewritten = None if before is None else rewritten_handlers(before, after)
+        served = {row.line for row in self.result.report.routes if row.file == path}
+        # A rewritten handler the app is not known to serve may have gone where the analysis cannot read.
+        return rewritten is not None and all(not served.isdisjoint(lines) for lines in rewritten)
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:

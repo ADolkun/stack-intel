@@ -172,30 +172,60 @@ class _Without(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-def only_drops_or_repaths_handlers(before: bytes, after: bytes) -> bool:
-    """Whether a Python module changed only by removing route handlers, renaming them or changing the
-    path they are written with: the functions aside the two versions are equal, and each of them left
-    decorated had those decorators before. False when one does not parse.
+def rewritten_handlers(before: bytes, after: bytes) -> list[range] | None:
+    """For a Python module changed only by removing route handlers, renaming them or changing the path
+    they are written with: the lines of each handler whose decorators changed. None for any other change:
+    the functions aside the two versions differ, a handler left moved among the other statements or
+    changed more of its decorators, or a version does not parse.
     """
     try:
         trees = ast.parse(before), ast.parse(after)
     except SyntaxError, ValueError, RecursionError:
-        return False
+        return None
     handlers = {
         node.name for tree in trees for node in _functions(tree) if any(map(_is_route_decorator, node.decorator_list))
     }
-    old_shapes, new_shapes = (
-        Counter(_shape(node) for node in _functions(tree) if node.name in handlers and node.decorator_list)
-        for tree in trees
-    )
-    if not new_shapes <= old_shapes:
-        return False
-    old, new = (ast.dump(_Without(handlers).generic_visit(tree)) for tree in trees)
-    return old == new
+    old, new = (list(_places(tree, handlers)) for tree in trees)
+    if not Counter((at, _shape(node)) for at, node in new) <= Counter((at, _shape(node)) for at, node in old):
+        return None
+    stripped = [ast.dump(_Without(handlers).generic_visit(tree)) for tree in trees]
+    if stripped[0] != stripped[1]:
+        return None
+    # ``_Without`` took the handlers out of the trees; the nodes in ``old`` and ``new`` are still whole.
+    held = Counter((at, _written(node)) for at, node in old)
+    rewritten: list[range] = []
+    for at, node in new:
+        key = at, _written(node)
+        if held[key]:
+            held[key] -= 1
+        else:
+            rewritten.append(range(min(d.lineno for d in node.decorator_list), node.lineno + 1))
+    return rewritten
+
+
+def _places(
+    node: ast.AST, handlers: AbstractSet[str], at: tuple[tuple[str, int], ...] = ()
+) -> Iterator[tuple[tuple[object, ...], ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """Each decorated handler with where it stands: the path to its block, and how many of the block's
+    other statements come before it.
+    """
+    for name, value in ast.iter_fields(node):
+        index = 0
+        for child in value if isinstance(value, list) else [value]:
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name in handlers:
+                if child.decorator_list:
+                    yield (at, name, index), child
+            elif isinstance(child, ast.AST):
+                yield from _places(child, handlers, (*at, (name, index)))
+                index += 1
 
 
 def _functions(tree: ast.AST) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
     return (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
+
+
+def _written(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    return "\n".join(map(ast.dump, function.decorator_list))
 
 
 def _shape(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:

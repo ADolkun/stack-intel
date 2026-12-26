@@ -354,6 +354,12 @@ OWN = (
     WIRED.replace("app = FastAPI()\n", 'app = FastAPI()\nsecure = APIRouter(prefix="/api/auth")\n')
     + 'app.include_router(library.limited(secure))\n\n\n@app.post("/api/auth/reset")\ndef own_reset():\n    return 1\n'
 )
+PROMOTE = OWN.replace("def own_reset", "def reset") + '\n\n@secure.post("/v2/reset")\ndef reset_v2():\n    return 2\n'
+REBOUND = (
+    "from fastapi import APIRouter, FastAPI\nfrom vendor_auth import library\n\napp = FastAPI()\n"
+    'router = APIRouter(prefix="/api/auth")\n\n\n@router.post("/reset")\ndef reset():\n    return 1\n\n\n'
+    "app.include_router(library.limited(router))\nrouter = APIRouter()\n"
+)
 VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = library.router()\n").replace(
     "library.router(), prefix", "sessions, prefix"
 )
@@ -512,6 +518,39 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
             True,
             id="tests-and-frontend-changed",
         ),
+        pytest.param(
+            {
+                "main": OWN.replace(
+                    '@app.post("/api/auth/reset")\ndef own_reset', '@app.post("/api/auth/reset")\ndef reset'
+                ),
+                "auth": GONE,
+            },
+            {
+                "main": OWN.replace('@app.post("/api/auth/reset")\ndef own_reset():\n    return 1\n', "")
+                + '\n\n@secure.post("/reset")\ndef reset():\n    return 1\n'
+            },
+            False,
+            id="moved-to-another-router-as-a-new-function",
+        ),
+        pytest.param(
+            {"main": PROMOTE, "auth": GONE},
+            {
+                "main": PROMOTE.replace('@app.post("/api/auth/reset")\ndef reset():\n    return 1\n', "pass\n").replace(
+                    '"/v2/reset"', '"/reset"'
+                )
+            },
+            False,
+            id="promoted-on-a-wrapped-router",
+        ),
+        pytest.param(
+            {"main": REBOUND, "auth": GONE},
+            {
+                "main": REBOUND.replace('@router.post("/reset")\ndef reset():\n    return 1\n\n\n', "")
+                + '\n\n@router.post("/reset")\ndef reset():\n    return 1\n'
+            },
+            False,
+            id="moved-below-a-rebound-router",
+        ),
     ],
 )
 def test_a_removed_route_under_an_unread_router(
@@ -525,6 +564,20 @@ def test_a_removed_route_under_an_unread_router(
         _put(repo, f"backend/{name[3:]}" if name[0] == "." else f"backend/svc/{name}.py", text)
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
+
+
+def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_about(repo: Path) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": WIRED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    config, head = _analysis(repo)
+    asked = [git_history.FileChange("M", "backend/svc/auth.py")]
+    broken = doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).impacts
+    assert [impact.cls for impact in broken] == ["broken"]
+    _put(repo, "backend/settings.yaml", "features: [reset]\n")
+    assert doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).silent
 
 
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
