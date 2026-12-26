@@ -39,7 +39,9 @@ class Reference:
     name, handlers for routes, the page file for frontend routes.
     ``route``: ``(canonical method or None, path as written)`` for routes.
     ``fix``: for a failing reference, the one change that makes it pass, built
-    from facts the check proved (``doc_fixes``); None otherwise.
+    from facts the check proved (``doc_fixes``); None otherwise. ``unread``: for a
+    route that is ``not_checked`` because the analysis did not read every route,
+    what it did not read.
     """
 
     doc: str
@@ -54,6 +56,7 @@ class Reference:
     defined_in: tuple[str, ...] = ()
     route: tuple[str | None, str] | None = None
     fix: str | None = None
+    unread: tuple[str, ...] = ()
 
     @property
     def broken(self) -> bool:

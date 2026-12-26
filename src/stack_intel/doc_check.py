@@ -142,6 +142,8 @@ def summary(result: doc_queries.DocCheck) -> str:
     references = references_text(result)
     covered = result.agent_files
     state = "" if result.complete else "; INCOMPLETE"
+    if result.unread_mentions:
+        state += f"; {_count(result.unread_mentions, 'route mention')} NOT CHECKED"
     defaults = f"; {_count(result.default_rule_docs, 'doc')} under default rules" if result.default_rule_docs else ""
     defaults += f"; {_count(len(result.notes), 'note')}" if result.notes else ""
     if not result.docs_configured:
@@ -275,6 +277,14 @@ def check(
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
     else:
         findings, notes = doc_presenters.doc_check_lines(result)
+        if result.unread_mentions:
+            print(
+                printable(
+                    f"{PROG}: {_count(result.unread_mentions, 'route mention')} NOT CHECKED, as routes the analysis "
+                    f"did not read may serve them: {problems.listed(result.unread_reasons)}"
+                ),
+                file=err,
+            )
         for line in findings:
             print(line, file=out)
         for line in [*(printable(note) for note in result.notes), *notes]:

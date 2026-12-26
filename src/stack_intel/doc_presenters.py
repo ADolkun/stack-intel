@@ -63,6 +63,11 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
         "notes": result.notes,
         "doc_count": result.doc_count,
         "reference_counts": result.reference_counts,
+        "routes_not_checked": (
+            {"mentions": result.unread_mentions, "reasons": list(result.unread_reasons)}
+            if result.unread_mentions
+            else None
+        ),
         "home_outside": result.home_outside,
         "rule_docs": result.rule_docs,
         "agent_files": {

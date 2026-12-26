@@ -15,6 +15,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
+- **A check can now fail where it passed.** A route mention whose path the analysis knows with another method (`PATCH` in the doc, `PUT` in the code) is a `method_differs` finding even where a router it could not read, such as a plugin mounted by a name from the environment, could serve the path. One such call used to make it `not_checked`.
+- `doc-check` no longer looks complete when it left route mentions unchecked because routes were not read: it says how many and why on its first line and in its summary, and `--json` reports `complete: false` with `routes_not_checked`. The exit code does not change.
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
 
 ## 0.3.0rc11 - 2026-12-25

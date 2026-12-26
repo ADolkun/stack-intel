@@ -115,7 +115,7 @@ def test_a_non_static_asgi_mount_covers_its_prefix_in_static_mode(tmp_path: Path
 
 
 def test_a_gap_without_a_prefix_covers_every_unmatched_mention(tmp_path: Path) -> None:
-    for number, mention in enumerate(("GET /anything/at/all", "DELETE /health", "POST .../refund", "GET /api/zzz")):
+    for number, mention in enumerate(("GET /anything/at/all", "DELETE /healthz", "POST .../refund", "GET /api/zzz")):
         not_checked(verdict(tmp_path / str(number), mention, gap("opaque_router_call")), "opaque_router_call")
     not_checked(verdict(tmp_path / "unknown", "GET /x/y", gap(prefix=None)), "unresolved_include")
     not_checked(verdict(tmp_path / "mount", "GET /x/y", gap("asgi_mount", None)), "asgi_mount")
@@ -132,10 +132,21 @@ def test_a_tail_mention_has_no_root_so_any_blocking_gap_covers_it(tmp_path: Path
     assert verdict(tmp_path / "kept", "POST .../refund", gap("mount_shadows_route")).status == "missing"
 
 
-def test_a_method_that_differs_is_not_checked_under_a_covering_gap(tmp_path: Path) -> None:
-    assert verdict(tmp_path, "DELETE /health").status == "method_differs"
-    not_checked(verdict(tmp_path / "under", "DELETE /health", gap(prefix="/health")))
-    assert verdict(tmp_path / "elsewhere", "DELETE /health", gap(prefix="/billing")).status == "method_differs"
+@pytest.mark.parametrize(
+    "hidden",
+    [gap("opaque_router_call"), gap(prefix="/health"), gap(prefix=None), gap("asgi_mount", "/health")],
+    ids=["opaque-call", "include-under", "include-unknown-prefix", "mount"],
+)
+def test_a_known_path_with_another_method_stays_failing_whatever_is_unread(
+    tmp_path: Path, hidden: dict[str, Any]
+) -> None:
+    found = verdict(tmp_path, "DELETE /health", hidden)
+    assert (found.status, found.detail) == ("method_differs", "served: GET")
+
+
+def test_a_tail_with_another_method_is_not_checked_under_a_covering_gap(tmp_path: Path) -> None:
+    assert verdict(tmp_path, "DELETE .../health").status == "method_differs"
+    not_checked(verdict(tmp_path / "gap", "DELETE .../health", gap("opaque_router_call")))
 
 
 def test_a_word_in_a_parameter_is_not_checked_under_a_covering_gap(tmp_path: Path) -> None:
@@ -401,22 +412,7 @@ RESOLVED = 'app.include_router(shop.router, prefix="/plugins")'
 EXPORT = '@app.get("/orders/export")\ndef export():\n    return []\n\n\n'
 
 
-def plugin_report(tmp_path: Path, include: str, mention: str, live: str = "") -> dict[str, Any]:
-    files = {
-        "main.py": PLUGIN_APP.format(include=include, live=live),
-        "plugins/__init__.py": "def loaded():\n    return []\n",
-        "plugins/shop.py": (
-            'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/orders")\n'
-            'def orders():\n    return []\n\n\n@router.get("/orders/{order_id}")\ndef order(order_id: int):\n'
-            "    return {}\n"
-        ),
-        "README.md": f"# Shop\n\n`GET /ping` and `{mention}`.\n",
-        ".stack-intel/config.toml": '[backend]\nroot = "."\napp = "main:app"\n\n[docs]\nscope = ["README.md"]\n',
-    }
-    repo = tmp_path / "repo"
-    for rel, text in files.items():
-        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        (repo / rel).write_text(text, encoding="utf-8")
+def commit_all(repo: Path) -> None:
     for argv in (
         ["git", "init", "-q"],
         ["git", "add", "-A"],
@@ -434,6 +430,25 @@ def plugin_report(tmp_path: Path, include: str, mention: str, live: str = "") ->
         ],
     ):
         subprocess.run(argv, cwd=repo, check=True, capture_output=True)
+
+
+def plugin_report(tmp_path: Path, include: str, mention: str, live: str = "") -> dict[str, Any]:
+    files = {
+        "main.py": PLUGIN_APP.format(include=include, live=live),
+        "plugins/__init__.py": "def loaded():\n    return []\n",
+        "plugins/shop.py": (
+            'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/orders")\n'
+            'def orders():\n    return []\n\n\n@router.get("/orders/{order_id}")\ndef order(order_id: int):\n'
+            "    return {}\n"
+        ),
+        "README.md": f"# Shop\n\n`GET /ping` and `{mention}`.\n",
+        ".stack-intel/config.toml": '[backend]\nroot = "."\napp = "main:app"\n\n[docs]\nscope = ["README.md"]\n',
+    }
+    repo = tmp_path / "repo"
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+    commit_all(repo)
     out = io.StringIO()
     doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo, None), []), out, io.StringIO(), as_json=True)
     return json.loads(out.getvalue())
@@ -569,9 +584,9 @@ def captured_mount(prefix: str) -> dict[str, Any]:
 def test_a_captured_mount_covers_the_other_failing_statuses_and_keeps_its_text(tmp_path: Path) -> None:
     routes = [{**BILLING, "method": "POST", "path": "/admin/users"}, *ROUTES]
     mount = captured_mount("/admin")
-    assert verdict(tmp_path / "plain", "GET /admin/users", routes=routes).status == "method_differs"
+    assert verdict(tmp_path / "known", "GET /admin/users", mount, routes=routes).status == "method_differs"
     text = "under /admin, where the app mounts an application that is not a FastAPI app, whose routes are not captured"
-    for number, mention in enumerate(("GET /admin/users", "POST /admin/nope", "GET .../refund", "GET /zz/items")):
+    for number, mention in enumerate(("GET /admin/nope", "POST /admin/nope", "GET .../refund", "GET /zz/items")):
         found = verdict(tmp_path / str(number), mention, mount, routes=routes)
         assert (found.status, found.detail, found.target) == ("not_checked", text, None), mention
     assert verdict(tmp_path / "elsewhere", "GET /health/gone", mount, routes=routes).status == "missing"
@@ -654,3 +669,52 @@ def test_a_word_that_only_a_page_takes_is_not_checked_when_a_hidden_route_could_
 def test_a_page_marker_does_not_reach_the_report(tmp_path: Path) -> None:
     found = verdict(tmp_path, "/docs3/intro", routes=OTHER, files=PAGE)
     assert not hasattr(found, "page_decided")
+
+
+OPAQUE_APP = (
+    "import os\nfrom importlib import import_module\n\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+    '@app.put("/places/{place_id}")\ndef place(place_id: int):\n    return []\n\n\n'
+    'import_module(os.environ["PLUG"]).register(app)\n'
+)
+
+
+def opaque_check(tmp_path: Path, doc: str, *, as_json: bool) -> tuple[int, str, str]:
+    files = {
+        "main.py": OPAQUE_APP,
+        "README.md": doc,
+        ".stack-intel/config.toml": '[backend]\nroot = "."\napp = "main:app"\n\n[docs]\nscope = ["README.md"]\n',
+    }
+    repo = make_repo(tmp_path / "repo", files).repo_root
+    commit_all(repo)
+    out, err = io.StringIO(), io.StringIO()
+    runtime = AnalysisRuntime(repo, ConfigFile.locate(repo, None), [])
+    code = doc_check.check(runtime, out, err, as_json=as_json)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_unread_routes_are_named_before_anything_else_and_in_the_summary(tmp_path: Path) -> None:
+    doc = "# A\n\n`GET /places/gone/x` and `GET /other`, `PUT /places/{id}`.\n"
+    code, out, err = opaque_check(tmp_path, doc, as_json=False)
+    lines = err.splitlines()
+    assert (code, out) == (0, "")
+    assert lines[0].startswith("doc-check: 2 route mentions NOT CHECKED")
+    assert "opaque_router_call at main.py:" in lines[0]
+    assert "; 2 route mentions NOT CHECKED;" in lines[-1] or lines[-1].endswith("; 2 route mentions NOT CHECKED")
+
+
+def test_unread_routes_make_the_json_incomplete_and_leave_the_findings_and_exit_code(tmp_path: Path) -> None:
+    code, out, _ = opaque_check(tmp_path, "# A\n\n`PATCH /places/{id}` and `GET /other`.\n", as_json=True)
+    body = json.loads(out)
+    assert code == 1
+    assert [(f["text"], f["status"]) for f in body["findings"]] == [("PATCH /places/{id}", "method_differs")]
+    assert body["complete"] is False
+    assert body["routes_not_checked"]["mentions"] == 1
+    (reason,) = body["routes_not_checked"]["reasons"]
+    assert reason.startswith("opaque_router_call at main.py:")
+
+
+def test_a_check_that_read_every_mention_stays_complete(tmp_path: Path) -> None:
+    code, out, err = opaque_check(tmp_path, "# A\n\n`PUT /places/{id}`.\n", as_json=True)
+    body = json.loads(out)
+    assert (code, body["complete"], body["routes_not_checked"]) == (0, True, None)
+    assert "NOT CHECKED" not in err
