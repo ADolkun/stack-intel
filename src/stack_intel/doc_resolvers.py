@@ -182,6 +182,8 @@ _AGENT_FOLDER = re.compile(r"\A\$\{(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\}(?=/|\
 _PLUGIN_PARTS = ("commands", "skills", "agents", "hooks")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
+MAY_BE_GENERATED = "so it may be generated"
+NO_FIRST_DIRECTORY = "its first directory is not in the repository"
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
 _IMPORTED = "an import in its sentence names it, relative to the importing module rather than the doc"
 _QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
@@ -1304,7 +1306,7 @@ class PathResolver:
         if form != "span" and (unread := self._home_unread(form, rest, value)) is not None:
             if unread == "none":
                 return None
-            return draft.set("skipped", "its first directory is not in the repository", checked=False)
+            return draft.set("skipped", NO_FIRST_DIRECTORY, checked=False)
         if is_placeholder_path(rest):
             return draft.set("skipped", "placeholder", checked=False)
         if ".." in rest.split("/"):
@@ -1623,7 +1625,7 @@ class PathResolver:
                     )
             cls = "cd-rel"
         if cls == "unknown":
-            return draft.set("skipped", "its first directory is not in the repository", checked=False)
+            return draft.set("skipped", NO_FIRST_DIRECTORY, checked=False)
         if cwd is None and cls != "shell-rel" and (skill := self.ctx.config.skill_dir(doc)) is not None:
             bases = list(dict.fromkeys([skill, *bases]))
         # `*.py|pyi` may mean `*.py` or `*.pyi`, or alternatives of any other extent; in a fence a `|` may
@@ -1872,7 +1874,7 @@ class PathResolver:
             self._parents[head] = ("", *dict.fromkeys(posixpath.dirname(d) for d in named if "/" in d))
         if (found := self._ignores.first_ignored(self._parents[head], shortened)) is not None:
             where, rule = found
-            return f"{rule.source} ignores {where} ({rule.pattern}, line {rule.line}), so it may be generated"
+            return f"{rule.source} ignores {where} ({rule.pattern}, line {rule.line}), {MAY_BE_GENERATED}"
         return None
 
     def _anchored(self, bases: Sequence[str], path: str) -> list[str]:
@@ -4798,7 +4800,7 @@ class CommandResolver:
             for cwd, _ in tried
             if not (first := _repo_dir(posixpath.join(cwd, lead, rest[0]))).startswith("..")
         ):
-            return settled.set("skipped", "its first directory is not in the repository", checked=False)
+            return settled.set("skipped", NO_FIRST_DIRECTORY, checked=False)
         by_cwd: dict[str, list[str]] = {}
         for cwd, target in tried:
             by_cwd.setdefault(cwd, []).append(target)

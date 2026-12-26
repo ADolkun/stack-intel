@@ -1257,8 +1257,20 @@ class _Classifier:
         text = route_judgement.added_text(root, self._base, added, backend)
         return text, [route_judgement.text(root / path) for path in added]
 
+    def _deleted_but_passed(self, ref: Reference) -> bool:
+        """A tracked file in an ignored directory, deleted by the change, by its whole path. The docs check
+        passes its mention as ignored by git, or as a file a build may make, or, with its directory
+        gone, unread. ``changed``, never ``broken``: a commit that only untracks the file looks the same
+        in another checkout.
+        """
+        from stack_intel.doc_resolvers import MAY_BE_GENERATED, NO_FIRST_DIRECTORY
+
+        detail = ref.detail or ""
+        passed = ref.status == "local_only" or detail == NO_FIRST_DIRECTORY or detail.endswith(MAY_BE_GENERATED)
+        return passed and ref.target in self.gone
+
     def _vanished_path(self, ref: Reference) -> _Cause | None:
-        if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
+        if ref.kind not in ("path", "link") or not ref.target or not (ref.broken or self._deleted_but_passed(ref)):
             return None
         target = ref.target
         if target not in self.gone:

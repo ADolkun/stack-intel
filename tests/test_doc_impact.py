@@ -3420,3 +3420,34 @@ def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Ru
     code, out, err = run("--base", "HEAD")
     assert code == 0, err
     assert not [line for line in _lines(out) if "broken" in line], out
+
+
+@pytest.mark.parametrize(
+    ("change", "cause"),
+    [
+        (("rm", "-q", "gen/table.py"), "gen/table.py was deleted"),
+        (("mv", "gen/table.py", "gen/rows.py"), "gen/table.py was renamed to gen/rows.py"),
+        # Untracked and deleted are one thing to any other checkout.
+        (("rm", "-q", "--cached", "gen/table.py"), "gen/table.py was deleted"),
+        # Only the path as written: a deeper file of the same name is another file.
+        (("rm", "-q", "deep/gen/other.py"), None),
+    ],
+    ids=["deleted", "renamed", "untracked", "another file"],
+)
+@pytest.mark.parametrize("alone", [True, False], ids=["the only file", "beside another"])
+def test_a_tracked_file_deleted_from_an_ignored_directory_is_listed_and_never_fails(
+    repo: Path, change: tuple[str, ...], cause: str | None, *, alone: bool
+) -> None:
+    _put(repo, ".gitignore", "gen/\n")
+    tracked = ["gen/table.py", "deep/gen/other.py", *([] if alone else ["gen/kept.py"])]
+    for rel in tracked:
+        _put(repo, rel, f"ROWS = {rel!r}\n")
+    _put(repo, "docs/gen.md", "# Generated\n\nThe table is in `gen/table.py`, and `gen/other.py` is local.\n")
+    _git(repo, "add", "-f", *tracked)
+    _commit(repo)
+    _git(repo, *change)
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    found = [(impact.doc, impact.text, impact.cls, impact.cause) for impact in report.impacts]
+    assert found == ([] if cause is None else [("docs/gen.md", "gen/table.py", "changed", cause)])
+    assert doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True).impacts == ()
