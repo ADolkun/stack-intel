@@ -441,12 +441,12 @@ def test_an_allowed_make_target_that_exists_is_ok(tmp_path: Path) -> None:
 
 
 def test_an_allowed_command_that_misses_is_a_finding_with_a_fix(tmp_path: Path) -> None:
-    root = repo(tmp_path, {SETTINGS: allow("Bash(make lnt:*)"), "Makefile": MAKEFILE})
+    root = repo(tmp_path, {SETTINGS: allow("Bash(make lnit:*)"), "Makefile": MAKEFILE})
     out, err = io.StringIO(), io.StringIO()
     assert doc_check.check(make_runtime(root, FakeAnalyzers(), code_files=[]), out, err) == 1
     assert out.getvalue().splitlines() == [
         (
-            ".claude/settings.json:4: command not found: make lnt (Makefile defines no target 'lnt'). "
+            ".claude/settings.json:4: command not found: make lnit (Makefile defines no target 'lnit'). "
             "Fix: did you mean make lint?"
         )
     ]

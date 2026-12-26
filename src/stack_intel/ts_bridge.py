@@ -383,6 +383,19 @@ def _creationflags() -> int:
     return _CREATE_NO_WINDOW if _IS_WINDOWS else 0
 
 
+_probe_in: list[Path] = []
+
+
+@contextmanager
+def probing_in(repo_root: Path) -> Generator[None]:
+    """While the block runs, a version manager is asked in ``repo_root``, whatever tree is analyzed."""
+    _probe_in.append(repo_root)
+    try:
+        yield
+    finally:
+        _probe_in.pop()
+
+
 def probe_directory(repo_root: Path, frontend_root: str | None = None) -> Path:
     """Where a runtime from PATH that fails in ``NEUTRAL_DIR`` is probed again: the frontend's root
     (``[frontend] root``) when it is configured and there, else the repository root, so that a version
@@ -391,6 +404,7 @@ def probe_directory(repo_root: Path, frontend_root: str | None = None) -> Path:
     of its own (volta's key in its ``package.json``, a ``.tool-versions`` or ``mise.toml`` there).
     ``NEUTRAL_DIR`` when neither is a directory, which leaves no second place.
     """
+    repo_root = _probe_in[-1] if _probe_in else repo_root
     for directory in (repo_root / frontend_root if frontend_root else None, repo_root):
         if directory is not None and directory.is_dir():
             return directory

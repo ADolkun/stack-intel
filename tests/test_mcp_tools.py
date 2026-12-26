@@ -21,6 +21,7 @@ import mcp_fixtures
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, git_init, hermetic_git
 from mcp import Client
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
 from mcp_fixtures import (
     DOC_LOOKUP_ROUTE_FILE,
@@ -1656,6 +1657,33 @@ def test_an_unknown_argument_name_is_an_invalid_argument(server: SimpleNamespace
     assert (payload["argument"], payload["value"]) == ("bogus_arg", 1)
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments", "passed_on"),
+    [
+        ("symbol_refs", {"name": "x", "file_hint": "null"}, {"name": "x", "file_hint": None}),
+        ("symbol_refs", {"name": "x", "at": "null"}, {"name": "x", "at": None}),
+        ("doc_refs", {"file": "a.py", "route": "null"}, {"file": "a.py", "route": None}),
+        ("protocol_implementers", {"protocol": "null"}, {"protocol": None}),
+        ("symbol_refs", {"name": "null"}, {"name": "null"}),
+        ("symbol_refs", {"name": "x", "file_hint": "nullable.py"}, {"name": "x", "file_hint": "nullable.py"}),
+    ],
+    ids=["file-hint", "at", "route", "protocol", "required-stays", "another-word"],
+)
+def test_the_word_null_for_an_argument_that_may_be_left_out_leaves_it_out(
+    monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, Any], passed_on: dict[str, Any]
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def capture(_self: object, _name: str, given: dict[str, Any], _context: object = None) -> CallToolResult:
+        seen.append(given)
+        return CallToolResult(content=[])
+
+    monkeypatch.setattr(MCPServer, "call_tool", capture)
+    asyncio.run(mcp_server.mcp.call_tool(tool, arguments))
+
+    assert seen == [passed_on]
+
+
 def test_declared_arguments_still_pass(server: SimpleNamespace) -> None:
     assert _call_over_the_wire("route_match", {"limit": 1}).is_error is False
 
@@ -2121,7 +2149,35 @@ def test_doc_refs_refuses_an_unknown_argument(docs: SimpleNamespace) -> None:
     assert result.is_error is True
     payload = j(_text(result))
     assert (payload["error"], payload["argument"]) == ("invalid_argument", "broken_only")
-    assert set(payload["allowed"]) == {"file", "route", "symbol", "doc", "limit", "output_format"}
+    assert set(payload["allowed"]) == {"file", "route", "symbol", "doc", "kind", "limit", "output_format"}
+    assert docs.fakes.calls == {}
+
+
+@pytest.mark.parametrize(
+    ("kind", "found"),
+    [("link", 1), ("path", 1), ("route", 3), ("symbol", 3), ("command", 0), ("file_claim", 0)],
+)
+def test_doc_refs_lists_one_kind_of_a_file_s_mentions(
+    docs: SimpleNamespace, kind: tool_answers.MentionKind, found: int
+) -> None:
+    payload = j(mcp_server.doc_refs(file=DOC_LOOKUP_ROUTE_FILE, kind=kind, output_format="json"))
+    assert ({row["kind"] for row in payload["mentions"]}, payload["mention_count"]) == (
+        {kind} if found else set(),
+        found,
+    )
+    assert (payload["mention_kind"], payload["symbol_docs"]) == (kind, None)
+    said = f"{found} {kind} mention(s) of " if found else f"No {kind} mention of "
+    assert said in mcp_server.doc_refs(file=DOC_LOOKUP_ROUTE_FILE, kind=kind)
+
+
+@pytest.mark.parametrize(
+    ("route", "symbol", "doc"), [("/items", None, None), (None, "Holder", None), (None, None, "docs/a.md")]
+)
+def test_doc_refs_refuses_a_kind_without_a_file(
+    docs: SimpleNamespace, route: str | None, symbol: str | None, doc: str | None
+) -> None:
+    payload = j(mcp_server.doc_refs(route=route, symbol=symbol, doc=doc, kind="link", output_format="json"))
+    assert (payload["error"], payload["argument"]) == ("invalid_argument", "kind")
     assert docs.fakes.calls == {}
 
 

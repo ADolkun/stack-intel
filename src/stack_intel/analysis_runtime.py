@@ -81,7 +81,7 @@ if TYPE_CHECKING:
     from stack_intel.agent_files import AgentReport
     from stack_intel.app_routes import CapturedApp
     from stack_intel.backend_model import BackendModel
-    from stack_intel.doc_refs import DocIndex
+    from stack_intel.doc_refs import DocIndex, Loaded
     from stack_intel.doc_report import DocReport
     from stack_intel.doc_rules import DocRefsConfig
     from stack_intel.jsx_usage import JsxUsage
@@ -1098,19 +1098,21 @@ class RouteInputs:
     """What the docs check's route rows are stored under, taken before a build
     and compared after it: ``route_inputs_digest`` of a backend walk's files
     (None when the walk failed or a source cannot be read), the walk's stamps,
-    and whether one of them was too recent to trust. Equal digests alone do not
+    and each file whose stamp was too recent to trust, with the digest of its
+    bytes. Those files age, so they take no part in equality. Equal digests alone do not
     show the build read those bytes: a file edited and put back while the model
     was built has the same content and another stamp.
     """
 
     digest: str | None
     stamps: str
-    racy: bool
+    racy: tuple[tuple[str, str | None], ...] = field(compare=False)
 
     @classmethod
     def of(cls, repo_root: Path, backend: BackendConfig, walk: SourceWalk, now: int) -> RouteInputs:
         digest = None if walk.problems else route_inputs_digest(repo_root, backend, walk.files)
-        return cls(digest, walk.stamps(), bool(walk.racy_paths(repo_root, now)))
+        racy = tuple((str(path), _file_digest(path)) for path in walk.racy_paths(repo_root, now))
+        return cls(digest, walk.stamps(), racy)
 
 
 def route_inputs(repo_root: Path, backend: BackendConfig, visible: AbstractSet[str], now: int) -> RouteInputs:
@@ -2351,7 +2353,7 @@ class AnalysisRuntime:
         lines: Mapping[str, Sequence[range]] | None = None,
         whole_reads: bool = False,
         prose_commands: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2405,10 +2407,11 @@ class AnalysisRuntime:
         that fails, or a stale captured table, reaches the caller as it does
         without ``lines``.
 
-        ``route_refs=False`` (with ``docs``) leaves out the route mentions and
-        ``routes`` regions, so the routes are not read (unless ``whole_reads``)
-        and the backend model is not built for them; every other reference is
-        resolved as without it.
+        ``wanted`` (with ``docs``; None: every reference) leaves references out
+        (`DocIndex.report`). Without ``wanted.routes`` the routes are not read
+        (unless ``whole_reads``) and the backend model is not built for them;
+        without ``wanted.symbols`` neither the symbol table (unless
+        ``symbols`` or ``whole_reads``) nor the code words are read for them.
 
         ``hints=False`` leaves out the search for the commit that removed a
         name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
@@ -2423,11 +2426,13 @@ class AnalysisRuntime:
         """
         if lines is not None and docs is None:
             raise ValueError("lines needs the docs it focuses")
-        if not route_refs and docs is None:
-            raise ValueError("route_refs=False needs the docs it leaves the route references out of")
+        if wanted is not None and docs is None:
+            raise ValueError("wanted needs the docs it leaves references out of")
         with self._lock, one_listing():
             from stack_intel import agent_files, agent_json, doc_refs
 
+            if wanted is None:
+                wanted = doc_refs.EVERYTHING
             config = self.config("doc_refs")
             files = self._repo_files("doc_refs")
             with self._step("doc_refs", STEP_READ_DOC_CONFIG):
@@ -2456,7 +2461,7 @@ class AnalysisRuntime:
                 else (
                     index.needs(files, doc_config, only, None)
                     if whole_reads
-                    else index.needs(files, doc_config, only, lines, route_refs=route_refs)
+                    else index.needs(files, doc_config, only, lines, wanted=wanted)
                 )
             )
             needs_symbols = needs_symbols or symbols
@@ -2512,7 +2517,7 @@ class AnalysisRuntime:
                         hints=hints,
                         index_problems=list(dict.fromkeys(p for p in symbol_problems if kept(p.file))),
                         prose_commands=prose_commands,
-                        route_refs=route_refs,
+                        wanted=wanted,
                         frontend_cause=None if unindexed is None else (unindexed.message, unindexed.fix),
                     )
                 except RepoFilesError as exc:
@@ -2559,7 +2564,7 @@ class AnalysisRuntime:
             return self._doc_di_from[1]
         rows, storable = doc_di_rows(self.repo_root, di)
         self._doc_di_from = (di, rows)
-        if before is None or before.digest is None or not storable or before.racy:
+        if before is None or before.digest is None or not storable or not self._model_read(before.racy):
             return rows
         # The key's digest holds the config: the build reads it again and may have met a newer one.
         after = self._backend_fingerprint("di_map", config, visible)
@@ -2571,6 +2576,22 @@ class AnalysisRuntime:
         ):
             self._store.put(DOC_DI_ROWS, before.digest, rows)
         return rows
+
+    def _model_read(self, files: tuple[tuple[str, str | None], ...]) -> bool:
+        """Whether the model of the DI result holds each of ``files`` as a module parsed from the bytes
+        of that digest. A stamp too recent to trust cannot show which bytes a build read; this does.
+        """
+        if not files:
+            return True
+        from stack_intel.py_sources import PySources
+        from stack_intel.router_facts import CachedModule
+
+        sources = getattr(self._di_model, "sources", None)
+        if not isinstance(sources, PySources):
+            return False
+
+        read = {str(m.path): m.record.digest for m in sources.modules.values() if isinstance(m, CachedModule)}
+        return all(digest is not None and read.get(path) == digest for path, digest in files)
 
     def _captured_doc_di(self, config: Config, files: RepoFiles) -> Mapping[str, list[Any]]:
         """`_doc_di`'s lists from the captured route table. A capture file git does not track is no table:

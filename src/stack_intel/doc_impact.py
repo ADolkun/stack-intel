@@ -45,7 +45,6 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
-from urllib.parse import unquote
 
 from stack_intel import git_history, problems, route_judgement
 from stack_intel.agent_globs import path_glob
@@ -60,7 +59,8 @@ if TYPE_CHECKING:
     from stack_intel.cli import Context
     from stack_intel.config import BackendConfig, Config
     from stack_intel.doc_commands import CommandMention
-    from stack_intel.doc_impact_facts import BuildAt, CodeDelta, Definition
+    from stack_intel.doc_impact_facts import BaseRoutes, BuildAt, CodeDelta, Definition
+    from stack_intel.doc_refs import Loaded
     from stack_intel.doc_report import Reference
     from stack_intel.ts_facts import FactsCache
 
@@ -142,7 +142,7 @@ class Head(Protocol):
     """The work tree's doc report. ``docs`` are the docs that need checking; an
     implementation may check only those (``RuntimeHead`` does), and with
     ``lines`` only what `AnalysisRuntime.get_doc_report` resolves of them for
-    those lines, and without ``route_refs`` no route mention or routes region.
+    those lines; ``wanted`` (None: everything) leaves references out, as it takes it.
     Its settings are those of the whole report, and with ``symbols`` so are its
     symbol rows and frontend problems; without, they may be empty.
     """
@@ -153,7 +153,7 @@ class Head(Protocol):
         *,
         lines: Mapping[str, Sequence[range]] | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult: ...
 
     def facts_cache(self) -> FactsCache: ...
@@ -190,7 +190,7 @@ class RuntimeHead:
         *,
         lines: Mapping[str, Sequence[range]] | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
         # No hints: an impact is a failing reference, or a passing one touched by what the change itself did.
         return self.runtime.get_doc_report(
@@ -200,7 +200,7 @@ class RuntimeHead:
             lines=lines,
             whole_reads=self._whole_reads,
             prose_commands=True,
-            route_refs=route_refs,
+            wanted=wanted,
         )
 
     def facts_cache(self) -> FactsCache:
@@ -290,6 +290,10 @@ def unstaged_changes(repo_root: Path, config: Config) -> bool:
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
     return any(relevance.relevant(change) for change in changes or ())
+
+
+def _base_routes_unavailable(why: str) -> dict[str, Any]:
+    return _note("base_routes_unavailable", f"{why}, so a failing route mention is broken only as new text")
 
 
 def _note(kind: str, message: str, file: str | None = None) -> dict[str, Any]:
@@ -426,6 +430,17 @@ def _route_terms(fragments: Iterable[str]) -> set[str]:
     return out
 
 
+def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
+    """The base definitions the change redeclared or removed that serve a route whose path, a parameter
+    alone, gives no segment to tell it by: a doc writes such a route with a prefix declared elsewhere.
+    """
+    now = {(file, d.key): d.decorators for file, definitions in delta.head.items() for d in definitions}
+    before = [
+        d for file, definitions in delta.base.items() for d in definitions if now.get((file, d.key)) != d.decorators
+    ]
+    return [d for d in (*before, *delta.removed) if any(not _route_terms((path,)) for _, path in d.routes)]
+
+
 def _may_declare_route(path: Path) -> bool:
     """A file that cannot be read or parsed may declare one. A dangling symlink, an editor's lock, holds nothing."""
     if not path.is_file():
@@ -472,6 +487,38 @@ class _Analysis:
         self.broken_only = broken_only
         self.focused = focused
         self.limitations: list[dict[str, Any]] = []
+        self._unnamed: list[tuple[str, str]] | None = None
+
+    @functools.cached_property
+    def base_routes(self) -> BaseRoutes | None:
+        """The routes the app served at the base; None when they cannot be read."""
+        from stack_intel.doc_impact_facts import BaseBuildError, base_routes
+
+        backend = self.config.backend
+        if backend is None or backend.source == "capture":
+            return None
+        error = ""
+        try:
+            found = base_routes(self.repo_root, backend, self.scope.base or "", self.head.backend_at(backend))
+        except BaseBuildError as exc:
+            found, error = None, f" ({type(exc.__cause__).__name__})"
+        if found is None:
+            self.limitations.append(_base_routes_unavailable(f"the routes at the base could not be analyzed{error}"))
+        return found
+
+    def unnamed_served(self, delta: CodeDelta) -> list[tuple[str, str]]:
+        """``(method, path)`` of the base routes of the handlers ``_unnamed_routes`` gives: their words are
+        a prefix declared elsewhere, so only the mounted path holds them.
+        """
+        if self._unnamed is None:
+            handlers = {(d.file, name) for d in _unnamed_routes(delta) for name in (d.name, d.qualified)}
+            found = self.base_routes if handlers else None
+            self._unnamed = [
+                (method, path)
+                for method, path, file, handler in (found.routes if found is not None else ())
+                if (file, handler) in handlers
+            ]
+        return self._unnamed
 
     def run(self, kind: str) -> ImpactReport:
         from stack_intel.doc_impact_facts import code_delta, touches_cargo_or_go
@@ -494,7 +541,8 @@ class _Analysis:
             self._note_captured_routes(self._captured_stale())
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
         focus = self._focus(docs, source, lines) if self.focused else None
-        impacts = self._classify(candidates, docs, lines, delta, changed, focus)
+        own = [d for d in changed if _intersects(d.own, lines.get(d.file, ()))]
+        impacts = self._classify(candidates, docs, lines, delta, own, focus)
         if self.broken_only:
             impacts = [impact for impact in impacts if impact.cls == "broken"]
         return ImpactReport(kind, self.scope.base, tuple(impacts), tuple(self.limitations))
@@ -529,6 +577,7 @@ class _Analysis:
         """
         words = _identifier_words(delta, () if self.broken_only else changed)
         literals = _route_terms(delta.fragments)
+        literals |= _route_terms(path for _, path in self.unnamed_served(delta))
         for definition in changed:
             literals |= _route_terms(definition.paths)
         for change in changes:
@@ -588,11 +637,15 @@ class _Analysis:
     ) -> list[Impact]:
         from stack_intel.analysis_runtime import AnalysisFailed
         from stack_intel.config import NotConfigured
+        from stack_intel.doc_refs import Loaded
 
-        route_refs = not self.broken_only or self._may_break_a_route(candidates, lines, delta)
+        wanted = Loaded(
+            routes=not self.broken_only or self._may_break_a_route(candidates, lines, delta),
+            symbols=not self.broken_only or self._may_break_a_symbol(candidates, lines, delta),
+        )
         try:
             # The symbol rows are read only to confirm a removed definition (`_confirmed_removals`, `_removal`).
-            result = self.head.report(candidates, lines=focus, symbols=bool(delta.removed), route_refs=route_refs)
+            result = self.head.report(candidates, lines=focus, symbols=bool(delta.removed), wanted=wanted)
         except NotConfigured:
             return []
         except AnalysisFailed as exc:
@@ -620,7 +673,7 @@ class _Analysis:
         (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
         When none can hold, leaving the route references out of the head report lists the same impacts.
         """
-        if delta.fragments or any(lines.get(doc) for doc in candidates):
+        if delta.fragments or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
             return True
         for file, definitions in delta.head.items():
             before: dict[tuple[str | None, str], str] = {}
@@ -629,6 +682,15 @@ class _Analysis:
             if any(d.key in before and before[d.key] != d.decorators for d in definitions):
                 return True
         return False
+
+    @staticmethod
+    def _may_break_a_symbol(
+        candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
+    ) -> bool:
+        """Whether ``_Classifier._impact`` can find a symbol reference ``broken``: only through ``_removal``,
+        which needs a removed definition, or on a line the change wrote (``_on_changed_line``).
+        """
+        return bool(delta.removed) or any(lines.get(doc) for doc in candidates)
 
     def _captured_stale(self) -> str | None:
         """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:
@@ -708,6 +770,15 @@ def _settled(*, value: bool) -> Callable[[], bool]:
     return lambda: value
 
 
+def _preferred_makefiles(makefile: str) -> list[str]:
+    """The paths beside ``makefile`` that make reads instead of it."""
+    from stack_intel.make_targets import MAKEFILE_NAMES
+
+    directory, name = posixpath.split(makefile)
+    preferred = MAKEFILE_NAMES[: MAKEFILE_NAMES.index(name)] if name in MAKEFILE_NAMES else ()
+    return [posixpath.join(directory, other) for other in preferred]
+
+
 @dataclass
 class _Classifier:
     """Every way a reference becomes ``broken`` proves one of the two cases the rule allows: the
@@ -746,6 +817,7 @@ class _Classifier:
         self._blobs = {}
         self._doc_lines = {}
         self._types = {}
+        self._types_asked: set[str] = set()
         self._routes = None
         self._base_gaps = frozenset()
         for change in self.analysis.changes:
@@ -838,8 +910,11 @@ class _Classifier:
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)
-            moved = self._changed_definition(ref)
-            return self._make(ref, "changed", moved, None) if moved is not None else None
+            # `broken_only` drops what is only changed, so it is not read for.
+            moved = None if self.analysis.broken_only else self._changed_definition(ref)
+            if moved is None or self._written(ref):
+                return None
+            return self._make(ref, "changed", moved, None)
         unproven: _Cause | None = None
         for produce in producers:
             cause = produce()
@@ -854,7 +929,7 @@ class _Classifier:
         if self._on_changed_line(ref.doc, ref.line):
             self._pend(self._make(ref, "broken", ref.detail or "the reference was written by this change", ref.fix))
             return None
-        return self._through_target(ref)
+        return self._through_target(ref) or self._removed_unnamed_route(ref)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
@@ -1019,11 +1094,15 @@ class _Classifier:
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
+        from stack_intel.doc_rules import STAGE as DOCS_STAGE
+
         report = self.result.report
+        # What a doc could not be read for hides no route.
+        apart = {*route_judgement.FRONTEND_STAGES, DOCS_STAGE}
         found = (
             {"kind": p.kind, "file": p.file, "line": p.line, "message": p.message}
             for p in report.problems
-            if p.category is not None and p.stage not in route_judgement.FRONTEND_STAGES
+            if p.category is not None and p.stage not in apart
         )
         return [gap for gap in (*report.route_limitations, *found) if problems.may_hide_routes(gap)]
 
@@ -1100,11 +1179,13 @@ class _Classifier:
         old_doc = self.moved_docs.get(ref.doc)
         if old_doc is None or ref.kind != "link" or not ref.broken or ref.text.startswith(("/", "#")):
             return None
-        written = unquote(ref.text.partition("#")[0].partition("?")[0])
+        written = ref.text.partition("#")[0].partition("?")[0]
         if not written or "://" in written or ":" in written.partition("/")[0]:
             return None
-        old_target = posixpath.normpath(posixpath.join(posixpath.dirname(old_doc), written))
-        if old_target.startswith("..") or not self._link_at_base(ref):
+        from stack_intel.doc_resolvers import link_target
+
+        old_target = link_target(old_doc, written, self._exists_at_base, self._blob)
+        if old_target is None or not self._link_at_base(ref):
             return None
         cause = f"{ref.doc} was moved from {old_doc}, where {written} resolved"
         if old_target in self.gone or not (self.analysis.repo_root / old_target).exists():
@@ -1207,20 +1288,36 @@ class _Classifier:
 
     def _read_first(self, makefile: str) -> bool:
         """Whether make read ``makefile`` at the base: no makefile it prefers sat beside it."""
-        from stack_intel.make_targets import MAKEFILE_NAMES
+        if makefile not in self._types_asked:
+            # Every changed makefile at once, so that the git processes do not grow with their number.
+            files = dict.fromkeys([makefile, *(c.file for c in self.delta.commands if c.runner == "make")])
+            self._types_asked.update(files)
+            wanted = dict.fromkeys(path for file in files for path in _preferred_makefiles(file))
+            unknown = [path for path in wanted if path not in self._types]
+            self._types.update(git_history.object_types(self.analysis.repo_root, self._base, unknown))
+        return all(self._type_at_base(path) is None for path in _preferred_makefiles(makefile))
 
-        directory, name = posixpath.split(makefile)
-        preferred = MAKEFILE_NAMES[: MAKEFILE_NAMES.index(name)] if name in MAKEFILE_NAMES else ()
-        return all(self._type_at_base(posixpath.join(directory, other)) is None for other in preferred)
+    def _exists_at_base(self, path: str) -> bool:
+        return self._type_at_base(path) is not None
 
     def _doc_at_base(self, doc: str) -> str | None:
         return None if doc in self.added else self.old_paths.get(doc, doc)
+
+    def _written(self, ref: Reference) -> bool:
+        """Whether the change wrote the mention itself: on a line it changed, in words no doc or agent
+        file held at the base, so that text moved between docs keeps its place in the listing.
+        """
+        if not self._on_changed_line(ref.doc, ref.line):
+            return False
+        held = self._held_at_base([ref.text])
+        return held is not None and ref.text not in held
 
     def _link_at_base(self, ref: Reference) -> bool:
         """Whether a link resolved at the base, read as the docs check reads it from where its doc was:
         the path existed, and a fragment into a Markdown file named a heading or id there. A fragment
         into a directory or a ``?plain=1`` line link is not proven.
         """
+        from stack_intel.doc_resolvers import link_target
         from stack_intel.doc_rules import is_markdown
 
         doc = self._doc_at_base(ref.doc)
@@ -1230,11 +1327,10 @@ class _Classifier:
         path_part, _, query = raw_path.partition("?")
         target = doc
         if path_part:
-            joined = posixpath.join("" if path_part.startswith("/") else posixpath.dirname(doc), path_part.lstrip("/"))
-            target = posixpath.normpath(joined)
-            target = "" if target == "." else target
-            if target.startswith(("../", "/")) or target == "..":
+            reached = link_target(doc, path_part, self._exists_at_base, self._blob)
+            if reached is None:
                 return False
+            target = reached
             kind = self._type_at_base(target)
             if kind is None or (kind == "blob" and path_part.endswith("/")):
                 return False
@@ -1289,28 +1385,22 @@ class _Classifier:
         """The routes the app served at the base, as ``(method, segments, path)``, root catch-alls left out
         as the docs check leaves them out of its matching; empty with a limitation when they cannot be read.
         """
-        from stack_intel.doc_impact_facts import base_routes
         from stack_intel.doc_rules import backend_route_segments, is_root_catch_all
 
         if self._routes is None:
             backend = self.analysis.config.backend
             captured = backend is not None and backend.source == "capture"
-            found = (
-                base_routes(self.analysis.repo_root, backend, self._base, self.analysis.head.backend_at(backend))
-                if backend is not None and not captured
-                else None
-            )
+            found = self.analysis.base_routes
             if found is not None:
                 self._base_gaps = found.gaps
-            if found is None:
-                message = (
-                    "the routes come from a captured table, which is not read at the base, so a failing route "
-                    "mention is broken only as new text"
+            # A backend that was read says for itself what it could not do.
+            if found is None and (backend is None or captured):
+                why = (
+                    "the routes come from a captured table, which is not read at the base"
                     if captured
-                    else "the routes at the base could not be analyzed, so a failing route mention is broken only "
-                    "as new text"
+                    else "the routes at the base could not be analyzed"
                 )
-                self.analysis.limitations.append(_note("base_routes_unavailable", message))
+                self.analysis.limitations.append(_base_routes_unavailable(why))
             prefixes = self.result.report.config.route_prefixes
             rows = (
                 (method, backend_route_segments(path), path, file, handler)
@@ -1328,23 +1418,30 @@ class _Classifier:
         the routes it ends are one path.
         """
         from stack_intel.doc_rules import (
+            added_prefix_variants,
             match_segments,
             match_suffix,
             mention_segments,
             methods_compatible,
-            route_path_variants,
+            omitted_prefix_variants,
             route_tail,
         )
 
         method, path = cast("tuple[str, str]", ref.route)
-        rows = [row for row in self._base_route_table() if methods_compatible(method, row[0])]
+        table = self._base_route_table()
         tail = route_tail(path)
         if tail is not None:
             segments = mention_segments(tail)
-            found = [row for row in rows if match_suffix(segments, row[1]) == "exact"]
+            found = [r for r in table if methods_compatible(method, r[0]) and match_suffix(segments, r[1]) == "exact"]
             return found if len({row[2] for row in found}) == 1 else []
-        variants = [mention_segments(v) for v in route_path_variants(path, self.result.report.config.route_prefixes)]
-        return [row for row in rows if any(match_segments(variant, row[1]) == "exact" for variant in variants)]
+        prefixes = self.result.report.config.route_prefixes
+        # The docs check's order: a path served as written, with any method, is not read under another prefix.
+        for variants in ((path, *omitted_prefix_variants(path, prefixes)), added_prefix_variants(path, prefixes)):
+            mentions = [mention_segments(variant) for variant in variants]
+            fitting = [row for row in table if any(match_segments(m, row[1]) == "exact" for m in mentions)]
+            if fitting:
+                return [row for row in fitting if methods_compatible(method, row[0])]
+        return []
 
     def _through_target(self, ref: Reference) -> Impact | None:
         """A failing reference on a line the change did not write: broken only when it resolved at the
@@ -1361,7 +1458,7 @@ class _Classifier:
                 file, _, number = loc.rpartition(":")
                 if not number.isdigit() or file not in self.delta.head:
                     continue
-                definition = next((d for d in self.delta.head[file] if int(number) in d.header), None)
+                definition = next((d for d in self.delta.head[file] if int(number) in d.own), None)
                 if definition is None:
                     continue
                 before = next((d for d in self.delta.base.get(file, ()) if d.key == definition.key), None)
@@ -1369,31 +1466,36 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 if ref.status == "method_differs":
-                    if before is not None and self._served(before, ref.route) and self._served_at_base(ref):
+                    handlers = {(before.file, before.name), (before.file, before.qualified)} if before else set()
+                    if any((row[3], row[4]) in handlers for row in self._serving_at_base(ref)):
                         cause = f"the route declaration at {where} no longer serves {ref.route[0]}"
                         return self._make(ref, "broken", cause, ref.fix)
                     continue
                 return self._make(ref, "changed", f"route declaration changed at {where}", None)
         return None
 
-    @staticmethod
-    def _served(definition: Definition, route: tuple[str | None, str]) -> bool:
-        """Whether a route decorator of ``definition`` served ``route``: the same method, and its path
-        ends the mention's path (a router prefix may come before it).
-        """
-        from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, route_tail
-
-        method, path = route
-        tail = route_tail(path)
-        mention = mention_segments(path if tail is None else tail)
-        for served_method, served_path in definition.routes:
-            parsed = backend_route_segments(served_path)
-            start = len(mention) - len(parsed)
-            if served_method == method and start >= 0 and _fits(mention, parsed, start, PARAM):
-                return True
-        return False
+    def _removed_unnamed_route(self, ref: Reference) -> Impact | None:
+        """A failing mention the base served by a route from ``_Analysis.unnamed_served``."""
+        if ref.kind != "route" or ref.route is None:
+            return None
+        unnamed = set(self.analysis.unnamed_served(self.delta))
+        for method, _, path, _, _ in self._serving_at_base(ref) if unnamed else ():
+            if (method, path) in unnamed:
+                return self._make(ref, "broken", f"the route {method} {path} was removed", ref.fix)
+        return None
 
     def _changed_definition(self, ref: Reference) -> str | None:
+        from stack_intel.doc_resolvers import START_OF_ROUTE
+
+        cause = self._definition_change(ref)
+        # A prefix names no route, so a change under it is none of what it says. A route moved deeper
+        # leaves its old path the start of one, which only the base tells apart.
+        prefix = cause is not None and ref.detail == START_OF_ROUTE and ref.route is not None
+        if prefix and self._base_route_table() and not self._serving_at_base(ref):
+            return None
+        return cause
+
+    def _definition_change(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
             return None
         for loc in ref.defined_in:
@@ -1402,10 +1504,17 @@ class _Classifier:
                 continue
             at = int(number)
             for definition in self.changed:
-                if definition.file != file or at not in definition.header:
+                if definition.file != file or at not in definition.own:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
+                if before is None and not any(d.key == definition.key for ds in self.delta.base.values() for d in ds):
+                    if ref.kind == "symbol":
+                        return f"added in {where}"
+                    # A handler that was only renamed says nothing of the others the mention points at.
+                    if (cause := self._new_handler(definition, where)) is not None:
+                        return cause
+                    continue
                 if before is None:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
                     return f"{word} changed in {where}"
@@ -1414,6 +1523,29 @@ class _Classifier:
                 if before.method_free != definition.method_free:
                     return f"route declaration changed in {where}"
         return None
+
+    def _new_handler(self, definition: Definition, where: str) -> str | None:
+        """What a handler of a name its file did not have means for a route it serves. It can replace only
+        a handler that is gone, and changes a method only of routes nothing in the file serves now.
+        """
+        paths = {path for _, path in definition.routes}
+        kept = {d.key for d in self.delta.head.get(definition.file, ())}
+        gone = [
+            d
+            for d in self.delta.base.get(definition.file, ())
+            if d.key not in kept and paths & {path for _, path in d.routes}
+        ]
+        same = [d for d in gone if d.routes == definition.routes]
+        if same:
+            # Another name alone changes nothing a route mention says.
+            if any(_unnamed(d) == _unnamed(definition) for d in same):
+                return None
+            return f"signature changed in {where}"
+        served = {route for d in self.delta.head.get(definition.file, ()) for route in d.routes}
+        replaced = [d for d in gone if not served.intersection(d.routes)]
+        if not replaced:
+            return f"added in {where}"
+        return f"{_route_change(replaced[0], definition)} in {where}"
 
     def _before_route_change(self, definition: Definition) -> Definition | None:
         """The base definition, when only route decorators differ from it."""
@@ -1425,6 +1557,12 @@ class _Classifier:
             return None
         routed = _route_count(before[0]) or _route_count(definition)
         return before[0] if routed and before[0].route_free == definition.route_free else None
+
+
+def _unnamed(definition: Definition) -> tuple[str, ...]:
+    """``route_free`` with the definition's own name left out of its signature."""
+    signature, *decorators = definition.route_free or ("",)
+    return signature.replace(f"def {definition.name}(", "def (", 1), *decorators
 
 
 def _route_count(definition: Definition) -> int:

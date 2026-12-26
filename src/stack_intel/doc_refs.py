@@ -686,7 +686,7 @@ class DocIndex:
         hints: bool = True,
         index_problems: Sequence[Problem] = (),
         prose_commands: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded = EVERYTHING,
         frontend_cause: tuple[str, str] | None = None,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
@@ -704,8 +704,9 @@ class DocIndex:
         pages; without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the names
         that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words (`just works`) is a
         command only when a recipe or task has its first word; ``prose_commands`` keeps it as one anyway, for
-        ``doc-impact``, whose change may have removed that recipe. ``route_refs=False`` leaves out the references that
-        read the routes (route mentions and ``routes`` regions); every other reference is resolved as with them.
+        ``doc-impact``, whose change may have removed that recipe. ``wanted`` says which references the report holds:
+        without ``wanted.routes`` none that reads the routes (route mentions and ``routes`` regions), without
+        ``wanted.symbols`` none of kind ``symbol`` or ``file_claim``; every other reference is resolved as with them.
         ``frontend_cause`` is the message and the fix of why ``frontend_available`` is false, when known.
         """
         with self._lock:
@@ -732,7 +733,7 @@ class DocIndex:
                 loaded,
                 prose_commands=prose_commands,
                 untracked_pages=untracked_pages,
-                route_refs=route_refs,
+                wanted=wanted,
             )
             self._report_words.clear()
             try:
@@ -766,9 +767,9 @@ class DocIndex:
         only: Collection[str],
         lines: Mapping[str, Sequence[range]] | None = None,
         *,
-        route_refs: bool = True,
+        wanted: Loaded = EVERYTHING,
     ) -> Loaded:
-        """Whether a report limited to ``only`` (and to ``lines`` and ``route_refs``, as ``report`` takes them)
+        """Whether a report limited to ``only`` (and to ``lines`` and ``wanted``, as ``report`` takes them)
         reads the routes and pages and the symbol table with the code words: what the references it resolves
         read (``_Reads``).
         """
@@ -782,8 +783,8 @@ class DocIndex:
                 if facts is None:
                     continue
                 reads = _Reads(facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc), forms)
-                symbols = symbols or reads.symbols()
-                routes = routes or (route_refs and reads.routes())
+                symbols = symbols or (wanted.symbols and reads.symbols())
+                routes = routes or (wanted.routes and reads.routes())
             return Loaded(routes, symbols)
 
 
@@ -1080,8 +1081,11 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
     for span in facts.code_spans:
         mentions = method_route_mentions(span.text, code=True)
         bare = None if mentions else bare_route_mention(span.text)
+        found = mentions or ([] if bare is None else [bare])
+        if not found:
+            continue
         gone = route_gone_cue(span.sentence, f"`{span.text}`")
-        for mention in mentions or ([] if bare is None else [bare]):
+        for mention in found:
             yield replace(mention, gone=gone), span.line, span.context, bare is not None
     for fence in facts.fences:
         for offset, text in enumerate(fence.lines):
@@ -1135,11 +1139,11 @@ class _Run:
         *,
         prose_commands: bool = False,
         untracked_pages: Sequence[FrontendPage] = (),
-        route_refs: bool = True,
+        wanted: Loaded = EVERYTHING,
     ) -> None:
         self.index = index
         self.lines = lines
-        self.route_refs = route_refs
+        self.wanted = wanted
         self.prose_commands = prose_commands
         self.loaded = loaded
         self.route_diagnostics = route_diagnostics
@@ -1184,8 +1188,13 @@ class _Run:
         self._facts: dict[str, DocFacts | None] = {}
         symbol_docs = [doc for doc in self.checked if "symbols" in config.checks_for(doc)]
         # Whether to load every code file's words ahead of the walk. A scoped report asks its docs.
-        self.checks_symbols = bool(symbol_docs) and (
-            only is None or any((reads := self._reads(doc)) is not None and reads.symbol_spans() for doc in symbol_docs)
+        self.checks_symbols = (
+            wanted.symbols
+            and bool(symbol_docs)
+            and (
+                only is None
+                or any((reads := self._reads(doc)) is not None and reads.symbol_spans() for doc in symbol_docs)
+            )
         )
         self._words: CodeWords | None = None
         self._untracked_words: Mapping[str, CodeWords | PlainWords] | None = None
@@ -1697,6 +1706,7 @@ class _Run:
             [
                 *self.repo.submodule_limitations(STAGE),
                 *self.problems,
+                *self.ctx.problems,
                 *extra_problems,
                 *from_index,
                 *self._not_configured(scope),
@@ -1793,7 +1803,7 @@ class _Run:
                 continue
             if region.kind in doc_generate.KINDS:
                 if region.kind == "routes":
-                    if not self.route_refs:
+                    if not self.wanted.routes:
                         continue
                     self._need("routes", doc, region.begin)
                 body = self._generated_body(region, route_limitations)
@@ -2013,14 +2023,14 @@ class _Run:
                 if not selected(span.line):
                     continue
                 form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
-                payload = json_payloads([span.text])[0]
+                payload = json_payloads([span.text], unquoted=True)[0]
                 out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span, payload=payload))
             for fence in facts.fences:
                 commands = (
                     self.paths.command_lines(fence.lines) if is_shell_fence(fence.info) else [False] * len(fence.lines)
                 )
                 quoted = self._quoted_files(doc, facts, fence)
-                payloads = json_payloads(fence.lines)
+                payloads = json_payloads(fence.lines, unquoted=is_shell_fence(fence.info))
                 for offset, text in enumerate(fence.lines):
                     line = fence.content_line + offset
                     if selected(line):
@@ -2049,7 +2059,7 @@ class _Run:
                     if found_name is not None:
                         named[index] = found_name
         slash_spans = {(draft.line, draft.text) for draft in named.values() if draft.text.startswith("/")}
-        if "routes" in checks and self.route_refs:
+        if "routes" in checks and self.wanted.routes:
             for mention, line, context, bare in _route_mentions(facts):
                 if not selected(line) or (bare and (line, mention.text) in slash_spans):
                     continue
@@ -2057,7 +2067,7 @@ class _Run:
                 out.append(
                     routes.route(doc, mention, line, context, bare=bare, external_host=facts.external_host_at(line))
                 )
-        if "symbols" in checks:
+        if "symbols" in checks and self.wanted.symbols:
             for index, span in enumerate(facts.code_spans):
                 if not selected(span.line):
                     continue
@@ -2081,7 +2091,7 @@ class _Run:
                     )
                 elif index in named:
                     out.append(named[index])
-        if "paths" in checks and "symbols" in checks:
+        if "paths" in checks and "symbols" in checks and self.wanted.symbols:
             for claim in facts.file_claims:
                 if not selected(claim.line):
                     continue
@@ -2220,7 +2230,7 @@ class _Run:
         scope doc counts, also for a scoped report, whose verdicts must be the
         full report's; one that names no route itself needs none of them, nor one without route references.
         """
-        if not self.route_refs:
+        if not self.wanted.routes:
             return frozenset()
         if self.only is not None and not any(
             (reads := self._reads(doc)) is not None and reads.route_mentions() for doc in self.checked
@@ -2381,8 +2391,13 @@ class _Run:
                     used = True
                     # An ignored reference names no untracked file to add (`_untracked`), and needs no route read.
                     draft.untracked = draft.unread = ()
-            # Nor is it known of a doc a focused report resolved in part, or of a route one left out.
-            if not used and self.lines is None and (self.route_refs or entry.kind != "route"):
+            # Nor is it known of a doc a focused report resolved in part, or of a kind of reference one left out.
+            if (
+                not used
+                and self.lines is None
+                and (self.wanted.routes or entry.kind != "route")
+                and (self.wanted.symbols or entry.kind not in ("symbol", "file_claim"))
+            ):
                 findings.append(
                     ConfigFinding(
                         file=self.config.path,

@@ -23,6 +23,7 @@ the compiler finds there are counted.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -109,6 +110,12 @@ _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 Position = tuple[int, int]  # 1-based line, 0-based code point column
 
+# Why the definition's own file proves nothing, and what to do about it.
+_UNPROVABLE: Mapping[nav.Reason, tuple[str, str]] = {
+    "encoding": ("is not in UTF-8", "save it as UTF-8"),
+    "symlink": ("is a symbolic link", "check the sites below by hand"),
+    "syntax_error": ("has a syntax error", "fix the syntax error"),
+}
 _VERDICTS: Mapping[str, tuple[nav.ResidualStatus, nav.Reason]] = {
     "several": ("not_proven", "several_definitions"),
     "disagree": ("not_proven", "projects_disagree"),
@@ -149,6 +156,8 @@ class _File:
     lines: list[str]
     stamp: tuple[int, int]
     unchecked: nav.Reason | None = None
+    # The compiler has to be given the file as it is read here for its places in it to fit.
+    reread: bool = False
     _words: list[Position] | None = field(default=None, repr=False)
 
 
@@ -158,6 +167,8 @@ class _Scan:
     unread: tuple[str, ...]
     candidates: int
     stopped_after: int | None = None
+    # Every TypeScript file that is `_File.reread`, whether or not it spells the name: the compiler reads it anyway.
+    reread: list[str] = field(default_factory=list)
 
 
 def _unescaped(token: str) -> str:
@@ -236,6 +247,11 @@ def _positions(lines: Sequence[str], word: str, expired: Callable[[], bool] = la
     return found
 
 
+def _unprovable(rel: str, reason: nav.Reason) -> EngineProblem:
+    is_, fix = _UNPROVABLE[reason]
+    return EngineProblem("engine_failed", f"{rel} {is_}, so nothing in it is proven", fix)
+
+
 def _decode(data: bytes) -> tuple[str, bool]:
     """(the text, whether it is the UTF-8 this module and the compiler read alike)."""
     if data.startswith(_UTF16_BOMS):
@@ -252,6 +268,21 @@ def _may_spell(data: bytes, needle: bytes) -> bool:
     them, or an encoding in which the bytes say nothing.
     """
     return needle in data or b"\\u" in data or data.startswith(_UTF16_BOMS)
+
+
+def _read_otherwise(data: bytes) -> bool:
+    """Whether the compiler, left to read the file, would not hold the text `_decode` gives: bytes that are not
+    UTF-8, or a second byte order mark.
+    """
+    if data.startswith(_UTF16_BOMS):
+        return data.decode("utf-16", "replace").startswith("\ufeff")
+    if data.startswith(codecs.BOM_UTF8 * 2):
+        return True
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
 
 
 def words(found: _File, leaf: str) -> list[Position]:
@@ -271,10 +302,11 @@ def _read(root: Path, rel: str, needle: bytes | None = None) -> _File | None:
         data = path.read_bytes()
     except OSError:
         return None
+    reread = rel.endswith(TS_SUFFIXES) and _read_otherwise(data)
     if needle is not None and not _may_spell(data, needle):
-        return _File([], (status.st_mtime_ns, status.st_size))
+        return _File([], (status.st_mtime_ns, status.st_size), reread=reread)
     text, plain = _decode(data)
-    entry = _File(_lines(text), (status.st_mtime_ns, status.st_size))
+    entry = _File(_lines(text), (status.st_mtime_ns, status.st_size), reread=reread)
     if not rel.endswith(TS_SUFFIXES):
         entry.unchecked = "unsupported_file"
     elif linked:
@@ -302,6 +334,8 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
         if entry is None:
             unread.append(rel)
             continue
+        if entry.reread:
+            found.reread.append(rel)
         try:
             entry._words = _positions(entry.lines, leaf, expired)  # noqa: SLF001 -- _File's cache, filled here
         except _Expired:
@@ -654,6 +688,7 @@ def navigate(
         "name": leaf,
         "owner": owner.rpartition(".")[2] if owner else None,
         "files": [absolute(rel) for rel, found in scanned.files.items() if found.unchecked is None],
+        "reread": [absolute(rel) for rel in scanned.reread],
         "view": view,
         "max_sites": MAX_RESIDUAL,
     }
@@ -670,7 +705,10 @@ def navigate(
         owners = [] if options else [c for c in owner_candidates if (c.file, c.line) == (rel, line)]
         if not options and not owners:
             in_file = scanned.files.get(rel)
-            if in_file is None or in_file.unchecked is not None or all(p[0] != line for p in words(in_file, leaf)):
+            written = in_file is not None and any(p[0] == line for p in words(in_file, leaf))
+            if in_file is not None and written and in_file.unchecked in _UNPROVABLE:
+                return failed(_unprovable(rel, in_file.unchecked))
+            if in_file is None or not written or in_file.unchecked is not None:
                 return answer("not_found", detail=f"`{leaf}` is not written on {rel}:{line}")
             request["use"] = {"file": absolute(rel), "line": line}
     else:
@@ -818,6 +856,7 @@ def navigate_many(
                 "name": started.leaf,
                 "targets": [{"file": absolute(wanted.file), "line": wanted.line}],
                 "files": [absolute(rel) for rel, found in started.scanned.files.items() if found.unchecked is None],
+                "reread": [absolute(rel) for rel in started.scanned.reread],
                 "view": view,
                 "max_sites": MAX_RESIDUAL,
             }
@@ -1011,8 +1050,11 @@ def _prove(
             others[alias].append((position, verdict, owner, flags, caller))
         if entry.unchecked is not None:
             # Read through a link or in another encoding: the helper's places are not this module's.
+            # The end of this function lists the words of `leaf` there, so they are named too.
+            named[rel].update(words(entry, leaf))
             for alias, rows in others.items():
                 sites = [nav.Site(rel, position[0], position[1] + 1, alias=alias) for position, *_ in rows]
+                named[rel].update(position for position, *_ in rows)
                 groups.setdefault(("not_checked", entry.unchecked), []).extend(sites)
                 identifier_sites += len(sites)
             continue
@@ -1046,6 +1088,10 @@ def _prove(
                 take(_site(rel, position, flags, alias=alias), verdict, owner, flags, caller)
             count(rel, entry, alias, spelled, len(rows), elsewhere)
     if not saw_target:
+        held = scanned.files.get(target.file)
+        # A definition in a file nothing is proven in is not a failure of the helper's to check by hand.
+        if held is not None and held.unchecked in _UNPROVABLE:
+            raise _unprovable(target.file, held.unchecked)
         detail = f"the helper does not prove the definition of `{leaf}` at {target.file}:{target.line} itself"
         raise EngineProblem("engine_failed", detail, FIX_NONE)
 

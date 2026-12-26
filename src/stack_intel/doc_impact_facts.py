@@ -13,6 +13,7 @@ against the head report.
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
 import os
 import posixpath
@@ -24,7 +25,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from stack_intel import git_history, route_judgement
@@ -33,6 +34,7 @@ from stack_intel.code_paths import (
     TS_SUFFIXES,
     FileStamp,
     SourceFile,
+    bytes_digest,
     is_test_path,
     is_under,
     parse_python,
@@ -68,7 +70,9 @@ class Definition:
     ``decorators``: the source of its decorators; ``routes``: the ``(method or None,
     path)`` its route decorators declare. Two readings of a declaration to compare: ``method_free``,
     the signature and each decorator, a route's without its HTTP method, and ``route_free``, the same
-    without the route decorators. They differ in length by the number of route decorators.
+    without the route decorators. They differ in length by the number of route decorators. ``own_header``:
+    ``header`` without the first member's decorators, where those were in it; ``header`` picks the docs to
+    open and ``own`` what counts as changed.
     """
 
     name: str
@@ -84,6 +88,11 @@ class Definition:
     routes: tuple[tuple[str | None, str], ...] = ()
     method_free: tuple[str, ...] = ()
     route_free: tuple[str, ...] = ()
+    own_header: range | None = None
+
+    @property
+    def own(self) -> range:
+        return self.header if self.own_header is None else self.own_header
 
     @property
     def key(self) -> tuple[str | None, str]:
@@ -151,7 +160,8 @@ def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
         if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
             name = decorator.func.attr
             path = _string_argument(decorator)
-            if name in _ROUTE_DECORATORS and path is not None and path.startswith("/"):
+            # "" is a prefixed router's own root; any other literal without a "/" is no path (`mock.patch("a.b")`).
+            if name in _ROUTE_DECORATORS and path is not None and (not path or path.startswith("/")):
                 out.append((name.upper() if name in _HTTP_METHODS else None, path))
     return tuple(out)
 
@@ -248,14 +258,20 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         node = nodes.get(symbol.node)
         if node is not None:
             start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
-            end = max(node.lineno, node.body[0].lineno - 1)
+            first = node.body[0]
+            end = max(node.lineno, first.lineno - 1)
+            begins = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", ()))])
+            own = range(start, max(node.lineno, begins - 1) + 1)
         else:
             start, end = symbol.line, symbol.end_line or symbol.line
+            own = None
         header = range(start, end + 1)
         paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
         decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
         found = _decorator_routes(node) if node is not None else ()
-        method_free, route_free = _without_routes(lines, node, end) if node is not None else ((), ())
+        method_free, route_free = (
+            _without_routes(lines, node, (own or header).stop - 1) if node is not None else ((), ())
+        )
         out.append(
             Definition(
                 symbol.name,
@@ -270,6 +286,7 @@ def python_file(rel: str, data: bytes) -> PythonFile:
                 routes=found,
                 method_free=method_free,
                 route_free=route_free,
+                own_header=own,
             )
         )
     return PythonFile(out, routes)
@@ -357,6 +374,10 @@ class BaseBlobs:
     def is_link(self, path: str) -> bool:
         return git_history.is_link(self._repo_root, self._base, path)
 
+    def read(self, paths: Iterable[str]) -> None:
+        """Reads ``paths`` through one git process. What it does not answer, ``at`` reads on its own."""
+        self._blobs.update(git_history.batch_blobs(self._repo_root, self._base, list(dict.fromkeys(paths))))
+
     def at(self, path: str) -> bytes | None:
         if path not in self._blobs:
             self._blobs[path] = git_history.show(self._repo_root, self._base, path)
@@ -404,6 +425,7 @@ def code_delta(
     blobs = BaseBlobs(repo_root, base)
     python = _PythonFiles()
     source = [c for c in changes if _language(c, config) is not None]
+    blobs.read(_read_at_base(changes, config))
     for contents in _read_contents(repo_root, blobs, source, delta.limitations):
         if _language(contents.change, config) == "python":
             _compare_python(delta, python, contents)
@@ -415,6 +437,32 @@ def code_delta(
     delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
     delta.commands += touched_commands(repo_root, blobs, changes, delta.limitations)
     return delta
+
+
+def _read_at_base(changes: Iterable[FileChange], config: Config) -> list[str]:
+    """The paths ``code_delta`` may read at the base: of each changed file it compares, and the manifests above an
+    added or deleted Rust file.
+    """
+    from stack_intel.cargo_manifest import is_cargo_file
+    from stack_intel.just_recipes import is_just_file
+    from stack_intel.task_tasks import is_task_file
+
+    paths: list[str] = []
+    for change in changes:
+        if change.status != "M" and change.path.endswith(".rs"):
+            for path in change.paths:
+                above = PurePosixPath(path).parents
+                paths += [(directory / "Cargo.toml").as_posix() for directory in above]
+        if change.status != "A" and (
+            _language(change, config) is not None
+            or (change.status == "M" and change.path.endswith(".go"))
+            or is_cargo_file(change.path)
+            or is_just_file(change.path)
+            or is_task_file(change.path)
+            or is_definition_file(change.path)
+        ):
+            paths.append(change.old_path or change.path)
+    return paths
 
 
 class _PythonFiles:
@@ -873,11 +921,44 @@ def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
     return file
 
 
+class BaseBuildError(Exception):
+    """The analysis of the base copy failed; its cause is what it raised."""
+
+
 class BaseRoutes(NamedTuple):
     """``routes`` as ``(method, path, file, handler)``; ``gaps`` as ``route_judgement.gap_identity`` names them."""
 
     routes: tuple[tuple[str, str, str, str], ...]
     gaps: frozenset[tuple[object, ...]]
+
+
+# The fact store's name for a `BaseRoutes`, kept under `_base_key`.
+_BASE_ROUTES = "doc_impact_facts.base_routes"
+
+
+def _base_key(backend: BackendConfig, contents: Mapping[str, bytes]) -> str:
+    """A digest of all the build of a base reads: the ``[backend]`` table and each file written out for it."""
+    digest = hashlib.sha256(usedforsecurity=False)
+    digest.update(repr(backend).encode("utf-8", "surrogateescape"))
+    for path in sorted(contents):
+        digest.update(f"\0{path}\0{bytes_digest(contents[path])}".encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+def _stored_base_routes(value: object) -> BaseRoutes | None:
+    """``value`` when it has the shape of a stored `BaseRoutes`, else None."""
+    if not isinstance(value, dict):
+        return None
+    routes, gaps = value.get("routes"), value.get("gaps")
+    if not isinstance(routes, list) or not isinstance(gaps, list):
+        return None
+    if not all(isinstance(row, list) and len(row) == 4 and all(isinstance(v, str) for v in row) for row in routes):
+        return None
+    if not all(
+        isinstance(gap, list) and len(gap) == 4 and all(v is None or isinstance(v, str) for v in gap) for gap in gaps
+    ):
+        return None
+    return BaseRoutes(tuple((m, p, f, h) for m, p, f, h in routes), frozenset(tuple(gap) for gap in gaps))
 
 
 def base_routes(
@@ -886,7 +967,10 @@ def base_routes(
     """Every route the app mounted at ``base``, and what hid others from the analysis: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
-    the fact store of ``repo_root``. None when the base cannot be read or analyzed.
+    the fact store of ``repo_root``. None when the base cannot be read; an analysis that fails raises.
+
+    A result without a diagnostic (one may be a failure that clears) is kept in that store under what
+    was read from the base, so every later comparison with the same base takes it from there.
     """
     from stack_intel import fact_store, router_graph
 
@@ -900,6 +984,10 @@ def base_routes(
     capture = backend.capture.file if backend.capture is not None else None
     extras = [posixpath.normpath(path) for path in (backend.lock, backend.python_version_file, capture) if path]
     contents = git_history.blob_contents(repo_root, base, [*listed, *extras])
+    store = fact_store.shared(repo_root)
+    key = _base_key(backend, contents)
+    if (stored := _stored_base_routes(store.get(_BASE_ROUTES, key))) is not None:
+        return stored
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch:
         root = Path(scratch).resolve()
         if any(write_inside(root, path, data) is None for path, data in contents.items()):
@@ -917,12 +1005,15 @@ def base_routes(
                     library=capture,
                     visible=set(contents),
                     python_version_file=backend.python_version_file,
-                    store=fact_store.shared(repo_root),
+                    store=store,
                 )
-        except Exception:  # noqa: BLE001 - the base routes only ever prove a break; without them nothing is proven
-            return None
+        except Exception as exc:
+            raise BaseBuildError from exc
         gaps = frozenset(
             route_judgement.gap_identity(root, problem.as_limitation())
             for problem in (*model.diagnostics, *model.limitations)
         )
-    return BaseRoutes(tuple((route.method, route.path, route.file, route.handler) for route in model.routes), gaps)
+    found = BaseRoutes(tuple((route.method, route.path, route.file, route.handler) for route in model.routes), gaps)
+    if not model.diagnostics:
+        store.put(_BASE_ROUTES, key, {"routes": [list(row) for row in found.routes], "gaps": [list(g) for g in gaps]})
+    return found

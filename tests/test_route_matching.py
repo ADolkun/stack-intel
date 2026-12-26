@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import importlib.metadata
 import itertools
 import re
 from typing import Unpack
 
 import pytest
+import starlette.routing
 from typing_extensions import TypedDict
 
 from stack_intel import route_matching as rmatch
@@ -380,3 +382,308 @@ def test_display_path_names_holes_so_path_key_reads_them_as_params() -> None:
     assert rmatch.display_path(trailing) == "/squads/{id}{sub}"
     assert rmatch.display_path(lit("/appointments/")) == "/appointments/"
     assert rmatch.display_path(url(text("/x?"), hole("q", "query"))) == "/x"
+
+
+_GUARDED_PATHS = (
+    "/a/{x}-{y}",
+    "/a/{x}.{y}",
+    "/a/{x}--{y}/{z}",
+    "/a/{x}{y}",
+    "/a/{x:int}-{y}-{z}",
+    "/a/{p:path}/b/{q:path}",
+    "/a/{p:path}{q:path}",
+)
+_REQUESTS = (
+    "/a/a--",
+    "/a/a-b",
+    "/a/a-b-c",
+    "/a/a..",
+    "/a/ab",
+    "/a/abc",
+    "/a/a",
+    "/a/1-a-b",
+    "/a/a----/c",
+    "/a/a--b/c",
+    "/a/x/b/y",
+    "/a/x/b/y/b/z",
+    "/a/x",
+)
+
+
+@pytest.mark.parametrize("path", _GUARDED_PATHS)
+def test_a_path_matches_as_the_installed_starlette_matches_it(path: str) -> None:
+    installed = tuple(int(n) for n in importlib.metadata.version("starlette").split(".")[:3])
+    ours = rmatch.compile_path(path, era=sum(installed >= change for change in ((0, 43, 0), (1, 11, 2))))
+    theirs = starlette.routing.compile_path(path)[0]
+
+    assert [bool(ours.fullmatch(r)) for r in _REQUESTS] == [bool(theirs.match(r)) for r in _REQUESTS]
+
+
+# CI installs one Starlette, so the other way's answers are written out. Loose first, then from 1.11.2.
+@pytest.mark.parametrize(
+    ("path", "request_path", "reaches"),
+    [
+        ("/a/{x}-{y}", "/a/a-b", (True, True)),
+        ("/a/{x}-{y}", "/a/a--", (True, False)),
+        ("/a/{p:path}-{q}", "/a/x--", (True, False)),
+        ("/a/{x:int}-{y}-{z}", "/a/1-a--", (True, False)),
+        ("/a/{x}-{y}{z}", "/a/a-b--", (True, False)),
+        ("/a/{p:path}/b/{q:path}/c", "/a/x/b/y/b/c", (True, False)),
+    ],
+)
+def test_each_way_of_matching_reaches(path: str, request_path: str, reaches: tuple[bool, bool]) -> None:
+    both = (rmatch.compile_path(path), rmatch.compile_path(path, era=2))
+
+    assert tuple(bool(pattern.fullmatch(request_path)) for pattern in both) == reaches
+
+
+@pytest.mark.parametrize(
+    ("versions", "key", "confidence"),
+    [
+        (("0.42.0",), "123e4567-e89b-12d3-a456-426614174000", "exact"),
+        (("0.42.0",), "123E4567-E89B-12D3-A456-426614174000", None),
+        (("0.43.0",), "123E4567-E89B-12D3-A456-426614174000", "exact"),
+        (("1.11.2",), "123e4567e89b12d3a456426614174000", "exact"),
+        ((), "123E4567-E89B-12D3-A456-426614174000", "possible"),
+        (("0.42.0", "1.10.0"), "123e4567e89b12d3a456426614174000", "possible"),
+    ],
+    ids=["strict", "strict-upper", "wide-upper", "wide-undashed", "unknown", "forked"],
+)
+def test_the_starlette_version_decides_which_uuids_a_route_takes(
+    versions: tuple[str, ...], key: str, confidence: str | None
+) -> None:
+    compiled = rmatch.compile_backend(routes(("GET", "/a/{x:uuid}")), redirect_slashes=True, starlette=versions)
+
+    assert [m[2] for m in found(compiled, lit(f"/a/{key}"))] == ([confidence] if confidence else [])
+
+
+_GLUED = "/f/{p:path}-{q}"
+
+
+# Each row: the routes, the URL, and what it reaches before and from the guarded Starlette.
+@pytest.mark.parametrize(
+    ("paths", "parts", "before", "guarded"),
+    [
+        ((_GLUED, "/f/{rest}"), [text("/f/"), hole("h"), text("-")], [("/f/{rest}", "exact")], None),
+        ((_GLUED, "/f/{rest}"), [text("/f/"), hole("h")], [("/f/{rest}", "exact")], None),
+        ((_GLUED,), [text("/f/"), hole("h")], [(_GLUED, "possible")], None),
+        ((_GLUED,), [text("/f/"), hole("h"), text("-")], [(_GLUED, "possible")], []),
+        (
+            ("/f/{p:path}.json", "/f/{rest}"),
+            [text("/f/"), hole("h"), text(".json")],
+            [("/f/{p:path}.json", "exact")],
+            None,
+        ),
+    ],
+    ids=["before-a-later-route", "whole-hole", "alone", "separator-after", "same-shape"],
+)
+def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
+    paths: tuple[str, ...],
+    parts: list[dict[str, str]],
+    before: list[tuple[str, str]],
+    guarded: list[tuple[str, str]] | None,
+) -> None:
+    for version, reached in (("1.10.0", before), ("1.11.2", before if guarded is None else guarded)):
+        rs = routes(*(("GET", path) for path in paths))
+        compiled = rmatch.compile_backend(rs, redirect_slashes=True, starlette=(version,))
+
+        assert [(m[1], m[2]) for m in found(compiled, url(*parts))] == reached, version
+
+
+@pytest.mark.parametrize(
+    ("paths", "parts", "reached"),
+    [
+        (
+            ("/f/{p:path}.json", "/f/{rest:path}"),
+            [text("/f/a/"), hole("n"), text(".json")],
+            [("/f/{p:path}.json", "exact")],
+        ),
+        (("/f/{p:path}-{q}",), [text("/f/"), hole("d"), text("/x-y")], [("/f/{p:path}-{q}", "exact")]),
+        (
+            ("/f/{p:path}.json/meta",),
+            [text("/f/a/"), hole("n"), text(".json/meta")],
+            [("/f/{p:path}.json/meta", "exact")],
+        ),
+        (("/f/{p:path}.json",), [text("/f/a/"), hole("n")], [("/f/{p:path}.json", "possible")]),
+        (("/f/{a}-{p:path}",), [text("/f/x-y/"), hole("n")], [("/f/{a}-{p:path}", "possible")]),
+        (("/f/{p:path}.json",), [text("/f/"), hole("d"), text("/report")], []),
+        (("/f/{p:path}.json",), [text("/f/a/"), hole("n"), text(".json/")], []),
+        (
+            ("/{repo:path}.git/{rest:path}", "/{owner}/{name}/{rest:path}"),
+            [text("/"), hole("r"), text(".git/info/refs")],
+            [("/{repo:path}.git/{rest:path}", "exact")],
+        ),
+        (
+            ("/{repo:path}.git/{rest:path}",),
+            [text("/a/"), hole("r"), text(".git/info/refs")],
+            [("/{repo:path}.git/{rest:path}", "exact")],
+        ),
+        (
+            ("/f/{p:path}.zip/{m:path}",),
+            [text("/f/"), hole("n"), text(".zip/a/"), hole("x")],
+            [("/f/{p:path}.zip/{m:path}", "exact")],
+        ),
+        (
+            ("/f/v{p:path}/{q:path}", "/f/{r:path}"),
+            [text("/f/v1/"), hole("a"), text("/"), hole("b")],
+            [("/f/v{p:path}/{q:path}", "exact")],
+        ),
+        (
+            ("/f/{p:path}/b/{q:path}.json",),
+            [text("/f/x/b/c/"), hole("n"), text(".json")],
+            [("/f/{p:path}/b/{q:path}.json", "exact")],
+        ),
+        (
+            ("/f/{p:path}.json/{a}/{b}",),
+            [text("/f/"), hole("n"), text(".json/"), hole("ab")],
+            [("/f/{p:path}.json/{a}/{b}", "possible")],
+        ),
+        (("/f/v{p:path}/{a}/{b}",), [text("/f/v1/"), hole("ab")], [("/f/v{p:path}/{a}/{b}", "possible")]),
+        (("/v{p:path}", "/v{p:path}/{y}"), [text("/v1/"), hole("n")], [("/v{p:path}", "exact")]),
+        (
+            ("/repos/{repo:path}.git/{a}/{b}",),
+            [text("/repos/"), hole("r"), text(".git/"), hole("a"), text("/"), hole("b")],
+            [("/repos/{repo:path}.git/{a}/{b}", "exact")],
+        ),
+        (
+            ("/f/v{p:path}/{a}/{b}",),
+            [text("/f/v1/"), hole("a"), text("/"), hole("b")],
+            [("/f/v{p:path}/{a}/{b}", "exact")],
+        ),
+        (
+            ("/r/{p:path}/blob/{q:path}/raw", "/r/{o:path}"),
+            [text("/r/"), hole("h"), text("/blob/a/blob/raw")],
+            [("/r/{o:path}", "exact")],
+        ),
+        (
+            ("/r/{p:path}/blob/{q:path}/{n:int}", "/r/{o:path}"),
+            [text("/r/"), hole("h"), text("/blob/a/blob/"), hole("n")],
+            [("/r/{o:path}", "exact")],
+        ),
+        (
+            ("/{w}/{x}/{y}/{z}", "/{p:path}.json/{a}/{b}/{r:path}"),
+            [text("/x.json/"), hole("h"), text("/y/z")],
+            [("/{w}/{x}/{y}/{z}", "possible"), ("/{p:path}.json/{a}/{b}/{r:path}", "possible")],
+        ),
+        (("/items/{x:slug}",), [text("/items/"), hole("s")], [("/items/{x:slug}", "exact")]),
+        (
+            ("/items/{x:slug}", "/items/{y}"),
+            [text("/items/"), hole("s")],
+            [("/items/{x:slug}", "exact"), ("/items/{y}", "exact")],
+        ),
+        (
+            ("/{p:path}.j/{q:path}/{x}",),
+            [text("/x.j/"), hole("h"), text(".j/"), hole("g")],
+            [("/{p:path}.j/{q:path}/{x}", "possible")],
+        ),
+    ],
+    ids=[
+        "suffix",
+        "literal-last",
+        "rest-after",
+        "last-hole",
+        "str-opens",
+        "cannot-end-so",
+        "trailing-slash",
+        "two-paths",
+        "two-paths-wide-first",
+        "two-paths-hole-after",
+        "two-paths-shadow",
+        "second-path-wide",
+        "hole-spans-after",
+        "hole-spans-after-glued",
+        "takes-the-rest",
+        "own-sure-match",
+        "own-sure-match-opened-by-text",
+        "second-path-guarded",
+        "second-path-guarded-int",
+        "shadowed-span",
+        "own-convertor",
+        "own-convertor-before-a-param",
+        "second-path-guarded-alone",
+    ],
+)
+def test_a_path_param_with_more_beside_it_spans_segments_of_a_url_with_holes(
+    paths: tuple[str, ...], parts: list[dict[str, str]], reached: list[tuple[str, str]]
+) -> None:
+    rs = routes(*(("GET", path) for path in paths))
+    compiled = rmatch.compile_backend(rs, redirect_slashes=False, starlette=("1.11.2",))
+
+    assert [(m[1], m[2]) for m in found(compiled, url(*parts))] == reached
+
+
+def test_a_hole_on_a_literal_after_a_path_param_with_more_beside_it_reaches_that_route() -> None:
+    rs = routes(("GET", "/f/{p:path}.json/meta"), ("GET", "/f/{rest:path}"))
+    compiled = rmatch.compile_backend(rs, redirect_slashes=False, starlette=("1.11.2",))
+
+    found_, earlier = compiled.readings(url(text("/f/a/"), hole("n"), text(".json/"), hole("x")))
+
+    assert [m.route.path for m in found_] == ["/f/{rest:path}"]
+    assert [m.route.path for m in earlier] == ["/f/{p:path}.json/meta"]
+
+
+@pytest.mark.parametrize(
+    ("path", "tail"),
+    [
+        (_GLUED, ".json"),
+        ("/f/v-{p:path}", ".json"),
+        ("/f/{p:path}.tar.json", ".json"),
+        ("/f/{id:uuid}-{p:path}", "-notes"),
+        ("/f/{a}@{p:path}", ".json"),
+        ("/f/{p:path}.{ext}", "-notes"),
+        ("/f/{a}-{b}", ".json"),
+    ],
+)
+def test_a_hole_that_holds_the_start_of_what_a_segment_takes_reaches_it(path: str, tail: str) -> None:
+    for version in ("0.42.0", "1.11.2"):
+        compiled = rmatch.compile_backend(routes(("GET", path)), redirect_slashes=True, starlette=(version,))
+
+        assert [m[1:3] for m in found(compiled, url(text("/f/"), hole("h"), text(tail)))] == [(path, "possible")]
+
+
+@pytest.mark.parametrize(
+    ("versions", "path", "reached"),
+    [
+        (("1.11.1",), "/files/a--", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        (("1.11.2",), "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
+        (
+            (),
+            "/files/a--",
+            [
+                ("/files/{name}-{ver}", "possible", "starlette_version"),
+                ("/files/{rest}", "possible", "starlette_version"),
+            ],
+        ),
+        (("0.49.3", "1.10.0"), "/files/a--", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        (("1.11.2", "1.12.0"), "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
+        (
+            ("1.10.0", "1.11.2"),
+            "/files/a--",
+            [
+                ("/files/{name}-{ver}", "possible", "starlette_version"),
+                ("/files/{rest}", "possible", "starlette_version"),
+            ],
+        ),
+        (("2.0.0",), "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
+        (("not a version",), "/files/a-b", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        ((), "/files/a-b", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+    ],
+    ids=[
+        "before",
+        "from",
+        "unknown-differs",
+        "forked-before",
+        "forked-from",
+        "forked-across",
+        "later",
+        "unreadable-agrees",
+        "unknown-agrees",
+    ],
+)
+def test_the_starlette_version_decides_what_a_url_reaches(
+    versions: tuple[str, ...], path: str, reached: list[tuple[str, str, str]]
+) -> None:
+    rs = routes(("GET", "/files/{name}-{ver}"), ("GET", "/files/{rest}"))
+    compiled = rmatch.compile_backend(rs, redirect_slashes=True, starlette=versions)
+
+    assert [m[1:] for m in found(compiled, lit(path))] == reached

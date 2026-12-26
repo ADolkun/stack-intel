@@ -266,6 +266,7 @@ MatchReason = Literal[
     "method_unknown",
     "redirect",
     "prop_flow",
+    "starlette_version",
 ]
 
 

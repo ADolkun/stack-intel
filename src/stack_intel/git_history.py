@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -34,7 +35,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
-from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment
+from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment, spawn_git
 
 _GIT_TIMEOUT_S = 10
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
@@ -93,15 +94,7 @@ def git_bytes(
     if limit is not None and limit <= 0:
         return None, b""
     try:
-        out = subprocess.run(
-            ["git", "-C", str(repo_root), *args],
-            env=git_environment(_OVERRIDES),
-            capture_output=True,
-            input=stdin,
-            timeout=limit,
-            check=False,
-            creationflags=GIT_CREATIONFLAGS,
-        )
+        out = spawn_git(repo_root, *args, env=_OVERRIDES, stdin=stdin, timeout=limit)
     except GIT_ERRORS:
         return None, b""
     return out.returncode, out.stdout
@@ -312,6 +305,48 @@ def uncommitted_deletions(repo_root: Path) -> RemovedPaths:
     return RemovedPaths(frozenset(name.decode("utf-8", "replace") for name in out.split(b"\0") if name))
 
 
+def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
+    """The renames staged against ``HEAD``, by old path; ``sha`` is empty, no commit has them yet. A pair of
+    identical files is left out when another removed or added file has the same content, since git then
+    pairs them by chance. Empty where git did not answer.
+    """
+    code, out = git_bytes(
+        repo_root,
+        "diff-index",
+        "--cached",
+        "--raw",
+        "-M",
+        "--no-rename-empty",
+        "--diff-filter=ADR",
+        "--relative",
+        "--ignore-submodules=dirty",
+        "-z",
+        "HEAD",
+        "--",
+        timeout=REMOVED_PATHS_TIMEOUT_S,
+    )
+    fields = iter(out.decode("utf-8", "replace").split("\0") if code == 0 else [])
+    pairs: list[tuple[str, str, str, str, int]] = []
+    removed: Counter[str] = Counter()
+    added: Counter[str] = Counter()
+    for header in filter(None, fields):
+        *_, before, after, status = header.split()
+        path = next(fields)
+        if status != "A":
+            removed[before] += 1
+        if status != "D":
+            added[after] += 1
+        if status.startswith("R"):
+            pairs.append((path, next(fields), before, after, int(status[1:])))
+    renames: dict[str, Rename] = {}
+    for old, new, before, after, similarity in pairs:
+        # git scores a file whose lines were only reordered as identical.
+        score = IDENTICAL - 1 if similarity == IDENTICAL and before != after else similarity
+        if score < IDENTICAL or (removed[before] == 1 and added[before] == 1):
+            renames[old] = Rename(old, new, "", score)
+    return renames
+
+
 def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:
     code, out = git_bytes(repo_root, "rev-list", "--count", f"--max-count={limit + 1}", "HEAD", timeout=timeout)
     if code != 0 or not out.strip().isdigit():
@@ -450,7 +485,7 @@ RENAME_HOPS = 5
 
 @dataclass(frozen=True)
 class Rename:
-    """``old`` became ``new`` in commit ``sha``; ``similarity`` is git's percentage
+    """``old`` became ``new`` in commit ``sha``, empty for a staged rename; ``similarity`` is git's percentage
     (100: identical content, else the file may be an unrelated one that took its place).
     """
 
@@ -1575,26 +1610,44 @@ def _name_status(listing: bytes) -> list[FileChange]:
     return out
 
 
-def blob_contents(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None = None) -> dict[str, bytes]:
-    """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``; a path with no blob is absent."""
+def batch_blobs(
+    repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None = None
+) -> dict[str, bytes | None]:
+    """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``: None for a path git answers with no
+    blob. A path it was not asked for, or did not answer, is absent.
+    """
     names = [path for path in paths if "\n" not in path]
+    held: dict[str, bytes | None] = {}
+    if not names:
+        return held
     request = "".join(f"{rev}:{path}\n" for path in names).encode("utf-8", "surrogateescape")
     code, out = git_bytes(repo_root, "cat-file", "--batch", stdin=request, budget=budget)
-    contents: dict[str, bytes] = {}
     if code != 0:
-        return contents
+        return held
     at = 0
     for path in names:
         end = out.find(b"\n", at)
         if end < 0:
             break
-        header = out[at:end].split()
+        line = out[at:end]
+        header = line.split()
         at = end + 1
-        if len(header) == 3 and header[1] == b"blob":
-            size = int(header[2])
-            contents[path] = out[at : at + size]
-            at += size + 1
-    return contents
+        # A name with spaces makes a "missing" line any number of words long.
+        if line.endswith(b" missing") or len(header) != 3 or not header[2].isdigit():
+            held[path] = None
+            continue
+        size = int(header[2])
+        if at + size >= len(out):
+            break
+        held[path] = out[at : at + size] if header[1] == b"blob" else None
+        at += size + 1
+    return held
+
+
+def blob_contents(repo_root: Path, rev: str, paths: Sequence[str], budget: Budget | None = None) -> dict[str, bytes]:
+    """What each of ``paths`` held at ``rev``, in one ``git cat-file --batch``; a path with no blob is absent."""
+    held = batch_blobs(repo_root, rev, paths, budget)
+    return {path: data for path, data in held.items() if data is not None}
 
 
 def _read_regular(path: Path) -> bytes | None:
@@ -1741,7 +1794,9 @@ def _lines_of(data: bytes) -> list[bytes]:
     return data.splitlines()
 
 
-def _written_untracked(repo_root: Path, scope: Scope, change: FileChange) -> tuple[range, ...]:
+def _written_untracked(
+    repo_root: Path, scope: Scope, change: FileChange, held: Mapping[str, bytes | None]
+) -> tuple[range, ...]:
     """The lines of an untracked path that ``scope`` wrote: all of a new file, none of an
     unchanged move, and of a move with edits those that differ from the content it moved from.
     """
@@ -1754,7 +1809,7 @@ def _written_untracked(repo_root: Path, scope: Scope, change: FileChange) -> tup
         return (range(1, len(lines) + 1),) if lines else ()
     if change.similarity >= IDENTICAL or scope.base is None or change.old_path is None:
         return ()
-    old = show(repo_root, scope.base, change.old_path)
+    old = held[change.old_path] if change.old_path in held else show(repo_root, scope.base, change.old_path)
     if old is None:
         return ()
     matcher = difflib.SequenceMatcher(None, _lines_of(old), lines, autojunk=False)
@@ -1775,9 +1830,11 @@ def changed_lines(
     listed = list(changes)
     tracked = [change for change in listed if change.status != "D" and not change.untracked]
     out: dict[str, tuple[range, ...]] = {}
+    moved = [c.old_path for c in listed if c.untracked and c.old_path is not None and c.similarity < IDENTICAL]
+    held = {} if scope.base is None else batch_blobs(repo_root, scope.base, moved, budget)
     for change in listed:
         if change.untracked and change.status != "D":
-            out[change.path] = _written_untracked(repo_root, scope, change)
+            out[change.path] = _written_untracked(repo_root, scope, change, held)
     if not tracked:
         return out
     argv = ["--literal-pathspecs", "-c", "core.quotepath=false", "diff", "-U0", "-M", "--no-color", "--no-ext-diff"]
@@ -1851,6 +1908,24 @@ def object_type(repo_root: Path, rev: str, path: str, *, budget: Budget | None =
         return "tree" if code == 0 else None
     kind = _tree_entry(repo_root, rev, path, budget)
     return kind if kind in ("blob", "tree") else None
+
+
+def object_types(repo_root: Path, rev: str, paths: Sequence[str]) -> dict[str, str | None]:
+    """``object_type`` of each of ``paths``, none of them the root, in one git process; empty when git cannot say."""
+    if not paths:
+        return {}
+    code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", *paths)
+    if code != 0:
+        return {}
+    found: dict[str, str] = {}
+    for entry in _split_paths(out):
+        meta, _, name = entry.partition("\t")
+        found[name] = meta.split(" ")[1]
+    # git lists what is in a directory when a path in it is asked too, not the directory itself.
+    entered = {path[:at] for path in paths for at, char in enumerate(path) if char == "/"}
+    return {
+        path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths if path not in entered
+    }
 
 
 def tree_files(

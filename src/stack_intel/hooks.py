@@ -4,17 +4,25 @@ Copilot CLI runs the hooks of a trusted repository's ``.claude/settings.json``
 and passes them Claude Code's field names. Each hook reads that JSON from
 standard input and prints nothing, or one JSON object the harness reads:
 
-- ``session-start`` records the session's start: ``HEAD``, and a snapshot of
-  the files already changed then. It prints nothing.
+- ``session-start`` records the session's start: ``HEAD``, then a snapshot of
+  the files already changed then. A run cut before the snapshot leaves ``HEAD``
+  alone as the start: ``post-edit`` says nothing then, and Stop says what such a
+  start includes. It prints nothing.
 - ``post-edit`` (PostToolUse on Write and Edit) reports, as
   ``additionalContext``, the doc references the edited file broke since the
   session started, each once per session. Claude Code reads it inside
   ``hookSpecificOutput``, Copilot CLI at the top level.
 - ``stop`` (Stop) checks what the session changed since it started, committed
   or not, made by any tool. A ``broken`` reference sends the turn back
-  (``decision: block``), once for each; anything less certain says nothing.
+  (``decision: block``), once for each; anything less certain says nothing. A
+  session that no ``session-start`` recorded a start for is sent back once
+  instead, to run ``doc-check``.
 - ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
   handler and the frontend call sites of a route path the search names.
+
+A check of ``post-edit`` or ``stop`` that does not finish (its time limit, or an
+error) says so, once per session, with the ``doc-impact`` command that does the
+same check without a limit. The next Stop analyzes the same changes again.
 
 Only what the session itself did is reported. Its start is a commit of its own,
 ``HEAD`` with the changed docs, code and definition files as they were then (at
@@ -22,7 +30,7 @@ most ``SNAPSHOT_FILES`` files and ``SNAPSHOT_BYTES``; any other file changed the
 and one past that, is left out of every report), written to an object directory
 in the session folder, and every analysis compares the work tree with it, within
 the same limits. A work tree the session has no start for gets
-one at its first hook, which says nothing. Commits count as the session's only
+one at its first hook. Commits count as the session's only
 while the ``HEAD`` reflog records every commit since its start as made there (a
 commit, an amend, a cherry-pick, a revert); a merge or fast-forward, a pull, a
 rebase, a reset or a branch switch starts the session again there, silently, and
@@ -36,8 +44,9 @@ The analysis root is the git work tree of the hook's ``cwd``, which follows
 Claude into a worktree; ``CLAUDE_PROJECT_DIR`` does not. A repository without a
 stack-intel config gets nothing.
 
-A hook never fails a session: every error ends in exit 0 with nothing printed
-(``STACK_INTEL_HOOK_DEBUG=1`` prints it to standard error). The hook runs in a
+A hook never fails a session: every error ends in exit 0, with nothing printed
+but the line above (``STACK_INTEL_HOOK_DEBUG=1`` prints the error to standard
+error). The hook runs in a
 child process, in a process group of its own; at ``GIVE_UP_S``, or on SIGTERM,
 SIGHUP or SIGINT, the parent sends that group SIGTERM, then SIGKILL, and exits 0
 itself, so the shell that runs it has no killed process to report. A parent that
@@ -53,6 +62,7 @@ at session start.
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import io
 import json
@@ -83,8 +93,8 @@ if TYPE_CHECKING:
 NEEDS_CONFIG = False
 DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
 
-# Wall-clock seconds after which a run gives up silently, under the `timeout`
-# the documented settings give each hook.
+# Wall-clock seconds after which a run gives up, under the `timeout` the
+# documented settings give each hook.
 GIVE_UP_S = {"session-start": 2.0, "post-edit": 5.0, "stop": 8.0, "route-context": 2.0}
 GRACE_S = 0.5
 
@@ -162,21 +172,99 @@ def _print(out: dict[str, Any]) -> None:
     os.write(1, (json.dumps(out, ensure_ascii=True) + "\n").encode("ascii"))
 
 
+# Where a run tells the process that watches it what to print if it is cut, and that it has replied.
+_notes: int | None = None
+
+
+def _note(value: Mapping[str, object]) -> None:
+    if _notes is not None:
+        os.write(_notes, (json.dumps(value, ensure_ascii=True) + "\n").encode("ascii"))
+
+
+def _if_cut(session: Session, config: Config, event: str, start: Start | None, *, copilot: bool = False) -> None:
+    """Have the check said unfinished if this run ends without a reply, unless the session was told once
+    already. The text is built only then: its launcher costs imports every edit would pay.
+    """
+    if start is not None and not session.events("unfinished_told", every_tree=True):
+        launcher = config.agents.launcher if config.agents is not None else None
+        _note(
+            {
+                "folder": str(session.folder),
+                "tree": session.tree,
+                "event": event,
+                "copilot": copilot,
+                "since": start.head,
+                "launcher": launcher,
+            }
+        )
+
+
+def _unfinished_reply(note: Mapping[str, Any]) -> dict[str, Any]:
+    from stack_intel import agent_card, launcher
+
+    run = launcher.current(note["launcher"] or agent_card.DEFAULT_LAUNCHER)
+    since = note["since"]
+    command = f"{run} doc-impact --base {since[:12]}" if since is not None else f"{run} doc-check"
+    post_edit = note["event"] == "post-edit"
+    text = (
+        f"stack-intel: the docs check of {'this edit' if post_edit else 'the changes of this session'} did not "
+        "finish within the hook's limits, so it says nothing either way. "
+        f"Run `{command}` once your edits are in, and fix what this session broke or tell the user: "
+        "the list can hold what was broken before. "
+        "This is said once: later checks can end the same way."
+    )
+    if not post_edit:
+        return {"decision": "block", "reason": text}
+    if note["copilot"]:
+        return {"additionalContext": text}
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
+
+
+def _say_unfinished(notes: int) -> None:
+    """Print what the run that wrote ``notes`` left to say, when it ended with no reply decided."""
+    data = b""
+    os.set_blocking(notes, False)
+    with suppress(BlockingIOError):
+        while chunk := os.read(notes, 65_536):
+            data += chunk
+    lines = [json.loads(line) for line in data.split(b"\n")[:-1]]
+    if not lines or any("decided" in line for line in lines):
+        return
+    cut = lines[-1]
+    try:
+        _append_event(Path(cut["folder"]), cut["tree"], "unfinished_told", value=True)
+    except OSError:
+        # Unrecorded, the note would send every Stop back, without end.
+        return
+    _print(_unfinished_reply(cut))
+
+
 def _watch(seconds: float, work: Callable[[], None]) -> None:
     """Run ``work`` in a child process, in a process group of its own, and end that group (SIGTERM,
     then SIGKILL) if it runs past ``seconds`` or this process is sent SIGTERM, SIGHUP or SIGINT. This
-    process never kills itself and prints nothing, so a shell running it has nothing to report.
+    process never kills itself, so a shell running it has no killed process to report.
 
     The group also ends when this process does, SIGKILL included: the child's lifeline thread reads a
     pipe only this process writes to, and kills the group when it closes. A child stuck in one call
     that holds the GIL, where that thread cannot run, is ended by its alarm (and runs no git then).
-    Without ``fork`` (Windows) the run only exits at ``seconds``.
+    Without ``fork`` (Windows) the run only exits at ``seconds``. A run that ends without a reply,
+    whatever ended it but a signal to this process, gets what it noted printed (``_if_cut``).
     """
+    global _notes  # noqa: PLW0603 -- one run a process
+    said, say = os.pipe()
     if not hasattr(os, "fork"):
-        timer = threading.Timer(seconds, os._exit, args=(0,))
+        _notes = say
+
+        def give_up() -> None:
+            _say_unfinished(said)
+            os._exit(0)
+
+        timer = threading.Timer(seconds, give_up)
         timer.daemon = True
         timer.start()
         work()
+        timer.cancel()
+        _say_unfinished(said)
         return
     # Neither pipe is inheritable, so no git the child starts holds one open.
     done, held = os.pipe()
@@ -189,17 +277,28 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         try:
             os.close(done)
             os.close(line)
+            os.close(said)
+            _notes = say
             os.setpgid(0, 0)
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.alarm(math.ceil(seconds) + 2)
-            # The lifeline thread inherits a mask blocking SIGTERM, so the kernel delivers SIGTERM to the
-            # main thread, where `_uninterrupted` can hold it back; on any other thread it would end the run.
+            # This thread and the lifeline's keep SIGTERM blocked, so the kernel delivers it to the work's
+            # thread, where `_uninterrupted` can hold it back; on any other thread it would end the run.
             signal.pthread_sigmask(signal.SIG_SETMASK, before | {signal.SIGTERM})
             threading.Thread(target=_end_with_parent, args=(lifeline,), daemon=True).start()
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             if os.environ.get(DEBUG_ENV) != "1":
                 os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
-            work()
+            # The process ends with its reply, so a collection frees nothing anyone waits for.
+            gc.disable()
+            worker = threading.Thread(target=_work_as_awaited, args=(work,))
+            worker.start()
+            # A SIGTERM that arrives while the work holds it back stays on this thread on macOS and never
+            # reaches the work's, so this thread ends the run itself once the block is done.
+            while worker.is_alive():
+                worker.join(0.01)
+                if signal.SIGTERM in signal.sigpending():
+                    with _replying:
+                        os._exit(0)
             # `os._exit` skips the store's atexit flush. The reply is already written, and a flush cut
             # short by the parent's limit rolls back.
             fact_store = sys.modules.get("stack_intel.fact_store")
@@ -210,6 +309,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             os._exit(0)
     os.close(held)
     os.close(lifeline)
+    os.close(say)
     # Both set the group, so it exists whichever runs first.
     with suppress(OSError):
         os.setpgid(child, child)
@@ -236,9 +336,27 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         os.waitpid(child, 0)
     else:
         _end_group(child)
+    _say_unfinished(said)
 
 
 _FORWARDED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if os.name != "nt" else ()
+_replying = threading.Lock()
+
+
+def _work_as_awaited(work: Callable[[], None]) -> None:
+    """``work``, with SIGTERM let in, and on macOS at the priority of work a person waits for, which the
+    agent's tool call is: on a busy machine a hook otherwise waits for a core past its limit.
+    """
+    if sys.platform == "darwin":
+        # A priority is no reason not to check: a Python without ctypes works at the default one.
+        with suppress(Exception):
+            import ctypes
+
+            # QOS_CLASS_USER_INITIATED. Only a thread started after the fork takes it: in a forked child the
+            # main thread is refused, and a class set before the fork has no effect.
+            ctypes.CDLL(None).pthread_set_qos_class_self_np(0x19, 0)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    work()
 
 
 def _end_with_parent(lifeline: int) -> None:
@@ -266,11 +384,12 @@ def _uninterrupted() -> Generator[None]:
     if not hasattr(signal, "pthread_sigmask"):
         yield
         return
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    try:
-        yield
-    finally:
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    with _replying:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            yield
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 
 def respond(
@@ -298,16 +417,20 @@ def respond(
         session = Session.open(payload.get("session_id"), repo)
     if session is not None:
         if event == "session-start":
-            session.start(config)
+            session.start(config, payload.get("source"))
         elif event == "post-edit":
             out = post_edit(payload, config, session)
         elif event == "stop":
             out = stop(config, session)
     with _uninterrupted():
+        _note({"decided": True})
         if out is not None and emit is not None:
             emit(out)
         if session is not None:
             session.flush()
+    if session is not None and session.start_after_reply:
+        # After the reply: a run cut here loses the snapshot, not what it had to say.
+        session.record_in_two_steps(config, late=True)
     return out
 
 
@@ -367,16 +490,21 @@ class Start:
     """Where a session started in one work tree: ``commit``, a commit in the session's objects whose
     tree is the work tree then (``HEAD`` with the changed files as they were); ``head``, ``HEAD`` then;
     ``reflog``, the last line of the ``HEAD`` reflog then (None: it had none); ``out``, the changed
-    files the snapshot left out.
+    files the snapshot left out; ``head_only``, taken without the snapshot, so the tree is ``HEAD``'s;
+    ``late``, taken after the session had begun.
     """
 
     commit: str
     head: str | None
     reflog: str | None
     out: frozenset[str]
+    head_only: bool = False
+    late: bool = False
 
     def as_json(self) -> dict[str, Any]:
-        return {"commit": self.commit, "head": self.head, "reflog": self.reflog, "out": sorted(self.out)}
+        data = {"commit": self.commit, "head": self.head, "reflog": self.reflog, "out": sorted(self.out)}
+        flags = {"head_only": self.head_only, "late": self.late}
+        return data | {name: True for name, on in flags.items() if on}
 
     @classmethod
     def from_json(cls, data: object) -> Start | None:
@@ -387,7 +515,8 @@ class Start:
             return None
         if not all(value is None or isinstance(value, str) for value in (head, reflog)):
             return None
-        return cls(commit, head, reflog, frozenset(path for path in out if isinstance(path, str)))
+        files = frozenset(path for path in out if isinstance(path, str))
+        return cls(commit, head, reflog, files, data.get("head_only") is True, data.get("late") is True)
 
 
 def _hooks_dir(root: Path) -> Path | None:
@@ -399,6 +528,16 @@ def _hooks_dir(root: Path) -> Path | None:
     return repo_cache_dir(root, "hooks") or repo_cache_dir(root, "hooks", {})
 
 
+def _append_event(folder: Path, tree: str, kind: str, value: object) -> None:
+    line = json.dumps({"tree": tree, "kind": kind, "value": value}, ensure_ascii=True) + "\n"
+    folder.mkdir(parents=True, exist_ok=True)
+    fd = os.open(folder / "events.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line.encode("ascii"))
+    finally:
+        os.close(fd)
+
+
 @dataclass
 class Session:
     """One session's state for one work tree. A file that cannot be read counts as empty."""
@@ -407,6 +546,7 @@ class Session:
     repo: Repo
     tree: str = field(init=False)
     _deferred: list[tuple[str, object]] = field(init=False, default_factory=list)
+    start_after_reply: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         self.tree = hashlib.sha256(os.fsencode(self.repo.root)).hexdigest()[:16]
@@ -426,22 +566,51 @@ class Session:
     def _start_path(self) -> Path:
         return self.folder / f"start-{self.tree}.json"
 
-    def start(self, config: Config) -> None:
+    def start(self, config: Config, source: object = None) -> None:
         """Record the start unless one exists (SessionStart fires again on resume and compaction),
         and delete the folders of sessions older than ``SESSION_DAYS``.
         """
         if self.read_start() is None:
-            self.record_start(config, replace=False)
+            late = source in ("resume", "compact")
+            if late:
+                # The session had begun before this: what it did until now is in the start taken here.
+                self.never_started()
+            self.record_in_two_steps(config, late=late)
         _delete_old_sessions(self.folder.parent, keep=self.folder)
 
-    def record_start(self, config: Config, *, replace: bool) -> None:
+    def record_in_two_steps(self, config: Config, *, late: bool) -> None:
+        """``HEAD`` alone first, so that a snapshot cut at the hook's limit still leaves a start."""
+        self.record_head(late=late)
+        self.record_start(config, replace=True, late=late)
+
+    def record_head(self, *, late: bool) -> None:
+        """``HEAD`` as the start, without the changed files: two git reads."""
+        from stack_intel import git_history
+
+        reflog = self.repo.read_reflog()
+        head = git_history.head_commit(self.root)
+        if head is not None:
+            last = reflog[-1] if reflog else None
+            self._write(Start(head, head, last, frozenset(), head_only=True, late=late), replace=False)
+
+    def never_started(self) -> bool:
+        """Whether no work tree has a start, noted so that Stop says the session was not checked."""
+        if any(self.folder.glob("start-*.json")):
+            return False
+        self.append("unchecked", True)
+        return True
+
+    def record_start(self, config: Config, *, replace: bool, late: bool = False) -> None:
         """Take the start now. ``replace``: over the one there (the session moved), else only when there is none.
         The file appears whole or not at all, so a run killed while taking it leaves none.
         """
         with view(self):
             start = _take_start(self.repo, config)
-        if start is None:
-            return
+        if start is not None:
+            self._write(Start(start.commit, start.head, start.reflog, start.out, late=late), replace=replace)
+
+    def _write(self, start: Start, *, replace: bool) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
         temporary = self.folder / f".start-{self.tree}-{os.getpid()}.tmp"
         temporary.write_text(json.dumps(start.as_json()), encoding="utf-8")
         try:
@@ -462,13 +631,7 @@ class Session:
             return None
 
     def append(self, kind: str, value: object) -> None:
-        line = json.dumps({"tree": self.tree, "kind": kind, "value": value}, ensure_ascii=True) + "\n"
-        self.folder.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.folder / "events.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, line.encode("ascii"))
-        finally:
-            os.close(fd)
+        _append_event(self.folder, self.tree, kind, value)
 
     def defer(self, kind: str, value: object) -> None:
         """Append after the output is printed (``flush``)."""
@@ -479,8 +642,8 @@ class Session:
         for kind, value in deferred:
             self.append(kind, value)
 
-    def events(self, kind: str) -> list[Any]:
-        """The values written under ``kind`` for this work tree, oldest first."""
+    def events(self, kind: str, *, every_tree: bool = False) -> list[Any]:
+        """The values written under ``kind`` for this work tree (``every_tree``: for the session), oldest first."""
         try:
             text = (self.folder / "events.jsonl").read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -491,7 +654,7 @@ class Session:
                 event = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(event, dict) and event.get("tree") == self.tree and event.get("kind") == kind:
+            if isinstance(event, dict) and (every_tree or event.get("tree") == self.tree) and event.get("kind") == kind:
                 out.append(event.get("value"))
         return out
 
@@ -646,8 +809,12 @@ def _current_start(session: Session, config: Config) -> Start | None:
     there), or the session moved off it (a branch switch, a merge of older commits, a reset).
     """
     start = session.read_start()
-    if start is None or _moved(session.repo, start):
-        session.record_start(config, replace=start is not None)
+    if start is None:
+        session.never_started()
+        session.record_start(config, replace=False)
+        return None
+    if _moved(session.repo, start):
+        session.record_start(config, replace=True)
         return None
     return start
 
@@ -720,24 +887,25 @@ def _made_since(repo: Repo, start: Start) -> dict[str, str] | None:
     return made
 
 
-def session_changes(session: Session, config: Config, start: Start) -> list[FileChange] | None:
+def session_changes(session: Session, config: Config, start: Start) -> list[FileChange]:
     """What the session changed since ``start`` (committed, staged, unstaged and untracked), less every
     change that touches a file the start left out or one past the snapshot's limits now. Only docs, code
-    and definition files are staged; the others are compared by name. Runs inside ``view``. None when
-    git cannot say.
+    and definition files are staged; the others are compared by name. Runs inside ``view``. Raises when
+    git cannot say, so that the check is said unfinished rather than pass for a clean one.
     """
     from stack_intel import git_history
 
+    unsaid = "git could not say what the session changed"
     listed = _worktree_changes(session.root)
     if listed is None:
-        return None
+        raise RuntimeError(unsaid)
     changed, untracked = listed
     staged, past, _ = _select(session.root, config, {*changed, *untracked} - start.out)
     if not _stage(session.root, staged):
-        return None
+        raise RuntimeError(unsaid)
     found = git_history.changed_files(session.root, git_history.Scope("base", start.commit))
     if found is None:
-        return None
+        raise RuntimeError(unsaid)
     out = start.out | past
     return [change for change in found if not out.intersection(change.paths)]
 
@@ -848,14 +1016,18 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     relevance = Relevance(config)
     if not (relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)):
         if session.read_start() is None:
+            session.never_started()
             session.record_start(config, replace=False)
         return None
+
+    _if_cut(session, config, "post-edit", session.read_start(), copilot=copilot)
     start = _current_start(session, config)
-    if start is None or rel in start.out:
+    # Against `HEAD` alone, what was uncommitted at the start would read as this edit's; Stop says what it includes.
+    if start is None or start.head_only or rel in start.out:
         return None
     with view(session):
         changes = session_changes(session, config, start)
-        edited = [change for change in changes or () if rel in change.paths]
+        edited = [change for change in changes if rel in change.paths]
         if not edited:
             return None
         report = _analyze(session.root, config, start, edited)
@@ -890,23 +1062,24 @@ def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
 
 
 def stop(config: Config, session: Session) -> dict[str, Any] | None:
+    session.never_started()
+    if session.events("unchecked", every_tree=True) and not session.events("unchecked_told", every_tree=True):
+        session.defer("unchecked_told", value=True)
+        # What the session does about this is checked: a start taken now, unless an edit took one.
+        session.start_after_reply = session.read_start() is None
+        return {"decision": "block", "reason": _unchecked_reason(config)}
+    _if_cut(session, config, "stop", session.read_start())
     start = _current_start(session, config)
     if start is None:
         return None
     with view(session):
         changes = session_changes(session, config, start)
-        if changes is None:
-            return None
         digest = _changes_digest(session.root, start, changes)
         done = session.events("stop_digest")
-        pending = session.events("stop_pending")
-        analyzed = session.events("stop_analyzed")
-        # The same changes as the last Stop that answered, or as one that ran out of time analyzing them.
-        if (done and done[-1] == digest) or (pending and pending[-1] == digest and digest not in analyzed):
+        # The same changes as the last Stop that finished.
+        if done and done[-1] == digest:
             return None
-        session.append("stop_pending", digest)
         report = _analyze(session.root, config, start, changes) if changes else None
-    session.append("stop_analyzed", digest)
     session.defer("stop_digest", digest)
     broken = sorted(_in_scope(report.impacts if report else (), start), key=lambda i: (i.doc, i.line))
     blocked = session.events("blocked")
@@ -919,7 +1092,7 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         session.defer("blocked", record)
         return None
     command = _doc_impact(config, start.head or "HEAD")
-    reason, shown = _block_reason(new, command)
+    reason, shown = _block_reason(new, command, start)
     # Only what the reason names is told: the rest comes at a later Stop.
     for impact in new[: max(shown, 1)]:
         record[_key(impact)][0] += 1
@@ -959,9 +1132,24 @@ def _doc_impact(config: Config, since: str | None = None) -> str:
     return f"{_launcher(config)} doc-impact" + (f" --base {since[:12]}" if since is not None else "")
 
 
-def _block_reason(broken: Sequence[Impact], command: str) -> tuple[str, int]:
+def _unchecked_reason(config: Config) -> str:
+    return (
+        "stack-intel: there is no record of this session's start, so some of what it changed may not have been checked. "
+        f"Run `{_launcher(config)} doc-check` to check the docs as they are now, "
+        "and fix what this session broke or tell the user."
+    )
+
+
+def _block_reason(broken: Sequence[Impact], command: str, start: Start) -> tuple[str, int]:
+    since = "the changes of this session"
+    if start.head_only:
+        since = (
+            "the changes since stack-intel first checked this session, with what was not committed then,"
+            if start.late
+            else "the changes since this session started, with what was not committed then (its start was cut short),"
+        )
     head = (
-        f"stack-intel: the changes of this session broke {len(broken)} doc reference"
+        f"stack-intel: {since} broke {len(broken)} doc reference"
         f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"
     )
     return _fit(head, [_finding(impact) for impact in broken], STOP_LINES, STOP_CHARS, command)

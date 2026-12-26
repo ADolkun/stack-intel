@@ -683,7 +683,6 @@ def test_doc_impact_reports_a_renamed_handler(repo: Path, capsys: pytest.Capture
     cli.main(["doc-impact", "--repo-root", str(repo)])
     out = capsys.readouterr().out
     assert out.splitlines() == [
-        "docs/api.md:3: changed: GET /items/{item_id} (signature changed in routers/items.py:7)",
         "docs/api.md:3: changed: `read_item` (read_item was removed from routers/items.py)",
     ]
 
