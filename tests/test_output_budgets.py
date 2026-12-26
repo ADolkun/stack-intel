@@ -34,7 +34,7 @@ from mcp_fixtures import (
     write,
 )
 
-from stack_intel import nav, presenters, problems, tool_answers
+from stack_intel import doc_presenters, doc_queries, nav, presenters, problems, queries, tool_answers
 from stack_intel import server as mcp_server
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
@@ -321,3 +321,43 @@ def test_the_cut_note_counts_in_the_singular_for_one_row() -> None:
     assert presenters.omitted_note(4, 5, "routes") == "… 1 more route; pass limit=5 (or null) to see all"
     assert presenters.omitted_note(4, 5, "matches", "  ").endswith("1 more match; pass limit=5 (or null) to see all")
     assert presenters.omitted_note(3, 5, "candidates").startswith("… 2 more candidates;")
+
+
+@pytest.mark.parametrize(("own", "symbols"), [(61, 60), (1, 200), (200, 1)])
+def test_a_file_s_rows_and_its_symbol_counts_share_one_budget(own: int, symbols: int) -> None:
+    budget = mcp_server.TEXT_BUDGETS["doc_refs"]
+    row = doc_queries.MentionRow(
+        file="docs/reference/a-long-page-name-here.md",
+        line=100,
+        kind="path",
+        text="backend/app/services/items.py",
+        target=None,
+        status="ok",
+        detail=None,
+        message=None,
+        fix=None,
+        checked=True,
+        defined_in=[],
+        ambiguous=None,
+    )
+    named = [row] * own
+    counts = [
+        doc_queries.SymbolDocRow(file=f"docs/reference/a-long-page-name-{i:03}.md", count=3, line=7)
+        for i in range(symbols)
+    ]
+    result = doc_queries.DocRefs(
+        "file",
+        "backend/app/services/items.py",
+        None,
+        complete=True,
+        diagnostics=(),
+        limitations=(),
+        mentions=queries.Page(named, own + 3 * symbols, 0),
+        doc_count=symbols,
+        symbol_docs=queries.Page(counts, symbols, 0),
+        symbol_count=3 * symbols,
+    )
+    text = doc_presenters.doc_refs(result, budget=budget).text
+    assert len(text) <= budget
+    assert "items.py  ok" in text
+    assert "first at line 7" in text

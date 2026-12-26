@@ -785,10 +785,12 @@ def test_doc_refs_says_when_no_live_route_or_doc_matches(doc_report: DocReport) 
 
 def test_doc_refs_file_text_shows_status_details_and_ambiguity(doc_report: DocReport) -> None:
     text = _doc_refs(doc_report, file=DOC_LOOKUP_ROUTE_FILE).text
-    assert text.startswith(f"8 mention(s) of {DOC_LOOKUP_ROUTE_FILE} in 1 doc(s):\n")
+    assert text.startswith(f"5 mention(s) of {DOC_LOOKUP_ROUTE_FILE} or a route in it:\n")
     assert "  docs/a.md:5  route  GET /items/{id}/checkout  method_differs (served: POST)" in text
-    assert "  docs/a.md:7  symbol  Holder  ok  [also defined outside it]" in text
-    assert text.splitlines()[-1] == "  docs/a.md:7  symbol  checkout()  ok", "ok rows carry no detail"
+    assert text.splitlines()[-1] == "  docs/a.md  3, first at line 7"
+    symbols = _doc_refs(doc_report, file=DOC_LOOKUP_ROUTE_FILE, kind="symbol").text
+    assert "  docs/a.md:7  symbol  Holder  ok  [also defined outside it]" in symbols
+    assert symbols.splitlines()[-1] == "  docs/a.md:7  symbol  checkout()  ok", "ok rows carry no detail"
 
 
 def test_doc_refs_symbol_text_lists_definitions_first(doc_report: DocReport) -> None:
