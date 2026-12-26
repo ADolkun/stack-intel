@@ -325,6 +325,45 @@ const RELATIVE_NAME = /^(\.{1,2}($|[\\/])|[\\/]|[A-Za-z]:)/;
 // A name that can only mean a directory, such as "./a/" or "..".
 const DIRECTORY_NAME = /(^|[\\/])\.{0,2}$/;
 
+function installedDirs(files) {
+  const seen = new Set();
+  const found = [];
+  for (const file of files) {
+    for (let dir = path.dirname(file.path); !seen.has(dir); dir = path.dirname(dir)) {
+      seen.add(dir);
+      const installed = path.join(dir, "node_modules");
+      if (statKind(installed) === "directory") found.push(installed);
+    }
+  }
+  return found;
+}
+
+// What a `/// <reference>` target may be written without.
+const REFERENCE_ENDINGS = ["", ".ts", ".tsx", ".d.ts", ".js", ".jsx", "/index.d.ts"];
+const REFERENCE_LINE = /^[ \t]*\/\/\/[ \t]*<reference[ \t]+(?:path[ \t]*=[ \t]*["']([^"'\n]+)|types[ \t]*=[ \t]*["'](\.[^"'\n]*))["']/gm;
+
+// Asks what the program looks up on its own, which is built without callbacks as each is a round trip: the files the
+// `/// <reference>` lines of a file name, and the package.json that gives it its module format.
+function programLookups(callbacks) {
+  const folders = new Set();
+  const askPackage = (dir) => {
+    if (folders.has(dir)) return;
+    folders.add(dir);
+    const manifest = path.join(dir, "package.json");
+    if (callbacks.fileExists(manifest)) callbacks.readFile(manifest);
+    else if (path.dirname(dir) !== dir) askPackage(path.dirname(dir));
+  };
+  return (fileName, references) => {
+    const dir = path.dirname(fileName);
+    askPackage(dir);
+    for (const name of references) {
+      const target = path.resolve(dir, name);
+      if (hasNodeModulesSegment(target)) continue;
+      for (const ending of REFERENCE_ENDINGS) callbacks.fileExists(target + ending);
+    }
+  };
+}
+
 class Compiler {
   constructor(ts, api, options, files) {
     this.ts = ts;
@@ -341,12 +380,15 @@ class Compiler {
     this.lookups = null;
     this.scopes = new Map();
     this.resolutions = new Map();
+    this.recording = [];
+    this.disagreed = false;
   }
 
   // A compiler over `files` with its program built. A failure closes the API:
   // nothing else would, and the caller never sees the compiler.
-  // Modules are resolved through `lookups`, an API of its own with the callbacks that record what it looks up: what
-  // the resolutions saw is what another run has to see again to resolve the same.
+  // The compiler's own resolver answers. `lookups` is an API of its own with callbacks that record what it looks up:
+  // it is asked the same questions alongside, since a callback is a round trip and waiting for them made every scan
+  // slower. What it saw is what another run has to see again, where the two answers agree.
   static async open(ts, options, apiOptions, files, lookups) {
     const frontendRoot = apiOptions.cwd;
     const compiler = new Compiler(ts, await ts.openApi(apiOptions), options, files);
@@ -354,15 +396,25 @@ class Compiler {
     try {
       // Unrestricted: resolves what the program leaves unresolved. Creating it is
       // also the first request, which the file-name methods need to have been made.
-      await compiler.api.createModuleResolver(options);
-      compiler.resolver = await lookups.api.createModuleResolver(options);
+      compiler.resolver = await compiler.api.createModuleResolver(options);
+      compiler.recorder = await lookups.api.createModuleResolver(options);
       compiler.rootPrefix = compiler.canonical(frontendRoot) + path.sep;
       await compiler.build();
+      await compiler.askOwnLookups();
     } catch (err) {
       await compiler.close();
       throw err;
     }
     return compiler;
+  }
+
+  // The reference lines and the folders of every file of the program, the ones it was not given included.
+  async askOwnLookups() {
+    const names = await this.program.getSourceFileNames();
+    for (const sf of await Promise.all(names.map((name) => this.program.getSourceFile(name)))) {
+      const types = sf.typeReferenceDirectives.filter((reference) => RELATIVE_NAME.test(reference.fileName));
+      this.lookups.ask(sf.fileName, [...sf.referencedFiles, ...types].map((reference) => reference.fileName));
+    }
   }
 
   isInternal(fileName) {
@@ -372,7 +424,10 @@ class Compiler {
   async build() {
     const entries = new Map();
     const scanned = new Set();
-    let snapshot = await this.api.createSnapshot({ createPrograms: [await this.programParams(entries)] });
+    let snapshot = await this.api.createSnapshot({
+      createPrograms: [await this.programParams(entries)],
+      fileSystem: { kind: "layer", files: {}, removedPaths: installedDirs(this.files) },
+    });
     let program = snapshot.operation.createdPrograms[0];
     for (;;) {
       const fresh = [];
@@ -454,14 +509,24 @@ class Compiler {
   resolveModule(name, dir) {
     const scope = this.scopeOf(dir);
     const relative = RELATIVE_NAME.test(name);
-    const asked = relative ? `${path.resolve(dir, name)}\0${DIRECTORY_NAME.test(name)}` : name;
+    // Names that mean the same path share an answer, except a folder-only one such as "..", which `rootDirs` answers
+    // by how it is written.
+    let asked = name;
+    if (relative) asked = DIRECTORY_NAME.test(name) ? `${dir}\0${name}` : path.resolve(dir, name);
     const key = `${scope}\0${relative}\0${asked}`;
     let resolution = this.resolutions.get(key);
     if (!resolution) {
-      resolution = this.resolver.resolveModuleName(name, relative ? dir : scope);
+      const from = relative ? dir : scope;
+      resolution = this.resolver.resolveModuleName(name, from);
+      this.recording.push(this.record(resolution, this.recorder.resolveModuleName(name, from)));
       this.resolutions.set(key, resolution);
     }
     return resolution;
+  }
+
+  async record(answer, recorded) {
+    const [used, seen] = await Promise.all([answer, recorded]);
+    if (used.resolvedModule?.resolvedFileName !== seen.resolvedModule?.resolvedFileName) this.disagreed = true;
   }
 
   getSourceFile(fileName) {
@@ -485,19 +550,21 @@ class Compiler {
   // Every file the program holds, a listed one by the path the request gave it. The digest is of what is on disk, and
   // is given only where those bytes are the text the compiler holds: a file changed since it was read proves nothing.
   async programReads(readSource) {
+    await Promise.all(this.recording);
     const listed = new Map(this.files.map((f) => [this.canonical(f.path), f.path]));
     const files = [];
     for (const name of await this.program.getSourceFileNames()) {
-      const { text } = await this.program.getSourceFile(name);
+      const held = comparable((await this.program.getSourceFile(name)).text);
       let sha256 = null;
       try {
         const bytes = fs.readFileSync(name);
-        if (decodeText(bytes) === text || readSource(name).text === text) sha256 = digest(bytes);
+        if (comparable(decodeText(bytes)) === held || comparable(readSource(name).text) === held) sha256 = digest(bytes);
       } catch {
         // gone, or unreadable
       }
       files.push({ path: listed.get(this.canonical(name)) ?? path.resolve(name), sha256 });
     }
+    if (this.disagreed) files.push({ path: this.rootPrefix, sha256: null });
     return { files, probes: [] };
   }
 
@@ -594,6 +661,12 @@ function statKind(fileName) {
   }
 }
 
+// Text the compiler holds against text decoded here: the two differ in how many marks stand for bytes that are not
+// text, and in byte order marks.
+function comparable(text) {
+  return text.replace(/^\uFEFF+/, "").replace(/\uFFFD+/g, "\uFFFD");
+}
+
 function digest(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
@@ -603,6 +676,11 @@ function digest(bytes) {
 // it could not be read), a probe with its answer, a path with the one its links
 // lead to. The rest is the compiler's.
 function recordingFS(serverFS, record) {
+  // The compiler may have gone on with the first answer to a lookup: a file generated during the scan answers
+  // otherwise when asked again, and the first answer is what then shows that the reading does not hold.
+  const keep = (map, key, value) => {
+    if (!map.has(key)) map.set(key, value);
+  };
   const callbacks = Object.fromEntries(FS_CALLBACKS.map((name) => [name, serverFS.useOS]));
   callbacks.readFile = (fileName) => {
     let bytes = null;
@@ -611,13 +689,13 @@ function recordingFS(serverFS, record) {
     } catch {
       // not found, or unreadable: the compiler sees it as missing
     }
-    record.files.set(fileName, bytes && digest(bytes));
+    keep(record.files, fileName, bytes && digest(bytes));
     return bytes ? decodeText(bytes) : undefined;
   };
   for (const [name, kind] of [["fileExists", "file"], ["directoryExists", "directory"]]) {
     callbacks[name] = (fileName) => {
       const exists = statKind(fileName) === kind;
-      record.probes.set(`${kind}\0${fileName}`, { path: fileName, kind, exists });
+      keep(record.probes, `${kind}\0${fileName}`, { path: fileName, kind, exists });
       return exists;
     };
   }
@@ -628,26 +706,9 @@ function recordingFS(serverFS, record) {
     } catch {
       // not there: the compiler keeps the name it asked about
     }
-    record.links.set(fileName, target);
+    keep(record.links, fileName, target);
     return target;
   };
-  return callbacks;
-}
-
-// Host callbacks of the compiler that builds the program. An installed package is not there to it, so no answer depends
-// on what is installed. What it asks about is recorded, a package.json it finds with its digest, but sources are not
-// read through them: `reading` gives the text of one that has to be decoded here.
-function programFS(serverFS, record, reading) {
-  const callbacks = recordingFS(serverFS, record);
-  const { fileExists, directoryExists } = callbacks;
-  callbacks.readFile = reading ? reading.readFile : serverFS.useOS;
-  callbacks.fileExists = (name) => {
-    if (hasNodeModulesSegment(name)) return false;
-    const exists = fileExists(name);
-    if (exists && path.basename(name) === "package.json") record.files.set(name, digest(fs.readFileSync(name)));
-    return exists;
-  };
-  callbacks.directoryExists = (name) => !hasNodeModulesSegment(name) && directoryExists(name);
   return callbacks;
 }
 
@@ -686,8 +747,12 @@ async function openCompiler(ts, req, failures, readSource) {
   try {
     const options = await programOptions(ts, reader, req.tsconfig, failures);
     const source = sourceOptions(ts, req.frontendRoot, req.files.map((f) => f.path), readSource);
-    const own = ts.serverFS ? { ...source, fs: programFS(ts.serverFS, record, source.fs) } : source;
-    compiler = await Compiler.open(ts, options, own, req.files, { api: reader, fs: callbacks });
+    const ask = programLookups(callbacks);
+    // Before the program is built, so that a target generated while it is being built is recorded as absent.
+    for (const { path: file } of req.files) {
+      ask(file, [...readSource(file).text.matchAll(REFERENCE_LINE)].map((match) => match[1] ?? match[2]));
+    }
+    compiler = await Compiler.open(ts, options, source, req.files, { api: reader, fs: callbacks, ask });
   } catch (err) {
     await reader.close().catch(() => {});
     throw err;
@@ -905,5 +970,6 @@ module.exports = {
   openCompiler,
   openProjects,
   parseStandalone,
+  recordingFS,
   requestFailure,
 };
