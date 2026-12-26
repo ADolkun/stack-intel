@@ -1270,3 +1270,25 @@ def test_a_class_in_a_dot_directory_takes_no_exemption_from_an_external_name(
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     cli.main(["doc-check", "--repo-root", str(tmp_path)])
     assert "Response.BodyInit" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("scope", "named"),
+    [
+        (["README.md", "docs/**/*.md"], ["docs/**/*.md"]),
+        (["handbook/*.md", "README.md", "docs/**/*.md"], ["handbook/*.md", "docs/**/*.md"]),
+        (["README.md"], []),
+    ],
+    ids=["one", "two", "none"],
+)
+def test_each_scope_pattern_that_matches_no_file_is_named(tmp_path: Path, scope: list[str], named: list[str]) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", f"[docs]\nscope = {json.dumps(scope)}\n")
+    write(repo / "README.md", "# Read me\n")
+
+    code, out, err = check(repo, fixture_fakes())
+
+    assert (code, out) == (0, "")
+    assert [line for line in err.splitlines() if "matches no file" in line] == [
+        f"[docs] scope pattern matches no file, so nothing is checked by it: {pattern}" for pattern in named
+    ]
