@@ -18,6 +18,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A first route query builds the route graph faster: a module is walked for `del` and `global` statements only where its source has the keyword (#346).
 - `doc-check` names, in a note, each `[docs] scope` pattern that matches no file, so docs moved out of one pattern do not drop out of the check without a word. The exit code does not change ([#360](https://github.com/ADolkun/stack-intel/issues/360)).
 - `doc-impact` reads the changed files at the base through one git process instead of one for each ([#279](https://github.com/ADolkun/stack-intel/issues/279)).
+- mcp 2.4 no longer titles the parameters in the tool list. It also passes the word `"null"` on as text; the server still reads it as leaving an optional argument out.
 
 ### Fixed
 
