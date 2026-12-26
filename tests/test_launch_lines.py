@@ -275,6 +275,9 @@ INITIALIZE: dict[str, object] = {
 
 def _initialize(uv: Uv, **extra: str) -> dict[str, object]:
     """Start the MCP line as a client would and return its answer to ``initialize``."""
+    script = Path(uv.repo) / wiring_json.MCP_SCRIPT_REL
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(wiring_json.mcp_script_text(uv.at), encoding="utf-8")
     args = wiring_json.mcp_entry(uv.at)["args"]
     assert isinstance(args, list)
     server = subprocess.Popen(
