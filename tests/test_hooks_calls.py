@@ -463,10 +463,10 @@ def test_nothing_of_a_reader_is_left_after_its_limit(
     # One state, one reading: a second reader leaves it to the first.
     second = START_READER(repo, backend=True)
     assert second is not None
-    assert second.wait(8) == 0
+    assert second.wait(8) == 1
     assert _marked(mark) == 2
 
-    assert reader.wait(20) == 0
+    assert reader.wait(20) == 1
     _wait_for(lambda: _marked(mark) == 0, 5)
 
 
@@ -510,13 +510,15 @@ def test_a_hook_reads_the_frontend_as_one_nobody_asked_for(
 @pytest.mark.usefixtures("kept_toolchain")
 def test_a_reader_waits_for_a_place(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     started = _started(monkeypatch)
+    short = read_ahead.start
+    monkeypatch.setattr(read_ahead, "start", lambda root, **kwargs: short(root, limit_s=10, **kwargs))
     places = ts_bridge.cache_dir({}) / "places"
     with contextlib.ExitStack() as held:
         for number in range(reading_turns.AT_ONCE):
             held.enter_context(setup.exclusive(places / f"reading-place-{number}.lock", wait=False))
         _hook(repo, "session-start", "s", source="startup")
         (reader,) = started
-        assert reader.wait(90) == 0
+        assert reader.wait(30) == 1
     ran = _helper_runs(monkeypatch, repo)
     _rename_route(repo)
 
@@ -531,9 +533,10 @@ def test_two_cuts_are_the_last_word_only_once_the_reader_is_done(
     repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued: bool, compared_again: bool
 ) -> None:
     class Reader:
-        def wait(self) -> None:
+        def wait(self) -> int:
             if queued:
                 time.sleep(60)
+            return 0
 
     _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
     _rename_route(repo)
@@ -543,3 +546,22 @@ def test_two_cuts_are_the_last_word_only_once_the_reader_is_done(
         _cut_stop(repo, session, tmp_path, monkeypatch)
 
     assert ("download.ts:4" in _stop(repo, session)) is compared_again
+
+
+def test_a_reader_that_gave_way_leaves_the_changes_open_until_the_fourth_cut(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class GaveWay:
+        def wait(self) -> int:
+            return 1
+
+    from stack_intel import hook_calls
+
+    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
+    _rename_route(repo)
+    monkeypatch.setattr(read_ahead, "start", lambda *_, **__: GaveWay())
+    for _ in range(hooks.STOP_CUTS):
+        _cut_stop(repo, session, tmp_path, monkeypatch)
+    monkeypatch.setattr(hook_calls, "compare", lambda *_: pytest.fail("compared again"))
+
+    assert _stop(repo, session) == ""

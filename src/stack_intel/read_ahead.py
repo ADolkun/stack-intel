@@ -83,6 +83,9 @@ def main(argv: Sequence[str]) -> None:
 
     with suppress(Exception, _Expired), reading_turns.nobody_asked():
         _read(Path(root), backend=sides == "both")
+        return
+    # It gave way to another reader of the state or did not finish: the Stop that started it tells by this.
+    sys.exit(1)
 
 
 if __name__ == "__main__":

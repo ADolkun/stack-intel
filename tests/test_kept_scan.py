@@ -341,15 +341,13 @@ def test_no_more_readings_nobody_asked_for_run_at_once_than_there_are_places(
         # A state of its own, so that no reading stands in for another.
         _put(copies[-1], "frontend/src/own.ts", f"export const own = {number};\n")
 
-    def unasked(root: Path) -> None:
-        with reading_turns.nobody_asked():
-            _scan(root, typescript_toolchain, helper)
-
-    threads = [threading.Thread(target=unasked, args=(root,)) for root in copies]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    threads = [threading.Thread(target=_scan, args=(root, typescript_toolchain, helper)) for root in copies]
+    # Around all of them: the flag is the process's.
+    with reading_turns.nobody_asked():
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
 
     assert helper.runs == len(copies)
     assert max(most) == reading_turns.AT_ONCE
