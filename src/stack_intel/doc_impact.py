@@ -877,7 +877,7 @@ def _preferred_makefiles(makefile: str) -> list[str]:
 class _Classifier:
     """Every way a reference becomes ``broken`` proves one of the two cases the rule allows: the
     reference resolved at the base (each ``_Cause.proof``, and ``_through_target``), or the change wrote
-    its text and no doc or agent file held that text at the base (``_new_text``).
+    its text and no doc or agent file held that text at the base (``_told_by_base_text``).
     """
 
     analysis: _Analysis
@@ -895,6 +895,7 @@ class _Classifier:
     touched_files: set[str] = field(init=False)
     unpaired: set[str] = field(init=False)
     pending: list[Impact] = field(init=False)
+    moved: list[Impact] = field(init=False)
     _blobs: dict[str, str | None] = field(init=False)
     _doc_lines: dict[str, list[str] | None] = field(init=False)
     _left_alone: dict[str, Sequence[Definition]] = field(init=False)
@@ -911,6 +912,7 @@ class _Classifier:
         self.touched_files = set()
         self.unpaired = {change.path for change in self.analysis.changes if change.unpaired}
         self.pending = []
+        self.moved = []
         self._blobs = {}
         self._doc_lines = {}
         self._left_alone = {}
@@ -947,7 +949,7 @@ class _Classifier:
                 impact = self._impact(ref, removed, by_name)
                 if impact is not None:
                     out.append(impact)
-        out.extend(self._new_text(self.pending))
+        out.extend(self._told_by_base_text())
         out.sort(key=lambda i: (i.cls != "broken", i.doc, i.line, i.text))
         return out
 
@@ -1018,9 +1020,13 @@ class _Classifier:
                 return self._make(ref, "changed", why.text, None)
             # `broken_only` drops what is only changed, so it is not read for.
             moved = None if self.analysis.broken_only else self._changed_definition(ref)
-            if moved is None or self._written(ref):
+            if moved is None:
                 return None
-            return self._make(ref, "changed", moved, None)
+            impact = self._make(ref, "changed", moved, None)
+            if not self._on_changed_line(ref.doc, ref.line):
+                return impact
+            self.moved.append(impact)
+            return None
         unproven: _Cause | None = None
         for produce in producers:
             cause = produce()
@@ -1057,18 +1063,21 @@ class _Classifier:
         lines = self._doc_lines[doc]
         return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
 
-    def _new_text(self, pending: Sequence[Impact]) -> list[Impact]:
-        """The impacts whose text the change wrote: their line holds the text as written (a link written
-        percent-encoded is not, so it is dropped), and no doc or agent file held it at the base, wherever
-        it sits now (a paragraph moved or copied between docs keeps its old failures).
+    def _told_by_base_text(self) -> list[Impact]:
+        """What only the base's docs and agent files can tell, asked for every mention of the run at once. A
+        ``pending`` failure is listed where the change wrote its text: its line holds the text as written (a
+        link written percent-encoded is not, so it is dropped) and no such file held it, wherever it sits now
+        (a paragraph moved or copied between docs keeps its old failures). A ``moved`` mention, ``changed``
+        on a changed line, is left out where the change wrote it, and listed where its text moved there.
         """
-        written = [impact for impact in pending if impact.text in (self._line_of(impact.doc, impact.line) or "")]
-        if not written:
+        written = [i for i in self.pending if i.text in (self._line_of(i.doc, i.line) or "")]
+        texts = sorted({impact.text for impact in [*written, *self.moved]})
+        if not texts:
             return []
-        held = self._held_at_base(sorted({impact.text for impact in written}))
+        held = self._held_at_base(texts)
         if held is None:
-            return []
-        return [impact for impact in written if impact.text not in held]
+            return self.moved
+        return [*(i for i in written if i.text not in held), *(i for i in self.moved if i.text in held)]
 
     def _held_at_base(self, texts: Sequence[str]) -> set[str] | None:
         """Which of ``texts`` a doc or agent file held at the base, None when git cannot say."""
@@ -1416,15 +1425,6 @@ class _Classifier:
     def _doc_at_base(self, doc: str) -> str | None:
         return None if doc in self.added else self.old_paths.get(doc, doc)
 
-    def _written(self, ref: Reference) -> bool:
-        """Whether the change wrote the mention itself: on a line it changed, in words no doc or agent
-        file held at the base, so that text moved between docs keeps its place in the listing.
-        """
-        if not self._on_changed_line(ref.doc, ref.line):
-            return False
-        held = self._held_at_base([ref.text])
-        return held is not None and ref.text not in held
-
     def _link_at_base(self, ref: Reference) -> bool:
         """Whether a link resolved at the base, read as the docs check reads it from where its doc was:
         the path existed, and a fragment into a Markdown file named a heading or id there. A fragment
@@ -1614,7 +1614,7 @@ class _Classifier:
                 definition = next((d for d in self.delta.head[file] if int(number) in d.own), None)
                 if definition is None:
                     continue
-                before = next((d for d in self.delta.base.get(file, ()) if d.key == definition.key), None)
+                before = next(iter(self._base_at.get((file, definition.key), ())), None)
                 if before is not None and before.decorators == definition.decorators:
                     continue
                 where = f"{file}:{definition.line}"
@@ -1666,12 +1666,12 @@ class _Classifier:
             if not number.isdigit() or file not in self.delta.head:
                 continue
             at = int(number)
-            for definition in self.changed:
-                if definition.file != file or at not in definition.own:
+            for definition in self._changed_by_file.get(file, ()):
+                if at not in definition.own:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
-                if before is None and not self._key_at_base(definition):
+                if before is None and definition.key not in self._base_keys:
                     if ref.kind == "symbol":
                         if self._meant_an_older(ref, definition.name):
                             continue
@@ -1689,19 +1689,40 @@ class _Classifier:
                     return f"route declaration changed in {where}"
         return None
 
-    def _key_at_base(self, definition: Definition) -> bool:
-        return any(d.key == definition.key for ds in self.delta.base.values() for d in ds)
+    @functools.cached_property
+    def _base_keys(self) -> frozenset[object]:
+        return frozenset(d.key for definitions in self.delta.base.values() for d in definitions)
+
+    @functools.cached_property
+    def _left_a_file(self) -> frozenset[str]:
+        """Names of a definition that a compared file no longer has."""
+        # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
+        out: set[str] = set()
+        for file, definitions in self.delta.base.items():
+            kept = {d.key for d in self.delta.head.get(file, ())}
+            out.update(d.name for d in definitions if d.key not in kept)
+        return frozenset(out)
+
+    @functools.cached_property
+    def _base_at(self) -> Mapping[_At, Sequence[Definition]]:
+        return _by_place(self.delta.base)
+
+    @functools.cached_property
+    def _head_at(self) -> Mapping[_At, Sequence[Definition]]:
+        return _by_place(self.delta.head)
+
+    @functools.cached_property
+    def _changed_by_file(self) -> Mapping[str, Sequence[Definition]]:
+        out: dict[str, list[Definition]] = {}
+        for definition in self.changed:
+            out.setdefault(definition.file, []).append(definition)
+        return out
 
     def _meant_an_older(self, ref: Reference, name: str) -> bool:
         """Whether the mention already meant a definition that is still there, so a new one of its name is
         not what it was written about. One of that name that left its file may be what it meant: then it did not.
         """
-        # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
-        for file, definitions in self.delta.base.items():
-            kept = {d.key for d in self.delta.head.get(file, ())}
-            if any(d.name == name and d.key not in kept for d in definitions):
-                return False
-        return any(self._defined_at_base(loc, name) for loc in ref.defined_in)
+        return name not in self._left_a_file and any(self._defined_at_base(loc, name) for loc in ref.defined_in)
 
     def _defined_at_base(self, loc: str, name: str) -> bool:
         """True only where it can be proved: a compared file's own, or one in a Python file the change left
@@ -1713,8 +1734,10 @@ class _Classifier:
         if not number.isdigit():
             return False
         if file in self.delta.head:
-            kept = {d.key for d in self.delta.base.get(file, ())}
-            return any(d.line == int(number) and d.name == name and d.key in kept for d in self.delta.head[file])
+            return any(
+                d.line == int(number) and d.name == name and (file, d.key) in self._base_at
+                for d in self.delta.head[file]
+            )
         if not file.endswith(".py") or file in self.touched_files:
             return False
         if file not in self._left_alone:
@@ -1747,14 +1770,24 @@ class _Classifier:
 
     def _before_route_change(self, definition: Definition) -> Definition | None:
         """The base definition, when only route decorators differ from it."""
-        before, after = (
-            [d for d in side.get(definition.file, ()) if d.key == definition.key]
-            for side in (self.delta.base, self.delta.head)
-        )
+        place = definition.file, definition.key
+        before, after = self._base_at.get(place, ()), self._head_at.get(place, ())
         if len(before) != 1 or len(after) != 1 or before[0].decorators == definition.decorators:
             return None
         routed = _route_count(before[0]) or _route_count(definition)
         return before[0] if routed and before[0].route_free == definition.route_free else None
+
+
+_At = tuple[str, tuple[str | None, str]]
+
+
+def _by_place(side: Mapping[str, Sequence[Definition]]) -> Mapping[_At, Sequence[Definition]]:
+    """One side's definitions by file and key."""
+    out: dict[_At, list[Definition]] = {}
+    for file, definitions in side.items():
+        for definition in definitions:
+            out.setdefault((file, definition.key), []).append(definition)
+    return out
 
 
 def _unnamed(definition: Definition) -> tuple[str, ...]:

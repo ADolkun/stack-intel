@@ -3420,3 +3420,41 @@ def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Ru
     code, out, err = run("--base", "HEAD")
     assert code == 0, err
     assert not [line for line in _lines(out) if "broken" in line], out
+
+
+def test_git_searches_and_definition_reads_do_not_grow_with_the_mentions(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = "".join(f"def old_{i}():\n    return {i}\n\n\n" for i in range(200))
+    _put(repo, "backend/svc/many.py", old)
+    _commit(repo)
+    _put(repo, "backend/svc/many.py", old + "".join(f"def new_{i}():\n    return {i}\n\n\n" for i in range(40)))
+    commands: list[str] = []
+    reads: list[None] = []
+    git_bytes = git_history.git_bytes
+    key = doc_impact_facts.Definition.key.fget
+    assert key is not None
+
+    def counted_git(*args: Any, **kwargs: Any) -> tuple[int | None, bytes]:
+        commands.append(args[1])
+        return git_bytes(*args, **kwargs)
+
+    def counted_key(definition: doc_impact_facts.Definition) -> object:
+        reads.append(None)
+        return key(definition)
+
+    monkeypatch.setattr(git_history, "git_bytes", counted_git)
+    monkeypatch.setattr(doc_impact_facts.Definition, "key", property(counted_key))
+
+    def cost(mentions: int) -> tuple[list[str], int]:
+        _put(repo, "docs/api.md", DOC + "".join(f"- Call `new_{i}()` after `old_{i}()`.\n" for i in range(mentions)))
+        commands.clear()
+        reads.clear()
+        config, head = _analysis(repo)
+        doc_impact.analyze(repo, config, "base", "HEAD", head)
+        return sorted(commands), len(reads)
+
+    few, many = cost(5), cost(40)
+
+    assert many[0] == few[0]
+    assert many[1] - few[1] < 35 * 20
