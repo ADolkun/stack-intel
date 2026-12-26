@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from stack_intel.backend_model import BackendModel
     from stack_intel.doc_refs import DocIndex, Loaded
     from stack_intel.doc_report import DocReport
+    from stack_intel.doc_resolvers import Draft
     from stack_intel.doc_rules import DocRefsConfig
     from stack_intel.jsx_usage import JsxUsage
     from stack_intel.protocol_match import ClassRec
@@ -2378,6 +2379,7 @@ class AnalysisRuntime:
         whole_reads: bool = False,
         prose_commands: bool = False,
         wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2441,7 +2443,9 @@ class AnalysisRuntime:
         name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
         shows no detail or fix of a passing reference. ``prose_commands``
         keeps a code span such as `just works` as a command when no recipe or
-        task has its word (`DocIndex.report`).
+        task has its word (`DocIndex.report`). ``history_for`` says which
+        failing references git history is searched for
+        (`doc_fixes.FixBuilder.apply`); a report with it is not kept.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`). Only a report of every
@@ -2472,7 +2476,8 @@ class AnalysisRuntime:
                 )
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
-            inputs = self._report_inputs(config, files) if docs is None and hints and not prose_commands else None
+            whole = docs is None and hints and not prose_commands and history_for is None
+            inputs = self._report_inputs(config, files) if whole else None
             kept_report = self._kept_report
             if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
                 return kept_report.result
@@ -2542,6 +2547,7 @@ class AnalysisRuntime:
                         index_problems=list(dict.fromkeys(p for p in symbol_problems if kept(p.file))),
                         prose_commands=prose_commands,
                         wanted=wanted,
+                        history_for=history_for,
                         frontend_cause=None if unindexed is None else (unindexed.message, unindexed.fix),
                     )
                 except RepoFilesError as exc:

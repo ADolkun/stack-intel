@@ -35,6 +35,7 @@ from stack_intel import (
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import BackendConfig, load_config
 from stack_intel.doc_refs import Loaded
+from stack_intel.doc_resolvers import Draft
 
 CONFIG = """\
 [backend]
@@ -162,9 +163,10 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         lines: Lines | None = None,
         symbols: bool = False,
         wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
-        result = scoped(self, docs, lines=lines, symbols=symbols, wanted=wanted)
-        whole = self.runtime.get_doc_report(hints=False)
+        result = scoped(self, docs, lines=lines, symbols=symbols, wanted=wanted, history_for=history_for)
+        whole = self.runtime.get_doc_report(hints=False, history_for=history_for)
         assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
         expected = {doc: whole.report.docs.get(doc) for doc in docs}
         if lines is not None:
@@ -187,8 +189,9 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         lines: Lines | None = None,
         symbols: bool = False,
         wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
-        return self.runtime.get_doc_report()
+        return self.runtime.get_doc_report(history_for=history_for)
 
     monkeypatch.setattr(doc_impact.RuntimeHead, "report", whole_report if request.param == "whole" else compared)
     if request.param == "focused":
@@ -879,6 +882,52 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
             True,
             id="tests-and-frontend-changed",
         ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {"auth": GONE, "../shared/routes.py": AUTH},
+            False,
+            id="moved-into-a-file-outside-the-package",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": AUTH},
+            {"auth": GONE, "../shared/routes.py": AUTH + "\nLIMIT = 1\n"},
+            True,
+            id="a-handler-the-other-file-already-had",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {"auth": GONE, "../shared/routes.py": BOTH + "\n\ndef reset():\n    return 1\n"},
+            True,
+            id="a-plain-function-of-the-handler-s-name",
+        ),
+        pytest.param(
+            {"main": WIRED, "tokens": BOTH},
+            {"auth": GONE, "tokens": AUTH},
+            True,
+            id="moved-to-a-router-of-the-package-nobody-includes",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {"auth": GONE, "../shared/routes.py": AUTH.replace('"/reset"', '"/invoices"')},
+            True,
+            id="another-path-under-the-handler-s-name",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {"auth": GONE, "../shared/routes.py": AUTH.replace("router.post", "router.get")},
+            True,
+            id="another-method-under-the-handler-s-name",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {
+                "auth": GONE,
+                "../shared/routes.py": BOTH
+                + '\n\n@router.api_route(path=PREFIX, methods=["POST"])\nasync def reset():\n    return 1\n',
+            },
+            False,
+            id="moved-behind-a-path-only-a-run-tells",
+        ),
     ],
 )
 def test_a_removed_route_under_an_unread_router(
@@ -1400,12 +1449,18 @@ class _Counting(doc_impact.RuntimeHead):
 
     @override
     def report(
-        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, wanted: Loaded | None = None
+        self,
+        docs: Sequence[str],
+        *,
+        lines: Lines | None = None,
+        symbols: bool = False,
+        wanted: Loaded | None = None,
+        history_for: Callable[[Draft], bool] | None = None,
     ) -> DocReportResult:
         self.asked.append(list(docs))
         self.options.append((lines, symbols))
         self.wanted.append(wanted)
-        return super().report(docs, lines=lines, symbols=symbols, wanted=wanted)
+        return super().report(docs, lines=lines, symbols=symbols, wanted=wanted, history_for=history_for)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:
@@ -1428,6 +1483,91 @@ def test_broken_impacts_alone_ask_for_symbols_only_when_one_can_break(
     _put(repo, file, source)
     doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
     assert [wanted is not None and wanted.symbols for wanted in head.wanted] == [symbols]
+
+
+@pytest.mark.parametrize(
+    "mention",
+    [
+        "`backend/svc/util.py`",
+        "`svc/util.py`",
+        "[util](../backend/svc/util.py)",
+        "[util](/backend/svc/util.py)",
+        "`backend/svc/util.py:2`",
+        "`backend/svc/util.py::util`",
+        "`render_page()`",
+        "`Printer.reset`",
+    ],
+)
+def test_broken_impacts_alone_word_a_fix_as_the_whole_report_does(repo: Path, mention: str) -> None:
+    _put(repo, "docs/api.md", f"# API\n\n- See {mention}.\n")
+    _commit(repo)
+    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    _put(repo, "backend/svc/models.py", "class Printer:\n    pass\n")
+    config, head = _analysis(repo)
+    narrow = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    whole = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert narrow.impacts
+    assert narrow.impacts == tuple(impact for impact in whole.impacts if impact.cls == "broken")
+
+
+@pytest.mark.parametrize("earlier", ["the doc moved back", "a page moved away"])
+def test_broken_impacts_alone_name_where_a_moved_doc_s_link_went(repo: Path, earlier: str) -> None:
+    back = earlier == "the doc moved back"
+    (repo / "guides").mkdir()
+    if back:
+        _put(repo, "guides/guide.md", "# Guide\n\nSee [spec](spec.md).\n")
+        _put(repo, "guides/spec.md", "# The interface\n\nWhat it takes and what it gives back.\n")
+        _commit(repo)
+        for name in ("guide.md", "spec.md"):
+            _git(repo, "mv", f"guides/{name}", f"docs/{name}")
+    else:
+        _put(repo, "guides/spec.md", "# The interface\n\nWhat it takes and what it gives back.\n")
+        _commit(repo)
+        _git(repo, "mv", "guides/spec.md", "docs/http.md")
+        _put(repo, "docs/guide.md", "# Guide\n\nSee [spec](spec.md).\n")
+        _put(repo, "docs/spec.md", "# Another\n\nNothing to do with the first one.\n")
+    _commit(repo)
+    (repo / "guides").mkdir(exist_ok=True)
+    _git(repo, "mv", "docs/guide.md", "guides/guide.md")
+    if back:
+        _git(repo, "mv", "docs/spec.md", "docs/http.md")
+    else:
+        _git(repo, "rm", "-q", "docs/spec.md")
+    _put(repo, ".stack-intel/config.toml", CONFIG.replace('"docs/**/*.md"', '"docs/**/*.md", "guides/**/*.md"'))
+    config, head = _analysis(repo)
+    narrow = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    whole = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert ["renamed to" in (impact.fix or "") for impact in narrow.impacts if impact.kind == "link"] == [True]
+    assert narrow.impacts == tuple(impact for impact in whole.impacts if impact.cls == "broken")
+
+
+@pytest.mark.parametrize(
+    ("written", "traced"),
+    [("", []), ("\nAnd `app/rules.py` again.\n", ["app/rules.py"])],
+    ids=["an old line", "a written line"],
+)
+def test_broken_impacts_alone_trace_only_what_they_list(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, written: str, traced: list[str]
+) -> None:
+    _put(repo, "app/rules.py", "def rules():\n    return 1\n")
+    doc = DOC + "- Rules live in `app/rules.py`.\n"
+    _put(repo, "docs/api.md", doc)
+    _commit(repo)
+    _git(repo, "mv", "app/rules.py", "app/terms.py")
+    _commit(repo)
+    _put(repo, "docs/api.md", doc + written)
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    asked: list[str] = []
+    search = git_history.HistoryReader.renamed_paths
+
+    def spy(reader: git_history.HistoryReader, paths: Sequence[str]) -> None:
+        asked.extend(paths)
+        search(reader, paths)
+
+    monkeypatch.setattr(git_history.HistoryReader, "renamed_paths", spy)
+    config, head = _analysis(repo)
+    doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert sorted({path for path in asked if path == "app/rules.py"}) == traced
 
 
 def test_a_doc_that_never_names_what_changed_is_not_asked_for(repo: Path) -> None:
