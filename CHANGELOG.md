@@ -61,6 +61,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   other check on the image still has to pass, and it has to install the project in a step `init` can read.
 - `init` no longer adds its routing block beside a `Which tool answers what` section an instruction file writes
   itself; it says where the section is and how to hand it over (#349).
+- `doc-impact` no longer says a signature changed where only a handler's route decorators did. Where only the HTTP method changed, a doc that names the function is not listed. No check can now fail where it passed ([#358](https://github.com/ADolkun/stack-intel/issues/358)).
 
 ## 0.3.0rc11 - 2026-12-25
 

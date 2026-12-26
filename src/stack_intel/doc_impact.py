@@ -1245,10 +1245,44 @@ class _Classifier:
                 continue
             at = int(number)
             for definition in self.changed:
-                if definition.file == file and at in definition.header:
+                if definition.file != file or at not in definition.header:
+                    continue
+                where = f"{file}:{definition.line}"
+                before = self._before_route_change(definition)
+                if before is None:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
-                    return f"{word} changed in {file}:{definition.line}"
+                    return f"{word} changed in {where}"
+                if ref.kind == "route":
+                    return f"{_route_change(before, definition)} in {where}"
+                if before.method_free != definition.method_free:
+                    return f"route declaration changed in {where}"
         return None
+
+    def _before_route_change(self, definition: Definition) -> Definition | None:
+        """The base definition, when only route decorators differ from it."""
+        before, after = (
+            [d for d in side.get(definition.file, ()) if d.key == definition.key]
+            for side in (self.delta.base, self.delta.head)
+        )
+        if len(before) != 1 or len(after) != 1 or before[0].decorators == definition.decorators:
+            return None
+        routed = _route_count(before[0]) or _route_count(definition)
+        return before[0] if routed and before[0].route_free == definition.route_free else None
+
+
+def _route_count(definition: Definition) -> int:
+    return len(definition.method_free) - len(definition.route_free)
+
+
+def _route_change(before: Definition, after: Definition) -> str:
+    """The methods are named only where the handler serves one route: with more, the change may be to
+    another one than the doc mentions.
+    """
+    if _route_count(before) == _route_count(after) == len(before.routes) == len(after.routes) == 1:
+        ((old_method, old_path),), ((new_method, new_path),) = before.routes, after.routes
+        if old_path == new_path and old_method and new_method and old_method != new_method:
+            return f"route method changed from {old_method} to {new_method}"
+    return "route declaration changed"
 
 
 def _fits(mention: Sequence[str], fragment: Sequence[str], start: int, param: str) -> bool:
