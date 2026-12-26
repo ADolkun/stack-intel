@@ -319,7 +319,7 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
         timeout=REMOVED_PATHS_TIMEOUT_S,
     )
     fields = iter(out.decode("utf-8", "replace").split("\0") if code == 0 else [])
-    pairs: list[tuple[str, str, str, int]] = []
+    pairs: list[tuple[str, str, str, str, int]] = []
     removed: Counter[str] = Counter()
     added: Counter[str] = Counter()
     for header in filter(None, fields):
@@ -330,12 +330,14 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
         if status != "D":
             added[after] += 1
         if status.startswith("R"):
-            pairs.append((path, next(fields), before, int(status[1:])))
-    return {
-        old: Rename(old, new, "", similarity)
-        for old, new, blob, similarity in pairs
-        if similarity < IDENTICAL or (removed[blob] == 1 and added[blob] == 1)
-    }
+            pairs.append((path, next(fields), before, after, int(status[1:])))
+    renames: dict[str, Rename] = {}
+    for old, new, before, after, similarity in pairs:
+        # git scores a file whose lines were only reordered as identical.
+        score = IDENTICAL - 1 if similarity == IDENTICAL and before != after else similarity
+        if score < IDENTICAL or (removed[before] == 1 and added[before] == 1):
+            renames[old] = Rename(old, new, "", score)
+    return renames
 
 
 def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:

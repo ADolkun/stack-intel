@@ -450,6 +450,11 @@ def test_a_staged_move_of_files_with_the_same_content_names_no_new_path(
             "possibly renamed to app/limits.py, not committed yet (",
             id="edited",
         ),
+        pytest.param(
+            "".join(f"LINE_{i} = {i}\n" for i in reversed(range(10))),
+            "possibly renamed to app/limits.py, not committed yet (99% similar)",
+            id="reordered",
+        ),
         pytest.param(None, "remove the mention, or restore app/rules.py", id="deleted"),
     ],
 )
