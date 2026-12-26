@@ -407,6 +407,32 @@ def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run:
     assert code == 1
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(("rm", "-q", "skills/s/pipeline.md"), id="deleted"),
+        pytest.param(("mv", "skills/s/pipeline.md", "skills/s/flow.md"), id="renamed"),
+        pytest.param(None, id="heading-removed"),
+        pytest.param(("mv", "skills/s/SKILL.md", "skills/t/SKILL.md"), id="doc-moved"),
+    ],
+)
+def test_a_break_of_a_link_through_the_skill_folder_is_listed(
+    repo: Path, run: Run, change: tuple[str, ...] | None
+) -> None:
+    _put(repo, "skills/s/SKILL.md", "---\nname: s\n---\n[steps](${CLAUDE_SKILL_DIR}/pipeline.md#steps)\n")
+    _put(repo, "skills/s/pipeline.md", "## Steps\n\nRun them in order, one after another.\n")
+    _put(repo, "skills/t/other.md", "Other.\n")
+    _put(repo, ".stack-intel/config.toml", CONFIG.replace("scope = [", 'scope = ["skills/**", '))
+    _commit(repo)
+    if change is None:
+        _put(repo, "skills/s/pipeline.md", "Run them in order, one after another.\n")
+        _git(repo, "add", "-A")
+    else:
+        _git(repo, *change)
+    _, out, _ = run("--staged")
+    assert any(": broken: " in line and "SKILL.md" in line for line in _lines(out)), out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")

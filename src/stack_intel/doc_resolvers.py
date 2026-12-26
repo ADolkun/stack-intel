@@ -173,9 +173,9 @@ _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 # A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
 # A bracket holds no `[`, so a run of `[` is scanned once, not once per bracket.
 _OTHER_USER_HOME_RE = re.compile(r"~[A-Za-z_][A-Za-z0-9_.-]*/")
-# The folders an agent fills into a link, and the file that marks each one.
-_AGENT_FOLDER = re.compile(r"\A\$(\{)?(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)(?(1)\}|(?![A-Za-z0-9_]))")
-_FOLDER_MARKERS = {"CLAUDE_SKILL_DIR": "SKILL.md", "CLAUDE_PLUGIN_ROOT": ".claude-plugin/plugin.json"}
+# The folders Claude Code fills into a path, written only this way.
+_AGENT_FOLDER = re.compile(r"\A\$\{(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\}(?=/|\Z)")
+_PLUGIN_PARTS = ("commands", "skills", "agents", "hooks")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
@@ -807,6 +807,35 @@ def _repo_path(path: str) -> str | None:
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
 
 
+def link_target(doc: str, path_part: str, exists: Callable[[str], bool]) -> str | None:
+    """The repository path a link in ``doc`` reaches: ``""`` the root, None when it escapes it, or starts
+    with a folder the agent fills in that cannot be told. ``exists``: whether the tree holds a path.
+    """
+    if (variable := _AGENT_FOLDER.match(path_part)) is None:
+        base = "" if path_part.startswith("/") else posixpath.dirname(doc)
+    else:
+        # Claude Code fills the skill's folder into its SKILL.md, the plugin's into a plugin's files.
+        found = _plugin_root(doc, exists) if variable[1] == "CLAUDE_PLUGIN_ROOT" else None
+        if variable[1] == "CLAUDE_SKILL_DIR" and posixpath.basename(doc) == "SKILL.md":
+            found = posixpath.dirname(doc)
+        if found is None:
+            return None
+        base, path_part = found, path_part[variable.end() :]
+    return _repo_path(posixpath.join(base, path_part.lstrip("/")))
+
+
+def _plugin_root(doc: str, exists: Callable[[str], bool]) -> str | None:
+    """The nearest folder above ``doc`` with a plugin manifest; None past a folder laid out as a plugin
+    without one, which may be the plugin's own, or a project's ``.claude``.
+    """
+    folder = posixpath.dirname(doc)
+    while not exists(posixpath.join(folder, ".claude-plugin/plugin.json")):
+        if not folder or any(exists(posixpath.join(folder, part)) for part in _PLUGIN_PARTS):
+            return None
+        folder = posixpath.dirname(folder)
+    return folder
+
+
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
 
 
@@ -837,23 +866,7 @@ class LinkResolver:
         """The repository path a link reaches; ``""`` is the repository root
         (``/``, or ``../`` from a top-level directory), None when it escapes.
         """
-        if (variable := _AGENT_FOLDER.match(path_part)) is None:
-            base = "" if path_part.startswith("/") else posixpath.dirname(doc)
-        else:
-            found = self._marked_folder(doc, _FOLDER_MARKERS[variable[2]])
-            if found is None:
-                return None
-            base, path_part = found, path_part[variable.end() :]
-        return _repo_path(posixpath.join(base, path_part.lstrip("/")))
-
-    def _marked_folder(self, doc: str, marker: str) -> str | None:
-        """The nearest folder of ``doc`` that holds ``marker``."""
-        folder = posixpath.dirname(doc)
-        while posixpath.join(folder, marker) not in self.ctx.repo.files:
-            if not folder:
-                return None
-            folder = posixpath.dirname(folder)
-        return folder
+        return link_target(doc, path_part, lambda rel: rel in self.ctx.repo.files or self._is_dir(rel))
 
     def _is_dir(self, target: str) -> bool:
         return target == "" or target in self.ctx.repo.dirs
@@ -2238,6 +2251,8 @@ class RouteResolver:
         """
         draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
         ctx = self.ctx
+        if mention.gone and draft.status in BROKEN_STATUSES:
+            return draft.set("not_checked", "the sentence says the route is gone", checked=False)
         if draft.status not in BROKEN_STATUSES or not (
             ctx.untracked_routes or ctx.untracked_unmounted or ctx.untracked_pages
         ):
@@ -3016,7 +3031,7 @@ class SymbolResolver:
                 return served
             found = self._scope_pages.get(_page_stem(path.strip("/")), ())
             return list(found) if len(found) == 1 else []
-        target = _repo_path(posixpath.join(posixpath.dirname(doc), path))
+        target = link_target(doc, path, lambda rel: rel in self.ctx.repo.files or rel in self.ctx.repo.dirs)
         if not target:
             return self._site_page(doc, path)
         files = self.ctx.repo.files

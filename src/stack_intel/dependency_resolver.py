@@ -71,6 +71,7 @@ from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.library_capture import DepNode
 from stack_intel.library_view import LibraryView, package_ids
 from stack_intel.problems import Problem
+from stack_intel.py_index import control_flow_bodies
 from stack_intel.py_values import opaque_decorator
 
 _Key = tuple[str, str, str, str | None, int | None, str]
@@ -112,8 +113,6 @@ TEXT_MAX = 60
 
 _FUNCTION_NODES = ast.FunctionDef | ast.AsyncFunctionDef
 _ScopeNode = FunctionNode | ast.ClassDef
-# Statement fields whose bodies run in the enclosing scope (no new scope).
-_BLOCK_FIELDS = ("body", "orelse", "finalbody", "handlers", "cases")
 
 BOTH_DECLARED_MESSAGE = "FastAPI rejects a dependency declared in both Annotated and the default"
 
@@ -1596,14 +1595,7 @@ class DependencyResolver:
             out.append(stmt)
             if isinstance(stmt, _ScopeNode):
                 continue
-            nested: list[ast.stmt] = []
-            for field in _BLOCK_FIELDS:
-                for child in getattr(stmt, field, None) or ():
-                    if isinstance(child, ast.stmt):
-                        nested.append(child)
-                    elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
-                        nested.extend(child.body)
-            stack.extend(reversed(nested))
+            stack.extend(reversed([child for block in control_flow_bodies(stmt) for child in block]))
         return out
 
     def _scopes(self, index: _ModuleIndex, ctx: ast.AST) -> list[_ScopeNode]:

@@ -28,6 +28,7 @@ import yaml
 
 from stack_intel.doc_report import Finding
 from stack_intel.file_reads import read_regular_text
+from stack_intel.yaml_failures import raised_by_pyyaml
 
 KIND = "agent"
 STATUS = "invalid"
@@ -185,8 +186,10 @@ class FrontmatterRead:
 def _is_list(value: str) -> bool:
     try:
         return isinstance(yaml.safe_load(value), list)
-    except Exception:  # noqa: BLE001 - any failure means it is not a list on its own
-        return False
+    except Exception as exc:
+        if raised_by_pyyaml(exc):
+            return False
+        raise
 
 
 def _left_alone(value: str) -> bool:
@@ -238,7 +241,9 @@ def _parse(body: str) -> Frontmatter:
         data = yaml.load(body, Loader=_Loader)  # noqa: S506 -- _Loader is a SafeLoader
     except yaml.YAMLError, _Unreadable:
         raise
-    except Exception as exc:  # PyYAML raises ValueError, OverflowError, RecursionError
+    except Exception as exc:
+        if not raised_by_pyyaml(exc):
+            raise
         raise _Unreadable(f"{type(exc).__name__}: {str(exc)[:80]}") from exc
     if root is None:
         return _EMPTY

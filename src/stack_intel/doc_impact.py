@@ -955,8 +955,10 @@ class _Classifier:
         written = unquote(ref.text.partition("#")[0].partition("?")[0])
         if not written or "://" in written or ":" in written.partition("/")[0]:
             return None
-        old_target = posixpath.normpath(posixpath.join(posixpath.dirname(old_doc), written))
-        if old_target.startswith("..") or not self._link_at_base(ref):
+        from stack_intel.doc_resolvers import link_target
+
+        old_target = link_target(old_doc, written, self._exists_at_base)
+        if old_target is None or not self._link_at_base(ref):
             return None
         cause = f"{ref.doc} was moved from {old_doc}, where {written} resolved"
         if old_target in self.gone or not (self.analysis.repo_root / old_target).exists():
@@ -1065,6 +1067,9 @@ class _Classifier:
         preferred = MAKEFILE_NAMES[: MAKEFILE_NAMES.index(name)] if name in MAKEFILE_NAMES else ()
         return all(self._type_at_base(posixpath.join(directory, other)) is None for other in preferred)
 
+    def _exists_at_base(self, path: str) -> bool:
+        return self._type_at_base(path) is not None
+
     def _doc_at_base(self, doc: str) -> str | None:
         return None if doc in self.added else self.old_paths.get(doc, doc)
 
@@ -1073,6 +1078,7 @@ class _Classifier:
         the path existed, and a fragment into a Markdown file named a heading or id there. A fragment
         into a directory or a ``?plain=1`` line link is not proven.
         """
+        from stack_intel.doc_resolvers import link_target
         from stack_intel.doc_rules import is_markdown
 
         doc = self._doc_at_base(ref.doc)
@@ -1082,11 +1088,10 @@ class _Classifier:
         path_part, _, query = raw_path.partition("?")
         target = doc
         if path_part:
-            joined = posixpath.join("" if path_part.startswith("/") else posixpath.dirname(doc), path_part.lstrip("/"))
-            target = posixpath.normpath(joined)
-            target = "" if target == "." else target
-            if target.startswith(("../", "/")) or target == "..":
+            reached = link_target(doc, unquote(path_part), self._exists_at_base)
+            if reached is None:
                 return False
+            target = reached
             kind = self._type_at_base(target)
             if kind is None or (kind == "blob" and path_part.endswith("/")):
                 return False

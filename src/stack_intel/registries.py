@@ -35,6 +35,7 @@ from stack_intel.code_paths import in_dot_dir, is_test_path
 from stack_intel.config import RegistryConfig
 from stack_intel.problems import Problem
 from stack_intel.protocol_match import ClassRec, ClassTable, Matcher, Outside, ProtocolVerdict
+from stack_intel.py_index import control_flow_bodies
 from stack_intel.py_locals import FnInfo, FunctionLocals, UnknownParameter, enclosing_function, short_qualname
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator
 
@@ -2387,12 +2388,7 @@ def _nested_class_statements(class_node: ast.ClassDef) -> Iterator[ast.stmt]:
     ]
     while todo:
         current = todo.pop()
-        children: list[ast.stmt] = []
-        for name in ("body", "orelse", "finalbody"):
-            children.extend(getattr(current, name, ()))
-        for handler in (*getattr(current, "handlers", ()), *getattr(current, "cases", ())):
-            children.extend(handler.body)
-        for child in children:
+        for child in (child for block in control_flow_bodies(current) for child in block):
             yield child
             if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 todo.append(child)
