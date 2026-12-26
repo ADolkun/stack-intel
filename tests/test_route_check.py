@@ -565,6 +565,69 @@ def test_pushed_reads_the_commit_being_pushed_not_the_work_tree(
     assert _calls(repo, capsys, "--pushed") == (1, [("lost", "GET", "/api/items/{id}")])
 
 
+def _push_a_base_then_commit_a_lost_call(repo: Path, tmp_path: Path) -> None:
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    _commit(repo, "broken")
+
+
+ACCEPTS_IT = '\n[[route_check.ignore]]\nmethod = "GET"\npath = "/api/items/{id}"\nreason = "not committed"\n'
+CONFIG_FILE = ".stack-intel/config.toml"
+
+
+@pytest.mark.parametrize("given", [None, "relative", "absolute", "outside"])
+def test_pushed_takes_the_config_of_the_commit_unless_it_is_outside_the_repository(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, given: str | None
+) -> None:
+    _push_a_base_then_commit_a_lost_call(repo, tmp_path)
+    _put(repo, CONFIG_FILE, CONFIG + ACCEPTS_IT)
+    monkeypatch.chdir(repo)
+    outside = tmp_path / "outside.toml"
+    outside.write_text(CONFIG, encoding="utf-8")
+    named = {None: None, "relative": CONFIG_FILE, "absolute": str(repo / CONFIG_FILE), "outside": str(outside)}[given]
+    args = [] if named is None else ["--config", named]
+    code, out = _check(repo, capsys, "--pushed", *args)
+    assert code == 1
+    assert f"to {named or CONFIG_FILE}." in out
+
+
+def test_pushed_asks_a_version_manager_where_its_ignored_pin_is(
+    repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    typescript_toolchain: ts_bridge.Toolchain,
+) -> None:
+    shims = tmp_path / "shims"
+    node = shims / "node"
+    _put(
+        shims,
+        "node",
+        f"""\
+#!/bin/sh
+dir=$PWD
+while [ "$dir" != / ]; do
+    [ -f "$dir/pinned-node" ] && exec "{typescript_toolchain.runtime}" "$@"
+    dir=${{dir%/*}}
+    dir=${{dir:-/}}
+done
+exit 1
+""",
+    )
+    node.chmod(0o755)
+    _put(repo, ".gitignore", "pinned-node\n")
+    _commit(repo, "ignores the pin")
+    _push_a_base_then_commit_a_lost_call(repo, tmp_path)
+    _put(repo, "pinned-node", "")
+    _put(repo, "notes.txt", "not committed\n")
+    monkeypatch.delenv(ts_bridge.NODE_ENV, raising=False)
+    monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
+    assert _calls(repo, capsys, "--pushed") == (1, [LOST_READ])
+
+
 def test_a_base_that_cannot_be_read_is_a_usage_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["route-check", "--repo-root", str(repo), "--base", "nowhere"]) == 2
     assert "fetch-depth: 0" in capsys.readouterr().err

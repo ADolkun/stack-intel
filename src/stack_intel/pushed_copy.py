@@ -20,6 +20,8 @@ from stack_intel.terminal import printable
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
+    from stack_intel.config import Config
+
 _GITLINK = "160000"
 # A checkout of a very large repository outlives the limit of a read.
 _TIMEOUT_S = 600.0
@@ -43,13 +45,29 @@ def run_on_head(repo_root: Path, config: Path | None, prog: str, run: Callable[[
     try:
         with of_head(repo_root, needed) as copy:
             if copy is not None:
-                code = run(copy, None if in_copy is None else copy / in_copy)
+                # A version manager's pin is often ignored by git, so no copy holds it.
+                with ts_bridge.probing_in(repo_root):
+                    code = run(copy, None if in_copy is None else copy / in_copy)
                 head = git_history.head_commit(copy) or ""
                 sys.stderr.write(f"{prog}: checked commit {head[:12]}, not the uncommitted changes\n")
                 return code
     except CopyFailed as exc:
         sys.stderr.write(f"{printable(f'{prog}: checked the work tree, uncommitted changes included: {exc}')}\n")
     return run(repo_root, config)
+
+
+def link_interpreter(source: Path, root: Path, config: Config) -> None:
+    """The work tree's capture interpreter, without which a captured route table reads as stale."""
+    backend = config.backend
+    if backend is None or backend.source != "capture" or backend.capture is None:
+        return
+    link = route_check.link_interpreter(source, root, backend.capture.python)
+    if link is None:
+        return
+    # `.venv/` in a `.gitignore` does not match a link, which git would then list.
+    top = Path((git_history.run_git(root, "rev-parse", "--show-toplevel") or "").removesuffix("\n"))
+    with (top / ".git" / "info" / "exclude").open("a", encoding="utf-8") as exclude:
+        exclude.write(f"/{link.relative_to(top).as_posix()}\n")
 
 
 @contextmanager
