@@ -1711,3 +1711,128 @@ def test_the_script_goes_where_lefthook_reads_source_dir_from(
     assert init(repo) == 0
     assert read(repo, script) == wiring_git.script_text(L)
     assert not (repo / SCRIPT).exists()
+
+
+IMPACT_SETTINGS = "pre-commit:\n  commands:\n    stack-intel-doc-impact:\n      skip: [merge]\n"
+
+
+def test_settings_without_a_run_are_named_with_the_line_that_passes_validate(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"lefthook.yml": IMPACT_SETTINGS})
+    assert init(repo) == 0
+    assert "lefthook validate fails on lefthook.yml" in flat(capsys.readouterr().out)
+
+    def validate() -> int:
+        return subprocess.run([real_lefthook(), "validate"], cwd=repo, capture_output=True, check=False).returncode
+
+    assert validate() != 0
+    write(repo / "lefthook.yml", read(repo, "lefthook.yml").replace("      skip:", "      run: exit 0\n      skip:"))
+    assert validate() == 0
+    dump = subprocess.run([real_lefthook(), "dump"], cwd=repo, capture_output=True, text=True, check=True)
+    assert (
+        "doc-impact --staged" in yaml.safe_load(dump.stdout)["pre-commit"]["commands"]["stack-intel-doc-impact"]["run"]
+    )
+    assert init(repo) == 0
+    assert "lefthook validate" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("files", "command"),
+    [
+        (
+            {"pyproject.toml": '[dependency-groups]\ndev = ["lefthook>=2"]\n', "uv.lock": ""},
+            "uv run lefthook install",
+        ),
+        (
+            {"pyproject.toml": '[project]\nname = "a"\ndependencies = ["lefthook"]\n', "uv.lock": ""},
+            "uv run lefthook install",
+        ),
+        (
+            {
+                "pyproject.toml": '[dependency-groups]\nlint = ["lefthook"]\n[tool.uv]\ndefault-groups = "all"\n',
+                "uv.lock": "",
+            },
+            "uv run lefthook install",
+        ),
+        (
+            {"pyproject.toml": '[dependency-groups]\nlint = ["lefthook"]\n', "uv.lock": ""},
+            "uv tool install lefthook && lefthook install",
+        ),
+        (
+            {
+                "pyproject.toml": '[dependency-groups]\ndev = ["lefthook"]\n[tool.uv]\ndefault-groups = []\n',
+                "uv.lock": "",
+            },
+            "uv tool install lefthook && lefthook install",
+        ),
+        (
+            {"package.json": '{"devDependencies": {"lefthook": "2"}}', "pnpm-lock.yaml": ""},
+            "pnpm install && pnpm exec lefthook install",
+        ),
+        (
+            {"package.json": '{"devDependencies": {"@evilmartians/lefthook": "1"}}'},
+            "npm install && npx --no-install lefthook install",
+        ),
+        (
+            {"pyproject.toml": '[dependency-groups]\ndev = ["lefthook"]\n'},
+            "uv tool install lefthook && lefthook install",
+        ),
+        ({"package.json": '{"devDependencies": {"husky": "9"}}'}, "uv tool install lefthook && lefthook install"),
+    ],
+)
+def test_a_missing_lefthook_is_installed_the_way_the_repository_depends_on_it(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], command: str
+) -> None:
+    machine.without_lefthook()
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    assert f"turn on the git hooks in this clone: {command}" in flat(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    ("config", "line"),
+    [
+        ("lefthook.toml", 'run = "exit 0"'),
+        ("lefthook.json", '"run": "exit 0"'),
+        ("lefthook.yml", "run: exit 0"),
+    ],
+)
+def test_the_line_for_settings_without_a_run_is_in_the_configs_format(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], config: str, line: str
+) -> None:
+    texts = {
+        "lefthook.toml": "[pre-commit.commands.stack-intel-doc-impact]\nskip = true\n",
+        "lefthook.json": '{"pre-commit": {"commands": {"stack-intel-doc-impact": {"skip": true}}}}\n',
+        "lefthook.yml": "pre-commit:\n  commands:\n    stack-intel-doc-impact:\n",
+    }
+    repo = repo_with(tmp_path, {config: texts[config]})
+    assert init(repo) == 0
+    assert f"replaces it: {line}" in flat(capsys.readouterr().out)
+
+
+def test_a_later_runs_command_to_add_a_piece_keeps_what_was_skipped(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo, "--skip", "hooks") == 0
+    capsys.readouterr()
+    assert init(repo, "--skip", "ci") == 0
+    assert "uvx stack-intel@latest init --skip ci --add hooks" in flat(capsys.readouterr().out)
+
+
+def test_a_reason_that_says_to_run_init_again_keeps_what_was_skipped(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    own = '{"mcpServers": {"stack-intel": {"command": "stack-intel", "args": ["mcp"]}}}\n'
+    repo = repo_with(tmp_path, {".mcp.json": own})
+    assert init(repo, "--skip", "git-hooks,ci") == 0
+    assert "remove those and run init again with --skip git-hooks,ci." in flat(capsys.readouterr().out)
+
+
+def test_the_error_of_an_older_release_keeps_what_was_skipped(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".stack-intel/init.toml": 'version = "99.0.0"\n'})
+    assert init(repo, "--skip", "git-hooks") == 2
+    assert "Run uvx stack-intel@latest init --skip git-hooks instead." in capsys.readouterr().err

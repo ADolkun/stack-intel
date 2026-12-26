@@ -9,8 +9,15 @@ diagnostics and the wrappers ``init`` would propose. Both sides read the same cl
 ``[[frontend.clients]]``, else ``fetch``, an ``axios`` instance, and the clients and wrappers that base's ``init``
 finds. The corpus, the revisions and the clones are those of ``audit-verdicts.py``, beside this script.
 
-Exit status: 1 when a row was lost, a method became ``UNKNOWN`` or a diagnostic is new, 2 when a repository could
-not be scanned or the audit itself failed, 0 otherwise.
+Each revision scans a repository twice, in the order base, head, head, base, and every CPU time is kept: one time
+has measured half again over the next on the same code. A repository is slower when each of head's times is over each
+of base's by more than 1.2 times and 0.3 s, not slower when none is, and its time is not settled otherwise. The pass
+that proposes wrappers is not timed.
+
+Exit status, the first that applies: 3 when a file's analysis newly fails (``analysis_failed``) or head cannot scan
+a repository base scanned; 4 when a repository is slower; 1 when a row was lost, a method became ``UNKNOWN`` or a
+diagnostic is new; 2 when a repository could not be scanned, its time is not settled or the audit itself failed;
+0 otherwise.
 """
 
 from __future__ import annotations
@@ -46,6 +53,23 @@ def _load_verdicts() -> ModuleType:
 
 verdicts = _load_verdicts()
 
+SLOWER_RATIO = 1.2
+SLOWER_SECONDS = 0.3  # under this a ratio measures the interpreter's noise
+TIMINGS = 2  # of each side
+
+
+def over(before: float, after: float) -> bool:
+    return after > before * SLOWER_RATIO and after - before >= SLOWER_SECONDS
+
+
+def slower(before: Sequence[float], after: Sequence[float]) -> bool | None:
+    """Whether head's CPU times are over base's; None where the times do not say."""
+    if min(len(before), len(after)) < TIMINGS:
+        return None
+    if over(max(before), min(after)):
+        return True
+    return None if over(min(before), max(after)) else False
+
 
 class _Side(Protocol):
     """What this script reads of ``audit-verdicts.py``'s ``Side``, which no import statement can name."""
@@ -53,12 +77,35 @@ class _Side(Protocol):
     python: str
 
 
+# Preloaded into the helper. The helper kills its compiler and exits at once, which leaves the compiler's CPU time,
+# often more than the helper's own, to no process that waits for it. This holds the exit until the compiler is waited for.
+REAP = """\
+const { ChildProcess } = require("child_process");
+const live = new Set();
+const spawn = ChildProcess.prototype.spawn;
+ChildProcess.prototype.spawn = function (...args) {
+  const result = spawn.apply(this, args);
+  live.add(this);
+  this.once("exit", () => live.delete(this));
+  return result;
+};
+const exit = process.exit.bind(process);
+process.exit = (code) => {
+  if (live.size === 0) return exit(code);
+  for (const child of live) {
+    child.ref();
+    child.once("exit", () => live.size === 0 && exit(code));
+    child.kill("SIGKILL");
+  }
+};
+"""
+
 # Runs inside a revision's environment. The second argument is the clients to scan with, or null for base, which
 # chooses them for both sides.
 DRIVER = """\
-import dataclasses, json, sys, time
+import dataclasses, json, os, sys, tempfile
 from pathlib import Path
-from stack_intel import provision, route_map, shape_frontend
+from stack_intel import provision, route_map, shape_frontend, ts_bridge
 from stack_intel.config import ClientSpec, load_config, parse_config
 from stack_intel.repo_files import list_repo_files
 from stack_intel.repo_shape import Survey
@@ -72,6 +119,11 @@ config = load_config(repo).frontend if (repo / ".stack-intel/config.toml").is_fi
 default = sys.argv[3] if len(sys.argv) > 3 else '[frontend]\\nroot = "."\\n'
 frontend = config or parse_config(default).require_frontend()
 toolchain = provision.find_toolchain(repo, frontend_root=frontend.root)
+work = tempfile.TemporaryDirectory()
+reap = Path(work.name) / "reap.cjs"
+reap.write_text(REAP, encoding="utf-8")
+runtime_argv = ts_bridge.Toolchain.runtime_argv
+ts_bridge.Toolchain.runtime_argv = lambda self: [*runtime_argv(self), "-r", str(reap)]
 
 
 def scan(clients, propose=False):
@@ -110,9 +162,17 @@ else:
         )
         for w in wrappers
     ]))
-started = time.monotonic()
+
+
+def cpu():
+    # The children are the Node helper and, through REAP, its compiler: both are waited for when the scan returns.
+    times = os.times()
+    return times.user + times.system + times.children_user + times.children_system
+
+
+started = cpu()
 result = scan(clients)
-seconds = time.monotonic() - started
+seconds = cpu() - started
 
 
 def url(variant):
@@ -120,7 +180,7 @@ def url(variant):
 
 
 json.dump({
-    "seconds": round(seconds, 2),
+    "cpu_seconds": round(seconds, 2),
     "clients": [
         dataclasses.asdict(client) | ({"base_path": None} if client.base_path == UNSET else {}) for client in clients
     ],
@@ -157,6 +217,8 @@ class Comparison:
     gone: list[str] = field(default_factory=list)
     reworded: list[str] = field(default_factory=list)
     unproposed: list[str] = field(default_factory=list)
+    crashed: list[str] = field(default_factory=list)  # the new diagnostics that are analysis_failed
+    known: list[str] = field(default_factory=list)  # the changed methods that were UNKNOWN
 
     @property
     def regressed(self) -> bool:
@@ -204,8 +266,11 @@ def compare(base: dict[str, Any], head: dict[str, Any]) -> Comparison:
         out.changed.append(text)
         if after == "UNKNOWN":
             out.unknown.append(text)
+        if before == "UNKNOWN":
+            out.known.append(text)
     reworded, gone, new = _paired(diagnostics(base), diagnostics(head))
     out.new = [said(*item) for item in new]
+    out.crashed = [said(site, message) for site, message in new if site[2] == "analysis_failed"]
     out.gone = [said(*item) for item in gone]
     out.reworded = [f"{said(site, before)}\n      -> {after}" for site, before, after in reworded]
     out.unproposed = sorted((Counter(base["wrappers"]) - Counter(head["wrappers"])).elements())
@@ -216,6 +281,7 @@ SECTIONS = (
     ("rows lost", "lost"),
     ("rows gained", "gained"),
     ("methods changed", "changed"),
+    ("files newly failing analysis", "crashed"),
     ("new diagnostics", "new"),
     ("gone diagnostics", "gone"),
     ("reworded diagnostics", "reworded"),
@@ -239,8 +305,12 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
     for title, name in SECTIONS:
         found = [(r, item) for r, comparison in scanned for item in getattr(comparison, name)]
         lines += ["", f"{title}: {len(found)}", *(f"  {where(r)}  {item}" for r, item in found)]
-    lines += ["", "scan seconds, base -> head:"]
-    lines += (f"  {where(r)}  {r.runs['base']['seconds']} -> {r.runs['head']['seconds']}" for r, _ in scanned)
+
+    def times(r: RepoResult) -> str:
+        return " -> ".join(", ".join(map(str, r.runs[side]["cpu_seconds"])) for side in ("base", "head"))
+
+    lines += ["", "scan CPU seconds, base -> head:"]
+    lines += (f"  {where(r)}  {times(r)}" for r, _ in scanned)
     if failed:
         lines += ["", "could not scan:", *(f"  {r.entry.name}: {r.error}" for r in failed)]
 
@@ -254,7 +324,29 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
             for r, comparison in [*scanned, *((r, None) for r in failed)]
         ],
     }
-    status = 1 if any(c.regressed for _, c in scanned) else 2 if failed or not scanned else 0
+    crashed = sum(len(c.crashed) for _, c in scanned)
+    judged = [(r, slower(r.runs["base"]["cpu_seconds"], r.runs["head"]["cpu_seconds"])) for r, _ in scanned]
+    slow = [f"{where(r)} {times(r)}" for r, verdict in judged if verdict]
+    unsettled = [where(r) for r, verdict in judged if verdict is None]
+    changed = sum(len(c.lost) + len(c.unknown) + len(c.new) for _, c in scanned)
+    unscanned = len(failed) if results else 1
+    broke = [r.entry.name for r in failed if "base" in r.runs]
+    found = [
+        (3, broke, f"head could not scan what base scanned: {', '.join(broke)}"),
+        (3, crashed, f"analysis newly failed: {crashed}"),
+        (4, slow, f"slower: {'; '.join(slow)}"),
+        (1, changed, f"{changed} lost, UNKNOWN or newly diagnosed"),
+        (2, unscanned, f"{len(failed)} of {len(results)} repositories not scanned"),
+        (2, unsettled, f"CPU time not settled, scan again on an idle machine: {', '.join(unsettled)}"),
+    ]
+    failures = [(code, said) for code, count, said in found if count]
+    status = failures[0][0] if failures else 0
+    lines += ["", *([f"FAIL: {said}" for _, said in failures] or ["verdict: ok"])]
+    lines.append(
+        f"gain: {sum(len(c.gained) for _, c in scanned)} rows gained, {sum(len(c.lost) for _, c in scanned)} lost, "
+        f"{sum(len(c.known) for _, c in scanned)} methods became known, "
+        f"in {sum(bool(c.gained or c.known) for _, c in scanned)} of {len(scanned)} repositories"
+    )
     return payload, "\n".join(lines), status
 
 
@@ -263,8 +355,26 @@ def run_side(
 ) -> dict[str, Any]:
     """``default``: the config of a repository that has none, when ``[frontend] root = "."`` will not do."""
     # -I keeps the clone (the working directory) off sys.path.
-    argv = [side.python, "-I", "-c", DRIVER, clone, json.dumps(clients), *([default] if default else [])]
+    argv = [
+        side.python,
+        "-I",
+        "-c",
+        f"REAP = {REAP!r}\n{DRIVER}",
+        clone,
+        json.dumps(clients),
+        *([default] if default else []),
+    ]
     return json.loads(verdicts.run_command(argv, cwd=clone))
+
+
+def _time_again(result: RepoResult, base: _Side, head: _Side, clone: Path) -> None:
+    """The second time of each side, head's first, so that neither side always runs after the other."""
+    clients = result.runs["base"]["clients"]
+    try:
+        for name, side in (("head", head), ("base", base)):
+            result.runs[name]["cpu_seconds"].append(run_side(side, clone, clients)["cpu_seconds"])
+    except verdicts.AuditError as exc:
+        print(f"audit-routes: {result.entry.name} was not timed again: {exc}", file=sys.stderr)
 
 
 def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
@@ -272,8 +382,10 @@ def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
     try:
         clone, result.commit = verdicts.prepare_clone(entry, work / "repos")
         base, head = sides
-        result.runs["base"] = run_side(base, clone, None)
-        result.runs["head"] = run_side(head, clone, result.runs["base"]["clients"])
+        for name, side in (("base", base), ("head", head)):
+            run = run_side(side, clone, result.runs["base"]["clients"] if name == "head" else None)
+            result.runs[name] = run | {"cpu_seconds": [run["cpu_seconds"]]}
+        _time_again(result, base, head, clone)
     except verdicts.AuditError as exc:
         result.error = str(exc)
     except Exception as exc:  # noqa: BLE001 -- one repository's failure is its result; the others still run
@@ -297,7 +409,7 @@ def _audit(argv: Sequence[str] | None) -> int:
     parser.add_argument(
         "--work", type=Path, default=verdicts.DEFAULT_WORK, help=f"clones (default: {verdicts.DEFAULT_WORK})"
     )
-    parser.add_argument("--jobs", type=int, default=4, help="repositories scanned at once (default: 4)")
+    parser.add_argument("--jobs", type=int, default=1, help="repositories scanned at once (default: 1)")
     parser.add_argument("--json", type=Path, help="write the full comparison here")
     args = parser.parse_args(argv)
 

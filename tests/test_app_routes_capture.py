@@ -33,6 +33,7 @@ from fixture_repo import hermetic_git
 
 from stack_intel import (
     app_routes,
+    capture,
     cli,
     library_capture,
     repo_init,
@@ -724,6 +725,119 @@ def test_check_and_if_stale_say_what_changed(repo: Path) -> None:
     code, _, err = run_capture(repo, "--if-stale")
     assert code == 0
     assert "the capture env APP_OFFLINE changed; the names in shared/plugins/ changed (+b.py)); starting the app" in err
+
+
+STDLIB_SERVER = """\
+import uuid
+
+import fakehost
+
+from pkg.api import router
+
+
+def create_app():
+    app = fakehost.AppHost([router]).build_app()
+    app.add_api_route("/id", uuid.uuid4)
+    return app
+"""
+
+
+def test_a_standard_library_endpoint_is_recorded_without_a_path_of_this_machine(repo: Path) -> None:
+    write(repo, "backend/pkg/server.py", STDLIB_SERVER)
+    code, out, err = run_capture(repo)
+    assert code == 0, err
+    assert out == f"capture: wrote {CAPTURE_FILE}: 5 routes (3 with a handler outside the repository)\n"
+    route = captured(repo)["routes"][-1]
+    assert (route["handler"], route["file"], route["line"]) == ("uuid:uuid4", None, None)
+    assert sysconfig.get_paths()["stdlib"] not in (repo / CAPTURE_FILE).read_text(encoding="utf-8")
+
+
+OUTSIDE_SERVER = """\
+import functools
+import operator
+import uuid
+
+import fakehost
+
+from pkg.api import router
+
+
+def create_app():
+    app = fakehost.AppHost([router]).build_app()
+    for place, register in (("api", app.add_api_route), ("plain", app.add_route)):
+        register(f"/{place}/stdlib", uuid.uuid4)
+        register(f"/{place}/stdlib-partial", functools.partial(uuid.uuid5, uuid.NAMESPACE_URL))
+        register(f"/{place}/installed", fakehost.list_jobs)
+    # Starlette takes these for ASGI applications in ``add_route``.
+    app.add_api_route("/api/stdlib-class", uuid.UUID)
+    app.add_api_route("/api/c-object", operator.methodcaller("x"))
+    return app
+"""
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("linked", "environment_linked"),
+    [(False, False), (True, False), (True, True)],
+    ids=["copied", "symlinked", "symlinked-in-a-linked-environment"],
+)
+def test_a_handler_outside_the_repository_is_recorded_without_a_path_however_it_is_registered(
+    repo: Path, own_python: Path, tmp_path: Path, linked: bool, environment_linked: bool
+) -> None:
+    if environment_linked:
+        (tmp_path / "env-link").symlink_to(own_python.parents[1])
+        PYTHON[-1] = tmp_path / "env-link" / "bin" / "python"
+    module = site_of(own_python) / "fakehost" / "__init__.py"
+    module.unlink()
+    if linked:
+        store = tmp_path / "store" / "__init__.py"
+        store.parent.mkdir()
+        store.write_text(FAKEHOST, encoding="utf-8")
+        module.symlink_to(store)
+    else:
+        module.write_text(FAKEHOST, encoding="utf-8")
+    write(repo, "backend/pkg/server.py", OUTSIDE_SERVER)
+    capture_and_commit(repo)
+    routes = {r["path"]: r for r in captured(repo)["routes"]}
+    both = [f"/{place}/{name}" for place in ("api", "plain") for name in ("stdlib", "stdlib-partial", "installed")]
+    for path in [*both, "/api/stdlib-class", "/api/c-object"]:
+        route = routes[path]
+        assert (route["file"], route["line"]) == (None, None), route
+        assert ("library" in route) == path.endswith("/installed"), route
+    assert run_capture(repo, "--check")[0] == 0
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    ["/elsewhere/lib/python3.14/uuid.py", "backend/.venv/lib/python3.14/site-packages/metrics/__init__.py"],
+    ids=["absolute", "site-packages"],
+)
+def test_check_says_how_to_replace_a_table_that_holds_a_path_of_an_environment(repo: Path, recorded: str) -> None:
+    write(repo, "backend/pkg/server.py", STDLIB_SERVER)
+    capture_and_commit(repo)
+    old = library_capture.read(repo / CAPTURE_FILE)
+    old["app_routes"]["routes"][-1].update(file=recorded, line=774)
+    write(repo, CAPTURE_FILE, library_capture.dumps(old))
+    code, out, err = run_capture(repo, "--check")
+    assert code == 1, err
+    assert out.lstrip().startswith("the committed table records")
+    assert "route GET /id: changed" in out
+    assert "run stack-intel capture and commit it" in out
+
+
+@pytest.mark.parametrize(
+    ("file", "recorded"),
+    [
+        ("backend/pkg/api.py", "backend/pkg/api.py"),
+        (".python/lib/python3.14/uuid.py", None),
+        ("/opt/python/lib/python3.14/uuid.py", None),
+    ],
+    ids=["listed", "an interpreter inside the repository", "outside it"],
+)
+def test_a_route_records_a_file_only_when_git_lists_it(file: str, recorded: str | None) -> None:
+    row = {"path": "/id", "handler_id": "uuid:uuid4", "handler": "uuid4", "file": file, "line": 3}
+    route = capture._app_route(row, "GET", frozenset({"backend/pkg/api.py"}))
+    assert (route["file"], route["line"]) == (recorded, recorded and 3)
 
 
 def test_check_detects_a_route_change(repo: Path) -> None:
