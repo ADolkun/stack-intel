@@ -24,7 +24,8 @@ leaves open. A call that had no route at the base already is silent.
 
 The base is analysed only when the change could matter and a call at the work
 tree may have lost its route. Its files are written to a scratch repository;
-installed packages are the work tree's, and submodules are not in it.
+installed packages are the work tree's, and submodules are not in it. For a project in a subfolder of its git
+repository, a call about to be ``new`` is judged again against a copy of the whole repository.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
 ``--base`` revision cannot be read, the analysis failed, or the app or the frontend
@@ -67,6 +68,7 @@ EXIT_BROKEN = 1
 EXIT_USAGE = 2
 SCHEMA_VERSION = 1
 _READ_AT_BASE = (*TS_SUFFIXES, ".json")
+_BATCH = 5000
 _UNREAD_CALLS = frozenset({"unparsed_frontend_callsite", "unresolved_frontend_path"})
 _CONDITIONAL = ("conditional", "deferred")
 _FILE_ROUTE_DIRS = frozenset({"app", "pages", "routes", "server"})
@@ -864,7 +866,9 @@ def _base_of(
             if lacking := _write_around(repo_top, base, prefix, top, directories):
                 return lacking
         if scan is None:
-            made = _whole_copy(runtime, config, root, written)
+            # A kept scan of the whole repository's copy may be another work tree's, with other packages installed.
+            store = fact_store.NO_STORE if prefix else fact_store.shared(repo_root)
+            made = _whole_copy(runtime, config, root, written, store)
             if isinstance(made, str):
                 return made
             result = made
@@ -890,7 +894,10 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     if listed is None:
         return "git could not list the files around the project"
     wanted = [path for path in listed if path.endswith(_READ_AT_BASE) and not path.startswith(f"{prefix}/")]
-    contents = git_history.blob_contents(repo_top, base, wanted)
+    contents: dict[str, bytes] = {}
+    # git's time limit is for each call, and there may be very many files.
+    for start in range(0, len(wanted), _BATCH):
+        contents |= git_history.blob_contents(repo_top, base, wanted[start : start + _BATCH])
     if len(contents) != len(wanted):
         return f"{len(wanted) - len(contents)} of the files around the project could not be read"
     for path, data in contents.items():
@@ -899,7 +906,9 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     return None
 
 
-def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str]) -> RoutesResult | str:
+def _whole_copy(
+    runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str], store: fact_store.FactStore
+) -> RoutesResult | str:
     """The routes of the base copy at ``root``, both sides read there."""
     repo_root, backend, frontend = runtime.repo_root, config.backend, config.frontend
     assert backend is not None
@@ -916,7 +925,7 @@ def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: S
     captured = backend.source == "capture"
     if captured and backend.capture is not None:
         link_interpreter(repo_root, root, backend.capture.python)
-    toolchain, store = runtime.toolchain(), fact_store.shared(repo_root)
+    toolchain = runtime.toolchain()
     with ThreadPoolExecutor(max_workers=1) as pool:
         scan = pool.submit(route_map.scan_frontend, root, frontend, toolchain, store=store)
         model = (

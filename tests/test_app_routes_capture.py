@@ -945,14 +945,22 @@ def captured_then_cloned_check(repo: Path, tmp_path: Path) -> None:
     assert route_verdicts(clean)["GET /api/items"][0] == "ok"
 
 
-@pytest.mark.parametrize("command", ["doc-check", "route-check"])
+@pytest.mark.parametrize(("command", "at"), [("doc-check", "."), ("route-check", "."), ("route-check", "apps/one")])
 def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
     repo: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     typescript_toolchain: ts_bridge.Toolchain,
     command: str,
+    at: str,
 ) -> None:
+    top = repo
+    if at != ".":
+        repo = top / at
+        repo.mkdir(parents=True)
+        for name in (".gitignore", ".stack-intel", "backend", "docs"):
+            (top / name).rename(repo / name)
+        test_verify.git(top, "add", "-A")
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
     # A template directory of hooks alone, which a clone takes no `info/` from.
     (tmp_path / "template" / "hooks").mkdir(parents=True)
@@ -966,7 +974,7 @@ def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
     test_verify.git(repo, "commit", "-q", "-m", "routes")
     if command == "route-check":
         origin = tmp_path / "origin.git"
-        test_verify.git(repo, "clone", "-q", "--bare", str(repo), str(origin))
+        test_verify.git(repo, "clone", "-q", "--bare", str(top), str(origin))
         test_verify.git(repo, "remote", "add", "origin", str(origin))
         test_verify.git(repo, "fetch", "-q", "origin")
         write(repo, "web/api.ts", 'export const items = () => fetch("/api/gone");\n')
