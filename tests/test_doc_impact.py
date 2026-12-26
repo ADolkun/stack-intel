@@ -323,6 +323,111 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+def test_a_new_name_written_into_the_doc_by_the_change_is_not_listed(repo: Path, run: Run) -> None:
+    for rel in ("backend/svc/models.py", "docs/api.md"):
+        path = repo / rel
+        path.write_text(path.read_text(encoding="utf-8").replace("render_page", "render_front_page"), encoding="utf-8")
+    code, out, _ = run()
+    assert (code, _lines(out)) == (0, [])
+
+
+def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) -> None:
+    _put(repo, "docs/other.md", "# Other\n\nCall `render_list()`.\n")
+    _commit(repo, "ahead of the code")
+    _put(repo, "backend/svc/models.py", MODELS + "\n\ndef render_list():\n    return 1\n")
+    _, out, _ = run()
+    assert _lines(out) == ["docs/other.md:3: changed: `render_list()` (added in backend/svc/models.py:18)"]
+
+
+def test_a_mention_moved_to_a_new_doc_is_listed_when_what_it_names_changed(repo: Path, run: Run) -> None:
+    moved = "Call `render_page()` with a.\n"
+    _put(repo, "docs/other.md", "# Other\n\n" + moved)
+    _commit(repo, "a sentence")
+    _put(repo, "docs/other.md", "# Other\n")
+    _put(repo, "docs/new.md", "# New\n\n" + moved)
+    _git(repo, "add", "-A")
+    _put(repo, "backend/svc/models.py", MODELS.replace("def render_page():", "def render_page(force=False):"))
+    _, out, _ = run()
+    assert [line for line in _lines(out) if line.startswith("docs/new.md:")] == [
+        "docs/new.md:3: changed: `render_page()` (signature changed in backend/svc/models.py:14)"
+    ]
+
+
+LIST_ROUTE = """
+
+@app.get("/api/reports")
+def reports():
+    return []
+"""
+
+
+DECLARED = '@app.get("/api/reports")\ndef reports():'
+POSTED = '\n\n@app.post("/api/reports")\ndef add_report():\n    return 1\n'
+TWO_HANDLERS = LIST_ROUTE + POSTED
+GET_RENAMED = LIST_ROUTE.replace("def reports():", "def list_reports():")
+POST_CHANGED = POSTED.replace("def add_report():", "def add_report(day: str):")
+BARE = "The list is at `/api/reports`."
+SENT = "Send `POST /api/reports`."
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "mention", "cause"),
+    [
+        (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/all"'), BARE, "route declaration changed"),
+        (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/{day}"'), BARE, "route declaration changed"),
+        (LIST_ROUTE, GET_RENAMED, BARE, None),
+        (LIST_ROUTE, LIST_ROUTE.replace("def reports():", "def list_reports(day: str):"), BARE, "signature changed"),
+        (
+            LIST_ROUTE,
+            LIST_ROUTE.replace(DECLARED, '@app.post("/api/reports")\ndef send_reports():'),
+            BARE,
+            "route method changed from GET to POST",
+        ),
+        (LIST_ROUTE, TWO_HANDLERS, BARE, "added"),
+        (LIST_ROUTE, GET_RENAMED + POSTED, BARE, "added"),
+        (LIST_ROUTE, GET_RENAMED + POSTED, SENT, "added"),
+        (TWO_HANDLERS, GET_RENAMED + POST_CHANGED, BARE, "signature changed"),
+        (TWO_HANDLERS, GET_RENAMED + POST_CHANGED.replace("add_report", "send"), SENT, "signature changed"),
+    ],
+    ids=[
+        "moved deeper",
+        "given a parameter",
+        "renamed",
+        "renamed with a parameter",
+        "renamed to post",
+        "post beside",
+        "renamed, post beside, bare",
+        "renamed, post beside, post",
+        "renamed beside a changed post",
+        "both renamed, post changed",
+    ],
+)
+def test_a_route_mention_is_listed_when_the_route_it_named_changed(
+    repo: Path, run: Run, before: str, after: str, mention: str, cause: str | None
+) -> None:
+    _put(repo, "backend/svc/main.py", MAIN + before)
+    _put(repo, "docs/api.md", f"# API\n\n{mention}\n")
+    _commit(repo, "a list")
+    _put(repo, "backend/svc/main.py", MAIN + after)
+    _, out, _ = run()
+    named = mention.split("`")[1]
+    listed = [f"docs/api.md:3: changed: {named} ({cause} in backend/svc/main.py)"]
+    assert [re.sub(r"(main\.py):\d+", r"\1", line) for line in _lines(out)] == (listed if cause else [])
+
+
+@pytest.mark.parametrize(
+    "after",
+    [MAIN.replace("printers/{id}/test", "printers/{id}/probe"), MAIN.replace("app.post", "app.put")],
+    ids=["path", "method"],
+)
+def test_a_route_prefix_is_not_listed_for_a_change_under_it(repo: Path, run: Run, after: str) -> None:
+    _put(repo, "docs/api.md", "# API\n\nThe browser talks to the server under `/api/printers`.\n")
+    _commit(repo, "prefix")
+    _put(repo, "backend/svc/main.py", after)
+    _, out, _ = run()
+    assert _lines(out) == []
+
+
 @pytest.mark.parametrize("committed", [False, True])
 @pytest.mark.parametrize(
     ("file", "source", "name"),
