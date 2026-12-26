@@ -1844,6 +1844,22 @@ def test_two_inner_functions_of_one_name_are_reported(
     assert [(p[0], p[2]) for p in a.problems()] == ([] if line is None else [("unresolved_dependency", line)])
 
 
+@pytest.mark.parametrize("decorator", ["", "@classmethod\n    ", "@staticmethod\n    "])
+def test_an_instance_reads_every_parameter_of_its_call_but_the_bound_one(
+    analyze: Callable[[Mapping[str, str]], Analysis], decorator: str
+) -> None:
+    first = "" if "static" in decorator else "self, "
+    source = (
+        "from fastapi import Depends\n"
+        + _TWICE
+        + f"class C:\n    {decorator}def __call__({first}db=Depends(get_db)):\n        pass\n"
+        + "def f(k=Depends(C())):\n    pass\n"
+    )
+    a = analyze({"pkg/a.py": source})
+    (use,) = a.params("pkg.a", "f")
+    assert [sub.target.id for sub in a.resolver.sub_deps(use.target)] == ["pkg.a:get_db"]
+
+
 def test_a_route_decorated_in_each_branch_is_not_in_doubt(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     source = (
         "from fastapi import Depends\n"

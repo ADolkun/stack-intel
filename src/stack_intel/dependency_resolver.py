@@ -1051,7 +1051,8 @@ class DependencyResolver:
             if isinstance(target.cls.node, ast.ClassDef):
                 self._check_branches(target.cls.module, target.cls.node, instance=True)
             dep = self._target(target.cls.module, target.cls.qualname, "instance", target.cls.node, bound=True)
-            params = (_Params(call_member.module, call_member.node, skip_first=True),)
+            static = "staticmethod" in _decorator_names(call_member.node)
+            params = (_Params(call_member.module, call_member.node, skip_first=not static),)
             node = target.call.node
             display = call_display(dep.name, node) if isinstance(node, ast.Call) else dep.name
             return self._register(dep, params), display
