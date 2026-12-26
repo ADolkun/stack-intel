@@ -29,7 +29,9 @@ _PATH = re.compile(r"(?<![\w./~$@+\\{}<>-])[\w./~$@+\\{}<>-]*\.py(?![\w-]|\.\w)"
 # `main:main` is also what git pushes.
 _GIT = re.compile(r"\bgit\b")
 # `app:app` is also a user and group, the usual owner of a container's files.
-_ACCOUNT = re.compile(r"""(?:\b(?:chown|gosu|su-exec)(?:[\s"',]+-\S+)*|\bUSER|--chown|--user|\buser:)[\s"',=]*$""")
+_ACCOUNT = re.compile(
+    r"""(?:\b(?:chown|gosu|su-exec)(?:[\s"',]+-[^\s"',]+)*|\bUSER|--chown|--user|\buser:)[\s"',=]*$"""
+)
 # One word after `-m`, as in `pytest -m api`, is a module only for a Python that runs it.
 _PYTHON = r"""(?:\bpython[\d.]*|\buv[\s"',]+run)(?:[\s"',]+-[A-Za-ln-z]+)*[\s"',]+"""
 _MODULE_START = r"(?<![\w./-])"
