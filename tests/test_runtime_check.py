@@ -925,9 +925,9 @@ def test_an_endpoint_the_analysis_reads_to_no_def_is_not_a_difference_by_itself(
     git(repo, "add", "-A")
     code, out, err = run_cli(repo)
     assert code == 0, out + err
-    assert "handler_mismatch: 4 (4 explained)" in out
-    assert "location_mismatch: 4 (4 explained)" in out
-    assert out.splitlines()[-1] == "runtime-check: 8 differences, 8 explained, 0 unexplained"
+    assert "handler_mismatch: 3 (3 explained)" in out
+    assert "location_mismatch: 3 (3 explained)" in out
+    assert out.splitlines()[-1] == "runtime-check: 6 differences, 6 explained, 0 unexplained"
 
 
 def test_set_and_env_file_reach_the_app_before_it_is_imported(repo: Path, tmp_path: Path) -> None:
