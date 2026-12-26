@@ -1198,6 +1198,7 @@ def test_route_in_fence_line(tmp_path: Path) -> None:
         ("`HEAD /health`", [("HEAD /health", "HEAD", "ok")]),
         ("You get /health in prose, and post /x too.", []),
         ("The WS / SS teams agreed, and WebSocket / REST too.", []),
+        ("Both roots: GET / POST /", [("GET /", "GET", "missing"), ("POST /", "POST", "missing")]),
         ("Routes: GET / POST /items", [("GET /", "GET", "missing"), ("POST /items", "POST", "missing")]),
         ("**WS /** **GET /health**", [("GET /health", "GET", "ok"), ("WS /", "WS", "missing")]),
         ("A GET / POST pair, or HEAD / OPTIONS.", []),

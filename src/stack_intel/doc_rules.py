@@ -328,7 +328,7 @@ _R1_RE = re.compile(rf"(?<![\w/.-])({_METHOD_ALT})[ \t]+((?:\.\.\.|…)?/[^\s`'\
 # words there ("Cloud Trace / Logging") would read as routes.
 _R1_CODE_RE = re.compile(_R1_RE.pattern, re.IGNORECASE)
 # Not before a path of its own: `GET / POST /items` lists two routes.
-_NO_PATH_NEXT = r"(?![\w/]|[ \t]+(?:\.\.\.|…)?/\S)"
+_NO_PATH_NEXT = r"(?![\w/]|[ \t]+(?:\.\.\.|…)?/(?:\S|\s*\Z))"
 _NEXT_METHOD_RE = re.compile(rf"[ \t]+({_METHOD_ALT}){_NO_PATH_NEXT}")
 _NEXT_ACRONYM_RE = re.compile(rf"[ \t]+[A-Z]{{2,}}{_NO_PATH_NEXT}")
 _ROUTE_TEXT_RE = re.compile(r"(?:([A-Za-z]+)\s+)?(/\S*)")
