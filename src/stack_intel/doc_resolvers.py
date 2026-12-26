@@ -144,6 +144,7 @@ from stack_intel.doc_rules import (
 )
 from stack_intel.doc_sites import STARLIGHT_ANCHORS, Site, SiteHit
 from stack_intel.doc_universe import PlainWords
+from stack_intel.file_reads import read_regular_file
 from stack_intel.git_history import repository_slug
 from stack_intel.go_modules import BUILT_IN_TOOLS, GoProject, GoReader
 from stack_intel.just_recipes import JUSTFILE_LOWER_NAMES, JustProject, JustReader, Step
@@ -817,9 +818,24 @@ def _repo_path(path: str) -> str | None:
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
 
 
-def link_target(doc: str, path_part: str, exists: Callable[[str], bool]) -> str | None:
+def _tracked_text(repo: RepoFiles) -> Callable[[str], str | None]:
+    def read(rel: str) -> str | None:
+        if rel not in repo.files:
+            return None
+        try:
+            return read_regular_file(repo.repo_root / rel, repo.repo_root).decode("utf-8", "replace")
+        except OSError:
+            return None
+
+    return read
+
+
+def link_target(
+    doc: str, path_part: str, exists: Callable[[str], bool], read: Callable[[str], str | None]
+) -> str | None:
     """The repository path a link in ``doc`` reaches: ``""`` the root, None when it escapes it, or starts
-    with a folder the agent fills in that cannot be told. ``exists``: whether the tree holds a path.
+    with a folder the agent fills in that cannot be told. ``exists``: whether the tree holds a path; ``read``:
+    the text of a file it holds, None for any other path.
     """
     if (variable := _AGENT_FOLDER.match(path_part)) is None:
         base = "" if path_part.startswith("/") else posixpath.dirname(doc)
@@ -829,7 +845,7 @@ def link_target(doc: str, path_part: str, exists: Callable[[str], bool]) -> str 
         if variable[1] == "CLAUDE_SKILL_DIR":
             found = posixpath.dirname(doc) if skill else None
         else:
-            found = _plugin_root(doc, exists)
+            found = _plugin_root(doc, exists, read)
             if found is not None and not skill:
                 below = posixpath.relpath(doc, found or ".").split("/")[0]
                 found = found if below in ("commands", "agents") else None
@@ -839,18 +855,55 @@ def link_target(doc: str, path_part: str, exists: Callable[[str], bool]) -> str 
     return _repo_path(posixpath.join(base, path_part.lstrip("/")))
 
 
-def _plugin_root(doc: str, exists: Callable[[str], bool]) -> str | None:
-    """The nearest folder above ``doc`` with a plugin manifest; None past a folder laid out as a plugin
-    without one, which may be the plugin's own, or a project's ``.claude``.
+def _plugin_root(doc: str, exists: Callable[[str], bool], read: Callable[[str], str | None]) -> str | None:
+    """The nearest folder above ``doc`` with a plugin manifest or that a marketplace lists as a plugin's; None
+    past a folder laid out as a plugin without either, which may be the plugin's own, or a project's ``.claude``.
     """
     folder = posixpath.dirname(doc)
     # A skill's own folder may hold `agents/` or `hooks/` without being laid out as a plugin.
     own = folder if posixpath.basename(doc) == "SKILL.md" else None
-    while not exists(posixpath.join(folder, ".claude-plugin/plugin.json")):
+    while not (exists(posixpath.join(folder, ".claude-plugin/plugin.json")) or _listed_plugin(folder, read)):
         if not folder or (folder != own and any(exists(posixpath.join(folder, part)) for part in _PLUGIN_PARTS)):
             return None
         folder = posixpath.dirname(folder)
     return folder
+
+
+def _listed_plugin(folder: str, read: Callable[[str], str | None]) -> bool:
+    """Whether a ``.claude-plugin/marketplace.json`` at or above ``folder`` gives it as a plugin's source."""
+    root = folder
+    while True:
+        text = read(posixpath.join(root, ".claude-plugin/marketplace.json"))
+        if text is not None and posixpath.relpath(folder or ".", root or ".") in _plugin_sources(text):
+            return True
+        if not root:
+            return False
+        root = posixpath.dirname(root)
+
+
+@functools.lru_cache(maxsize=16)
+def _plugin_sources(text: str) -> frozenset[str]:
+    """The folders a marketplace gives its plugins by path, from its own root: ``./folder``, ``.``, or a bare
+    name under ``metadata.pluginRoot``.
+    """
+    try:
+        data = json.loads(text)
+    except ValueError, RecursionError:
+        return frozenset()
+    if not isinstance(data, dict) or not isinstance(plugins := data.get("plugins"), list):
+        return frozenset()
+    metadata = data.get("metadata")
+    under = metadata.get("pluginRoot") if isinstance(metadata, dict) else None
+    folders = set()
+    for plugin in plugins:
+        source = plugin.get("source") if isinstance(plugin, dict) else None
+        if not isinstance(source, str):
+            continue
+        if source == "." or source.startswith("./"):
+            folders.add(posixpath.normpath(source))
+        elif "/" not in source and isinstance(under, str):
+            folders.add(posixpath.normpath(posixpath.join(under, source)))
+    return frozenset(folders)
 
 
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
@@ -883,7 +936,9 @@ class LinkResolver:
         """The repository path a link reaches; ``""`` is the repository root
         (``/``, or ``../`` from a top-level directory), None when it escapes.
         """
-        return link_target(doc, path_part, lambda rel: rel in self.ctx.repo.files or self._is_dir(rel))
+        return link_target(
+            doc, path_part, lambda rel: rel in self.ctx.repo.files or self._is_dir(rel), _tracked_text(self.ctx.repo)
+        )
 
     def _is_dir(self, target: str) -> bool:
         return target == "" or target in self.ctx.repo.dirs
@@ -2084,8 +2139,12 @@ def _no_detail(_rows: Sequence[RouteRow]) -> None:
     return None
 
 
+# The detail of a mention that is only the start of routes, which `doc-impact` reads.
+START_OF_ROUTE = "the start of a live route"
+
+
 def _start_of_route(_rows: Sequence[RouteRow]) -> str:
-    return "the start of a live route"
+    return START_OF_ROUTE
 
 
 def _fits_by_word(rows: Sequence[RouteRow]) -> str:
@@ -3056,7 +3115,12 @@ class SymbolResolver:
                 return served
             found = self._scope_pages.get(_page_stem(path.strip("/")), ())
             return list(found) if len(found) == 1 else []
-        target = link_target(doc, path, lambda rel: rel in self.ctx.repo.files or rel in self.ctx.repo.dirs)
+        target = link_target(
+            doc,
+            path,
+            lambda rel: rel in self.ctx.repo.files or rel in self.ctx.repo.dirs,
+            _tracked_text(self.ctx.repo),
+        )
         if not target:
             return self._site_page(doc, path)
         files = self.ctx.repo.files

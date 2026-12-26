@@ -5128,3 +5128,47 @@ def test_a_link_through_a_folder_the_agent_fills_in(tmp_path: Path, doc: str, hr
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
     report = build(tmp_path, files | {doc: f"[x]({href})\n"}, cfg=config)
     assert [r.status for r in report.references() if r.kind == "link"] == [status]
+
+
+_LISTED = {"name": "m", "plugins": [{"name": "n", "source": "./plugins/n"}]}
+
+
+@pytest.mark.parametrize(
+    ("marketplace", "doc", "href", "status"),
+    [
+        pytest.param(_LISTED, "plugins/n/SKILL.md", "scripts/n.sh", "ok", id="listed"),
+        pytest.param(_LISTED, "plugins/n/SKILL.md", "gone.sh", "missing", id="listed-gone"),
+        pytest.param(_LISTED, "plugins/n/commands/c.md", "scripts/n.sh", "ok", id="listed-command"),
+        pytest.param(
+            {"metadata": {"pluginRoot": "./plugins"}, "plugins": [{"source": "n"}]},
+            "plugins/n/SKILL.md",
+            "scripts/n.sh",
+            "ok",
+            id="bare-name",
+        ),
+        pytest.param({"plugins": [{"source": "./other"}]}, "plugins/n/SKILL.md", "outer.sh", "ok", id="not-listed"),
+        pytest.param({"plugins": [{"source": "n"}]}, "plugins/n/SKILL.md", "outer.sh", "ok", id="bare-without-root"),
+        pytest.param(
+            {"plugins": [{"source": {"source": "github", "repo": "a/n"}}]},
+            "plugins/n/SKILL.md",
+            "outer.sh",
+            "ok",
+            id="from-elsewhere",
+        ),
+        pytest.param("{", "plugins/n/SKILL.md", "outer.sh", "ok", id="unreadable"),
+        pytest.param({"plugins": {"source": "./plugins/n"}}, "plugins/n/SKILL.md", "outer.sh", "ok", id="not-a-list"),
+    ],
+)
+def test_a_plugin_only_a_marketplace_declares_is_read_from_its_source(
+    tmp_path: Path, marketplace: object, doc: str, href: str, status: str
+) -> None:
+    files = {
+        ".claude-plugin/plugin.json": '{"name": "outer"}\n',
+        ".claude-plugin/marketplace.json": marketplace if isinstance(marketplace, str) else json.dumps(marketplace),
+        "outer.sh": "true\n",
+        "plugins/n/scripts/n.sh": "true\n",
+        doc: "[x](${CLAUDE_PLUGIN_ROOT}/" + href + ")\n",
+    }
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
+    report = build(tmp_path, files, cfg=config)
+    assert [r.status for r in report.references() if r.kind == "link"] == [status]

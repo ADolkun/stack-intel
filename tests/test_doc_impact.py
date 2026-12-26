@@ -33,6 +33,7 @@ from stack_intel import (
 )
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import BackendConfig, load_config
+from stack_intel.doc_refs import Loaded
 
 CONFIG = """\
 [backend]
@@ -129,12 +130,13 @@ def _on_lines(entry: Any, lines: Sequence[range]) -> Any:
     return dataclasses.replace(entry, references=held)
 
 
-def _without_routes(entry: Any) -> Any:
-    """``entry`` with the references a report without ``route_refs`` holds of it: all but those reading the routes."""
+def _as_wanted(entry: Any, wanted: Loaded) -> Any:
+    """``entry`` with the references a report of ``wanted`` holds of it."""
     held = tuple(
         ref
         for ref in entry.references
-        if ref.kind != "route" and not (ref.kind == "region" and ref.text.startswith("routes "))
+        if (wanted.routes or (ref.kind != "route" and not (ref.kind == "region" and ref.text.startswith("routes "))))
+        and (wanted.symbols or ref.kind not in ("symbol", "file_claim"))
     )
     return dataclasses.replace(entry, references=held)
 
@@ -158,17 +160,17 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         *,
         lines: Lines | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
-        result = scoped(self, docs, lines=lines, symbols=symbols, route_refs=route_refs)
+        result = scoped(self, docs, lines=lines, symbols=symbols, wanted=wanted)
         whole = self.runtime.get_doc_report(hints=False)
         assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
         expected = {doc: whole.report.docs.get(doc) for doc in docs}
         if lines is not None:
             expected = {doc: entry and _on_lines(entry, lines.get(doc, ())) for doc, entry in expected.items()}
             assert result.report.config_findings == ()
-        if not route_refs:
-            expected = {doc: entry and _without_routes(entry) for doc, entry in expected.items()}
+        if wanted is not None:
+            expected = {doc: entry and _as_wanted(entry, wanted) for doc, entry in expected.items()}
         assert {doc: result.report.docs.get(doc) for doc in docs} == expected
         assert result.report.config == whole.report.config
         if symbols:
@@ -183,7 +185,7 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         *,
         lines: Lines | None = None,
         symbols: bool = False,
-        route_refs: bool = True,
+        wanted: Loaded | None = None,
     ) -> DocReportResult:
         return self.runtime.get_doc_report()
 
@@ -321,6 +323,111 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     code, out, _ = run()
     assert code == 0
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
+
+
+def test_a_new_name_written_into_the_doc_by_the_change_is_not_listed(repo: Path, run: Run) -> None:
+    for rel in ("backend/svc/models.py", "docs/api.md"):
+        path = repo / rel
+        path.write_text(path.read_text(encoding="utf-8").replace("render_page", "render_front_page"), encoding="utf-8")
+    code, out, _ = run()
+    assert (code, _lines(out)) == (0, [])
+
+
+def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) -> None:
+    _put(repo, "docs/other.md", "# Other\n\nCall `render_list()`.\n")
+    _commit(repo, "ahead of the code")
+    _put(repo, "backend/svc/models.py", MODELS + "\n\ndef render_list():\n    return 1\n")
+    _, out, _ = run()
+    assert _lines(out) == ["docs/other.md:3: changed: `render_list()` (added in backend/svc/models.py:18)"]
+
+
+def test_a_mention_moved_to_a_new_doc_is_listed_when_what_it_names_changed(repo: Path, run: Run) -> None:
+    moved = "Call `render_page()` with a.\n"
+    _put(repo, "docs/other.md", "# Other\n\n" + moved)
+    _commit(repo, "a sentence")
+    _put(repo, "docs/other.md", "# Other\n")
+    _put(repo, "docs/new.md", "# New\n\n" + moved)
+    _git(repo, "add", "-A")
+    _put(repo, "backend/svc/models.py", MODELS.replace("def render_page():", "def render_page(force=False):"))
+    _, out, _ = run()
+    assert [line for line in _lines(out) if line.startswith("docs/new.md:")] == [
+        "docs/new.md:3: changed: `render_page()` (signature changed in backend/svc/models.py:14)"
+    ]
+
+
+LIST_ROUTE = """
+
+@app.get("/api/reports")
+def reports():
+    return []
+"""
+
+
+DECLARED = '@app.get("/api/reports")\ndef reports():'
+POSTED = '\n\n@app.post("/api/reports")\ndef add_report():\n    return 1\n'
+TWO_HANDLERS = LIST_ROUTE + POSTED
+GET_RENAMED = LIST_ROUTE.replace("def reports():", "def list_reports():")
+POST_CHANGED = POSTED.replace("def add_report():", "def add_report(day: str):")
+BARE = "The list is at `/api/reports`."
+SENT = "Send `POST /api/reports`."
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "mention", "cause"),
+    [
+        (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/all"'), BARE, "route declaration changed"),
+        (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/{day}"'), BARE, "route declaration changed"),
+        (LIST_ROUTE, GET_RENAMED, BARE, None),
+        (LIST_ROUTE, LIST_ROUTE.replace("def reports():", "def list_reports(day: str):"), BARE, "signature changed"),
+        (
+            LIST_ROUTE,
+            LIST_ROUTE.replace(DECLARED, '@app.post("/api/reports")\ndef send_reports():'),
+            BARE,
+            "route method changed from GET to POST",
+        ),
+        (LIST_ROUTE, TWO_HANDLERS, BARE, "added"),
+        (LIST_ROUTE, GET_RENAMED + POSTED, BARE, "added"),
+        (LIST_ROUTE, GET_RENAMED + POSTED, SENT, "added"),
+        (TWO_HANDLERS, GET_RENAMED + POST_CHANGED, BARE, "signature changed"),
+        (TWO_HANDLERS, GET_RENAMED + POST_CHANGED.replace("add_report", "send"), SENT, "signature changed"),
+    ],
+    ids=[
+        "moved deeper",
+        "given a parameter",
+        "renamed",
+        "renamed with a parameter",
+        "renamed to post",
+        "post beside",
+        "renamed, post beside, bare",
+        "renamed, post beside, post",
+        "renamed beside a changed post",
+        "both renamed, post changed",
+    ],
+)
+def test_a_route_mention_is_listed_when_the_route_it_named_changed(
+    repo: Path, run: Run, before: str, after: str, mention: str, cause: str | None
+) -> None:
+    _put(repo, "backend/svc/main.py", MAIN + before)
+    _put(repo, "docs/api.md", f"# API\n\n{mention}\n")
+    _commit(repo, "a list")
+    _put(repo, "backend/svc/main.py", MAIN + after)
+    _, out, _ = run()
+    named = mention.split("`")[1]
+    listed = [f"docs/api.md:3: changed: {named} ({cause} in backend/svc/main.py)"]
+    assert [re.sub(r"(main\.py):\d+", r"\1", line) for line in _lines(out)] == (listed if cause else [])
+
+
+@pytest.mark.parametrize(
+    "after",
+    [MAIN.replace("printers/{id}/test", "printers/{id}/probe"), MAIN.replace("app.post", "app.put")],
+    ids=["path", "method"],
+)
+def test_a_route_prefix_is_not_listed_for_a_change_under_it(repo: Path, run: Run, after: str) -> None:
+    _put(repo, "docs/api.md", "# API\n\nThe browser talks to the server under `/api/printers`.\n")
+    _commit(repo, "prefix")
+    _put(repo, "backend/svc/main.py", after)
+    _, out, _ = run()
+    assert _lines(out) == []
 
 
 @pytest.mark.parametrize("committed", [False, True])
@@ -1177,18 +1284,38 @@ class _Counting(doc_impact.RuntimeHead):
         super().__init__(repo, None)
         self.asked: list[Sequence[str]] = []
         self.options: list[tuple[Lines | None, bool]] = []
+        self.wanted: list[Loaded | None] = []
 
     @override
     def report(
-        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, route_refs: bool = True
+        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, wanted: Loaded | None = None
     ) -> DocReportResult:
         self.asked.append(list(docs))
         self.options.append((lines, symbols))
-        return super().report(docs, lines=lines, symbols=symbols, route_refs=route_refs)
+        self.wanted.append(wanted)
+        return super().report(docs, lines=lines, symbols=symbols, wanted=wanted)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:
     return load_config(repo, None), _Counting(repo)
+
+
+@pytest.mark.parametrize(
+    ("file", "source", "symbols"),
+    [
+        ("backend/svc/main.py", MAIN.replace("printers/{id}/test", "printers/{id}/probe"), False),
+        ("backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""), True),
+        ("docs/api.md", DOC + "\nSee `render_page()` too.\n", True),
+    ],
+    ids=["a route path", "a removed definition", "a written doc line"],
+)
+def test_broken_impacts_alone_ask_for_symbols_only_when_one_can_break(
+    repo: Path, file: str, source: str, *, symbols: bool
+) -> None:
+    config, head = _analysis(repo)
+    _put(repo, file, source)
+    doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [wanted is not None and wanted.symbols for wanted in head.wanted] == [symbols]
 
 
 def test_a_doc_that_never_names_what_changed_is_not_asked_for(repo: Path) -> None:

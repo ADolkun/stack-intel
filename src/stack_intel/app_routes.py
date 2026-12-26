@@ -1033,6 +1033,7 @@ class CapturedApp:
     include_model: IncludeModel = NO_INCLUDE_MODEL
     unmounted_routes: tuple[LiveRoute, ...] = ()
     diagnostics: tuple[Problem, ...] = ()
+    starlette: tuple[str, ...] = ()
 
 
 def stale_limitation(reason: str, fix: str = FIX) -> Problem:
@@ -1154,6 +1155,7 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
         )
     try:
         current = inputs_digest(backend, capture, repo_root / capture.python, tree, Recorded.of(table))
+        locked_versions = locked(tree, backend.lock).versions if backend.lock else {}
     except InputsUnknown as exc:
         return stale(backend, f"the route capture cannot be shown fresh: {exc}")
     if table["inputs"] != current.digest:
@@ -1168,6 +1170,7 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
         include_model=IncludeModel(
             "unknown", versions.get("fastapi"), capture.file, "the routes come from the captured table"
         ),
+        starlette=tuple(version for version in locked_versions.get("starlette", ()) if version),
     )
 
 

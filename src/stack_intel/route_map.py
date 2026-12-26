@@ -688,7 +688,9 @@ def build_routes(model: BackendModel | CapturedApp, scan: FrontendScan | Fronten
         calls = scan.calls
     test_calls = {(c["file"], c["line"], c["column"]) for c in calls if c.get("is_test")}
     rows = _product_rows(calls)
-    compiled = route_matching.compile_backend(model.routes, redirect_slashes=model.redirect_slashes)
+    compiled = route_matching.compile_backend(
+        model.routes, redirect_slashes=model.redirect_slashes, starlette=model.starlette
+    )
     matched = _match_rows(compiled, rows)
 
     found_diagnostics, found_limitations = partition(problems)
