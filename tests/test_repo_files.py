@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -133,6 +136,36 @@ def test_git_is_started_without_a_fork(repo: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(subprocess, "_fork_exec", forked)
     assert git_history.git(repo, "rev-parse", "--git-dir")[0] == 0
     assert list_repo_files(repo).files
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sh")
+def test_a_git_on_path_that_cannot_be_started_is_passed_over(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.parent.mkdir()
+    wrapper.write_text(f'exec "{shutil.which("git")}" "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}")
+    assert git_history.git(repo, "rev-parse", "--git-dir")[0] == 0
+    assert list_repo_files(repo).files
+
+
+@pytest.mark.skipif(os.name == "nt", reason="descriptors")
+def test_a_descriptor_the_command_was_started_with_is_not_handed_to_git() -> None:
+    script = (
+        "import os, sys\n"
+        "from stack_intel import cli\n"
+        "_, held = os.pipe()\n"
+        "os.set_inheritable(held, True)\n"
+        "sys.argv = ['stack-intel', '--version']\n"
+        "try:\n"
+        "    cli.entry()\n"
+        "except SystemExit:\n"
+        "    print(os.get_inheritable(held), file=sys.stderr)\n"
+    )
+    ran = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=60)
+    assert ran.stderr.strip().endswith("False")
 
 
 def test_ignored_skips_paths_git_would_reject(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
