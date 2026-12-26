@@ -12,6 +12,7 @@ and ``backend/uv.lock`` locks every distribution installed there.
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import hashlib
 import io
@@ -34,6 +35,7 @@ from fixture_repo import hermetic_git
 from stack_intel import (
     app_routes,
     cli,
+    doc_queries,
     library_capture,
     repo_init,
     repo_shape,
@@ -2803,6 +2805,21 @@ def test_doc_check_is_incomplete_without_a_table_and_says_how_to_make_one(repo: 
         ("routes_capture_absent", f"run stack-intel capture and commit {CAPTURE_FILE}")
     ]
     assert "routes_capture_stale" not in {lim["kind"] for lim in payload["analysis_limitations"]}
+
+
+def test_a_missing_table_shortens_only_its_own_reason(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    read = doc_queries.doc_check
+
+    def with_another_reason(*args: Any, **kwargs: Any) -> doc_queries.DocCheck:
+        result = read(*args, **kwargs)
+        return dataclasses.replace(result, unread_reasons=("frontend pages", *result.unread_reasons))
+
+    monkeypatch.setattr(doc_queries, "doc_check", with_another_reason)
+    _, out, _ = run_cli("doc-check", "--repo-root", str(repo), "--json")
+    assert json.loads(out)["routes_not_checked"]["reasons"] == [
+        "frontend pages",
+        "the route capture is not in the commit",
+    ]
 
 
 def test_doc_check_is_incomplete_while_git_does_not_track_the_table(repo: Path) -> None:

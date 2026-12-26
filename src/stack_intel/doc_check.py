@@ -199,12 +199,14 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
         message=f"{cast('str', absent['message']).removesuffix(f': {fix}')}, so no route mention was checked",
         fix=fix,
     )
+    # The diagnostic says why, so the line about unread routes only names it; other reasons stay as they are.
+    own = (absent["message"], problems.ROUTES_CAPTURE_STALE)
+    reasons = ("the route capture is not in the commit" if r in own else r for r in result.unread_reasons)
     return dataclasses.replace(
         result,
         complete=False,
         diagnostics=[*result.diagnostics, dict(diagnostic.as_diagnostic())],
-        # The diagnostic says why; the line about unread routes only names it.
-        unread_reasons=("the route capture is not in the commit",),
+        unread_reasons=tuple(dict.fromkeys(reasons)),
         limitations=[lim for lim in result.limitations if lim is not absent],
     )
 
