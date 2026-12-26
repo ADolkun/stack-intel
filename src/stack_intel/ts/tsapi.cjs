@@ -341,6 +341,7 @@ function installedDirs(files) {
 // What a `/// <reference>` target may be written without.
 const REFERENCE_ENDINGS = ["", ".ts", ".tsx", ".d.ts", ".js", ".jsx", "/index.d.ts", "/package.json"];
 const SOURCE_ENDING = /\.[cm]?[tj]sx?$/;
+const SOURCE_ENDINGS = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
 const REFERENCE_LINE = /^[ \t]*\/\/\/[ \t]*<reference[ \t]+(?:path[ \t]*=[ \t]*["']([^"'\n]+)|types[ \t]*=[ \t]*["'](\.[^"'\n]*))["']/gm;
 
 // Asks what the program looks up on its own, which is built without callbacks as each is a round trip: the files the
@@ -423,9 +424,9 @@ class Compiler {
       for (const { fileName } of sf.referencedFiles) {
         const target = path.resolve(path.dirname(sf.fileName), fileName);
         if (hasNodeModulesSegment(target)) continue;
-        const there = REFERENCE_ENDINGS.map((ending) => target + ending).filter(
-          (file) => SOURCE_ENDING.test(file) && statKind(file) === "file",
-        );
+        // A name with an extension is the only one the compiler tries.
+        const names = path.extname(target) ? [target] : SOURCE_ENDINGS.map((ending) => target + ending);
+        const there = names.filter((file) => SOURCE_ENDING.test(file) && statKind(file) === "file");
         if (there.length > 0) this.referenced.push(there);
       }
     }
@@ -434,12 +435,25 @@ class Compiler {
   // A file a module or a reference leads to that the program does not hold was gone while the program read it, and
   // may be back by now: nothing else records that.
   async lacksAFile() {
+    if (this.options.noResolve) return false;
     const held = new Set((await this.program.getSourceFileNames()).map((name) => this.canonical(name)));
     const holds = (file) => held.has(this.canonical(file));
     return (
-      [...this.entries.values()].some((entry) => !holds(entry.result.resolvedFileName)) ||
-      this.referenced.some((there) => !there.some(holds))
+      [...this.entries.values()].some((e) => e.imported && !holds(e.result.resolvedFileName) && this.loads(e.result.resolvedFileName)) ||
+      this.referenced.some((there) => !there.some(holds) && there.some((file) => this.loads(file)))
     );
+  }
+
+  // Whether the program holds a file that something leads to: without `jsx` it leaves a .tsx or .jsx one out, and one
+  // that may not be read, every time.
+  loads(file) {
+    if (/\.[jt]sx$/.test(file) && !this.options.jsx) return false;
+    try {
+      fs.accessSync(file, fs.constants.R_OK);
+    } catch (err) {
+      return err.code !== "EACCES";
+    }
+    return true;
   }
 
   isInternal(fileName) {
@@ -507,11 +521,14 @@ class Compiler {
   // order: the map's order is the order of the resolver table.
   async addEntries(sourceFiles, entries) {
     const wanted = new Map();
+    // The compiler loads what an import names, not what only a `declare module` does.
+    const imported = new Set();
     for (const sf of sourceFiles) {
       const dir = path.dirname(sf.fileName);
       for (const literal of [...sf.imports, ...sf.moduleAugmentations]) {
         if (literal.text === "") continue;
         const key = `${dir}\0${literal.text}`;
+        if (sf.imports.includes(literal)) imported.add(key);
         if (!entries.has(key) && !wanted.has(key)) wanted.set(key, { moduleName: literal.text, containingDirectory: dir });
       }
     }
@@ -526,6 +543,10 @@ class Compiler {
       entries.set(key, { ...name, result: { resolvedFileName: resolved.resolvedFileName } });
       added = true;
     });
+    for (const key of imported) {
+      const entry = entries.get(key);
+      if (entry) entry.imported = true;
+    }
     return added;
   }
 
@@ -736,7 +757,7 @@ function installedUnder(names) {
 // Text the compiler holds against text decoded here: the two differ in how many marks stand for bytes that are not
 // text, and in byte order marks.
 function comparable(text) {
-  return text.replace(/^\uFEFF+/, "").replace(/[\uD800-\uDFFF]/gu, "\uFFFD").replace(/\uFFFD+/g, "\uFFFD");
+  return text.replace(/^\uFEFF+/, "").replace(/[\uD800-\uDFFF]/g, "\uFFFD").replace(/\uFFFD+/g, "\uFFFD");
 }
 
 function digest(bytes) {

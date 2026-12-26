@@ -1830,16 +1830,39 @@ def test_a_link_target_named_in_another_case_is_the_same_target(tmp_path: Path) 
         ("lib/.made/consts.ts", b"// \xed\xa0\x80\n" + _AT_ITEMS.encode()),
         # Without `allowArbitraryExtensions` the program leaves this declaration out every time.
         ("lib/.made/style.d.css.ts", b"export declare const s: string;\n"),
+        ("lib/.made/consts.ts", b"// \xed\xa0\x80\xed\xb0\x80\n" + _AT_ITEMS.encode()),
+        # The program leaves these out every time too: no `jsx`, a folder a reference does not open, another name
+        # than the one referenced, and a module that is only declared.
+        ("lib/.made/icon.tsx", b"export const icon = 1;\n"),
+        ("lib/.made/folder/index.d.ts", b"export declare const s: string;\n"),
+        ("lib/.made/r.js.ts", b"export const r = 1;\n"),
+        ("lib/.made/augmented.ts", b"export const a = 1;\n"),
     ],
-    ids=["two-byte-order-marks", "broken-characters", "an-unreadable-manifest", "a-surrogate", "a-style-declaration"],
+    ids=[
+        "two-byte-order-marks",
+        "broken-characters",
+        "an-unreadable-manifest",
+        "a-surrogate",
+        "a-style-declaration",
+        "a-surrogate-pair",
+        "a-component-without-jsx",
+        "a-referenced-folder",
+        "a-referenced-name",
+        "a-declared-module",
+    ],
 )
 def test_a_file_the_scan_was_not_given_settles_after_one_scan(
     tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, module: str, content: bytes | None
 ) -> None:
     repo = _e2e_repo(tmp_path / "repo")
     _write_items_caller(repo, "./.made/consts")
-    write(repo / "frontend" / "lib" / "styled.ts", 'import "./.made/style.css";\n', 1000)
+    styled = (
+        '/// <reference path="./.made/folder" />\n/// <reference path="./.made/r.js" />\n'
+        'import "./.made/style.css";\nimport "./.made/icon";\ndeclare module "./.made/augmented" {}\n'
+    )
+    write(repo / "frontend" / "lib" / "styled.ts", styled, 1000)
     write(repo / "frontend" / "lib" / ".made" / "consts.ts", _AT_ITEMS, 1000)
+    (repo / "frontend" / module).parent.mkdir(exist_ok=True)
     changed = write(repo / "frontend" / module, "{}", 1000)
     if content is None:
         changed.chmod(0)
