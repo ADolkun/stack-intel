@@ -4872,3 +4872,28 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
         "## Use\n\n`GET /nope`\n\n# Next\n\n```sh\ncurl https://api.example.org/v1/x\n```\n\n`POST /v1/x`\n"
     )
     assert route_statuses(build(tmp_path, {"docs/a.md": docs})) == {"GET /nope": "missing", "POST /v1/x": "not_checked"}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "gone"),
+    [
+        ("The old `POST /api/members` is gone; listing is unchanged.", True),
+        ("`POST /api/members` was removed.", True),
+        ("`POST /api/members` no longer exists.", True),
+        ("`POST /api/members` does not exist.", True),
+        ("We removed the old `POST /api/members` endpoint.", True),
+        ("There is no `POST /api/members`.", True),
+        ("The old POST /api/members is gone.", True),
+        ("`POST /api/members` removed in v2.", True),
+        ("`POST /api/members` adds a member.", False),
+        ("`POST /api/members` no longer requires a token.", False),
+        ("`POST /api/members` does not require a token.", False),
+        ("`POST /api/members` removed members are kept for a day.", False),
+        ("The token is gone after `POST /api/members`.", False),
+        ("Removed: nothing. Call `POST /api/members`.", False),
+        ("Without a token `POST /api/members` answers 401.", False),
+    ],
+)
+def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, markdown: str, *, gone: bool) -> None:
+    found = one(build(tmp_path, {"docs/a.md": f"{markdown}\n"}), "route")
+    assert (found.status == "not_checked") is gone, found

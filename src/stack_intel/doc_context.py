@@ -278,6 +278,31 @@ def relatively_imported(path: str, sentence: str) -> bool:
     return False
 
 
+# A route is more often the subject of what it does ("`DELETE /x` removed members are kept", "no longer
+# requires a token"), so its cue is narrower than a path's: it has no history to confirm it.
+_ROUTE_GONE_AFTER_RE = re.compile(
+    r"^\s+(?:(?:was|were|is|has\s+been|have\s+been|got)\s+(?:now\s+)?(?:removed|deleted|renamed|gone)\b"
+    r"|(?:removed|deleted|gone)(?=\s+in\b|\s*[.;,)]|\s*$)"
+    r"|(?:(?:is|are)\s+)?(?:no\s+longer|not|does\s+not|doesn't)\s+(?:exists?|served|available)\b)",
+    re.IGNORECASE,
+)
+_ROUTE_GONE_BEFORE_RE = re.compile(
+    r"\b(?:removed|deleted|renamed|remove|delete|removes|deletes|renames|dropped|there\s+is\s+no)\s+"
+    r"(?:(?:the|a|an|old)\s+)*$",
+    re.IGNORECASE,
+)
+
+
+def route_gone_cue(sentence: str, written: str) -> bool:
+    """The sentence says the route ``written`` (with its backticks in a code span) is gone or not there."""
+    at = sentence.find(written)
+    while at >= 0:
+        if _ROUTE_GONE_AFTER_RE.match(sentence[at + len(written) :]) or _ROUTE_GONE_BEFORE_RE.search(sentence[:at]):
+            return True
+        at = sentence.find(written, at + 1)
+    return False
+
+
 def removal_cue(sentence: str, text: str) -> bool:
     """The sentence says the code span ``text`` was removed, deleted, renamed or is gone."""
     quoted = f"`{text}`"
