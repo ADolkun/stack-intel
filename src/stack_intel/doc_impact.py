@@ -929,9 +929,8 @@ class _Classifier:
         return None
 
     def _removed_under_unread(self, ref: Reference) -> _Cause | None:
-        """A route the change removed, whose mention is only ``not_checked`` because a router registration
-        was not read. The removal is the change's own, unless the change also brought in a registration
-        that may serve the path now.
+        """A route the change removed or renamed in place, whose mention is only ``not_checked`` because a
+        router registration was not read. Anything else the change did that could serve the path keeps it so.
         """
         from stack_intel.doc_resolvers import ROUTER_REGISTRATIONS
 
@@ -947,7 +946,70 @@ class _Classifier:
             for gap in self.result.report.route_limitations
             if gap.get("kind") in ROUTER_REGISTRATIONS
         )
-        return None if head - Counter(self._base_unread) else cause
+        if head - Counter(self._base_unread) or self._adds_a_handler() or self._still_fits(ref):
+            return None
+        return cause if self._registrations_untouched() else None
+
+    def _adds_a_handler(self) -> bool:
+        """A route handler the base did not have where it is now: a route may have moved to it."""
+        had = {(file, d.key) for file, definitions in self.delta.base.items() for d in definitions if d.routes}
+        return any(
+            d.routes and (file, d.key) not in had for file, definitions in self.delta.head.items() for d in definitions
+        )
+
+    def _still_fits(self, ref: Reference) -> bool:
+        """Whether something the app serves now could answer the mention, by a parameter, a catch-all or a
+        StaticFiles mount: the docs check asks those only of a mention it found failing.
+        """
+        from stack_intel.doc_rules import (
+            is_root_catch_all,
+            match_segments,
+            match_suffix,
+            mention_segments,
+            methods_compatible,
+            route_path_variants,
+            route_tail,
+        )
+
+        method, path = cast("tuple[str | None, str]", ref.route)
+        report = self.result.report
+        prefixes = report.config.route_prefixes
+        tail = route_tail(path)
+        variants = [mention_segments(v) for v in ([tail] if tail is not None else route_path_variants(path, prefixes))]
+        match = match_suffix if tail is not None else match_segments
+        for row in report.routes:
+            if is_root_catch_all(row.segments, prefixes) and not methods_compatible(method, row.method):
+                continue
+            if any(match(variant, row.segments) is not None for variant in variants):
+                return True
+        return methods_compatible(method, "GET") and any(
+            gap.get("static_files") is True and path.startswith(str(gap.get("prefix") or ""))
+            for gap in report.route_limitations
+        )
+
+    def _registrations_untouched(self) -> bool:
+        """Whether each file that holds an unread router registration differs from the base in its route
+        handlers alone: the gap's message does not say all a registration does.
+        """
+        from stack_intel.doc_impact_facts import beside_handlers
+        from stack_intel.doc_resolvers import ROUTER_REGISTRATIONS
+
+        holding = {
+            gap.get("file") for gap in self.result.report.route_limitations if gap.get("kind") in ROUTER_REGISTRATIONS
+        }
+        root = self.analysis.repo_root
+        for change in self.analysis.changes:
+            if change.path not in holding:
+                continue
+            old = change.old_path or change.path
+            before = git_history.blob_contents(root, self._base, [old]).get(old)
+            try:
+                after = (root / change.path).read_bytes()
+            except OSError:
+                return False
+            if before is None or beside_handlers(before) is None or beside_handlers(before) != beside_handlers(after):
+                return False
+        return True
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:

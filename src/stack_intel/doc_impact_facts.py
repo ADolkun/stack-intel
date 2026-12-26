@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 from stack_intel import git_history
 from stack_intel.code_paths import (
@@ -150,6 +150,35 @@ def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
             if name in _ROUTE_DECORATORS and path is not None and path.startswith("/"):
                 out.append((name.upper() if name in _HTTP_METHODS else None, path))
     return tuple(out)
+
+
+def _is_route_decorator(decorator: ast.expr) -> bool:
+    """A route decorator, whatever names its path: a literal, ``""`` or a constant."""
+    if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+        return False
+    path = _string_argument(decorator)
+    return decorator.func.attr in _ROUTE_DECORATORS and (not path or path.startswith("/"))
+
+
+class _WithoutHandlers(ast.NodeTransformer):
+    @override
+    def visit(self, node: ast.AST) -> ast.AST | None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+            map(_is_route_decorator, node.decorator_list)
+        ):
+            return None
+        return self.generic_visit(node)
+
+
+def beside_handlers(data: bytes) -> str | None:
+    """A Python module without its route handlers, as a syntax dump: equal on both sides of a change that
+    touched only them. None when it does not parse.
+    """
+    try:
+        tree = ast.parse(data)
+    except SyntaxError, ValueError, RecursionError:
+        return None
+    return ast.dump(_WithoutHandlers().generic_visit(tree))
 
 
 def _call_route(call: ast.Call) -> str | None:

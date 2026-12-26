@@ -344,6 +344,15 @@ MOVED = WIRED.replace(
     'app.include_router(tokens.router, prefix="/api/auth")\napp.include_router(auth.router',
 ).replace("from svc import auth", "from svc import auth, tokens")
 BOTH = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
+FULL = AUTH.replace('"/reset"', '"/api/auth/reset"')
+INCLUDED = WIRED.replace(
+    'app.include_router(auth.router, prefix="/api/auth")\n',
+    'app.include_router(auth.router, prefix="/api/auth")\napp.include_router(tokens.router)\n',
+).replace("from svc import auth", "from svc import auth, tokens")
+WIRE = CALLED.replace("library.wire(app)", 'library.wire(app, features=["login"])')
+VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = library.router()\n").replace(
+    "library.router(), prefix", "sessions, prefix"
+)
 
 
 @pytest.mark.parametrize(
@@ -360,8 +369,8 @@ BOTH = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
                     'library.router(), prefix="/api/session"', 'library.router(), prefix="/api/auth"'
                 )
             },
-            True,
-            id="own-prefix-changed",
+            False,
+            id="own-prefix-changed-beside-the-unread-include",
         ),
         pytest.param({"main": MOUNTED}, {"auth": RENAMED}, False, id="mount"),
         pytest.param({"main": READ}, {"main": WIRED, "auth": RENAMED}, False, id="include-added"),
@@ -398,6 +407,42 @@ BOTH = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
             },
             False,
             id="prefix-moved-into-the-path",
+        ),
+        pytest.param(
+            {"main": INCLUDED}, {"auth": GONE, "tokens": FULL}, False, id="moved-to-a-handler-in-another-file"
+        ),
+        pytest.param(
+            {"main": WIRED}, {"main": INCLUDED, "auth": GONE, "moved": FULL}, False, id="moved-to-an-untracked-file"
+        ),
+        pytest.param(
+            {"main": WIRED, "auth": AUTH + '\n\n@router.post("/{action}")\ndef act(action: str):\n    return 2\n'},
+            {"auth": GONE + '\n\n@router.post("/{action}")\ndef act(action: str):\n    return 2\n'},
+            False,
+            id="a-parameter-route-still-fits",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"main": WIRED + 'app.mount("/api/auth", library.site)\n', "auth": GONE},
+            False,
+            id="mount-added",
+        ),
+        pytest.param(
+            {"main": WIRED.replace('library.router(), prefix="/api/auth"', 'library.router(), prefix="/api/v2"')},
+            {"main": WIRED, "auth": GONE},
+            False,
+            id="unread-include-moved-onto-the-path",
+        ),
+        pytest.param(
+            {"main": WIRE},
+            {"main": WIRE.replace('["login"]', '["login", "reset"]'), "auth": GONE},
+            False,
+            id="unread-call-arguments-changed",
+        ),
+        pytest.param(
+            {"main": VARIABLE},
+            {"main": VARIABLE.replace("library.router()", "library.router(reset=True)"), "auth": GONE},
+            False,
+            id="unread-router-built-differently",
         ),
     ],
 )
