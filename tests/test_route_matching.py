@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import importlib.metadata
 import itertools
 import re
 from typing import Unpack
 
 import pytest
+import starlette.routing
 from typing_extensions import TypedDict
 
 from stack_intel import route_matching as rmatch
@@ -380,3 +382,66 @@ def test_display_path_names_holes_so_path_key_reads_them_as_params() -> None:
     assert rmatch.display_path(trailing) == "/squads/{id}{sub}"
     assert rmatch.display_path(lit("/appointments/")) == "/appointments/"
     assert rmatch.display_path(url(text("/x?"), hole("q", "query"))) == "/x"
+
+
+_GUARDED_PATHS = (
+    "/a/{x}-{y}",
+    "/a/{x}.{y}",
+    "/a/{x}--{y}/{z}",
+    "/a/{x}{y}",
+    "/a/{x:int}-{y}-{z}",
+    "/a/{p:path}/b/{q:path}",
+    "/a/{p:path}{q:path}",
+)
+_REQUESTS = (
+    "/a/a--",
+    "/a/a-b",
+    "/a/a-b-c",
+    "/a/a..",
+    "/a/ab",
+    "/a/abc",
+    "/a/a",
+    "/a/1-a-b",
+    "/a/a----/c",
+    "/a/a--b/c",
+    "/a/x/b/y",
+    "/a/x/b/y/b/z",
+    "/a/x",
+)
+
+
+@pytest.mark.parametrize("path", _GUARDED_PATHS)
+def test_a_path_matches_as_the_installed_starlette_matches_it(path: str) -> None:
+    installed = tuple(int(n) for n in importlib.metadata.version("starlette").split(".")[:3])
+    ours = rmatch.compile_path(path, guarded=installed >= (1, 11, 2))
+    theirs = starlette.routing.compile_path(path)[0]
+
+    assert [bool(ours.fullmatch(r)) for r in _REQUESTS] == [bool(theirs.match(r)) for r in _REQUESTS]
+
+
+@pytest.mark.parametrize(
+    ("version", "path", "reached"),
+    [
+        ("1.11.1", "/files/a--", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        ("1.11.2", "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
+        (
+            None,
+            "/files/a--",
+            [
+                ("/files/{name}-{ver}", "possible", "starlette_version"),
+                ("/files/{rest}", "possible", "starlette_version"),
+            ],
+        ),
+        ("2.0.0", "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
+        ("not a version", "/files/a-b", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        (None, "/files/a-b", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+    ],
+    ids=["before", "from", "unknown-differs", "later", "unreadable-agrees", "unknown-agrees"],
+)
+def test_the_starlette_version_decides_what_a_url_reaches(
+    version: str | None, path: str, reached: list[tuple[str, str, str]]
+) -> None:
+    rs = routes(("GET", "/files/{name}-{ver}"), ("GET", "/files/{rest}"))
+    compiled = rmatch.compile_backend(rs, redirect_slashes=True, starlette=version)
+
+    assert [m[1:] for m in found(compiled, lit(path))] == reached

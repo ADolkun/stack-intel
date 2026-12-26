@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import cast
 
 from stack_intel.backend_model import UNRESOLVED_PATH_PART, LiveRoute
@@ -67,6 +67,8 @@ CONVERTOR_REGEX = {
 }
 # A convertor Starlette does not know fails at registration, so the route can never match.
 _NEVER = "(?!)"
+# The Starlette from which `{x}-{y}` no longer lets `y` hold a "-" (`compile_path` there).
+_GUARDED_FROM = (1, 11, 2)
 
 EXACT: Confidence = "exact"
 POSSIBLE: Confidence = "possible"
@@ -224,24 +226,44 @@ def _param_regex(convertor: str | None) -> str:
     return CONVERTOR_REGEX.get(convertor or "str", _NEVER)
 
 
-def _compile_segment(text: str) -> BackendSegment:
+def _pattern(path: str, *, guarded: bool) -> str:
+    """Starlette's regex of ``path``. A ``guarded`` one, as from ``_GUARDED_FROM``, keeps a ``str`` or ``path``
+    param that follows another from running over the text between them.
+    """
+    pieces: list[str] = []
+    last = 0
+    in_segment = after_path = False
+    for m in PARAM_RE.finditer(path):
+        literal = path[last : m.start()]
+        if "/" in literal:
+            in_segment = False
+        regex = convertor = _param_regex(m.group(2))
+        if guarded and in_segment and convertor == CONVERTOR_REGEX["str"]:
+            regex = f"(?:(?!{re.escape(literal)})[^/])+" if literal else "[^/]"
+        elif guarded and after_path and convertor == CONVERTOR_REGEX["path"]:
+            regex = f"(?:(?!{re.escape(literal)}).)*" if literal else ""
+        pieces.append(f"{re.escape(literal)}(?:{regex})")
+        in_segment = convertor in (CONVERTOR_REGEX["str"], CONVERTOR_REGEX["path"])
+        after_path = convertor == CONVERTOR_REGEX["path"]
+        last = m.end()
+    pieces.append(re.escape(path[last:]))
+    return "".join(pieces)
+
+
+def _compile_segment(text: str, *, guarded: bool) -> BackendSegment:
     params = list(PARAM_RE.finditer(text))
     if not params:
         return BackendSegment(text, "literal", re.compile(re.escape(text)), None, (text,))
-    pieces: list[str] = []
     shape: list[str | None] = []
     last = 0
     for m in params:
         if m.start() > last:
-            pieces.append(re.escape(text[last : m.start()]))
             shape.append(text[last : m.start()])
-        pieces.append(f"(?:{_param_regex(m.group(2))})")
         shape.append(None)
         last = m.end()
     if last < len(text):
-        pieces.append(re.escape(text[last:]))
         shape.append(text[last:])
-    regex = re.compile("".join(pieces))
+    regex = re.compile(_pattern(text, guarded=guarded))
     total = all((m.group(2) or "str") in _TOTAL_CONVERTORS for m in params)
     if any(m.group(2) == "path" for m in params):
         return BackendSegment(text, "path", regex, "path", tuple(shape), total)
@@ -250,28 +272,44 @@ def _compile_segment(text: str) -> BackendSegment:
     return BackendSegment(text, "mixed", regex, None, tuple(shape), total)
 
 
-def compile_path(path: str) -> re.Pattern[str]:
-    """Starlette's path regex: each param replaced by its convertor's regex."""
-    pieces: list[str] = []
-    last = 0
-    for m in PARAM_RE.finditer(path):
-        pieces.append(re.escape(path[last : m.start()]))
-        pieces.append(f"(?:{_param_regex(m.group(2))})")
-        last = m.end()
-    pieces.append(re.escape(path[last:]))
-    return re.compile("".join(pieces))
+def compile_path(path: str, *, guarded: bool = False) -> re.Pattern[str]:
+    """Starlette's path regex: each param replaced by its convertor's regex (``_pattern``)."""
+    return re.compile(_pattern(path, guarded=guarded))
 
 
-def compile_backend(routes: Iterable[LiveRoute], *, redirect_slashes: bool) -> CompiledRoutes:
-    """Compile live routes for matching, kept in dispatch order."""
+def _guarded(starlette: str | None) -> bool | None:
+    """Whether the ``starlette`` version guards a path's later params; None when the version says nothing."""
+    numbers = re.match(r"(\d+)\.(\d+)\.(\d+)", starlette or "")
+    return None if numbers is None else tuple(int(n) for n in numbers.groups()) >= _GUARDED_FROM
+
+
+def compile_backend(
+    routes: Iterable[LiveRoute], *, redirect_slashes: bool, starlette: str | None = None
+) -> CompiledRoutes:
+    """Compile live routes for matching, kept in dispatch order, as the ``starlette`` version matches them; with
+    none, as both ways of matching, where they differ.
+    """
+    ordered = sorted(routes, key=lambda r: r.order)
+    guarded = _guarded(starlette)
+    if guarded is not None:
+        return _compile(ordered, redirect_slashes=redirect_slashes, guarded=guarded)
+    loose = _compile(ordered, redirect_slashes=redirect_slashes, guarded=False)
+    if all(
+        compile_path(r.path, guarded=True).pattern == c.regex.pattern
+        for r, c in zip(ordered, loose.routes, strict=True)
+    ):
+        return loose
+    return replace(loose, other=_compile(ordered, redirect_slashes=redirect_slashes, guarded=True))
+
+
+def _compile(ordered: Sequence[LiveRoute], *, redirect_slashes: bool, guarded: bool) -> CompiledRoutes:
     compiled = []
-    for route in sorted(routes, key=lambda r: r.order):
-        bare = route.path.removeprefix("/")
-        segments = tuple(_compile_segment(s) for s in bare.split("/"))
+    for route in ordered:
+        segments = tuple(_compile_segment(s, guarded=guarded) for s in route.path.removeprefix("/").split("/"))
         compiled.append(
             CompiledRoute(
                 route=route,
-                regex=compile_path(route.path),
+                regex=compile_path(route.path, guarded=guarded),
                 segments=segments,
                 has_path_param=any(s.kind == "path" for s in segments),
             )
@@ -435,6 +473,17 @@ def _combine(results: Sequence[_SegmentResult]) -> tuple[Confidence, MatchReason
     return EXACT, next((r for r in _EXACT_REASONS if r in reasons), "literal")
 
 
+def _either(one: Sequence[Match], two: Sequence[Match]) -> list[Match]:
+    """In dispatch order, each match both hold as it is, and each other as possible: which one runs is unknown."""
+    left, right = ({m.route.order: m for m in matches} for matches in (one, two))
+    out = []
+    for order in sorted(left.keys() | right.keys()):
+        found, other = left.get(order), right.get(order)
+        route = (found or cast("Match", other)).route
+        out.append(found if found is not None and found == other else Match(route, POSSIBLE, "starlette_version"))
+    return out
+
+
 def _toggle_slash(url: FrontendUrl) -> FrontendUrl | None:
     if url.trailing is not None or not url.segments:
         return None
@@ -451,6 +500,8 @@ def _toggle_slash(url: FrontendUrl) -> FrontendUrl | None:
 class CompiledRoutes:
     routes: tuple[CompiledRoute, ...]
     redirect_slashes: bool
+    # The routes as the other way of matching compiles them, where the Starlette that runs them is unknown.
+    other: CompiledRoutes | None = None
 
     def match(self, url: FrontendUrl) -> list[Match]:
         """Every route this URL variant reaches, in dispatch order."""
@@ -462,8 +513,16 @@ class CompiledRoutes:
         alone, so its pairs and orphan lists stay as they are; but when the hole holds the literal, Starlette
         sends the request to the first route, in registration order, whose path and method fit, which can be
         the literal's (`` `/budgets/${action}` `` and a `/budgets/copy-month` registered before
-        `/budgets/{budget_id}`, or after `/budgets/{budget_id:int}`).
+        `/budgets/{budget_id}`, or after `/budgets/{budget_id:int}`). With ``other``, what only one of the two
+        Starlettes reads so is possible.
         """
+        read = self.read_one_way(url)
+        if self.other is None:
+            return read
+        other = self.other.read_one_way(url)
+        return _either(read[0], other[0]), _either(read[1], other[1])
+
+    def read_one_way(self, url: FrontendUrl) -> tuple[list[Match], list[Match]]:
         found, earlier = self._match(url)
         if not found and self.redirect_slashes:
             toggled = _toggle_slash(url)

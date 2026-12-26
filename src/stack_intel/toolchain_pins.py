@@ -52,6 +52,14 @@ def locked_versions(lock_path: Path, names: tuple[str, ...], root: Path | None =
     return pins
 
 
+def locked_starlette(lock_path: Path, root: Path) -> str | None:
+    """The one Starlette ``lock_path`` locks, None when it does not say which one runs."""
+    try:
+        return locked_versions(lock_path, ("starlette",), root)["starlette"]
+    except PinError:
+        return None
+
+
 def normalized_name(name: str) -> str:
     """A distribution name as PEP 503 compares it."""
     return re.sub(r"[-_.]+", "-", name).lower()
