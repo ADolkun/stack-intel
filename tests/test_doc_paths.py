@@ -12,6 +12,7 @@ import os
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 from doc_config import doc_config
@@ -1109,6 +1110,125 @@ def test_uncommitted_deletions_git_cannot_list_are_a_limitation(
     )
 
 
+def moved_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, commit: bool = True, doc: str = "docs/a.md"
+) -> list[tuple[str, str]]:
+    markdown = "Read `rules/style.md`.\n"
+    root = checkout(tmp_path, monkeypatch, {"rules/style.md": "style\n", doc: markdown})
+    (root / "agent").mkdir(exist_ok=True)
+    (root / "rules").rename(root / "agent/rules")
+    if commit:
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "move")
+    report = DocIndex(root).report(
+        list_repo_files(root), [], [], [], [], frontend_available=True, config=doc_config({"scope": ["**/*.md"]})
+    )
+    return [(ref.text, ref.status) for ref in report.docs[doc].references if ref.kind == "path"]
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["committed", "uncommitted"])
+def test_a_path_whose_folder_moved_into_a_subfolder_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commit: bool
+) -> None:
+    assert moved_folder(tmp_path, monkeypatch, commit=commit) == [("rules/style.md", "missing")]
+
+
+def test_a_doc_inside_the_new_parent_still_names_the_path_from_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert moved_folder(tmp_path, monkeypatch, doc="agent/docs/a.md") == [("rules/style.md", "ok")]
+
+
+def test_control_a_deeper_file_that_the_root_one_did_not_become_keeps_the_tail_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = checkout(
+        tmp_path,
+        monkeypatch,
+        {"pkg/src/util.py": "a\n", "docs/a.md": "Read `src/util.py`.\n"},
+        removed=["src/util.py"],
+    )
+    report = DocIndex(root).report(
+        list_repo_files(root), [], [], [], [], frontend_available=True, config=doc_config({"scope": ["**/*.md"]})
+    )
+    assert [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references] == [("src/util.py", "ok")]
+
+
+def after_move(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    markdown: str,
+    *,
+    before: str | None = None,
+    others: Iterable[str] = (),
+) -> list[str]:
+    """The path statuses of ``markdown`` after ``rules/`` moved to ``agent/rules/``; ``before``: the doc then."""
+    files = {"rules/style.md": "style\n", "docs/a.md": markdown if before is None else before}
+    root = checkout(tmp_path, monkeypatch, {**files, **dict.fromkeys(others, "other\n")})
+    (root / "agent").mkdir(exist_ok=True)
+    (root / "rules").rename(root / "agent/rules")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "move")
+    (root / "docs/a.md").write_text(markdown, encoding="utf-8")
+    return [status for _, status in statuses(root)[0]]
+
+
+@pytest.mark.parametrize(
+    ("markdown", "kwargs"),
+    [
+        ("Read `rules/style.md`.\n", {"others": ["pkg/rules/style.md"]}),
+        ("`rules/style.md` moved under `agent/`.\n", {"before": "Style.\n"}),
+        ("```sh\ncd agent\ncat rules/style.md\n```\n", {}),
+        ("Run `cat rules/style.md`.\n", {}),
+        (
+            "Style is in `agent/rules/style.md`.\n\n```sh\ncd agent\ncat rules/style.md\n```\n",
+            {"before": "Style is in `rules/style.md`.\n\n```sh\ncat rules/style.md\n```\n"},
+        ),
+        ("In `agent`, read `rules/style.md`.\n", {"before": "Read `rules/style.md`.\n"}),
+        ("# In agent\n\n- `rules/style.md`\n", {"before": "# Files\n\n- `rules/style.md`\n"}),
+        ("Work in `agent`:\nread `rules/style.md`.\n", {"before": "Work here:\nread `rules/style.md`.\n"}),
+    ],
+    ids=[
+        "second-file-with-the-tail",
+        "written-since-the-move",
+        "after-a-cd",
+        "command",
+        "fence-in-a-doc-that-had-the-span",
+        "line-edited-since-the-move",
+        "heading-added-above",
+        "wrapped-line-above-edited",
+    ],
+)
+def test_control_a_moved_folder_leaves_what_may_still_be_right(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, kwargs: dict[str, Any]
+) -> None:
+    assert "missing" not in after_move(tmp_path, monkeypatch, markdown, **kwargs)
+
+
+def test_a_line_suffix_on_a_moved_path_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert after_move(tmp_path, monkeypatch, "Read `rules/style.md:1`.\n") == ["missing"]
+
+
+def test_many_moved_paths_read_the_old_doc_and_the_work_tree_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = [f"rules/r{n}.md" for n in range(20)]
+    markdown = "".join(f"Read `{name}`.\n" for name in names)
+    root = checkout(tmp_path, monkeypatch, {**dict.fromkeys(names, "x\n"), "docs/a.md": markdown})
+    (root / "agent").mkdir()
+    (root / "rules").rename(root / "agent/rules")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "move")
+    reads: list[str] = []
+    for name in ("show", "uncommitted_deletions"):
+        real = getattr(git_history, name)
+        monkeypatch.setattr(
+            git_history, name, lambda *args, real=real, name=name, **kw: (reads.append(name), real(*args, **kw))[1]
+        )
+    assert [status for _, status in statuses(root)[0]] == ["missing"] * len(names)
+    assert sorted(reads) == ["show", "uncommitted_deletions"]
+
+
 def test_a_config_that_names_a_file_does_not_hide_its_uncommitted_rename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1116,3 +1236,16 @@ def test_a_config_that_names_a_file_does_not_hide_its_uncommitted_rename(
     root = checkout(tmp_path, monkeypatch, {"src/a.py": "x\n", "pyproject.toml": config, "docs/a.md": "`src/a.py`\n"})
     _git(root, "mv", "src/a.py", "src/b.py")
     assert statuses(root) == ([("src/a.py", "missing")], [])
+
+
+@pytest.mark.os_dependent
+def test_control_a_symlink_left_where_the_folder_was_keeps_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {"rules/style.md": "style\n", "docs/a.md": "Read `rules/style.md`.\n"})
+    (root / "agent").mkdir()
+    _git(root, "mv", "rules", "agent/rules")
+    (root / "rules").symlink_to("agent/rules")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "move")
+    assert statuses(root)[0] == [("rules/style.md", "ok")]

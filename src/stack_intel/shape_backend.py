@@ -926,6 +926,20 @@ def _only_file(files: _Files, ref: RunRef) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def _can_only_run(ref: RunRef, reading: _Reading, files: _Files) -> bool:
+    """Whether ``ref`` is a server command whose image installs this reading's root and only has a step init cannot
+    read beside it, naming its module when no other file of the repository can be that module.
+    """
+    return (
+        ref.kind == "command"
+        and ref.evidence
+        and ref.unread_root == _root_dir(reading.config)
+        and _at_or_above(_parent(ref.file), ref.unread_root)
+        and _names(ref, reading)
+        and _only_file(files, ref) == reading.file
+    )
+
+
 def _contradicts(ref: RunRef, reading: _Reading, refs: Sequence[RunRef], files: _Files) -> bool:
     """Whether ``ref`` may run something other than this reading. Only a reference that runs it, a console
     script (a function to call, not an app to serve), ``uvicorn.run(app)`` in the app's own file, and a
@@ -933,7 +947,7 @@ def _contradicts(ref: RunRef, reading: _Reading, refs: Sequence[RunRef], files: 
     repository do not.
     """
     _module, _, attribute = reading.config.app.partition(":")
-    if ref.kind == "script" or _runs(ref, reading, refs):
+    if ref.kind == "script" or _runs(ref, reading, refs) or _can_only_run(ref, reading, files):
         return False
     if ref.kind == "object":
         # An object a test builds and serves (a live-server fixture's stub) is not another app.
@@ -1047,7 +1061,7 @@ def _unproven(
     if stray:
         return "a route, include or mount registered on something this app does not serve", ()
     module = reading.config.app.partition(":")[0]
-    if not any(_runs(ref, reading, refs) for ref in refs):
+    if not any(_runs(ref, reading, refs) or _can_only_run(ref, reading, files) for ref in refs):
         root = reading.config.root
         through = next(
             (
@@ -1201,7 +1215,8 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         row = Row(LABEL, Proven(config), _place_backend, (f"{described} · {said}",), proven_notes, source=said)
         return row, proven
     running = sorted(
-        (ref for ref in refs if _runs(ref, proven, refs)), key=lambda ref: (ref.file, ref.lines[:1], ref.where)
+        (ref for ref in refs if _runs(ref, proven, refs) or _can_only_run(ref, proven, files)),
+        key=lambda ref: (ref.file, ref.lines[:1], ref.where),
     )
     evidence = list(dict.fromkeys(ref.where for ref in running))
     detail = (f"{described} · run by {', '.join(evidence)}",)
