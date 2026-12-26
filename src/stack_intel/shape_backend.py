@@ -43,7 +43,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from stack_intel import code_paths, config_text, router_bases
+from stack_intel import app_mentions, code_paths, config_text, router_bases
 from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, run_refs
 from stack_intel.backend_model import (
     BackendModel,
@@ -1311,6 +1311,9 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         kept = survey.existing is not None and survey.existing.backend is not None
         alone = len(top) == 1 and not others and not unreadable
         if kept or blocked or (chosen := _answering(survey, files, top, alone=alone)) is None:
+            apps = {r.file for r in top} | {rel for rel, _ in others}
+            if len(apps) > 1:
+                lines.extend(app_mentions.named_at(survey.root, survey.files.files, apps))
             left_out = LeftOut(reason, tuple(r.config for r in shown))
             return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
     proven = chosen[0] if chosen is not None else top[0]
