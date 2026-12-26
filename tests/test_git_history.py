@@ -1114,6 +1114,15 @@ def _kill_once_printed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple
             self.off.set()
 
     monkeypatch.setattr(git_history.threading, "Timer", Watchdog)
+    real_git = git_history.git
+
+    def listed_without_a_budget(repo_root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, str]:
+        # A pass lists its commits while git prints: the clock must not move under a listing that has not started.
+        if args[:1] == ("rev-list",):
+            kwargs.pop("budget", None)
+        return real_git(repo_root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git", listed_without_a_budget)
     return printed, fired
 
 
