@@ -20,7 +20,7 @@ from typing import Any, override
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 
-from stack_intel import cli, doc_impact, doc_impact_facts, git_history, hooks, router_graph, ts_bridge
+from stack_intel import cli, doc_impact, doc_impact_facts, fact_store, git_history, hooks, router_graph, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import BackendConfig, load_config
 
@@ -1596,6 +1596,27 @@ def test_the_routes_of_one_base_are_built_once_and_of_other_inputs_again(repo: P
     moved = _commit(repo, "another route")
     assert routes(moved) != once
     assert len(built) == 4
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        {"routes": []},
+        {"routes": [["GET", "/a", "a.py"]], "gaps": []},
+        {"routes": [["GET", "/a", "a.py", 1]], "gaps": []},
+        {"routes": [], "gaps": [["kind", None, "message"]]},
+        {"routes": [], "gaps": [["kind", 1, "message", ""]]},
+    ],
+    ids=["no table", "no gaps", "a short route", "a number in a route", "a short gap", "a number in a gap"],
+)
+def test_a_stored_row_of_another_shape_is_not_taken_for_the_routes_of_a_base(repo: Path, value: object) -> None:
+    backend = BackendConfig("backend", "svc", "svc.main:app", None, None)
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    built = doc_impact_facts.base_routes(repo, backend, base)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fact_store.FactStore, "get", lambda *_: value)
+        assert doc_impact_facts.base_routes(repo, backend, base) == built
 
 
 def test_the_routes_of_a_base_with_a_diagnostic_are_built_each_time(repo: Path) -> None:
