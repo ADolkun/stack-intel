@@ -19,11 +19,11 @@ no second, less deterministic mode.
 
 from __future__ import annotations
 
+import ast
 import contextvars
 import dataclasses
 import os
 import posixpath
-import re
 import subprocess
 import threading
 from collections import deque
@@ -39,10 +39,13 @@ from stack_intel.code_paths import (
     GIT_CREATIONFLAGS,
     GIT_ERRORS,
     GIT_TIMEOUT_S,
+    PARSE_ERRORS,
     SKIP_DIRS,
+    decode_python,
     directories_of,
     git_environment,
     is_under,
+    parse_python,
 )
 from stack_intel.doc_rules import STAGE
 from stack_intel.file_reads import one_root_resolution, read_regular_file
@@ -55,9 +58,6 @@ _RECURSE_STAGED_UNSUPPORTED = "unsupported mode"
 _FIX = "run inside a git checkout; in a container, `git config --global --add safe.directory <repo>`"
 
 # Ignore rules match case-sensitively here, as on CI's Linux checkout.
-# A `class` statement whose bases name Protocol (`Protocol`, `typing.Protocol[T]`). Text is enough: a match
-# in a string only keeps the routing row that would otherwise be shown anyway.
-_PROTOCOL_CLASS = re.compile(rb"^[ \t]*class[ \t]+\w+[^(:\n]*\([^)]*?\bProtocol\b", re.MULTILINE)
 _CASE_SENSITIVE = ("-c", "core.ignorecase=false")
 # Every command this module runs. Callers name one, so no argv a caller builds
 # ever reaches `subprocess.run`.
@@ -474,12 +474,51 @@ def one_listing() -> Generator[None]:
         _one_listing.reset(token)
 
 
+# By path: the file's stamp and whether it declares a Protocol. A server asks at every doc report.
+_protocol_files: dict[Path, tuple[tuple[int, int], bool]] = {}
+
+
 def _declares_protocol(repo_root: Path, rel: str) -> bool:
+    path = repo_root / rel
     try:
-        data = read_regular_file(repo_root / rel, repo_root)
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        held = _protocol_files.get(path)
+        if held is None or held[0] != stamp:
+            held = _protocol_files[path] = (stamp, _names_protocol(read_regular_file(path, repo_root)))
     except OSError:
         return False
-    return _PROTOCOL_CLASS.search(data) is not None
+    return held[1]
+
+
+def _names_protocol(data: bytes) -> bool:
+    """A class of the source has ``typing``'s ``Protocol`` as a base, or the source does not parse."""
+    if b"Protocol" not in data:
+        return False
+    try:
+        nodes = list(ast.walk(parse_python(decode_python(data))))
+    except (*PARSE_ERRORS, LookupError):
+        return True
+    imports = [node for node in nodes if isinstance(node, ast.ImportFrom)]
+    names = {"Protocol"}
+    for node in imports:
+        for alias in node.names:
+            if alias.name == "Protocol" and node.module == "asyncio":
+                names.discard("Protocol")
+            elif alias.name == "Protocol" and alias.asname:
+                names.add(alias.asname)
+    for node in nodes:
+        for base in node.bases if isinstance(node, ast.ClassDef) else ():
+            named = base.value if isinstance(base, ast.Subscript) else base
+            if isinstance(named, ast.Name) and named.id in names:
+                return True
+            if (
+                isinstance(named, ast.Attribute)
+                and named.attr == "Protocol"
+                and not (isinstance(named.value, ast.Name) and named.value.id == "asyncio")
+            ):
+                return True
+    return False
 
 
 def has_protocols(repo_root: Path) -> bool | None:

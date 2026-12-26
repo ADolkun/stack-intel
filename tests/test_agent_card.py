@@ -824,6 +824,12 @@ def test_the_block_gives_inits_launcher_its_unlocked_fallback(tools: str) -> Non
         ("import typing\n\n\nclass Store(\n    typing.Protocol[T],\n):\n    pass\n", True),
         ('from typing import Protocol\n\n\nclass Fake:\n    """Not a Protocol."""\n', False),
         ("def run():\n    return 1\n", False),
+        ("class Repo[T: int](Protocol):\n    pass\n", True),
+        ("class A[\n    T,\n](Protocol):\n    pass\n", True),
+        ("from typing import Protocol as P\n\n\nclass A(P):\n    pass\n", True),
+        ("import asyncio\n\n\nclass A(asyncio.Protocol):\n    pass\n", False),
+        ("from asyncio import Protocol\n\n\nclass A(Protocol):\n    pass\n", False),
+        ("class Protocol:\n    def (:\n", True),
     ],
 )
 def test_the_protocol_row_is_only_for_a_repository_with_a_protocol_class(
