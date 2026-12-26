@@ -2411,3 +2411,36 @@ def test_cli_an_unconfigured_side_exits_2(
     root = _partial_repo(tmp_path, config)
     assert cli.main(["dump", "symbols", *args, "--repo-root", str(root)]) == 2
     assert capsys.readouterr().err.startswith(f"stack-intel: dump symbols needs the {table}, ")
+
+
+def test_files_in_dot_directories_are_indexed_and_a_miss_names_the_files_never_read(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    files = {
+        ".claude/hooks/guard.py": "def guard():\n    pass\n",
+        "frontend/.storybook/preview.ts": "export const preview = 1;\n",
+        "venv/tool.py": "def vendored():\n    pass\n",
+        "frontend/build/out.js": "export const built = 1;\n",
+        "scripts/outside.mjs": "export const outside = 1;\n",
+    }
+    for rel, text in files.items():
+        write(tmp_path / rel, text)
+    index = _index(tmp_path, ts_facts.FactsCache(tmp_path, lambda: typescript_toolchain), LAYOUT)
+
+    found = [c.file for name in ("guard", "preview") for c in index.resolve(name).candidates]
+    assert found == [".claude/hooks/guard.py", "frontend/.storybook/preview.ts"]
+    assert [p.kind for p in index.resolve("guard").problems] == []
+
+    missed = index.resolve("outside")
+    assert (missed.candidates, missed.complete) == ([], True)
+    assert [(p.kind, p.message) for p in missed.problems] == [
+        (
+            "files_not_read",
+            (
+                "`outside` was not looked for in: Python files under skipped directories: 1 (e.g. venv/tool.py); "
+                "TypeScript or JavaScript files outside the frontend root `frontend`: 1 (e.g. scripts/outside.mjs); "
+                "TypeScript or JavaScript files under skipped or build output directories: 1 "
+                "(e.g. frontend/build/out.js)"
+            ),
+        )
+    ]

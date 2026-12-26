@@ -13688,3 +13688,12 @@ def test_a_write_on_an_init_by_an_overloaded_function_is_seen(scan_tree: Callabl
     )
     scan = scan_tree({"use.ts": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC,)))
     assert [(c["line"], c["method"]) for c in scan.calls] == [(8, "UNKNOWN")], scan.problems
+
+
+def test_the_scan_reads_no_request_from_a_dot_directory(scan_tree: Callable[..., Scan]) -> None:
+    call = 'import { apiFetch } from "@/lib/api";\nexport const run = () => apiFetch("/api/audit/runs");\n'
+    tree = base_tree(BUILDERS_API, **{"lib/real.ts": call, ".agents/skills/demo/template.ts": call})
+    scan = scan_tree(tree)
+    files = {call["file"] for call in scan.calls}
+    assert "frontend/lib/real.ts" in files
+    assert not any("/." in file for file in files)

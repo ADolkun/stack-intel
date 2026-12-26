@@ -1060,10 +1060,19 @@ def walk_sources(
     stage: str,
     visible: AbstractSet[str],
     generated_parent: Path | None = None,
+    *,
+    dot_directories: bool = True,
 ) -> SourceWalk:
     walk_problems: list[problems.Problem] = []
     files = code_paths.iter_source_files(
-        root, suffixes, repo_root, walk_problems, stage=stage, generated_parent=generated_parent, visible=visible
+        root,
+        suffixes,
+        repo_root,
+        walk_problems,
+        stage=stage,
+        generated_parent=generated_parent,
+        visible=visible,
+        dot_directories=dot_directories,
     )
     return SourceWalk(
         tuple(files),
@@ -1613,8 +1622,9 @@ class AnalysisRuntime:
                 + [posixpath.join(frontend.root, "package.json"), *route_map.package_manifests(visible)],
                 "fingerprint frontend sources",
                 visible,
-                # The same walk the routes scan does, so build output is never scanned.
+                # The same walk the routes scan does, so build output and dot directories are never scanned.
                 generated_parent=root,
+                dot_directories=False,
             )
             return self._fingerprint(walk)
 

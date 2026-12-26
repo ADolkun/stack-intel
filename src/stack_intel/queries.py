@@ -191,6 +191,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
         frozenset({ROUTE_LIST}),
     ),
     "not_configured": frozenset({ROUTE_LIST, ROUTE_MISSING, SYMBOL, DOCS}),
+    "files_not_read": frozenset({SYMBOL}),
     "frontend_provisioning": _FRONTEND,
     **dict.fromkeys(
         (

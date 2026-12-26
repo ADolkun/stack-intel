@@ -1465,6 +1465,12 @@ def _protocols_line(protocols: list[Any], method: str) -> str:
     return f"{line}; may implement (undecided): {where(undecided)}" if undecided else line
 
 
+def _not_looked_for(found: Sequence[object]) -> tuple[list[str], frozenset[str]]:
+    """The `files_not_read` messages of a "none found" answer, and the kind to leave out of the note line."""
+    messages = dict.fromkeys(p["message"] for p in queries.problem_dicts(found) if p.get("kind") == "files_not_read")
+    return list(messages), frozenset({"files_not_read"} if messages else ())
+
+
 def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = None) -> Body:
     rows = result.candidates
     payload: dict[str, Any] = {
@@ -1489,7 +1495,8 @@ def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = 
 
     if not rows.total:
         text = f"No candidates found for '{result.name}' (side={result.side}, kind={result.kind or 'any'})."
-        return Body("\n".join([text, *tail]), payload, relevance=result.relevance)
+        unread, named = _not_looked_for(result.problems)
+        return Body("\n".join([text, *unread, *tail]), payload, relevance=result.relevance, named_kinds=named)
 
     blocks = []
     for idx, row in enumerate(rows.items, start=1):
@@ -1841,8 +1848,14 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     capped = budget is not None
     if answer.status == "not_found":
         text = answer.detail or f"No definition of '{answer.name}' found."
-        lines = [text, *(f"not checked: {note}" for note in answer.unchecked)]
-        return Body("\n".join(lines), payload, says_what_it_lacks=not (answer.unread or answer.residuals))
+        unread, named = _not_looked_for(answer.problems)
+        lines = [text, *unread, *(f"not checked: {note}" for note in answer.unchecked)]
+        return Body(
+            "\n".join(lines),
+            payload,
+            named_kinds=named,
+            says_what_it_lacks=not (answer.unread or answer.residuals),
+        )
     if answer.status == "ambiguous":
         lines = [
             f"'{answer.name}' has {len(answer.candidates)} definitions; pass at=\"file:line\" of one, or file_hint:"

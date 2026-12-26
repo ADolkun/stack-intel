@@ -23,7 +23,10 @@ from pathlib import Path
 from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import Problem, diagnostic
 
-SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".next", "dist", ".git", ".venv", "venv"})
+# Installed or generated code, skipped wherever it is. `.yarn` holds the package manager's own bundles.
+SKIP_DIRS = frozenset(
+    {"node_modules", "__pycache__", ".next", "dist", ".git", ".venv", "venv", ".tox", ".nox", ".yarn"}
+)
 # Build, coverage and test-report output that frontend tooling writes at the top
 # of the frontend root. Skipped only there: the same names are legitimate deeper
 # (a Next.js `app/build/` route segment, a backend `coverage` package).
@@ -177,17 +180,20 @@ def iter_source_files(
     stage: str = "walk sources",
     generated_parent: Path | None = None,
     visible: AbstractSet[str] | None = None,
+    dot_directories: bool = True,
 ) -> list[SourceFile]:
     """Every file under ``root`` ending in one of ``suffixes``, sorted by ``rel``.
 
-    Skips ``SKIP_DIRS``, every dot directory and symlinks. With ``visible``
+    Skips ``SKIP_DIRS`` and symlinks. With ``visible``
     (``RepoFiles.files``: tracked plus untracked-not-ignored), a file whose
     ``rel`` is not in it is skipped, so ignored build output is never read, and
     a directory that holds none of them is not entered (an ignored data
     directory can hold more directories than the rest of the repository). With
     ``generated_parent`` (frontend walks pass the frontend root), the
     ``FRONTEND_GENERATED_DIRS`` that are direct children of that directory are
-    skipped too. A directory that
+    skipped too. Without ``visible`` nothing says which dot directories hold the
+    repository's own files, so all of them are skipped, as they are without
+    ``dot_directories``. A directory that
     cannot be listed adds a ``list_failed`` diagnostic (step ``list directory``)
     and a file that cannot be stat'd adds ``stat_failed`` (step ``stat file``),
     so a walk that covers fewer files never passes as complete. ``stage`` names
@@ -204,6 +210,7 @@ def iter_source_files(
             return spelled[len(prefix) :].replace(os.sep, "/")
         return rel_posix(path, repo_root)
 
+    dot_directories = dot_directories and visible is not None
     wanted = directories_of(rel for rel in visible if rel.endswith(suffixes)) if visible is not None else None
     stack: list[str] = [str(root)]
     while stack:
@@ -243,7 +250,7 @@ def iter_source_files(
                     and entry.name in FRONTEND_GENERATED_DIRS
                     and _real_key(current) == generated_key
                 )
-                if entry.name in SKIP_DIRS or entry.name.startswith(".") or generated:
+                if entry.name in SKIP_DIRS or generated or (not dot_directories and entry.name.startswith(".")):
                     continue
                 if wanted is None or rel_of(Path(entry.path)) in wanted:
                     stack.append(entry.path)
@@ -276,6 +283,11 @@ def directories_of(rels: Iterable[str], found: set[str] | None = None) -> set[st
             found.add(parent)
             parent = posixpath.dirname(parent)
     return found
+
+
+def under_skip_dir(rel: str) -> bool:
+    """Whether a directory above the file is one of ``SKIP_DIRS``."""
+    return any(part in SKIP_DIRS for part in rel.split("/")[:-1])
 
 
 def is_test_path(rel: str) -> bool:

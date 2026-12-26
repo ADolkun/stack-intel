@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from stack_intel import fact_store
 from stack_intel.cli import Context
 from stack_intel.code_paths import (
+    FRONTEND_GENERATED_DIRS,
     PARSE_ERRORS,
     PY_SUFFIXES,
     TS_SUFFIXES,
@@ -58,12 +59,14 @@ from stack_intel.code_paths import (
     content_digest,
     is_racy,
     is_test_path,
+    is_under,
     iter_source_files,
     parse_python,
     read_bytes_with_digest,
     read_python_source,
     read_python_source_with_digest,
     split_source_lines,
+    under_skip_dir,
 )
 from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, oversized, python_tree_facts
 from stack_intel.config import Config, NotConfigured
@@ -570,6 +573,33 @@ class SymbolIndex:
     def _visible_files(self) -> frozenset[str]:
         """The files git sees, so ignored build output never ranks. Raises ``RepoFilesError``."""
         return list_repo_files(self.repo_root).files
+
+    def _unread_files(self, name: str, side: str) -> Problem | None:
+        """What an answer that found nothing did not look at: the files git lists that no walk reads."""
+        visible = self._visible_files()
+        left: list[tuple[str, list[str]]] = []
+        if side != "frontend":
+            python = [rel for rel in visible if rel.endswith(PY_SUFFIXES) and under_skip_dir(rel)]
+            left.append(("Python files under skipped directories", python))
+        root = self.layout.frontend_root
+        if side != "backend" and root is not None:
+            scripts = [rel for rel in visible if rel.endswith(TS_SUFFIXES)]
+            inside = [rel for rel in scripts if root == "." or is_under(rel, root)]
+            outside = sorted(set(scripts) - set(inside))
+            left.append((f"TypeScript or JavaScript files outside the frontend root `{root}`", outside))
+            prefix = "" if root == "." else f"{root}/"
+            skipped = [
+                rel
+                for rel in inside
+                if under_skip_dir(rel)
+                or ("/" in rel[len(prefix) :] and rel[len(prefix) :].split("/")[0] in FRONTEND_GENERATED_DIRS)
+            ]
+            left.append(("TypeScript or JavaScript files under skipped or build output directories", skipped))
+        parts = [f"{what}: {len(rels)} (e.g. {min(rels)})" for what, rels in left if rels]
+        if not parts:
+            return None
+        message = f"`{name}` was not looked for in: {'; '.join(parts)}"
+        return limitation("files_not_read", stage=STAGE, file=None, line=None, message=message)
 
     def clear(self) -> None:
         with self._lock:
@@ -1249,6 +1279,8 @@ class SymbolIndex:
                 candidates.extend(self.typescript_candidates(name, kind, problems))
             else:
                 frontend_problem = self._resolve_both(name, kind, candidates, problems)
+            if not candidates and (unread := self._unread_files(name, side)) is not None:
+                problems.append(unread)
         diagnostics, _ = partition(problems)
         return SymbolResult(
             candidates=rank(candidates, file_hint, self.layout),
