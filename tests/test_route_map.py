@@ -6792,6 +6792,12 @@ def _load(params: str, expr: str, before: str = _AB) -> str:
     return f"{before}export function load({params}) {{ return requestJson({expr}); }}\n"
 
 
+_TABLE = (
+    'const T = { a: { api: "/api/t", method: "POST", path: (id: string) => `/api/t/${id}` },\n'
+    '  b: { api: "/api/t", method: "POST", path(id: string) { return `/api/t/${id}`; } } };\n'
+)
+_ALIKE = 'class E { path() { return "/api/same"; } }\nclass F { path() { return "/api/same"; } }\n'
+_BY_KEY = "k: keyof typeof T"
 _UNKNOWN_URL: tuple[list[tuple[str, str]], list[str]] = ([], ["unresolved_frontend_path"])
 _UNKNOWN_METHOD = ([("UNKNOWN", "/api/items")], ["unresolved_http_method"])
 
@@ -6879,16 +6885,54 @@ _UNION: dict[str, tuple[str, tuple[list[tuple[str, str]], list[str]]]] = {
         _load("", "x.url", _PLAIN + "declare const c: boolean;\nconst x = c ? a : b;\n"),
         _read("/api/a", "/api/b"),
     ),
+    "a-table-of-one-method": (
+        _load(_BY_KEY, '"/api/items", { method: T[k].method }', _TABLE),
+        ([("POST", "/api/items")], []),
+    ),
+    "a-table-of-one-url": (_load(_BY_KEY, "T[k].api", _TABLE), _read("/api/t")),
+    "a-table-of-one-template": (_load(_BY_KEY, 'T[k].path("1")', _TABLE), _read("/api/t/1")),
+    "a-const-table-of-one-url": (
+        _load(_BY_KEY, "T[k].api", 'const T = { a: { api: "/api/t" }, b: { api: "/api/t" } } as const;\n'),
+        _read("/api/t"),
+    ),
+    "classes-that-give-one-url": (_load("x: E | F", "x.path()", _ALIKE), _read("/api/same")),
+    "a-table-of-two-methods": (
+        _load(
+            _BY_KEY,
+            '"/api/items", { method: T[k].method }',
+            'const T = { a: { method: "POST" }, b: { method: "PUT" } };\n',
+        ),
+        _UNKNOWN_METHOD,
+    ),
+    "a-table-of-two-templates": (
+        _load(_BY_KEY, "T[k].path()", 'const T = { a: { path: () => "/api/a" }, b: { path: () => "/api/b" } };\n'),
+        _UNKNOWN_URL,
+    ),
+    "a-written-method": (
+        _load(_BY_KEY, '"/api/items", { method: T[k].method }', _TABLE + 'T.b.method = "PUT";\n'),
+        _UNKNOWN_METHOD,
+    ),
+    "a-written-url": (_load(_BY_KEY, "T[k].api", _TABLE + 'T.b.api = "/api/w";\n'), _UNKNOWN_URL),
+    "a-written-function": (
+        _load(_BY_KEY, 'T[k].path("1")', _TABLE + 'T.b.path = () => "/api/w";\n'),
+        _UNKNOWN_URL,
+    ),
+    "a-namespace-member": (
+        'import * as barrel from "../lib/barrel";\n' + _load("", "`/api/x?${barrel.urls}`", ""),
+        _read("/api/x?{query:barrel.urls}"),
+    ),
 }
 
 
 @pytest.mark.parametrize(("source", "answer"), _UNION.values(), ids=_UNION)
-def test_a_member_that_several_classes_of_a_union_declare_is_not_read_from_one(
+def test_a_member_that_several_classes_of_a_union_declare_is_read_only_where_all_agree(
     scan_tree: Callable[..., Scan], source: str, answer: tuple[list[tuple[str, str]], list[str]]
 ) -> None:
     rows, kinds = answer
     tree = {
         "lib/api.ts": "export function requestJson(url: string, init?: RequestInit) { return fetch(url, init); }\n",
+        "lib/urls.ts": 'export const users = "/users";\n',
+        "lib/barrel.ts": 'export * as urls from "./urls";\n',
         "src/use.ts": f'import {{ requestJson }} from "../lib/api";\n{source}',
     }
     client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1)

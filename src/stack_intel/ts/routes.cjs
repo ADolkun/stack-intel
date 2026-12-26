@@ -7172,18 +7172,18 @@ class RoutesAnalyzer {
     const decl = name && (await this.declsOf(name))[0];
     const fn = this.functionOfDecl(decl);
     if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile) return null;
-    return (await this.overridesAt(callee, decl)).length > 0 || (await this.severalMayRun(callee)) ? null : fn;
+    return (await this.overridesAt(callee, decl)).length > 0 || (await this.severalDeclarations(callee)) ? null : fn;
   }
 
-  // Whether more than one class, interface or literal may declare the member `access` reads, as on `x: A | B`: the
-  // checker names every declaration, and what takes one of them drops the others.
-  async severalMayRun(access) {
+  // The declarations of the member `access` reads where more than one class, interface or literal may declare it, as
+  // on `x: A | B`, so that taking one of them would drop the others; else null.
+  async severalDeclarations(access) {
     const ts = this.ts;
     const e = unwrap(ts, access);
-    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return false;
+    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return null;
     const nameNode = this.memberNameNode(e);
     const declared = nameNode ? await this.declsOf(nameNode) : [];
-    if (declared.length === 0) return false;
+    if (declared.length === 0) return null;
     const decls = [...declared];
     // The checker types `c ? new A() : new Sub()` as `A` alone, so each value is asked too.
     if ((await this.wayTo(e.expression)).several) {
@@ -7197,12 +7197,28 @@ class RoutesAnalyzer {
     }
     const owners = new Set();
     for (const decl of decls) {
-      let owner = decl.parent;
+      // `export * as ns` declares `ns` as the module itself, which has no parent.
+      let owner = decl.parent ?? decl;
       while (!ownsMembers(ts, owner)) owner = owner.parent;
       // By symbol, under which a class and an interface of one name are one.
       owners.add((owner.name && (await this.checker.getSymbolAtLocation(owner.name))) || owner);
     }
-    return owners.size > 1;
+    return owners.size > 1 ? decls : null;
+  }
+
+  // What `read` gives for every one of `decls`; null where they differ, or where it gives null for one.
+  async agreedValue(decls, read) {
+    let agreed = null;
+    let key = null;
+    for (const decl of decls) {
+      const variants = await read(decl);
+      if (!variants) return null;
+      const each = JSON.stringify([...new Set(variants.map((v) => JSON.stringify(compress(v.parts).map(valueKey))))].sort());
+      if (agreed && each !== key) return null;
+      agreed = variants;
+      key = each;
+    }
+    return agreed;
   }
 
   // The values that may run where `callee` calls the class member `decl`: what a subclass declares by its name, and
@@ -11411,7 +11427,16 @@ class RoutesAnalyzer {
     if (!nameNode) return this.hole(e);
     const followed = await this.followedMember(e, env, depth);
     if (followed) return await this.evalFollowed(e, followed, ctx, depth);
-    const decl = (await this.severalMayRun(e)) ? undefined : (await this.declsOf(nameNode))[0];
+    const several = await this.severalDeclarations(e);
+    if (several) {
+      for (const each of several) {
+        const written = await this.writtenRead(e, each);
+        if (written) return this.hole(e, written);
+      }
+      const agreed = await this.agreedValue(several, (each) => this.evalMemberDecl(each, e, env, ctx, depth));
+      return agreed || await this.evalParamMember(e, env, ctx, depth);
+    }
+    const decl = (await this.declsOf(nameNode))[0];
     const written = await this.writtenRead(e, decl);
     if (written) return this.hole(e, written);
     const fromDecl = decl ? await this.evalMemberDecl(decl, e, env, ctx, depth) : null;
@@ -12055,6 +12080,8 @@ class RoutesAnalyzer {
       }
       return this.union(lists, ctx, followed.length > 1 ? "conditional" : null);
     }
+    const several = this.ts.isIdentifier(callee) ? null : await this.severalDeclarations(callee);
+    if (several) return await this.evalSeveralCalls(call, several, env, ctx, depth);
     const decl = (await this.declsOf(nameNode)).find((d) => {
       const f = this.functionOfDecl(d);
       return f && this.ts.bodyOf(f);
@@ -12066,10 +12093,20 @@ class RoutesAnalyzer {
     }
     const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
     if (written && this.functionOfDecl(decl)) return this.hole(call, written);
-    // A method of a subclass, or of another class of a union, may run in this one's place, so what this one returns is
-    // not what the call gives.
-    if (!this.ts.isIdentifier(callee) && ((await this.redeclaredAt(callee, decl)) || (await this.severalMayRun(callee)))) return this.hole(call);
+    // A subclass's method may run in this one's place, so what this one returns is not what the call gives.
+    if (!this.ts.isIdentifier(callee) && (await this.redeclaredAt(callee, decl))) return this.hole(call);
     return await this.evalFunctionCall(call, decl, env, ctx, depth);
+  }
+
+  // evalCall of a method that each of `decls` may be.
+  async evalSeveralCalls(call, decls, env, ctx, depth) {
+    const callee = unwrap(this.ts, call.expression);
+    for (const decl of decls) {
+      const written = await this.writtenRead(callee, decl);
+      if (written) return this.hole(call, written);
+      if (await this.redeclaredAt(callee, decl)) return this.hole(call);
+    }
+    return (await this.agreedValue(decls, (decl) => this.evalFunctionCall(call, decl, env, ctx, depth))) || this.hole(call);
   }
 
   // evalCall of the function `decl` declares or is.
