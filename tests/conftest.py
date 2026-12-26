@@ -223,8 +223,9 @@ def installed_typescript() -> ts_bridge.Toolchain:
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
         toolchain = ts_bridge.find_toolchain(Path(__file__).resolve().parent.parent)
-    if not toolchain.pinned:
-        unavailable("the TypeScript install of `stack-intel setup` is not there")
+    if not (toolchain.available and toolchain.pinned):
+        why = toolchain.problem.message if toolchain.problem else "`stack-intel setup` has not installed it"
+        unavailable(f"the pinned TypeScript toolchain is unavailable: {why}")
     return toolchain
 
 
