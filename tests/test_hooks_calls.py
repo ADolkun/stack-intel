@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import fact_store, hooks, read_ahead, route_map, ts_bridge
+from stack_intel import fact_store, hooks, read_ahead, route_map, setup, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
@@ -279,12 +279,14 @@ def test_a_comparison_that_cannot_be_made_is_said_once(repo: Path, session: str)
     assert _stop(repo, session) == ""
 
 
-def _cut_stop(repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The reply of a Stop whose comparison runs past the limit."""
+def _cut_stop(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, docs: bool = False
+) -> dict[str, Any]:
+    """The reply of a Stop whose comparison, or with ``docs`` whose docs check, runs past the limit."""
     from stack_intel import hook_calls
 
     with monkeypatch.context() as patch:
-        patch.setattr(hook_calls, "compare", lambda *_: time.sleep(60))
+        patch.setattr(*(hooks, "_analyze") if docs else (hook_calls, "compare"), lambda *_: time.sleep(60))
         patch.setitem(hooks.GIVE_UP_S, "stop", 4.0)
         patch.setattr(
             "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo)}).encode()))
@@ -311,6 +313,16 @@ def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
     assert reply["decision"] == "block"
     assert "docs/api.md:3" in reply["reason"]
     assert "frontend calls were not checked" in reply["reason"]
+
+
+def test_a_stop_cut_in_the_docs_check_says_the_calls_were_not_compared(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rename_route(repo)
+    reply = _cut_stop(repo, session, tmp_path, monkeypatch, docs=True)
+
+    assert "did not finish" in reply["reason"]
+    assert "calls were not compared with the routes" in reply["reason"]
 
 
 def test_the_stop_after_a_cut_one_compares_again_and_after_two_no_more(
@@ -431,3 +443,22 @@ def test_nothing_of_a_reader_is_left_after_its_limit(
 
     assert reader.wait(20) == 0
     _wait_for(lambda: _marked(mark) == 0, 5)
+
+
+def test_a_reader_leaves_the_backend_another_one_builds(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel.analysis_runtime import AnalysisRuntime
+
+    monkeypatch.setattr(AnalysisRuntime, "route_matches", lambda _: pytest.fail("built beside another"))
+    store = fact_store.default_path()
+    assert store is not None
+    with setup.exclusive(read_ahead._backend_lock(store, repo)), pytest.raises(BlockingIOError):
+        read_ahead._read(repo, backend=True)
+
+
+def test_a_reader_whose_reading_could_not_be_kept_reads_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    monkeypatch.setattr(route_map, "scan_frontend", lambda *_, **__: pytest.fail("read for nothing"))
+
+    read_ahead._read(repo, backend=True)

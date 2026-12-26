@@ -185,7 +185,9 @@ def _note(value: Mapping[str, object]) -> None:
         os.write(_notes, (json.dumps(value, ensure_ascii=True) + "\n").encode("ascii"))
 
 
-def _if_cut(session: Session, config: Config, event: str, start: Start | None, *, copilot: bool = False) -> None:
+def _if_cut(
+    session: Session, config: Config, event: str, start: Start | None, *, copilot: bool = False, calls: bool = False
+) -> None:
     """Have the check said unfinished if this run ends without a reply, unless the session was told once
     already. The text is built only then: its launcher costs imports every edit would pay.
     """
@@ -197,6 +199,7 @@ def _if_cut(session: Session, config: Config, event: str, start: Start | None, *
                 "tree": session.tree,
                 "event": event,
                 "copilot": copilot,
+                "calls": calls,
                 "since": start.head,
                 "launcher": launcher,
             }
@@ -217,6 +220,8 @@ def _unfinished_reply(note: Mapping[str, Any]) -> dict[str, Any]:
         "the list can hold what was broken before. "
         "This is said once: later checks can end the same way."
     )
+    if note.get("calls"):
+        text += f" The frontend calls were not compared with the routes either: run `{run} route-check`."
     if not post_edit:
         return {"decision": "block", "reason": text}
     if note["copilot"]:
@@ -1122,6 +1127,8 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         from stack_intel import doc_impact, hook_calls, read_ahead
 
         compared = hook_calls.applies(config, changes)
+        if compared:
+            _if_cut(session, config, "stop", session.read_start(), calls=True)
         # Beside the docs check, and on after a cut: a frontend that changed takes longest to read.
         reading = None
         if compared and hook_calls.reads_frontend(config, changes):
