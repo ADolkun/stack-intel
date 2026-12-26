@@ -7,6 +7,7 @@ from __future__ import annotations
 import builtins
 import re
 import subprocess
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 
@@ -187,13 +188,20 @@ def test_only_the_first_ten_findings_are_shown() -> None:
     assert lines[2:] == [f"  docs/a.md:{n}: broken link {n}" for n in range(1, 11)] + ["  … and 4 more."]
 
 
-def test_the_first_check_gives_the_records_rule_unwrapped_and_names_the_config() -> None:
+@pytest.mark.parametrize(
+    ("unwritten", "where"),
+    [
+        (False, "add at the end of .stack-intel/config.toml:"),
+        (True, "once init has written .stack-intel/config.toml, add at its end:"),
+    ],
+)
+def test_the_first_check_gives_the_records_rule_unwrapped_and_says_where(*, unwritten: bool, where: str) -> None:
     block = ("[[docs.rules]]", 'paths = ["docs/a long folder name that would wrap/plans/**"]', 'checks = ["links"]')
     records = ("10 of 14 findings are in records.", "Add at the end of /tmp/x/config.toml:", *block)
     found = doc_check.Checked(checked(14).result, records=records)
-    lines = init_output.check_lines(found, proposed=True, verbose=False, scratch="/tmp/x/config.toml")
-    assert lines[-3:] == [f"    {line}" for line in block]
-    assert " ".join(line.strip() for line in lines[-5:-3]).endswith("Add at the end of .stack-intel/config.toml:")
+    lines = init_output.check_lines(found, proposed=True, verbose=False, unwritten=unwritten)
+    assert tomllib.loads("\n".join(lines[-3:]))["docs"]["rules"][0]["checks"] == ["links"]
+    assert " ".join(line.strip() for line in lines[12:-3]).endswith(where)
 
 
 def test_an_incomplete_check_says_so_and_why() -> None:
