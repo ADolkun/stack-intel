@@ -410,7 +410,7 @@ def _source_lines(text: str) -> tuple[str, ...]:
 _LINE_END = re.compile(r"\r\n|\r|\n")
 
 
-def _source_segment(text: str, node: ast.AST) -> str | None:
+def source_segment(text: str, node: ast.AST) -> str | None:
     """``ast.get_source_segment`` over the cached lines (columns are UTF-8 offsets)."""
     first, last = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
     start, end = getattr(node, "col_offset", None), getattr(node, "end_col_offset", None)
@@ -432,7 +432,7 @@ def source_text(mod: PyModule, node: ast.AST, limit: int = 200) -> str:
     """Source text of ``node`` for messages, collapsed to one line and capped at ``limit``."""
     text = None
     try:
-        text = _source_segment(mod.text, node)
+        text = source_segment(mod.text, node)
     except _SEGMENT_ERRORS:
         text = None
     if text is None:

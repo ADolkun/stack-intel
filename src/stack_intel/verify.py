@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import quote, unquote
 
-from stack_intel import code_paths, code_words, doc_check, doc_regions, problems, py_index
+from stack_intel import code_paths, code_words, doc_check, doc_regions, problems, py_index, py_sources
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot, NotAnalysed
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.doc_commands import continues
@@ -147,15 +147,21 @@ def _read_python(path: Path, repo_root: Path) -> tuple[str, ast.Module] | None:
         return None
 
 
-def find_definitions(backend_dir: Path, module: str, qualname: str, repo_root: Path) -> list[Located]:
+def find_definitions(
+    backend_dir: Path,
+    module: str,
+    qualname: str,
+    repo_root: Path,
+    read: Callable[[Path, Path], tuple[str, ast.Module] | None] = _read_python,
+) -> list[Located]:
     """``(file, node)`` for each definition of ``module:qualname`` under ``backend_dir``;
     ``<locals>`` steps into a function body and ``Class()`` (an instance) names the class.
     """
     base = backend_dir / Path(*module.split("."))
     path = base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
-    if not path.is_file() or (read := _read_python(path, repo_root)) is None:
+    if not path.is_file() or (parsed := read(path, repo_root)) is None:
         return []
-    body = read[1].body
+    body = parsed[1].body
     found: list[Definition] = []
     for part in qualname.split("."):
         if part == "<locals>":
@@ -180,14 +186,16 @@ def _definitions(body: list[ast.stmt], name: str) -> list[Definition]:
     return found
 
 
-def find_registrations(path: Path, repo_root: Path) -> dict[int, list[str | None]]:
+def find_registrations(
+    path: Path, repo_root: Path, read: Callable[[Path, Path], tuple[str, ast.Module] | None] = _read_python
+) -> dict[int, list[str | None]]:
     """By the line a route registration in ``path`` starts on, the endpoint it passes, as written: of
     ``add_api_route(path, endpoint)`` or of a route decorator applied by hand (``app.get(path)(endpoint)``).
     None where the call names no endpoint.
     """
-    if (read := _read_python(path, repo_root)) is None:
+    if (parsed := read(path, repo_root)) is None:
         return {}
-    source, tree = read
+    source, tree = parsed
     found: dict[int, list[str | None]] = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -198,7 +206,7 @@ def find_registrations(path: Path, repo_root: Path) -> dict[int, list[str | None
             call, endpoint = node, call_argument(node, 1, "endpoint")
         else:
             continue
-        written = None if endpoint is None else ast.get_source_segment(source, endpoint)
+        written = None if endpoint is None else py_sources.source_segment(source, endpoint)
         found.setdefault(call.lineno, []).append(None if written is None else " ".join(written.split()))
     return found
 
@@ -718,13 +726,17 @@ def check_handler_locations(s: Subject) -> Verdict:
         for r in s.model.routes
     ]
 
+    # Each file is read, split and parsed once, however many of its routes are asked about.
+    read = cache(_read_python)
+    lines = cache(s.read_lines)
+
     def registrations(rel: str) -> dict[int, list[str | None]]:
-        return find_registrations(s.repo_root / rel, s.repo_root)
+        return find_registrations(s.repo_root / rel, s.repo_root, read)
 
     wrong = handler_location_problems(
         rows,
-        s.read_line,
-        lambda module, qualname: find_definitions(s.backend_dir, module, qualname, s.repo_root),
+        lambda rel, line: lines(rel)[line - 1],
+        lambda module, qualname: find_definitions(s.backend_dir, module, qualname, s.repo_root, read),
         cache(registrations),
     )
     return Verdict(f"{len(rows)} routes", wrong)
