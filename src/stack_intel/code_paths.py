@@ -141,6 +141,21 @@ def _is_found_from(directory: Path, git_dir: str) -> bool:
     return Path(os.fsdecode(found.stdout.rstrip(b"\r\n"))).resolve() == Path(git_dir).resolve()
 
 
+def path_in(root: Path, path: str) -> str | None:
+    """``path``, absolute or relative to ``root``, as a path below it; None where it leads outside. The file
+    need not exist, and ``root`` may be spelled through a symbolic link above it.
+    """
+    normalized = Path(os.path.normpath(path))
+    if not normalized.is_absolute():
+        return None if normalized.parts[:1] == ("..",) else normalized.as_posix()
+    # A link inside the repository is kept as typed: only the folder of the path is resolved, and only here.
+    for spelled in (normalized, normalized.parent.resolve() / normalized.name):
+        for base in (root, root.resolve()):
+            if spelled.is_relative_to(base):
+                return spelled.relative_to(base).as_posix()
+    return None
+
+
 def keep_descriptors_from_children() -> None:
     """Mark what this process was started with above standard error as not for its children: a daemon
     git starts would hold a caller's pipe open.

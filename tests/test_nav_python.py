@@ -1212,6 +1212,24 @@ def test_the_tool_answers_in_text_and_json_and_refuses_a_malformed_at(served: Pa
     assert (refused["error"], refused["argument"]) == ("invalid_argument", "at")
 
 
+@pytest.mark.os_dependent
+def test_a_place_is_found_through_a_link_above_the_repository_and_refused_outside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = nav_fixture.build(tmp_path / "repo", {"m.py": "def thing():\n    return 1\n\n\nthing()\n"}).resolve()
+    (tmp_path / "link").symlink_to(root, target_is_directory=True)
+    (tmp_path / "outside.py").write_text("def thing():\n    pass\n", encoding="utf-8")
+    ask = asker(root)
+
+    assert ask("thing", at=f"{tmp_path / 'link' / 'm.py'}:1").status == ask("thing", at="m.py:1").status == "proven"
+    for at in ("../outside.py:1", f"{tmp_path / 'outside.py'}:1"):
+        answer = ask("thing", at=at)
+        assert answer.status == "not_found"
+        assert answer.detail.startswith(f"`thing` on {at} is not searched: "), answer.detail
+        assert answer.detail.endswith("is outside the repository"), answer.detail
+
+
 def test_a_name_only_a_file_over_the_parse_limit_defines_is_not_found_but_not_checked(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

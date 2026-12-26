@@ -24,7 +24,6 @@ import contextvars
 import dataclasses
 import hashlib
 import json
-import os
 import posixpath
 import re
 import stat
@@ -777,15 +776,6 @@ class StatusSnapshot:
     @property
     def analysis(self) -> dict[str, Any]:
         return {"complete": self.complete, "diagnostics": self.diagnostics, "analysis_limitations": self.limitations}
-
-
-def _path_in(root: Path, path: str) -> str:
-    normalized = Path(os.path.normpath(path))
-    if normalized.is_absolute():
-        for base in (root, root.resolve()):
-            if normalized.is_relative_to(base):
-                return normalized.relative_to(base).as_posix()
-    return normalized.as_posix()
 
 
 @dataclass(frozen=True)
@@ -2117,10 +2107,15 @@ class AnalysisRuntime:
                 )
         owner, leaf = nav.split_name(name)
         place = nav.parse_at(at) if at is not None else None
+        beyond: str | None = None
         if place is not None:
             # Every side reads a place by its path in the repository, however it was typed.
-            place = (_path_in(self.repo_root, place[0]), place[1])
-            at = f"{place[0]}:{place[1]}"
+            inside = code_paths.path_in(self.repo_root, place[0])
+            if inside is None:
+                beyond = f"`{leaf}` on {at} is not searched: {place[0]} is outside the repository"
+            else:
+                place = (inside, place[1])
+                at = f"{place[0]}:{place[1]}"
         problems: list[Any] = []
         python: list[nav.Candidate] = []
         in_python: list[nav.Candidate] = []
@@ -2145,6 +2140,8 @@ class AnalysisRuntime:
             return nav.narrow(hinted, of)
 
         try:
+            if beyond is not None:
+                return nav.NavAnswer(name=name, view=view, status="not_found", detail=beyond)
             with one_listing():
                 config = self.config("symbol_refs")
                 searched, _ = symbol_resolve.configured_side(config, side)
