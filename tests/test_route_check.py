@@ -158,6 +158,9 @@ app = create_app()
 """
 UNPROVEN_BOTH = [("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")]
 HANDLER = "export const GET = () => new Response();\n"
+READ_USER = '@router.get("/{user_id}")\ndef read_user(user_id: str):\n    return user_id\n'
+USERS = f"from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n{READ_USER}"
+INCLUDE_USERS = 'from svc import users\n\napp.include_router(users.router, prefix="/api/users")\n'
 GENERATED = 'import { OLD } from "./generated";\n' + API.replace('"/api/never"', "OLD")
 GENERATED_URL = ("frontend/src/generated.ts", 'export const OLD = "/api/legacy";\n')
 GENERATED_BASE = (("frontend/.gitignore", "generated.ts\n"), (API_FILE, GENERATED))
@@ -348,6 +351,19 @@ def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, b
             before=((MAIN_FILE, MAIN + LISTED), ("backend/shared/routes.py", READ_HANDLER + "def broken(:\n")),
             code=1,
             calls=[LOST_READ],
+        ),
+        _case(
+            "another service's handler of the same name at parameters alone",
+            ("backend/svc/users.py", USERS.replace(READ_USER, "")),
+            ("backend/billing/app.py", READ_USER.replace("user_id", "invoice_id")),
+            before=(
+                (MAIN_FILE, MAIN + LISTED + INCLUDE_USERS),
+                ("backend/svc/users.py", USERS),
+                ("backend/billing/app.py", "router = None\n"),
+                (API_FILE, _more("fetch(`/api/users/${name}`)")),
+            ),
+            code=1,
+            calls=[("lost", "GET", "/api/users/{name}")],
         ),
         _case(
             "include dropped beside an unread call with an unchanged list",

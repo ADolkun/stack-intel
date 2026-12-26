@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from stack_intel import git_history, problems
-from stack_intel.code_paths import PY_SUFFIXES, decode_python, is_test_path, parse_python
+from stack_intel.code_paths import PARSE_ERRORS, PY_SUFFIXES, decode_python, is_test_path, parse_python
 
 if TYPE_CHECKING:
     from stack_intel.config import BackendConfig
@@ -151,7 +151,7 @@ def _declared(source: bytes) -> set[Declared] | None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             tree = parse_python(decode_python(source))
-    except SyntaxError, LookupError, ValueError:
+    except (*PARSE_ERRORS, LookupError):
         return None
     return {
         declared
@@ -177,9 +177,9 @@ def _declaration(handler: str, decorator: ast.expr) -> Declared | None:
     path = given[0].value
     if not isinstance(path, str) or not path.startswith("/"):
         return None
-    # A route at its router's root ends every path, so it says nothing of where this one went.
+    # A route at its router's root, or at parameters alone, ends any such path: it says nothing of this one.
     tail = shape(path).rstrip("/")
-    return Declared(handler, method, tail) if tail else None
+    return Declared(handler, method, tail) if tail.replace("/{}", "") else None
 
 
 def within_reach(
