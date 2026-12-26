@@ -135,13 +135,29 @@ def test_a_tail_mention_has_no_root_so_any_blocking_gap_covers_it(tmp_path: Path
 @pytest.mark.parametrize(
     "hidden",
     [gap("opaque_router_call"), gap(prefix="/health"), gap(prefix=None), gap("asgi_mount", "/health")],
-    ids=["opaque-call", "include-under", "include-unknown-prefix", "mount"],
+    ids=["opaque-call", "include-under", "include-unknown-prefix", "mount-at-the-path-itself"],
 )
 def test_a_known_path_with_another_method_stays_failing_whatever_is_unread(
     tmp_path: Path, hidden: dict[str, Any]
 ) -> None:
     found = verdict(tmp_path, "DELETE /health", hidden)
     assert (found.status, found.detail) == ("method_differs", "served: GET")
+
+
+@pytest.mark.parametrize("prefix", ["", "/", "/articles", None], ids=["root", "slash", "above", "unknown"])
+@pytest.mark.parametrize("stage", ["router_graph", app_routes.STAGE], ids=["static", "captured"])
+def test_a_mount_that_takes_the_request_leaves_a_known_path_with_another_method_not_checked(
+    tmp_path: Path, prefix: str | None, stage: str
+) -> None:
+    if prefix is None and stage == app_routes.STAGE:
+        pytest.skip("a captured mount always has its prefix")
+    mount = gap("asgi_mount", prefix, stage=stage)
+    found = verdict(tmp_path, "DELETE /articles/{article_id}", mount)
+    assert found.status == "not_checked"
+
+
+def test_a_mount_elsewhere_leaves_a_known_path_with_another_method_failing(tmp_path: Path) -> None:
+    assert verdict(tmp_path, "DELETE /health", gap("asgi_mount", "/legacy")).status == "method_differs"
 
 
 def test_a_tail_with_another_method_is_not_checked_under_a_covering_gap(tmp_path: Path) -> None:
@@ -584,9 +600,9 @@ def captured_mount(prefix: str) -> dict[str, Any]:
 def test_a_captured_mount_covers_the_other_failing_statuses_and_keeps_its_text(tmp_path: Path) -> None:
     routes = [{**BILLING, "method": "POST", "path": "/admin/users"}, *ROUTES]
     mount = captured_mount("/admin")
-    assert verdict(tmp_path / "known", "GET /admin/users", mount, routes=routes).status == "method_differs"
+    assert verdict(tmp_path / "plain", "GET /admin/users", routes=routes).status == "method_differs"
     text = "under /admin, where the app mounts an application that is not a FastAPI app, whose routes are not captured"
-    for number, mention in enumerate(("GET /admin/nope", "POST /admin/nope", "GET .../refund", "GET /zz/items")):
+    for number, mention in enumerate(("GET /admin/users", "POST /admin/nope", "GET .../refund", "GET /zz/items")):
         found = verdict(tmp_path / str(number), mention, mount, routes=routes)
         assert (found.status, found.detail, found.target) == ("not_checked", text, None), mention
     assert verdict(tmp_path / "elsewhere", "GET /health/gone", mount, routes=routes).status == "missing"
