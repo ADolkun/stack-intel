@@ -1837,6 +1837,8 @@ def test_a_link_target_named_in_another_case_is_the_same_target(tmp_path: Path) 
         ("lib/.made/folder/index.d.ts", b"export declare const s: string;\n"),
         ("lib/.made/r.js.ts", b"export const r = 1;\n"),
         ("lib/.made/augmented.ts", b"export const a = 1;\n"),
+        # `.r` has an extension to the compiler, so it does not try `.r.ts`.
+        ("lib/.made/.r.ts", b"export const r = 1;\n"),
     ],
     ids=[
         "two-byte-order-marks",
@@ -1849,6 +1851,7 @@ def test_a_link_target_named_in_another_case_is_the_same_target(tmp_path: Path) 
         "a-referenced-folder",
         "a-referenced-name",
         "a-declared-module",
+        "a-referenced-dotfile",
     ],
 )
 def test_a_file_the_scan_was_not_given_settles_after_one_scan(
@@ -1859,6 +1862,7 @@ def test_a_file_the_scan_was_not_given_settles_after_one_scan(
     write(repo / "frontend" / "tsconfig.json", "{}\n", 1000)  # no `jsx`
     styled = (
         '/// <reference path="./.made/folder" />\n/// <reference path="./.made/r.js" />\n'
+        '/// <reference path="./.made/.r" />\n'
         'import "./.made/style.css";\nimport "./.made/icon";\ndeclare module "./.made/augmented" {}\n'
     )
     write(repo / "frontend" / "lib" / "styled.ts", styled, 1000)

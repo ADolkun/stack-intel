@@ -437,8 +437,8 @@ class Compiler {
       for (const { fileName } of sf.referencedFiles) {
         const target = path.resolve(path.dirname(sf.fileName), fileName);
         if (hasNodeModulesSegment(target)) continue;
-        // A name with an extension is the only one the compiler tries.
-        const names = path.extname(target) ? [target] : SOURCE_ENDINGS.map((ending) => target + ending);
+        // A name with an extension is the only one the compiler tries, and a dot anywhere in it counts: ".r" has one.
+        const names = path.basename(target).includes(".") ? [target] : SOURCE_ENDINGS.map((ending) => target + ending);
         const there = names.filter((file) => SOURCE_ENDING.test(file) && statKind(file) === "file");
         if (there.length > 0) this.referenced.push(there);
       }
