@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING, TextIO, cast
 
 from stack_intel import (
     analysis_runtime,
+    code_paths,
     doc_presenters,
     doc_queries,
     doc_records,
@@ -363,8 +364,9 @@ def check(
         if files is None and result.findings:
             docs = runtime.config().docs
             rules = docs.rules if docs else ()
-            config = runtime.config_file.display
-            for line in doc_records.note_lines(runtime.repo_root, result.findings, rules, config):
+            # Relative to the root: under `--pushed` the named file is a copy outside the repository.
+            config = code_paths.rel_posix(runtime.config_file.path, runtime.repo_root)
+            for line in doc_records.note_lines(runtime.repo_root, result.findings, rules, config, result.agent_paths):
                 print(printable(f"{PROG}: {line}" if line[0].isdigit() else line), file=err)
     print(summary(result), file=err)
     if not result.complete:
