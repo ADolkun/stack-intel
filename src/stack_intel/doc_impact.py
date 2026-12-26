@@ -1048,12 +1048,13 @@ class _Classifier:
     @functools.cached_property
     def _untracked_route(self) -> bool:
         """Whether a Python file git does not track yet may declare a route: the analysis has not read it."""
+        from stack_intel.repo_files import list_repo_files
+
+        # Not the change list: the hooks read it from a copy of the index that holds the session's new files.
+        listed = list_repo_files(self.analysis.repo_root)
         return any(
-            change.untracked
-            and change.path.endswith(PY_SUFFIXES)
-            and not is_test_path(change.path)
-            and _may_declare_route(self.analysis.repo_root / change.path)
-            for change in self._since_base
+            path.endswith(PY_SUFFIXES) and not is_test_path(path) and _may_declare_route(self.analysis.repo_root / path)
+            for path in listed.files - listed.tracked
         )
 
     @functools.cached_property

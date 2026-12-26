@@ -18,7 +18,7 @@ from typing import Any, override
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 
-from stack_intel import cli, doc_impact, doc_impact_facts, git_history, ts_bridge
+from stack_intel import cli, doc_impact, doc_impact_facts, git_history, hooks, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import load_config
 
@@ -619,9 +619,13 @@ def test_a_removed_route_an_untracked_file_may_declare_is_not_broken(
         _put(repo, f"backend/svc/{name}.py", text)
     _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
     _commit(repo)
+    session = {"session_id": "s1", "cwd": str(repo)}
+    hooks.respond("session-start", session | {"hook_event_name": "SessionStart", "source": "startup"})
     _put(repo, "backend/svc/auth.py", GONE)
     _put(repo, "backend/svc/moved.py", new_file)
     assert any(": broken: " in line for line in _lines(run()[1])) is reported
+    stopped = hooks.respond("stop", session | {"hook_event_name": "Stop", "stop_hook_active": False})
+    assert ("POST /api/auth/reset" in str(stopped)) is reported
 
 
 @pytest.mark.os_dependent
