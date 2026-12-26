@@ -374,6 +374,7 @@ class RoutesAnalyzer {
     this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
     this.valueUseCache = new Map(); // class or function declaration -> valueUses
+    this.identifierCache = new WeakMap(); // function or source file -> name -> its identifiers, for refsOf
     this.topValues = null; // name -> the top-level declarations that give it a value, built on first use
     this.sharedNames = new Map(); // name -> sharedDecls
     this.variableValues = new Map(); // declaration -> variableValue
@@ -708,14 +709,17 @@ class RoutesAnalyzer {
 
   // The names in `fn` that read what `decl` declares, or may, as `arguments` does.
   async refsOf(decl, fn) {
-    const ts = this.ts;
-    const named = [];
-    walkNodes(ts, fn, (n) => {
-      if (n !== decl.name && ts.isIdentifier(n) && (n.text === decl.name.text || n.text === "arguments")) named.push(n);
-      return true;
-    });
-    const refs = [];
-    for (const id of named) if (id.text === "arguments" || (await this.declsOf(id))[0] === decl) refs.push(id);
+    // Walked once: onlyCalledAs asks a whole file for each of its helpers.
+    let byName = this.identifierCache.get(fn);
+    if (!byName) {
+      this.identifierCache.set(fn, (byName = new Map()));
+      for (const id of identifiersIn(this.ts, fn)) {
+        if (!byName.has(id.text)) byName.set(id.text, []);
+        byName.get(id.text).push(id);
+      }
+    }
+    const refs = [...(byName.get("arguments") || [])];
+    for (const id of byName.get(decl.name.text) || []) if (id !== decl.name && (await this.declsOf(id)).includes(decl)) refs.push(id);
     return refs;
   }
 
@@ -12688,15 +12692,16 @@ class RoutesAnalyzer {
   // The values passed for the parameters and props of a component or hook that `slots` names, one row per set that a
   // call or JSX site passes, with the parameter's default for a site that omits one. A site gives none where a test
   // on a read in `v`, or above the request `at`, fails for its arguments. Those of any other function only where the
-  // parameter is the whole URL of a request that it makes as handed; its value stays unknown beside them, since not
-  // every caller can be told. Null when the function is not followed.
+  // parameter is the whole URL of a request that it makes as handed; its value stays unknown beside them unless
+  // onlyCalledAs proves them all. Null when the function is not followed.
   async propValues(fn, slots, v, src, at, asked) {
     const ts = this.ts;
     if (!fn || !ts.isFunctionLike(fn)) return null;
     let target = this.propFlowTarget(fn);
     const helper = target === null;
+    let decl = null;
     if (helper) {
-      const decl = v.parts.length === 1 && asked && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
+      decl = v.parts.length === 1 && asked && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
       if (!decl) return null;
       target = { name: decl.name.text, key: decl.name.text };
     }
@@ -12711,9 +12716,13 @@ class RoutesAnalyzer {
     let nonLiteral = false;
     let ruledOut = false;
     let kept = false;
+    const listed = new Set(); // the calls and elements that give a value, read or not
     const unreadable = (label, where, node, why) => {
       this.addLimitation("unresolved_prop_value", where, node, `${name}: \`${label}\` feeds a URL but ${why}`);
     };
+    // What the helper passes the URL to may have a default of its own for it.
+    const sentTo = helper ? await this.helperNamed(asked.at) : null;
+    const sentAs = sentTo?.parameters[asked.at.arguments.findIndex((each) => unwrap(ts, each) === unwrap(ts, asked.url))];
     for (const site of await this.sitesOf(fn, key)) {
       if (site.src.isTest && !src.isTest) continue;
       // A configured client's call is listed where it is written, under whatever name it has there.
@@ -12752,6 +12761,9 @@ class RoutesAnalyzer {
         options.push(found);
       }
       if (options.every((each) => each.length === 0)) continue;
+      // The default stands in for `undefined`, and what is read of an argument may leave that out.
+      const passed = helper && (wanted[0].param.initializer || sentAs?.initializer) && site.node.arguments[wanted[0].index];
+      if (!passed || isNeverUndefined(ts, passed)) listed.add(site.node);
       // Which value of one goes with which of another is not known.
       if (options.filter((each) => each.length > 1).length > 1) {
         for (const [i, each] of options.entries()) {
@@ -12773,7 +12785,8 @@ class RoutesAnalyzer {
     if (helper) {
       // A list that is cut would leave callers out, the unknown value with them.
       if (rows.size >= this.req.limits.max_url_variants) return null;
-      nonLiteral = true;
+      // A member of an object handed in may be written before the request, so only a whole parameter is proven.
+      nonLiteral ||= wanted[0].propPath.length > 0 || !(await this.onlyCalledAs(decl, fn, listed));
     }
     // Only max_url_variants of them are kept: sorted, the same ones whatever order the sites are read in.
     return { rows: [...rows.keys()].sort().map((read) => rows.get(read)), nonLiteral, ruledOut: ruledOut && !kept };
@@ -13009,6 +13022,24 @@ class RoutesAnalyzer {
       this.defaultPropsOf.set(fn, found);
     }
     return found;
+  }
+
+  // Whether every use of the function `fn` that `decl` names is one of the calls `listed`. Proven only where nothing
+  // outside its file can name it: of an exported function, or of a global script's, the callers cannot all be told.
+  async onlyCalledAs(decl, fn, listed) {
+    const ts = this.ts;
+    const sf = decl.getSourceFile();
+    const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+    if (!this.hasModuleSyntax(sf) || hasModifier(ts, statement, ts.SyntaxKind.ExportKeyword) || this.hasDynamicScope(sf)) return false;
+    // A hook such as `useCallback` is handed the function itself.
+    if (this.functionOfDecl(decl) !== fn) return false;
+    for (const ref of await this.refsOf(decl, sf)) {
+      // Only the function's own `arguments` can change what it was handed.
+      if (ref.text === "arguments" && !isWithin(ref, fn)) continue;
+      const { node, parent } = parentThroughTransparent(ts, ref);
+      if (!listed.has(parent) || parent.expression !== node) return false;
+    }
+    return true;
   }
 
   // The declaration that names `fn` where it is a function declaration or a `const` function, also one kept by
@@ -13747,6 +13778,14 @@ function assignedValue(ts, expr) {
 
 function isUndefinedValue(ts, expr) {
   return expr.kind === ts.SyntaxKind.VoidExpression || (ts.isIdentifier(expr) && expr.text === "undefined");
+}
+
+// Whether the value of `expr` cannot be `undefined`, by how it is written.
+function isNeverUndefined(ts, expr) {
+  const e = unwrap(ts, expr);
+  if (ts.isStringLiteralLike(e) || ts.isTemplateExpression(e)) return true;
+  if (ts.isConditionalExpression(e)) return isNeverUndefined(ts, e.whenTrue) && isNeverUndefined(ts, e.whenFalse);
+  return ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken;
 }
 
 // Whether the assignment `a`, through any parentheses and binary expressions around it, is a whole statement of its file
