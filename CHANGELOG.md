@@ -26,6 +26,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - Most git calls start without a fork, so a command that runs many, a hook above all, waits less on a busy machine (#442).
 - A docs check right after an edit keeps the routes it built, so the next check of the same files does not build them again (#442).
 - `doc-impact` and the hooks keep the routes of the base they compare with, so one base is analyzed once (#442).
+- A hook reads no symbol index when the change removed no definition and wrote no line of a doc (#442).
 
 ### Fixed
 
