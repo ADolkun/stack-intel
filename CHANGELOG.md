@@ -21,6 +21,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - A `{name:uuid}` route takes an uppercase or undashed UUID where the locked Starlette does, from 0.43.0 ([#482](https://github.com/ADolkun/stack-intel/issues/482)).
+- A call with a hole reaches a route such as `/f/{p:path}.json` over several URL segments, as `/f/a/${n}.json` does; it was reported as having no route ([#489](https://github.com/ADolkun/stack-intel/issues/489)).
 - A segment with a `path` param and more, such as `{p:path}-{q}`, is no longer matched `exact` by any hole, which hid the routes after it ([#483](https://github.com/ADolkun/stack-intel/issues/483)). A hole that must hold the segment's own separator, as in `/f/${h}.json` on `/f/{a}-{b}`, now reaches it as `possible`.
 - A frontend call is matched as the backend's locked Starlette matches it: from 1.11.2, `ver` in `/files/{name}-{ver}` holds no `-`, so `/files/a--` reaches no such route. Where the lock does not say which Starlette runs and the two differ, the match is `possible` (`starlette_version`).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.

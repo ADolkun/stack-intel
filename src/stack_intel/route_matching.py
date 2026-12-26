@@ -401,11 +401,28 @@ def _match_segment(front: Sequence[Part], back: BackendSegment) -> _SegmentResul
 
 
 def _path_param_tail(front: Sequence[Sequence[Part]], back: BackendSegment) -> _SegmentResult | None:
-    """A ``{name:path}`` backend segment against the frontend segments it absorbs."""
+    """A backend segment with a ``{name:path}`` param against the frontend segments it absorbs."""
+    if not _is_path_param(back):
+        return _composite_tail(front, back)
     if any(isinstance(p, Hole) for seg in front for p in seg):
         return _SegmentResult(EXACT, "param", total=True)
     text = "/".join(_plain(seg) for seg in front)
     return _SegmentResult(EXACT, "literal_on_param", total=True) if back.regex.fullmatch(text) else None
+
+
+def _composite_tail(front: Sequence[Sequence[Part]], back: BackendSegment) -> _SegmentResult | None:
+    """``_path_param_tail`` of a segment with more beside the ``path`` param, as ``{p:path}.json``."""
+    if len(front) == 1:
+        return _match_segment(front[0], back)
+    if not any(isinstance(p, Hole) for seg in front for p in seg):
+        text = "/".join(_plain(seg) for seg in front)
+        return _SegmentResult(EXACT, "literal_on_param", total=True) if back.regex.fullmatch(text) else None
+    last = _match_segment(front[-1], back)
+    opening = PARAM_RE.match(back.text)
+    if last is not None and last.confidence == EXACT and opening is not None and opening.group(2) == "path":
+        return last  # The path param that opens the segment takes whatever precedes.
+    joined = [part for segment in front for part in ("/", *segment)][1:]
+    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back, joined) else None
 
 
 def _is_path_param(segment: BackendSegment) -> bool:
@@ -422,7 +439,7 @@ def _match_path(url: FrontendUrl, compiled: CompiledRoute) -> list[_SegmentResul
     for i, bseg in enumerate(back):
         if i >= len(front):
             return None
-        if _is_path_param(bseg):
+        if bseg.kind == "path":
             return _match_path_param(front[i:], bseg, back[i + 1 :], results)
         res = _match_segment(front[i], bseg)
         if res is None:
@@ -437,8 +454,8 @@ def _match_path_param(
     rest: Sequence[BackendSegment],
     results: list[_SegmentResult],
 ) -> list[_SegmentResult] | None:
-    """``{name:path}`` absorbs one or more frontend segments; the backend
-    segments after it must match the frontend segments that remain.
+    """A segment with a ``{name:path}`` param absorbs one or more frontend segments; the
+    backend segments after it must match the frontend segments that remain.
     """
     absorbed = len(front) - len(rest)
     if absorbed < 1:
@@ -471,7 +488,7 @@ def _spans(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment], *, s
     if not front:
         return False
     bseg = back[0]
-    if _is_path_param(bseg):
+    if bseg.kind == "path":
         return spanned and _match_path_param(front, bseg, back[1:], []) is not None
     if _match_segment(front[0], bseg) is not None and _spans(front[1:], back[1:], spanned=spanned):
         return True

@@ -491,6 +491,36 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
 
 
 @pytest.mark.parametrize(
+    ("paths", "parts", "reached"),
+    [
+        (
+            ("/f/{p:path}.json", "/f/{rest:path}"),
+            [text("/f/a/"), hole("n"), text(".json")],
+            [("/f/{p:path}.json", "exact")],
+        ),
+        (("/f/{p:path}-{q}",), [text("/f/"), hole("d"), text("/x-y")], [("/f/{p:path}-{q}", "exact")]),
+        (
+            ("/f/{p:path}.json/meta",),
+            [text("/f/a/"), hole("n"), text(".json/meta")],
+            [("/f/{p:path}.json/meta", "exact")],
+        ),
+        (("/f/{p:path}.json",), [text("/f/a/"), hole("n")], [("/f/{p:path}.json", "possible")]),
+        (("/f/{a}-{p:path}",), [text("/f/x-y/"), hole("n")], [("/f/{a}-{p:path}", "possible")]),
+        (("/f/{p:path}.json",), [text("/f/"), hole("d"), text("/report")], []),
+        (("/f/{p:path}.json",), [text("/f/a/"), hole("n"), text(".json/")], []),
+    ],
+    ids=["suffix", "literal-last", "rest-after", "last-hole", "str-opens", "cannot-end-so", "trailing-slash"],
+)
+def test_a_path_param_with_more_beside_it_spans_segments_of_a_url_with_holes(
+    paths: tuple[str, ...], parts: list[dict[str, str]], reached: list[tuple[str, str]]
+) -> None:
+    rs = routes(*(("GET", path) for path in paths))
+    compiled = rmatch.compile_backend(rs, redirect_slashes=False, starlette=("1.11.2",))
+
+    assert [(m[1], m[2]) for m in found(compiled, url(*parts))] == reached
+
+
+@pytest.mark.parametrize(
     ("path", "tail"),
     [
         (_GLUED, ".json"),
