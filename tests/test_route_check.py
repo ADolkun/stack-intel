@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, route_check, route_map, ts_bridge
+from stack_intel import cli, git_history, route_check, route_map, ts_bridge
 
 CONFIG = """\
 [backend]
@@ -692,7 +692,7 @@ def _below(repo: Path) -> Path:
 def test_a_config_file_above_a_subfolder_project_is_a_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     project = _below(repo)
     _put(repo, "tsconfig.base.json", '{"compilerOptions": {}}\n')
-    _put(project, "frontend/tsconfig.json", '{"compilerOptions": {"moduleSuffixes": [".native", ""]}}\n')
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../tsconfig.base.json"}\n')
     _commit(repo, "moved under apps/one")
     _put(repo, "tsconfig.base.json", '{"compilerOptions": {"strict": true}}\n')
     code, out = _check(project, capsys)
@@ -1156,3 +1156,78 @@ def test_the_base_of_a_subfolder_project_reads_the_config_it_extends(
     code, out = _check(project, capsys)
     assert code == 0, out
     assert "none lost" in out
+
+
+def _workspace(repo: Path, at: str, name: str, files: dict[str, str]) -> Path:
+    """``packages/<name>``, linked as ``@acme/<name>`` from the ``node_modules`` of the folder ``at``."""
+    for rel, text in files.items():
+        _put(repo, f"packages/{name}/{rel}", text)
+    _put(repo, ".gitignore", "node_modules\n")
+    scope = repo / at / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / name).symlink_to(os.path.relpath(repo / "packages" / name, scope), target_is_directory=True)
+    return repo / "packages" / name
+
+
+def _target_call(project: Path, imported: str) -> None:
+    _put(project, "frontend/src/client.native.ts", 'export const TARGET = "/api/gone";\n')
+    _put(project, "frontend/src/client.ts", 'export const TARGET = "/api/items";\n')
+    _put(
+        project,
+        "frontend/src/gone.ts",
+        f'import {{ TARGET }} from "{imported}";\n\nexport const gone = () => fetch(TARGET, {{ method: "POST" }});\n',
+    )
+
+
+@pytest.mark.parametrize("at", [".", "apps/one/frontend"], ids=["linked-at-the-top", "linked-in-the-project"])
+@pytest.mark.parametrize(
+    ("before", "code"), [(SUFFIXES, 0), ("{}\n", 1)], ids=["a-config-as-it-was", "a-config-that-moves-a-call"]
+)
+def test_the_base_of_a_subfolder_project_reads_a_workspace_package_as_it_was(
+    repo: Path, capsys: pytest.CaptureFixture[str], at: str, before: str, code: int
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    package = _workspace(repo, at, "tsconfig", {"base.json": before})
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/tsconfig/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    _put(package, "base.json", SUFFIXES)
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    found, out = _check(project, capsys)
+    assert (found, "/api/gone" in out) == (code, bool(code)), out
+
+
+def test_a_call_that_reads_a_workspace_package_s_source_is_not_new(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _workspace(repo, ".", "shared", {"index.ts": 'export const TARGET = "/api/gone";\n'})
+    _target_call(project, "@acme/shared")
+    _commit(repo, "moved under apps/one")
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    code, out = _check(project, capsys)
+    assert code == 0, out
+
+
+def test_an_unread_file_above_a_subfolder_project_fails_nothing(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _below(repo)
+    _put(repo, "tsconfig.base.json", SUFFIXES)
+    _commit(repo, "moved under apps/one")
+    _put(project, API_FILE, API + 'export const gone = () => fetch("/api/gone", { method: "POST" });\n')
+    held = git_history.blob_contents
+
+    def lacking(root: Path, rev: str, paths: list[str]) -> dict[str, bytes]:
+        return {path: data for path, data in held(root, rev, paths).items() if path != "tsconfig.base.json"}
+
+    monkeypatch.setattr(git_history, "blob_contents", lacking)
+    code, out = _check(project, capsys)
+    assert code == 0, out
+    assert "the base could not be read: this clone lacks" in out, out

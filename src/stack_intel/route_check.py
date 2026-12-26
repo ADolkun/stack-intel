@@ -46,10 +46,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from stack_intel import fact_store, git_history, problems, route_judgement, route_map
+from stack_intel import agent_json, fact_store, git_history, problems, route_judgement, route_map
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES
 from stack_intel.terminal import printable
 
@@ -821,7 +821,13 @@ def _base_of(
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
         if scan is None:
             if prefix:
-                _write_above(repo_root.resolve(), base, prefix, top)
+                frontend = config.frontend
+                assert frontend is not None
+                repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1]
+                folders = [frontend.root, *(posixpath.dirname(path) for path in written)]
+                directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in ("", *folders)]
+                if lacking := _write_above(repo_top, base, prefix, top, frontend.tsconfig, directories):
+                    return lacking
             made = _whole_copy(runtime, config, root, written)
             if isinstance(made, str):
                 return made
@@ -837,26 +843,98 @@ def _base_of(
     return _Base(result, gaps)
 
 
-def _write_above(repo_root: Path, base: str, prefix: str, top: Path) -> None:
-    """For a project in the subfolder ``prefix`` of its git repository, what the compiler reads from outside it:
-    the config files ``base`` held there, such as an extended ``tsconfig``, and the packages installed above it.
+def _write_above(
+    repo_top: Path, base: str, prefix: str, top: Path, tsconfig: str | None, directories: Sequence[str]
+) -> str | None:
+    """For a project in the subfolder ``prefix`` of its git repository ``repo_top``, what the compiler reads from
+    outside it, as ``base`` held it: the config files of the folders above, what ``tsconfig`` extends by a path,
+    and the workspace packages a ``node_modules`` of ``directories`` links to, which are then linked in the copy
+    ``top``. Why that could not be read whole, else None.
     """
     from stack_intel.doc_impact_facts import write_inside
 
-    above = Path(prefix).parents
-    repo_top = repo_root.parents[len(above) - 1]
-    outside = [
+    listed = git_history.tree_files(repo_top, base)
+    if listed is None:
+        return "git could not list the files above the project"
+    above = {folder.as_posix() for folder in PurePosixPath(prefix).parents}
+    directories = [*above, *directories]
+    packages = tuple(f"{package}/" for package in _linked_packages(repo_top, prefix, directories))
+    wanted = [
         path
-        for path in git_history.tree_files(repo_top, base) or ()
-        if path.endswith(".json") and not path.startswith(f"{prefix}/")
+        for path in listed
+        if (path.endswith(".json") and (posixpath.dirname(path) or ".") in above)
+        or (path.endswith(_READ_AT_BASE) and path.startswith(packages))
     ]
-    for path, data in git_history.blob_contents(repo_top, base, outside).items():
+    configs = [path for path in wanted if path.endswith(".json")]
+    if tsconfig is not None:
+        configs.append(posixpath.normpath(f"{prefix}/{tsconfig}"))
+    extended = _extended(repo_top, base, frozenset(listed), configs)
+    if extended is None:
+        return "this clone lacks a config file the project extends"
+    wanted = [
+        path
+        for path in dict.fromkeys([*wanted, *extended])
+        if not path.startswith(f"{prefix}/") and "node_modules" not in path.split("/")
+    ]
+    contents = git_history.blob_contents(repo_top, base, wanted)
+    if len(contents) != len(wanted):
+        return f"this clone lacks {len(wanted) - len(contents)} of the files above the project"
+    for path, data in contents.items():
         write_inside(top, path, data)
-    for folder in above:
-        installed, link = repo_top / folder / "node_modules", top / folder / "node_modules"
-        if installed.is_dir() and not link.exists():
-            link.parent.mkdir(parents=True, exist_ok=True)
-            _link_each(repo_root, top / prefix, installed, link)
+    link_packages(repo_top, top, directories)
+    return None
+
+
+def _linked_packages(repo_top: Path, prefix: str, directories: Sequence[str]) -> set[str]:
+    """The folders of the repository outside ``prefix`` that a ``node_modules`` of ``directories`` links to."""
+    found: set[str] = set()
+    for directory in dict.fromkeys(directories):
+        installed = repo_top / directory / "node_modules"
+        entries = list(installed.iterdir()) if installed.is_dir() else []
+        for entry in entries:
+            if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
+                entries.extend(entry.iterdir())
+            elif entry.is_symlink() and (real := entry.resolve()).is_relative_to(repo_top):
+                parts = real.relative_to(repo_top).parts
+                if parts and "node_modules" not in parts:
+                    found.add("/".join(parts))
+    return {package for package in found if package != prefix and not package.startswith(f"{prefix}/")}
+
+
+def _extended(repo_top: Path, base: str, listed: frozenset[str], configs: Sequence[str]) -> list[str] | None:
+    """The files of ``base`` that ``configs`` extend by a path, and those these extend; None where one of them
+    could not be read.
+    """
+    found: list[str] = []
+    seen = set(configs)
+    queue = [path for path in seen if path in listed]
+    while queue:
+        contents = git_history.blob_contents(repo_top, base, queue)
+        if len(contents) != len(queue):
+            return None
+        queue = []
+        for path, data in contents.items():
+            for name in _extends(data):
+                if not name.startswith("."):
+                    continue
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), name))
+                if target not in listed:
+                    target += ".json"
+                if target in listed and target not in seen:
+                    seen.add(target)
+                    queue.append(target)
+                    found.append(target)
+    return found
+
+
+def _extends(data: bytes) -> list[str]:
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    try:
+        config = json.loads(agent_json.strip_jsonc(data.decode(encoding, "replace")))
+    except ValueError, RecursionError:
+        return []
+    value = config.get("extends") if isinstance(config, dict) else None
+    return [name for name in (value if isinstance(value, list) else [value]) if isinstance(name, str)]
 
 
 def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str]) -> RoutesResult | str:
