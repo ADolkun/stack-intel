@@ -665,17 +665,17 @@ def _base_of(
     head: Result,
     candidates: Sequence[Mapping[str, Any]],
 ) -> _Base | str:
-    """``_routes_at`` over the frontend files the judgement reads: those of ``candidates``, those the change
-    touched and the client modules, which hold few of an app's files. The helper reads a call with every
-    file it is given in view, so where an unchanged file reads otherwise than in ``head``, it reads them all.
+    """``_routes_at``, over the files of ``candidates`` and the client modules alone where the change touched
+    nothing the frontend is read from: every call of the base is then one of the work tree's, and few of an
+    app's files hold the ones judged. The helper reads a call with every file it is given in view, so where
+    one of them reads otherwise than in ``head``, it reads them all.
     """
     assert config.frontend is not None
-    modules = (posixpath.normpath(c.module) for c in config.frontend.clients if c.module)
-    only = frozenset((*(row["file"] for row in candidates), *change.touched, *modules))
-    before = _routes_at(runtime, config, base, change, only)
-    if not isinstance(before, str):
-        unchanged = only - change.touched - frozenset(change.added)
-        if _read(before.routes, unchanged) == _read(head, unchanged):
+    if not change.frontend:
+        modules = (posixpath.normpath(c.module) for c in config.frontend.clients if c.module)
+        only = frozenset((*(row["file"] for row in candidates), *modules))
+        before = _routes_at(runtime, config, base, change, only)
+        if not isinstance(before, str) and _read(before.routes, only) == _read(head, only):
             return before
     return _routes_at(runtime, config, base, change, None)
 

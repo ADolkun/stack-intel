@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,8 @@ from typing import TYPE_CHECKING
 from stack_intel import route_check, route_judgement
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES
 from stack_intel.doc_impact_facts import base_routes
+
+_PARAMETER = re.compile(r"\{[^{}:]*(?=[:}])")
 
 if TYPE_CHECKING:
     from stack_intel.analysis_runtime import AnalysisRuntime
@@ -44,6 +47,11 @@ def _frontend(config: Config, path: str) -> bool:
     )
 
 
+def _unnamed(path: str) -> str:
+    """``path`` with its parameters unnamed and their converters kept, which say what they take."""
+    return _PARAMETER.sub("{", path)
+
+
 def applies(config: Config, changes: Sequence[FileChange]) -> bool:
     """Whether ``changes`` touch what a backend route or a frontend call is read from."""
     if config.backend is None or config.frontend is None or not config.frontend.clients:
@@ -66,8 +74,8 @@ def _routes_stand(repo_root: Path, backend: BackendConfig, base: str, runtime: A
         return False
     if before is None or now.diagnostics:
         return False
-    mounted = {(route.method, route_judgement.shape(route.path)) for route in now.routes}
-    return all((method, route_judgement.shape(path)) in mounted for method, path, _, _ in before.routes)
+    mounted = {(route.method, _unnamed(route.path)) for route in now.routes}
+    return all((method, _unnamed(path)) in mounted for method, path, _, _ in before.routes)
 
 
 def compare(

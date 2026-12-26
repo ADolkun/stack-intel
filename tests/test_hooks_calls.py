@@ -6,6 +6,7 @@ import io
 import json
 import os
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -120,6 +121,43 @@ def session(repo: Path, request: pytest.FixtureRequest) -> str:
     return name
 
 
+def test_a_call_restored_and_broken_again_is_said_again(repo: Path, session: str) -> None:
+    for _ in range(2):
+        _rename_route(repo)
+        assert "download.ts:4" in _stop(repo, session)
+        _edit(repo, MAIN_FILE, '"/api/assets/download"', '"/api/assets/export"')
+        assert _stop(repo, session) == ""
+
+
+def test_a_path_that_takes_less_is_compared(repo: Path) -> None:
+    _edit(
+        repo,
+        MAIN_FILE,
+        '@app.get("/api/assets")\ndef assets():',
+        '@app.get("/api/files/{rest:path}")\ndef assets(rest: str):',
+    )
+    _edit(repo, API_FILE, "/api/assets/export", "/api/files/a/b")
+    _git(repo, "commit", "-q", "-am", "a nested path")
+    assert _hook(repo, "session-start", "narrowed", source="startup") is None
+
+    _edit(repo, MAIN_FILE, "{rest:path}", "{rest}")
+
+    assert "GET /api/files/a/b" in _stop(repo, "narrowed")
+
+
+def test_a_second_call_of_one_path_in_a_file_is_said_too(repo: Path, session: str) -> None:
+    _rename_route(repo)
+    assert "api.ts:2" in _stop(repo, session)
+    _edit(
+        repo, API_FILE, "export function", 'export const again = () => fetch("/api/assets/export");\n\nexport function'
+    )
+
+    reason = _stop(repo, session)
+
+    assert "1 frontend call with no backend route" in reason
+    assert "frontend/src/api.ts" in reason
+
+
 def _stop(repo: Path, session: str) -> str:
     out = _hook(repo, "stop", session)
     if out is None:
@@ -215,6 +253,9 @@ def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
     monkeypatch.setattr(
         "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo)}).encode()))
     )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     printed = tmp_path / "printed"
     with printed.open("wb") as out:
         saved = os.dup(1)
@@ -230,4 +271,7 @@ def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
     assert reply["decision"] == "block"
     assert "docs/api.md:3" in reply["reason"]
     assert "frontend calls were not checked" in reply["reason"]
-    assert "docs/api.md" not in _stop(repo, session)
+    # Said, so the same changes are not waited for again.
+    monkeypatch.setattr(hook_calls, "compare", lambda *_: pytest.fail("compared again"))
+    assert _stop(repo, session) == ""
+    assert not list(scratch.iterdir())

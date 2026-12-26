@@ -77,6 +77,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -299,6 +300,8 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     # Held until the parent has its handlers: before that, SIGINT prints a traceback, and SIGTERM or SIGHUP kills
     # the parent, so the run gets its lifeline's SIGKILL with no grace.
     before = signal.pthread_sigmask(signal.SIG_BLOCK, _FORWARDED)
+    # The run's temporary files go here: a run ended by a signal removes none, so this process does.
+    scratch = tempfile.mkdtemp(prefix="stack-intel-run-")
     child = os.fork()
     if child == 0:
         try:
@@ -306,6 +309,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             os.close(line)
             os.close(said)
             _notes = say
+            tempfile.tempdir = scratch
             os.setpgid(0, 0)
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.alarm(math.ceil(seconds) + 2)
@@ -345,6 +349,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         for sig in _FORWARDED:
             signal.signal(sig, signal.SIG_IGN)
         _end_group(child)
+        shutil.rmtree(scratch, ignore_errors=True)
         os._exit(0)
 
     # CPython runs a handler between bytecodes: a signal that lands just before `select`'s system call would have
@@ -363,6 +368,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         os.waitpid(child, 0)
     else:
         _end_group(child)
+    shutil.rmtree(scratch, ignore_errors=True)
     _say_unfinished(said)
 
 
@@ -1113,11 +1119,12 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         head = doc_impact.RuntimeHead(session.root, None)
         report = _analyze(session.root, config, start, changes, head) if changes else None
         docs, records = _docs_block(config, session, start, report)
-        found = None
+        found = hook_calls.Found()
         if hook_calls.applies(config, changes):
-            unfinished = hook_calls.Found(unchecked="the comparison did not finish within the hook's limit")
+            unfinished = hook_calls.Found(unchecked="the comparison did not finish")
             calls, unsaid = _calls_block(config, session, start, unfinished)
-            _keep_if_cut(session, _joined(docs, calls), [*records, *unsaid])
+            # The digest too: the next Stop of the same changes would only wait out the limit again.
+            _keep_if_cut(session, _joined(docs, calls), [("stop_digest", digest), *records, *unsaid])
             found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)
     for kind, value in [("stop_digest", digest), *records, *said]:
@@ -1152,13 +1159,11 @@ def _docs_block(
 
 
 def _calls_block(
-    config: Config, session: Session, start: Start, found: Found | None
+    config: Config, session: Session, start: Start, found: Found
 ) -> tuple[str | None, list[tuple[str, object]]]:
     """What a Stop says of the frontend calls, and what the session records once it is said."""
     from stack_intel.terminal import printable
 
-    if found is None:
-        return None, []
     command = f"{_launcher(config)} route-check" + (f" --base {start.head[:12]}" if start.head is not None else "")
     if found.unchecked is not None:
         if session.events("calls_unchecked_told", every_tree=True):
@@ -1167,12 +1172,18 @@ def _calls_block(
             "stack-intel: the frontend calls were not checked against the backend routes "
             f"({found.unchecked.rstrip('.')}), so this says nothing either way about them. "
             f"Run `{command}` once your edits are in, and fix what this session broke or tell the user. "
-            "This is said once."
+            "This is said once: later checks can end the same way."
         )
         return printable(text), [("calls_unchecked_told", True)]
     before = session.events("blocked_calls")
     told = set(before[-1]) if before and isinstance(before[-1], list) else set()
-    keys = [f"{call.cls}\0{call.method} {call.path}\0{call.file}" for call in found.calls]
+    # Numbered, so that two calls of one path in a file are told apart, and an edit above moves neither.
+    seen: Counter[str] = Counter()
+    keys = []
+    for call in found.calls:
+        key = f"{call.cls}\0{call.method} {call.path}\0{call.file}"
+        seen[key] += 1
+        keys.append(f"{key}\0{seen[key]}")
     new = [(call, key) for call, key in zip(found.calls, keys, strict=True) if key not in told]
     kept = told & set(keys)
     if not new:

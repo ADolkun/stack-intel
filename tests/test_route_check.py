@@ -852,7 +852,7 @@ def test_the_base_is_scanned_only_where_the_judgement_reads(
     _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
     scans = _scans(monkeypatch)
     assert _calls(repo, capsys) == (1, [LOST_READ])
-    assert scans == [None, {API_FILE, ITEMS_FILE}]
+    assert scans == [None, {API_FILE}]
 
 
 def test_a_value_changed_in_another_file_scans_the_whole_base(
@@ -866,5 +866,60 @@ def test_a_value_changed_in_another_file_scans_the_whole_base(
     _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
     scans = _scans(monkeypatch)
     assert _calls(repo, capsys) == (1, [("new", "GET", "/api/item/1")])
-    assert scans[-1] is None
-    assert len(scans) == 3
+    assert scans == [None, None]
+
+
+BARREL = {
+    "frontend/src/client.ts": 'export const api = { get: (url: string) => fetch(url) };\nexport const made = () => api.get("/api/items/1");\n',
+    "frontend/src/index.ts": 'export { api as http } from "./client";\n',
+    "frontend/src/T.ts": 'import { http } from "./index";\n\nexport const t = () => http.get("/api/never");\n',
+}
+BASE_VALUE = {
+    "frontend/src/base.ts": 'export const BASE = "/api/item";\nexport const made = () => fetch("/api/items", { method: "POST" });\n',
+    "frontend/src/one.ts": 'import { BASE } from "./base";\n\nexport const one = () => fetch(BASE);\n',
+}
+
+
+@pytest.mark.parametrize(
+    ("config", "files", "rel", "old", "new", "added"),
+    [
+        (
+            CONFIG.replace("url_arg = 0\ninit_arg = 1\n", "").replace(
+                'kind = "global"\nname = "fetch"',
+                'kind = "instance"\nmodule = "frontend/src/client.ts"\nexport = "api"',
+            ),
+            BARREL,
+            "frontend/src/T.ts",
+            "export const t",
+            "export const u",
+            None,
+        ),
+        (
+            CONFIG,
+            BASE_VALUE,
+            "frontend/src/base.ts",
+            '"/api/item"',
+            '"/api/items/1"',
+            'export const two = () => fetch("/api/item");\n',
+        ),
+    ],
+    ids=["client-through-a-barrel", "a-value-corrected-and-used-anew"],
+)
+def test_a_call_the_base_had_without_a_route_is_never_new(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    config: str,
+    files: dict[str, str],
+    rel: str,
+    old: str,
+    new: str,
+    added: str | None,
+) -> None:
+    _put(repo, ".stack-intel/config.toml", config)
+    for path, text in files.items():
+        _put(repo, path, text)
+    _commit(repo, "a call without a route")
+    _edit(repo, rel, old, new)
+    if added is not None:
+        _put(repo, "frontend/src/two.ts", added)
+    assert _calls(repo, capsys) == (0, [])
