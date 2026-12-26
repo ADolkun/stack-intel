@@ -201,7 +201,8 @@ class _Run:
                 text = text.replace(f"[{row.label}]\n", f"{above}\n[{row.label}]\n", 1)
         comments: list[str] = []
         for row in self.rows:
-            if isinstance(row.finding, LeftOut):
+            # A comment outlives the backend being chosen, and this reason would then be false.
+            if isinstance(row.finding, LeftOut) and row.finding.reason != shape_frontend.NEEDS_BACKEND:
                 comments.extend(_commented(f"{row.label}: {row.finding.reason}"))
                 for candidate in row.finding.candidates:
                     comments.extend(_commented(init_output.table_toml(row, candidate, self.base)))
