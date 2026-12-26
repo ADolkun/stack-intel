@@ -28,6 +28,7 @@ import functools
 import re
 import sys
 import time
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
@@ -1491,25 +1492,39 @@ def _alias_classes(
     return classes, paths
 
 
+_SPELLINGS = 16
+
+
 def _expand_receivers(
     receivers: list[tuple[str, tuple[str, ...]]],
     classes: Mapping[str, frozenset[str]],
     paths: Mapping[str, list[tuple[str, tuple[str, ...]]]],
 ) -> list[tuple[str, tuple[str, ...]]]:
-    """Every receiver a change reaches through module-level aliases."""
+    """Every receiver a change reaches through module-level aliases.
+
+    A chain takes no alias twice: ``node = node.next`` would otherwise spell
+    ``node.next.next...`` without end. Aliases that do not loop can still
+    multiply, so a name is spelled at most ``_SPELLINGS`` ways. The walk is
+    breadth first, so every name reached keeps its shortest spellings.
+    """
     out: list[tuple[str, tuple[str, ...]]] = []
     seen: set[tuple[str, tuple[str, ...]]] = set()
-    todo = list(receivers)
+    spelled: Counter[str] = Counter()
+    todo = deque((found, frozenset[tuple[str, str, tuple[str, ...]]]()) for found in receivers)
     while todo:
-        found = todo.pop()
-        if found in seen:
+        found, taken = todo.popleft()
+        root, attrs = found
+        if found in seen or spelled[root] == _SPELLINGS:
             continue
         seen.add(found)
+        spelled[root] += 1
         out.append(found)
-        root, attrs = found
         for name in classes.get(root, (root,)):
-            todo.append((name, attrs))
-            todo.extend((base, (*path, *attrs)) for base, path in paths.get(name, ()))
+            todo.append(((name, attrs), taken))
+            for base, path in paths.get(name, ()):
+                alias = (name, base, path)
+                if alias not in taken:
+                    todo.append(((base, (*path, *attrs)), taken | {alias}))
     return out
 
 
@@ -1553,18 +1568,21 @@ def _collect_mutations(tree: ast.Module) -> _Mutations:
     """
     changes, anytime = _changes_in(tree)
     at_import: dict[str, list[tuple[int, int]]] = {}
-    receivers: list[tuple[str, tuple[str, ...]]] = []
+    receivers: dict[tuple[str, tuple[str, ...]], None] = {}
     classes, paths = _alias_classes(_module_aliases(tree))
+    expanded: dict[tuple[str, tuple[str, ...]], list[tuple[str, tuple[str, ...]]]] = {}
     for found_receiver, deferred, pos in changes:
-        for root, attrs in _expand_receivers([found_receiver], classes, paths):
-            receivers.append((root, attrs))
+        if found_receiver not in expanded:
+            expanded[found_receiver] = _expand_receivers([found_receiver], classes, paths)
+        for root, attrs in expanded[found_receiver]:
+            receivers[root, attrs] = None
             if deferred:
                 anytime.add(root)
             else:
                 at_import.setdefault(root, []).append(pos)
     for positions in at_import.values():
         positions.sort()
-    return _Mutations(at_import, frozenset(anytime), tuple(dict.fromkeys(receivers)), classes)
+    return _Mutations(at_import, frozenset(anytime), tuple(receivers), classes)
 
 
 def _changes_in(

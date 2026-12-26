@@ -941,6 +941,33 @@ def test_a_change_through_a_second_name_or_setattr_changes_the_value(tmp_path: P
     assert ("config", ("PREFIX",)) in receivers
 
 
+def test_a_change_through_aliases_that_loop_is_spelled_once_round(tmp_path: Path) -> None:
+    scope = scope_of(
+        tmp_path,
+        """
+        import tree
+        node = tree.root
+        node = node.next
+        seen = node
+        node = seen.__context__
+        seen.value = 1
+        """,
+    )
+    receivers = scope.mutation_receivers()
+    assert ("tree", ("root", "value")) in receivers
+    assert ("tree", ("root", "next", "__context__", "value")) in receivers
+    assert len(receivers) == len(set(receivers)) <= 40
+
+
+def test_aliases_that_multiply_are_spelled_a_bounded_number_of_ways(tmp_path: Path) -> None:
+    lines = ["import tree", "a0 = tree.root"]
+    lines += [f"a{i} = a{i - 1}.{side}" for i in range(1, 25) for side in ("left", "right")]
+    scope = scope_of(tmp_path, "\n".join([*lines, "a24.value = 1"]))
+    receivers = scope.mutation_receivers()
+    assert {root for root, _ in receivers} == {"tree", *(f"a{i}" for i in range(25))}
+    assert len(receivers) <= 26 * py_sources._SPELLINGS
+
+
 def test_a_change_through_another_modules_second_name_is_found(tmp_path: Path) -> None:
     sources = load(
         tmp_path,
