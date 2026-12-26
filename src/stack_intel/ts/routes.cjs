@@ -332,6 +332,9 @@ async function run(ts, request) {
   }
 }
 
+// The options by which axios and ky take a prefix with the request.
+const BASE_URL_KEYS = new Set(["baseURL", "prefix", "prefixUrl"]);
+
 class RoutesAnalyzer {
   constructor(ts, compiler, req, failures) {
     this.ts = ts;
@@ -708,7 +711,7 @@ class RoutesAnalyzer {
     const joined = await this.allowsJoined(at, state, use, held);
     if (joined !== null) return joined;
     if (ts.isConditionalExpression(parent) && parent.condition !== at) {
-      return state !== "done" && (await this.testedUrl(parent, use.basePath))?.param === use.param && this.allowsUse(parent, "done", use, held);
+      return state !== "done" && (await this.testedUrl(parent, use.basePath))?.param === use.param && (await this.allowsUse(parent, "done", use, held));
     }
     if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === at)) {
       const fn = ts.isArrowFunction(parent) ? parent : this.enclosingFunction(parent);
@@ -727,7 +730,7 @@ class RoutesAnalyzer {
       // `url += "?v=1"`
       const appends = ts.isBinaryExpression(parent) && parent.left === at && parent.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken;
       // Inside another expression its value is the URL, going who knows where.
-      return appends && ts.isExpressionStatement(parent.parent) && this.isQuery([{ expr: parent.right }]);
+      return appends && ts.isExpressionStatement(parent.parent) && (await this.isQuery([{ expr: parent.right }]));
     }
     if (held || !ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name) || !this.isConstDeclaration(parent)) return false;
     for (const ref of await this.refsOf(parent, use.fn)) if (!(await this.allowsUse(ref, state, use, true))) return false;
@@ -751,15 +754,20 @@ class RoutesAnalyzer {
     const under = await this.urlUses(helper.fn, index, state === "done", use.basePath, use.seen);
     if (!under) return false;
     use.sends ||= under.sends;
-    return !under.done || this.allowsUse(call, "done", use);
+    return !under.done || (await this.allowsUse(call, "done", use));
   }
 
   // Whether `expr` is an object literal that names a `baseURL`, also in a spread.
-  async namesBaseUrl(expr, depth) {
+  async namesBaseUrl(expr, depth, seen = new Set()) {
     const ts = this.ts;
     const literal = await this.objectLiteralOf(expr, new Map(), depth);
-    for (const p of literal?.object.properties ?? []) {
-      if (ts.isSpreadAssignment(p) ? await this.namesBaseUrl(p.expression, depth + 1) : nameText(ts, p.name) === "baseURL") return true;
+    // Spreads that lead back into each other are followed once.
+    if (!literal || seen.has(literal.object)) return false;
+    seen.add(literal.object);
+    for (const p of literal.object.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        if (await this.namesBaseUrl(p.expression, depth + 1, seen)) return true;
+      } else if (BASE_URL_KEYS.has(await this.propertyName(p))) return true;
     }
     return false;
   }
@@ -786,7 +794,7 @@ class RoutesAnalyzer {
     if (read.every((parts) => parts.length === 0)) return this.allowsUse(whole, state, use, held);
     // Behind a base that cannot be read a prefixed URL is still that. What stands before one as given is for the test.
     if (state !== "done") return this.allowsUse(whole, "added", use, held);
-    return read.every((parts) => parts.every((part) => part.text === undefined)) && this.allowsUse(whole, state, use, held);
+    return read.every((parts) => parts.every((part) => part.text === undefined)) && (await this.allowsUse(whole, state, use, held));
   }
 
   // The values of the pieces of a template or a sum, each as compressed parts.

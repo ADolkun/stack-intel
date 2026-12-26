@@ -7061,6 +7061,8 @@ _PREFIXED_ALWAYS = {
         _AXIOS + 'const options = { baseURL: "/api" };\n',
         "return axios.get(apiPath(path), { ...options });",
     ),
+    "a-base-url-option-by-a-computed-name": (_AXIOS, 'return axios.get(apiPath(path), { ["baseURL"]: "/api" });'),
+    "a-prefix-url-option": (_AXIOS, 'return axios.get(apiPath(path), { prefixUrl: "/api" });'),
     "a-base-url-option-for-a-helper": (
         _AXIOS + "function send(u: string, o?: object) { return axios.get(u, o); }\n",
         'return send(apiPath(path), { baseURL: "/api" });',
