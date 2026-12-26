@@ -102,6 +102,9 @@ SECURITY_LEAVES = {
 DATACLASS_DECORATORS = frozenset({"dataclasses.dataclass", "pydantic.dataclasses.dataclass"})
 # Pydantic's accepts only init=False and still generates its own __init__.
 STDLIB_DATACLASS = frozenset({"dataclasses.dataclass"})
+KEEPS_CONSTRUCTOR = frozenset(
+    {"typing.final", "typing.runtime_checkable", "typing_extensions.final", "typing_extensions.runtime_checkable"}
+)
 NAMED_TUPLE = frozenset({"typing.NamedTuple", "typing_extensions.NamedTuple"})
 DATACLASS_FIELD = frozenset({"dataclasses.field", "pydantic.dataclasses.Field", "pydantic.Field"})
 PARTIAL = "functools.partial"
@@ -305,6 +308,7 @@ class DependencyResolver:
         self._sub_deps: dict[_Key, list[DepUse]] = {}
         self._callables: dict[_Key, _Callable] = {}
         self._factories: dict[tuple[str, str, str | None], _Callable] = {}
+        self._searching: set[tuple[ast.AST, str]] = set()
         self._problems: list[Problem] = []
         self._problem_keys: set[tuple[str, str | None, int | None, str]] = set()
 
@@ -1329,7 +1333,11 @@ class DependencyResolver:
     ) -> dict[str, tuple[ast.AnnAssign, ast.expr | None, str]] | str | None:
         node = cls.node
         assert isinstance(node, ast.ClassDef)
-        decorators = [dec for dec in node.decorator_list if id(dec) not in self.route_decorators]
+        decorators = [
+            dec
+            for dec in node.decorator_list
+            if id(dec) not in self.route_decorators and not self._is_external(cls.module, dec, dec, KEEPS_CONSTRUCTOR)
+        ]
         if not decorators:
             return None
         for dec in decorators:
@@ -1495,8 +1503,15 @@ class DependencyResolver:
         """``name`` defined in ``cls`` or its nearest in-package base (depth-first, left to right),
         bases with type arguments searched only when the others give none.
         """
-        found = self._member_under(cls, name, set(), wide=False)
-        return found if found is not None else self._member_under(cls, name, set(), wide=True)
+        # A base written ``Filters.Base`` in a class itself named ``Filters`` asks for this member again.
+        if (cls.node, name) in self._searching:
+            return None
+        self._searching.add((cls.node, name))
+        try:
+            found = self._member_under(cls, name, set(), wide=False)
+            return found if found is not None else self._member_under(cls, name, set(), wide=True)
+        finally:
+            self._searching.remove((cls.node, name))
 
     def _member_under(self, cls: Def, name: str, seen: set[tuple[str, str]], *, wide: bool) -> _Member | None:
         key = (cls.module, cls.qualname)

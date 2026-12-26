@@ -1633,6 +1633,14 @@ UNDER_A_GENERIC_BASE: dict[str, tuple[str, list[str], list[str]]] = {
         [],
         [],
     ),
+    "a runtime_checkable protocol": (
+        (
+            "@runtime_checkable\nclass HasId(Protocol[T]):\n    id: int\n"
+            "@dataclass\nclass K(HasId[int]):\n    db: str = Depends(get_db)\n"
+        ),
+        ["get_db"],
+        [],
+    ),
 }
 
 
@@ -1642,7 +1650,7 @@ def test_a_base_with_type_arguments_takes_nothing_away(
 ) -> None:
     source, deps, problems = UNDER_A_GENERIC_BASE[form]
     head = (
-        "from dataclasses import dataclass\nfrom typing import Generic, NamedTuple, TypeVar\nfrom fastapi import Depends\n"
+        "from dataclasses import dataclass\nfrom typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable\nfrom fastapi import Depends\n"
         "T = TypeVar('T')\ndef get_db():\n    pass\ndef get_user():\n    pass\n"
     )
     # In ``Outer``'s own body, ``Q`` is the nested class.
@@ -1653,3 +1661,16 @@ def test_a_base_with_type_arguments_takes_nothing_away(
     (use,) = a.params("pkg.a", "f")
     assert [sub.target.name for sub in a.resolver.sub_deps(use.target)] == deps
     assert [p[0] for p in a.problems()] == problems
+
+
+def test_a_member_asked_again_while_it_is_searched_for_ends(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
+    """In ``V2``, ``Filters.Base`` names a member of the class being given that base."""
+    source = (
+        "from typing import Generic, TypeVar\nfrom fastapi import Depends\nT = TypeVar('T')\n"
+        "class Filters:\n    class Base(Generic[T]):\n        def __init__(self, a=1):\n            pass\n"
+        "class V2:\n    class Filters(Filters.Base[int]):\n        pass\n"
+        "class K(V2.Filters):\n    pass\ndef f(k=Depends(K)):\n    pass\n"
+    )
+    a = analyze({"pkg/a.py": source})
+    (use,) = a.params("pkg.a", "f")
+    assert a.resolver.sub_deps(use.target) == []
