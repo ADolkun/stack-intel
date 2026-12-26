@@ -4872,3 +4872,12 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
         "## Use\n\n`GET /nope`\n\n# Next\n\n```sh\ncurl https://api.example.org/v1/x\n```\n\n`POST /v1/x`\n"
     )
     assert route_statuses(build(tmp_path, {"docs/a.md": docs})) == {"GET /nope": "missing", "POST /v1/x": "not_checked"}
+
+
+def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Path) -> None:
+    found = one(build(tmp_path, {"docs/a.md": "[the plan](~/plans/tidy.md)\n"}), "link")
+    assert (found.status, found.detail) == (
+        "missing",
+        "a ~/ link points outside the repository; GitHub reads this one as docs/~/plans/tidy.md",
+    )
+    assert found.fix == "write the path as a code span, or link a file of the repository by a relative path"
