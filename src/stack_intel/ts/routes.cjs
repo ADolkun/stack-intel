@@ -2708,7 +2708,10 @@ class RoutesAnalyzer {
     if (module && !(await module.declarationNodes())[0].isDeclarationFile) return depth > 8 ? UNRESOLVED : this.clientExport(module, "default", depth + 1);
     const read = (specifier) => packageName(specifier) === packageName(arg.text);
     if (!this.isPackageImport(arg.text) || [...URL_FIRST_PACKAGES].some(read) || this.packageClients.some((spec) => read(spec.package))) return UNRESOLVED;
-    return (await this.memberWrites.findWrite(await this.memberWrites.exportsOf(sf), "default", { has: true })) ? UNRESOLVED : null;
+    // findWrite skips what is copied onto a package and keys that cannot be read, so the second are asked apart.
+    const holders = await this.memberWrites.exportsOf(sf);
+    for (const holder of holders) if ((await this.memberWrites.unreadableOn(holder)).length > 0) return UNRESOLVED;
+    return (await this.memberWrites.findWrite(holders, "default", { has: true })) ? UNRESOLVED : null;
   }
 
   // The assignment of `name` onto the object `module.exports` already holds, which the checker lists no export for:

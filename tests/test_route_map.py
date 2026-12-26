@@ -11484,6 +11484,11 @@ _CALL_DEFAULT = 'require("../lib/date.js").default("/api/x");\n'
             "lib/date.js": 'module.exports = require("dayjs");\nrequire("./install.js")(module);\n',
             "app/use.js": "\n\n" + _CALL_DEFAULT,
         },
+        {
+            "lib/w.js": 'const { default: f } = require("./rj.js");\nmodule.exports = { default: f };\n',
+            "lib/date.js": 'Object.assign(require("dayjs"), require("./w.js"));\nmodule.exports = require("dayjs");\n',
+            "app/use.js": "\n\n" + _CALL_DEFAULT,
+        },
     ],
 )
 def test_a_handed_on_package_that_the_program_may_change_is_reported(
