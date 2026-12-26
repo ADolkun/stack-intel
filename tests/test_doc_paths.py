@@ -1107,3 +1107,12 @@ def test_uncommitted_deletions_git_cannot_list_are_a_limitation(
         [("scripts/never.py", "not_checked"), ("scripts/old.py", "missing")],
         ["history_timeout"],
     )
+
+
+def test_a_config_that_names_a_file_does_not_hide_its_uncommitted_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = '[tool.ruff.lint.per-file-ignores]\n"src/a.py" = ["T201"]\n'
+    root = checkout(tmp_path, monkeypatch, {"src/a.py": "x\n", "pyproject.toml": config, "docs/a.md": "`src/a.py`\n"})
+    _git(root, "mv", "src/a.py", "src/b.py")
+    assert statuses(root) == ([("src/a.py", "missing")], [])
