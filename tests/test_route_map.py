@@ -15271,6 +15271,14 @@ HELD_MEMBERS = {
 }
 
 
+def test_the_rest_of_a_member_under_a_function_clients_name_is_no_diagnostic(scan_tree: Callable[..., Scan]) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0)
+    use = "async function f(body) {\n  const { a, ...rest } = (await body).api;\n  return rest;\n}\n"
+    tree = {"lib/api.js": "export const api = (u) => fetch(u);\n", "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [p.message for p in scan.problems] == []
+
+
 @pytest.mark.parametrize(("module", "use", "said"), HELD_MEMBERS.values(), ids=list(HELD_MEMBERS))
 def test_a_request_member_taken_from_the_client_a_module_holds_is_reported(
     scan_tree: Callable[..., Scan], module: str, use: str, said: int

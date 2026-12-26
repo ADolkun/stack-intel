@@ -33,7 +33,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- A request member taken apart from the instance a module object holds (`const { get } = m.default`) is `client_reference_not_called`, where it gave no row and no diagnostic ([#608](https://github.com/ADolkun/stack-intel/issues/608)).
+- A request member taken apart from the instance a module object holds (`const { get } = m.default`) is `client_reference_not_called`, or `client_not_resolved` where that cannot be proven, where it gave no row and no diagnostic ([#608](https://github.com/ADolkun/stack-intel/issues/608)).
 - A client module's own `exports.send = send` is no `client_reference_not_called`, which left `dump routes` incomplete (#604).
 - A module whose `module.exports` literal holds a client as its `default` is reported where it is taken whole (returned, handed to a function, held by a `let`). The calls made there gave no row and no diagnostic (part of #607: the same literal in a TypeScript script file is still silent).
 - A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).

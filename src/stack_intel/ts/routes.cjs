@@ -9625,7 +9625,9 @@ class RoutesAnalyzer {
     const taken = Boolean(pattern) && this.ts.isObjectBindingPattern(pattern) && this.takesRequestMember(pattern);
     let use = null;
     if (spec !== UNRESOLVED && spec.kind === "instance") use = taken ? "request" : await this.instanceMemberUse(target);
-    if (use === "setup" || (use === null && !(taken && spec === UNRESOLVED) && this.isAliasInitializer(node))) return;
+    // An unproven name has members to request with only where some client is an instance.
+    const unproven = spec === UNRESOLVED && taken && this.configured.some(([, each]) => each.kind === "instance");
+    if (use === "setup" || (use === null && !unproven && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
       if (name.text === "default" && this.isOnlyTested(node.parent)) return;
       if (!(await this.isPrivateElsewhere(name))) await this.addUnproven(src, target, name.text, target);
