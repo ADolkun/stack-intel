@@ -15146,7 +15146,8 @@ def test_a_base_before_a_clients_url_keeps_what_it_does_not_change(
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == methods.split(), scan.problems
 
 
-# Plain scripts share one scope: the client is the function its `module` declares.
+# Plain scripts share one scope: a function of the client's name with no init parameter is no part of the client where
+# its `module` declares one; one with an init of its own is read with it.
 @pytest.mark.parametrize(
     ("client", "other", "default", "method"),
     [
@@ -15172,19 +15173,19 @@ def test_a_base_before_a_clients_url_keeps_what_it_does_not_change(
             "function api(url, init) { return fetch(url, init); }",
             "function api(url, init) { return fetch(url, { method: 'PUT' }); }",
             "GET",
-            "GET",
+            "UNKNOWN",
         ),
         (
             "function api(url) { return fetch(url); }",
             "function api(url, init) { return fetch(url, { method: 'PUT' }); }",
             "GET",
-            "GET",
+            "UNKNOWN",
         ),
     ],
     ids=["no-init", "no-init-configured-method", "an-init", "another-with-an-init", "no-init-get"],
 )
 @pytest.mark.parametrize("module", ["lib/a.js", "lib/z.js"])
-def test_a_plain_scripts_client_is_the_one_in_its_module(
+def test_a_plain_scripts_client_is_read_from_its_module(
     scan_tree: Callable[..., Scan], module: str, client: str, other: str, default: str, method: str
 ) -> None:
     spec = ClientSpec(
@@ -15231,3 +15232,142 @@ def test_a_base_before_a_url_is_read_for_each_kind_of_client(
         {"lib/api.js": _ORIGIN_CONST + module, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))
     )
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
+
+
+@pytest.mark.parametrize(
+    "namesake",
+    [
+        "function api(url, init) { return fetch(url, { ...init, method: 'PUT' }); }",
+        "function api(url, body) { return fetch(url, { method: 'POST', body }); }",
+    ],
+    ids=["an-init-of-its-own", "a-body"],
+)
+def test_a_script_that_calls_its_own_namesake_is_not_listed_with_the_clients_method(
+    scan_tree: Callable[..., Scan], namesake: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": "function api(url, init) { return fetch(url, init); }\n",
+        "app/admin.js": f"{namesake}\napi('/a');\napi('/b', {{ method: 'DELETE' }});\n",
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    rows = [c["method"] for c in scan.calls if c["file"] == "frontend/app/admin.js" and c["client"] == "api"]
+    assert rows == ["UNKNOWN", "UNKNOWN"], scan.problems
+
+
+_LOAD = "const load = (u) => fetch(API + u);\n"
+_UMI = "import request from 'umi-request';\n"
+
+
+def _api_of(body: str, head: str = _LOAD) -> str:
+    return _ORIGIN_CONST + head + f"export function api(path, body) {{ {body} }}\n"
+
+
+# A client that requests behind an origin and also hands the URL to a call the scan does not read, in itself or in a
+# helper: what it sends is not known.
+SECOND_SENDERS = {
+    "ajax-beside-a-helper": _api_of(
+        "if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return load(path);"
+    ),
+    "ajax-with-a-type": _api_of(
+        "if (body) return $.ajax({ url: API + path, type: 'POST', data: body }); return load(path);"
+    ),
+    "ajax-beside-a-request": _api_of(
+        "if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return fetch(API + path);", ""
+    ),
+    "ajax-options-in-a-const": _api_of(
+        "const o = { url: API + path, method: 'POST', data: body }; if (body) return $.ajax(o); return load(path);"
+    ),
+    "a-post-in-the-helper": _api_of(
+        "return send(path, body);",
+        "async function send(u, data) { if (data) return $.post(API + u, data); return fetch(API + u); }\n",
+    ),
+    "a-beacon": _api_of("if (body) return navigator.sendBeacon(API + path, body); return load(path);"),
+    "a-beacon-beside-a-request": _api_of(
+        "if (body) return navigator.sendBeacon(API + path, body); return fetch(API + path);", ""
+    ),
+    "umi": _api_of("if (body) return request.post(API + path, { data: body }); return load(path);", _UMI + _LOAD),
+    "umi-beside-a-request": _api_of(
+        "if (body) return request.post(API + path, { data: body }); return fetch(API + path);", _UMI
+    ),
+    "umi-in-the-helper": _api_of(
+        "return send(path, body);",
+        _UMI + "function send(u, d) { if (d) return request.post(API + u, { data: d }); return fetch(API + u); }\n",
+    ),
+    "a-helper-that-sends-with-another": _api_of(
+        "if (body) return post(API + path, body); return fetch(API + path);",
+        "const post = (u, b) => $.ajax({ url: u, method: 'POST', data: b });\n",
+    ),
+    "a-helper-that-also-passes-it-on": _api_of(
+        "return send(API + path, body);",
+        "function send(u, d) { if (d) $.post(u, d); return fetch(u, d); }\n",
+    ),
+    "an-origin-handed-to-the-helper": _api_of(
+        "if (body) return $.post(path, body); return send(API + path);", "const send = (u) => fetch(u);\n"
+    ),
+    "an-encoded-url": _api_of("if (body) return $.post(API + encodeURI(path), body); return load(path);"),
+    "an-encoded-url-to-axios": _api_of(
+        "if (body) return axios.post(API + encodeURI(path), body); return load(path);",
+        "import axios from 'axios';\n" + _LOAD,
+    ),
+}
+
+
+@pytest.mark.parametrize("wrapper", SECOND_SENDERS.values(), ids=SECOND_SENDERS)
+def test_a_second_sender_beside_a_request_behind_an_origin_is_unknown(
+    scan_tree: Callable[..., Scan], wrapper: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a', { x: 1 });\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
+    said = [p.message for p in scan.problems if p.message.startswith("api call:")]
+    assert len(said) == 1, scan.problems
+    assert "at frontend/lib/api.js:" in said[0], said
+
+
+# Calls that take the URL and send nothing beside the request behind an origin.
+NO_SECOND_SENDER = {
+    "a-log": _api_of("console.log('get', path); return load(path);"),
+    "tests-of-the-url": _api_of(
+        "if (path.startsWith('/x') || ['/y'].includes(path)) throw new Error(path); return load(path);"
+    ),
+    "a-function-that-builds-it": _api_of("return fetch(API + clean(path));", "const clean = (u) => u;\n"),
+    "encoded": _api_of("return fetch(encodeURI(API + path));", ""),
+    "a-second-read-request": _api_of("if (body) return load(path); return fetch(API + path);"),
+}
+
+
+@pytest.mark.parametrize("wrapper", NO_SECOND_SENDER.values(), ids=NO_SECOND_SENDER)
+def test_a_call_that_sends_nothing_leaves_the_method_behind_an_origin(
+    scan_tree: Callable[..., Scan], wrapper: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a');\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["GET"], scan.problems
+
+
+# A test that asks whether there is an init, joined with one of its method, is read along each caller's branch.
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "!init || init.method === 'GET'",
+        "!init || !init.method",
+        "init?.method === 'GET' || !init",
+        "!(init && init.method !== 'GET')",
+    ],
+)
+@pytest.mark.parametrize("base", ["", "API + "], ids=["as-given", "behind-an-origin"])
+def test_a_test_of_whether_there_is_an_init_is_decided_for_a_caller_that_gives_one(
+    scan_tree: Callable[..., Scan], condition: str, base: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    wrapper = _ORIGIN_CONST + (
+        f"export function api(path, init) {{ if ({condition}) return fetch({base}path, {{ cache: 'no-store' }});"
+        f" return fetch({base}path, init); }}\n"
+    )
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\napi('/c', { method: 'GET' });\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    methods = [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert methods == ["GET", "DELETE", "GET"], scan.problems

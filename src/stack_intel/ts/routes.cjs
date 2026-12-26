@@ -104,6 +104,11 @@ const PATH_NOT_KNOWN = Object.freeze({ adds: false, path: null });
 const OPEN = Symbol("open");
 // The methods of a string that read it and give no part of it.
 const STRING_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "search", "charAt", "charCodeAt"]);
+// Calls handed a URL that send nothing: what only encodes it, what only asks about it, and what a platform collection
+// does with a key.
+const URL_ENCODERS = new Set(["encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "String", "Error"]);
+const URL_QUESTIONS = new Set([...STRING_TESTS, "has", "test", "match"]);
+const COLLECTION_METHODS = new Set(["get", "set", "delete", "add", "append"]);
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -4902,16 +4907,78 @@ class RoutesAnalyzer {
   // Whether `expr` may be the URL the parameter `param` is given, after an origin or `basePath` at most and with a query
   // at most.
   async carriesUrl(expr, env, param, basePath) {
+    return (await this.textsBeforeUrl(expr, env, param)).some((before) => before === "" || before === basePath || ORIGIN_RE.test(before));
+  }
+
+  // The texts `expr` may put before the URL the parameter `param` is given, where it adds a query at most after it.
+  async textsBeforeUrl(expr, env, param) {
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     ctx.ownUrl = new Set([param]);
-    return (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).some((variant) => {
+    return (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).flatMap((variant) => {
       const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param === param);
-      if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
-      const before = parts.slice(0, at).map((part) => part.text || "").join("");
-      return before === "" || before === basePath || ORIGIN_RE.test(before);
+      if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return [];
+      return [parts.slice(0, at).map((part) => part.text || "").join("")];
     });
+  }
+
+  // Of `fn`, handed a client's URL as `param`, and of the functions of the program it hands that to: `behind`, whether
+  // a request of it stands behind an origin; `other`, a call handed it that is no request of it the scan reads.
+  async urlSenders(fn, param, basePath, met = new Set()) {
+    const ts = this.ts;
+    const found = { behind: false, other: null };
+    if (!param || met.has(param)) return found;
+    met.add(param);
+    const behind = async (expr, env) => (await this.textsBeforeUrl(expr, env, param)).some((before) => ORIGIN_RE.test(before));
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      let known = await this.requestIn(call);
+      if (!known || known.spec === UNRESOLVED) known = await this.packageRequest(call);
+      const sent = known && (await this.requestUrl(known.call, known.spec, known.verb));
+      if (sent) {
+        if (await this.carriesUrl(sent.expr, sent.env, param, basePath)) found.behind ||= await behind(sent.expr, sent.env);
+        else if (await this.namesParam(sent.expr, param)) found.other ||= call;
+      }
+      if (!known && (await this.sendsNothing(call))) continue;
+      // A helper read as passing the request on may make another one.
+      const helper = await this.helperOf(call);
+      if (known && !helper) continue;
+      for (const [at, arg] of call.arguments.entries()) {
+        if (ts.isFunctionLike(arg) || !(await this.isUrlArgument(arg, param, basePath))) continue;
+        const taken = helper?.fn.parameters[at];
+        if (!taken) {
+          found.other ||= call;
+          continue;
+        }
+        const inner = await this.urlSenders(helper.fn, taken, basePath, met);
+        found.behind ||= inner.behind || (await behind(arg, new Map()));
+        found.other ||= inner.other;
+      }
+    }
+    return found;
+  }
+
+  // Whether `arg` hands a call the client's URL `param`, also encoded inside another text.
+  async isUrlArgument(arg, param, basePath) {
+    if (await this.carriesUrl(arg, new Map(), param, basePath)) return true;
+    const encoded = [];
+    walkNodes(this.ts, arg, (node) => {
+      if (this.ts.isCallExpression(node) && this.ts.isIdentifier(node.expression) && URL_ENCODERS.has(node.expression.text)) encoded.push(...node.arguments);
+      return true;
+    });
+    for (const each of encoded) if (await this.carriesUrl(each, new Map(), param, basePath)) return true;
+    return false;
+  }
+
+  async sendsNothing(call) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    if (ts.isIdentifier(callee)) return URL_ENCODERS.has(callee.text);
+    if (!ts.isPropertyAccessExpression(callee)) return false;
+    const receiver = unwrap(ts, callee.expression);
+    if ((ts.isIdentifier(receiver) && receiver.text === "console") || URL_QUESTIONS.has(callee.name.text)) return true;
+    return COLLECTION_METHODS.has(callee.name.text) && (await this.isPlatformValue(receiver, 0));
   }
 
   // Whether `call` opens an XMLHttpRequest to the URL the parameter `param` is given.
@@ -6313,6 +6380,11 @@ class RoutesAnalyzer {
         }
         if (!requested && !spec.helper && (spec.kind === "call" || spec.kind === "method")) use(await this.otherSends(fn, k, spec, property, absent, applyCall));
         if (absent && spec.defaultMethod !== "GET") uses.sets = uses.sets.filter((set) => set.value !== null || set.dropped);
+        // Behind an origin a request is read as the client's, which says nothing of another call handed the URL.
+        if (!spec.helper && (spec.kind === "call" || spec.kind === "method")) {
+          const { behind, other } = await this.urlSenders(fn, fn.parameters[spec.urlArg], spec.basePath);
+          if (behind && other) use({ holders: [], sets: [{ ...this.unreadSet(other), unsent: true }] });
+        }
       }
     } finally {
       this.makerArgs = outer;
@@ -7106,6 +7178,8 @@ class RoutesAnalyzer {
       const value = await read(there.of);
       return value === null ? null : (value !== undefined) === there.given;
     }
+    // The init itself, and whatever else is truthy wherever one is given.
+    if (caller.given && (await this.truthyWhenGiven(e, k))) return true;
     // `if (init.method)`, and `method` under any other test of its truth.
     const value = await read(e);
     if (value !== null) return Boolean(value);
@@ -7866,9 +7940,9 @@ class RoutesAnalyzer {
         else if ((spec.kind === "call" || spec.kind === "method") && fn.parameters[spec.urlArg]) out.push({ fn, k: this.noInit(fn), args, absent: true, home });
       }
     }
-    // Plain scripts share one scope, so a name gathers the functions of every script: the client is the one its `module`
-    // declares, where it declares one.
-    return out.some(({ home }) => home) ? out.filter(({ home }) => home) : out;
+    // Plain scripts share one scope, so a name gathers the functions of every script. Beside one with an init, or one the
+    // client's `module` declares, another script's with none is a namesake.
+    return out.some(({ home, absent }) => home || !absent) ? out.filter(({ home, absent }) => home || !absent) : out;
   }
 
   // What stands for the init of a client that has no parameter for one: no expression of the client is a copy of it,
