@@ -11437,14 +11437,14 @@ def test_an_unreadable_default_is_reported_only_where_it_goes_somewhere(
 
 
 # A CommonJS `default` written where it is defined, which no other name of the program declares.
-_SENDS = "function (url) { return fetch(url); }"
+_WRITTEN_SEND = "function (url) { return fetch(url); }"
 DEFAULTS_IN_PLACE = {
-    "exports-function": f"exports.default = {_SENDS};\n",
+    "exports-function": f"exports.default = {_WRITTEN_SEND};\n",
     "exports-arrow": "exports.default = (url) => fetch(url);\n",
-    "module-exports": f"module.exports.default = {_SENDS};\n",
-    "literal-function": f"module.exports = {{ default: {_SENDS} }};\n",
+    "module-exports": f"module.exports.default = {_WRITTEN_SEND};\n",
+    "literal-function": f"module.exports = {{ default: {_WRITTEN_SEND} }};\n",
     "literal-method": "module.exports = { default(url) { return fetch(url); } };\n",
-    "marked-esm": f'Object.defineProperty(exports, "__esModule", {{ value: true }});\nexports.default = {_SENDS};\n',
+    "marked-esm": f'Object.defineProperty(exports, "__esModule", {{ value: true }});\nexports.default = {_WRITTEN_SEND};\n',
 }
 _DEFAULT_TAKES = {
     "member": '\nrequire("../lib/api.js").default("/api/x");\n',
