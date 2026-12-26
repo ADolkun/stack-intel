@@ -692,7 +692,7 @@ def _below(repo: Path) -> Path:
 def test_a_config_file_above_a_subfolder_project_is_a_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     project = _below(repo)
     _put(repo, "tsconfig.base.json", '{"compilerOptions": {}}\n')
-    _put(project, "frontend/tsconfig.json", '{"extends": "../../../tsconfig.base.json"}\n')
+    _put(project, "frontend/tsconfig.json", '{"compilerOptions": {"moduleSuffixes": [".native", ""]}}\n')
     _commit(repo, "moved under apps/one")
     _put(repo, "tsconfig.base.json", '{"compilerOptions": {"strict": true}}\n')
     code, out = _check(project, capsys)
@@ -1118,3 +1118,41 @@ def test_a_call_the_base_had_without_a_route_is_never_new(
     if added is not None:
         _put(repo, "frontend/src/two.ts", added)
     assert _calls(repo, capsys) == (0, [])
+
+
+SUFFIXES = '{"compilerOptions": {"moduleSuffixes": [".native", ""]}}\n'
+
+
+@pytest.mark.parametrize(
+    ("extended", "above"),
+    [
+        ("../../../config/tsconfig.base.json", {"config/tsconfig.base.json": SUFFIXES}),
+        ("shared-config/base.json", {"node_modules/shared-config/base.json": SUFFIXES, ".gitignore": "node_modules\n"}),
+    ],
+    ids=["a-file", "an-installed-package"],
+)
+def test_the_base_of_a_subfolder_project_reads_the_config_it_extends(
+    repo: Path, capsys: pytest.CaptureFixture[str], extended: str, above: dict[str, str]
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    for rel, text in above.items():
+        _put(repo, rel, text)
+    _put(project, "frontend/tsconfig.json", json.dumps({"extends": extended}))
+    _put(project, "frontend/src/client.native.ts", 'export const TARGET = "/api/gone";\n')
+    _put(project, "frontend/src/client.ts", 'export const TARGET = "/api/items";\n')
+    _put(
+        project,
+        "frontend/src/gone.ts",
+        'import { TARGET } from "./client";\n\nexport const gone = () => fetch(TARGET, { method: "POST" });\n',
+    )
+    _commit(repo, "moved under apps/one")
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    code, out = _check(project, capsys)
+    assert code == 0, out
+    assert "none lost" in out
