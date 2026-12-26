@@ -1128,54 +1128,40 @@ def _doc_prefixes(reading: _Reading) -> tuple[str, ...]:
     return (prefix,) if usable and prefix else ()
 
 
-def _docs_name_another(survey: Survey, files: _Files, chosen: _Reading, rivals: Sequence[_Reading]) -> bool:
-    """Whether the docs name a route that ``chosen`` lacks and another part of the repository serves: a rival,
-    or code the analysis did not read as an app. A mention nothing serves is stale text, which is no reason to
-    doubt the choice.
-    """
-    missed = _missed_mentions(survey, chosen.config, _doc_prefixes(chosen))
-    if isinstance(missed, str) or not missed:
-        return False
-    if _declared(files, missed):
-        return True
-    for rival in rivals:
-        theirs = _missed_mentions(survey, rival.config, _doc_prefixes(rival))
-        if not isinstance(theirs, str) and set(missed) - set(theirs):
-            return True
-    return False
-
-
 _ROUTE_DECORATOR = re.compile(
     r"""@[\w.]+\.(get|post|put|patch|delete|head|options|route|api_route|websocket)\(\s*["'](/[^"'\n]*)["']"""
 )
 
 
-def _declared(files: _Files, mentions: Iterable[str]) -> bool:
-    """Whether a route decorator declares one of ``mentions`` (``METHOD /path`` or ``/path``), written in full."""
+def _route_shape(path: str) -> str:
+    return re.sub(r"\{[^}]*\}|<[^>]*>", "{}", path).rstrip("/")
 
-    def shape(path: str) -> str:
-        return re.sub(r"\{[^}]*\}|<[^>]*>", "{}", path).rstrip("/")
 
-    wanted = {(method.lower(), shape(path)) for method, _, path in (text.rpartition(" ") for text in mentions)}
+def _declared_elsewhere(files: _Files, model: BackendModel) -> set[tuple[str, str]]:
+    """The routes, ``(verb, path as written)``, that decorators outside ``model``'s route files declare: what
+    another app, an old copy or code the analysis cannot read serves. A path of parameters alone says nothing.
+    """
+    own = {route.file for route in (*model.routes, *model.unmounted_routes)}
+    declared = set()
     for rel in files.python:
+        if rel in own or any(rel.endswith(f"/{file}") or file.endswith(f"/{rel}") for file in own):
+            continue
         text, _problem = code_paths.read_python_source(files.root / rel, rel)
         for verb, path in _ROUTE_DECORATOR.findall(text or ""):
-            if any(shape(path) == sought and method in ("", verb, "route", "api_route") for method, sought in wanted):
-                return True
-    return False
+            if _route_shape(path).replace("{}", "").strip("/"):
+                declared.add((verb, _route_shape(path)))
+    return declared
 
 
-def _serves(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
-    """Whether ``ref`` runs this reading, or names it from a directory it could be run from."""
-    root = _root_dir(reading.config)
-    return _runs(ref, reading, refs) or (
-        _names(ref, reading) and ref.anchor in (None, root) and _at_or_above(_parent(ref.file), root)
+def _also_declared(method: str, path: str, declared: set[tuple[str, str]]) -> bool:
+    """Whether one of ``declared`` can be the route ``method path``: the path ends with the one written, since a
+    router's prefix is not in its decorator. ``method``: "" for any.
+    """
+    method, path = method.lower().replace("ws", "websocket"), _route_shape(path)
+    return any(
+        path.endswith(written) and (method in ("", "any", verb) or verb in ("route", "api_route"))
+        for verb, written in declared
     )
-
-
-def _is_deployment(rel: str) -> bool:
-    name = posixpath.basename(rel).lower()
-    return "dockerfile" in name or name.startswith(("procfile", "compose.", "compose-", "docker-compose"))
 
 
 def _run_refs(survey: Survey) -> list[RunRef]:
@@ -1190,9 +1176,9 @@ def _answering(
 ) -> tuple[_Reading, str] | None:
     """The reading that answers most of the frontend's calls while no other answers a tenth as many, with the
     numbers; None where no reading stands out. ``[backend]`` exists to be matched against those calls. The calls
-    alone would pick a mock or an old copy where the real app cannot be read, so the pick must be what the
-    repository runs: an app its images, compose files or Procfile serve, or where it has none of these, one
-    any server command serves. With no server command at all it must be the only app (``alone``).
+    alone would pick a mock or an old copy where the real app cannot be read, so the pick must also be named by
+    a server command (with none in the repository, be its only app), and neither its routes nor the docs'
+    may be declared by other code.
     """
     # shape_frontend imports this module.
     from stack_intel.shape_frontend import answered_calls
@@ -1210,13 +1196,18 @@ def _answering(
     if most < _ANSWERED_FLOOR or 2 * most <= calls or any(10 * other > most for other in rest):
         return None
     chosen = built[best][0]
-    refs = _run_refs(survey)
-    commands = [ref for ref in refs if ref.kind in ("command", "fastapi-default") and ref.evidence]
-    deciding = [ref for ref in commands if _is_deployment(ref.file)] or commands
-    if not (any(_serves(ref, chosen, refs) for ref in deciding) if deciding else alone):
+    commands = [ref for ref in _run_refs(survey) if ref.kind in ("command", "fastapi-default") and ref.evidence]
+    if not (any(_names(ref, chosen) for ref in commands) if commands else alone):
         return None
-    rivals = [reading for index, (reading, _) in enumerate(built) if index != best]
-    if _docs_name_another(survey, files, chosen, rivals):
+    model = built[best][1]
+    declared = _declared_elsewhere(files, model)
+    copies = sum(_also_declared(route.method, route.path, declared) for route in model.routes)
+    if copies > 1 and 10 * copies > len(model.routes):
+        return None
+    missed = _missed_mentions(survey, chosen.config, _doc_prefixes(chosen))
+    if not isinstance(missed, str) and any(
+        _also_declared(method, path, declared) for method, _, path in (text.rpartition(" ") for text in missed)
+    ):
         return None
     said = f"answers {most} of {calls} frontend calls"
     if rest:

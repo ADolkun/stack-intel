@@ -4170,6 +4170,8 @@ def test_a_stale_doc_route_that_no_app_serves_does_not_stop_the_calls_deciding(w
 
 
 FACTORY = "from fastapi import FastAPI\n\n\ndef create_app():\n    return FastAPI()\n"
+OLD_ROUTES = "".join(f'    @app.get("/{path}")\n    def get_{path}():\n        return []\n\n' for path in SIX)
+REAL_FACTORY = FACTORY.replace("    return", OLD_ROUTES + "    return")
 NOT_DECIDING: dict[str, dict[str, str]] = {
     "the-real-app-is-a-factory": {
         "backend/__init__.py": "",
@@ -4205,7 +4207,7 @@ NOT_DECIDING: dict[str, dict[str, str]] = {
         "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
     },
     "the-same-spec-runs-from-another-folder": {
-        "backend/main.py": app_serving("health"),
+        "backend/main.py": REAL_FACTORY,
         "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
         "backend_v1/main.py": app_serving(*SIX),
     },
@@ -4216,11 +4218,25 @@ NOT_DECIDING: dict[str, dict[str, str]] = {
     },
     "only-the-makefile-runs-the-mock": {
         "backend/__init__.py": "",
-        "backend/main.py": FACTORY,
+        "backend/main.py": REAL_FACTORY,
         "Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "backend.main:create_app"]\n',
         "mock/__init__.py": "",
         "mock/main.py": app_serving(*SIX),
         "Makefile": "mock:\n\tuvicorn mock.main:app\n",
+    },
+    "an-old-copy-with-its-own-image": {
+        "backend/main.py": REAL_FACTORY,
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "main:create_app"]\n',
+        "backend_old/main.py": app_serving(*SIX),
+        "backend_old/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+    },
+    "the-docs-name-a-prefixed-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/runs.py": 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/runs")\n\n\n@router.get("/latest")\ndef latest():\n    return []\n',
+        "Procfile": "api: uvicorn api.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /runs/latest`.\n",
     },
 }
 
