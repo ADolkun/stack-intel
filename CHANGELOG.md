@@ -163,6 +163,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` no longer reports `signature changed` for a comment added above a function's or class's first statement.
 - In a git hook of a linked worktree, a `--repo-root` below the top of the repository is read as that folder, not as the top of the work tree, and without `--repo-root` the top is the default there as everywhere (a hook that relied on `cd` passes `--repo-root .`): `doc-impact` there said a moved file could not be read and suggested a path with the folder twice ([#557](https://github.com/ADolkun/stack-intel/issues/557)).
 - A route handler moved into a file that already stood outside the backend package, behind a router the analysis does not read, and declared there with its method and the end of its path, is no longer listed broken by `doc-impact` or failed by `route-check`, which now says the route is not proven gone ([#553](https://github.com/ADolkun/stack-intel/issues/553)).
+- The pre-push script `init` writes passes `shellcheck` and `shfmt -i 2 -ci`, so a repository that checks every shell script no longer has to leave it out. It runs what it ran; a later `init` replaces one an earlier release wrote ([#583](https://github.com/ADolkun/stack-intel/issues/583)).
 
 ## 0.3.0rc11 - 2026-12-25
 

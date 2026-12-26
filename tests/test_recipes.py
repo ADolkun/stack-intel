@@ -108,7 +108,7 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
     commands = _commands(yaml.safe_load(wiring_git.hooks_text(shown)))
     assert commands.pop("stack-intel-doc-check") == "exit 0"
     template = {name: _argv(run, '"$@"') for name, run in commands.items()}
-    checks = wiring_git.script_text(shown).splitlines()[-3:-1]
+    checks = wiring_git.script_source(shown).splitlines()[-3:-1]
     template["stack-intel-doc-check"], template["stack-intel-route-check"] = (_argv(line, '"$@"') for line in checks)
     parsed = {argv[0]: cli.build_parser().parse_args(argv) for argv in template.values()}
     assert set(parsed) == {"doc-impact", "doc-check", "route-check"}
@@ -122,7 +122,7 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
 
 
 def test_the_template_holds_back_a_clean_doc_check() -> None:
-    line = wiring_git.script_text(Launcher()).splitlines()[-3]
+    line = wiring_git.script_source(Launcher()).splitlines()[-3]
     assert '_si_out=$("$@" doc-check --pushed 2>&1); _si_rc=$?; ' in line
     assert "sed -n '/^doc-check: checked the work tree/p'; exit 0; }; printf '%s\\n' \"$_si_out\"; " in line
     assert yaml.safe_load(wiring_git._MAIN_TEXT)["output"] == ["failure", "execution_out"]
