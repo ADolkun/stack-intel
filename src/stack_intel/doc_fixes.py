@@ -2,8 +2,8 @@
 
 A fix is built only from what the check proved (a file that exists, a name the
 index defines, a route that is live) or from what git recorded (a rename, the
-commit that removed a definition). A hint that is only a guess (the closest
-name) says so by its wording. The fix never changes a status: git history, a
+commit that removed a definition). A hint that is only a guess (a typo of
+a name) says so by its wording. The fix never changes a status: git history, a
 spent budget or a missing file only make the text less exact.
 """
 
@@ -97,47 +97,54 @@ def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list
 
 
 _SEPARATORS = str.maketrans("", "", "_-.:")
-_SHORTEST_EDIT = 4
+_SHORTEST_TYPO = 4
 
 
-def _folded(name: str) -> str:
-    return name.translate(_SEPARATORS).casefold()
+def _unseparated(name: str) -> tuple[str, tuple[str, ...]]:
+    return name.translate(_SEPARATORS), tuple(re.findall(r"\d+", name))
+
+
+def _starts_a_word(name: str, at: int) -> bool:
+    return at == 0 or not name[at - 1].isalpha() or (name[at].isupper() and name[at - 1].islower())
 
 
 class Typos:
-    """The names of a pool that a word is a typo of: the same but for case and separators, or one letter
-    added, left out or swapped with its neighbour. A changed letter (``getName``, ``setName``) or digit
-    (``v1``, ``v2``) makes another name, however close the spelling. The candidates are built from the
-    word, so a large pool costs no more than a small one.
+    """The names of a pool that a word is a typo of: one letter added, left out or swapped with its
+    neighbour, in a word of four or more. A changed letter, another case or style, a digit, the first letter
+    of a word (``IClock``, ``run_async``) and a final ``s`` (``loads``) make other names, however close the
+    spelling. ``separators`` also takes the names that differ only in them (``test-unit``, ``test:unit``).
+    The candidates are built from the word, so a large pool costs a word no more than a small one.
     """
 
-    def __init__(self, names: Iterable[str]) -> None:
+    def __init__(self, names: Iterable[str], *, separators: bool = False) -> None:
         self._names = set(names)
-        self._folded: dict[str, list[str]] = {}
-        for name in self._names:
-            self._folded.setdefault(_folded(name), []).append(name)
-        self._letters = {letter for name in self._names for letter in name if not letter.isdigit()}
+        self._unseparated: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+        for name in self._names if separators else ():
+            self._unseparated.setdefault(_unseparated(name), []).append(name)
+        self._letters = {letter for name in self._names for letter in name if letter.isalpha()}
 
     def of(self, word: str) -> list[str]:
-        """At most two, in name order."""
-        found = set(self._folded.get(_folded(word), ()))
-        found.update(name for name in self._one_edit(word) if name in self._names)
-        found.discard(word)
-        return sorted(found)[:2]
+        """At most two: those differing in separators first, then in name order."""
+        found = sorted(self._unseparated.get(_unseparated(word), ()))
+        edits = {name for name in self._one_edit(word) if name in self._names}
+        found += sorted(edits - {f"{word}s", word.removesuffix("s"), *found})
+        return [name for name in found if name != word][:2]
 
     def _one_edit(self, word: str) -> Iterator[str]:
-        if len(word) >= _SHORTEST_EDIT:
-            for at, letter in enumerate(word):
-                if not letter.isdigit():
-                    yield word[:at] + word[at + 1 :]
-            for at in range(len(word) - 1):
-                first, second = word[at], word[at + 1]
-                if not (first.isdigit() or second.isdigit()):
-                    yield f"{word[:at]}{second}{first}{word[at + 2 :]}"
-        if len(word) >= _SHORTEST_EDIT - 1:
-            for at in range(len(word) + 1):
-                for letter in self._letters:
-                    yield word[:at] + letter + word[at:]
+        if len(word) < _SHORTEST_TYPO:
+            return
+        for at, letter in enumerate(word):
+            if letter.isalpha() and not _starts_a_word(word, at):
+                yield word[:at] + word[at + 1 :]
+        for at in range(len(word) - 1):
+            first, second = word[at], word[at + 1]
+            if first.isalpha() and second.isalpha() and not (_starts_a_word(word, at) or _starts_a_word(word, at + 1)):
+                yield f"{word[:at]}{second}{first}{word[at + 2 :]}"
+        for at in range(1, len(word) + 1):
+            for letter in self._letters:
+                longer = word[:at] + letter + word[at:]
+                if not _starts_a_word(longer, at):
+                    yield longer
 
 
 class FixBuilder:
@@ -224,9 +231,7 @@ class FixBuilder:
                 self._hint(draft)
 
     def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> Typos:
-        """The typo pool of ``kind``, built on first use: the vocabulary is read only when the symbol index
-        has no name the word is a typo of.
-        """
+        """The typo pool of ``kind``, built on first use."""
         if kind not in self._pools:
             self._pools[kind] = Typos(names())
         return self._pools[kind]
@@ -493,10 +498,9 @@ class FixBuilder:
             return f"removed in {change.sha} ({change.date}); remove the mention"
         timings.count("close names", 1)
         with timings.span("close names"):
-            names = self._pool("names", lambda: self.ctx.by_name).of(name) or self._pool(
-                "words", lambda: self.words().words
-            ).of(name)
-        if names:
+            names = self._pool("names", lambda: self.ctx.by_name).of(name)
+        # A name the code spells somewhere is not misspelled: its owner or its kind is what differs.
+        if names and name not in self.ctx.by_name and name not in self.words().words:
             return f"did you mean {' or '.join(names)}?"
         return _REMOVE_OR_IGNORE
 
@@ -519,7 +523,7 @@ class FixBuilder:
             return f"fix the alias {mention.name} or the arguments after it, or remove the mention"
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
         names, place = self.commands.definitions(draft.doc, mention)
-        close = Typos(names).of(name)
+        close = Typos(names, separators=True).of(name)
         if close and mention.runner in ("cargo", "go"):
             return f"did you mean {draft.text.replace(mention.name, close[0], 1)}?"
         if close:

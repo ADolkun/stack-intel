@@ -21,7 +21,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `did you mean` in a `doc-check` fix names only a typo (case or separators, or one letter added, left out or swapped), no longer the nearest name by spelling. Only the fix text changes.
+- `did you mean` in a `doc-check` fix names only a typo (one letter added, left out or swapped; for a command also other separators), no longer the nearest name by spelling ([#454](https://github.com/ADolkun/stack-intel/issues/454)). Only the fix text changes.
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

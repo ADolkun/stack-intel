@@ -346,21 +346,57 @@ def test_a_symbol_git_knows_nothing_about_gets_a_close_name_or_the_ignore_hint(
         ("_helpr", "_helper", True),
         ("fetch_userr", "fetch_user", True),
         ("biuld", "build", True),
-        ("lnt", "lint", True),
-        ("get_user", "getUser", True),
-        ("test-unit", "test:unit", True),
+        ("lnit", "lint", True),
+        ("getUsr", "getUser", True),
         ("lint", "list", False),
+        ("lnt", "lint", False),
+        ("min", "main", False),
+        ("add", "ad", False),
         ("getName", "setName", False),
-        ("fetch_usr", "fetch_users", False),
         ("parse_config", "parse_conflict", False),
         ("load_v1", "load_v2", False),
         ("step", "step2", False),
         ("v12", "v21", False),
-        ("add", "ad", False),
+        ("load_v1_2", "load_v12", False),
+        ("get_user", "getUser", False),
+        ("UtcNow", "_utc_now", False),
+        ("MaxValue", "MAX_VALUE", False),
+        ("BigInt", "bigint", False),
+        ("IClock", "Clock", False),
+        ("AsyncCommand", "syncCommand", False),
+        ("run_async", "run_sync", False),
+        ("fetch_user", "etch_user", False),
+        ("get_user", "get_users", False),
+        ("loads", "load", False),
+        ("test-unit", "test:unit", False),
     ],
 )
-def test_only_a_typo_of_a_name_is_suggested(word: str, name: str, typo: bool) -> None:
+def test_only_a_typo_of_a_name_is_suggested(word: str, name: str, *, typo: bool) -> None:
     assert Typos([name, "unrelated_name"]).of(word) == ([name] if typo else [])
+
+
+@pytest.mark.parametrize(
+    ("word", "names", "suggested"),
+    [
+        ("test-unit", ["test:unit"], ["test:unit"]),
+        ("type-check", ["typecheck"], ["typecheck"]),
+        ("release-1.12", ["release-11.2"], []),
+        ("build-docs", ["build-doc", "build_docs"], ["build_docs"]),
+        ("tset-unit", ["test-unit", "tset:unit"], ["tset:unit", "test-unit"]),
+    ],
+)
+def test_a_command_may_also_differ_in_its_separators(word: str, names: list[str], suggested: list[str]) -> None:
+    assert Typos(names, separators=True).of(word) == suggested
+
+
+def test_a_name_the_code_spells_is_not_called_a_typo(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
+    history()
+    mention = "AppointmentService.aprove"
+    found = fixes(tmp_path, f"`{mention}()` `_helpr()`\n", docs={"backend/words.py": "aprove = 1\n"})
+    assert found == {
+        f"{mention}()": "remove the mention, or ignore it with a reason in [[docs.ignore]]",
+        "_helpr()": "did you mean _helper?",
+    }
 
 
 def test_a_dotted_symbol_is_searched_by_its_last_part(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
@@ -371,8 +407,8 @@ def test_a_dotted_symbol_is_searched_by_its_last_part(tmp_path: Path, history: C
 
 def test_a_misspelled_target_script_or_task_names_the_close_one(tmp_path: Path) -> None:
     docs = {"Makefile": MAKEFILE, "package.json": '{"scripts": {"lint": "x", "build": "y"}}\n'}
-    assert fixes(tmp_path, "`make lnt` `npm run biuld`\n", docs=docs) == {
-        "make lnt": "did you mean make lint?",
+    assert fixes(tmp_path, "`make lnit` `npm run biuld`\n", docs=docs) == {
+        "make lnit": "did you mean make lint?",
         "npm run biuld": "did you mean npm run build?",
     }
 
