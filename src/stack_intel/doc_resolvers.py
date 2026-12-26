@@ -134,6 +134,7 @@ from stack_intel.doc_rules import (
     route_root,
     route_tail,
     run_on_literal,
+    serves_whole,
     shell_words,
     slash_command,
     split_path_token,
@@ -502,7 +503,6 @@ class ResolutionContext:
     go_dirs: frozenset[str]
     # Last segment → the tracked directories of that name.
     dirs_by_name: Mapping[str, tuple[str, ...]]
-    other_routes: tuple[RouteRow, ...] = ()  # of a second FastAPI app
     untracked_routes: tuple[RouteRow, ...] = ()
     untracked_unmounted: tuple[RouteRow, ...] = ()
     untracked_pages: tuple[FrontendPage, ...] = ()
@@ -529,13 +529,8 @@ class ResolutionContext:
         native: NativeIndex = NO_NATIVE,
         untracked_pages: Sequence[FrontendPage] = (),
     ) -> ResolutionContext:
-        # A second app's catch-all answers nothing for the configured one.
-        routes = tuple(
-            row for row in routes if not (row.other_app and is_root_catch_all(row.segments, config.route_prefixes))
-        )
         # Routes of untracked files are dropped as their symbol rows are.
-        kept_routes = tuple(row for row in routes if not row.other_app and not untracked_path(repo, row.file))
-        kept_others = tuple(row for row in routes if row.other_app and not untracked_path(repo, row.file))
+        kept_routes = tuple(row for row in routes if not untracked_path(repo, row.file))
         kept_unmounted = tuple(row for row in unmounted if not untracked_path(repo, row.file))
         kept_symbols = tuple(
             row for row in (*symbols, *native.rows) if row.file in repo.tracked and not config.is_config_file(row.file)
@@ -563,7 +558,7 @@ class ResolutionContext:
 
         pages = page_set.pages
         prefixes = config.route_prefixes
-        backend_roots = _roots((row.segments for row in (*kept_routes, *kept_others, *kept_unmounted)), prefixes)
+        backend_roots = _roots((row.segments for row in (*kept_routes, *kept_unmounted)), prefixes)
         # FastAPI serves its own pages (`match` knows them), whatever the app mounts.
         framework_roots = _roots((mention_segments(path) for path in FRAMEWORK_PATHS), prefixes)
         gate_roots = backend_roots | framework_roots | _roots((page.segments for page in pages), prefixes)
@@ -577,7 +572,6 @@ class ResolutionContext:
             repo=repo,
             config=config,
             routes=kept_routes,
-            other_routes=kept_others,
             unmounted=kept_unmounted,
             symbols=kept_symbols,
             top=frozenset(path.split("/", 1)[0] for path in everything),
@@ -641,16 +635,14 @@ class ResolutionContext:
 
     def with_untracked_routes(self) -> ResolutionContext:
         """This context with the routes and pages of the untracked files added, and none kept apart."""
-        routes = (*self.routes, *(row for row in self.untracked_routes if not row.other_app))
-        others = (*self.other_routes, *(row for row in self.untracked_routes if row.other_app))
+        routes = (*self.routes, *self.untracked_routes)
         unmounted = (*self.unmounted, *self.untracked_unmounted)
         pages = (*self.pages, *self.untracked_pages)
         prefixes = self.config.route_prefixes
-        backend_roots = _roots((row.segments for row in (*routes, *others, *unmounted)), prefixes)
+        backend_roots = _roots((row.segments for row in (*routes, *unmounted)), prefixes)
         return replace(
             self,
             routes=routes,
-            other_routes=others,
             unmounted=unmounted,
             pages=pages,
             backend_roots=backend_roots,
@@ -659,10 +651,6 @@ class ResolutionContext:
             untracked_unmounted=(),
             untracked_pages=(),
         )
-
-    def with_other_apps(self) -> ResolutionContext:
-        """This context with the routes of a second app among ``routes``."""
-        return replace(self, routes=(*self.routes, *self.other_routes), other_routes=())
 
     def dir_landing(self, directory: str) -> str | None:
         """A directory's README.md, else its index.md (case-insensitive)."""
@@ -2208,6 +2196,9 @@ def _page_hit(
     return draft.set(status, detail)
 
 
+# A mention failed with one of these passes where a second app serves it. `ambiguous` does not: two of
+# the configured app's routes end with that tail, whatever another app has.
+_SECOND_APP_EXCUSES = frozenset({"missing", "unmounted", "method_differs", "weak_param"})
 # A hidden route at the mention's path with its method would turn each of these into a pass, and a
 # hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
 # literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
@@ -2306,7 +2297,6 @@ class RouteResolver:
         self.declared_roots = declared_roots
         self.gate_roots = ctx.gate_roots | declared_roots
         self._with_untracked: RouteResolver | None = None
-        self._with_others: RouteResolver | None = None
         prefixes = ctx.config.route_prefixes
         self.live_routes = tuple(row for row in ctx.routes if not is_root_catch_all(row.segments, prefixes))
         # The roots of the routes that are served whatever a hidden include mounts: an unmounted router a
@@ -2353,7 +2343,14 @@ class RouteResolver:
         ):
             return draft
         if self._with_untracked is None:
-            self._with_untracked = self._over(ctx.with_untracked_routes())
+            self._with_untracked = RouteResolver(
+                ctx.with_untracked_routes(),
+                self.declared_roots,
+                self.unknown,
+                self.mounts,
+                [gap for _, gap in self.gaps],
+                self.static_mounts,
+            )
         seen = self._with_untracked._of_any_app(doc, mention, line, context, bare=bare, external_host=external_host)
         if (seen.status, seen.detail, seen.target) == (draft.status, draft.detail, draft.target):
             return draft
@@ -2446,10 +2443,6 @@ class RouteResolver:
             return draft.set("not_checked", self.unknown, checked=False)
         return draft
 
-    def _over(self, ctx: ResolutionContext) -> RouteResolver:
-        gaps = [gap for _, gap in self.gaps]
-        return RouteResolver(ctx, self.declared_roots, self.unknown, self.mounts, gaps, self.static_mounts)
-
     def _of_any_app(
         self,
         doc: str,
@@ -2460,15 +2453,24 @@ class RouteResolver:
         bare: bool,
         external_host: str | None,
     ) -> Draft:
-        """``_route`` with the configured app's routes and, where that fails, with a second app's beside
-        them, so those only ever excuse a mention or say which method its path has.
-        """
+        """``_route``, and a mention it fails that a second app serves passes."""
         draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
-        if draft.status not in BROKEN_STATUSES or not self.ctx.other_routes:
-            return draft
-        if self._with_others is None:
-            self._with_others = self._over(self.ctx.with_other_apps())
-        return self._with_others._route(doc, mention, line, context, bare=bare, external_host=external_host)
+        if draft.status in _SECOND_APP_EXCUSES and (rows := self._in_a_second_app(mention)):
+            return _route_hit(draft, rows, "ok", None)
+        return draft
+
+    def _in_a_second_app(self, mention: RouteMention) -> list[RouteRow]:
+        """The routes of a second app that serve the mention's whole path with its method, as written or
+        with a configured prefix left out or added, or end with its ``.../tail``.
+        """
+        rows = [r for r in self.ctx.unmounted if r.other_app and methods_compatible(mention.method, r.method)]
+        tail = route_tail(mention.path)
+        if tail is not None:
+            segments = mention_segments(tail)
+            return [r for r in rows if match_suffix(segments, r.segments, in_catch_all=False) == "exact"]
+        prefixes = self.ctx.config.route_prefixes
+        variants = [variant for group in self._variants(mention.path) for variant in group]
+        return [r for r in rows if serves_whole(variants, r.segments, prefixes)]
 
     @staticmethod
     def declared_root(mention: RouteMention, *, bare: bool, prefixes: Sequence[str]) -> str | None:

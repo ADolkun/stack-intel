@@ -241,7 +241,7 @@ def _last_of_declaration(
     # A line of a multi-line default may start with `#` too.
     written = max([node.lineno, *(getattr(child, "end_lineno", None) or 0 for child in nodes)])
     last = max(written, body - 1)
-    while last > written and lines[last - 1].strip()[:1] in ("#", ""):
+    while last > written and (text := lines[last - 1].strip())[:1] in ("#", "") and not text.startswith("# type:"):
         last -= 1
     return last
 

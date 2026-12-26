@@ -786,6 +786,17 @@ def is_root_catch_all(segments: Sequence[str], prefixes: Iterable[str] = ()) -> 
     return rest[0] in _CATCHES or (rest[0] == PARAM and len(rest) > 1 and all(seg in _CATCHES for seg in rest[1:]))
 
 
+def serves_whole(mentions: Iterable[Sequence[str]], route: Sequence[str], prefixes: Sequence[str]) -> bool:
+    """Whether a second app's route serves one of ``mentions`` (segments of one written path) as a whole.
+    Its catch-all at the root takes any path, so only a doc that writes it as declared names it.
+    """
+    catches_all = is_root_catch_all(route, prefixes)
+    return any(
+        tuple(mention) == tuple(route) or (not catches_all and match_segments(mention, route) == "exact")
+        for mention in mentions
+    )
+
+
 def strict_prefix(mention: Sequence[str], route: Sequence[str]) -> bool:
     """The mention's segments (wildcard and trailing slash dropped) are the
     first segments of the route, literal for literal and parameter for

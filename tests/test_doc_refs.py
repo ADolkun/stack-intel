@@ -52,6 +52,7 @@ from stack_intel.doc_rules import (
     route_path_variants,
     route_root,
     run_on_literal,
+    serves_whole,
     split_path_token,
 )
 from stack_intel.markdown_facts import DocFacts
@@ -189,6 +190,7 @@ def build(
     docs: Mapping[str, str],
     *,
     routes: list[dict[str, Any]] | None = None,
+    unmounted: list[dict[str, Any]] | None = None,
     symbols: list[Any] | None = None,
     frontend_available: bool = True,
     cfg: doc_refs.DocRefsConfig | None = None,
@@ -201,7 +203,7 @@ def build(
     return DocIndex(repo.repo_root).report(
         repo,
         ROUTES if routes is None else routes,
-        UNMOUNTED,
+        UNMOUNTED if unmounted is None else unmounted,
         route_limitations or [],
         [*SYMBOLS, *TS_SYMBOLS] if symbols is None else symbols,
         frontend_available=frontend_available,
@@ -5196,7 +5198,7 @@ SECOND_APP_ROUTES = [
     [
         ("`GET /admin/users`", "missing", "ok"),
         ("`/admin/users`", "skipped", "ok"),
-        ("`PUT /admin/users`", "missing", "method_differs"),
+        ("`PUT /admin/users`", "missing", "missing"),
         ("`GET /files/a.txt`", "missing", "ok"),
         ("`POST /auth/me`", "method_differs", "ok"),
         ("`GET /articles/camo-types`", "weak_param", "ok"),
@@ -5206,6 +5208,9 @@ SECOND_APP_ROUTES = [
         ("`GET /legacy/thing`", "unmounted", "unmounted"),
         ("`GET /health`", "ok", "ok"),
         ("`POST .../checkout`", "suffix", "suffix"),
+        ("`GET .../admin/users`", "missing", "ok"),
+        # The end of a second app's path is not the path the doc writes.
+        ("`GET /users`", "missing", "missing"),
         ("`GET /appointments/{id}`", "ok", "ok"),
     ],
 )
@@ -5213,9 +5218,34 @@ def test_a_second_apps_routes_only_excuse_a_mention_or_name_its_method(
     tmp_path: Path, mention: str, alone: str, beside: str
 ) -> None:
     files = {"docs/a.md": mention + "\n", "backend/admin.py": "", "backend/new_admin.py": ""}
-    for name, routes, status in (("alone", ROUTES, alone), ("beside", ROUTES + SECOND_APP_ROUTES, beside)):
-        report = build(tmp_path / name, files, routes=routes, untracked=["backend/new_admin.py"])
+    for name, others, status in (("alone", UNMOUNTED[:0], alone), ("beside", SECOND_APP_ROUTES, beside)):
+        report = build(tmp_path / name, files, unmounted=UNMOUNTED + others, untracked=["backend/new_admin.py"])
         assert one(report, "route").status == status, name
+        # A `routes` region and every other reader of the report's table see the configured app alone.
+        assert not [row for row in report.routes if row.other_app or row.path.startswith("/admin")], name
+
+
+@pytest.mark.parametrize(
+    ("written", "route", "serves"),
+    [
+        ("/admin/users", "/admin/users", True),
+        ("/admin/users/7", "/admin/users/{user_id}", True),
+        ("/files/a.txt", "/files/{name:path}", True),
+        ("/users", "/admin/users", False),
+        ("/admin", "/admin/users", False),
+        ("/admin/me", "/admin/{user_id}", False),
+        ("/admin/*", "/admin/users", False),
+        # A catch-all at the root serves any path: only its declaration names it.
+        ("/anything", "/{full_path:path}", False),
+        ("/{full_path:path}", "/{full_path:path}", True),
+        ("/{tenant}/{path:path}", "/{tenant}/{path:path}", True),
+        ("/acme/x", "/{tenant}/{path:path}", False),
+        ("/api/anything", "/api/{full_path:path}", False),
+    ],
+)
+def test_what_a_second_apps_route_serves(written: str, route: str, *, serves: bool) -> None:
+    mentions = [mention_segments(written)]
+    assert serves_whole(mentions, backend_route_segments(route), ("/api",)) is serves
 
 
 @pytest.mark.parametrize(
@@ -5229,6 +5259,8 @@ def test_a_second_apps_routes_only_excuse_a_mention_or_name_its_method(
         # The configured app is not known, so none is a second one.
         ([("a:app", "FastAPI", False), ("b:app", "FastAPI", False)], set()),
         ([("main:router", "APIRouter", True), ("b:app", "FastAPI", False)], set()),
+        # The name was bound again: the app it held before runs nowhere.
+        ([("main:app", "FastAPI", False), ("main:app", "FastAPI", True)], set()),
     ],
 )
 def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expected: set[str]) -> None:

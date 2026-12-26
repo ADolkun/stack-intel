@@ -428,12 +428,14 @@ class OpenInclude:
 
 def other_apps(routers: Iterable[tuple[str, str, bool]]) -> frozenset[str]:
     """The ids of the FastAPI apps in ``(id, kind, served)`` routers that the configured app does not
-    serve, or none when no app is served: then the configured one is not known.
+    serve, or none when no app is served: then the configured one is not known. An id a served app has
+    too is left out: that name was bound again, and the app it held before runs nowhere.
     """
     apps = [(node, served) for node, kind, served in routers if kind == "FastAPI"]
-    if not any(served for _, served in apps):
+    ran = {node for node, served in apps if served}
+    if not ran:
         return frozenset()
-    return frozenset(node for node, served in apps if not served)
+    return frozenset(node for node, served in apps if not served) - ran
 
 
 @dataclass(frozen=True)

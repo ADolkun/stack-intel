@@ -343,6 +343,7 @@ _SAVE_CHANGED = ["docs/api.md:4: changed: `Printer.save` (signature changed in b
             id="decorator",
         ),
         pytest.param(_SAVE.replace("):", "):  # noqa"), _SAVE_CHANGED, id="comment-on-the-line"),
+        pytest.param(_SAVE + "        # type: (int) -> int\n", _SAVE_CHANGED, id="type-comment"),
         pytest.param(
             _SAVE.replace("):", ",\n        # why\n        extra: int = 0,\n    ):"),
             _SAVE_CHANGED,
@@ -2711,3 +2712,42 @@ def test_a_route_a_second_app_no_longer_serves_is_broken(repo: Path, run: Run) -
     code, out, err = run("--base", "HEAD")
     assert code == 0, err
     assert [line for line in _lines(out) if "docs/admin.md" in line and "broken" in line], out
+
+
+_SECOND = "from fastapi import FastAPI\n\nadmin = FastAPI()\n"
+
+
+def _admin(*routes: str) -> str:
+    return _SECOND + "".join(f"\n\n@admin.{route}\ndef h{n}():\n    pass\n" for n, route in enumerate(routes))
+
+
+_PRINT = '@app.post("/api/printers/{id}/test")'
+
+
+@pytest.mark.parametrize(
+    ("admin", "gap"),
+    [
+        pytest.param(_admin('post("/admin/api/printers/{id}/test")'), "", id="end-of-its-path"),
+        pytest.param(_admin('get("/api/printers/{id}/test")'), "", id="another-method"),
+        pytest.param(_admin('post("/api/printers/{id}/{action}")'), "", id="a-word-in-a-parameter"),
+        pytest.param(_admin('post("/{full_path:path}")'), "", id="its-catch-all"),
+        pytest.param(
+            _admin('get("/api/printers/{id}/test")'),
+            '\n\napp.include_router(getattr(__import__("x"), "router"))\n',
+            id="another-method-under-a-gap",
+        ),
+        pytest.param(
+            _admin('post("/api/printers/{a}/{b}")'),
+            '\n\napp.include_router(getattr(__import__("x"), "router"))\n',
+            id="weakly-under-a-gap",
+        ),
+    ],
+)
+def test_a_second_app_hides_no_removed_route_it_does_not_serve(repo: Path, run: Run, admin: str, gap: str) -> None:
+    _put(repo, "backend/svc/admin.py", admin)
+    _put(repo, "backend/svc/main.py", MAIN + gap)
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace(_PRINT, '@app.post("/api/printers/{id}/probe")') + gap)
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert [line for line in _lines(out) if line.startswith("docs/api.md:3: broken:")], out

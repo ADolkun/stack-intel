@@ -32,7 +32,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `doc-check` and `doc-impact` no longer report a route of a second FastAPI app in the repository as `not mounted`: where the configured app's routes would fail a mention, the second app's are tried too. No check that passed can now fail ([#528](https://github.com/ADolkun/stack-intel/issues/528)).
+- `doc-check` no longer reports a route of a second FastAPI app in the repository as `not mounted`: a mention such an app serves passes, and `doc-impact` reports it once that app stops serving it. A check can now fail where it passed: a `[[docs.ignore]]` entry added for such a mention is now unused, so delete it ([#528](https://github.com/ADolkun/stack-intel/issues/528)).
 - `doc-impact` no longer reports `signature changed` for a comment added above a function's or class's first statement.
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale

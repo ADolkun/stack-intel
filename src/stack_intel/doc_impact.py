@@ -1406,7 +1406,7 @@ class _Classifier:
             prefixes = self.result.report.config.route_prefixes
             rows = (
                 (method, backend_route_segments(path), path, file, handler)
-                for method, path, file, handler in (found.served if found is not None else ())
+                for method, path, file, handler in (found.routes if found is not None else ())
             )
             self._routes = tuple(row for row in rows if not is_root_catch_all(row[1], prefixes))
         return self._routes
@@ -1415,6 +1415,39 @@ class _Classifier:
         return bool(self._serving_at_base(ref))
 
     def _serving_at_base(self, ref: Reference) -> list[_BaseRow]:
+        """The base routes that served a route mention: the configured app's, else a second app's."""
+        return self._serving_in_app(ref) or self._serving_in_a_second_app(ref)
+
+    def _serving_in_a_second_app(self, ref: Reference) -> list[_BaseRow]:
+        """As the docs check excuses a mention: a base route of a second app that serves its whole path
+        with its method, or ends with its ``.../tail``.
+        """
+        from stack_intel.doc_rules import (
+            backend_route_segments,
+            match_suffix,
+            mention_segments,
+            methods_compatible,
+            route_path_variants,
+            route_tail,
+            serves_whole,
+        )
+
+        method, path = cast("tuple[str, str]", ref.route)
+        found = self.analysis.base_routes
+        rows = [
+            (verb, backend_route_segments(route), route, file, handler)
+            for verb, route, file, handler in (found.others if found is not None else ())
+            if methods_compatible(method, verb)
+        ]
+        tail = route_tail(path)
+        if tail is not None:
+            segments = mention_segments(tail)
+            return [row for row in rows if match_suffix(segments, row[1], in_catch_all=False) == "exact"]
+        prefixes = self.result.report.config.route_prefixes
+        variants = [mention_segments(variant) for variant in route_path_variants(path, prefixes)]
+        return [row for row in rows if serves_whole(variants, row[1], prefixes)]
+
+    def _serving_in_app(self, ref: Reference) -> list[_BaseRow]:
         """Whether a route mention resolved at the base: a base route with a method it allows fits its
         whole path (as written, or with a configured prefix left out or added), or, for a ``.../tail``,
         the routes it ends are one path.

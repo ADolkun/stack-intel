@@ -795,7 +795,7 @@ def test_end_to_end_a_route_of_a_second_app_is_served(tmp_path: Path) -> None:
     code, out, err = run_cli(second_app_repo(tmp_path / "repo"))
     assert code == 1, err
     assert [line.split(". Fix:")[0] for line in out.splitlines()] == [
-        "docs/api.md:3: route method differs: PUT /admin/users (served: GET)",
+        "docs/api.md:3: route not found: PUT /admin/users (not in the analyzed backend routes)",
         "docs/api.md:4: route not found: GET /admin/gone (not in the analyzed backend routes)",
         "docs/api.md:5: route not mounted: GET /legacy (legacy at app/admin.py:23 is not mounted on the app)",
     ]
