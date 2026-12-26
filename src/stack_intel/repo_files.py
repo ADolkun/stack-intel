@@ -26,6 +26,7 @@ import os
 import posixpath
 import subprocess
 import threading
+import warnings
 from collections import deque
 from collections.abc import Generator, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -491,21 +492,27 @@ def _declares_protocol(repo_root: Path, rel: str) -> bool:
     return held[1]
 
 
+# Names the Protocol scan's parse, so that its warnings about the repository's code stay out of hooks and CI logs.
+# Registered once: `warnings.catch_warnings` is not safe beside the server's threads.
+_SCAN_NAME = "<protocol-scan>"
+warnings.filterwarnings("ignore", category=SyntaxWarning, module=_SCAN_NAME)
+
+
 def _names_protocol(data: bytes) -> bool:
     """A class of the source has ``typing``'s ``Protocol`` as a base, or the source does not parse."""
     if b"Protocol" not in data:
         return False
     try:
-        nodes = list(ast.walk(parse_python(decode_python(data))))
+        nodes = list(ast.walk(parse_python(decode_python(data), _SCAN_NAME)))
     except (*PARSE_ERRORS, LookupError):
         return True
     imports = [node for node in nodes if isinstance(node, ast.ImportFrom)]
     names = {"Protocol"}
     for node in imports:
         for alias in node.names:
-            if alias.name == "Protocol" and node.module == "asyncio":
+            if alias.name == "Protocol" and node.module == "asyncio" and alias.asname is None:
                 names.discard("Protocol")
-            elif alias.name == "Protocol" and alias.asname:
+            elif alias.name == "Protocol" and node.module != "asyncio" and alias.asname:
                 names.add(alias.asname)
     for node in nodes:
         for base in node.bases if isinstance(node, ast.ClassDef) else ():

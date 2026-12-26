@@ -36,7 +36,7 @@ SCHEME = "v1"
 HEADER = "# Written by stack-intel doc-sync: what each generated text was generated from. Do not edit.\n"
 
 OTHER_RELEASE = (
-    "generated text from another stack-intel release, or from before the first Protocol class; nothing the record "
+    "generated text from another stack-intel release, or from before Protocol classes came or went; nothing the record "
     "holds has changed"
 )
 
