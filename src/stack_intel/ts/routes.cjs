@@ -370,6 +370,7 @@ class RoutesAnalyzer {
     this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
     this.valueUseCache = new Map(); // class or function declaration -> valueUses
+    this.identifierCache = new WeakMap(); // function or source file -> name -> its identifiers, for refsOf
     this.topValues = null; // name -> the top-level declarations that give it a value, built on first use
     this.sharedNames = new Map(); // name -> sharedDecls
     this.variableValues = new Map(); // declaration -> variableValue
@@ -692,14 +693,17 @@ class RoutesAnalyzer {
 
   // The names in `fn` that read what `decl` declares, or may, as `arguments` does.
   async refsOf(decl, fn) {
-    const ts = this.ts;
-    const named = [];
-    walkNodes(ts, fn, (n) => {
-      if (n !== decl.name && ts.isIdentifier(n) && (n.text === decl.name.text || n.text === "arguments")) named.push(n);
-      return true;
-    });
-    const refs = [];
-    for (const id of named) if (id.text === "arguments" || (await this.declsOf(id))[0] === decl) refs.push(id);
+    // Walked once: onlyCalledAs asks a whole file for each of its helpers.
+    let byName = this.identifierCache.get(fn);
+    if (!byName) {
+      this.identifierCache.set(fn, (byName = new Map()));
+      for (const id of identifiersIn(this.ts, fn)) {
+        if (!byName.has(id.text)) byName.set(id.text, []);
+        byName.get(id.text).push(id);
+      }
+    }
+    const refs = [...(byName.get("arguments") || [])];
+    for (const id of byName.get(decl.name.text) || []) if (id !== decl.name && (await this.declsOf(id)).includes(decl)) refs.push(id);
     return refs;
   }
 
@@ -12482,7 +12486,7 @@ class RoutesAnalyzer {
   // props) at every call and JSX site, with the parameter's default for sites
   // that omit it. Those of any other function only where the parameter is the
   // whole URL, `whole`, of a request `at` that it makes as handed; its value
-  // stays unknown beside them, since not every caller can be told. Null when the
+  // stays unknown beside them unless onlyCalledAs proves them all. Null when the
   // function is not followed.
   async propValues(param, propPath, src, read, whole, asked) {
     const ts = this.ts;
@@ -12490,8 +12494,9 @@ class RoutesAnalyzer {
     if (!fn || !ts.isFunctionLike(fn)) return null;
     let target = this.propFlowTarget(fn);
     const helper = target === null;
+    let decl = null;
     if (helper) {
-      const decl = whole && asked && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
+      decl = whole && asked && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
       if (!decl) return null;
       target = { name: decl.name.text, key: decl.name.text };
     }
@@ -12504,19 +12509,23 @@ class RoutesAnalyzer {
       acc.nonLiteral = true;
       this.addLimitation("unresolved_prop_value", where, node, `${name}: \`${label}\` feeds a URL but ${why}`);
     };
-    let omitted = false;
+    const omitting = [];
+    const listed = new Set(); // the calls and elements whose value `acc` holds
     for (const site of await this.sitesOf(fn, key)) {
       if (site.src.isTest && !src.isTest) continue;
       // A configured client's call is listed where it is written, under whatever name it has there.
       if (helper && (await this.isClientsUrl(site, index, propPath))) continue;
+      const found = await this.collectSiteValue(site, index, propPath, name, acc, unreadable);
       // The parameter's default applies at a site that omits it.
-      if (await this.collectSiteValue(site, index, propPath, name, acc, unreadable) === "omitted") omitted = true;
+      if (found === "omitted") omitting.push(site.node);
+      else if (found === "listed") listed.add(site.node);
     }
-    if (omitted) await this.collectDefault(param, propPath, acc, unreadable);
+    if (omitting.length > 0 && (await this.collectDefault(param, propPath, acc, unreadable))) for (const node of omitting) listed.add(node);
     if (helper) {
       // A list that is cut would leave callers out, the unknown value with them.
       if (acc.literals.size >= this.req.limits.max_url_variants) return null;
-      acc.nonLiteral = true;
+      // A member of an object handed in may be written before the request, so only a whole parameter is proven.
+      acc.nonLiteral ||= propPath.length > 0 || !(await this.onlyCalledAs(decl, fn, listed));
     }
     const binding = this.boundName(param, propPath);
     const reaching = binding ? await this.writesReaching(binding, read) : [];
@@ -12538,6 +12547,24 @@ class RoutesAnalyzer {
       } else literals.push(...after.variants.map((v) => v.parts));
     }
     return { literals, nonLiteral: acc.nonLiteral, assigned };
+  }
+
+  // Whether every use of the function `fn` that `decl` names is one of the calls `listed`. Proven only where nothing
+  // outside its file can name it: of an exported function, or of a global script's, the callers cannot all be told.
+  async onlyCalledAs(decl, fn, listed) {
+    const ts = this.ts;
+    const sf = decl.getSourceFile();
+    const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+    if (!this.hasModuleSyntax(sf) || hasModifier(ts, statement, ts.SyntaxKind.ExportKeyword) || this.hasDynamicScope(sf)) return false;
+    // A hook such as `useCallback` is handed the function itself.
+    if (this.functionOfDecl(decl) !== fn) return false;
+    for (const ref of await this.refsOf(decl, sf)) {
+      // Only the function's own `arguments` can change what it was handed.
+      if (ref.text === "arguments" && !isWithin(ref, fn)) continue;
+      const { node, parent } = parentThroughTransparent(ts, ref);
+      if (!listed.has(parent) || parent.expression !== node) return false;
+    }
+    return true;
   }
 
   // The declaration that names `fn` where it is a function declaration or a `const` function, also one kept by
@@ -12625,31 +12652,37 @@ class RoutesAnalyzer {
     return Boolean(url && value) && url.expr === value.expr;
   }
 
-  // Adds one site's literal values to `acc`; "omitted" when the site does not pass the value.
+  // Adds one site's literal values to `acc`: "listed" where it added some, "omitted" when the site does not pass the
+  // value, else "unread".
   async collectSiteValue(site, index, propPath, name, acc, unreadable) {
     if (site.tie === "untied") {
       unreadable(site.src, site.node, `this site's \`${site.target}\` could not be traced to ${name}'s declaration`);
-      return "read";
+      return "unread";
     }
     const value = await this.siteValue(site, index, propPath);
     if (value === undefined) return "omitted";
     const values = value === null ? null : await this.siteParts(value);
-    if (values === null) unreadable(site.src, site.node, "this site passes a value that is not a string literal");
-    else for (const parts of values) acc.literals.set(parts.map(valueKey).join(""), parts);
-    return "read";
+    if (values === null) {
+      unreadable(site.src, site.node, "this site passes a value that is not a string literal");
+      return "unread";
+    }
+    for (const parts of values) acc.literals.set(parts.map(valueKey).join(""), parts);
+    return values.length > 0 ? "listed" : "unread";
   }
 
+  // Adds the default's literals to `acc`; whether it added some.
   async collectDefault(param, propPath, acc, unreadable) {
     const fallback = this.defaultValue(param, propPath);
-    if (!fallback) return;
+    if (!fallback) return false;
     const texts = await this.literalTexts(fallback);
     if (texts !== null) {
       for (const t of texts) acc.literals.set(t, [{ text: t }]);
-      return;
+      return texts.length > 0;
     }
     const owner = this.sourceOf(fallback.expr);
     if (owner) unreadable(owner, fallback.expr, "its default is not a string literal");
     else acc.nonLiteral = true;
+    return false;
   }
 
   // The default for a parameter, or for the destructured prop at `propPath`

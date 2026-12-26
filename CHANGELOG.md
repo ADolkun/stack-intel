@@ -23,6 +23,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- A function that only passes on the URL it is handed, and is not exported, is no longer an `unresolved_frontend_path` diagnostic where every use of it is a call whose URL is read, so route answers no longer open `INCOMPLETE` for it. An exported one still is, as is one handed on, stored or called through `call`, `apply` or `bind` ([#386](https://github.com/ADolkun/stack-intel/issues/386)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
