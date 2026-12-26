@@ -6562,10 +6562,6 @@ _OVERRIDDEN: dict[str, tuple[str, list[tuple[str, str]]]] = {
         ),
         [],
     ),
-    "written-on-an-instance": (
-        _resource(_SENDS_PATH, after='const r = new Resource(); r.path = () => "/api/sub";'),
-        [],
-    ),
     "mixin": (
         _resource(
             _SENDS_PATH,
@@ -6609,6 +6605,21 @@ _OVERRIDDEN: dict[str, tuple[str, list[tuple[str, str]]]] = {
         _resource(
             '#path() { return "/api/base"; } go() { return requestJson(this.#path()); }',
             '#path() { return "/api/sub"; }',
+        ),
+        [("GET", "/api/base")],
+    ),
+    "called-from-a-class-between": (
+        _resource(
+            _BASE_PATH,
+            after="class Mid extends Resource { go() { return requestJson(this.path()); } }\nclass Last extends Mid { "
+            + _SUB_PATH
+            + " }",
+        ),
+        [],
+    ),
+    "on-an-instance-beside-an-override": (
+        _resource(
+            _BASE_PATH, _SUB_PATH, "class Good extends Resource {}\nconst g = new Good();\nrequestJson(g.path());"
         ),
         [("GET", "/api/base")],
     ),
