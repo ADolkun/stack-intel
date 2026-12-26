@@ -339,7 +339,9 @@ function installedDirs(files) {
 }
 
 // What a `/// <reference>` target may be written without.
-const REFERENCE_ENDINGS = ["", ".ts", ".tsx", ".d.ts", ".js", ".jsx", "/index.d.ts"];
+const REFERENCE_ENDINGS = ["", ".ts", ".tsx", ".d.ts", ".js", ".jsx", "/index.d.ts", "/package.json"];
+const SOURCE_ENDING = /\.[cm]?[tj]sx?$/;
+const SOURCE_ENDINGS = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
 const REFERENCE_LINE = /^[ \t]*\/\/\/[ \t]*<reference[ \t]+(?:path[ \t]*=[ \t]*["']([^"'\n]+)|types[ \t]*=[ \t]*["'](\.[^"'\n]*))["']/gm;
 
 // Asks what the program looks up on its own, which is built without callbacks as each is a round trip: the files the
@@ -382,6 +384,10 @@ class Compiler {
     this.resolutions = new Map();
     this.recording = [];
     this.disagreed = false;
+    this.snapshot = null;
+    this.entries = null;
+    // For each `/// <reference>` of the program, the files it may name that are there.
+    this.referenced = [];
   }
 
   // A compiler over `files` with its program built. A failure closes the API:
@@ -402,6 +408,7 @@ class Compiler {
       await compiler.build();
       await compiler.askOwnLookups();
     } catch (err) {
+      compiler.lookups = null; // the caller opened it, and closes it when this fails
       await compiler.close();
       throw err;
     }
@@ -414,19 +421,64 @@ class Compiler {
     for (const sf of await Promise.all(names.map((name) => this.program.getSourceFile(name)))) {
       const types = sf.typeReferenceDirectives.filter((reference) => RELATIVE_NAME.test(reference.fileName));
       this.lookups.ask(sf.fileName, [...sf.referencedFiles, ...types].map((reference) => reference.fileName));
+      for (const { fileName } of sf.referencedFiles) {
+        const target = path.resolve(path.dirname(sf.fileName), fileName);
+        if (hasNodeModulesSegment(target)) continue;
+        // A name with an extension is the only one the compiler tries.
+        const names = path.extname(target) ? [target] : SOURCE_ENDINGS.map((ending) => target + ending);
+        const there = names.filter((file) => SOURCE_ENDING.test(file) && statKind(file) === "file");
+        if (there.length > 0) this.referenced.push(there);
+      }
     }
+  }
+
+  // A file a module or a reference leads to that the program does not hold was gone while the program read it, and
+  // may be back by now: nothing else records that.
+  async lacksAFile() {
+    if (this.options.noResolve) return false;
+    const held = new Set((await this.program.getSourceFileNames()).map((name) => this.canonical(name)));
+    const holds = (file) => held.has(this.canonical(file));
+    return (
+      [...this.entries.values()].some((e) => e.imported && !holds(e.result.resolvedFileName) && this.loads(e.result.resolvedFileName)) ||
+      this.referenced.some((there) => !there.some(holds) && there.some((file) => this.loads(file)))
+    );
+  }
+
+  // Whether the program holds a file that something leads to: without `jsx` it leaves a .tsx or .jsx one out, and one
+  // that may not be read, every time.
+  loads(file) {
+    if (/\.[jt]sx$/.test(file) && !this.options.jsx) return false;
+    try {
+      fs.accessSync(file, fs.constants.R_OK);
+    } catch (err) {
+      return err.code !== "EACCES";
+    }
+    return true;
   }
 
   isInternal(fileName) {
     return this.canonical(fileName).startsWith(this.rootPrefix) && !hasNodeModulesSegment(fileName);
   }
 
+  // A `/// <reference>` or an ignored module can lead into an installed package that no listed file is under: that one
+  // is hidden too, and the program built again.
   async build() {
+    const hidden = new Set(installedDirs(this.files));
+    for (;;) {
+      await this.buildWithout([...hidden]);
+      const more = installedUnder(await this.program.getSourceFileNames()).filter((dir) => !hidden.has(dir));
+      if (more.length === 0) return;
+      for (const dir of more) hidden.add(dir);
+      await this.snapshot.dispose();
+    }
+  }
+
+  async buildWithout(hidden) {
     const entries = new Map();
     const scanned = new Set();
     let snapshot = await this.api.createSnapshot({
       createPrograms: [await this.programParams(entries)],
-      fileSystem: { kind: "layer", files: {}, removedPaths: installedDirs(this.files) },
+      fileSystem: { kind: "layer", files: {}, removedPaths: hidden },
     });
     let program = snapshot.operation.createdPrograms[0];
     for (;;) {
@@ -450,6 +502,8 @@ class Compiler {
       snapshot = next;
       program = snapshot.getProgram(program.id);
     }
+    this.snapshot = snapshot;
+    this.entries = entries;
     this.program = program;
     this.project = program.getProject();
     this.checker = new CheckerView(this.ts, this.project.checker);
@@ -467,11 +521,14 @@ class Compiler {
   // order: the map's order is the order of the resolver table.
   async addEntries(sourceFiles, entries) {
     const wanted = new Map();
+    // The compiler loads what an import names, not what only a `declare module` does.
+    const imported = new Set();
     for (const sf of sourceFiles) {
       const dir = path.dirname(sf.fileName);
       for (const literal of [...sf.imports, ...sf.moduleAugmentations]) {
         if (literal.text === "") continue;
         const key = `${dir}\0${literal.text}`;
+        if (sf.imports.includes(literal)) imported.add(key);
         if (!entries.has(key) && !wanted.has(key)) wanted.set(key, { moduleName: literal.text, containingDirectory: dir });
       }
     }
@@ -486,6 +543,10 @@ class Compiler {
       entries.set(key, { ...name, result: { resolvedFileName: resolved.resolvedFileName } });
       added = true;
     });
+    for (const key of imported) {
+      const entry = entries.get(key);
+      if (entry) entry.imported = true;
+    }
     return added;
   }
 
@@ -524,9 +585,14 @@ class Compiler {
     return resolution;
   }
 
+  // Nothing awaits this until the end of the scan, so it must not reject: a recording that fails proves nothing.
   async record(answer, recorded) {
-    const [used, seen] = await Promise.all([answer, recorded]);
-    if (used.resolvedModule?.resolvedFileName !== seen.resolvedModule?.resolvedFileName) this.disagreed = true;
+    try {
+      const [used, seen] = await Promise.all([answer, recorded]);
+      if (!sameFile(used.resolvedModule?.resolvedFileName, seen.resolvedModule?.resolvedFileName)) this.disagreed = true;
+    } catch {
+      this.disagreed = true;
+    }
   }
 
   getSourceFile(fileName) {
@@ -564,7 +630,9 @@ class Compiler {
       }
       files.push({ path: listed.get(this.canonical(name)) ?? path.resolve(name), sha256 });
     }
-    if (this.disagreed) files.push({ path: this.rootPrefix, sha256: null });
+    if (this.disagreed || this.lookups.record.changed || (await this.lacksAFile())) {
+      files.push({ path: this.rootPrefix, sha256: null });
+    }
     return { files, probes: [] };
   }
 
@@ -661,10 +729,35 @@ function statKind(fileName) {
   }
 }
 
+// Two names of one file differ in case or accent form where the filesystem takes either.
+function sameFile(a, b) {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  const onDisk = (name) => {
+    try {
+      return fs.realpathSync.native(name);
+    } catch {
+      return name;
+    }
+  };
+  return onDisk(a) === onDisk(b);
+}
+
+// The node_modules folders that hold any of `names`.
+function installedUnder(names) {
+  const found = new Set();
+  for (const name of names) {
+    const parts = name.split("/");
+    const at = parts.indexOf("node_modules");
+    if (at !== -1) found.add(parts.slice(0, at + 1).join("/"));
+  }
+  return [...found];
+}
+
 // Text the compiler holds against text decoded here: the two differ in how many marks stand for bytes that are not
 // text, and in byte order marks.
 function comparable(text) {
-  return text.replace(/^\uFEFF+/, "").replace(/\uFFFD+/g, "\uFFFD");
+  return text.replace(/^\uFEFF+/, "").replace(/[\uD800-\uDFFF]/g, "\uFFFD").replace(/\uFFFD+/g, "\uFFFD");
 }
 
 function digest(bytes) {
@@ -677,9 +770,10 @@ function digest(bytes) {
 // lead to. The rest is the compiler's.
 function recordingFS(serverFS, record) {
   // The compiler may have gone on with the first answer to a lookup: a file generated during the scan answers
-  // otherwise when asked again, and the first answer is what then shows that the reading does not hold.
+  // otherwise when asked again. The first answer is kept, and the difference marks the record: the reading used both.
   const keep = (map, key, value) => {
     if (!map.has(key)) map.set(key, value);
+    else if (JSON.stringify(map.get(key)) !== JSON.stringify(value)) record.changed = true;
   };
   const callbacks = Object.fromEntries(FS_CALLBACKS.map((name) => [name, serverFS.useOS]));
   callbacks.readFile = (fileName) => {
@@ -738,7 +832,7 @@ function sourceOptions(ts, cwd, files, readSource) {
 async function openCompiler(ts, req, failures, readSource) {
   // The config is read and modules are resolved by an API of their own: the options go into the one the compiler
   // owns, which builds the program. Neither reads a source through a callback.
-  const record = { files: new Map(), probes: new Map(), links: new Map() };
+  const record = { files: new Map(), probes: new Map(), links: new Map(), changed: false };
   const callbacks = recordingFS(ts.serverFS ?? {}, record);
   const reader = await ts.openApi(
     ts.serverFS ? { cwd: req.frontendRoot, fs: callbacks } : { cwd: req.frontendRoot },
@@ -753,7 +847,7 @@ async function openCompiler(ts, req, failures, readSource) {
       const text = readSource(file).text ?? ""; // unreadable: reported where the helper reads it
       ask(file, [...text.matchAll(REFERENCE_LINE)].map((match) => match[1] ?? match[2]));
     }
-    compiler = await Compiler.open(ts, options, source, req.files, { api: reader, fs: callbacks, ask });
+    compiler = await Compiler.open(ts, options, source, req.files, { api: reader, fs: callbacks, ask, record });
   } catch (err) {
     await reader.close().catch(() => {});
     throw err;

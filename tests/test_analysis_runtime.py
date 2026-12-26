@@ -1716,7 +1716,7 @@ for (const ask of [() => {}, () => require("fs").writeFileSync(at, "x")]) {
   callbacks.fileExists(at);
   callbacks.readFile(at);
 }
-console.log(JSON.stringify([[...record.probes.values()].map((p) => p.exists), [...record.files.values()]]));
+console.log(JSON.stringify([[...record.probes.values()].map((p) => p.exists), [...record.files.values()], record.changed]));
 """
 
 
@@ -1730,7 +1730,84 @@ def test_a_lookup_keeps_the_first_answer_it_got(tmp_path: Path, typescript_toolc
         check=True,
         timeout=60,
     )
-    assert json.loads(run.stdout) == [[False], [None]]
+    assert json.loads(run.stdout) == [[False], [None], True]
+
+
+_CLEAN_THEN_GENERATE = """
+const fs = require("fs");
+const path = require("path");
+const [helper, typescript, root] = process.argv.slice(2);
+const { loadTypeScript, openCompiler } = require(path.join(helper, "tsapi.cjs"));
+const { readSourceText } = require(path.join(helper, "common.cjs"));
+const generated = path.join(root, "gen.ts");
+(async () => {
+  const ts = await loadTypeScript(typescript, { withFS: true });
+  const content = fs.readFileSync(generated);
+  const wrapped = { ...ts, openApi: async (options) => {
+    const api = await ts.openApi(options);
+    const create = api.createSnapshot.bind(api);
+    api.createSnapshot = async (params) => {
+      const snapshot = await create(params);
+      const update = snapshot.update.bind(snapshot);
+      snapshot.update = async (changes) => {
+        fs.rmSync(generated);
+        const next = await update(changes);
+        fs.writeFileSync(generated, content);
+        return next;
+      };
+      return snapshot;
+    };
+    return api;
+  } };
+  const files = [{ path: path.join(root, "a.ts") }];
+  const { compiler } = await openCompiler(wrapped, { frontendRoot: root, tsconfig: null, files }, [], readSourceText);
+  const reads = await compiler.programReads(readSourceText);
+  await compiler.close();
+  console.log(JSON.stringify(reads.files.filter((f) => f.sha256 === null).map((f) => path.resolve(f.path))));
+})();
+"""
+
+
+@pytest.mark.os_dependent
+def test_a_module_gone_while_the_program_read_it_confirms_nothing(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    script = write(tmp_path / "regenerate.cjs", _CLEAN_THEN_GENERATE, 1000)
+    root = (tmp_path / "frontend").resolve()
+    write(root / "gen.ts", _AT_ITEMS, 1000)
+    write(root / "a.ts", 'import { BASE } from "./gen";\nexport const a = BASE;\n', 1000)
+    argv = [str(script), str(ts_bridge.HELPER_DIR), str(typescript_toolchain.typescript_dir), str(root)]
+    run = subprocess.run([*typescript_toolchain.runtime_argv(), *argv], capture_output=True, timeout=60, check=False)
+    assert run.returncode == 0, run.stderr.decode()
+    assert [name.casefold() for name in json.loads(run.stdout)] == [str(root).casefold()]
+
+
+@pytest.mark.os_dependent
+@pytest.mark.usefixtures("module_git")
+def test_a_link_written_in_another_case_settles_after_one_scan(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    repo = _e2e_repo(tmp_path / "repo")
+    frontend = repo / "frontend"
+    write(frontend / "tsconfig.json", '{"compilerOptions": {"module": "esnext", "moduleResolution": "bundler"}}', 1000)
+    write(frontend / "vendor" / "one" / "package.json", '{"name": "@org/ui", "types": "index.ts"}\n', 1000)
+    write(frontend / "vendor" / "one" / "index.ts", _AT_ITEMS, 1000)
+    if not (frontend / "vendor" / "ONE").is_dir():
+        pytest.skip("the filesystem tells the two names apart")
+    write(repo / ".gitignore", "frontend/vendor/\n", 1000)
+    link = frontend / "node_modules" / "@org" / "ui"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(frontend / "vendor" / "ONE", target_is_directory=True)
+    write(
+        frontend / "lib" / "c.ts",
+        'import { apiJson } from "./api";\nimport { BASE } from "@org/ui";\nexport const c = () => apiJson(BASE);\n',
+        1000,
+    )
+    rt, scans = _counting_runtime(repo, typescript_toolchain, Clock(LATE_NS))
+    routes = rt.get_routes()
+    assert "frontend/lib/c.ts" in _items_callers(routes)
+    assert rt.get_routes() is routes
+    assert scans == [1]
 
 
 def test_a_link_target_named_in_another_case_is_the_same_target(tmp_path: Path) -> None:
@@ -1750,15 +1827,43 @@ def test_a_link_target_named_in_another_case_is_the_same_target(tmp_path: Path) 
         ("lib/.made/consts.ts", b"\xef\xbb\xbf\xef\xbb\xbf" + _AT_ITEMS.encode()),
         ("lib/.made/consts.ts", b"// \xe2\x82 \xf0\x9f\x92\n" + _AT_ITEMS.encode()),
         ("lib/.made/package.json", None),
+        ("lib/.made/consts.ts", b"// \xed\xa0\x80\n" + _AT_ITEMS.encode()),
+        # Without `allowArbitraryExtensions` the program leaves this declaration out every time.
+        ("lib/.made/style.d.css.ts", b"export declare const s: string;\n"),
+        ("lib/.made/consts.ts", b"// \xed\xa0\x80\xed\xb0\x80\n" + _AT_ITEMS.encode()),
+        # The program leaves these out every time too: no `jsx`, a folder a reference does not open, another name
+        # than the one referenced, and a module that is only declared.
+        ("lib/.made/icon.tsx", b"export const icon = 1;\n"),
+        ("lib/.made/folder/index.d.ts", b"export declare const s: string;\n"),
+        ("lib/.made/r.js.ts", b"export const r = 1;\n"),
+        ("lib/.made/augmented.ts", b"export const a = 1;\n"),
     ],
-    ids=["two-byte-order-marks", "broken-characters", "an-unreadable-manifest"],
+    ids=[
+        "two-byte-order-marks",
+        "broken-characters",
+        "an-unreadable-manifest",
+        "a-surrogate",
+        "a-style-declaration",
+        "a-surrogate-pair",
+        "a-component-without-jsx",
+        "a-referenced-folder",
+        "a-referenced-name",
+        "a-declared-module",
+    ],
 )
 def test_a_file_the_scan_was_not_given_settles_after_one_scan(
     tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, module: str, content: bytes | None
 ) -> None:
     repo = _e2e_repo(tmp_path / "repo")
     _write_items_caller(repo, "./.made/consts")
+    write(repo / "frontend" / "tsconfig.json", "{}\n", 1000)  # no `jsx`
+    styled = (
+        '/// <reference path="./.made/folder" />\n/// <reference path="./.made/r.js" />\n'
+        'import "./.made/style.css";\nimport "./.made/icon";\ndeclare module "./.made/augmented" {}\n'
+    )
+    write(repo / "frontend" / "lib" / "styled.ts", styled, 1000)
     write(repo / "frontend" / "lib" / ".made" / "consts.ts", _AT_ITEMS, 1000)
+    (repo / "frontend" / module).parent.mkdir(exist_ok=True)
     changed = write(repo / "frontend" / module, "{}", 1000)
     if content is None:
         changed.chmod(0)

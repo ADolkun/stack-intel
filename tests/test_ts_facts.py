@@ -660,28 +660,37 @@ def test_helper_reports_a_parser_crash_as_one_parse_failed_file_and_carries_on(
 _COMPILER_START_FAILURE_PROBE = r"""
 const path = require("path");
 const { openCompiler } = require(path.join(process.argv[2], "tsapi.cjs"));
-let opened = 0;
-let closed = 0;
-const api = {
-  async createModuleResolver() { throw new Error("resolver failed"); },
-  async close() { closed += 1; },
+const failing = process.argv[3];
+const closes = [];
+const openApi = async () => {
+  const at = closes.push(0) - 1;
+  return {
+    async createModuleResolver() {
+      if (failing === `resolver of api ${at}`) throw new Error("failed");
+      return {};
+    },
+    getCanonicalFileName: (name) => name,
+    async createSnapshot() { throw new Error("failed"); },
+    async close() { closes[at] += 1; },
+  };
 };
-const openApi = async () => { opened += 1; return api; };
 openCompiler({ openApi }, { frontendRoot: process.cwd(), tsconfig: null, files: [] }, []).then(
-  () => process.stdout.write(JSON.stringify({ opened, closed, error: null })),
-  (err) => process.stdout.write(JSON.stringify({ opened, closed, error: err.message })),
+  () => process.stdout.write(JSON.stringify({ closes, error: null })),
+  (err) => process.stdout.write(JSON.stringify({ closes, error: err.message })),
 );
 """
 
 
-def test_compiler_closes_the_api_it_opened_when_it_cannot_start(
-    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+@pytest.mark.parametrize("failing", ["resolver of api 1", "resolver of api 0", "the build"])
+def test_compiler_closes_each_api_it_opened_once_when_it_cannot_start(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, failing: str
 ) -> None:
     """An open API keeps the helper process alive until the bridge times out, so
-    a compiler that fails while starting closes it before the error propagates.
+    a compiler that fails while starting closes what it opened before the error
+    propagates.
     """
-    out = _run_probe(typescript_toolchain, tmp_path, _COMPILER_START_FAILURE_PROBE)
-    assert out == {"opened": 2, "closed": 2, "error": "resolver failed"}
+    out = _run_probe(typescript_toolchain, tmp_path, _COMPILER_START_FAILURE_PROBE, Path(failing))
+    assert out == {"closes": [1, 1], "error": "failed"}
 
 
 def test_helper_reports_bytes_that_are_not_utf8_and_keeps_the_facts(
