@@ -1212,6 +1212,62 @@ def test_the_tool_answers_in_text_and_json_and_refuses_a_malformed_at(served: Pa
     assert (refused["error"], refused["argument"]) == ("invalid_argument", "at")
 
 
+@pytest.mark.os_dependent
+def test_a_place_is_found_through_a_link_above_the_repository_and_refused_outside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = nav_fixture.build(tmp_path / "repo", {"m.py": "def thing():\n    return 1\n\n\nthing()\n"}).resolve()
+    (tmp_path / "link").symlink_to(root, target_is_directory=True)
+    (tmp_path / "outside.py").write_text("def thing():\n    pass\n", encoding="utf-8")
+    ask = asker(root)
+
+    assert ask("thing", at=f"{tmp_path / 'link' / 'm.py'}:1").status == ask("thing", at="m.py:1").status == "proven"
+    for at in ("../outside.py:1", f"{tmp_path / 'outside.py'}:1"):
+        answer = ask("thing", at=at)
+        assert answer.status == "not_found"
+        assert answer.detail.startswith(f"`thing` on {at} is not searched: "), answer.detail
+        assert "is outside the repository" in answer.detail, answer.detail
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("typed", "found"),
+    [
+        ("pkg/m.py", "pkg/m.py"),
+        ("pkg/deleted.py", "pkg/deleted.py"),
+        ("pkg/", "pkg"),
+        (".", "."),
+        ("inside/m.py", "inside/m.py"),
+        ("inside/../m.py", "m.py"),
+        ("../repo/pkg/m.py", "pkg/m.py"),
+        ("{tmp}/link/pkg/m.py", "pkg/m.py"),
+        ("{tmp}/link", "."),
+        ("{tmp}/sublink/../m.py", "m.py"),
+        ("{tmp}/repo/away/../m.py", None),
+        ("away/../m.py", None),
+        ("../m.py", None),
+        ("{tmp}/m.py", None),
+        ("{tmp}/repox/m.py", None),
+    ],
+)
+def test_a_path_is_below_the_root_where_the_system_finds_it(tmp_path: Path, typed: str, found: str | None) -> None:
+    tmp = tmp_path.resolve()
+    (tmp / "repo" / "pkg").mkdir(parents=True)
+    (tmp / "ext" / "deep").mkdir(parents=True)
+    (tmp / "repo" / "inside").symlink_to(tmp / "repo" / "pkg", target_is_directory=True)
+    (tmp / "repo" / "away").symlink_to(tmp / "ext" / "deep", target_is_directory=True)
+    (tmp / "link").symlink_to(tmp / "repo", target_is_directory=True)
+    (tmp / "sublink").symlink_to(tmp / "repo" / "pkg", target_is_directory=True)
+    assert code_paths.path_in(tmp / "repo", typed.format(tmp=tmp)) == found
+
+
+def test_an_at_with_a_nul_is_refused(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    refused = json.loads(mcp_server.symbol_refs("total_price", at="/a\0b/m.py:1", output_format="json"))
+    assert (refused["error"], refused["argument"]) == ("invalid_argument", "at")
+
+
 def test_a_name_only_a_file_over_the_parse_limit_defines_is_not_found_but_not_checked(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
