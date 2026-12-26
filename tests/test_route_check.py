@@ -570,7 +570,8 @@ def test_pushed_takes_the_config_of_the_commit_unless_it_is_outside_the_reposito
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, given: str | None
 ) -> None:
     _push_a_base_then_commit_a_lost_call(repo, tmp_path)
-    _put(repo, CONFIG_FILE, CONFIG + ACCEPTS_IT)
+    # Read for the analysis, this finds no call; read for what to accept, it passes the lost one.
+    _put(repo, CONFIG_FILE, CONFIG.replace('name = "fetch"', 'name = "apiFetch"') + ACCEPTS_IT)
     monkeypatch.chdir(repo)
     outside = tmp_path / "outside.toml"
     outside.write_text(CONFIG, encoding="utf-8")

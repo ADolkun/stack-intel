@@ -952,6 +952,9 @@ def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
     command: str,
 ) -> None:
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    # A template directory of hooks alone, which a clone takes no `info/` from.
+    (tmp_path / "template" / "hooks").mkdir(parents=True)
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(tmp_path / "template"))
     if command == "route-check":
         frontend = '[frontend]\nroot = "web"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\nurl_arg = 0\n'
         write(repo, ".stack-intel/config.toml", CONFIG + frontend)
