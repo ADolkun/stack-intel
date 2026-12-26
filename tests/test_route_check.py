@@ -347,6 +347,30 @@ def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, b
             code=1,
             calls=[LOST_READ, LOST_CREATE],
         ),
+        *[
+            _case(
+                f"include dropped beside an unread call while {name} names the module",
+                (MAIN_FILE, '    app.include_router(router, prefix="/api")\n', ""),
+                (file, text),
+                before=((MAIN_FILE, FACTORY),),
+                code=1,
+                calls=[LOST_READ, LOST_CREATE],
+            )
+            for name, file, text in (
+                ("a query key", "frontend/src/keys.ts", 'export const KEY = ["items", 1];\n'),
+                ("a test import", "backend/tests/test_items.py", "from svc.items import create_item\n"),
+                ("a changelog", "CHANGELOG.md", "- items\n"),
+                ("a translation", "frontend/public/en.json", '{"items": "Items"}\n'),
+            )
+        ],
+        _case(
+            "route renamed beside an unread call and a list that names the module",
+            (ITEMS_FILE, READ_ROUTE, MOVED_ROUTE),
+            ("backend/svc/names.py", 'TABLES = ["items"]\n'),
+            before=((MAIN_FILE, MAIN + INSTALL),),
+            code=1,
+            calls=[LOST_READ],
+        ),
         _case(
             "router moved where an unread call may look",
             (ITEMS_FILE, None),

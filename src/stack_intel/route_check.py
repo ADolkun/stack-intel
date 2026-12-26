@@ -48,13 +48,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from stack_intel import git_history, problems, route_map
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_test_path
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.cli import Context
-    from stack_intel.config import Config
+    from stack_intel.config import BackendConfig, Config
 
 PROG = "route-check"
 CONFIG_OPTIONAL = True
@@ -207,7 +207,7 @@ def _compare(repo_root: Path, config: Config, bases: Sequence[str], config_arg: 
             for key, call in broken.items()
             if not (before.whole and not before.proves_unrouted(call) and any(r.proves_unrouted(call) for r in reports))
         }
-    unproven = [call for call in reports[0].calls if call.cls == "unproven"]
+    unproven = [c for c in reports[0].calls if c.cls == "unproven" and (c.method, c.path, c.file) not in broken]
     calls = sorted([*broken.values(), *unproven], key=lambda call: (call.cls, call.file, call.line, call.path))
     return replace(reports[0], calls=tuple(calls))
 
@@ -384,7 +384,9 @@ class _Judge:
         self.base_gaps = _gaps(before.routes)
         self.base_broken = any(d.get("stage") not in _FRONTEND_STAGES for d in before.routes["diagnostics"])
         self.repo_root = repo_root
-        self.added_text = _added_text(repo_root, base, change)
+        assert config.backend is not None
+        self.added_text = _added_text(repo_root, base, change, config.backend)
+        self.mounted_handlers = {(r["file"], r["handler"]) for r in head["backend_routes"]}
         self.broken_backend = [d for d in head["diagnostics"] if d.get("stage") not in _FRONTEND_STAGES]
         self.guessed = {_key(row) for row in head["frontend_calls"] if row["confidence"] != "exact"}
         self.base_unread = Counter(file for file, _ in _unread(before.routes))
@@ -400,7 +402,9 @@ class _Judge:
 
     def was_unrouted(self, key: Key) -> bool:
         """Whether the base holds the call and proves no route of its own served it."""
-        if key not in self.seen or self.base_broken or any(_covers(gap, key) for gap in self.base_gaps):
+        # As for a lost call, a gap at no known path says nothing about this one.
+        hidden = any(_covers(gap, key) and problems.hidden_under(gap) is not None for gap in self.base_gaps)
+        if key not in self.seen or self.base_broken or hidden:
             return False
         return all(match["confidence"] != "exact" for match in self.served.get(key, ()))
 
@@ -410,11 +414,13 @@ class _Judge:
         """
         for match in had:
             backend = match["backend"]
+            # Still mounted, at another path: a rename, not a move.
+            if (backend["file"], backend["handler"]) in self.mounted_handlers:
+                continue
             module = posixpath.splitext(backend["file"])[0].removesuffix("/__init__")
             stem = re.escape(posixpath.basename(module))
             dotted = rf"{re.escape(posixpath.basename(posixpath.dirname(module)))}\.{stem}\b"
-            named = rf"""{dotted}|["']{stem}["']|^\s*(?:from|import)\b.*\b{stem}\b|^\s*-\s*{stem}\s*$"""
-            if re.search(named, self.added_text, re.MULTILINE):
+            if re.search(rf"""{dotted}|["']{stem}["']|^\s*-\s*{stem}\s*$""", self.added_text, re.MULTILINE):
                 return True
             defined = re.compile(rf"^\s*(?:async\s+)?def {re.escape(backend['handler'])}\(", re.MULTILINE)
             if any(defined.search(_text(self.repo_root / path)) for path in self.change.added):
@@ -601,11 +607,29 @@ def _text(path: Path) -> str:
         return ""
 
 
-def _added_text(repo_root: Path, base: str, change: _Change) -> str:
-    """The lines the change adds, its new files whole."""
+def _added_text(repo_root: Path, base: str, change: _Change, backend: BackendConfig) -> str:
+    """The lines the change adds to what a mount could read: the backend's own modules and config
+    files, new ones whole.
+    """
+    roots = {posixpath.normpath(backend.source_dir), posixpath.normpath(backend.root)}
+    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip()
+
+    def read(path: str) -> bool:
+        if not any(_within(path, root) for root in roots) or is_test_path(path):
+            return False
+        return path.endswith((".toml", ".yaml", ".yml")) or (
+            path.endswith(PY_SUFFIXES) and _within(path, posixpath.normpath(backend.source_dir))
+        )
+
     diff = git_history.run_git(repo_root, "diff", "--unified=0", "--no-ext-diff", base) or ""
-    lines = [line[1:] for line in diff.split("\n") if line.startswith("+") and not line.startswith("+++ ")]
-    return "\n".join([*lines, *(_text(repo_root / path) for path in change.added)])
+    lines: list[str] = []
+    wanted = False
+    for line in diff.split("\n"):
+        if line.startswith("+++ "):
+            wanted = read(line.removeprefix("+++ b/").removeprefix(prefix))
+        elif wanted and line.startswith("+"):
+            lines.append(line[1:])
+    return "\n".join([*lines, *(_text(repo_root / path) for path in change.added if read(path))])
 
 
 def _gap_identity(root: Path, gap: Mapping[str, Any]) -> tuple[object, ...]:
