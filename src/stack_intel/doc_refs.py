@@ -1080,8 +1080,11 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
     for span in facts.code_spans:
         mentions = method_route_mentions(span.text, code=True)
         bare = None if mentions else bare_route_mention(span.text)
+        found = mentions or ([] if bare is None else [bare])
+        if not found:
+            continue
         gone = route_gone_cue(span.sentence, f"`{span.text}`")
-        for mention in mentions or ([] if bare is None else [bare]):
+        for mention in found:
             yield replace(mention, gone=gone), span.line, span.context, bare is not None
     for fence in facts.fences:
         for offset, text in enumerate(fence.lines):

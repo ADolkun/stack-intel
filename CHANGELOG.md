@@ -22,6 +22,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - Where `init` leaves `[backend]` out and there are several FastAPI apps, a line for each app the repository names says which lines name its file, test files, lock files and commented-out lines left out, and none where more than ten apps are open ([#355](https://github.com/ADolkun/stack-intel/issues/355)).
 - The MCP server's entry in `.mcp.json`, `.github/mcp.json` and `.vscode/mcp.json` is one short line that starts `.stack-intel/mcp.sh`, a script `init` writes, where it was the whole launcher on one line. Run `init` again and commit the script with the entry. A release someone pinned by hand in the pre-push script now moves with the rest, as in the other files `init` wholly writes ([#448](https://github.com/ADolkun/stack-intel/issues/448)).
 - On macOS a hook does its analysis at the priority of work someone waits for, and no hook collects garbage, so a check finishes inside its limit more often on a busy machine (#442).
+- Every build of the route model and of the doc index is faster: functions, classes and `global` statements are looked for among statements alone, and the wording around a code span is read only where the span names a route (#442).
 
 ### Fixed
 

@@ -38,7 +38,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import cast
 
-from stack_intel.ast_nodes import ExprCtx, evaluated_children, literal_strings
+from stack_intel.ast_nodes import ExprCtx, evaluated_children, literal_strings, statements
 from stack_intel.backend_model import (
     CallSite,
     Event,
@@ -172,23 +172,6 @@ def call_argument(call: ast.Call, position: int, keyword: str) -> ast.expr | Non
         if kw.arg == keyword:
             return kw.value
     return None
-
-
-def qualnames(tree: ast.Module) -> dict[int, str]:
-    """``id(def node) -> __qualname__`` for every function and class in a module."""
-    out: dict[int, str] = {}
-    todo: list[tuple[ast.AST, str]] = [(tree, "")]
-    while todo:
-        node, prefix = todo.pop()
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                qualname = f"{prefix}{child.name}"
-                out[id(child)] = qualname
-                inner = f"{qualname}.<locals>." if not isinstance(child, ast.ClassDef) else f"{qualname}."
-                todo.append((child, inner))
-            else:
-                todo.append((child, prefix))
-    return out
 
 
 def router_config(call: ast.Call | None) -> tuple[tuple[str | None, str], ...]:
@@ -1572,12 +1555,23 @@ class ModuleAnalysis:
 
 
 def module_defs(tree: ast.Module) -> tuple[dict[int, str], dict[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
-    """``ModuleAnalysis.qualnames`` and ``ModuleAnalysis.functions`` of a module's tree."""
-    names = qualnames(tree)
+    """``ModuleAnalysis.qualnames``, every function's and class's ``__qualname__`` by node id, and
+    ``ModuleAnalysis.functions`` of a module's tree.
+    """
+    names: dict[int, str] = {}
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            functions.setdefault(names[id(node)], node)
+    inside: dict[int, str] = {}
+    for node in statements(tree):
+        prefix = inside.get(id(node), "")
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            name = names[id(node)] = f"{prefix}{node.name}"
+            if isinstance(node, ast.ClassDef):
+                prefix = f"{name}."
+            else:
+                functions.setdefault(name, node)
+                prefix = f"{name}.<locals>."
+        if prefix:
+            inside.update((id(child), prefix) for child in ast.iter_child_nodes(node))
     return names, functions
 
 
@@ -1620,7 +1614,6 @@ __all__ = [
     "module_defs",
     "module_may_touch_routers",
     "prefilter_facts",
-    "qualnames",
     "router_config",
     "scope_names",
 ]

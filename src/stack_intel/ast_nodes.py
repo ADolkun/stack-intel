@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
@@ -89,3 +89,19 @@ def evaluated_children(node: ast.AST, ctx: ExprCtx) -> list[tuple[ast.AST, ExprC
             out.append((node.elt, inner))
         return out
     return [(child, ctx) for child in ast.iter_child_nodes(node) if not isinstance(child, (ast.stmt, ast.arg))]
+
+
+_STATEMENT_LISTS = ("body", "handlers", "orelse", "finalbody", "cases")
+
+
+def statements(tree: ast.Module) -> Iterator[ast.AST]:
+    """``tree``, its statements and their ``except`` and ``case`` parts, in ``ast.walk``'s order, without
+    reading an expression, which holds no statement.
+    """
+    todo: list[ast.AST] = [tree]
+    for node in todo:
+        yield node
+        for name in _STATEMENT_LISTS:
+            held = getattr(node, name, None)
+            if isinstance(held, list):
+                todo += held
