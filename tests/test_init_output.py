@@ -130,7 +130,13 @@ def test_a_rows_verbose_detail_is_one_line_per_part() -> None:
 
 
 def checked(
-    findings: int = 0, *, complete: bool = True, configured: bool = True, notes: int = 0, unchecked: int = 0
+    findings: int = 0,
+    *,
+    complete: bool = True,
+    configured: bool = True,
+    notes: int = 0,
+    unchecked: int = 0,
+    unread: int = 0,
 ) -> doc_check.Checked:
     rows = [
         doc_report.Finding("docs/a.md", n, "link", "broken", "x", f"broken link {n}") for n in range(1, findings + 1)
@@ -149,6 +155,8 @@ def checked(
         agent_files=doc_queries.AgentFiles(files=2),
         notes=["a note"] * notes,
         unchecked={"skipped": unchecked - 1, "not_checked": 1} if unchecked else {},
+        unread_routes=unread,
+        unread_reasons=("opaque_router_call at main.py:9",) if unread else (),
     )
     return doc_check.Checked(result)
 
@@ -1349,3 +1357,10 @@ def test_an_upgrade_that_rewrites_the_launchers(
     code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == UPGRADE
+
+
+def test_the_docs_check_of_init_says_that_routes_went_unchecked() -> None:
+    lines = init_output.check_lines(checked(unread=2), proposed=False, verbose=False)
+    text = " ".join(line.strip() for line in lines)
+    assert "Docs check: no problems, 2 route references not checked (" in text
+    assert "opaque_router_call at main.py:9" in text

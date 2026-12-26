@@ -381,6 +381,8 @@ class Draft:
     untracked: tuple[str, ...] = ()
     # The `[docs.home_paths]` entry (key, directory) a `~/` path was read through.
     home: tuple[str, str] | None = None
+    # What the analysis could not read that may serve a `not_checked` route.
+    unread: tuple[str, ...] = ()
 
     def set_untracked(self, files: Iterable[str], verb: str) -> Draft:
         self.untracked = tuple(sorted(set(files)))
@@ -408,6 +410,7 @@ class Draft:
             defined_in=self.defined_in,
             route=self.route,
             fix=self.fix,
+            unread=self.unread,
         )
 
 
@@ -2052,8 +2055,9 @@ def _page_hit(
 
 # A hidden route at the mention's path with its method would turn each of these into a pass, and a
 # hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
-# literal routes (`Draft.literal`).
-_HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "method_differs", "weak_param", "unmounted"})
+# literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
+# as written (`_served_as_written`): that path is known, and stays failing whatever else is unread.
+_HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "weak_param", "unmounted"})
 # What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
 # A route hidden outside the mention's path or its prefix can only win at the last stages of `match`
@@ -2159,6 +2163,7 @@ class RouteResolver:
         might be what the doc names (only a mention without a method can be one).
         """
         if method is None and not self.ctx.pages_available:
+            draft.unread = ("frontend pages that could not be read",)
             return draft.set("not_checked", "frontend pages could not be read", checked=False)
         return draft.set("missing", detail)
 
@@ -2236,7 +2241,9 @@ class RouteResolver:
             draft = self.match(draft, mention.method, mention.path)
         reach = None
         if (self.mounts or self.gaps) and (
-            draft.status in _HIDDEN_ROUTE_OVERTURNS or (draft.status == "ambiguous" and not draft.literal)
+            draft.status in _HIDDEN_ROUTE_OVERTURNS
+            or (draft.status == "method_differs" and (tail is not None or not self._served_as_written(mention.path)))
+            or (draft.status == "ambiguous" and not draft.literal)
         ):
             reach = self._reach(mention, tail, draft)
             if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
@@ -2247,6 +2254,7 @@ class RouteResolver:
                     "whose routes are not captured",
                     checked=False,
                 )
+                draft.unread = tuple(f"an application mounted at {prefix or '/'}" for prefix in mounts)
             elif serving := self._covering(self.gaps, reach, hidden=True):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
@@ -2255,6 +2263,7 @@ class RouteResolver:
                     '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app',
                     checked=False,
                 )
+                draft.unread = tuple(gap_text([gap]) for gap in serving)
         if draft.status == "missing" and has_segment_glob(mention.path) and self._glob_could_fit(mention, tail):
             # `/item*` may name `/items`, which is no route under `/item`.
             draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
@@ -2271,6 +2280,8 @@ class RouteResolver:
                 )
         if self.unknown is not None and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
+            if self.ctx.config.backend_configured:
+                draft.unread = (self.unknown,)
             return draft.set("not_checked", self.unknown, checked=False)
         return draft
 
@@ -2283,6 +2294,18 @@ class RouteResolver:
         if bare or mention.gated or route_tail(mention.path) is not None or has_route_placeholder(mention.path):
             return None
         return route_root(mention_segments(mention.path), prefixes)
+
+    def _served_as_written(self, path: str) -> bool:
+        """Whether a live route serves ``path`` as the doc writes it, segment for segment. A fit through a
+        catch-all or a configured prefix does not say what else is served at the path.
+        """
+        written = mention_segments(path)
+        catches = {CATCH, CATCH_OPT}
+        return any(
+            written == row.segments
+            or (not catches & {*written, *row.segments} and match_segments(written, row.segments) == "exact")
+            for row in self.live_routes
+        )
 
     def _reach(self, mention: RouteMention, tail: str | None, draft: Draft) -> _Reach:
         if tail is not None:
