@@ -1330,7 +1330,7 @@ def _log_passes(
     real = subprocess.Popen
 
     def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
-        if "--diff-filter=DR" in argv:
+        if "--diff-filter=ADR" in argv:
             runs.append(argv)
             if stall is not None:
                 argv = stall(argv)
@@ -1487,7 +1487,17 @@ def test_a_damaged_rename_map_is_read_again(repo: Path, tmp_path: Path, damage: 
 
 def _cut_after_the_newest(repo: Path, tmp_path: Path) -> tuple[Path, str]:
     """A file of what the rename pass prints up to the start of its second commit, and the first's name."""
-    listing = ["log", "--no-merges", "-M", "--diff-filter=DR", "--name-status", "-z", "--format=\x01%H %ct", "HEAD"]
+    listing = [
+        "log",
+        "--no-merges",
+        "-M",
+        "--diff-filter=ADR",
+        "--raw",
+        "--no-abbrev",
+        "-z",
+        "--format=\x01%H %ct",
+        "HEAD",
+    ]
     whole = subprocess.run(["git", "-C", str(repo), *listing], capture_output=True, check=True).stdout
     first, _, rest = whole[1:].partition(b"\x01")
     printed_by_then = tmp_path / "cut.log"

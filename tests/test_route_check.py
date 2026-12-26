@@ -681,6 +681,35 @@ def test_a_project_in_a_subfolder_is_compared(repo: Path, capsys: pytest.Capture
     assert _calls(project, capsys) == (1, [LOST_READ])
 
 
+def _below(repo: Path) -> Path:
+    project = repo / "apps" / "one"
+    project.mkdir(parents=True)
+    for name in (".stack-intel", "backend", "frontend"):
+        (repo / name).rename(project / name)
+    return project
+
+
+def test_a_config_file_above_a_subfolder_project_is_a_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    project = _below(repo)
+    _put(repo, "tsconfig.base.json", '{"compilerOptions": {}}\n')
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../tsconfig.base.json"}\n')
+    _commit(repo, "moved under apps/one")
+    _put(repo, "tsconfig.base.json", '{"compilerOptions": {"strict": true}}\n')
+    code, out = _check(project, capsys)
+    assert code == 0
+    assert "frontend calls compared with " in out
+
+
+def test_a_sibling_project_s_lines_reach_no_mount(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    project = _below(repo)
+    _put(project, MAIN_FILE, MAIN + INSTALL)
+    _put(repo, MAIN_FILE, "")
+    _commit(repo, "a project at the top and one below")
+    _edit(project, MAIN_FILE, INCLUDE, "")
+    _put(repo, MAIN_FILE, 'install(app, ["svc.items"])\n')
+    assert _calls(project, capsys) == (1, [LOST_READ, LOST_CREATE])
+
+
 def test_a_moved_submodule_leaves_the_base_unread(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1002,6 +1031,22 @@ def test_a_client_generated_between_two_renames_is_not_silent(repo: Path, capsys
     _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
 
     assert ("unproven", "GET", "/api/thing/1") in _calls(repo, capsys)[1]
+
+
+def test_an_ignored_client_s_call_that_gained_its_route_is_not_said(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", _one(FROM_GENERATED, "ITEM"))
+    _put(repo, "frontend/src/generated.ts", 'export const ITEM = "/api/files/latest";\n')
+    _commit(repo, "a generated client ahead of its route")
+    _put(
+        repo,
+        ITEMS_FILE,
+        f'{ITEMS}\n\n@router.get("/files/{{name}}")\ndef read_file(name: str):\n    return name\n',
+    )
+
+    assert _calls(repo, capsys) == (0, [])
 
 
 @pytest.mark.os_dependent

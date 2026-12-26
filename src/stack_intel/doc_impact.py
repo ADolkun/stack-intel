@@ -386,6 +386,7 @@ def analyze(
     if listed is None:
         message = "git could not list the changes"
         return ImpactReport(kind, scope.base, limitations=(_note("history_unavailable", message),))
+    listed = git_history.flag_chance_renames(repo_root, scope, listed)
     relevance = Relevance(config)
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
@@ -855,6 +856,7 @@ class _Classifier:
     changed: Sequence[Definition]
     gone: dict[str, str | None] = field(init=False)
     moved_docs: dict[str, str] = field(init=False)
+    chance_docs: set[str] = field(init=False)
     old_paths: dict[str, str] = field(init=False)
     added: set[str] = field(init=False)
     touched_files: set[str] = field(init=False)
@@ -870,6 +872,7 @@ class _Classifier:
     def __post_init__(self) -> None:
         self.gone = {}
         self.moved_docs = {}
+        self.chance_docs = set()
         self.old_paths = {}
         self.added = set()
         self.touched_files = set()
@@ -889,10 +892,12 @@ class _Classifier:
             elif change.status == "A":
                 self.added.add(change.path)
             elif change.status == "R" and change.old_path:
-                self.gone[change.old_path] = change.path
+                self.gone[change.old_path] = None if change.chance else change.path
                 self.old_paths[change.path] = change.old_path
                 if self.analysis.relevance.is_doc(change.path):
                     self.moved_docs[change.path] = change.old_path
+                    if change.chance:
+                        self.chance_docs.add(change.path)
 
     def impacts(self) -> list[Impact]:
         report = self.result.report
@@ -969,6 +974,12 @@ class _Classifier:
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
         if not ref.broken:
+            from stack_intel.doc_rules import is_dunder
+
+            # A doc's bare `__init__` means the idea or the package file, not one class's method.
+            target = ref.target or ""
+            if ref.kind == "symbol" and "." not in target and is_dunder(target):
+                return None
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)
@@ -1156,17 +1167,8 @@ class _Classifier:
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
-        from stack_intel.doc_rules import STAGE as DOCS_STAGE
-
         report = self.result.report
-        # What a doc could not be read for hides no route.
-        apart = {*route_judgement.FRONTEND_STAGES, DOCS_STAGE}
-        found = (
-            {"kind": p.kind, "file": p.file, "line": p.line, "message": p.message}
-            for p in report.problems
-            if p.category is not None and p.stage not in apart
-        )
-        return [gap for gap in (*report.route_limitations, *found) if problems.may_hide_routes(gap)]
+        return [gap for gap in (*report.route_limitations, *report.route_diagnostics) if problems.may_hide_routes(gap)]
 
     @functools.cached_property
     def _since_base(self) -> list[FileChange]:
@@ -1249,6 +1251,8 @@ class _Classifier:
         old_target = link_target(old_doc, written, self._exists_at_base, self._blob)
         if old_target is None or not self._link_at_base(ref):
             return None
+        if ref.doc in self.chance_docs:
+            return _Cause(f"{ref.doc} was moved, and {written} no longer resolves from it", None, _settled(value=True))
         cause = f"{ref.doc} was moved from {old_doc}, where {written} resolved"
         if old_target in self.gone or not (self.analysis.repo_root / old_target).exists():
             return _Cause(cause, None, _settled(value=True))

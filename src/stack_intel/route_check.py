@@ -382,7 +382,8 @@ def _proven(
     for row in candidates:
         place = (row["file"], row["line"], row["method"], row["path"])
         # A call with no route then and now is said nowhere, unless the then is not known.
-        silent = not judge.served.get(_key(row)) and _key(row) in judge.seen
+        key = _key(row)
+        silent = key in judge.seen and not judge.served.get(key) and not judge.served_now.get(key)
         if (place in lost or silent) and (file := _may_be_written_in(row, unlisted)):
             doubted.append((place, row, file))
     # A second base read starts the compiler, which a Stop has no time for.
@@ -464,20 +465,23 @@ def _gitlinks(repo_root: Path, base: str, mode: str = "160000") -> set[str]:
 def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
     """What the change touches that a route or a call is read from; None for nothing."""
     changes = git_history.changed_files(repo_root, git_history.Scope("base", base))
-    if changes is None:
+    # A config file above ``repo_root`` is read too (a tsconfig's ``extends``).
+    argv = ("diff", "--name-status", "--no-renames", "--no-relative", "--no-ext-diff", "-z", base)
+    everywhere = git_history.run_git(repo_root, *argv)
+    if changes is None or everywhere is None:
         return _Change(frontend=True, backend=True)
     backend = config.backend
     assert backend is not None
     capture = backend.capture.file if backend.capture is not None else None
     extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
-    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip()
-    paths = [change.path.removeprefix(prefix) for change in changes]
-    touched = frozenset((change.old_path or change.path).removeprefix(prefix) for change in changes)
-    added = tuple(c.path.removeprefix(prefix) for c in changes if c.status in ("A", "R"))
+    fields = everywhere.split("\0")[:-1]
+    paths = [*(change.path for change in changes), *fields[1::2]]
+    touched = frozenset(change.old_path or change.path for change in changes)
+    added = tuple(c.path for c in changes if c.status in ("A", "R"))
     roots = [posixpath.normpath(backend.source_dir), *_frontend_roots(config)]
-    submodules = _overlapping(_gitlinks(repo_root, base) & {*paths, *touched}, roots)
-    moved = any(change.status in ("D", "R") for change in changes)
-    links = _gitlinks(repo_root, base, "120000") & {*paths, *touched}
+    submodules = _overlapping(_gitlinks(repo_root, base) & {*(c.path for c in changes), *touched}, roots)
+    moved = "D" in fields[::2] or any(change.status in ("D", "R") for change in changes)
+    links = _gitlinks(repo_root, base, "120000") & {*(c.path for c in changes), *touched}
     frontend = moved or bool(links) or any(path.endswith((*TS_SUFFIXES, ".json", ".toml")) for path in paths)
     python = moved or any(path.endswith((*PY_SUFFIXES, ".toml")) or path in extras for path in paths)
     if not (frontend or python or submodules):
@@ -805,17 +809,12 @@ def _base_of(
         or path in extras
         or (path.endswith(PY_SUFFIXES) and (source == "." or path.startswith(f"{source}/")))
     ]
-    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip()
-    contents = git_history.blob_contents(repo_root, base, [prefix + path for path in wanted])
+    contents = git_history.blob_contents(repo_root, base, wanted)
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
         root = Path(scratch).resolve()
-        written = [
-            path.removeprefix(prefix)
-            for path, data in contents.items()
-            if write_inside(root, path.removeprefix(prefix), data) is not None
-        ]
+        written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
         if scan is None:
             made = _whole_copy(runtime, config, root, written)
             if isinstance(made, str):

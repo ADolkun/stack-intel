@@ -1456,21 +1456,54 @@ def _set_attribute(node: ast.AST, shadowed: frozenset[str]) -> tuple[str, tuple[
 
 
 def _module_aliases(tree: ast.Module) -> list[tuple[str, tuple[str, tuple[str, ...]]]]:
-    """``(name, (root, attributes))`` for each module-level ``name = root.attr``
-    (or ``name = root``): both then hold the same object, so a change in place
-    through one is a change through the other.
+    """``(name, (root, attributes))`` for each ``name = root.attr`` (or
+    ``name = root``): both then hold the same object, so a change in place
+    through one is a change through the other. A function's local name that the
+    function only reads (``_passed_on``) is left out: the object cannot leave
+    under it, and it would join the module's name spelled alike.
     """
-    out: list[tuple[str, tuple[str, tuple[str, ...]]]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (FunctionNode, ast.ClassDef)):
-            continue
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
+    found: list[tuple[FunctionNode | None, str, tuple[str, tuple[str, ...]]]] = []
+    # (node, the function whose body it is in; None at module or class level)
+    todo: deque[tuple[ast.AST, FunctionNode | None]] = deque([(tree, None)])
+    while todo:
+        node, fn = todo.popleft()
+        if isinstance(node, FunctionNode):
+            fn = node
+        elif isinstance(node, ast.ClassDef):
+            fn = None
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
             source = _receiver(node.value)
-            if source is None or any(isinstance(n, ast.Subscript) for n in ast.walk(node.value)):
-                continue
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            out.extend((t.id, source) for t in targets if isinstance(t, ast.Name))
-    return out
+            if source is not None and not any(isinstance(n, ast.Subscript) for n in ast.walk(node.value)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                found.extend((fn, t.id, source) for t in targets if isinstance(t, ast.Name))
+        todo.extend((child, fn) for child in ast.iter_child_nodes(node))
+    local: dict[FunctionNode, set[str]] = {}
+    for fn, name, _ in found:
+        if fn is not None:
+            local.setdefault(fn, set()).add(name)
+    passed = {fn: _passed_on(fn, names, tree) for fn, names in local.items()}
+    return [(name, source) for fn, name, source in found if fn is None or name in passed[fn]]
+
+
+def _passed_on(fn: FunctionNode, names: set[str], tree: ast.Module) -> set[str]:
+    """The ``names`` that ``fn`` uses as more than a read (``py_escapes``), so
+    the object may leave under another name, or that a ``global`` or ``nonlocal``
+    in it declares.
+    """
+    passed: set[str] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            passed.update(names.intersection(node.names))
+        elif (
+            isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names and node.id not in passed
+        ):
+            ctx = py_escapes.tree_context(tree)
+            call = ctx.parents.get(id(node))
+            # ``type(x)`` reads ``x`` and hands on its class, which shares its attributes.
+            typed = isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "type"
+            if typed or not ctx.reads_only(node):
+                passed.add(node.id)
+    return passed
 
 
 def _alias_classes(
