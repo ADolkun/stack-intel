@@ -444,17 +444,29 @@ def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
     ]
 
 
-def _may_change_routes(delta: CodeDelta) -> bool:
-    """Whether a route path was removed, or the decorators of a definition changed."""
-    if delta.fragments or _unnamed_routes(delta):
+def _redeclares_route(delta: CodeDelta) -> bool:
+    """Whether a route path was removed, or the decorators of a route handler changed."""
+    if delta.fragments:
         return True
     for file, definitions in delta.head.items():
-        before: dict[tuple[str | None, str], str] = {}
+        before: dict[tuple[str | None, str], Definition] = {}
         for definition in delta.base.get(file, ()):
-            before.setdefault(definition.key, definition.decorators)
-        if any(d.key in before and before[d.key] != d.decorators for d in definitions):
+            before.setdefault(definition.key, definition)
+        if any(
+            d.key in before
+            and before[d.key].decorators != d.decorators
+            and (_route_count(before[d.key]) or _route_count(d))
+            for d in definitions
+        ):
             return True
     return False
+
+
+def _route_mention_pattern() -> str:
+    """What a doc with a route mention holds on some line: a method and a path, or a code span opening with one."""
+    from stack_intel.doc_rules import ROUTE_METHODS
+
+    return rf"({'|'.join(ROUTE_METHODS)})[[:blank:]]+(\.\.\.|…)?/|`[[:blank:]]?(\.\.\.|…)?/"
 
 
 def _may_declare_route(path: Path) -> bool:
@@ -591,9 +603,7 @@ class _Analysis:
         """``(identifiers, literals)`` a doc that is touched by the change would hold. A changed
         definition's name only makes a reference ``changed``; its route paths can make one ``broken``.
         """
-        # A changed route can break a mention in a doc told only by a name, so open what the full report opens.
-        named = not self.broken_only or _may_change_routes(delta)
-        words = _identifier_words(delta, changed if named else ())
+        words = _identifier_words(delta, () if self.broken_only else changed)
         literals = _route_terms(delta.fragments)
         literals |= _route_terms(path for _, path in self.unnamed_served(delta))
         for definition in changed:
@@ -614,12 +624,20 @@ class _Analysis:
         self, changed_docs: list[str], delta: CodeDelta, changed: list[Definition], changes: list[FileChange]
     ) -> list[str]:
         words, literals = self._terms(delta, changed, changes)
+        # A redeclared route can break a mention in a doc told only by a name; a changed name alone cannot.
+        handlers = {d.name for d in changed} - words if self.broken_only and _redeclares_route(delta) else set()
         found = set(changed_docs)
-        if not words and not literals:
+        if not words and not literals and not handlers:
             return sorted(found)
         every = self._scope_docs()
-        if len(words) + len(literals) > _MAX_TERMS:
+        if len(words) + len(literals) + len(handlers) > _MAX_TERMS:
             return sorted(found | set(every))
+        if handlers:
+            naming = self._grep(sorted(handlers), every, whole_words=True)
+            routed = None if naming is None else self._grep([_route_mention_pattern()], sorted(naming), regex=True)
+            if routed is None:
+                return sorted(found | set(every))
+            found |= routed
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
                 matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words=whole_words)
@@ -628,10 +646,13 @@ class _Analysis:
                 found |= matched
         return sorted(found)
 
-    def _grep(self, terms: Sequence[str], docs: Sequence[str], *, whole_words: bool) -> set[str] | None:
+    def _grep(
+        self, terms: Sequence[str], docs: Sequence[str], *, whole_words: bool = False, regex: bool = False
+    ) -> set[str] | None:
         if not terms or not docs:
             return set()
-        argv = ["--literal-pathspecs", "grep", "--no-color", "-l", "-z", "-F", "-I", "--untracked"]
+        syntax = ["-E", "-i"] if regex else ["-F"]
+        argv = ["--literal-pathspecs", "grep", "--no-color", "-l", "-z", *syntax, "-I", "--untracked"]
         if whole_words:
             argv.append("-w")
         for term in terms:
@@ -682,12 +703,21 @@ class _Analysis:
         self, candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
     ) -> bool:
         """Whether ``_Classifier._impact`` can find a route reference ``broken``, so a report of broken
-        impacts alone needs the routes. A failing route mention is broken in three ways only: a route path
+        impacts alone needs the routes. A failing route mention is broken in three ways (and by
+        ``_lost_under_gap``, which this misses: #521): a route path
         the change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
         (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
         When none can hold, leaving the route references out of the head report lists the same impacts.
         """
-        return any(lines.get(doc) for doc in candidates) or _may_change_routes(delta)
+        if delta.fragments or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
+            return True
+        for file, definitions in delta.head.items():
+            before: dict[tuple[str | None, str], str] = {}
+            for definition in delta.base.get(file, ()):
+                before.setdefault(definition.key, definition.decorators)
+            if any(d.key in before and before[d.key] != d.decorators for d in definitions):
+                return True
+        return False
 
     def _captured_stale(self) -> str | None:
         """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:

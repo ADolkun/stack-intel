@@ -2379,6 +2379,37 @@ def test_a_redeclared_route_opens_a_doc_by_its_handler(repo: Path, run: Run, pat
     assert found == ["3"], out
 
 
+@pytest.mark.parametrize("head_report", ["broken"], indirect=True)
+@pytest.mark.parametrize(
+    ("decorated", "method", "opened"),
+    [
+        pytest.param("@cache", "get", [], id="unrelated-decorator"),
+        pytest.param("", "put", ["docs/route.md"], id="route-changed"),
+    ],
+)
+def test_the_hooks_open_by_handler_name_only_docs_a_route_change_can_break(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, decorated: str, method: str, opened: list[str]
+) -> None:
+    text = "from functools import cache\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}('/me')\ndef me():\n    return 1\n\n\n{}\ndef create():\n    return 2\n"
+    _put(repo, "backend/svc/main.py", text.format("get", ""))
+    _put(repo, "docs/route.md", "`me` serves the caller.\n\n`GET /api/x` is another.\n")
+    _put(repo, "docs/words.md", "Tell me how to create one.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format(method, decorated))
+    found: list[str] = []
+    candidates = doc_impact._Analysis._candidates
+
+    def spy(self: Any, *args: Any) -> list[str]:
+        out = candidates(self, *args)
+        if self.broken_only:
+            found.extend(doc for doc in out if doc in ("docs/route.md", "docs/words.md"))
+        return out
+
+    monkeypatch.setattr(doc_impact._Analysis, "_candidates", spy)
+    run("--fail-on-broken")
+    assert found == opened
+
+
 def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
     text = (
         "from fastapi import FastAPI\nfrom svc.tools import retry, twice\n\napp = FastAPI()\n\n\n"
