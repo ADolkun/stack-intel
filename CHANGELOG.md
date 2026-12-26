@@ -33,6 +33,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- A client module's own `exports.send = send` is no `client_reference_not_called`, which left `dump routes` incomplete (#604).
+- A module whose `module.exports` literal holds a client as its `default` is reported where it is taken whole (returned, handed to a function, held by a `let`). The calls made there gave no row and no diagnostic (part of #607: the same literal in a TypeScript script file is still silent).
 - A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale

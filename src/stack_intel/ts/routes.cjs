@@ -2666,6 +2666,16 @@ class RoutesAnalyzer {
     return this.clientOfSymbol(await this.listedExport(moduleSym, name), depth);
   }
 
+  // The client a module's `default` is or may be, where the module is taken whole. The checker lists no `default` of a
+  // literal assigned to `module.exports`, so one in a module whose default is a client is read as a member of it is,
+  // and counts where it is proven: a function of the file's own may only share a client's name.
+  async defaultHeld(moduleSym) {
+    const [sf] = await moduleSym.declarationNodes();
+    const literal = this.clientNames.has(this.defaultKey(sf.fileName)) && this.fileFacts(sf).wholeExports.some((value) => this.literalKeys(value).includes("default"));
+    const held = literal ? await this.clientExport(moduleSym, "default") : null;
+    return held && held !== UNRESOLVED ? held : this.listedClient(moduleSym, "default");
+  }
+
   // The checker lists no export for much of what CommonJS can write. A module has none of the name only where it
   // uses neither `module.exports` nor `exports`, or its one use assigns a literal that cannot hold it or that writes
   // a function of its own under it, which is no client outside a client's own module. What that literal otherwise
@@ -9427,7 +9437,7 @@ class RoutesAnalyzer {
         // An unproven load gives what `require` does, so the `default` of a file that assigns `module.exports` is read
         // also where the checker lists none.
         const whole = kind === "unproven" && this.fileFacts((await moduleSym.declarationNodes())[0]).wholeExports.length > 0;
-        return (await (whole ? this.clientExport(moduleSym, "default") : this.listedClient(moduleSym, "default"))) ? moduleSym : null;
+        return (await (whole ? this.clientExport(moduleSym, "default") : this.defaultHeld(moduleSym))) ? moduleSym : null;
       })();
       this.importedModuleCache.set(key, found);
     }
@@ -9516,7 +9526,7 @@ class RoutesAnalyzer {
   async reportHolderUses(src, { name, decl, module, proven }, occurrences) {
     const ts = this.ts;
     const moduleSym = await module();
-    if (!moduleSym || (!proven && !(await this.listedClient(moduleSym, "default")))) return;
+    if (!moduleSym || (!proven && !(await this.defaultHeld(moduleSym)))) return;
     // A `let` or `var` that is assigned again may hold another value by the time it is read, so even its member reads
     // are not followed.
     const fixed = !(await this.isRewritten(name, decl));
@@ -9537,7 +9547,7 @@ class RoutesAnalyzer {
   async reportValueEscape(src, node) {
     const ts = this.ts;
     const moduleSym = await this.moduleOf(node, 0);
-    if (!moduleSym || !(await this.listedClient(moduleSym, "default"))) return;
+    if (!moduleSym || !(await this.defaultHeld(moduleSym))) return;
     let c = { node, parent: node.parent };
     while (c.parent && (ts.isAwaitExpression(c.parent) || isTransparent(ts, c.parent))) {
       c = { node: c.parent, parent: c.parent.parent };
@@ -9605,6 +9615,7 @@ class RoutesAnalyzer {
     }
     const spec = await this.clientOf(this.isMemberAccess(node) ? node.parent : target);
     if (!spec || this.insideDeclarations(node, this.clientByDecl) || this.isModuleExportsBinding(node) || this.isExportOfReference(node)) return;
+    if (await this.isOwnExportOf(node, spec)) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
     const use = spec !== UNRESOLVED && spec.kind === "instance" ? await this.instanceMemberUse(target) : null;
@@ -9626,6 +9637,24 @@ class RoutesAnalyzer {
     if (!read || this.ownExportPath(read)?.length !== 1) return false;
     const e = assignedValue(ts, value);
     return ts.isIdentifier(e) || ts.isPropertyAccessExpression(e);
+  }
+
+  // Whether the reference is all that the client's own module gives `exports.f`, in an assignment whose value goes
+  // nowhere else, written once, with `exports` handed to nothing: `f` of the module is then the client, and its takes
+  // are followed as those of `export { client as f }` are, so nothing is lost here.
+  async isOwnExportOf(node, spec) {
+    const ts = this.ts;
+    const sf = node.getSourceFile();
+    if (spec === UNRESOLVED || !this.configured.some(([decl, other]) => other === spec && decl.getSourceFile() === sf)) return false;
+    const { ownWrites, exportsPassedOn } = this.fileFacts(sf);
+    if (exportsPassedOn) return false;
+    const { node: given, parent } = parentThroughTransparent(ts, this.isMemberAccess(node) ? node.parent : node);
+    if (!ts.isBinaryExpression(parent) || parent.right !== given || parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken || !this.isDiscarded(parent)) return false;
+    const read = this.accessPath(unwrap(ts, parent.left));
+    const path = read && this.ownExportPath(read);
+    if (path?.length !== 1 || ownWrites.filter((write) => write.member === path[0]).length !== 1) return false;
+    const module = await this.asModule(await this.checker.getSymbolAtLocation(sf));
+    return Boolean(module) && (await this.clientExport(module, path[0])) === spec;
   }
 
   // Whether the value `expr` reads is only discarded or tested, so nothing can come to call it.

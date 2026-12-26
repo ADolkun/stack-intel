@@ -11467,6 +11467,95 @@ def test_a_commonjs_default_written_in_place_gives_its_rows(
     assert _rows_and_reported_lines(scan) == ([2], [])
 
 
+# Ways a module is taken whole, so that no name of it can be followed to a call.
+_WHOLE_TAKES = {
+    "returned": 'const load = () => require("../lib/api.js");\nload().default("/api/x");\n',
+    "let": 'let m;\nm = require("../lib/api.js");\nm.default("/api/x");\n',
+    "handed": 'const go = (m) => m.default("/api/x");\ngo(require("../lib/api.js"));\n',
+    "pattern": 'const go = ({ default: send }) => send("/api/x");\ngo(require("../lib/api.js"));\n',
+    "exported-on": 'exports.api = require("../lib/api.js");\nexports.api.default("/api/x");\n',
+}
+
+
+@pytest.mark.parametrize("take", _WHOLE_TAKES)
+@pytest.mark.parametrize(
+    "api",
+    [
+        DEFAULTS_IN_PLACE["literal-function"],
+        "function send(url) { return fetch(url); }\nmodule.exports = { default: send };\n",
+    ],
+)
+def test_a_literal_default_is_reported_where_its_module_is_taken_whole(
+    scan_tree: Callable[..., Scan], api: str, take: str
+) -> None:
+    scan = _default_client_scan(scan_tree, api, _WHOLE_TAKES[take])
+    rows, reported = _rows_and_reported_lines(scan)
+    assert rows == []
+    assert reported
+
+
+def test_a_literal_default_of_the_files_own_function_is_quiet_where_it_shares_a_clients_name(
+    scan_tree: Callable[..., Scan],
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="request", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": "export async function request(url) { return fetch(url); }\n",
+        "lib/fmt.js": "function request(o) { return { ...o }; }\nmodule.exports = { default: request };\n",
+        "app/use.js": 'const steps = [require("../lib/fmt.js")];\nsteps.forEach((s) => s.default({}));\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [p for p in scan.problems if p.file == "frontend/app/use.js"] == []
+
+
+# A client module's own export of the client: what takes it is followed, as for `export { send }`.
+_OWN_EXPORTS = {
+    "exports": "exports.send = send;",
+    "module-exports": "module.exports.send = send;",
+    "element": 'exports["send"] = send;',
+}
+
+
+@pytest.mark.parametrize("define", _OWN_EXPORTS)
+@pytest.mark.parametrize(
+    "export",
+    ["send", "default"],
+)
+def test_a_client_modules_own_export_of_the_client_is_no_diagnostic(
+    scan_tree: Callable[..., Scan], define: str, export: str
+) -> None:
+    written = _OWN_EXPORTS[define].replace('["send"]', f'["{export}"]').replace(".send", f".{export}")
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export=export, url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": f"function send(url) {{ return fetch(url); }}\n{written}\n",
+        "app/use.js": f'const m = require("../lib/api.js");\nm.{export}("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [(c["file"], c["line"]) for c in scan.calls] == [("frontend/app/use.js", 2)]
+    assert scan.problems == []
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        "exports.send = send;\nexports.send = (u) => u;",
+        "exports.send = send;\nmodule.exports = { other: 1 };",
+        "const held = {};\nheld.send = send;",
+        "exports.send = window.x ? send : null;",
+        "window.api = exports.send = send;",
+        "const g = exports.send = send;",
+        "go(exports.send = send);",
+        '(exports.send = send)("/api/x");',
+        "exports.send = send;\nwindow.API = exports;",
+        "exports.send = send;\nfor (const f of Object.values(exports)) f();",
+    ],
+)
+def test_a_client_handed_on_where_it_is_not_the_export_is_reported(scan_tree: Callable[..., Scan], api: str) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="send", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": f"function send(url) {{ return fetch(url); }}\n{api}\n", "app/use.js": "\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert {p.file for p in scan.problems} == {"frontend/lib/api.js"}
+
+
 @pytest.mark.parametrize(
     "api",
     [
