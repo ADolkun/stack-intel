@@ -6520,6 +6520,30 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
     ]
 
 
+_DYNAMICALLY_IMPORTED = {
+    "destructured": 'async function f() { const { default: axios } = await import("axios"); return axios.get("/api/items"); }',
+    "written-in-place": 'async function f() { return (await import("axios")).default.get("/api/items"); }',
+    "held": 'async function f() { const ax = (await import("axios")).default; return ax.get("/api/items"); }',
+    "then-namespace": 'export const f = () => import("axios").then((m) => m.default.get("/api/items"));',
+    "then-destructured": 'export const f = () => import("axios").then(({ default: ax }) => ax.get("/api/items"));',
+}
+
+
+@pytest.mark.parametrize(
+    ("package", "source"),
+    [("axios", source) for source in _DYNAMICALLY_IMPORTED.values()]
+    + [("ky", 'async function f() { const { default: ky } = await import("ky"); return ky.get("/api/items"); }')],
+    ids=[*_DYNAMICALLY_IMPORTED, "ky"],
+)
+def test_a_call_on_a_package_loaded_with_import_is_listed(
+    scan_tree: Callable[..., Scan], package: str, source: str
+) -> None:
+    tree = {"app/use.js": f"{source}\n", "package.json": f'{{"dependencies":{{"{package}":"1"}}}}\n'}
+    client = ClientSpec(kind="instance", package=package, export="default")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == [("GET", "/api/items")]
+
+
 def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree: Callable[..., Scan]) -> None:
     api = (
         "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"

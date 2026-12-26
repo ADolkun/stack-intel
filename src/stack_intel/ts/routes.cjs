@@ -5169,7 +5169,16 @@ class RoutesAnalyzer {
         for (const element of (namedBindings && ts.isNamedImports(namedBindings) && namedBindings.elements) || []) names.add(element.name.text);
         if (namedBindings && ts.isNamespaceImport(namedBindings)) names.add(namedBindings.name.text);
       }
-      if (!src.sf.text.includes("require")) continue;
+      if (src.sf.text.includes("import(")) {
+        for (const call of this.fileFacts(src.sf).calls) {
+          const [handler] = call.arguments;
+          if (!handler || !ts.isFunctionLike(handler) || this.thenedModule(handler) === null || !handler.parameters[0]) continue;
+          const [param] = handler.parameters;
+          for (const held of ts.isObjectBindingPattern(param.name) ? param.name.elements : [param]) {
+            if (ts.isIdentifier(held.name) && this.packageSpecOf(held)) names.add(held.name.text);
+          }
+        }
+      } else if (!src.sf.text.includes("require")) continue;
       for (const node of this.fileFacts(src.sf).bindings) {
         if (!node.kind || !ts.isVariableDeclaration(node)) continue;
         for (const held of ts.isObjectBindingPattern(node.name) ? node.name.elements : [node]) {
@@ -5214,6 +5223,10 @@ class RoutesAnalyzer {
       return owner && { from: owner.moduleSpecifier.text, exported };
     }
     const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
+    if (ts.isParameter(holder) && holder.parent.parameters[0] === holder) {
+      const from = this.thenedModule(holder.parent);
+      return from === null ? null : { from, exported: holder === decl ? "*" : nameText(ts, decl.propertyName || decl.name) };
+    }
     const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
     const from = init && (holder === decl ? this.requiredDefault(init) : this.requiredModule(init));
     return from === null ? null : { from, exported: holder === decl ? "default" : nameText(ts, decl.propertyName || decl.name) };
@@ -5225,12 +5238,30 @@ class RoutesAnalyzer {
     return this.requiredModule(ts.isPropertyAccessExpression(e) && e.name.text === "default" ? unwrap(ts, e.expression) : e);
   }
 
-  // The module `require("m")` loads; null for any other expression.
+  // The module `require("m")` or `await import("m")` loads; null for any other expression.
   requiredModule(e) {
     const ts = this.ts;
+    if (ts.isAwaitExpression(e)) return this.dynamicImport(unwrap(ts, e.expression));
     if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression) || e.expression.text !== "require") return null;
     const [arg] = e.arguments;
     return arg && ts.isStringLiteralLike(arg) ? arg.text : null;
+  }
+
+  // The module `import("m")` loads; null for any other expression.
+  dynamicImport(e) {
+    const ts = this.ts;
+    if (!ts.isCallExpression(e) || e.expression.kind !== ts.SyntaxKind.ImportKeyword) return null;
+    const [arg] = e.arguments;
+    return arg && ts.isStringLiteralLike(arg) ? arg.text : null;
+  }
+
+  // The module whose namespace `fn` is handed as `import("m").then(fn)`; null where it is not.
+  thenedModule(fn) {
+    const ts = this.ts;
+    const { node, parent } = parentThroughTransparent(ts, fn);
+    if (!parent || !ts.isCallExpression(parent) || parent.arguments[0] !== node) return null;
+    const callee = unwrap(ts, parent.expression);
+    return ts.isPropertyAccessExpression(callee) && callee.name.text === "then" ? this.dynamicImport(unwrap(ts, callee.expression)) : null;
   }
 
   // How a reference to an instance is used: "request" for a request member read from it (`api.get`, `api[key]`,
