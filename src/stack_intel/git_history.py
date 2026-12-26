@@ -297,6 +297,30 @@ def uncommitted_deletions(repo_root: Path) -> RemovedPaths:
     return RemovedPaths(frozenset(name.decode("utf-8", "replace") for name in out.split(b"\0") if name))
 
 
+def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
+    """Where the index moved a file ``HEAD`` holds, by its old path; ``sha`` is empty, no commit has it yet.
+    Empty where git did not answer.
+    """
+    code, out = git_bytes(
+        repo_root,
+        "diff-index",
+        "--name-status",
+        "-M",
+        "--diff-filter=R",
+        "--relative",
+        "--ignore-submodules=dirty",
+        "-z",
+        "HEAD",
+        "--",
+        timeout=REMOVED_PATHS_TIMEOUT_S,
+    )
+    fields = out.decode("utf-8", "replace").split("\0") if code == 0 else []
+    return {
+        old: Rename(old, new, "", int(status.removeprefix("R")))
+        for status, old, new in zip(fields[0::3], fields[1::3], fields[2::3], strict=False)
+    }
+
+
 def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:
     code, out = git_bytes(repo_root, "rev-list", "--count", f"--max-count={limit + 1}", "HEAD", timeout=timeout)
     if code != 0 or not out.strip().isdigit():

@@ -407,6 +407,25 @@ def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run:
     assert code == 1
 
 
+@pytest.mark.parametrize("renamed_before", [False, True])
+def test_the_docs_check_names_a_rename_not_committed_yet(
+    repo: Path, capsys: pytest.CaptureFixture[str], *, renamed_before: bool
+) -> None:
+    _put(repo, "app/rules.py", "def rules():\n    return 1\n")
+    _put(repo, "docs/billing.md", "Rules live in `app/rules.py`.\n")
+    _commit(repo)
+    held = "app/rules.py"
+    if renamed_before:
+        _git(repo, "mv", held, "app/terms.py")
+        _commit(repo)
+        held = "app/terms.py"
+    _git(repo, "mv", held, "app/limits.py")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "Fix: renamed to app/limits.py, not committed yet; point the mention at app/limits.py" in (
+        capsys.readouterr().out
+    )
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")
