@@ -6,11 +6,12 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, route_check, ts_bridge
+from stack_intel import cli, route_check, route_map, ts_bridge
 
 CONFIG = """\
 [backend]
@@ -827,3 +828,43 @@ def test_a_side_that_cannot_be_analyzed_is_not_passed(
     # A push waits for no tool the machine lacks; a fault of the repository still stops it.
     assert cli.main(["route-check", "--repo-root", str(repo), "--pushed"]) == (2 if cannot == "app" else 0)
     assert ("could not run" if cannot == "app" else "not checked") in capsys.readouterr().err
+
+
+def _scans(monkeypatch: pytest.MonkeyPatch) -> list[set[str] | None]:
+    """The files each frontend scan from here on is restricted to."""
+    seen: list[set[str] | None] = []
+    real = route_map.scan_frontend
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        only = kwargs.get("only")
+        seen.append(None if only is None else set(only))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(route_map, "scan_frontend", spy)
+    return seen
+
+
+def test_the_base_is_scanned_only_where_the_judgement_reads(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "frontend/src/plain.ts", "export const plain = 1;\n")
+    _commit(repo, "a file without a call")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    scans = _scans(monkeypatch)
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [None, {API_FILE, ITEMS_FILE}]
+
+
+def test_a_value_changed_in_another_file_scans_the_whole_base(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "frontend/src/base.ts", 'export const BASE = "/api/items";\n')
+    _put(
+        repo, "frontend/src/one.ts", 'import { BASE } from "./base";\n\nexport const one = () => fetch(`${BASE}/1`);\n'
+    )
+    _commit(repo, "a constant another file reads")
+    _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
+    scans = _scans(monkeypatch)
+    assert _calls(repo, capsys) == (1, [("new", "GET", "/api/item/1")])
+    assert scans[-1] is None
+    assert len(scans) == 3

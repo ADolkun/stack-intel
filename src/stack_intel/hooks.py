@@ -87,8 +87,9 @@ from stack_intel.process_group import KILL_S, end_group
 
 if TYPE_CHECKING:
     from stack_intel.config import Config
-    from stack_intel.doc_impact import Impact, ImpactReport
+    from stack_intel.doc_impact import Impact, ImpactReport, RuntimeHead
     from stack_intel.git_history import FileChange
+    from stack_intel.hook_calls import Found
 
 NEEDS_CONFIG = False
 DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
@@ -231,12 +232,38 @@ def _say_unfinished(notes: int) -> None:
     if not lines or any("decided" in line for line in lines):
         return
     cut = lines[-1]
+    if "kept" in cut:
+        _print_kept(Path(cut["kept"]))
+        return
     try:
         _append_event(Path(cut["folder"]), cut["tree"], "unfinished_told", value=True)
     except OSError:
         # Unrecorded, the note would send every Stop back, without end.
         return
     _print(_unfinished_reply(cut))
+
+
+def _keep_if_cut(session: Session, reason: str | None, records: Sequence[tuple[str, object]]) -> None:
+    """From here a run that ends without a reply prints ``reason`` and records ``records``. In a file: the
+    pipe a note goes through holds less than a reply's records can be.
+    """
+    if _notes is None:
+        return
+    session.folder.mkdir(parents=True, exist_ok=True)
+    path = session.folder / f"kept-{session.tree}.json"
+    path.write_text(json.dumps({"tree": session.tree, "reason": reason, "records": records}), encoding="utf-8")
+    _note({"kept": str(path)})
+
+
+def _print_kept(path: Path) -> None:
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+        for kind, value in kept["records"]:
+            _append_event(path.parent, kept["tree"], kind, value)
+    except OSError:
+        return
+    if kept["reason"] is not None:
+        _print({"decision": "block", "reason": kept["reason"]})
 
 
 def _watch(seconds: float, work: Callable[[], None]) -> None:
@@ -923,10 +950,12 @@ def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange]) -> 
     return digest.hexdigest()
 
 
-def _analyze(root: Path, config: Config, start: Start, changes: Sequence[FileChange]) -> ImpactReport:
+def _analyze(
+    root: Path, config: Config, start: Start, changes: Sequence[FileChange], head: RuntimeHead | None = None
+) -> ImpactReport:
     from stack_intel import doc_impact
 
-    head = doc_impact.RuntimeHead(root, None)
+    head = head or doc_impact.RuntimeHead(root, None)
     # The hooks print impacts and no limitation, so the analysis may focus on what the change can touch.
     return doc_impact.analyze(
         root,
@@ -1079,8 +1108,32 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         # The same changes as the last Stop that finished.
         if done and done[-1] == digest:
             return None
-        report = _analyze(session.root, config, start, changes) if changes else None
-    session.defer("stop_digest", digest)
+        from stack_intel import doc_impact, hook_calls
+
+        head = doc_impact.RuntimeHead(session.root, None)
+        report = _analyze(session.root, config, start, changes, head) if changes else None
+        docs, records = _docs_block(config, session, start, report)
+        found = None
+        if hook_calls.applies(config, changes):
+            unfinished = hook_calls.Found(unchecked="the comparison did not finish within the hook's limit")
+            calls, unsaid = _calls_block(config, session, start, unfinished)
+            _keep_if_cut(session, _joined(docs, calls), [*records, *unsaid])
+            found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
+    calls, said = _calls_block(config, session, start, found)
+    for kind, value in [("stop_digest", digest), *records, *said]:
+        session.defer(kind, value)
+    reason = _joined(docs, calls)
+    return None if reason is None else {"decision": "block", "reason": reason}
+
+
+def _joined(*parts: str | None) -> str | None:
+    return "\n\n".join(part for part in parts if part is not None) or None
+
+
+def _docs_block(
+    config: Config, session: Session, start: Start, report: ImpactReport | None
+) -> tuple[str | None, list[tuple[str, object]]]:
+    """What a Stop says of the docs, and what the session records once it is said."""
     broken = sorted(_in_scope(report.impacts if report else (), start), key=lambda i: (i.doc, i.line))
     blocked = session.events("blocked")
     before = cast("dict[str, list[int]]", blocked[-1]) if blocked and isinstance(blocked[-1], dict) else {}
@@ -1089,15 +1142,48 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
     failed = report is not None and any(note.get("kind") == "analysis_unavailable" for note in report.limitations)
     record = before | told if failed else told
     if not new:
-        session.defer("blocked", record)
-        return None
+        return None, [("blocked", record)]
     command = _doc_impact(config, start.head or "HEAD")
     reason, shown = _block_reason(new, command, start)
     # Only what the reason names is told: the rest comes at a later Stop.
     for impact in new[: max(shown, 1)]:
         record[_key(impact)][0] += 1
-    session.defer("blocked", record)
-    return {"decision": "block", "reason": reason}
+    return reason, [("blocked", record)]
+
+
+def _calls_block(
+    config: Config, session: Session, start: Start, found: Found | None
+) -> tuple[str | None, list[tuple[str, object]]]:
+    """What a Stop says of the frontend calls, and what the session records once it is said."""
+    from stack_intel.terminal import printable
+
+    if found is None:
+        return None, []
+    command = f"{_launcher(config)} route-check" + (f" --base {start.head[:12]}" if start.head is not None else "")
+    if found.unchecked is not None:
+        if session.events("calls_unchecked_told", every_tree=True):
+            return None, []
+        text = (
+            "stack-intel: the frontend calls were not checked against the backend routes "
+            f"({found.unchecked.rstrip('.')}), so this says nothing either way about them. "
+            f"Run `{command}` once your edits are in, and fix what this session broke or tell the user. "
+            "This is said once."
+        )
+        return printable(text), [("calls_unchecked_told", True)]
+    before = session.events("blocked_calls")
+    told = set(before[-1]) if before and isinstance(before[-1], list) else set()
+    keys = [f"{call.cls}\0{call.method} {call.path}\0{call.file}" for call in found.calls]
+    new = [(call, key) for call, key in zip(found.calls, keys, strict=True) if key not in told]
+    kept = told & set(keys)
+    if not new:
+        return None, [("blocked_calls", sorted(kept))]
+    head = (
+        f"stack-intel: {_since(start)} left {len(new)} frontend call{'s' if len(new) != 1 else ''} with no "
+        "backend route. Fix each, or tell the user why it stays:"
+    )
+    lines = [printable(f"- {c.method} {c.path}  {c.file}:{c.line}: {c.detail}") for c, _ in new]
+    text, shown = _fit(head, lines, STOP_LINES, STOP_CHARS, command)
+    return text, [("blocked_calls", sorted(kept | {key for _, key in new[: max(shown, 1)]}))]
 
 
 def _untold(broken: Sequence[Impact], before: Mapping[str, list[int]]) -> tuple[list[Impact], dict[str, list[int]]]:
@@ -1140,7 +1226,7 @@ def _unchecked_reason(config: Config) -> str:
     )
 
 
-def _block_reason(broken: Sequence[Impact], command: str, start: Start) -> tuple[str, int]:
+def _since(start: Start) -> str:
     since = "the changes of this session"
     if start.head_only:
         since = (
@@ -1148,8 +1234,12 @@ def _block_reason(broken: Sequence[Impact], command: str, start: Start) -> tuple
             if start.late
             else "the changes since this session started, with what was not committed then (its start was cut short),"
         )
+    return since
+
+
+def _block_reason(broken: Sequence[Impact], command: str, start: Start) -> tuple[str, int]:
     head = (
-        f"stack-intel: {since} broke {len(broken)} doc reference"
+        f"stack-intel: {_since(start)} broke {len(broken)} doc reference"
         f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"
     )
     return _fit(head, [_finding(impact) for impact in broken], STOP_LINES, STOP_CHARS, command)

@@ -1,0 +1,233 @@
+"""The Stop hook over the frontend calls a session leaves without a backend route."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fixture_repo import git_init, hermetic_git
+
+from stack_intel import hooks, ts_bridge
+
+pytestmark = pytest.mark.os_dependent
+
+CONFIG = """\
+[backend]
+root = "backend"
+package = "svc"
+app = "svc.main:app"
+
+[frontend]
+root = "frontend"
+
+[[frontend.clients]]
+kind = "global"
+name = "fetch"
+url_arg = 0
+init_arg = 1
+
+[docs]
+scope = ["docs/**/*.md"]
+"""
+
+MAIN = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/api/assets/export")
+def export():
+    return 1
+
+
+@app.get("/api/assets")
+def assets():
+    return 2
+"""
+
+API = """\
+export function exportCsv() {
+  return fetch("/api/assets/export");
+}
+"""
+
+DOWNLOAD = """\
+const ASSETS = "/api/assets";
+
+export function download() {
+  return fetch(`${ASSETS}/export`);
+}
+
+export function never() {
+  return fetch("/api/never");
+}
+"""
+
+MAIN_FILE = "backend/svc/main.py"
+API_FILE = "frontend/src/api.ts"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _put(repo: Path, rel: str, text: str) -> None:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _edit(repo: Path, rel: str, old: str, new: str) -> None:
+    text = (repo / rel).read_text(encoding="utf-8")
+    assert old in text
+    _put(repo, rel, text.replace(old, new))
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
+    # A cache of its own, so no session outlives the test; the TypeScript install is the machine's.
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "ts").symlink_to(ts_bridge.cache_dir() / "ts", target_is_directory=True)
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    _put(root, ".stack-intel/config.toml", CONFIG)
+    _put(root, "backend/svc/__init__.py", "")
+    _put(root, MAIN_FILE, MAIN)
+    _put(root, API_FILE, API)
+    _put(root, "frontend/src/download.ts", DOWNLOAD)
+    _put(root, "docs/api.md", "# API\n\n`GET /api/assets/export` gives the CSV.\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    return Path(_git(root, "rev-parse", "--show-toplevel"))
+
+
+def _hook(repo: Path, event: str, session: str, **fields: Any) -> dict[str, Any] | None:
+    return hooks.respond(event, {"session_id": session, "cwd": str(repo), **fields})
+
+
+@pytest.fixture
+def session(repo: Path, request: pytest.FixtureRequest) -> str:
+    name = request.node.name.replace("[", "-").replace("]", "")[:100]
+    assert _hook(repo, "session-start", name, source="startup") is None
+    return name
+
+
+def _stop(repo: Path, session: str) -> str:
+    out = _hook(repo, "stop", session)
+    if out is None:
+        return ""
+    assert out["decision"] == "block"
+    return out["reason"]
+
+
+def _rename_route(repo: Path) -> None:
+    _edit(repo, MAIN_FILE, '"/api/assets/export"', '"/api/assets/download"')
+
+
+def test_a_renamed_route_names_the_caller_the_session_left(repo: Path, session: str) -> None:
+    _rename_route(repo)
+    _edit(repo, API_FILE, "/api/assets/export", "/api/assets/download")
+
+    reason = _stop(repo, session)
+
+    assert "1 frontend call with no backend route" in reason
+    assert "GET /api/assets/export  frontend/src/download.ts:4" in reason
+    assert "was served by backend/svc/main.py:7; likely now GET /api/assets/download" in reason
+    assert "/api/never" not in reason
+    assert "api.ts" not in reason
+    assert _stop(repo, session) == ""
+
+
+def test_a_committed_rename_is_said_too(repo: Path, session: str) -> None:
+    _rename_route(repo)
+    _git(repo, "commit", "-q", "-am", "rename")
+
+    reason = _stop(repo, session)
+
+    assert "2 frontend calls with no backend route" in reason
+
+
+def test_a_call_changed_to_a_path_no_route_serves_is_said(repo: Path, session: str) -> None:
+    _edit(repo, API_FILE, "/api/assets/export", "/api/assets/exprot")
+
+    reason = _stop(repo, session)
+
+    assert "GET /api/assets/exprot  frontend/src/api.ts:2" in reason
+    assert "no backend route" in reason
+    assert "/api/never" not in reason
+
+
+@pytest.mark.parametrize(
+    ("rel", "old", "new"),
+    [
+        (MAIN_FILE, "return 2", "return 3"),
+        (API_FILE, "exportCsv", "exportAssets"),
+    ],
+)
+def test_a_change_that_leaves_every_call_its_route_says_nothing(
+    repo: Path, session: str, rel: str, old: str, new: str
+) -> None:
+    _edit(repo, rel, old, new)
+
+    assert _stop(repo, session) == ""
+
+
+def test_a_backend_edit_that_keeps_the_routes_reads_no_frontend(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stack_intel.analysis_runtime import AnalysisRuntime
+
+    scans: list[object] = []
+    monkeypatch.setattr(AnalysisRuntime, "get_routes", lambda *args: scans.append(args))
+    _edit(repo, MAIN_FILE, "return 2", "return 3")
+
+    assert _stop(repo, session) == ""
+    assert not scans
+
+
+def test_a_comparison_that_cannot_be_made_is_said_once(repo: Path, session: str) -> None:
+    _edit(repo, MAIN_FILE, "app = FastAPI()", "app = FastAPI(")
+
+    reason = _stop(repo, session)
+
+    assert "frontend calls were not checked" in reason
+    assert "route-check --base" in reason
+    _edit(repo, MAIN_FILE, "return 2", "return 3")
+    assert _stop(repo, session) == ""
+
+
+def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stack_intel import hook_calls
+
+    _rename_route(repo)
+    monkeypatch.setattr(hook_calls, "compare", lambda *_: time.sleep(60))
+    monkeypatch.setitem(hooks.GIVE_UP_S, "stop", 4.0)
+    monkeypatch.setattr(
+        "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo)}).encode()))
+    )
+    printed = tmp_path / "printed"
+    with printed.open("wb") as out:
+        saved = os.dup(1)
+        os.dup2(out.fileno(), 1)
+        try:
+            hooks._watch(hooks.GIVE_UP_S["stop"], lambda: hooks._serve("stop", experimental=False))
+        finally:
+            os.dup2(saved, 1)
+            os.close(saved)
+
+    reply = json.loads(printed.read_bytes())
+
+    assert reply["decision"] == "block"
+    assert "docs/api.md:3" in reply["reason"]
+    assert "frontend calls were not checked" in reply["reason"]
+    assert "docs/api.md" not in _stop(repo, session)
