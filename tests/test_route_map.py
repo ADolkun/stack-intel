@@ -6981,7 +6981,8 @@ def test_a_clients_own_request_never_matches_every_route_under_its_prefix(
 _API_PATH = 'function apiPath(p: string) { return p.startsWith("/api") ? p : `/api${p}`; }\n'
 _SEND = "function send(u: string, i?: RequestInit) { return fetch(u, i); }\n"
 
-# What stands before the client, and its body: every request adds the `base_path` only where the URL lacks it.
+# What stands before the client, and its body: every request adds the `base_path` only where the URL lacks it. With no
+# body, the first is the whole module.
 _PREFIXED_ONCE = {
     "ternary": ("", 'return fetch(path.startsWith("/api") ? path : `/api${path}`, init);'),
     "negated": ("", 'return fetch(!path.startsWith("/api") ? `/api${path}` : path, init);'),
@@ -7024,8 +7025,65 @@ _PREFIXED_ONCE = {
         "return fetch(apiPath(path), init);",
     ),
 }
+_PREFIXED_ONCE |= {
+    "made-by-a-maker": (
+        (
+            f"{_API_PATH}function make() {{ return (p: string, i?: RequestInit) => fetch(apiPath(p), i); }}\n"
+            "export const apiFetch = make();\n"
+        ),
+        "",
+    ),
+    "thrown-in-an-error": (
+        _API_PATH,
+        "if (!init) throw new Error(`GET ${path}`);\n  return fetch(apiPath(path), init);",
+    ),
+    "named-in-an-error": (
+        _API_PATH,
+        "if (!init) throw Error(apiPath(path));\n  return fetch(apiPath(path), init);",
+    ),
+}
 _OFETCH = 'import { ofetch } from "ofetch";\n' + _API_PATH
+_AXIOS = 'import axios from "axios";\n' + _API_PATH
 _PREFIXED_ALWAYS = {
+    "given-to-a-wrapper": (
+        (
+            f"{_API_PATH}function wrap(f: any) {{ return async (p: string, i?: any) => f(`/api${{p}}`, i); }}\n"
+            "export const apiFetch = wrap(async (path: string, init?: any) => fetch(apiPath(path), init));\n"
+        ),
+        "",
+    ),
+    "a-base-url-option": (_AXIOS, 'return axios.get(apiPath(path), { baseURL: "/api" });'),
+    "a-base-url-option-on-an-instance": (
+        _AXIOS + "const http = axios.create();\n",
+        'return http.post(apiPath(path), init?.body, { baseURL: "/api" });',
+    ),
+    "a-base-url-option-held-and-spread": (
+        _AXIOS + 'const options = { baseURL: "/api" };\n',
+        "return axios.get(apiPath(path), { ...options });",
+    ),
+    "a-base-url-option-for-a-helper": (
+        _AXIOS + "function send(u: string, o?: object) { return axios.get(u, o); }\n",
+        'return send(apiPath(path), { baseURL: "/api" });',
+    ),
+    "a-query-appended-in-a-request": (
+        _OFETCH,
+        'if (init?.signal) return ofetch("/api" + (path += "?v=1"));\n  return fetch(apiPath(path), init);',
+    ),
+    "a-query-appended-as-an-argument": (
+        _OFETCH,
+        'if (init?.signal) return ofetch((path += "?v=1"));\n  return fetch(apiPath(path), init);',
+    ),
+    "a-query-appended-in-a-const": (
+        _OFETCH,
+        (
+            'const full = (path += "?v=1");\n  if (init?.signal) return ofetch(`/api${full}`);\n'
+            "  return fetch(apiPath(path), init);"
+        ),
+    ),
+    "thrown-in-the-programs-own-error": (
+        _OFETCH + "class Error { constructor(m: string) { ofetch(m); } }\n",
+        "if (!init) throw new Error(`/api${path}`);\n  return fetch(apiPath(path), init);",
+    ),
     "held-in-an-array": (
         _OFETCH,
         "const all = [`/api${path}`];\n  if (init?.signal) return ofetch(all);\n  return fetch(apiPath(path), init);",
@@ -7153,7 +7211,7 @@ def _prefix_scan(scan_tree: Callable[..., Scan], api: str, export: str, *clients
 def test_a_base_path_added_only_where_missing_is_listed_once(
     scan_tree: Callable[..., Scan], prelude: str, body: str, listed: list[str]
 ) -> None:
-    api = f"{prelude}export function apiFetch(path: string, init?: RequestInit) {{\n  {body}\n}}\n"
+    api = f"{prelude}export function apiFetch(path: string, init?: RequestInit) {{\n  {body}\n}}\n" if body else prelude
     scan = _prefix_scan(scan_tree, api, "apiFetch")
     assert [render(u) for c in scan.calls if c["file"] == "frontend/lib/use.ts" for u in c["urls"]] == listed
 

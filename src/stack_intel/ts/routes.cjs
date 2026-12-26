@@ -657,7 +657,8 @@ class RoutesAnalyzer {
       proven = decls.length > 0;
       for (const decl of decls) {
         const fn = this.clientFunction(decl);
-        const uses = fn && (await this.guardedAt(decl, () => this.urlUses(fn, entry.urlArg, false, entry.basePath, [new Map(), new Map()])));
+        // A function written as an argument of a call, as in `wrap(fn)`, is given what that makes of the caller's URL.
+        const uses = fn && !this.ts.isCallExpression(parentThroughTransparent(this.ts, fn).parent) && (await this.guardedAt(decl, () => this.urlUses(fn, entry.urlArg, false, entry.basePath, [new Map(), new Map()])));
         proven &&= Boolean(uses?.sends);
       }
       this.prefixedOnce.set(entry, proven);
@@ -724,7 +725,9 @@ class RoutesAnalyzer {
     if (state === "raw") {
       if (ts.isPropertyAccessExpression(parent)) return this.isConditionRead(parent);
       // `url += "?v=1"`
-      return ts.isBinaryExpression(parent) && parent.left === at && parent.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && this.isQuery([{ expr: parent.right }]);
+      const appends = ts.isBinaryExpression(parent) && parent.left === at && parent.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken;
+      // Inside another expression its value is the URL, going who knows where.
+      return appends && ts.isExpressionStatement(parent.parent) && this.isQuery([{ expr: parent.right }]);
     }
     if (held || !ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name) || !this.isConstDeclaration(parent)) return false;
     for (const ref of await this.refsOf(parent, use.fn)) if (!(await this.allowsUse(ref, state, use, true))) return false;
@@ -734,6 +737,8 @@ class RoutesAnalyzer {
   // allowsUse of a value handed to `call`: a request of it where it is prefixed, or a helper that uses it as allowed.
   async allowsArgument(call, at, state, use, held) {
     const ts = this.ts;
+    // Options beside the URL may give it a base of its own, which would come on top.
+    for (const arg of call.arguments) if (await this.namesBaseUrl(arg, 0)) return false;
     const request = state === "done" && (await this.requestFrom(call));
     const requested = Boolean(request) && Boolean(request.url) && unwrap(ts, request.url.expr) === unwrap(ts, at);
     // What the client under it puts before the URL would come on top.
@@ -747,6 +752,16 @@ class RoutesAnalyzer {
     if (!under) return false;
     use.sends ||= under.sends;
     return !under.done || this.allowsUse(call, "done", use);
+  }
+
+  // Whether `expr` is an object literal that names a `baseURL`, also in a spread.
+  async namesBaseUrl(expr, depth) {
+    const ts = this.ts;
+    const literal = await this.objectLiteralOf(expr, new Map(), depth);
+    for (const p of literal?.object.properties ?? []) {
+      if (ts.isSpreadAssignment(p) ? await this.namesBaseUrl(p.expression, depth + 1) : nameText(ts, p.name) === "baseURL") return true;
+    }
+    return false;
   }
 
   // allowsUse of the templates and sums that `at` is a piece of, read as one: a query may be joined on in steps.
@@ -785,11 +800,15 @@ class RoutesAnalyzer {
     return (await this.readPieces(items)).every((parts) => parts.length === 0 || addsNoPath(parts[0]));
   }
 
-  // Whether `node` is only logged: in an argument of `console.*`, with no other call, `new` or function between.
+  // Whether `node` is only reported: in an argument of `console.*` or of the built-in `Error`, with no other call, `new`
+  // or function between.
   isLogged(node) {
     const ts = this.ts;
-    for (let at = node; at.parent && !ts.isStatement(at.parent) && !ts.isNewExpression(at) && !ts.isFunctionLike(at); at = at.parent) {
-      if (ts.isCallExpression(at.parent)) return at !== at.parent.expression && at.parent.expression.getText().startsWith("console.");
+    for (let at = node; at.parent && !ts.isStatement(at.parent) && !ts.isFunctionLike(at); at = at.parent) {
+      const up = at.parent;
+      if (!ts.isCallExpression(up) && !ts.isNewExpression(up)) continue;
+      const error = ts.isIdentifier(up.expression) && up.expression.text === "Error" && !this.isBound(up.expression);
+      return at !== up.expression && (error || (ts.isCallExpression(up) && up.expression.getText().startsWith("console.")));
     }
     return false;
   }
