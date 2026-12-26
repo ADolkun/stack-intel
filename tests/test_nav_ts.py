@@ -949,6 +949,7 @@ def test_a_line_written_in_a_utf_16_file_is_not_called_unwritten(fresh: Callable
     assert (answer.status, answer.detail) == ("not_proven", "src/bad.ts is not in UTF-8, so nothing in it is proven")
 
 
+@pytest.mark.os_dependent
 def test_a_definition_asked_for_through_a_link_says_why(fresh: Callable[..., Path]) -> None:
     root = fresh({"src/bad.ts": _BAD})
     (root / "src" / "linked.ts").symlink_to("bad.ts")
