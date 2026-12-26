@@ -30,7 +30,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `doc-check` no longer reads prose such as `WS / SS teams` as the route `WS /`: a lone slash before a capitalized word outside code separates two names. No check newly fails ([#529](https://github.com/ADolkun/stack-intel/issues/529)).
+- `doc-check` no longer reads prose such as `a GET / POST pair` or `WS / SS teams` as the root route. No check newly fails, except where a `[[docs.ignore]]` entry silenced such a mention: it is now unused, so delete it ([#529](https://github.com/ADolkun/stack-intel/issues/529)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

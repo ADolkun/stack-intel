@@ -327,7 +327,8 @@ _R1_RE = re.compile(rf"(?<![\w/.-])({_METHOD_ALT})[ \t]+((?:\.\.\.|…)?/[^\s`'\
 # (`get /appointments`, an HTTP client call); prose does not, and English
 # words there ("Cloud Trace / Logging") would read as routes.
 _R1_CODE_RE = re.compile(_R1_RE.pattern, re.IGNORECASE)
-_CAPITALIZED_WORD_RE = re.compile(r"[ \t]+[A-Z]")
+_NEXT_METHOD_RE = re.compile(rf"[ \t]+({_METHOD_ALT})(?![\w/])")
+_NEXT_ACRONYM_RE = re.compile(r"[ \t]+[A-Z]{2,}(?![\w/])")
 _ROUTE_TEXT_RE = re.compile(r"(?:([A-Za-z]+)\s+)?(/\S*)")
 _CLOSERS = {")": "(", "]": "[", ">": "<", "}": "{"}
 _SENTENCE_END = ".:!?"
@@ -395,6 +396,10 @@ class RouteMention:
     gone: bool = False
 
 
+def _between_names(method: str, text: str, end: int) -> bool:
+    return bool(_NEXT_METHOD_RE.match(text, end) or (method == "WS" and _NEXT_ACRONYM_RE.match(text, end)))
+
+
 def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention]:
     """Every ``METHOD /path`` or ``METHOD .../tail`` (R1) in one span, fence line (``code``) or prose
     run. In code the method word is case-insensitive; in prose it must be upper
@@ -408,8 +413,8 @@ def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention
         if (route_tail(path) or path).startswith("//"):
             continue
         word = match.group(1)
-        # In prose a lone slash before a capitalized word separates two names (`WS / SS`).
-        if not code and path == "/" and _CAPITALIZED_WORD_RE.match(text, match.end()):
+        # `GET / POST` and `WS / SS` in prose are two names either side of a slash, not the root route.
+        if not code and match.group(2) == "/" and _between_names(word, text, match.end()):
             continue
         gated = word not in ROUTE_METHODS and not word.isupper()
         out.append(RouteMention(f"{word} {path}", canonical_method(word), path, gated))
