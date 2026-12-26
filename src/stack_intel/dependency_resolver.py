@@ -1076,7 +1076,7 @@ class DependencyResolver:
                 "unresolved_dependency",
                 cls.module,
                 getattr(cls.node, "lineno", None),
-                f"dependency class {cls.qualname}: FastAPI reads its parameters from {other}, "
+                f"dependency class {cls.qualname}: FastAPI may read its parameters from {other}, "
                 "so the listed ones may differ",
             )
         params = self._constructor(cls, set())
@@ -1120,10 +1120,12 @@ class DependencyResolver:
         if key in seen or not isinstance(cls.node, ast.ClassDef):
             return None
         seen.add(key)
-        own = {stmt.name for stmt in cls.node.body if isinstance(stmt, _FUNCTION_NODES)}
-        if "__new__" in own:
-            return True
-        if "__init__" in own or self._dataclass_params(cls) is not None:
+        own = {stmt.name: stmt.args for stmt in cls.node.body if isinstance(stmt, _FUNCTION_NODES)}
+        if (new := own.get("__new__")) is not None:
+            bare = len(new.posonlyargs + new.args) == 1 and not (new.vararg or new.kwarg or new.kwonlyargs)
+            # With no `__init__` to list either, nothing can differ.
+            return not (bare and "__init__" not in own and not cls.node.bases)
+        if "__init__" in own or (self._dataclass_params(cls) is not None and self._generates_init(cls) is not False):
             return False
         for base in cls.node.bases:
             for target in _distinct(self._targets(cls.module, base, base, depth=0)):

@@ -1584,8 +1584,13 @@ READ_ELSEWHERE = {
         "class Meta(type):\n    def __call__(cls, *args):\n        return super().__call__()\n"
         "class Base(metaclass=Meta):\n    pass\nclass K(Base):\n    pass\n"
     ),
+    "a __new__ under a dataclass that generates no __init__": (
+        "from dataclasses import dataclass\nclass Base:\n    def __new__(cls, *args):\n"
+        "        return super().__new__(cls)\n@dataclass(init=False)\nclass K(Base):\n    pass\n"
+    ),
 }
 READ_FROM_INIT = {
+    "a __new__ that takes only its class": "class K:\n    def __new__(cls):\n        return super().__new__(cls)\n",
     "its own __init__ before an inherited __new__": (
         "class Base:\n    def __new__(cls, *args):\n        return super().__new__(cls)\n"
         "class K(Base):\n    def __init__(self):\n        pass\n"
