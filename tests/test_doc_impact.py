@@ -2741,6 +2741,41 @@ def test_a_like_name_is_no_proof_where_the_content_does_not_all_fit(
     assert "renamed to" not in out, out
 
 
+@pytest.mark.parametrize("state", ["staged", "not staged", "committed"])
+def test_a_repo_root_below_the_top_of_the_git_repository(
+    repo: Path, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    root = repo / "svc"
+    _put(root, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    _put(root, "app/rules.py", "def helper():\n    return 1\n")
+    _put(root, "app/core.py", "def load(a):\n    return a\n\n\ndef drop():\n    return 2\n")
+    _put(root, "docs/a.md", "See `app/rules.py`. Call `load` and `drop`.\n\n[core](../app/core.py)\n")
+    _put(root, "docs/guide.md", "Read [setup](setup.md).\n")
+    _put(root, "docs/setup.md", "# Setup\n")
+    _commit(repo)
+    _git(repo, "mv", "svc/app/rules.py", "svc/app/limits.py")
+    _put(root, "app/core.py", "def load(a, b):\n    return a\n")
+    (root / "docs/deep").mkdir()
+    _git(repo, "mv", "svc/docs/guide.md", "svc/docs/deep/guide.md")
+    if state == "committed":
+        _commit(repo)
+    else:
+        _git(repo, "add", "-A")
+    if state == "not staged":
+        _git(repo, "reset", "-q")
+    base = ["--base", "HEAD~1"] if state == "committed" else []
+
+    code = cli.main(["doc-impact", "--repo-root", str(root), "--fail-on-broken", *base])
+    out, err = capsys.readouterr()
+
+    assert code == 1, out + err
+    assert "could not be read" not in err, err
+    assert "app/rules.py was renamed to app/limits.py" in out, out
+    assert "`drop`" in out, out
+    assert "changed: `load`" in out, out
+    assert "docs/deep/guide.md was moved from docs/guide.md" in out, out
+
+
 @pytest.mark.parametrize(
     ("edited", "fix"),
     [

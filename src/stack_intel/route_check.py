@@ -382,10 +382,9 @@ def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
     assert backend is not None
     capture = backend.capture.file if backend.capture is not None else None
     extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
-    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip()
-    paths = [change.path.removeprefix(prefix) for change in changes]
-    touched = frozenset((change.old_path or change.path).removeprefix(prefix) for change in changes)
-    added = tuple(c.path.removeprefix(prefix) for c in changes if c.status in ("A", "R"))
+    paths = [change.path for change in changes]
+    touched = frozenset(change.old_path or change.path for change in changes)
+    added = tuple(c.path for c in changes if c.status in ("A", "R"))
     roots = [posixpath.normpath(backend.source_dir), *_frontend_roots(config)]
     submodules = _overlapping(_gitlinks(repo_root, base) & {*paths, *touched}, roots)
     moved = any(change.status in ("D", "R") for change in changes)
@@ -695,17 +694,12 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
         or path in extras
         or (path.endswith(PY_SUFFIXES) and (source == "." or path.startswith(f"{source}/")))
     ]
-    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip()
-    contents = git_history.blob_contents(repo_root, base, [prefix + path for path in wanted])
+    contents = git_history.blob_contents(repo_root, base, wanted)
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
         root = Path(scratch).resolve()
-        written = [
-            path.removeprefix(prefix)
-            for path, data in contents.items()
-            if write_inside(root, path.removeprefix(prefix), data) is not None
-        ]
+        written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
         stdin = "".join(f"{path}\0" for path in written).encode("utf-8", "surrogateescape")
         if (
             git_history.run_git(root, "init", "-q") is None
