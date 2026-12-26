@@ -4872,3 +4872,34 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
         "## Use\n\n`GET /nope`\n\n# Next\n\n```sh\ncurl https://api.example.org/v1/x\n```\n\n`POST /v1/x`\n"
     )
     assert route_statuses(build(tmp_path, {"docs/a.md": docs})) == {"GET /nope": "missing", "POST /v1/x": "not_checked"}
+
+
+@pytest.mark.parametrize(
+    ("doc", "href", "status"),
+    [
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "ok", id="skill"),
+        pytest.param("plug/skills/s/SKILL.md", "$CLAUDE_SKILL_DIR/pipeline.md#steps", "ok", id="unbraced-anchor"),
+        pytest.param("plug/skills/s/references/r.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "ok", id="deeper-file"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin"),
+        pytest.param("plug/commands/c.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin-command"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/gone.md", "missing", id="skill-gone"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/gone.sh", "missing", id="plugin-gone"),
+        pytest.param(
+            "plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md#gone", "anchor_missing", id="anchor-gone"
+        ),
+        pytest.param("docs/a.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "not_checked", id="no-skill-above"),
+        pytest.param("docs/a.md", "${CLAUDE_PLUGIN_ROOT}/x.sh", "not_checked", id="no-plugin-above"),
+        pytest.param("plug/skills/s/SKILL.md", "$CLAUDE_SKILL_DIRS/pipeline.md", "missing", id="other-variable"),
+    ],
+)
+def test_a_link_through_a_folder_the_agent_fills_in(tmp_path: Path, doc: str, href: str, status: str) -> None:
+    files = {
+        "plug/.claude-plugin/plugin.json": '{"name": "plug"}\n',
+        "plug/scripts/x.sh": "true\n",
+        "plug/skills/s/SKILL.md": "# S\n",
+        "plug/skills/s/pipeline.md": "# Steps\n",
+        "docs/a.md": "# A\n",
+    }
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
+    report = build(tmp_path, files | {doc: f"[x]({href})\n"}, cfg=config)
+    assert [r.status for r in report.references() if r.kind == "link"] == [status]

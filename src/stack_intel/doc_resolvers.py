@@ -173,6 +173,9 @@ _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 # A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
 # A bracket holds no `[`, so a run of `[` is scanned once, not once per bracket.
 _OTHER_USER_HOME_RE = re.compile(r"~[A-Za-z_][A-Za-z0-9_.-]*/")
+# The folders an agent fills into a link, and the file that marks each one.
+_AGENT_FOLDER = re.compile(r"\A\$(\{)?(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)(?(1)\}|(?![A-Za-z0-9_]))")
+_FOLDER_MARKERS = {"CLAUDE_SKILL_DIR": "SKILL.md", "CLAUDE_PLUGIN_ROOT": ".claude-plugin/plugin.json"}
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
@@ -834,8 +837,23 @@ class LinkResolver:
         """The repository path a link reaches; ``""`` is the repository root
         (``/``, or ``../`` from a top-level directory), None when it escapes.
         """
-        joined = posixpath.join("" if path_part.startswith("/") else posixpath.dirname(doc), path_part.lstrip("/"))
-        return _repo_path(joined)
+        if (variable := _AGENT_FOLDER.match(path_part)) is None:
+            base = "" if path_part.startswith("/") else posixpath.dirname(doc)
+        else:
+            found = self._marked_folder(doc, _FOLDER_MARKERS[variable[2]])
+            if found is None:
+                return None
+            base, path_part = found, path_part[variable.end() :]
+        return _repo_path(posixpath.join(base, path_part.lstrip("/")))
+
+    def _marked_folder(self, doc: str, marker: str) -> str | None:
+        """The nearest folder of ``doc`` that holds ``marker``."""
+        folder = posixpath.dirname(doc)
+        while posixpath.join(folder, marker) not in self.ctx.repo.files:
+            if not folder:
+                return None
+            folder = posixpath.dirname(folder)
+        return folder
 
     def _is_dir(self, target: str) -> bool:
         return target == "" or target in self.ctx.repo.dirs
@@ -873,6 +891,9 @@ class LinkResolver:
             draft.target = doc
             return self.anchor(draft, doc, fragment, plain=_is_plain_view(raw_path)) if has_fragment else draft
         target = self._resolve_href(doc, path_part)
+        if target is None and _AGENT_FOLDER.match(path_part):
+            why = "a folder the agent fills in, which could not be told from the files here"
+            return draft.set("not_checked", why, checked=False)
         if target is None:
             # GitHub resolves a README's links against /<owner>/<repo>/blob/<branch>/, so a climb above
             # the root reaches the repository's own pages (`../../actions`, `../../issues`).
