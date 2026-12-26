@@ -964,6 +964,9 @@ def _link_ignored(repo_top: Path, prefix: str, top: Path) -> str | None:
         if not path or path.startswith(f"{prefix}/") or "node_modules" in path.split("/"):
             continue
         link = top / path
+        # git lists a folder of ignored files and then what is in it, which the folder's link already holds.
+        if not link.parent.resolve().is_relative_to(top):
+            continue
         with suppress(OSError):
             link.parent.mkdir(parents=True, exist_ok=True)
         if link.parent.is_dir() and not link.exists():
