@@ -3883,3 +3883,16 @@ def test_a_deleted_script_does_not_bring_back_the_rows_for_the_branch(repo: Path
     _, out, _ = run()
 
     assert not any("docs/api.md:3:" in line for line in _lines(out)), out
+
+
+def test_a_main_that_left_the_file_its_line_names_is_listed(repo: Path, run: Run) -> None:
+    _put(repo, "app/cli.py", "def main(argv):\n    return argv\n")
+    _put(repo, "app/run.py", "VALUE = 1\n")
+    _put(repo, "docs/api.md", "# CLI\n\nThe `main` function in `app/cli.py` starts it.\n")
+    _commit(repo)
+    _put(repo, "app/cli.py", "VALUE = 2\n")
+    _put(repo, "app/run.py", "def main(argv, env=None):\n    return argv\n")
+
+    _, out, _ = run()
+
+    assert any("docs/api.md:3: changed: `main`" in line for line in _lines(out)), out

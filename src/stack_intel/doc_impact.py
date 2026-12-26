@@ -1805,24 +1805,15 @@ class _Classifier:
         return frozenset(d.key for definitions in self.delta.base.values() for d in definitions)
 
     @functools.cached_property
-    def _left_a_file(self) -> frozenset[str]:
-        """Names of a definition that a compared file no longer has."""
+    def _left_a_file(self) -> Mapping[str, Sequence[str]]:
+        """Each name with a definition that a compared file no longer has, and those files."""
         # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
-        out: set[str] = set()
+        out: dict[str, list[str]] = {}
         for file, definitions in self.delta.base.items():
             kept = {d.key for d in self.delta.head.get(file, ())}
-            out.update(d.name for d in definitions if d.key not in kept)
-        return frozenset(out)
-
-    @functools.cached_property
-    def _left_the_application(self) -> frozenset[str]:
-        """``_left_a_file``, of the files outside dot directories alone."""
-        out: set[str] = set()
-        for file, definitions in self.delta.base.items():
-            if not in_dot_dir(file):
-                kept = {d.key for d in self.delta.head.get(file, ())}
-                out.update(d.name for d in definitions if d.key not in kept)
-        return frozenset(out)
+            for name in {d.name for d in definitions if d.key not in kept}:
+                out.setdefault(name, []).append(file)
+        return out
 
     @functools.cached_property
     def _base_at(self) -> Mapping[_At, Sequence[Definition]]:
@@ -1849,10 +1840,12 @@ class _Classifier:
         hidden = in_dot_dir(file)
         if not hidden and ref.text != "main":
             return False
-        if posixpath.basename(file) in (self._line_of(ref.doc, ref.line) or ""):
+        left = self._left_a_file.get(ref.text, ())
+        line = self._line_of(ref.doc, ref.line) or ""
+        if any(posixpath.basename(path) in line for path in (file, *left)):
             return False
         # One of that name that left application code may be what a line about a tool's word meant.
-        return not (hidden and ref.text in self._left_the_application)
+        return ref.text == "main" or not any(not in_dot_dir(path) for path in left)
 
     def _meant_an_older(self, ref: Reference, name: str) -> bool:
         """Whether the mention already meant a definition that is still there, so a new one of its name is
