@@ -36,6 +36,7 @@ _NAMED = {
     "one-word-own-line": ("run.py", '    "demo:app",'),
     "one-word-variable": ("run.sh", "APP_MODULE=demo:app"),
     "one-word-factory": ("launch.json", '"args": ["demo:create_app", "--factory"]'),
+    "after-chown": ("run.sh", "chown -R demo:app /srv && uvicorn demo:app"),
 }
 _NOT_NAMED = {
     "comment": ("run.sh", "# uvicorn pkg.demo:app"),
@@ -60,6 +61,11 @@ _NOT_NAMED = {
     "quoted-tag": ("deploy.sh", 'IMAGE="demo:latest"'),
     "server-then-tag": ("run.sh", "pip install uvicorn && docker build -t demo:dev ."),
     "git-main": ("run.sh", "git fetch origin demo:main"),
+    "chown": ("Dockerfile", "RUN chown -R demo:app /srv"),
+    "copy-chown": ("Dockerfile", "COPY --chown=demo:app . /srv"),
+    "user": ("Dockerfile", "USER demo:app"),
+    "compose-user": ("compose.yaml", '    user: "demo:app"'),
+    "gosu": ("run.sh", "exec gosu demo:app ./serve"),
     "braces": ("run.py", 'url = f"{base}/demo.py"'),
     "placeholder": ("README.md", "python <name>/demo.py"),
     "test-file": ("tests/run.sh", "uvicorn pkg.demo:app"),

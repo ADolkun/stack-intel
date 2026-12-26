@@ -28,6 +28,8 @@ _RUNS_ITSELF = re.compile(r"\buvicorn\.run\(")
 _PATH = re.compile(r"(?<![\w./~$@+\\{}<>-])[\w./~$@+\\{}<>-]*\.py(?![\w-]|\.\w)")
 # `main:main` is also what git pushes.
 _GIT = re.compile(r"\bgit\b")
+# `app:app` is also a user and group, the usual owner of a container's files.
+_ACCOUNT = re.compile(r"""(?:\b(?:chown|gosu|su-exec)(?:[\s"',]+-\S+)*|\bUSER|--chown|--user|\buser:)[\s"',=]*$""")
 # One word after `-m`, as in `pytest -m api`, is a module only for a Python that runs it.
 _PYTHON = r"""(?:\bpython[\d.]*|\buv[\s"',]+run)(?:[\s"',]+-[A-Za-ln-z]+)*[\s"',]+"""
 _MODULE_START = r"(?<![\w./-])"
@@ -77,7 +79,11 @@ class _App:
                 kind = found.lastgroup or ""
                 if kind == "attribute":
                     name = found["word"]
-                    if found["attribute"] not in self.launchable or _GIT.search(line):
+                    if (
+                        found["attribute"] not in self.launchable
+                        or _GIT.search(line)
+                        or _ACCOUNT.search(line, 0, found.start())
+                    ):
                         continue
                 else:
                     name = found[kind]
