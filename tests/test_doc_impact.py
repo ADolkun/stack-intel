@@ -703,6 +703,24 @@ def test_a_route_that_is_only_a_parameter_on_a_prefixed_router_is_connected_to_i
     assert broken == ([] if line is None else [f"1: {line}"]), out
 
 
+@pytest.mark.parametrize(
+    ("path", "mention"),
+    [
+        pytest.param("/{id}", "PATCH /api/places/{id}", id="configured-prefix"),
+        pytest.param("", "PATCH /places", id="router-root"),
+    ],
+)
+def test_a_removed_route_of_a_prefixed_router_is_found_however_the_doc_reaches_it(
+    repo: Path, run: Run, path: str, mention: str
+) -> None:
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + UNNAMED.replace("/{id}", path) + UNNAMED_TAIL)
+    _put(repo, "docs/places.md", f"`{mention}` updates a place.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + UNNAMED_TAIL)
+    _, out, _ = run()
+    assert any(line.startswith("docs/places.md:1: broken: ") for line in _lines(out)), out
+
+
 def test_a_tail_mention_is_not_the_route_of_an_edited_parameter_only_handler(repo: Path, run: Run) -> None:
     orders = '\n\n@app.get("/orders")\ndef orders():\n    return []\n\n\n@app.get("/v2/orders")\ndef more():\n    return []\n'
     route = '@router.get("/{id}")\ndef get_place(id: str):\n    return id\n'

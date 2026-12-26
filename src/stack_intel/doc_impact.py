@@ -1432,16 +1432,21 @@ class _Classifier:
             match_segments,
             mention_segments,
             methods_compatible,
+            route_path_variants,
             route_tail,
         )
 
         if ref.kind != "route" or ref.route is None or route_tail(ref.route[1]) is not None:
             return None
         method, path = ref.route
-        mention = mention_segments(path)
+        # A path served as written, with another method, is read as written: no configured prefix is tried.
+        prefixes = self.result.report.config.route_prefixes
+        variants = [path] if ref.status != "missing" else route_path_variants(path, prefixes)
+        mentions = [mention_segments(variant) for variant in variants]
         for served_method, served_path in self.analysis.unnamed_served(self.delta):
-            if methods_compatible(method, served_method) and (
-                match_segments(mention, backend_route_segments(served_path)) == "exact"
+            segments = backend_route_segments(served_path)
+            if methods_compatible(method, served_method) and any(
+                match_segments(mention, segments) == "exact" for mention in mentions
             ):
                 cause = f"the route {served_method} {served_path} was removed"
                 return self._make(ref, "broken", cause, ref.fix)
