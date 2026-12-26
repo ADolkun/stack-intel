@@ -1445,6 +1445,40 @@ def test_javascript_platform_names_are_never_missing(tmp_path: Path, span: str, 
         assert symbol.detail.startswith("a JavaScript, Web or Node.js global")
 
 
+@pytest.mark.parametrize(
+    ("span", "status"),
+    [
+        ("HTMLParser", "unresolved"),
+        ("ThreadPoolExecutor", "unresolved"),
+        ("asyncio.TaskGroup", "unresolved"),
+        ("IntersectionObserver", "unresolved"),
+        ("GoneParser", "missing"),
+        ("logging.HTMLParser", "missing"),
+        ("GoneWidget.HTMLParser", "missing"),
+        ("<IntersectionObserver />", "missing"),
+    ],
+)
+def test_platform_classes_of_two_words_are_never_missing(tmp_path: Path, span: str, status: str) -> None:
+    assert one(build(tmp_path, {"docs/a.md": f"`{span}`\n"}), "symbol").status == status
+
+
+@pytest.mark.parametrize(
+    ("files", "span"),
+    [
+        ({"frontend/lib/a.ts": "export const a = 1;\n"}, "HTMLParser"),
+        ({"backend/app.py": APP_PY}, "IntersectionObserver"),
+    ],
+)
+def test_platform_classes_count_only_where_the_repository_has_the_language(
+    tmp_path: Path, files: dict[str, str], span: str
+) -> None:
+    repo = make_repo(tmp_path / "repo", {**files, "docs/a.md": f"`{span}`\n"})
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, UNMOUNTED, [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
+    assert _symbol_results(report) == [(span, "missing", NO_DEFINITION)]
+
+
 def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo", {"backend/app.py": APP_PY, "docs/a.md": "`BigInt`\n"})
     report = DocIndex(repo.repo_root).report(
@@ -4872,3 +4906,89 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
         "## Use\n\n`GET /nope`\n\n# Next\n\n```sh\ncurl https://api.example.org/v1/x\n```\n\n`POST /v1/x`\n"
     )
     assert route_statuses(build(tmp_path, {"docs/a.md": docs})) == {"GET /nope": "missing", "POST /v1/x": "not_checked"}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "gone"),
+    [
+        ("The old `POST /api/members` is gone; listing is unchanged.", 1),
+        ("`POST /api/members` was removed.", 1),
+        ("`POST /api/members` no longer exists.", 1),
+        ("`POST /api/members` does not exist.", 1),
+        ("We removed the old `POST /api/members` endpoint.", 1),
+        ("There is no `POST /api/members`.", 1),
+        ("The old POST /api/members is gone.", 0),
+        ("`POST /api/members` removed in v2.", 1),
+        ("`POST /api/members` endpoint was removed.", 1),
+        ("The `POST /api/members` route no longer exists.", 1),
+        ("There is no longer a `POST /api/members` endpoint.", 1),
+        ("`POST /api/members` was renamed to `POST /api/invites`.", 1),
+        ("`POST /api/members` isn’t served.", 1),
+        ("- `POST /api/members` has been removed.", 1),
+        ("The DELETE `/articles/{id}/nope` endpoint was removed.", 1),
+        ("The old `POST /articles/{id}` is gone.", 1),
+        ("`POST /api/members` adds a member.", 0),
+        ("`POST /api/members` no longer requires a token.", 0),
+        ("`POST /api/members` does not require a token.", 0),
+        ("`POST /api/members` removed members are kept for a day.", 0),
+        ("The token is gone after `POST /api/members`.", 0),
+        ("Removed: nothing. Call `POST /api/members`.", 0),
+        ("Without a token `POST /api/members` answers 401.", 0),
+        ("To remove a member, call DELETE `/articles/{id}/nope`.", 0),
+        ("**DELETE** `/articles/{id}/nope` removes a member.", 0),
+        ("- DELETE `/articles/{id}/nope`", 0),
+        ("### DELETE `/articles/{id}/nope`", 0),
+        ("Delete `/articles/{id}/nope` to remove a member.", 0),
+        ("`POST /api/members` is not available to guests.", 0),
+        ("`POST /api/members` is not available in the sandbox.", 0),
+        ("`POST /api/members` is not available and answers 403 for guests.", 0),
+        ("`POST /api/members` is not available in version 1 clients.", 0),
+        ("`POST /api/members` is no longer available without a token.", 0),
+        ("`POST /api/members` is not served over plain HTTP.", 0),
+        ("`POST /api/members` is removed from the cache after a minute.", 0),
+        ("`POST /api/members` was renamed from `POST /api/old`.", 0),
+        ("There is no `POST /api/members` rate limit.", 0),
+        ("We removed the `POST /api/members` token parameter.", 0),
+        ("Remove the `POST /api/members` cache entry first.", 0),
+        ("The rate limit on `POST /api/members` was removed.", 0),
+        ("The token check for POST /api/members was removed in v2.", 0),
+        ("The `role` field of `POST /api/members` was removed.", 0),
+        ("The cache in front of `POST /api/members` is gone.", 0),
+        ("The member created with `POST /api/members` is deleted.", 0),
+        ("After `POST /api/members`, `member.avatar` is gone.", 0),
+        ("On `POST /api/members`, `member.avatar` is deleted.", 0),
+        ("We kept `POST /api/members` and `POST /api/old` was removed.", 0),
+        ("If `POST /api/members` is not available, the client uses its cache.", 0),
+        ("When `POST /api/members` does not exist, the client falls back.", 0),
+        ("If `POST /api/members` does not exist, the client falls back.", 0),
+        ("- Deleted: `POST /api/members`", 0),
+        ("- Restore deleted: `POST /api/members`", 0),
+        ("To get a member removed: `POST /api/members`.", 0),
+        ("There is no POST /api/members/bulk. Send POST /api/members for each member.", 0),
+        ("There is no POST /api/members. Send POST /api/members for each member.", 0),
+        ("The rate limit on\nPOST /api/members was removed.", 0),
+        ("The client falls back to its cache if\nGET /api/nope is not available.", 0),
+        ("The cache in front of the\nPOST /api/members endpoint is gone.", 0),
+        ("- The rate limit on\n  POST /api/members was removed.", 0),
+        ("The rate limit on\n`POST /api/members` was removed.", 0),
+        ("The limit `x` POST /api/members was removed.", 0),
+        ("`POST /api/members` is not available in v1.", 0),
+        ("`POST /api/members` does not exist in v1 clients.", 0),
+        ("`POST /api/members` was removed in v2 clients only.", 0),
+    ],
+)
+def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, markdown: str, gone: int) -> None:
+    found = [r for r in build(tmp_path, {"docs/a.md": f"{markdown}\n"}).references() if r.kind == "route"]
+    assert {r.status for r in found} <= {"missing", "method_differs", "not_checked"}, found
+    assert sum(r.detail == "the sentence says the route is gone" for r in found) == gone, found
+
+
+@pytest.mark.parametrize("ignore", ["", "*~\n"])
+def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Path, ignore: str) -> None:
+    files = {".gitignore": ignore, "docs/a.md": "[the plan](~/plans/tidy.md)\n"}
+    found = one(build(tmp_path, files), "link")
+    assert (found.status, found.detail) == (
+        "missing",
+        "a ~/ link points outside the repository; GitHub reads this one as docs/~/plans/tidy.md",
+    )
+    assert found.fix == "write the path as a code span, or link a file of the repository by a relative path"

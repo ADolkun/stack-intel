@@ -384,13 +384,14 @@ def parse_route_text(text: str) -> tuple[str | None, str] | None:
 class RouteMention:
     """``text`` is the mention as written (method word kept), ``method`` canonical.
     ``gated``: the path must start under a route root to be checked, as a bare
-    ``/path`` must (R2).
+    ``/path`` must (R2). ``gone``: its sentence says the route is not there.
     """
 
     text: str
     method: str | None
     path: str
     gated: bool = False
+    gone: bool = False
 
 
 def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention]:

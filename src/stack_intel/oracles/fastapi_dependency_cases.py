@@ -1391,4 +1391,139 @@ INEXACT_DEPENDENCIES: dict[str, frozenset[str]] = {
     "d05": frozenset({"opaque_decorator"}),
     "d08": frozenset({"opaque_decorator"}),
     "d28": frozenset({"shared_dependency_id"}),
+    "d31": frozenset({"unresolved_dependency"}),
 }
+
+
+# d31_class_signature: FastAPI reads a metaclass's __call__ or __new__ first, which the analyzer only reports.
+DEPENDENCY_CASES["d31"] = _case(
+    "d31",
+    {
+        "main.py": """
+            from dataclasses import dataclass
+            from fastapi import Depends, FastAPI
+            from APP_PKG.deps import get_db, get_user, verify_key
+            app = FastAPI()
+
+            class Meta(type):
+                def __call__(cls, user=Depends(get_user)):
+                    return super().__call__()
+
+            class Service(metaclass=Meta):
+                def __init__(self, db=Depends(get_db)):
+                    self.db = db
+
+            class Sub(Service):
+                pass
+
+            class Built:
+                def __new__(cls, user=Depends(get_user)):
+                    return super().__new__(cls)
+
+                def __init__(self, user=None, db=Depends(get_db)):
+                    self.db = db
+
+            class Inherits(Built):
+                pass
+
+            @dataclass
+            class Record:
+                db: str = Depends(get_db)
+
+                def __new__(cls, key=Depends(verify_key)):
+                    return super().__new__(cls)
+
+            @app.get("/meta")
+            def meta(service: Service = Depends(Service)):
+                return None
+
+            @app.get("/sub")
+            def sub(service: Sub = Depends(Sub)):
+                return None
+
+            @app.get("/new")
+            def new(built: Built = Depends(Built)):
+                return None
+
+            @app.get("/inherits")
+            def inherits(built: Inherits = Depends(Inherits)):
+                return None
+
+            @app.get("/record")
+            def record(found: Record = Depends(Record)):
+                return None
+            """,
+    },
+    allow=frozenset({"unresolved_dependency"}),
+)
+
+
+# d32_generic_base: a base written with its type arguments is still the class.
+DEPENDENCY_CASES["d32"] = _case(
+    "d32",
+    {
+        "main.py": """
+            from dataclasses import dataclass
+            from typing import Generic, NamedTuple, TypeVar
+            from fastapi import Depends, FastAPI
+            from APP_PKG.deps import get_db, get_user
+            app = FastAPI()
+            T = TypeVar("T")
+
+            class Repo(Generic[T]):
+                def __init__(self, db=Depends(get_db)):
+                    self.db = db
+
+            class UserRepo(Repo[int]):
+                pass
+
+            @dataclass
+            class Record(Generic[T]):
+                user: str = Depends(get_user)
+
+            @dataclass
+            class UserRecord(Record[int]):
+                db: str = Depends(get_db)
+
+            class Row(NamedTuple):
+                db: str = Depends(get_db)
+
+            class SubRow(Row):
+                pass
+
+            class Base:
+                def __init__(self, user=Depends(get_user)):
+                    self.user = user
+
+            class Mixin(Base, Generic[T]):
+                pass
+
+            class Concrete(Base):
+                def __init__(self, db=Depends(get_db)):
+                    self.db = db
+
+            class Service(Mixin[int], Concrete):
+                pass
+
+            @app.get("/row")
+            def row(found: Row = Depends(Row)):
+                return None
+
+            @app.get("/subrow")
+            def subrow(found: SubRow = Depends(SubRow)):
+                return None
+
+            @app.get("/diamond")
+            def diamond(found: Service = Depends(Service)):
+                return None
+
+            @app.get("/repo")
+            def repo(found: UserRepo = Depends(UserRepo)):
+                return None
+
+            @app.get("/record")
+            def record(found: UserRecord = Depends(UserRecord)):
+                return None
+            """,
+    },
+)
