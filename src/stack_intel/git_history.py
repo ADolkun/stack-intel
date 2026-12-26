@@ -1583,6 +1583,8 @@ class FileChange(NamedTuple):
     (``old_path`` is where it was). ``similarity`` is git's percentage for a
     rename; ``untracked``: the new path is not in the index. ``unpaired``: an untracked
     new file that may be a moved file whose pairing was skipped (too many candidates).
+    ``chance``: a rename whose pair git may have chosen by chance, so its old content is this one's but its
+    old path need not be (``flag_chance_renames``).
     """
 
     status: Literal["A", "M", "D", "R"]
@@ -1591,6 +1593,7 @@ class FileChange(NamedTuple):
     similarity: int = 100
     untracked: bool = False
     unpaired: bool = False
+    chance: bool = False
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -1800,15 +1803,13 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
     return sorted(changes, key=lambda change: change.path)
 
 
-def split_chance_renames(
+def flag_chance_renames(
     repo_root: Path, scope: Scope, changes: Sequence[FileChange], *, budget: Budget | None = None
 ) -> list[FileChange]:
-    """``changes``, with each rename that may have been chosen by chance given back as a deletion and an
-    addition: another removed or added file holds the same content, the files are empty, or git does not say
-    what one of them holds.
+    """``changes``, with ``chance`` set on each rename that may have been chosen by chance: another removed or
+    added file holds the same content, the files are empty, or git does not say what one of them holds.
     """
-    renames = [change for change in changes if change.status == "R" and change.old_path]
-    if not renames or scope.base is None:
+    if scope.base is None or not any(change.status == "R" for change in changes):
         return list(changes)
     removed = [change.old_path or change.path for change in changes if change.status in ("D", "R")]
     added = [change.path for change in changes if change.status in ("A", "R")]
@@ -1816,7 +1817,12 @@ def split_chance_renames(
     before = _index_ids(repo_root, budget) if scope.kind == "unstaged" else _tree_ids(repo_root, scope.base, budget)
     after = _index_ids(repo_root, budget)
     if scope.kind != "staged":
-        after.update(_work_tree_ids(repo_root, added, len(next(iter(before.values()), "")), budget))
+        dirty = _dirty_paths(repo_root, budget)
+        read = [path for path in added if path not in after or path in dirty]
+        length = len(next(iter(before.values()), ""))
+        for path in read:
+            after.pop(path, None)
+        after.update(_work_tree_ids(repo_root, read, length, budget))
     olds = Counter(before[path] for path in removed if path in before)
     news = Counter(after[path] for path in added if path in after)
 
@@ -1826,16 +1832,15 @@ def split_chance_renames(
             return True
         return change.similarity == IDENTICAL and old == _blob_id(b"", len(old))
 
-    out: list[FileChange] = []
-    for change in changes:
-        if change in renames and by_chance(change):
-            out += [
-                FileChange("D", change.old_path or ""),
-                FileChange("A", change.path, untracked=change.untracked),
-            ]
-        else:
-            out.append(change)
-    return sorted(out, key=lambda change: change.path)
+    return [
+        change._replace(chance=True) if change.status == "R" and by_chance(change) else change for change in changes
+    ]
+
+
+def _dirty_paths(repo_root: Path, budget: Budget | None) -> frozenset[str]:
+    """The paths whose file may differ from the index; git reads none of them to say so."""
+    code, out = git_bytes(repo_root, "diff-files", "--name-only", "-z", budget=budget)
+    return frozenset(_split_paths(out) if code == 0 else ())
 
 
 def _tree_ids(repo_root: Path, rev: str, budget: Budget | None) -> dict[str, str]:
@@ -1867,7 +1872,7 @@ def _work_tree_ids(repo_root: Path, paths: Sequence[str], length: int, budget: B
         try:
             if full.is_symlink():
                 found[path] = _blob_id(os.fsencode(os.readlink(full)), length)  # noqa: PTH115 -- Path rewrites the target
-            elif full.is_file() and "\n" not in path:
+            elif full.is_file() and os.access(full, os.R_OK) and "\n" not in path:
                 files.append(path)
         except OSError:
             continue

@@ -2034,9 +2034,8 @@ def test_the_git_starts_do_not_grow_with_the_changed_files(
 ) -> None:
     pattern, held, change = _KINDS[kind]
     names = [pattern.format(number) for number in range(4)]
-    for number, name in enumerate(names):
-        # Files of the same content, moved together, would be no renames (#485).
-        _put(repo, name, held + f"# {number}\n" if name.endswith(".py") else held)
+    for name in names:
+        _put(repo, name, held)
     _put(repo, "docs/run.md", "".join(f"Run `make -C part{number} lint`.\n" for number in range(4)))
     _commit(repo, "parts")
 
@@ -2221,22 +2220,42 @@ def test_a_sibling_that_was_only_edited_does_not_hide_a_rename(repo: Path, capsy
 
 
 @pytest.mark.parametrize("staged", [True, False], ids=["staged", "not staged"])
-def test_a_doc_with_a_twin_gets_no_link_fix_from_the_other_folder(repo: Path, run: Run, *, staged: bool) -> None:
+def test_a_doc_with_a_twin_is_still_broken_and_gets_no_path_of_the_other(repo: Path, run: Run, *, staged: bool) -> None:
     for package in ("p", "q"):
-        _put(repo, f"app/{package}/README.md", "See [setup](setup.md).\n")
-        _put(repo, f"app/{package}/setup.md", f"# {package}\n")
+        _put(repo, f"pkg/{package}/AGENTS.md", "See [style](../../STYLE.md).\n")
+        _put(repo, f"pkg/{package}/{package}.py", f"def {package}():\n    return 1\n")
+    _put(repo, "STYLE.md", "# Style\n")
     _commit(repo)
-    (repo / "docs").mkdir(exist_ok=True)
-    _git(repo, "mv", "app/p/README.md", "docs/z.md")
-    _git(repo, "mv", "app/q/README.md", "docs/y.md")
+    (repo / "libs/py").mkdir(parents=True)
+    for package in ("p", "q"):
+        _git(repo, "mv", f"pkg/{package}", f"libs/py/{package}")
+    if not staged:
+        _git(repo, "reset", "-q")
+
+    code, out, err = run("--fail-on-broken")
+
+    assert code == 1, err
+    assert "libs/py/p/AGENTS.md:1: broken:" in out, out
+    assert "libs/py/q/AGENTS.md:1: broken:" in out, out
+    assert "moved from" not in out, out
+    assert "point the link at" not in out, out
+
+
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "not staged"])
+def test_moved_twins_change_no_definition(repo: Path, run: Run, *, staged: bool) -> None:
+    for package in ("p", "q"):
+        _put(repo, f"fn/{package}/util.py", "def helper(a):\n    return a\n")
+    _put(repo, "docs/fn.md", "Call `helper`.\n")
+    _commit(repo)
+    (repo / "src").mkdir(exist_ok=True)
+    _git(repo, "mv", "fn", "src/fn")
     if not staged:
         _git(repo, "reset", "-q")
 
     code, out, err = run()
 
     assert code == 0, err
-    assert "docs/y.md" in out, out
-    assert "point the link at" not in out, out
+    assert "changed: `helper`" not in out, out
 
 
 @pytest.mark.parametrize(
