@@ -27,6 +27,7 @@ import re
 import shlex
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from typing import cast
 
 from stack_intel import agent_json, json_splice, launcher, template_snapshots, wiring_git
 from stack_intel.agent_card import CARD_SUBAGENT
@@ -609,6 +610,21 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
         )
 
 
+def _by_hand_note(setup: Setup, at: Launcher, file: _McpFile, name: str, server: object) -> None:
+    """For an entry in a file ``init`` does not edit, which starts the server an earlier way."""
+    current = _at_root(setup, TEMPLATES[file.kind](at))
+    if template_state(file.kind, server, current) != "earlier" and not _holds_launcher(server):
+        return
+    args = cast("dict[str, object]", current)["args"]
+    setup.notes.append(
+        Item(
+            f"{file.rel}: init does not edit a file with comments or trailing commas. In server {name!r}, "
+            'set "args" to:',
+            block=(json.dumps(args),),
+        )
+    )
+
+
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> list[Change]:
     before = setup.text(file.rel)
     data = _parsed(before)
@@ -639,14 +655,8 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
     own = [name for name, server in servers.items() if _inits_server(server)]
     for name in own:
         _update(setup, edit, at, (*path, name), file.kind, f"server {name!r}")
-        if json_splice.at(edit.text, (*path, name)) is None and not _starts_script(servers[name]):
-            setup.notes.append(
-                Item(
-                    f"{file.rel}: server {name!r} holds its whole program in the entry, and init does not edit a "
-                    "file with comments or trailing commas. Replace the entry with:",
-                    block=(json.dumps(_at_root(setup, TEMPLATES[file.kind](at))),),
-                )
-            )
+        if json_splice.at(edit.text, (*path, name)) is None:
+            _by_hand_note(setup, at, file, name, servers[name])
     foreign = [name for name, server in servers.items() if name not in own and _runs_stack_intel(name, server)]
     for name in foreign:
         setup.notes.append(
@@ -708,22 +718,25 @@ class McpPiece:
             return any(_runs_stack_intel(name, server) for name, server in servers.items())
 
         claude = planned.get(agent_json.CLAUDE_MCP, setup.text(agent_json.CLAUDE_MCP))
-        # A run that prints the entry, for a person to add, needs the script it starts as much as one that writes it.
+        copilot = planned.get(_COPILOT.rel, setup.text(_COPILOT.rel))
+        unread = claude is None and _servers_unloaded(_parsed(copilot))
+        bare = _bare(_parsed(claude))
+        # A run that prints the entry, for a person to add, needs the script it starts as much as one that writes
+        # it, and so does a later run beside an entry it may tell someone to change.
         if (
             adding
-            or _bare(_parsed(claude))
+            or unread
+            or bare
             or any(
-                _starts_script(server)
+                _inits_server(server)
                 for file in MCP_FILES
                 for server in _servers(planned.get(file.rel, setup.text(file.rel)), file).values()
             )
         ):
             changes.append(_script_change(setup, at))
-        if _bare(_parsed(claude)):
+        if bare:
             _bare_claude(setup, at, claude)
             return changes
-        copilot = planned.get(_COPILOT.rel, setup.text(_COPILOT.rel))
-        unread = claude is None and _servers_unloaded(_parsed(copilot))
         if (adding or unread) and copilot is not None and not holds(MCP_FILES[0]):
             in_copilot = not unread and holds(_COPILOT)
             setup.next_steps.append(

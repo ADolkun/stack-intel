@@ -1129,7 +1129,28 @@ def test_a_run_that_only_prints_the_entry_writes_the_script_it_starts(
     assert init(top / "sub") == 0
     out = capsys.readouterr().out
     assert "sub/.stack-intel/mcp.sh" in out
-    assert (top / "sub" / wiring_json.MCP_SCRIPT_REL).is_file()
+    script = top / "sub" / wiring_json.MCP_SCRIPT_REL
+    assert script.is_file()
+    # A later run prints it again only where --add asks for the server.
+    script.unlink()
+    assert init(top / "sub", "--add", "mcp") == 0
+    assert script.is_file()
+
+
+@pytest.mark.parametrize("rel", [".github/mcp.json", ".vscode/mcp.json"])
+def test_a_later_run_that_says_to_change_an_entry_by_hand_writes_the_script(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    (repo / ".mcp.json").unlink()
+    (repo / wiring_json.MCP_SCRIPT_REL).unlink()
+    held = {MCP_AT[rel][0]: {"stack-intel": held_entry(rel, "release")}}
+    write(repo / rel, "// ours\n" + json.dumps(held) + "\n")
+    capsys.readouterr()
+    assert init(repo) == 0
+    assert 'set "args" to:' in flat(capsys.readouterr().out)
+    assert (repo / wiring_json.MCP_SCRIPT_REL).is_file()
 
 
 @pytest.fixture
