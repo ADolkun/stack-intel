@@ -7,13 +7,14 @@ from __future__ import annotations
 import ast
 import posixpath
 import re
+import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from stack_intel import git_history, problems
-from stack_intel.code_paths import PY_SUFFIXES, is_test_path
+from stack_intel.code_paths import PY_SUFFIXES, decode_python, is_test_path, parse_python
 
 if TYPE_CHECKING:
     from stack_intel.config import BackendConfig
@@ -24,6 +25,8 @@ _HOLE = re.compile(r"\{[^{}]*\}")
 _ROUTE_DECORATORS = frozenset(
     {"api_route", "delete", "get", "head", "options", "patch", "post", "put", "route", "trace", "websocket"}
 )
+# Only a file that may declare one is parsed.
+_ROUTE_CALL = re.compile(rb"\.(?:%s)\(" % "|".join(sorted(_ROUTE_DECORATORS)).encode())
 
 
 def shape(path: str) -> str:
@@ -100,45 +103,96 @@ def added_text(repo_root: Path, base: str, added: Sequence[str], backend: Backen
     return "\n".join(line for line in lines if not line.lstrip().startswith(("from ", "import ")))
 
 
-def declared_since(repo_root: Path, base: str, modified: Iterable[str]) -> list[str]:
-    """A ``def`` line for each route handler the change newly declares in a Python file it ``modified``,
-    in the package or outside it.
+class Declared(NamedTuple):
+    """A route handler as its decorator declares it: None where the decorator does not say."""
+
+    handler: str
+    method: str | None
+    path: str | None
+
+    def may_be(self, handler: str, method: str, path: str) -> bool:
+        return (
+            self.handler == handler
+            and self.method in (None, method)
+            and (self.path is None or shape(path).rstrip("/").endswith(self.path))
+        )
+
+
+def declared_since(repo_root: Path, base: str, modified: Iterable[str], backend: BackendConfig) -> list[Declared]:
+    """The route handlers the change newly declares in a Python file it ``modified`` outside the package.
+    The analysis reads the package itself, so a handler it moved within is where the analysis says.
     """
-    paths = sorted(path for path in modified if path.endswith(PY_SUFFIXES) and not is_test_path(path))
+    package = posixpath.normpath(backend.source_dir)
+    paths = sorted(
+        path for path in modified if path.endswith(PY_SUFFIXES) and not is_test_path(path) and not within(path, package)
+    )
     before = git_history.blob_contents(repo_root, base, paths)
-    return [
-        f"def {name}("
-        for path in paths
-        for name in sorted(_handlers(text(repo_root / path)) - _handlers(before.get(path, b"")))
-    ]
+    found: list[Declared] = []
+    for path in paths:
+        now = _read_bytes(repo_root / path)
+        if path not in before or not _ROUTE_CALL.search(now):
+            continue
+        had = _declared(before[path])
+        # A base that does not parse says nothing about what is new.
+        if had is not None:
+            found += sorted((_declared(now) or set()) - had, key=repr)
+    return found
 
 
-def _handlers(source: str | bytes) -> set[str]:
+def _read_bytes(path: Path) -> bytes:
     try:
-        tree = ast.parse(source)
-    except SyntaxError, ValueError:
-        return set()
+        return path.read_bytes()
+    except OSError:
+        return b""
+
+
+def _declared(source: bytes) -> set[Declared] | None:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = parse_python(decode_python(source))
+    except SyntaxError, LookupError, ValueError:
+        return None
     return {
-        node.name
+        declared
         for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
         for decorator in node.decorator_list
-        if isinstance(decorator, ast.Call)
-        and isinstance(decorator.func, ast.Attribute)
-        and decorator.func.attr in _ROUTE_DECORATORS
+        if (declared := _declaration(node.name, decorator)) is not None
     }
 
 
+def _declaration(handler: str, decorator: ast.expr) -> Declared | None:
+    if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+        return None
+    verb = decorator.func.attr
+    if verb not in _ROUTE_DECORATORS:
+        return None
+    method = None if verb in ("api_route", "route", "websocket") else verb.upper()
+    given = [*decorator.args[:1], *(k.value for k in decorator.keywords if k.arg == "path")]
+    if not given:
+        return None
+    if not isinstance(given[0], ast.Constant):
+        return Declared(handler, method, None)
+    path = given[0].value
+    if not isinstance(path, str) or not path.startswith("/"):
+        return None
+    # A route at its router's root ends every path, so it says nothing of where this one went.
+    tail = shape(path).rstrip("/")
+    return Declared(handler, method, tail) if tail else None
+
+
 def within_reach(
-    handlers: Iterable[tuple[str, str]],
+    handlers: Iterable[tuple[str, str, str, str]],
     mounted: AbstractSet[tuple[str, str]],
     added: Callable[[], str],
     added_sources: Callable[[], Iterable[str]],
+    declared: Callable[[], Iterable[Declared]],
 ) -> bool:
     """Whether the change may have handed a route to a mount the analysis cannot read: it moved one of
-    the ``(file, handler)`` pairs that served it, or newly names the handler's module.
+    the ``(file, handler, method, path)`` routes that served it, or newly names the handler's module.
     """
-    for file, handler in handlers:
+    for file, handler, method, path in handlers:
         # Still mounted, at another path: a rename, not a move.
         if (file, handler) in mounted:
             continue
@@ -151,5 +205,7 @@ def within_reach(
             return True
         defined = re.compile(rf"^\s*(?:async\s+)?def {re.escape(handler)}\(", re.MULTILINE)
         if any(defined.search(source) for source in added_sources()):
+            return True
+        if any(route.may_be(handler, method, path) for route in declared()):
             return True
     return False

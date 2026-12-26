@@ -458,12 +458,9 @@ class _Judge:
         assert backend is not None
         # Read only where an old gap makes them matter: a large merge adds many files.
         self.added_text = cache(lambda: route_judgement.added_text(repo_root, base, change.added, backend))
-        self.added_sources = cache(
-            lambda: [
-                *(route_judgement.text(repo_root / path) for path in change.added),
-                *route_judgement.declared_since(repo_root, base, change.touched.difference(change.added)),
-            ]
-        )
+        self.added_sources = cache(lambda: [route_judgement.text(repo_root / path) for path in change.added])
+        modified = change.touched.difference(change.added)
+        self.declared = cache(lambda: route_judgement.declared_since(repo_root, base, modified, backend))
         self.mounted_handlers = {(r["file"], r["handler"]) for r in head["backend_routes"]}
         self.broken_backend = [d for d in head["diagnostics"] if d.get("stage") not in route_judgement.FRONTEND_STAGES]
         self.guessed = {_key(row) for row in head["frontend_calls"] if row["confidence"] != "exact"}
@@ -489,8 +486,11 @@ class _Judge:
         return all(match["confidence"] != "exact" for match in self.served.get(key, ()))
 
     def _within_reach(self, had: Sequence[Mapping[str, Any]]) -> bool:
-        handlers = ((match["backend"]["file"], match["backend"]["handler"]) for match in had)
-        return route_judgement.within_reach(handlers, self.mounted_handlers, self.added_text, self.added_sources)
+        served = (match["backend"] for match in had)
+        handlers = ((route["file"], route["handler"], route["method"], route["path"]) for route in served)
+        return route_judgement.within_reach(
+            handlers, self.mounted_handlers, self.added_text, self.added_sources, self.declared
+        )
 
     def _doubt(self, row: Mapping[str, Any], *, had: bool) -> str | None:
         """Why the analysis cannot say the call has no route now."""

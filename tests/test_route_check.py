@@ -342,6 +342,14 @@ def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, b
             calls=[("unproven", "GET", "/api/items/{id}")],
         ),
         _case(
+            "handler the other file held before it parsed",
+            (ITEMS_FILE, READ_HANDLER, ""),
+            ("backend/shared/routes.py", READ_HANDLER),
+            before=((MAIN_FILE, MAIN + LISTED), ("backend/shared/routes.py", READ_HANDLER + "def broken(:\n")),
+            code=1,
+            calls=[LOST_READ],
+        ),
+        _case(
             "include dropped beside an unread call with an unchanged list",
             (MAIN_FILE, INCLUDE, ""),
             before=((MAIN_FILE, MAIN + LISTED),),

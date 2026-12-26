@@ -798,6 +798,34 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
             True,
             id="a-plain-function-of-the-handler-s-name",
         ),
+        pytest.param(
+            {"main": WIRED, "tokens": BOTH},
+            {"auth": GONE, "tokens": AUTH},
+            True,
+            id="moved-to-a-router-of-the-package-nobody-includes",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {"auth": GONE, "../shared/routes.py": AUTH.replace('"/reset"', '"/invoices"')},
+            True,
+            id="another-path-under-the-handler-s-name",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {"auth": GONE, "../shared/routes.py": AUTH.replace("router.post", "router.get")},
+            True,
+            id="another-method-under-the-handler-s-name",
+        ),
+        pytest.param(
+            {"main": WIRED, "../shared/routes": BOTH},
+            {
+                "auth": GONE,
+                "../shared/routes.py": BOTH
+                + '\n\n@router.api_route(path=PREFIX, methods=["POST"])\nasync def reset():\n    return 1\n',
+            },
+            False,
+            id="moved-behind-a-path-only-a-run-tells",
+        ),
     ],
 )
 def test_a_removed_route_under_an_unread_router(

@@ -1157,7 +1157,13 @@ class _Classifier:
         ):
             return True
         mounted = {(row.file, row.handler) for row in report.routes}
-        return route_judgement.within_reach(((file, handler),), mounted, lambda: self._added[0], lambda: self._added[1])
+        return route_judgement.within_reach(
+            ((file, handler, method, path),),
+            mounted,
+            lambda: self._added[0],
+            lambda: self._added[1],
+            lambda: self._declared,
+        )
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
@@ -1196,17 +1202,20 @@ class _Classifier:
         )
 
     @functools.cached_property
+    def _declared(self) -> list[route_judgement.Declared]:
+        root, backend = self.analysis.repo_root, self.analysis.config.backend
+        assert backend is not None
+        modified = [change.path for change in self._since_base if change.status == "M"]
+        return route_judgement.declared_since(root, self._base, modified, backend)
+
+    @functools.cached_property
     def _added(self) -> tuple[str, list[str]]:
-        """What the change added that a mount could read: its lines, its new files whole and the route
-        handlers it wrote into other files.
-        """
+        """What the change added that a mount could read: its lines, and its new files whole."""
         root, backend = self.analysis.repo_root, self.analysis.config.backend
         assert backend is not None
         added = [change.path for change in self._since_base if change.status in ("A", "R")]
         text = route_judgement.added_text(root, self._base, added, backend)
-        modified = [change.path for change in self._since_base if change.status == "M"]
-        handlers = route_judgement.declared_since(root, self._base, modified)
-        return text, [*(route_judgement.text(root / path) for path in added), *handlers]
+        return text, [route_judgement.text(root / path) for path in added]
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
