@@ -33,6 +33,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- `doc-impact` no longer lists a doc as changed for a plain word such as `ruff` that only a script in a dot directory defines, or for a bare `main`, which mostly means the branch. No check can now fail where it passed ([#597](https://github.com/ADolkun/stack-intel/issues/597)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

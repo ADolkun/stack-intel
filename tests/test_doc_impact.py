@@ -3529,3 +3529,37 @@ def test_a_tracked_file_deleted_from_an_ignored_directory_is_listed_and_never_fa
     found = [(impact.doc, impact.text, impact.cls, impact.cause) for impact in report.impacts]
     assert found == ([] if cause is None else [("docs/gen.md", "gen/table.py", "changed", cause)])
     assert doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True).impacts == ()
+
+
+@pytest.mark.parametrize(
+    ("script", "name", "mention", "listed"),
+    [
+        (".standards/new_lines.py", "ruff", "ruff", False),
+        (".standards/new_lines.py", "ruff", "ruff()", True),
+        (".standards/new_lines.py", "bump_version", "bump_version", True),
+        ("scripts/new_lines.py", "ruff", "ruff", True),
+        ("scripts/new_lines.py", "main", "main", False),
+        ("scripts/new_lines.py", "main", "main()", True),
+    ],
+    ids=[
+        "a tool's word",
+        "a call of it",
+        "a name prose would not use",
+        "a script outside a dot directory",
+        "the branch",
+        "the entry point",
+    ],
+)
+@pytest.mark.parametrize("change", ["signature", "renamed"])
+def test_a_plain_word_is_not_a_helper_of_a_tooling_script(
+    repo: Path, run: Run, script: str, name: str, mention: str, listed: bool, change: str
+) -> None:
+    _put(repo, script, f"def {name}(files):\n    return files\n")
+    _put(repo, "docs/api.md", f"# CI\n\nCI runs `{mention}`.\n")
+    _commit(repo)
+    changed = f"def {name}(files, old=None):" if change == "signature" else f"def {name}_all(files):"
+    _put(repo, script, f"{changed}\n    return files\n")
+
+    _, out, _ = run()
+
+    assert any("docs/api.md:3:" in line for line in _lines(out)) is listed, out

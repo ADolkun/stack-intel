@@ -1119,6 +1119,8 @@ class _Classifier:
             for definition in removed:
                 if parts[-1] != definition.name or not (ref.broken or definition.indexed):
                     continue
+                if not ref.broken and _is_tooling_word(ref, definition.file):
+                    continue
                 if len(parts) == 1:
                     if by_name.get(definition.name):
                         continue
@@ -1699,7 +1701,7 @@ class _Classifier:
             return None
         for loc in ref.defined_in:
             file, _, number = loc.rpartition(":")
-            if not number.isdigit() or file not in self.delta.head:
+            if not number.isdigit() or file not in self.delta.head or _is_tooling_word(ref, file):
                 continue
             at = int(number)
             for definition in self.changed:
@@ -1791,6 +1793,15 @@ class _Classifier:
             return None
         routed = _route_count(before[0]) or _route_count(definition)
         return before[0] if routed and before[0].route_free == definition.route_free else None
+
+
+def _is_tooling_word(ref: Reference, file: str) -> bool:
+    """Whether ``ref`` is a plain word that more likely names a tool or a branch than the definition in
+    ``file``: ``main``, or any lower-case word for a script under a dot directory.
+    """
+    if ref.kind != "symbol" or not (ref.text.isalpha() and ref.text.islower()):
+        return False
+    return ref.text == "main" or any(part.startswith(".") for part in file.split("/")[:-1])
 
 
 def _unnamed(definition: Definition) -> tuple[str, ...]:
