@@ -1440,7 +1440,7 @@ def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_tool
     row = clients(repo)
     assert row.finding == Proven((APIFETCH_CLIENT,))
     assert row.detail == ("apiFetch (web/src/api.ts, via fetch): 2 calls, 2 match a route",)
-    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
+    assert row.lines == ("fetch: called through apiFetch",)
 
 
 def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
@@ -1470,7 +1470,7 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
         (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
     )
     assert row.detail == ("apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route",)
-    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
+    assert row.lines == ("fetch: called through apiRequest and apiJson",)
 
 
 def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
@@ -3545,7 +3545,7 @@ def test_a_method_wrapper_is_proposed_as_a_method_client_and_fetch_dropped(with_
     files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT})}
     row = clients(committed_repo(with_toolchain / "repo", files))
     assert row.finding == Proven((ITEMS_CLIENT_SPEC,))
-    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
+    assert row.lines == ("fetch: called through ItemsClient.request",)
 
 
 def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_reason(with_toolchain: Path) -> None:
@@ -4237,6 +4237,78 @@ def test_fetch_is_placed_at_its_own_call(with_toolchain: Path, source: str) -> N
     assert clients(repo, backend).lines == (
         "Found fetch in web/src/a.ts:6, not proposed: its calls were not matched to routes",
     )
+
+
+def wrapper(name: str, over: str = "fetch") -> str:
+    return f"export async function {name}(url: string, init?: RequestInit) {{\n  return {over}(url, init);\n}}\n"
+
+
+def caller(name: str, client: str, path: str = "/items") -> str:
+    return f'export const {name} = () => {client}("{path}");\n'
+
+
+AXIOS = 'import axios from "axios";\n'
+UNUSED = "init counted no call of it in tracked non-test files, so does not propose it"
+UNCALLED_CLIENTS = {
+    "one-wrapper": (
+        {"src/api.ts": wrapper("requestJson") + caller("items", "requestJson")},
+        ["fetch: called through requestJson"],
+    ),
+    "two-wrappers": (
+        {"src/api.ts": wrapper("req") + wrapper("send") + caller("a", "req") + caller("b", "send")},
+        ["fetch: called through req and send"],
+    ),
+    "a-wrapper-nothing-calls": (
+        {
+            "src/api.ts": wrapper("req"),
+            "src/b.ts": AXIOS + "export const api = axios.create({});\n" + caller("items", "api.get"),
+        },
+        ["fetch: called through req"],
+    ),
+    "a-direct-call-elsewhere-beside-a-wrapper": (
+        {
+            "src/api.ts": wrapper("req") + caller("items", "req"),
+            "src/c.ts": 'export const repo = () => fetch("https://api.github.com/repos/x/y");\n',
+        },
+        ["fetch: called through req"],
+    ),
+    "two-clients-of-one-name": (
+        {
+            "src/a.ts": AXIOS
+            + "export const api = axios.create({});\n"
+            + "export const getA = (url: string) => api.get(url);\n"
+            + caller("one", "getA"),
+            "src/b.ts": AXIOS + "export const api = axios.create({});\n" + caller("two", "api.get"),
+        },
+        ["api (web/src/a.ts): called through getA"],
+    ),
+    "an-unused-client-named-like-a-wrapper": (
+        {
+            "src/legacy.ts": AXIOS + "export const api = axios.create({});\n",
+            "src/api.ts": wrapper("api") + wrapper("getJson", "api") + caller("items", "getJson"),
+        },
+        [f"api (web/src/legacy.ts): {UNUSED}"],
+    ),
+}
+
+
+@pytest.mark.parametrize(("sources", "said"), UNCALLED_CLIENTS.values(), ids=UNCALLED_CLIENTS.keys())
+def test_why_a_client_with_no_call_of_its_own_is_not_proposed(
+    with_toolchain: Path, sources: dict[str, str], said: list[str]
+) -> None:
+    tree = {**BACKEND_FILES, **frontend_files(**sources)}
+    lines = clients(committed_repo(with_toolchain / "repo", tree)).lines
+    for line in said:
+        assert line in lines, lines
+    assert f"fetch: {UNUSED}" not in lines
+
+
+def test_a_row_left_out_still_names_a_client_nothing_calls(with_toolchain: Path) -> None:
+    source = AXIOS + "export const legacy = axios.create({});\nexport const zapi = axios.create({});\n"
+    source += caller("items", "zapi.get") + caller("gone", "zapi.get", "/nowhere")
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/a.ts": source})}))
+    assert isinstance(row.finding, LeftOut)
+    assert any(line.startswith("legacy = axios.create(") and line.endswith(UNUSED) for line in row.lines), row.lines
 
 
 def app_serving(*paths: str) -> str:
