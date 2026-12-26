@@ -345,7 +345,7 @@ def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
     from stack_intel import pushed_copy
 
     def at(root: Path, config: Path | None) -> int:
-        load_config(root, config)
+        pushed_copy.link_interpreter(repo_root, root, load_config(root, config))
         return _run_at(args, root, config)
 
     return pushed_copy.run_on_head(repo_root, args.config, PROG, at)
