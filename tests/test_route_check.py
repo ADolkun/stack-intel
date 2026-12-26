@@ -1386,6 +1386,23 @@ def test_a_changed_workspace_config_that_moves_a_call_of_a_subfolder_project_fai
     assert (code, "/api/gone" in out) == (1, True), out
 
 
+@pytest.mark.os_dependent
+def test_a_folder_of_leftovers_beside_a_subfolder_project_is_no_crash(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _put(repo, ".gitignore", "dist\n.venv\n")
+    _put(project, "frontend/package.json", "{}\n")
+    _commit(repo, "moved under apps/one")
+    _put(repo, "packages/old/dist/built.js", "")
+    (repo / "packages/old/.venv").symlink_to("../../gone/.venv")
+    _put(project, "frontend/package.json", '{"private": true}\n')
+    _put(project, API_FILE, API + 'export const gone = () => fetch("/api/gone", { method: "POST" });\n')
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+    assert sorted(path.name for path in (repo / "packages" / "old").iterdir()) == [".venv", "dist"]
+
+
 def test_a_config_a_subfolder_project_extends_instead_that_moves_a_call_fails(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
