@@ -152,6 +152,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `refs` with `at=` on a line of a file the engine does not read (`.vue`, `.html`, a notebook and the like), or of the other language than the side asked, says so, where it said the name is not written there ([#519](https://github.com/ADolkun/stack-intel/issues/519)).
 - `verify jsx-oracle` and `declaration-oracle` run on a UTF-16 file that holds a lone surrogate, where both stopped with `invalid surrogate pair` ([#520](https://github.com/ADolkun/stack-intel/issues/520)).
 - `doc-check` no longer reads prose such as `a GET / POST pair` or `WS / SS teams` as the root route. No check newly fails, except where a `[[docs.ignore]]` entry silenced such a mention: it is now unused, so delete it ([#529](https://github.com/ADolkun/stack-intel/issues/529)).
+- **A check can now fail where it passed.** `doc-impact` and its hooks list a tracked doc that `.gitignore` also matches; they never opened one ([#538](https://github.com/ADolkun/stack-intel/issues/538)).
 
 ## 0.3.0rc11 - 2026-12-25
 
