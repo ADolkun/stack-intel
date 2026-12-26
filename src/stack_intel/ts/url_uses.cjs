@@ -33,8 +33,10 @@ const STORAGE = new Set(["localStorage", "sessionStorage"]);
 // A key looked up cannot be read back out of its collection; one stored there can, where the keys are listed.
 const LOOKUPS = new Set(["get", "has", "delete", "getItem", "removeItem"]);
 const STORES = new Set(["set", "add", "setItem"]);
-const LISTS_KEYS = new Set(["forEach", "keys", "values", "entries", "key"]);
-const LISTING_CALLS = new Set(["Object.keys", "Object.values", "Object.entries", "Array.from"]);
+// The members of a collection that give no key back.
+const KEEPS_KEYS = new Set([...LOOKUPS, ...STORES, "clear", "size", "hasOwnProperty"]);
+// What gives back or runs what a function written for it gives, and sends nothing of it.
+const VALUE_METHODS = new Set(["then", "catch", "finally", "map", "flatMap", "filter", "reduce", "find", "findIndex", "sort", "some", "every", "forEach", "replace", "replaceAll", "from", "useMemo"]);
 const FLOWS = ["sends", "own", "reads", "sure", "unread", "returns"];
 
 class UrlUses {
@@ -42,6 +44,7 @@ class UrlUses {
     this.a = analyzer;
     this.ts = analyzer.ts;
     this.listed = new Map(); // a declaration or a storage's file -> whether its keys are listed
+    this.sites = null; // name called or made with `new` -> the calls
     this.reset();
   }
 
@@ -81,22 +84,24 @@ class UrlUses {
     return this.a.isPreflight(call, made, async () => walk.requests);
   }
 
-  // Whether the request `r` is made on every run of `fn` that comes to `u`, or on every run where `u` is null, save one
-  // that throws first.
-  runsWhenever(r, u, fn) {
+  // Whether the request `r` is made on every run of `fn` that comes to `u`, or on every run where `u` is null. Where both
+  // are in one function written in `fn`, on every run of that.
+  runsWhenever(r, u, client) {
     const ts = this.ts;
-    if (this.a.enclosingFunction(r) !== fn) return false;
+    const fn = this.a.enclosingFunction(r);
+    if (fn !== client && !(u && u.pos >= fn.pos && u.end <= fn.end)) return false;
     let use = u;
     for (let n = u; n && n !== fn; n = n.parent) if (ts.isFunctionLike(n)) use = n;
     const holds = (node) => (use ? node.pos <= use.pos && node.end >= use.end : node === fn);
-    for (let at = r; !holds(at); at = at.parent) if (this.mayPass(at.parent, at, use)) return false;
+    for (let at = r; !holds(at); at = at.parent) if (this.mayPass(at.parent, at, use, r)) return false;
     // A function declaration may be called from anywhere in its block.
     const from = use && ts.isFunctionDeclaration(use) ? use.parent.pos : (use ?? fn).pos;
     return from >= r.pos || !this.leavesBetween(fn, from, r);
   }
 
-  // Whether a run that comes to `up` may go on without running its child `at`; `use`, where the run is also to come.
-  mayPass(up, at, use) {
+  // Whether a run that comes to `up` may go on without running its child `at`, which holds `r`; `use`, where the run is
+  // also to come.
+  mayPass(up, at, use, r) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     if (ts.isIfStatement(up)) return at !== up.expression;
@@ -113,8 +118,19 @@ class UrlUses {
     if ((ts.isCallExpression(up) || ts.isElementAccessExpression(up)) && ts.isOptionalChain(up)) return at !== up.expression;
     if (!ts.isTryStatement(up) || at !== up.tryBlock || !up.catchClause) return false;
     const caught = up.catchClause;
-    if (use && use.pos >= caught.pos && use.end <= caught.end) return true;
+    if (use && use.pos >= caught.pos && use.end <= caught.end) return this.mayThrowBefore(at, r);
     return (!use || use.pos >= up.end) && !this.a.leaves(caught.block);
+  }
+
+  // Whether anything in the `try` block may throw before `r` is made, so that its `catch` runs without it.
+  mayThrowBefore(block, r) {
+    const ts = this.ts;
+    let found = false;
+    walkNodes(ts, block, (n) => {
+      found ||= n.end <= r.pos && (ts.isCallExpression(n) || ts.isNewExpression(n) || ts.isAwaitExpression(n) || ts.isThrowStatement(n));
+      return !found;
+    });
+    return found;
   }
 
   // Whether a statement between `from` and `r` may leave before `r` is reached.
@@ -124,7 +140,7 @@ class UrlUses {
     walkNodes(ts, fn, (n) => {
       if (n !== fn && ts.isFunctionLike(n)) return false;
       if (n.end > from && n.end <= r.pos) {
-        if (ts.isReturnStatement(n)) left = true;
+        if (ts.isReturnStatement(n) || ts.isThrowStatement(n)) left = true;
         else if (ts.isBreakStatement(n) || ts.isContinueStatement(n)) left ||= this.jumpsOver(n, r);
       }
       return !left;
@@ -203,7 +219,10 @@ class UrlUses {
     if (ts.isSpreadElement(up) && ts.isCallExpression(up.parent)) return this.walkSpread(up.parent, up.expression, walk);
     if (ts.isNewExpression(up)) return this.walkConstructed(at, up, walk);
     if ((ts.isVariableDeclaration(up) || ts.isBindingElement(up) || ts.isParameter(up)) && at === up.initializer) {
-      await this.walkBinding(up, walk);
+      // Of the names taken from `...args`, the first is the URL.
+      const fromArgs = walk.url.dotDotDotToken && !walk.spec.helper && ts.isArrayBindingPattern(up.name) && ts.isIdentifier(at) && (await this.a.declsOf(at))[0] === walk.url;
+      const bound = fromArgs ? up.name.elements[0] : up;
+      if (bound?.name) await this.walkBinding(bound, walk);
       return null;
     }
     if (ts.isForOfStatement(up) && at === up.expression) {
@@ -341,20 +360,29 @@ class UrlUses {
       return true;
     });
     for (const id of ids) {
-      const access = ts.isPropertyAccessExpression(id.parent) && id.parent.name === id;
-      if (this.isListed(access ? id.parent : id) && (storage || (await this.a.declsOf(id))[0] === decl)) return true;
+      const up = id.parent;
+      // Taken out of its holder or exported under its name, whatever that declares for the checker.
+      if (ts.isExportSpecifier(up) || (ts.isBindingElement(up) && ts.isObjectBindingPattern(up.parent))) return true;
+      const access = ts.isPropertyAccessExpression(up) && up.name === id;
+      if (!this.keepsKeys(access ? up : id) && (storage || (await this.a.declsOf(id))[0] === decl)) return true;
     }
     return false;
   }
 
-  isListed(node) {
+  // Whether the use `node` of a collection gives no key of it back: it declares or fills it, looks a key up, stores one
+  // or tests it. Any other may read them under another name.
+  keepsKeys(node) {
     const ts = this.ts;
     const { node: at, parent: up } = parentThroughTransparent(ts, node);
-    if (ts.isForOfStatement(up) || ts.isForInStatement(up)) return at === up.expression;
-    if (ts.isSpreadElement(up) || ts.isSpreadAssignment(up)) return true;
-    if (ts.isCallExpression(up)) return LISTING_CALLS.has(calledMember(ts, up)) && up.arguments[0] === at;
-    if (ts.isNewExpression(up)) return ts.isIdentifier(up.expression) && COLLECTIONS.has(up.expression.text);
-    return ts.isPropertyAccessExpression(up) && up.expression === at && LISTS_KEYS.has(up.name.text);
+    if ((ts.isVariableDeclaration(up) || ts.isPropertyDeclaration(up) || ts.isPropertyAssignment(up)) && up.name === at) return true;
+    if (ts.isBinaryExpression(up)) {
+      const K = ts.SyntaxKind;
+      return (up.left === at && up.operatorToken.kind === K.EqualsToken) || up.operatorToken.kind === K.InKeyword;
+    }
+    if (ts.isElementAccessExpression(up)) return up.expression === at;
+    if (ts.isPropertyAccessExpression(up)) return up.expression === at && KEEPS_KEYS.has(up.name.text);
+    if (ts.isCallExpression(up)) return this.isConsole(unwrap(ts, up.expression));
+    return ts.isTypeOfExpression(up) || ts.isPrefixUnaryExpression(up) || ts.isIfStatement(up);
   }
 
   // The collection or web storage `expr` holds, as listsKeys takes it; null for anything else.
@@ -408,8 +436,13 @@ class UrlUses {
   async walkClosure(closure, walk) {
     const ts = this.ts;
     const { node, parent } = parentThroughTransparent(ts, closure);
-    // Handed to a call or called where it is written, the call may give it back.
-    if (ts.isCallExpression(parent)) return parent;
+    // Handed to a call or called where it is written, the call may give it back, and one handed it may also send it.
+    if (ts.isCallExpression(parent)) {
+      const callee = unwrap(ts, parent.expression);
+      const value = VALUE_METHODS.has(this.a.calleeName(callee)?.text);
+      if (parent.arguments.includes(node) && !value && !this.isConsole(callee)) this.unread(parent, walk);
+      return parent;
+    }
     const declared = ts.isFunctionDeclaration(closure) ? closure : ts.isVariableDeclaration(parent) && parent.initializer === node ? parent : null;
     if (!declared?.name || !ts.isIdentifier(declared.name)) return this.unread(parent, walk);
     if (walk.seen.has(closure)) return null;
@@ -454,6 +487,7 @@ class UrlUses {
     if (ONLY_TESTS.has(written)) return null;
     if (PASSES_ON.has(written) && !(await a.helperOf(call))) return this.walkPassedOn(call, at, written, walk);
     if (await this.isAppliedArguments(call, at)) {
+      if (await this.mayWriteArguments("arguments", walk)) return this.unread(call, walk);
       walk.requests.push({ call, known: { spec: BUILTIN_FETCH, verb: null, call }, made: { holders: [], sets: [] }, own: true, read: true, covers: true, whole: true });
       return null;
     }
@@ -617,6 +651,57 @@ class UrlUses {
     return Boolean(await this.a.fetchIn(via.target));
   }
 
+  // Whether a write or a call may reach what `all`, the client's `...args` or `arguments`, holds beside the URL.
+  async mayWriteArguments(all, walk) {
+    const ts = this.ts;
+    const rest = all !== "arguments";
+    const refs = [];
+    walkNodes(ts, walk.fn, (n) => {
+      if (ts.isIdentifier(n) && n.text === all && !(ts.isParameter(n.parent) && n.parent.name === n)) refs.push(n);
+      return true;
+    });
+    const urlAt = rest ? 0 : walk.spec.urlArg;
+    for (const ref of refs) if (await this.mayWrite(ref, urlAt, walk)) return true;
+    return false;
+  }
+
+  // Whether what `node` reads may be written through it; `urlAt`, the element that is the URL, where `node` is all of
+  // the arguments.
+  async mayWrite(node, urlAt, walk) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    let { node: at, parent: up } = parentThroughTransparent(ts, node);
+    if (ts.isElementAccessExpression(up) && up.expression === at && ts.isNumericLiteral(up.argumentExpression) && Number(up.argumentExpression.text) === urlAt) return false;
+    while ((ts.isPropertyAccessExpression(up) || ts.isElementAccessExpression(up)) && up.expression === at) ({ node: at, parent: up } = parentThroughTransparent(ts, up));
+    if (ts.isCallExpression(up)) {
+      const callee = unwrap(ts, up.expression);
+      if (at === up.expression) return !STRING_TESTS.has(callee.name?.text);
+      return !this.isConsole(callee) && calledMember(ts, up) !== "JSON.stringify" && !(await this.isAppliedArguments(up, at)) && !(await this.requestRead(up));
+    }
+    // A spread hands the arguments on; what takes them is walked.
+    if (ts.isSpreadElement(up) || ts.isSpreadAssignment(up)) return false;
+    if (ts.isDeleteExpression(up)) return true;
+    if (ts.isPrefixUnaryExpression(up) || ts.isPostfixUnaryExpression(up)) return [K.PlusPlusToken, K.MinusMinusToken].includes(up.operator);
+    if (ts.isBinaryExpression(up)) {
+      const kind = up.operatorToken.kind;
+      if (kind >= K.FirstAssignment && kind <= K.LastAssignment) return true;
+      // `args[1] || {}` is still what the caller gave.
+      return [K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken].includes(kind) && (await this.mayWrite(up, null, walk));
+    }
+    const looped = ts.isForOfStatement(up) && up.expression === at && ts.isVariableDeclarationList(up.initializer) ? up.initializer.declarations[0] : null;
+    const declared = ts.isVariableDeclaration(up) && up.initializer === at ? up : looped;
+    if (declared) {
+      const pattern = ts.isArrayBindingPattern(declared.name) && at === node;
+      const names = ts.isIdentifier(declared.name) ? [declared] : declared.name.elements.filter((e, i) => e.name && !(pattern && i === urlAt));
+      for (const name of names) {
+        if (!ts.isIdentifier(name.name)) return true;
+        for (const ref of await this.a.refsOf(name, walk.fn)) if (ref.text === name.name.text && (await this.mayWrite(ref, null, walk))) return true;
+      }
+      return false;
+    }
+    return this.goesOn(at, up) ? await this.mayWrite(up, null, walk) : false;
+  }
+
   // The request `known` reads `call` as, which takes the URL at its URL argument; elsewhere it is sent as data.
   async walkRequest(call, known, at, walk) {
     const a = this.a;
@@ -652,49 +737,130 @@ class UrlUses {
     const { spec, k } = walk;
     const none = { holders: [], sets: [] };
     const arg = a.initArgument(known.call, known.spec, known.verb);
-    if (arg && (await this.isRestElement(arg, walk))) return none;
+    if (arg && (await this.isRestElement(arg, walk))) return (await this.mayWriteArguments(walk.url.name.text, walk)) ? null : none;
     if (known.spec.kind === "options" && known.spec.methodProperty === null) return none;
     const made = (await a.initUseOfCall(known.call, known, k, spec)) ?? (await a.boundedInit(() => a.newInit(known.call, known, arg, k, "method"), () => null));
     if (made) return made;
-    // What is made of the caller's init and not read is trusted, as `withAuth(o)` or `req.init` of `{ init: o }`.
-    return arg && (await this.isMadeFromInit(arg, walk)) ? none : null;
+    return arg ? this.madeInit(arg, walk) : null;
   }
 
-  async isMadeFromInit(arg, walk) {
+  // The init `value` is where initCopy does not say: what a function outside the program makes of the caller's, a member
+  // that holds a copy of it, or an object `Object.assign` fills with it.
+  async madeInit(value, walk) {
+    if (await this.isMadeOutside(value, walk)) return { holders: [], sets: [] };
+    return (await this.heldMember(value, walk)) ?? (await this.filledObject(value, walk));
+  }
+
+  // `req.init` of `const req = { init: { ...init } }` or of what a helper builds so, and of `ref.current = init`, where
+  // nothing else reaches that member before it is sent.
+  async heldMember(value, walk) {
     const ts = this.ts;
     const a = this.a;
-    const { fn, k } = walk;
-    if (await a.namesParam(arg, k)) return true;
-    let root = unwrap(ts, arg);
-    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = unwrap(ts, root.expression);
-    const d = ts.isIdentifier(root) ? (await a.declsOf(root))[0] : null;
-    if (!d || d.pos < fn.pos || d.end > fn.end) return false;
-    // `ref.current = o` gives the object a member of it, and `Object.assign(options, o)` all of them.
-    const gives = [];
-    walkNodes(ts, fn, (n) => {
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) gives.push({ to: [n.left], from: [n.right] });
-      else if (ts.isCallExpression(n)) gives.push({ to: n.arguments, from: n.arguments });
-      return true;
-    });
-    for (const { to, from } of gives) {
-      let taken = false;
-      for (let into of to) {
-        into = unwrap(ts, into);
-        while (ts.isPropertyAccessExpression(into) || ts.isElementAccessExpression(into)) into = unwrap(ts, into.expression);
-        taken ||= ts.isIdentifier(into) && (await a.declsOf(into))[0] === d;
-      }
-      if (taken) for (const value of from) if (await a.namesParam(value, k)) return true;
+    const e = a.unawaited(value);
+    const object = ts.isPropertyAccessExpression(e) && unwrap(ts, e.expression);
+    const d = object && ts.isIdentifier(object) ? (await a.declsOf(object))[0] : null;
+    if (!d || !ts.isVariableDeclaration(d) || !a.isConstDeclaration(d) || !d.initializer) return null;
+    let made = null;
+    for (const ref of await this.refsBefore(d, e, walk)) {
+      const { node, parent } = parentThroughTransparent(ts, ref);
+      if (this.isLogged(node, parent)) continue;
+      if (!ts.isPropertyAccessExpression(parent) || parent.expression !== node) return null;
+      if (parent.name.text !== e.name.text) continue;
+      const { node: to, parent: up } = parentThroughTransparent(ts, parent);
+      if (this.isLogged(to, up)) continue;
+      const written = ts.isBinaryExpression(up) && up.left === to && up.operatorToken.kind === ts.SyntaxKind.EqualsToken && this.runsFirst(up, e);
+      made = written ? await a.initCopy(up.right, walk.k, "method") : null;
+      if (!made) return null;
     }
+    if (made) return made;
+    let literal = unwrap(ts, d.initializer);
+    let param = walk.k;
+    let given = null;
+    if (ts.isCallExpression(literal)) {
+      const helper = await a.helperOf(literal);
+      if (helper?.returns.length !== 1) return null;
+      for (const [i, arg] of literal.arguments.entries()) {
+        param = helper.fn.parameters[i];
+        given = param && (await a.initCopy(arg, walk.k, "method"));
+        if (given) break;
+      }
+      if (!given) return null;
+      literal = unwrap(ts, helper.returns[0]);
+    }
+    if (!ts.isObjectLiteralExpression(literal)) return null;
+    const member = (await a.literalProperty(literal, e.name.text)).value;
+    const copy = member && (await a.initCopy(member, param, "method"));
+    if (!copy || !given) return copy || null;
+    // The object the helper builds is new at each call: what writes another call's is nothing here.
+    return { holders: given.holders, sets: [...given.sets, ...copy.sets] };
+  }
+
+  // `const o = {}; Object.assign(o, init)` is `{ ...init }` where nothing else reaches `o` before it is sent.
+  async filledObject(value, walk) {
+    const ts = this.ts;
+    const a = this.a;
+    const e = a.unawaited(value);
+    const d = ts.isIdentifier(e) ? (await a.declsOf(e))[0] : null;
+    if (!d || !ts.isVariableDeclaration(d) || !a.isConstDeclaration(d) || !d.initializer || !ts.isObjectLiteralExpression(unwrap(ts, d.initializer))) return null;
+    const items = a.initItems(unwrap(ts, d.initializer));
+    for (const ref of await this.refsBefore(d, e, walk)) {
+      const { node, parent } = parentThroughTransparent(ts, ref);
+      if (this.isLogged(node, parent)) continue;
+      const fills = ts.isCallExpression(parent) && a.isObjectAssign(parent) && parent.arguments[0] === node && this.runsFirst(parent, e);
+      if (!fills) return null;
+      items.push(...a.assignItems({ arguments: parent.arguments.slice(1) }));
+    }
+    return a.copiedInit(items, walk.k, "method", 0, new Set());
+  }
+
+  async refsBefore(d, use, walk) {
+    const refs = await this.a.refsOf(d, walk.fn);
+    return refs.filter((ref) => ref !== d.name && ref.text === d.name.text && ref.end <= use.pos);
+  }
+
+  isLogged(node, parent) {
+    return this.ts.isCallExpression(parent) && parent.expression !== node && this.isConsole(unwrap(this.ts, parent.expression));
+  }
+
+  // Whether the statement `write` is, is done on every run before `use`: one of a block around it, ending before it.
+  runsFirst(write, use) {
+    const statement = write.parent;
+    if (!this.ts.isExpressionStatement(statement) || statement.end > use.pos) return false;
+    return statement.parent.pos <= use.pos && use.end <= statement.parent.end;
+  }
+
+  // Whether `value` is what a function outside the program makes of the caller's init, handed it or a copy, or a member
+  // of that: nothing else that is not read is trusted.
+  async isMadeOutside(value, walk, seen = new Set()) {
+    const ts = this.ts;
+    let e = this.a.unawaited(value);
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = this.a.unawaited(e.expression);
+    if (ts.isIdentifier(e)) {
+      const d = (await this.a.declsOf(e))[0];
+      let holder = d;
+      while (holder && ts.isBindingElement(holder)) holder = holder.parent.parent;
+      if (!holder || seen.has(d) || !ts.isVariableDeclaration(holder) || !this.a.isConstDeclaration(holder) || !holder.initializer) return false;
+      seen.add(d);
+      return this.isMadeOutside(holder.initializer, walk, seen);
+    }
+    if (!ts.isCallExpression(e) || (await this.a.helperOf(e)) || !(await this.isOpaque(unwrap(ts, e.expression)))) return false;
+    for (const arg of e.arguments) if (await this.a.initCopy(arg, walk.k, "method")) return true;
     return false;
   }
 
-  // `args[1]` of a client that takes `...args`, where its init stands.
+  // `args[1]` of a client that takes `...args`, or the name `const [u, o] = args` gives it, where its init stands.
   async isRestElement(arg, walk) {
     const ts = this.ts;
     const e = unwrap(ts, arg);
     const { url, spec } = walk;
-    if (!url.dotDotDotToken || spec.initArg === null || !ts.isElementAccessExpression(e) || !ts.isNumericLiteral(e.argumentExpression)) return false;
-    return Number(e.argumentExpression.text) === spec.initArg - spec.urlArg && (await this.a.declsOf(unwrap(ts, e.expression)))[0] === url;
+    if (!url.dotDotDotToken || spec.initArg === null) return false;
+    const at = spec.initArg - spec.urlArg;
+    const isArgs = async (node) => ts.isIdentifier(node) && (await this.a.declsOf(node))[0] === url;
+    if (ts.isElementAccessExpression(e)) return ts.isNumericLiteral(e.argumentExpression) && Number(e.argumentExpression.text) === at && (await isArgs(unwrap(ts, e.expression)));
+    const d = ts.isIdentifier(e) ? (await this.a.declsOf(e))[0] : null;
+    if (!d || !ts.isBindingElement(d) || !ts.isArrayBindingPattern(d.parent) || d.parent.elements.indexOf(d) !== at) return false;
+    const holder = d.parent.parent;
+    return ts.isVariableDeclaration(holder) && this.a.isConstDeclaration(holder) && Boolean(holder.initializer) && (await isArgs(unwrap(ts, holder.initializer)));
   }
 
   // A function the program does not declare is handed the URL.
@@ -712,7 +878,7 @@ class UrlUses {
     }
     const made = INSTANCE_VERBS.has(member) ? sends(INSTANCE_VERBS.get(member)) : await this.handedObject(call, at, walk);
     if (made) walk.requests.push({ call, known: null, made, own: await ownUrl(), read: false, covers: false });
-    else if (call.arguments.some((arg) => this.holdsFunction(arg))) walk.handed.push(call);
+    else if (call.arguments.some((arg) => this.holdsFunction(arg)) && (await this.isKeyedHook(call, at))) walk.handed.push(call);
     else if (walk.k.pos < 0 && call.arguments.length === 1 && !(await a.objectLiteralOf(at, new Map(), 0)) && (await ownUrl())) walk.requests.push({ call, known: null, made: { holders: [], sets: [a.droppedAt(call, true)] }, own: true, read: false, covers: false });
     else this.unread(call, walk);
     return null;
@@ -727,12 +893,26 @@ class UrlUses {
     return found;
   }
 
+  // `useSWR(url, () => fetch(url))`: a hook keyed by the URL it is handed first, whose function is the request. A call
+  // that names a method sends by itself, and any other function may request only on failure.
+  async isKeyedHook(call, at) {
+    const callee = unwrap(this.ts, call.expression);
+    const name = this.a.calleeName(callee)?.text ?? "";
+    if (!/^use[A-Z]/.test(name) || call.arguments[0] !== at) return false;
+    for (const arg of call.arguments) {
+      const found = await this.a.objectLiteralOf(arg, new Map(), 0);
+      for (const name of found ? ["method", "type"] : []) if ((await this.a.literalProperty(found.object, name, found.env)).value) return false;
+    }
+    return true;
+  }
+
   // The init an outside function is handed beside the URL: the caller's, a copy of it or one object written there, also
   // one object that names both, as `request({ url, method })`.
   async handedObject(call, at, walk) {
     const ts = this.ts;
     const a = this.a;
     const others = call.arguments.filter((arg) => arg !== at);
+    for (const arg of others) if (await this.handsASender(arg)) return null;
     for (const arg of others) {
       const copy = await a.initCopy(arg, walk.k, "method");
       if (copy) return copy;
@@ -749,30 +929,35 @@ class UrlUses {
     return names.has("url") && (names.has("method") || spreads) ? written(whole) : null;
   }
 
-  // Whether the function `callee` names is none of the program's: a package's, a global, what a parameter is given, or
-  // a `const` or field that holds only that.
-  async isOpaque(callee, seen = new Set()) {
+  // Whether the function `callee` names, or its `member`, is none of the program's: a package's, a global, what every
+  // call gives a parameter, or a `const` or field that holds only that.
+  async isOpaque(callee, seen = new Set(), member = null) {
     const ts = this.ts;
-    const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+    const access = ts.isPropertyAccessExpression(callee);
+    const name = access ? callee.name : callee;
     if (!ts.isIdentifier(name)) return false;
     const d = (await this.a.declsOf(name))[0];
+    const typed = d && (d.kind === ts.SyntaxKind.PropertySignature || d.kind === ts.SyntaxKind.MethodSignature);
+    // A member the program declares no function for is what its holder is given.
+    if (access && (!d || (typed && !d.getSourceFile().isDeclarationFile))) return this.isOutsideValue(callee.expression, seen, name.text);
     if (!d) return true;
     if (seen.has(d)) return false;
     seen.add(d);
-    if (d.getSourceFile().isDeclarationFile || ts.isParameter(d) || d.kind === ts.SyntaxKind.PropertySignature || d.kind === ts.SyntaxKind.MethodSignature) return true;
+    if (d.getSourceFile().isDeclarationFile) return true;
     if (ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d)) return true;
+    if (ts.isParameter(d)) return this.isGivenOutside(d, d, member, seen);
     if (ts.isBindingElement(d)) {
       let holder = d;
       while (ts.isBindingElement(holder)) holder = holder.parent.parent;
-      if (ts.isParameter(holder)) return true;
+      if (ts.isParameter(holder)) return this.isGivenOutside(holder, d, member, seen);
       // `const { fetch: f } = resolveDeps(deps)`: the member, of what the helper returns, says what `f` is.
-      const member = d.parent.parent === holder && ts.isObjectBindingPattern(d.parent) ? nameText(ts, d.propertyName ?? d.name) : null;
-      return this.a.isConstDeclaration(holder) && Boolean(holder.initializer) && (await this.isOutsideValue(holder.initializer, seen, member));
+      const taken = d.parent.parent === holder && ts.isObjectBindingPattern(d.parent) ? nameText(ts, d.propertyName ?? d.name) : null;
+      return this.a.isConstDeclaration(holder) && Boolean(holder.initializer) && (await this.isOutsideValue(holder.initializer, seen, taken ?? member));
     }
-    if (ts.isVariableDeclaration(d)) return this.a.isConstDeclaration(d) && Boolean(d.initializer) && (await this.isOutsideValue(d.initializer, seen));
+    if (ts.isVariableDeclaration(d)) return this.a.isConstDeclaration(d) && Boolean(d.initializer) && (await this.isOutsideValue(d.initializer, seen, member));
     if (ts.isFunctionLike(d) || ts.isClassLike(d)) return false;
     const values = await this.a.valuesHeld(d);
-    for (const value of values) if (!(await this.isOutsideValue(value, seen))) return false;
+    for (const value of values) if (!(await this.isOutsideValue(value, new Set(seen), member))) return false;
     return values.length > 0;
   }
 
@@ -787,33 +972,149 @@ class UrlUses {
     }
     if (ts.isObjectLiteralExpression(made) && member !== null) {
       const given = (await this.a.literalProperty(made, member)).value;
-      return Boolean(given) && (await this.isOutsideValue(given, seen));
+      if (given) return this.isOutsideValue(given, seen);
+      // Nothing is there to call where every property is written with another name.
+      return made.properties.every((p) => p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) && p.name.text !== member);
     }
     if (ts.isCallExpression(made) || ts.isNewExpression(made)) {
+      // `await import('node-fetch')`
+      if (made.expression.kind === ts.SyntaxKind.ImportKeyword) return ts.isStringLiteralLike(made.arguments[0]) && !made.arguments[0].text.startsWith(".");
       const helper = ts.isCallExpression(made) ? await this.a.helperOf(made) : null;
       if (!helper) return this.isOpaque(unwrap(ts, made.expression), seen);
       if (member === null || helper.returns.length === 0) return false;
       for (const returned of helper.returns) if (!(await this.isOutsideValue(returned, seen, member))) return false;
       return true;
     }
-    return (ts.isIdentifier(made) || ts.isPropertyAccessExpression(made)) && (await this.isOpaque(made, seen));
+    return (ts.isIdentifier(made) || ts.isPropertyAccessExpression(made)) && (await this.isOpaque(made, seen, member));
   }
 
-  // The function `call` calls through a `const` that holds what a maker of one `return` gave.
+  // Whether each value the program gives the parameter `param`, of which `element` is read, is none of its own. A
+  // function handed to outside code is given its values there.
+  async isGivenOutside(param, element, member, seen) {
+    const ts = this.ts;
+    const fn = param.parent;
+    const { node, parent } = parentThroughTransparent(ts, fn);
+    if (ts.isCallExpression(parent) && parent.arguments.includes(node) && !(await this.a.helperOf(parent)) && (await this.isOpaque(unwrap(ts, parent.expression), new Set(seen)))) return true;
+    const key = element !== param && ts.isObjectBindingPattern(element.parent) ? nameText(ts, element.propertyName ?? element.name) : null;
+    const values = await this.valuesGiven(param);
+    if (!values) return false;
+    for (const value of values.values) {
+      let given = value;
+      let wanted = member;
+      if (key !== null) {
+        const literal = unwrap(ts, value);
+        if (ts.isObjectLiteralExpression(literal) && !(await this.a.literalProperty(literal, key)).value) given = element.initializer;
+        else wanted = key;
+      }
+      // A verb sends by its name, whoever declares it.
+      const verb = given && ts.isPropertyAccessExpression(unwrap(ts, given)) && INSTANCE_VERBS.has(unwrap(ts, given).name.text);
+      if (!given || verb || !(await this.isOutsideValue(given, new Set(seen), wanted))) return false;
+    }
+    // A member of what every call leaves out is not there.
+    return values.values.length > 0 || (member !== null && values.called);
+  }
+
+  // What the program's calls of the function of `param` pass for it, and its default where one passes none, and whether
+  // any call was found; null where a spread hides what is passed.
+  async valuesGiven(param) {
+    const ts = this.ts;
+    const fn = param.parent;
+    const owner = ts.isConstructorDeclaration(fn) ? fn.parent : fn;
+    const holder = parentThroughTransparent(ts, owner).parent;
+    const name = owner.name ?? (ts.isVariableDeclaration(holder) || ts.isPropertyAssignment(holder) ? holder.name : null);
+    const index = fn.parameters.indexOf(param);
+    const values = [];
+    let called = false;
+    for (const site of name && ts.isIdentifier(name) ? this.sitesNamed(name.text) : []) {
+      const target = this.a.calleeName(unwrap(ts, site.expression));
+      const d = target && (await this.a.declsOf(target))[0];
+      if (!d || (d !== owner && this.a.functionOfDecl(d) !== fn)) continue;
+      const args = site.arguments ?? [];
+      if (args.slice(0, index + 1).some((arg) => ts.isSpreadElement(arg))) return null;
+      called = true;
+      values.push(args[index] ?? param.initializer);
+    }
+    if (values.length === 0) values.push(param.initializer);
+    return { values: values.filter(Boolean), called };
+  }
+
+  sitesNamed(name) {
+    const ts = this.ts;
+    if (!this.sites) {
+      this.sites = new Map();
+      for (const { sf, isTest } of this.a.sources) {
+        if (isTest) continue;
+        walkNodes(ts, sf, (node) => {
+          const target = (ts.isCallExpression(node) || ts.isNewExpression(node)) && this.a.calleeName(unwrap(ts, node.expression));
+          if (target) {
+            if (!this.sites.has(target.text)) this.sites.set(target.text, []);
+            this.sites.get(target.text).push(node);
+          }
+          return true;
+        });
+      }
+    }
+    return this.sites.get(name) ?? [];
+  }
+
+  // Whether `arg` is or holds a function of the program that takes what it is handed, or a verb: outside code given it
+  // may send with it.
+  async handsASender(arg) {
+    const ts = this.ts;
+    const e = this.a.unawaited(arg);
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return e.parameters.length > 0;
+    if (ts.isObjectLiteralExpression(e)) {
+      for (const p of e.properties) {
+        if (ts.isMethodDeclaration(p) && p.parameters.length > 0) return true;
+        const value = ts.isShorthandPropertyAssignment(p) ? p.name : ts.isPropertyAssignment(p) ? p.initializer : null;
+        if (value && (await this.handsASender(value))) return true;
+      }
+      return false;
+    }
+    if (ts.isArrayLiteralExpression(e)) {
+      for (const each of e.elements) if (await this.handsASender(each)) return true;
+      return false;
+    }
+    if (ts.isPropertyAccessExpression(e) && INSTANCE_VERBS.has(e.name.text)) return true;
+    const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
+    const d = name && (await this.a.declsOf(name))[0];
+    const fn = d && !d.getSourceFile().isDeclarationFile && this.a.functionOfDecl(d);
+    return Boolean(fn) && Boolean(ts.bodyOf(fn)) && fn.parameters.length > 0;
+  }
+
+  // The function `call` calls through a `const`, or a name taken out of one, that holds what a maker of one `return` or
+  // `useCallback` gave.
   async madeFunction(call) {
     const ts = this.ts;
     const a = this.a;
     const callee = unwrap(ts, call.expression);
     const d = ts.isIdentifier(callee) ? (await a.declsOf(callee))[0] : null;
-    if (!d || !ts.isVariableDeclaration(d) || !a.isConstDeclaration(d) || !d.initializer) return null;
-    const made = a.unawaited(d.initializer);
-    const maker = ts.isCallExpression(made) ? await a.helperOf(made) : null;
-    if (maker?.returns.length !== 1) return null;
-    const returned = unwrap(ts, maker.returns[0]);
+    const taken = d && ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent) && !d.dotDotDotToken;
+    const holder = taken ? d.parent.parent : d;
+    if (!holder || !ts.isVariableDeclaration(holder) || !a.isConstDeclaration(holder) || !holder.initializer) return null;
+    let returned = await this.memoized(a.unawaited(holder.initializer));
+    if (ts.isCallExpression(returned)) {
+      const maker = await a.helperOf(returned);
+      if (maker?.returns.length !== 1) return null;
+      returned = await this.memoized(unwrap(ts, maker.returns[0]));
+    }
+    if (taken) {
+      if (!ts.isObjectLiteralExpression(returned) || returned.properties.some((p) => ts.isSpreadAssignment(p))) return null;
+      const value = (await a.literalProperty(returned, nameText(ts, d.propertyName ?? d.name))).value;
+      if (!value) return null;
+      returned = await this.memoized(unwrap(ts, value));
+    }
     let fn = null;
     if (ts.isArrowFunction(returned) || ts.isFunctionExpression(returned)) fn = returned;
     else if (ts.isIdentifier(returned)) fn = a.functionOfDecl((await a.declsOf(returned))[0]);
     return fn && ts.bodyOf(fn) ? { fn, returns: a.returnsOf(fn) } : null;
+  }
+
+  // The function `useCallback(f, deps)` keeps, else `value`.
+  async memoized(value) {
+    const ts = this.ts;
+    const kept = ts.isCallExpression(value) && this.a.calleeName(unwrap(ts, value.expression))?.text === "useCallback";
+    return kept && value.arguments[0] ? unwrap(ts, value.arguments[0]) : value;
   }
 
   // A function of the program is handed the URL: what it does with it is read as a client of its own.
@@ -880,7 +1181,6 @@ class UrlUses {
 
   // What handing the parameter `initAt` of the helper `fn` its argument does to the method, as initCopy answers.
   async handedInit(call, fn, initAt, walk) {
-    const ts = this.ts;
     const a = this.a;
     const none = { holders: [], sets: [] };
     // Handed no init, what the helper sends without one is read in the helper.
@@ -897,7 +1197,7 @@ class UrlUses {
     if (a.wraps(arg, walk.k)) return null;
     const made = (await a.initCopy(arg, walk.k, "method")) ?? (await a.boundedInit(() => a.writtenInit(arg, walk.k, { property: "method", named: "method" }, 0), () => null));
     if (made) return made;
-    return ts.isCallExpression(a.unawaited(arg)) && (await a.namesParam(arg, walk.k)) ? none : null;
+    return this.madeInit(arg, walk);
   }
 
   // `send(...arguments)` and `fetch(...args)` hand on all the client was given; any other spread is not read.
@@ -911,6 +1211,7 @@ class UrlUses {
     const whole = call.arguments.length === 1 && ts.isIdentifier(given) && (given.text === "arguments" || (await a.declsOf(given))[0] === walk.url);
     if (!whole) return this.unread(call, walk);
     const rest = given.text !== "arguments";
+    if (await this.mayWriteArguments(given.text, walk)) return this.unread(call, walk);
     const configured = await a.knownClientCall(call);
     const helper = configured ? null : ((await a.helperOf(call)) ?? (await this.madeFunction(call)));
     if (helper) return this.walkForwarded(call, helper, rest, walk);
@@ -976,8 +1277,13 @@ class UrlUses {
       next.returns ||= found.returns;
     }
     this.a.makerArgs = outer;
+    // While a circle settles, what is not read stays so and what is sure can only be lost, so that the rounds end.
+    if (flows.read) {
+      next.unread ||= flows.unread;
+      next.sure &&= flows.sure;
+    }
     const changed = FLOWS.some((name) => next[name] !== flows[name]);
-    Object.assign(flows, next);
+    Object.assign(flows, next, { read: true });
     return changed;
   }
 }

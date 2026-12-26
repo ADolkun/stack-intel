@@ -10276,8 +10276,6 @@ class RoutesAnalyzer {
     const basePath = (inner.spec.basePath || "") + prefix;
     const m = await this.forwardMethod(fwd.call, inner, fn, param);
     if (m.refuse) return m;
-    const change = await this.forwardedChange(fwd.call, inner, m);
-    if (change) return { refuse: `${this.whyChanged(change, inner.spec)}, so the method of its calls is not known` };
     // Where the inner client may be replaced: a parameter path of this function that must be nullish.
     const provisions = (inner.provisions || []).map((given) => ({ index: fn.parameters.indexOf(given.param), path: given.path }));
     // The arguments through which a provision parameter of `fn` is passed on, its only allowed uses but reads.
@@ -10291,6 +10289,9 @@ class RoutesAnalyzer {
         provisionArgs.push(given.arg);
       }
     }
+    // After the provisions: another client handed on is why the init may also be lost.
+    const change = await this.forwardedChange(fwd.call, inner, m);
+    if (change) return { refuse: `${this.whyChanged(change, inner.spec)}, so the method of its calls is not known` };
     let initArg;
     let defaultMethod;
     if (m.fixed) {

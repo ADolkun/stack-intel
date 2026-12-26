@@ -5171,6 +5171,260 @@ URL_USES_UNREAD = {
         "const u = sdk.save(url); console.log(await u); return fetch(u, init);",
         _NEITHER,
     ),
+    "a-sender-handed-to-a-retry-helper": (
+        "const postJson = (u, o) => fetch(u, { ...o, method: 'POST' });\nasync function withRetry(fn, ...args) { return await fn(...args); }",
+        "url, init = {}",
+        "return withRetry(postJson, url, init);",
+        _NEITHER,
+    ),
+    "a-sender-handed-to-a-helper": (
+        "const postJson = (u, o) => fetch(u, { ...o, method: 'POST' });\nfunction retry(f, u, o) { return f(u, o); }",
+        "url, init = {}",
+        "return retry(postJson, url, init);",
+        _NEITHER,
+    ),
+    "a-sender-written-at-the-call": (
+        "function retry(f, u, o) { return f(u, o); }",
+        "url, init = {}",
+        "return retry((u, o) => fetch(u, { ...o, method: 'POST' }), url, init);",
+        _NEITHER,
+    ),
+    "a-sender-handed-to-a-package": (
+        "import q from 'q';\nconst put = (u, o) => fetch(u, { ...o, method: 'PUT' });",
+        "url, init = {}",
+        "return q.run(put, url, init);",
+        _NEITHER,
+    ),
+    "a-sender-in-an-object": (
+        "const put = (u, o) => fetch(u, { ...o, method: 'PUT' });\nconst send = (u, o, deps) => deps.run(u, o);",
+        "url, init = {}",
+        "return send(url, init, { run: put });",
+        _NEITHER,
+    ),
+    "a-verb-handed-to-a-helper": (
+        "import axios from 'axios';\nfunction retry(f, u, o) { return f(u, o); }",
+        "url, init = {}",
+        "return retry(axios.put, url, init);",
+        _NEITHER,
+    ),
+    "a-sender-given-to-a-constructor": (
+        "class PutHttp { run(u, o) { return fetch(u, { ...o, method: 'PUT' }); } }\nclass C { constructor(h) { this.h = h; } go(u, o) { return this.h.run(u, o); } }\nconst c = new C(new PutHttp());",
+        "url, init = {}",
+        "return c.go(url, init);",
+        _NEITHER,
+    ),
+    "an-init-a-maker-of-the-program-gives": (
+        "const options = (m, b) => ({ method: m, body: b });",
+        "url, init = {}",
+        "return fetch(url, options('PUT', init.body));",
+        _NEITHER,
+    ),
+    "an-init-made-by-new": (
+        "class Opts { constructor(m, b) { this.method = m; this.body = b; } }",
+        "url, init = {}",
+        "return fetch(url, new Opts('PUT', init.body));",
+        _NEITHER,
+    ),
+    "an-init-that-is-another-member": (
+        "",
+        "url, init = {}",
+        "const req = { a: init, b: { method: 'PUT' } }; return fetch(url, req.b);",
+        _NEITHER,
+    ),
+    "a-made-init-handed-to-a-helper": (
+        "const options = (m, b) => ({ method: m, body: b });\nconst send = (u, o) => fetch(u, o);",
+        "url, init = {}",
+        "return send(url, options('PUT', init.body));",
+        _NEITHER,
+    ),
+    "args-assigned-into": (
+        "",
+        "...args",
+        "Object.assign(args[1], { method: 'PUT' }); return fetch(...args);",
+        _NEITHER,
+    ),
+    "a-name-taken-from-args-written": (
+        "",
+        "...args",
+        "const [, o] = args; Object.assign(o, { method: 'PUT' }); return fetch(...args);",
+        _NEITHER,
+    ),
+    "an-element-of-args-written": ("", "...args", "args[1].method = 'PUT'; return fetch(...args);", _NEITHER),
+    "args-spliced": ("", "...args", "args.splice(1, 1, { method: 'PUT' }); return fetch(...args);", _NEITHER),
+    "args-written-before-their-places-are-read": (
+        "",
+        "...args",
+        "args[1].method = 'PUT'; return fetch(args[0], args[1]);",
+        _NEITHER,
+    ),
+    "a-name-taken-from-args-written-and-sent": (
+        "",
+        "...args",
+        "const [u, o] = args; o.method = 'PUT'; return fetch(u, o);",
+        _NEITHER,
+    ),
+    "a-function-that-gives-the-url-to-a-package": (
+        "import sdk from 'sdk';",
+        "url, init = {}",
+        "if (window.off) { sdk.later(() => ({ url, body: 'q' })); return; } return fetch(url, init);",
+        _NEITHER,
+    ),
+    "a-request-that-is-only-the-fallback": (
+        "import $ from 'jquery';",
+        "url, init = {}",
+        "return $.ajax({ url, type: 'POST', error: () => fetch(url, init) });",
+        _NEITHER,
+    ),
+    "a-fallback-handed-to-a-package": (
+        "import sdk from 'sdk';",
+        "url, init = {}",
+        "return sdk.send(url, () => fetch(url, init));",
+        _NEITHER,
+    ),
+    "a-collection-read-back-under-another-name": (
+        "const pending = new Map();\nfunction flush() { const all = pending; all.forEach((v, k) => navigator.sendBeacon(k)); }",
+        "url, init = {}",
+        "pending.set(url, 1); if (window.q) return flush(); return fetch(url, init);",
+        _NEITHER,
+    ),
+    "a-collection-handed-to-a-package": (
+        "import { drain } from 'x';\nconst pending = new Map();\nfunction flush() { drain(pending); }",
+        "url, init = {}",
+        "pending.set(url, 1); if (window.q) return flush(); return fetch(url, init);",
+        _NEITHER,
+    ),
+    "a-collection-taken-from-this": (
+        "class C { pending = new Set(); add(u) { this.pending.add(u); } flush() { const { pending } = this; pending.forEach((u) => window.send(u)); } }\nconst c = new C();",
+        "url, init = {}",
+        "c.add(url); if (window.q) return c.flush(); return fetch(url, init);",
+        _NEITHER,
+    ),
+    "a-collection-exported-by-name": (
+        "const pending = new Set();\nexport { pending };",
+        "url, init = {}",
+        "if (window.q) return pending.add(url); return fetch(url, init);",
+        _NEITHER,
+    ),
+    "a-throw-between-a-use-and-the-request": (
+        "import sdk from 'sdk';",
+        "url, init = {}",
+        "sdk.save(url); if (window.q) throw new Error('no'); return fetch(url, init);",
+        _NEITHER,
+    ),
+    "a-catch-after-a-call-before-the-request": (
+        "import sdk from 'sdk';",
+        "url, init = {}",
+        "try { track(); return await fetch(url, init); } catch { return sdk.save(url); }",
+        _NEITHER,
+    ),
+    "args-written-through-a-fallback": (
+        "",
+        "...args",
+        "Object.assign(args[1] || {}, { method: 'PUT' }); return fetch(...args);",
+        _NEITHER,
+    ),
+    "a-fallback-of-args-held-and-written": (
+        "",
+        "...args",
+        "const o = args[1] ?? {}; o.method = 'PUT'; return fetch(...args);",
+        _NEITHER,
+    ),
+    "args-written-in-a-loop": (
+        "",
+        "...args",
+        "for (const each of args) each.method = 'PUT'; return fetch(...args);",
+        _NEITHER,
+    ),
+    "a-callback-of-a-list-of-the-programs-senders": (
+        "const postJson = (u, o) => fetch(u, { ...o, method: 'POST' });",
+        "url, init = {}",
+        "return [postJson].forEach((f) => f(url, init));",
+        _NEITHER,
+    ),
+    "a-sender-a-promise-of-the-program-gives": (
+        "const postJson = (u, o) => fetch(u, { ...o, method: 'POST' });\nconst load = async () => postJson;",
+        "url, init = {}",
+        "return load().then((f) => f(url, init));",
+        _NEITHER,
+    ),
+    "an-object-assign-that-fills-a-method-too": (
+        "",
+        "url, init = {}",
+        "const o = {}; Object.assign(o, init, { method: 'PUT' }); return fetch(url, o);",
+        _NEITHER,
+    ),
+    "a-member-of-a-helpers-copy-that-is-not-one": (
+        "const build = (o) => ({ init: o, other: { method: 'PUT' } });",
+        "url, init = {}",
+        "const r = build(init); return fetch(url, r.other);",
+        _NEITHER,
+    ),
+    "an-object-assign-then-written": (
+        "",
+        "url, init = {}",
+        "const o = {}; Object.assign(o, init); o.method = 'PUT'; return fetch(url, o);",
+        _NEITHER,
+    ),
+    "an-object-assign-not-on-every-run": (
+        "",
+        "url, init = {}",
+        "const o = {}; if (window.x) Object.assign(o, init); return fetch(url, o);",
+        _NEITHER,
+    ),
+    "a-member-given-the-init-not-on-every-run": (
+        "",
+        "url, init = {}",
+        "const ref = { current: {} }; if (window.x) ref.current = init; return fetch(url, ref.current);",
+        _NEITHER,
+    ),
+    "a-member-given-something-else-after": (
+        "",
+        "url, init = {}",
+        "const ref = { current: {} }; ref.current = init; ref.current = { method: 'PUT' }; return fetch(url, ref.current);",
+        _NEITHER,
+    ),
+    "a-sender-in-a-helpers-bag": (
+        "const postJson = (u, o) => fetch(u, { ...o, method: 'POST' });\nconst deps = (d) => ({ fetch: d?.fetch ?? fetch });",
+        "url, init = {}",
+        "const { fetch: f } = deps({ fetch: postJson }); return f(url, init);",
+        _NEITHER,
+    ),
+    "a-held-member-replaced-by-element": (
+        "",
+        "url, init = {}",
+        "const req = { init: { ...init } }; req['init'] = { method: 'PUT' }; return fetch(url, req.init);",
+        _NEITHER,
+    ),
+    "a-held-member-assigned-over": (
+        "",
+        "url, init = {}",
+        "const req = { init: { ...init } }; Object.assign(req, { init: { method: 'PUT' } }); return fetch(url, req.init);",
+        _NEITHER,
+    ),
+    "a-held-object-handed-to-a-writer": (
+        "const sign = (r) => { r.init = { method: 'PUT' }; };",
+        "url, init = {}",
+        "const req = { init: { ...init } }; sign(req); return fetch(url, req.init);",
+        _NEITHER,
+    ),
+    "a-held-member-replaced-by-a-pattern": (
+        "",
+        "url, init = {}",
+        "const req = { init: { ...init } }; [req.init] = [{ method: 'PUT' }]; return fetch(url, req.init);",
+        _NEITHER,
+    ),
+    "a-member-given-the-init-then-written": (
+        "",
+        "url, init = {}",
+        "const ref = { current: {} }; ref.current = init; ref.current.method = 'PUT'; return fetch(url, ref.current);",
+        _NEITHER,
+    ),
+    "an-object-assign-filled-then-handed": (
+        "const sign = (r) => { r.method = 'PUT'; };",
+        "url, init = {}",
+        "const o = {}; Object.assign(o, init); sign(o); return fetch(url, o);",
+        _NEITHER,
+    ),
 }
 # The request that is read is not made on every run that comes to the other use.
 REPLACES_THE_REQUEST = {
@@ -5487,9 +5741,89 @@ URL_USES_KEPT = {
             _JOIN,
             "const full = urlJoin(window.API, url); console.log(JSON.stringify({ full })); return fetch(full, init);",
         ),
+        "fetch-handed-to-a-helper": ("function retry(f, u, o) { return f(u, o); }", "return retry(fetch, url, init);"),
+        "a-packages-function-handed-to-a-helper": (
+            "import sdk from 'sdk';\nfunction retry(f, u, o) { return f(u, o); }",
+            "return retry(sdk.request, url, init);",
+        ),
+        "a-package-given-to-a-constructor": (
+            "import sdk from 'sdk';\nclass C { constructor(h) { this.h = h; } go(u, o) { return this.h.run(u, o); } }\nconst c = new C(sdk);",
+            "return c.go(url, init);",
+        ),
+        "an-init-a-package-makes-and-kept": (
+            "import { withAuth } from 'auth';",
+            "const o = await withAuth({ ...init }); return fetch(url, o);",
+        ),
+        "a-report-in-the-catch": (
+            "import * as Sentry from '@sentry/browser';",
+            "try { return await fetch(url, init); } catch (e) { Sentry.captureException(e, { extra: { url } }); throw e; }",
+        ),
+        "a-retry-loop-that-tracks-in-its-catch": (
+            "import { track } from 'x';",
+            "for (let i = 0; i < 3; i++) { try { return await fetch(url, init); } catch (e) { track(url); } }",
+        ),
+        "both-uses-in-a-span": (
+            "import { startActiveSpan } from 'x';",
+            "return startActiveSpan('fetch', async (span) => { span.setAttribute('http.url', url); return await fetch(url, init); });",
+        ),
+        "both-uses-after-a-token": (
+            "import { getToken, track } from 'x';",
+            "return getToken().then((t) => { track(url); return fetch(url, { ...init, headers: { t } }); });",
+        ),
+        "a-map-over-the-parts-of-the-url": (
+            "",
+            "const path = url.split('/').map((s) => encodeURIComponent(s)).join('/'); return fetch(path, init);",
+        ),
+        "a-request-of-a-hook-object": (
+            "const useApi = () => ({ request: (u, o) => fetch(u, o) });",
+            "const { request } = useApi(); return request(url, init);",
+        ),
+        "a-request-of-a-hooks-callback": (
+            "import { useCallback } from 'react';\nconst useApi = () => useCallback((u, o) => fetch(u, o), []);",
+            "const request = useApi(); return request(url, init);",
+        ),
+        "node-fetch-imported-where-used": (
+            "",
+            "const { default: f } = await import('node-fetch'); return f(url, init);",
+        ),
+        "a-url-a-hook-memoizes": (
+            "import { useMemo } from 'react';",
+            "const full = useMemo(() => `${window.API}${url}`, [url]); return fetch(full, init);",
+        ),
         "all-arguments-handed-to-fetch": ("", "return fetch.apply(this, arguments);"),
     }.items()
 }
+URL_USES_KEPT["args-tested-and-logged"] = (
+    "",
+    "...args",
+    "if (args[0].startsWith('/api')) console.log(args); return fetch(...args);",
+    _AS_STATED,
+)
+URL_USES_KEPT["names-taken-from-args"] = ("", "...args", "const [u, o] = args; return fetch(u, o);", _AS_STATED)
+URL_USES_KEPT["an-object-assign-filled-init"] = (
+    "",
+    "url, init = {}",
+    "const o = {}; Object.assign(o, init); return fetch(url, o);",
+    _AS_STATED,
+)
+URL_USES_KEPT["a-member-given-the-init-first"] = (
+    "",
+    "url, init = {}",
+    "const ref = { current: {} }; ref.current = init; return fetch(url, ref.current);",
+    _AS_STATED,
+)
+URL_USES_KEPT["a-member-given-the-init-and-logged"] = (
+    "",
+    "url, init = {}",
+    "const ref = { current: {} }; ref.current = init; console.log(ref.current); return fetch(url, ref.current);",
+    _AS_STATED,
+)
+URL_USES_KEPT["a-helpers-bag-no-call-fills"] = (
+    "const deps = (d) => ({ fetch: d?.fetch ?? fetch });",
+    "url, init = {}",
+    "const { fetch: f } = deps(); return f(url, init);",
+    _AS_STATED,
+)
 URL_USES_KEPT["arguments-in-their-places"] = ("", "...args", "return fetch(args[0], args[1]);", _AS_STATED)
 # Right already, and no part of the change may move them.
 URL_USES_KEPT["a-let-instance-beside-the-request"] = (
@@ -17324,3 +17658,21 @@ def test_prop_flow_decides_only_on_what_a_site_writes_there(
     scan_tree: Callable[..., Scan], use: str, rows: list[tuple[str, str]], unread: list[int]
 ) -> None:
     assert _prop_scan(scan_tree, use) == (rows, unread)
+
+
+def test_helpers_that_hand_one_another_urls_from_a_package_settle(scan_tree: Callable[..., Scan]) -> None:
+    helpers = (
+        "import mirror from 'mirror';\nimport * as Sentry from '@sentry/browser';\n"
+        "function request(u, o) { return withFallback(u, mirror(u), o); }\n"
+        "async function withFallback(u, alt, o) { try { return await fetch(u, o); } "
+        "catch { Sentry.addBreadcrumb({ message: alt }); return request(alt, o); } }\n"
+    )
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": helpers + "export function api(url, init = {}) { return request(url, init); }\n",
+        "app/use.js": "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE', body: 'x' });\n",
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    said = [p.message for p in scan.problems if p.message.startswith("api call:")]
+    assert not any("may be changed" in message for message in said), said
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["GET", "DELETE"], scan.problems
