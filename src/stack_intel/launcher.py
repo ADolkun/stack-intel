@@ -629,14 +629,14 @@ def without_launchers(text: str) -> str:
 def _on_inits_lines(
     text: str, replacement: Callable[[re.Match[str]], str], python: str, first: Callable[[str], str] = str
 ) -> str:
-    """``text`` with each launcher replaced, in the units that hold one naming no release (a locked one,
-    ``@latest``, or a learned version), the step that learns it or the name of its record: each string of a JSON (or JSONC) file, each line of
-    any other file; in a file that starts with ``HEADER``, everywhere. Elsewhere every line ``init`` generates (each
-    caller's line, with its fallback) must stay in one unit: an unlocked launcher at a version, wrapped onto a line of
-    its own, would read as someone else's pin, and would not move. In a JSON file a unit is one value, so a pin of the
-    user's on the same physical line as ``init``'s entry (a one-line file) stays theirs, and a launcher is read and
-    written unescaped (the lines hold double quotes). In those units a record file's ``-p`` becomes ``python``, after
-    ``first`` has replaced what it replaces.
+    """``text`` with each launcher replaced, in the units that hold one naming no release (a locked one, ``@latest``, or
+    a learned version), the step that learns it or the name of its record: each string of a JSON (or JSONC) file, each
+    line of any other file; in a file that starts with ``HEADER``, everywhere. Elsewhere every line ``init`` generates
+    (each caller's line, with its fallback) must stay in one unit: an unlocked launcher at a version, wrapped onto a
+    line of its own, would read as someone else's pin, and would not move. In a JSON file a unit is one value, so a pin
+    of the user's on the same physical line as ``init``'s entry (a one-line file) stays theirs, and a launcher is read
+    and written unescaped (the lines hold double quotes). In those units a record file's ``-p`` becomes ``python``,
+    after ``first`` has replaced what it replaces.
     """
 
     def replaced(unit: str) -> str:

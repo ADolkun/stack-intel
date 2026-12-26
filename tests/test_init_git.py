@@ -1564,7 +1564,11 @@ def test_a_hook_file_an_earlier_release_wrote_moves_to_the_script(
     assert "was edited" not in out
 
 
-@pytest.mark.parametrize("released", template_snapshots.released(template_snapshots.SCRIPT))
+@pytest.mark.parametrize(
+    "released",
+    template_snapshots.released(template_snapshots.SCRIPT),
+    ids=lambda text: f"{len(text)}-characters",
+)
 @pytest.mark.parametrize("python", ["3.14", "3.15"])
 def test_a_script_an_earlier_release_wrote_is_written_as_it_is_now(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], released: str, python: str
