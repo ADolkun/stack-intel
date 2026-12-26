@@ -1493,3 +1493,46 @@ def test_an_id_formatted_from_the_instance_is_a_pattern(tmp_path: Path) -> None:
     }
     found = _found(tmp_path, files, AUDIT)
     assert _keys(found) == [("pkg/dyn.py", 3, "pattern size-{self.limit}")]
+
+
+def test_a_test_file_that_patches_an_id_and_reads_it_is_not_given_the_apps_value(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/consts.py": 'ID = "plain"\n',
+            "tests/test_consts.py": """\
+                from pkg import consts
+                from pkg.spec import PluginSpec
+
+                def test_it(monkeypatch):
+                    monkeypatch.setattr(consts, "ID", "changed")
+                    PluginSpec(name=consts.ID)
+            """,
+        },
+    )
+    assert [e.key for e in found.entries] == []
+    assert [u.line for u in found.unresolved] == [6]
+
+
+def test_only_a_methods_own_instance_is_a_hole(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/a.py": """\
+                from pkg.spec import PluginSpec
+
+                class Factory:
+                    def make(me):
+                        return PluginSpec(name=f"m-{me.kind}")
+
+                def build(self):
+                    return PluginSpec(name=f"h-{self.kind}")
+
+                class A:
+                    kind = "a"
+
+                X = build(A)
+            """,
+        },
+    )
+    assert _keys(found) == [("pkg/a.py", 5, "pattern m-{me.kind}"), ("pkg/a.py", 13, "pattern h-{self.kind}")]

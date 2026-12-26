@@ -675,6 +675,19 @@ class Registries:
             self._fn_infos[key] = info
         return self._fn_infos[key]
 
+    def _reads_own_instance(self, part: UnknownParameter, node: ast.expr) -> bool:
+        """``self.x`` or ``self.a.b`` in a method: its value is the instance's own, which no caller passes."""
+        if not isinstance(node, ast.Attribute):
+            return False
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        code = self._module_code(part.module)
+        owner = part.qualname.rpartition(".")[0]
+        if code is None or not owner or owner in code.functions or not isinstance(node, ast.Name):
+            return False
+        fn = code.functions.get(part.qualname)
+        return fn is not None and _self_name(fn) == node.id
+
     def _site_lookup(self, frame: _Frame) -> LocalLookup | None:
         return self._lookup(frame.site.module, frame.ctx, frame.parent)
 
@@ -1366,7 +1379,7 @@ class Registries:
                         parts.append(part)
                         continue
                     # `self.x` is this instance's own value: no caller passes it, so it is a hole.
-                    if isinstance(part, UnknownParameter) and not _reads_self(value.value):
+                    if isinstance(part, UnknownParameter) and not self._reads_own_instance(part, value.value):
                         return part
                     holes.append(self._text(loc.module, value.value))
                 else:
@@ -2164,15 +2177,6 @@ def _is_function(target: object, module: str, qualname: str) -> bool:
         and isinstance(target.node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and (target.module, target.qualname) == (module, qualname)
     )
-
-
-def _reads_self(node: ast.expr) -> bool:
-    """``self.x``, ``self.a.b`` and the like."""
-    if not isinstance(node, ast.Attribute):
-        return False
-    while isinstance(node, ast.Attribute):
-        node = node.value
-    return isinstance(node, ast.Name) and node.id == "self"
 
 
 def _reason(found: Unknown) -> str:

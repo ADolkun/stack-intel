@@ -551,6 +551,43 @@ def test_a_constant_rebound_out_of_sight_has_no_value(tmp_path: Path, patch: str
         assert found.reason == reason
 
 
+PATCH = 'import pkg.m\npkg.m.PREFIX = "/x"\n'
+E2E = {"pkg/e2e/__init__.py": "", "pkg/e2e/patch.py": PATCH}
+
+
+@pytest.mark.parametrize(
+    ("files", "proven"),
+    [
+        ({"pkg/patch_test.py": PATCH}, True),
+        (E2E, True),
+        ({"pkg/patch_test.py": PATCH, "pkg/helpers_test.py": "from . import patch_test\n"}, True),
+        ({"pkg/patch_test.py": PATCH, "pkg/app.py": "import pkg.patch_test\n"}, False),
+        ({**E2E, "pkg/app.py": "def start():\n    from pkg.e2e import patch\n"}, False),
+        (
+            {
+                "pkg/patch_test.py": PATCH,
+                "pkg/helpers_test.py": "from . import patch_test\n",
+                "pkg/app.py": "from .helpers_test import x\n",
+            },
+            False,
+        ),
+    ],
+    ids=["unimported", "unimported_directory", "imported_by_tests", "imported", "imported_lazily", "through_a_test"],
+)
+def test_a_test_file_changes_a_constant_only_when_the_app_imports_it(
+    tmp_path: Path, files: dict[str, str], proven: bool
+) -> None:
+    ev = evaluator(tmp_path, {**REBOUND, **files})
+    assert (ev.string(expr(ev, "pkg.routes", "PREFIX")) == "/p") == proven
+
+
+def test_a_test_file_reads_what_it_changed(tmp_path: Path) -> None:
+    ev = evaluator(tmp_path, {**REBOUND, "pkg/patch_test.py": PATCH + "URL = pkg.m.PREFIX\n"})
+    assert ev.string(expr(ev, "pkg.routes", "PREFIX")) == "/p"
+    assert isinstance(ev.string(expr(ev, "pkg.patch_test", "URL")), Unknown)
+    assert ev.string(expr(ev, "pkg.routes", "PREFIX")) == "/p"
+
+
 @pytest.mark.parametrize(
     ("patch", "changed"),
     [

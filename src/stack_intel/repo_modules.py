@@ -291,18 +291,18 @@ class RepoModules:
             raise KeyError(name)
         return self._scope(file, module)
 
-    def changed_elsewhere(self, module: str, name: str) -> str | None:
+    def changed_elsewhere(self, module: str, name: str, reader: str = "") -> str | None:
         """Why another module may change ``module.name`` in place or rebind it (``module_changes``);
         None when none does.
         """
-        return self._elsewhere.changed_elsewhere(module, name)
+        return self._elsewhere.changed_elsewhere(module, name, reader)
 
-    def escaped_elsewhere(self, module: str, name: str) -> bool:
+    def escaped_elsewhere(self, module: str, name: str, reader: str = "") -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
         value is only read: through ``from module import name`` (under any
         name, also re-exported), ``import module`` or a star import.
         """
-        return self._elsewhere.escaped_elsewhere(module, name)
+        return self._elsewhere.escaped_elsewhere(module, name, reader)
 
     def import_cycle(self, reader: str, module: str) -> bool:
         """Whether ``reader`` and ``module`` import each other, directly or through other modules, by any
