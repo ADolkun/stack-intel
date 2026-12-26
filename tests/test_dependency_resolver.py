@@ -1807,6 +1807,21 @@ _INNER_OTHER = "    def h(user=Depends(get_user)):\n        pass\n"
             id="instances of two classes",
         ),
         pytest.param(
+            "    class A:\n        def __call__(self, user=Depends(get_user)):\n            pass\n"
+            "    class B:\n        def __call__(self, db=Depends(get_db)):\n            pass\n"
+            "    if admin:\n        class h(A):\n            pass\n        return h()\n"
+            "    class h(B):\n        pass\n    return h()\n",
+            15,
+            id="instances inheriting different calls",
+        ),
+        pytest.param(
+            "    class A:\n        def __call__(self, db=Depends(get_db)):\n            pass\n"
+            "    if admin:\n        class h(A):\n            pass\n        return h()\n"
+            "    class h:\n        def __call__(self, db=Depends(get_db)):\n            pass\n    return h()\n",
+            None,
+            id="an inherited call that lists the same",
+        ),
+        pytest.param(
             _INNER + "    @app.get('/me')\n    def h(user=Depends(h)):\n        pass\n    return h\n",
             None,
             id="a route handler of the same name",

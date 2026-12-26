@@ -1142,14 +1142,17 @@ class DependencyResolver:
         """What a definition, or with ``instance`` an instance of the class, would list, with all that those
         depend on, read apart so that nothing it reports or registers is kept.
         """
-        if instance and isinstance(node, ast.ClassDef):
-            call = _defined_in(node.body, "__call__")
-            if call is None:
-                return []
-            node = call
         probe = DependencyResolver(self._resolver, self._sources, stage=self._stage, library=self._library)
         probe.route_decorators = self.route_decorators
         probe._checks_branches = False
+        if instance and isinstance(node, ast.ClassDef):
+            index = self._module_index(module)
+            if index is None:
+                return []
+            call = probe._class_member(Def(module, self._qualname(index, node), node), "__call__")
+            if call is None or not isinstance(call.node, _FUNCTION_NODES):
+                return []
+            module, node = call.module, call.node
         return [target.id for target in probe.forms(probe.endpoint_deps(Located(module, node, None)))]
 
     def _class_params(self, cls: Def) -> tuple[_Params, ...]:
