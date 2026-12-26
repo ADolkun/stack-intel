@@ -241,6 +241,7 @@ def test_a_repo_root_below_the_top_level_gets_a_copy_too(repo: Path, capsys: pyt
     assert "checked commit" in out
 
 
+@pytest.mark.os_dependent
 def test_a_partial_clone_without_the_commits_files_is_not_cloned_from(
     repo: Path, tmp_path: Path, cache: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
