@@ -668,7 +668,9 @@ class _Analysis:
         if not terms or not docs:
             return set()
         syntax = ["-E" if regex else "-F", *(["-i"] if ignore_case else [])]
+        # `docs` is listed already: `--untracked` alone would drop a tracked one that .gitignore also matches.
         argv = ["--literal-pathspecs", "grep", "--no-color", "-l", "-z", *syntax, "-I", "--untracked"]
+        argv.append("--no-exclude-standard")
         if whole_words:
             argv.append("-w")
         for term in terms:

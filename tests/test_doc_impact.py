@@ -2462,6 +2462,17 @@ def test_a_constant_path_handler_that_is_gone_opens_docs_by_name(repo: Path, run
     assert any("docs/me.md:3: broken" in line for line in _lines(out)), out
 
 
+def test_a_tracked_doc_that_gitignore_matches_is_still_opened(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/gone.py", "def vanishing_rule():\n    return 1\n")
+    _put(repo, "docs/kept/rules.md", "See `backend/svc/gone.py`.\n")
+    _commit(repo)
+    _put(repo, ".gitignore", "docs/kept/\n")
+    _commit(repo)
+    (repo / "backend/svc/gone.py").unlink()
+    _, out, _ = run()
+    assert any("docs/kept/rules.md:1:" in line for line in _lines(out)), out
+
+
 def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
     text = (
         "from fastapi import FastAPI\nfrom svc.tools import retry, twice\n\napp = FastAPI()\n\n\n"
