@@ -6586,7 +6586,14 @@ _CALLEE_FORMS = {
         'import { http } from "./index";\nhttp.get("/export");',
         True,
     ),
-    # Not followed: the name there is bound by no import. A site that cannot be traced is named as a limitation.
+    "a-module-in-an-object": (
+        _DECLARED,
+        'import * as users from "./get";\nexport const api = { users };',
+        'import { api } from "./index";\napi.users.get("/export");',
+        True,
+    ),
+    "an-import-equals": (_DECLARED, "", 'import http = require("./get");\nhttp.get("/export");', True),
+    # Not followed, as on a TypeScript `require` of a `.ts` file or a name taken from a module later.
     "a-required-module": (_DECLARED, "", 'const http = require("./get");\nhttp.get("/export");', False),
     "an-imported-module": (
         _DECLARED,
@@ -6630,6 +6637,18 @@ def test_the_calls_of_a_plain_helper_are_those_made_by_its_name_or_on_its_module
     # A member call that only shares the helper's name is no site of it, traced or not.
     if "cache.get" in caller:
         assert not scan.kinds("unresolved_prop_value")
+
+
+def test_a_plain_helper_is_called_on_what_a_script_requires(scan_tree: Callable[..., Scan]) -> None:
+    tree = {
+        "tsconfig.json": json.dumps({"compilerOptions": {"allowJs": True, "checkJs": False}, "include": ["**/*"]}),
+        "lib/api.ts": "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n",
+        "lib/get.ts": f'import {{ apiFetch }} from "./api";\n{_DECLARED}\n',
+        "lib/use.js": 'const http = require("./get");\nhttp.get("/export");\n',
+    }
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
 
 
 # (a helper and its calls; the URLs listed for them), each a case where following would state more than is sent

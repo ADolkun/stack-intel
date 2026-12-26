@@ -12568,11 +12568,12 @@ function isWriteTarget(ts, id) {
   return (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node;
 }
 
-// The names a file binds a module or what one exports to: by an import, `require()` or `await import()`.
+// The names a file binds a module or what one exports to: by an import, or a top-level `require()` or `await import()`.
 function moduleNames(ts, sf) {
   const names = new Set();
   for (const statement of sf.statements) {
-    if (ts.isImportDeclaration(statement) && statement.importClause) {
+    if (ts.isImportEqualsDeclaration(statement)) names.add(statement.name.text);
+    else if (ts.isImportDeclaration(statement) && statement.importClause) {
       const { name, namedBindings } = statement.importClause;
       if (name) names.add(name.text);
       if (namedBindings) for (const each of ts.isNamespaceImport(namedBindings) ? [namedBindings] : namedBindings.elements) names.add(each.name.text);
@@ -12585,12 +12586,14 @@ function moduleNames(ts, sf) {
   return names;
 }
 
-// Whether a site of siteIndex calls a plain function: `get()`, or `http.get()` on such a name, but no `cache.get()`.
+// Whether a site of siteIndex calls a plain function: `get()`, or `http.get()` under such a name, but no `cache.get()`.
 function callsByName(ts, { kind, node, target }, modules) {
   if (kind !== "call") return false;
   const callee = unwrap(ts, node.expression);
   if (callee === target) return true;
-  return (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) && modules.has(unwrap(ts, callee.expression).text);
+  let object = callee;
+  while (ts.isPropertyAccessExpression(object) || ts.isElementAccessExpression(object)) object = unwrap(ts, object.expression);
+  return object !== callee && modules.has(object.text);
 }
 
 // The node and its nearest ancestor that is not a transparent wrapper.
