@@ -186,14 +186,16 @@ def _definitions(body: list[ast.stmt], name: str) -> list[Definition]:
     return found
 
 
-def find_registrations(path: Path, repo_root: Path) -> dict[int, list[str | None]]:
+def find_registrations(
+    path: Path, repo_root: Path, read: Callable[[Path, Path], tuple[str, ast.Module] | None] = _read_python
+) -> dict[int, list[str | None]]:
     """By the line a route registration in ``path`` starts on, the endpoint it passes, as written: of
     ``add_api_route(path, endpoint)`` or of a route decorator applied by hand (``app.get(path)(endpoint)``).
     None where the call names no endpoint.
     """
-    if (read := _read_python(path, repo_root)) is None:
+    if (parsed := read(path, repo_root)) is None:
         return {}
-    source, tree = read
+    source, tree = parsed
     found: dict[int, list[str | None]] = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -724,14 +726,16 @@ def check_handler_locations(s: Subject) -> Verdict:
         for r in s.model.routes
     ]
 
-    def registrations(rel: str) -> dict[int, list[str | None]]:
-        return find_registrations(s.repo_root / rel, s.repo_root)
-
-    # One parse per module, however many of its routes are asked about.
+    # Each file is read, split and parsed once, however many of its routes are asked about.
     read = cache(_read_python)
+    lines = cache(s.read_lines)
+
+    def registrations(rel: str) -> dict[int, list[str | None]]:
+        return find_registrations(s.repo_root / rel, s.repo_root, read)
+
     wrong = handler_location_problems(
         rows,
-        s.read_line,
+        lambda rel, line: lines(rel)[line - 1],
         lambda module, qualname: find_definitions(s.backend_dir, module, qualname, s.repo_root, read),
         cache(registrations),
     )
