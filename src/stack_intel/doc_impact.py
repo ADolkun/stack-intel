@@ -802,6 +802,7 @@ class _Classifier:
     pending: list[Impact] = field(init=False)
     _blobs: dict[str, str | None] = field(init=False)
     _doc_lines: dict[str, list[str] | None] = field(init=False)
+    _left_alone: dict[str, Sequence[Definition]] = field(init=False)
     _types: dict[str, str | None] = field(init=False)
     _routes: tuple[_BaseRow, ...] | None = field(init=False)
     _base_gaps: frozenset[tuple[object, ...]] = field(init=False)
@@ -816,6 +817,7 @@ class _Classifier:
         self.pending = []
         self._blobs = {}
         self._doc_lines = {}
+        self._left_alone = {}
         self._types = {}
         self._types_asked: set[str] = set()
         self._routes = None
@@ -1508,8 +1510,10 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
-                if before is None and not any(d.key == definition.key for ds in self.delta.base.values() for d in ds):
+                if before is None and not self._key_at_base(definition):
                     if ref.kind == "symbol":
+                        if self._meant_an_older(ref, definition.name):
+                            continue
                         return f"added in {where}"
                     # A handler that was only renamed says nothing of the others the mention points at.
                     if (cause := self._new_handler(definition, where)) is not None:
@@ -1523,6 +1527,39 @@ class _Classifier:
                 if before.method_free != definition.method_free:
                     return f"route declaration changed in {where}"
         return None
+
+    def _key_at_base(self, definition: Definition) -> bool:
+        return any(d.key == definition.key for ds in self.delta.base.values() for d in ds)
+
+    def _meant_an_older(self, ref: Reference, name: str) -> bool:
+        """Whether the mention already meant a definition that is still there, so a new one of its name is
+        not what it was written about. One of that name that left its file may be what it meant: then it did not.
+        """
+        # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
+        for file, definitions in self.delta.base.items():
+            kept = {d.key for d in self.delta.head.get(file, ())}
+            if any(d.name == name and d.key not in kept for d in definitions):
+                return False
+        return any(self._defined_at_base(loc, name) for loc in ref.defined_in)
+
+    def _defined_at_base(self, loc: str, name: str) -> bool:
+        """True only where it can be proved: a compared file's own, or one in a Python file the change left
+        alone. Neither holds a definition inside a function body.
+        """
+        from stack_intel.doc_impact_facts import python_file
+
+        file, _, number = loc.rpartition(":")
+        if not number.isdigit():
+            return False
+        if file in self.delta.head:
+            kept = {d.key for d in self.delta.base.get(file, ())}
+            return any(d.line == int(number) and d.name == name and d.key in kept for d in self.delta.head[file])
+        if not file.endswith(".py") or file in self.touched_files:
+            return False
+        if file not in self._left_alone:
+            text = self._blob(file)
+            self._left_alone[file] = () if text is None else python_file(file, text.encode()).definitions or ()
+        return any(d.line == int(number) and d.name == name for d in self._left_alone[file])
 
     def _new_handler(self, definition: Definition, where: str) -> str | None:
         """What a handler of a name its file did not have means for a route it serves. It can replace only

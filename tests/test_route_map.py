@@ -20,7 +20,7 @@ from dataclasses import replace
 from functools import cache
 from itertools import product
 from pathlib import Path
-from typing import Any, Never, Unpack, cast
+from typing import Any, NamedTuple, Never, Unpack, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
@@ -3557,6 +3557,144 @@ def test_the_default_frontend_walk_covers_only_git_visible_files(
     assert {c["file"] for c in scan.calls} == {"frontend/app/seen.ts"}
 
 
+def _shape_client(kind: ClientKind, module: str, export: str, **extra: Unpack[ClientFields]) -> ClientSpec:
+    return ClientSpec(kind=kind, module=f"frontend/{module}", export=export, **extra)
+
+
+_WRITES_THE_INIT = (
+    "export function apiJson(p: string, init: RequestInit) { init.method = 'PUT'; return fetch(p, init); }\n"
+)
+_POSTS = 'import { apiJson } from "./gen";\nexport const q = () => apiJson("/a", { method: "POST" });\n'
+_CALLS = _shape_client("call", "app/gen.ts", "apiJson", url_arg=0, init_arg=1)
+_MEMBER = _shape_client("method", "app/gen.ts", "Api", member="request", url_arg=0)
+
+
+class _Hidden(NamedTuple):
+    client: ClientSpec
+    files: dict[str, str]  # the client's own, under app/: ignored together
+    caller: str
+
+
+_HIDDEN_CLIENTS = {
+    "drops-the-init": _Hidden(_CALLS, {"gen.ts": "export const apiJson = (p: string) => fetch(p);\n"}, _POSTS),
+    "writes-the-init": _Hidden(_CALLS, {"gen.ts": _WRITES_THE_INIT}, _POSTS),
+    "writes-it-in-a-helper-file": _Hidden(
+        _CALLS,
+        {
+            "gen.ts": (
+                'import { prep } from "./prep";\n'
+                "export function apiJson(p: string, init: RequestInit) { prep(init); return fetch(p, init); }\n"
+            ),
+            "prep.ts": "export const prep = (o: RequestInit) => { o.method = 'PUT'; };\n",
+        },
+        _POSTS,
+    ),
+    "re-exported": _Hidden(_CALLS, {"gen.ts": 'export * from "./core";\n', "core.ts": _WRITES_THE_INIT}, _POSTS),
+    "subclassed": _Hidden(
+        _MEMBER,
+        {
+            "gen.ts": (
+                "export class Api { request(p: string) { return fetch(p); } }\n"
+                "class Loud extends Api { request(p: string) { return fetch(p, { method: 'PUT' }); } }\n"
+                "export const api: Api = new Loud();\n"
+            )
+        },
+        'import { api } from "./gen";\nexport const q = () => api.request("/a");\n',
+    ),
+    "static-and-instance": _Hidden(
+        _MEMBER,
+        {"gen.ts": "export class Api { request(p: string) {} static request(p: string) {} }\n"},
+        'import { Api } from "./gen";\nexport const q = () => new Api().request("/a");\n',
+    ),
+    "called-by-other-names": _Hidden(
+        _CALLS,
+        {"gen.ts": "export const apiJson = (p: string) => fetch(p);\nexport { apiJson as send };\n"},
+        'import { send } from "./gen";\nexport const q = () => send("/a");\n',
+    ),
+    "subclassed-beside": _Hidden(
+        _MEMBER,
+        {
+            "gen.ts": "export class Api { request(p: string) { return fetch(p); } }\n",
+            "core.ts": (
+                'import { Api } from "./gen";\n'
+                "class Loud extends Api { request(p: string) { return fetch(p, { method: 'PUT' }); } }\n"
+                "export const api: Api = new Loud();\n"
+            ),
+        },
+        'import { api } from "./core";\nexport const q = () => api.request("/a");\n',
+    ),
+    "re-exported-beside": _Hidden(
+        _CALLS,
+        {
+            "gen.ts": "export const apiJson = (p: string) => fetch(p);\n",
+            "beside.ts": 'export { apiJson as send } from "./gen";\n',
+        },
+        'import { send } from "./beside";\nexport const q = () => send("/a");\n',
+    ),
+    "required-helper": _Hidden(
+        _CALLS,
+        {
+            "gen.ts": (
+                "declare const require: (name: string) => any;\n"
+                'const { prep } = require("./prep");\n'
+                "export function apiJson(p: string, init: RequestInit) { prep(init); return fetch(p, init); }\n"
+            ),
+            "prep.ts": "exports.prep = (o: RequestInit) => { o.method = 'PUT'; };\n",
+        },
+        _POSTS,
+    ),
+    "base-path-missing": _Hidden(
+        _CALLS,
+        {"gen.ts": "export const apiJson = (p: string) => fetch(`/api${p}`);\n"},
+        'import { apiJson } from "./gen";\nexport const q = () => apiJson("/a");\n',
+    ),
+}
+
+
+def _said(scan: Scan) -> tuple[list[tuple[int, str, list[str]]], list[tuple[str, str | None, str]]]:
+    calls = [
+        (c["line"], c["method"], [render(u) for u in c["urls"]]) for c in scan.calls if c["file"].endswith("/a.ts")
+    ]
+    return calls, sorted((p.kind, p.file, p.message) for p in scan.problems if p.kind != "unscanned_import")
+
+
+@pytest.mark.parametrize("name", _HIDDEN_CLIENTS)
+def test_a_gitignored_client_module_says_the_same_of_its_callers(scan_tree: Callable[..., Scan], name: str) -> None:
+    client, files, caller = _HIDDEN_CLIENTS[name]
+    tree = {"tsconfig.json": TSCONFIG, "app/a.ts": caller} | {f"app/{rel}": text for rel, text in files.items()}
+    frontend = replace(FRONTEND, clients=(client,))
+    tracked = _said(scan_tree(tree, frontend))
+    ignored = _said(scan_tree(tree | {".gitignore": "".join(f"app/{rel}\n" for rel in files)}, frontend))
+    assert any(tracked)
+    assert ignored == tracked
+
+
+_DOUBLES = {
+    "a-subclass": "class Fake extends Api { request(p: string) { return fetch(p, { method: 'PUT' }); } }\n",
+    "a-replaced-member": "api.request = async (p: string) => fetch(p, { method: 'PUT' });\n",
+}
+
+
+@pytest.mark.parametrize("name", _DOUBLES)
+def test_a_gitignored_test_double_takes_nothing_from_the_applications_calls(
+    scan_tree: Callable[..., Scan], name: str
+) -> None:
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "app/a.ts": 'import { api } from "./gen";\nexport const q = () => api.request("/a");\n',
+        "app/gen.ts": (
+            "export class Api { request(p: string) { return fetch(p); } }\nexport const api: Api = new Api();\n"
+        ),
+        "app/x.test.ts": 'import "./tests/generated/fake";\n',
+        "app/tests/generated/fake.ts": 'import { Api, api } from "../../gen";\n' + _DOUBLES[name],
+    }
+    frontend = replace(FRONTEND, clients=(_MEMBER,))
+    tracked = _said(scan_tree(tree, frontend))
+    ignored = _said(scan_tree(tree | {".gitignore": "app/tests/generated/\n"}, frontend))
+    assert [(method, urls) for _, method, urls in ignored[0]] == [("GET", ["/a"])]
+    assert ignored == tracked
+
+
 def test_a_missing_instance_module_or_export_is_a_diagnostic(scan_tree: Callable[..., Scan]) -> None:
     base = {"tsconfig.json": TSCONFIG, "app/a.ts": "export const a = 1;\n"}
     scan = scan_tree({**base}, INSTANCES)
@@ -3761,6 +3899,7 @@ def test_routes_protocol_rejects_a_malformed_request(typescript_toolchain: ts_br
         "tsconfig": None,
         "files": [],
         "clients": [{"kind": "call", "module": "frontend/lib/api.ts"}],
+        "test_rule": {"dirs": [], "name": "$^"},
     }
     with pytest.raises(ts_bridge.HelperError) as err:
         ts_bridge.run_helper(typescript_toolchain, "routes", request, timeout_s=60)
@@ -3987,10 +4126,6 @@ import cjs = require("./common");
 export const run = () => { anon(); new Anon().send("/from-anon"); arrow(); ns.default(); fetch("/uses"); };
 """,
 }
-
-
-def _shape_client(kind: ClientKind, module: str, export: str, **extra: Unpack[ClientFields]) -> ClientSpec:
-    return ClientSpec(kind=kind, module=f"frontend/{module}", export=export, **extra)
 
 
 SHAPE_CLIENTS: dict[str, list[ClientSpec]] = {
@@ -7535,24 +7670,28 @@ def test_a_private_method_under_a_method_client_is_still_read_at_its_callers(sca
     assert ("PUT", "/api/items") in [(c["method"], render(c["urls"][0])) for c in scan.calls]
 
 
-# (a helper that hands its URL to `apiFetch`; the call that gives it one)
-_HELPERS_HANDED_A_URL = {
+# (a helper that hands its URL to `apiFetch`; the call that gives it one; the lines still named as unread)
+_HELPERS_HANDED_A_URL: dict[str, tuple[str, str, list[int]]] = {
     "used-after-the-request": (
         "async function download(url: string) { busy(true); try { const res = await apiFetch(url); if (!res.ok) return; } finally {} }",
         'download("/export");',
+        [],
     ),
-    "a-parameter": ("function get(url: string) { return apiFetch(url); }", 'get("/export");'),
+    "a-parameter": ("function get(url: string) { return apiFetch(url); }", 'get("/export");', []),
     "a-member-of-a-parameter": (
         "function download(o: { url: string }) { return apiFetch(o.url); }",
         'download({ url: "/export" });',
+        [2],
     ),
     "a-destructured-parameter": (
         "const save = ({ url }: { url: string }) => apiFetch(url);",
         'save({ url: "/export" });',
+        [2],
     ),
     "a-helper-a-hook-returns": (
         "export function useSave() { const run = ({ url }: { url: string }) => apiFetch(url); return { run }; }",
         'export function useExport() { const { run } = useSave(); return run({ url: "/export" }); }',
+        [2],
     ),
 }
 
@@ -7567,14 +7706,14 @@ def _helper_scan(scan_tree: Callable[..., Scan], helper: str, call: str) -> Scan
     return scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
 
 
-@pytest.mark.parametrize(("helper", "call"), _HELPERS_HANDED_A_URL.values(), ids=_HELPERS_HANDED_A_URL)
+@pytest.mark.parametrize(("helper", "call", "unread"), _HELPERS_HANDED_A_URL.values(), ids=_HELPERS_HANDED_A_URL)
 def test_the_url_handed_to_a_helper_is_followed_to_its_calls(
-    scan_tree: Callable[..., Scan], helper: str, call: str
+    scan_tree: Callable[..., Scan], helper: str, call: str, unread: list[int]
 ) -> None:
     scan = _helper_scan(scan_tree, helper, call)
     assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
-    # Not every caller of a plain function can be told, so the helper's own call stays named.
-    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
+    # A member of an object, and a function a hook returns, may be given more than is read, so their own call stays named.
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == unread
 
 
 _PLAIN = "function request(path: string, init?: RequestInit) { return fetch(path, init); }\n"
@@ -16643,3 +16782,226 @@ def test_prop_flow_decides_only_on_what_a_site_writes_there(
     scan_tree: Callable[..., Scan], use: str, rows: list[tuple[str, str]], unread: list[int]
 ) -> None:
     assert _prop_scan(scan_tree, use) == (rows, unread)
+
+
+def _helper_uses(scan_tree: Callable[..., Scan], files: Mapping[str, str]) -> Scan:
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/api.ts": "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n",
+        **files,
+    }
+    return scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+
+
+def _use(body: str) -> dict[str, str]:
+    return {"lib/use.ts": f'import {{ apiFetch }} from "./api";\n{body}\n'}
+
+
+_DOWNLOAD = "function download(url: string) { return apiFetch(url); }\n"
+_DOWNLOAD_DEFAULTED = 'function download(url = "/d") { return apiFetch(url); }\n'
+_ONE_OF_TWO = 'function pathOf(kind: string) { if (kind === "daily") return "/b"; else return "/c"; }\n'
+_CLIENT_DEFAULTED = 'export function apiFetch(path = "/x", init?: RequestInit) { return fetch(path, init); }\n'
+
+# (the files beside the client, the URLs listed): every use of the helper is a call whose URL is read
+_HELPERS_WHOSE_CALLS_ARE_ALL_READ: dict[str, tuple[dict[str, str], list[str]]] = {
+    "a-function": (_use(_DOWNLOAD + 'export const report = () => download("/report");'), ["/report"]),
+    "a-const-arrow": (_use('const download = (url: string) => apiFetch(url);\ndownload("/a");'), ["/a"]),
+    "a-const-function": (
+        _use('const download = async function (url: string) { return await apiFetch(url); };\ndownload("/a");'),
+        ["/a"],
+    ),
+    "a-helper-of-a-function": (
+        _use('export function go() { const send = (url: string) => apiFetch(url); return send("/a"); }'),
+        ["/a"],
+    ),
+    "calls-through-what-changes-no-value": (
+        _use(_DOWNLOAD + 'download?.("/a"); (download)("/b"); download!("/c"); (download as any)("/d");'),
+        ["/a", "/b", "/c", "/d"],
+    ),
+    "a-template": (_use(_DOWNLOAD + "declare const id: string;\ndownload(`/a/${id}`);"), ["/a/{param:id}"]),
+    "a-choice": (_use(_DOWNLOAD + 'declare const all: boolean;\ndownload(all ? "/a" : "/b");'), ["/a", "/b"]),
+    "an-imported-const": (
+        {
+            "lib/paths.ts": 'export const EXPORT = "/a";\n',
+            "lib/use.ts": f'import {{ apiFetch }} from "./api";\nimport {{ EXPORT }} from "./paths";\n'
+            f"{_DOWNLOAD}download(EXPORT);\n",
+        },
+        ["/a"],
+    ),
+    "a-default-for-a-call-that-passes-none": (
+        _use('function download(url = "/d") { return apiFetch(url); }\ndownload(); download("/a");'),
+        ["/a", "/d"],
+    ),
+    "arguments-written-out-to-a-default": (
+        _use(
+            _DOWNLOAD_DEFAULTED + "declare const id: string;\ndeclare const all: boolean;\n"
+            'download(); download("/a"); download(`/b/${id}`); download("/c/" + id);\n'
+            'download(all ? "/e" : ("/f" as string));'
+        ),
+        ["/a", "/b/{param:id}", "/c/{param:id}", "/d", "/e", "/f"],
+    ),
+    "a-result-to-a-parameter-with-no-default": (
+        _use(_DOWNLOAD + _ONE_OF_TWO + "export const open = (kind: string) => download(pathOf(kind));"),
+        ["/b", "/c"],
+    ),
+    "a-name-another-scope-takes": (
+        _use(_DOWNLOAD + 'download("/a");\nexport const size = (download: string) => download.length;'),
+        ["/a"],
+    ),
+    "a-javascript-module-outside-the-project": (
+        {
+            "tsconfig.json": json.dumps({"include": ["lib/**/*.ts"]}),
+            "scripts/use.js": (
+                'import { apiFetch } from "../lib/api";\nfunction download(url) { return apiFetch(url); }\ndownload("/a");\n'
+            ),
+        },
+        ["/a"],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("files", "urls"), _HELPERS_WHOSE_CALLS_ARE_ALL_READ.values(), ids=_HELPERS_WHOSE_CALLS_ARE_ALL_READ
+)
+def test_a_helper_whose_calls_are_all_read_is_no_unread_path(
+    scan_tree: Callable[..., Scan], files: dict[str, str], urls: list[str]
+) -> None:
+    scan = _helper_uses(scan_tree, files)
+    assert sorted(render(u) for c in scan.calls for u in c["urls"]) == urls, scan.problems
+    assert not scan.kinds("unresolved_frontend_path"), scan.problems
+
+
+def _called_and(body: str, helper: str = _DOWNLOAD) -> dict[str, str]:
+    return _use(f'{helper}download("/a");\n{body}')
+
+
+def _exported(helper: str, other: str = "") -> dict[str, str]:
+    files = _use(f'{helper}download("/a");')
+    return files | {"lib/other.ts": other + "\n"} if other else files
+
+
+# The files beside the client, of a helper with a use that is not a call with a URL that is read. `/a` is listed by each.
+_HELPERS_THAT_MAY_SEND_MORE: dict[str, dict[str, str]] = {
+    "handed-on": _called_and("declare const all: string[];\nall.forEach(download);"),
+    "a-handler": _called_and("window.onhashchange = download as any;"),
+    "stored": _called_and("export const actions = { download };"),
+    "renamed": _called_and("const again = download;\nagain(location.hash);"),
+    "returned": _use(
+        'export function make() { function download(url: string) { return apiFetch(url); }\ndownload("/a");\n'
+        "return download; }"
+    ),
+    "call": _called_and("download.call(null, location.hash);"),
+    "apply": _called_and("download.apply(null, [location.hash]);"),
+    "bind": _called_and("download.bind(null)(location.hash);"),
+    "a-computed-member": _called_and('download["call"](null, location.hash);'),
+    "new": _called_and("new (download as any)(location.hash);"),
+    "a-tag": _called_and("download`/b`;"),
+    "spread-arguments": _called_and("declare const args: [string];\ndownload(...args);"),
+    "arguments": _called_and(
+        "", "function download(url: string) { const all = arguments; all[0] = location.hash; return apiFetch(url); }\n"
+    ),
+    "direct-eval": _called_and('eval("download(location.hash)");'),
+    "a-value-not-read": _called_and("download(location.hash);"),
+    "a-parameter-of-the-caller": _called_and("export const run = (path: string) => download(path);"),
+    "no-argument": _called_and("(download as any)();"),
+    "undefined": _called_and("download(undefined as any);"),
+    "a-call-of-itself": _called_and(
+        "", "function download(url: string): any { apiFetch(url); return download(url + location.hash); }\n"
+    ),
+    "a-component-prop": {
+        "lib/use.tsx": f'import {{ apiFetch }} from "./api";\n{_DOWNLOAD}download("/a");\n'
+        "export const A = () => <button onClick={download as any} />;\n"
+    },
+    "exported": _exported("export " + _DOWNLOAD),
+    "an-exported-const": _exported("export const download = (url: string) => apiFetch(url);\n"),
+    "exported-by-name": _exported(_DOWNLOAD + "export { download };\n"),
+    "exported-under-another-name": _exported(_DOWNLOAD + "export { download as send };\n"),
+    "the-default-export": _exported(_DOWNLOAD + "export default download;\n"),
+    "a-default-function": _exported("export default " + _DOWNLOAD),
+    "a-commonjs-export": _exported(_DOWNLOAD + "declare const module: any;\nmodule.exports = { download };\n"),
+    "a-member-of-a-namespace": _use("export namespace files {\nexport " + _DOWNLOAD + 'download("/a");\n}\n'),
+    "read-through-a-namespace": _exported(
+        "export " + _DOWNLOAD,
+        'import * as use from "./use";\ndeclare const key: "download";\nuse[key](location.hash);',
+    ),
+    "re-exported-by-a-star": _exported("export " + _DOWNLOAD, 'export * from "./use";'),
+    "imported-dynamically": _exported(
+        "export " + _DOWNLOAD, 'export const run = () => import("./use").then((m) => m.download(location.hash));'
+    ),
+    "a-script-every-script-sees": {
+        "lib/use.js": 'function download(url) { return fetch(url); }\ndownload("/a");\n',
+        "lib/other.js": "window.onhashchange = download;\n",
+    },
+    "overloaded": _called_and(
+        "",
+        "function download(url: string): Promise<Response>;\nfunction download(url: any) { return apiFetch(url); }\n",
+    ),
+    "a-name-a-type-declares-first": _called_and(
+        "declare const all: string[];\nall.forEach(download);",
+        "interface download {}\nconst download = (url: string) => apiFetch(url);\n",
+    ),
+    "kept-by-a-hook": {
+        "lib/use.ts": 'import { useCallback } from "react";\nimport { apiFetch } from "./api";\n'
+        "export function useSend() { const download = useCallback((url: string) => apiFetch(url), []);\n"
+        'return download("/a"); }\n'
+    },
+    # An argument that may be `undefined` sends the default, which no row names where the call passes one.
+    "a-default-and-a-function-that-may-not-return": _called_and(
+        'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
+        "export const open = (kind: string) => download(pathOf(kind));",
+        _DOWNLOAD_DEFAULTED,
+    ),
+    "a-default-and-an-optional-object": _called_and(
+        'declare const all: boolean;\nconst o = all ? { p: "/b" } : undefined;\ndownload(o?.p);', _DOWNLOAD_DEFAULTED
+    ),
+    "a-default-and-a-bare-return": _called_and(
+        'function pathOf(kind: string) { if (kind !== "daily") return; return "/b"; }\n'
+        "export const open = (kind: string) => download(pathOf(kind));",
+        _DOWNLOAD_DEFAULTED,
+    ),
+    "a-default-and-a-switch-with-no-default": _called_and(
+        'function pathOf(kind: string) { switch (kind) { case "daily": return "/b"; } }\n'
+        "export const open = (kind: string) => download(pathOf(kind));",
+        _DOWNLOAD_DEFAULTED,
+    ),
+    "a-default-and-a-method-that-may-not-return": _called_and(
+        'const paths = { of(kind: string) { if (kind === "daily") return "/b"; } };\n'
+        "export const open = (kind: string) => download(paths.of(kind));",
+        _DOWNLOAD_DEFAULTED,
+    ),
+    "a-default-and-a-result-held-in-a-const": _called_and(
+        'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
+        "export const open = (kind: string) => { const path = pathOf(kind); return download(path); };",
+        _DOWNLOAD_DEFAULTED,
+    ),
+    "a-default-and-a-choice-of-which-one-side-may-be-nothing": _called_and(
+        'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
+        'export const open = (kind: string) => download(kind ? "/c" : pathOf(kind));',
+        _DOWNLOAD_DEFAULTED,
+    ),
+    "a-default-of-the-clients-own": _called_and(
+        'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
+        "export const open = (kind: string) => download(pathOf(kind));"
+    )
+    | {"lib/api.ts": _CLIENT_DEFAULTED},
+    "a-default-and-a-function-that-always-returns": _called_and(
+        _ONE_OF_TWO + "export const open = (kind: string) => download(pathOf(kind));", _DOWNLOAD_DEFAULTED
+    ),
+    "a-member-of-a-parameter": _use(
+        'function download(o: { url: string }) { return apiFetch(o.url); }\ndownload({ url: "/a" });'
+    ),
+    "a-destructured-parameter": _use(
+        'function download({ url }: { url: string }) { return apiFetch(url); }\ndownload({ url: "/a" });'
+    ),
+}
+
+
+@pytest.mark.parametrize("files", _HELPERS_THAT_MAY_SEND_MORE.values(), ids=_HELPERS_THAT_MAY_SEND_MORE)
+def test_a_helper_that_may_send_more_stays_an_unread_path(
+    scan_tree: Callable[..., Scan], files: dict[str, str]
+) -> None:
+    scan = _helper_uses(scan_tree, files)
+    assert "/a" in [render(u) for c in scan.calls for u in c["urls"]], scan.problems
+    helpers = [p for p in scan.kinds("unresolved_frontend_path") if str(p.file).startswith("frontend/lib/use")]
+    assert len(helpers) == 1, scan.problems
