@@ -1563,7 +1563,8 @@ def _alias_spellings(
             seen.add(step)
             spelled[step[0]] += 1
             todo.append((step, chain))
-    return out, list(spelled) if overflow else []
+    # Names that count as wholes cover their other spellings, which each change would multiply.
+    return ([start], list(spelled)) if overflow else (out, [])
 
 
 def _function_locals(fn: FunctionNode) -> tuple[set[str], set[str]]:
