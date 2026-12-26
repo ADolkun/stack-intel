@@ -163,7 +163,7 @@ def _other_markdown(survey: Survey, scope: Sequence[str]) -> list[str]:
     """
     agents = survey.existing.agents if survey.existing is not None and survey.existing.agents else AgentsConfig()
     loaded = set(agent_files.instruction_scope(survey.root, survey.files, agents))
-    # init checks these as skills, not as docs.
+    # init proposes these as skills, not as docs.
     skills = tuple(f"{folder}/" for folder in skill_folders(survey.files, agents))
     found = set()
     for rel in survey.files.files:

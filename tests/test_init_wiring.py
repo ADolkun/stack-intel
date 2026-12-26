@@ -1739,6 +1739,16 @@ def test_skills_the_docs_scope_covers_are_not_proposed(
     assert "Not checked as skills" not in flat(capsys.readouterr().out)
 
 
+def test_a_folder_the_docs_scope_covers_in_part_is_proposed(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = '[docs]\nscope = ["**/README.md", "skills/tidy/**"]\n'
+    files = {"skills/README.md": "x\n", "skills/tidy/SKILL.md": "x\n", "skills/other/SKILL.md": "x\n"}
+    repo = repo_with(tmp_path, {**files, CONFIG_REL: config})
+    assert init(repo, "--yes") == 0
+    assert "Not checked as skills: skills/" in flat(capsys.readouterr().out)
+
+
 def test_a_template_inside_a_skill_is_not_a_skill_folder() -> None:
     rels = frozenset({"skills/maker/SKILL.md", "skills/maker/assets/start/SKILL.md"})
     files = RepoFiles(repo_root=Path(), files=rels, tracked=rels, dirs=frozenset())

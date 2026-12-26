@@ -334,10 +334,11 @@ def _skills_notes(setup: Setup, agents: AgentsConfig) -> tuple[Item, ...]:
     docs = setup.config.docs if setup.config is not None else None
     scope = docs.scope if docs is not None else ()
     # A skill the docs scope covers is checked more closely as a doc.
+    uncovered = [rel for rel in setup.files.files if rel.endswith("/SKILL.md") and not matches_any(rel, scope)]
     folders = tuple(
         folder
         for folder in repo_shape.skill_folders(setup.files, agents)
-        if not any(rel.startswith(f"{folder}/") and matches_any(rel, scope) for rel in setup.files.files)
+        if any(rel.startswith(f"{folder}/") for rel in uncovered)
     )
     if not folders:
         return ()
@@ -350,12 +351,13 @@ def _skills_notes(setup: Setup, agents: AgentsConfig) -> tuple[Item, ...]:
     )
     return (
         Item(
-            f"Not checked as skills: {named}. To check them, set in [agents] of {CONFIG_REL}:",
+            f"Not checked as skills: {named}. To check them (which may report new findings), set in [agents] of "
+            f"{CONFIG_REL}:",
             block=(config_text.line("skill_dirs", (*agents.skill_dirs, *folders)),),
         ),
         Item(
             "A path outside a skill's own folder is judged only under a rule of yours. Where these skills describe "
-            "this repository, add at the end of the file, above any [[docs.rules]] entry that matches them:",
+            "this repository, add at the end of the file, or above the first [[docs.rules]] entry that matches them:",
             block=rule,
         ),
     )
