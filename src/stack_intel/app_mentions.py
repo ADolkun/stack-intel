@@ -6,6 +6,7 @@ A search for the file's own names, not a reading of commands: it says where to l
 from __future__ import annotations
 
 import re
+import stat
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
@@ -17,6 +18,8 @@ _SHOWN = 3
 _LOCK_NAMES = frozenset({"package-lock.json", "pnpm-lock.yaml"})
 _MAX_BYTES = 500_000
 _RUNS_ITSELF = re.compile(r"\buvicorn\.run\(")
+# A commented-out line starts nothing. In Markdown "#" is a heading.
+_COMMENT = ("#", "//")
 
 
 def _suffixes(rel: str) -> tuple[list[str], list[str]]:
@@ -38,7 +41,7 @@ def _naming(rel: str, shared: Counter[str]) -> re.Pattern[str] | None:
         forms.append(rf"(?<![\w./-])(?:{modules}):(?=[A-Za-z_])")
         forms.append(rf"(?<![\w.-])-m[\s\"',=]+(?:{modules})(?![\w.])")
     if files:
-        forms.append(rf"(?<![\w.-])(?:{files})(?![\w-])")
+        forms.append(rf"(?<![\w.-])(?:{files})(?![\w-]|\.\w)")
     return re.compile("|".join(forms)) if forms else None
 
 
@@ -48,7 +51,9 @@ def _texts(root: Path, tracked: Iterable[str]) -> Iterator[tuple[str, list[str]]
         if is_test_path(rel) or name.endswith(".lock") or name in _LOCK_NAMES:
             continue
         try:
-            if (root / rel).stat().st_size > _MAX_BYTES:
+            # A link would name its target's lines a second time, or lines outside the repository.
+            info = (root / rel).lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
                 continue
             yield rel, read_file_bytes(root / rel).decode("utf-8").splitlines()
         except OSError, UnicodeDecodeError:
@@ -67,13 +72,16 @@ def named_at(root: Path, tracked: Collection[str], apps: Collection[str]) -> lis
     naming = {rel: _naming(rel, shared) for rel in sorted(apps)}
     found: dict[str, list[tuple[bool, bool, str, int]]] = {rel: [] for rel in naming}
     for rel, lines in _texts(root, tracked):
+        markdown = rel.endswith(".md")
         for number, line in enumerate(lines, 1):
+            if not markdown and line.lstrip().startswith(_COMMENT):
+                continue
             for app, pattern in naming.items():
                 if rel == app:
                     if _RUNS_ITSELF.search(line):
                         found[app].append((True, False, rel, number))
                 elif pattern is not None and pattern.search(line):
-                    found[app].append((False, rel.endswith(".md"), rel, number))
+                    found[app].append((False, markdown, rel, number))
     said = []
     for app, places in found.items():
         if places:
