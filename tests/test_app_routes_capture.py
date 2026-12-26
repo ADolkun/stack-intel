@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import hashlib
+import importlib.metadata
 import io
 import json
 import os
@@ -596,6 +597,7 @@ def test_plain_routes_websockets_and_mounts_keep_their_dispatch_order(repo: Path
     runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
     loaded = app_routes.load(repo, runtime.config().require_backend(), app_routes.WorkTree(repo, visible_files(repo)))
     assert {r.path: r.kind for r in loaded.routes if r.method == "WS"} == {"/ws/{room}": "websocket"}
+    assert loaded.starlette == (importlib.metadata.version("starlette"),)
     mounts = [lim for lim in runtime.get_doc_report().report.route_limitations if lim["kind"] == "asgi_mount"]
     assert [(lim["prefix"], lim["stage"]) for lim in mounts] == [("/legacy", app_routes.STAGE)]
 
@@ -2703,7 +2705,8 @@ def test_the_lock_is_parsed_once_per_blob(repo: Path, monkeypatch: pytest.Monkey
         raise AssertionError("parsed again")
 
     monkeypatch.setattr(toolchain_pins, "lock_packages", refused)
-    assert app_routes.load(repo, backend, tree).stale is None
+    loaded = app_routes.load(repo, backend, tree)
+    assert (loaded.stale, loaded.starlette) == (None, (importlib.metadata.version("starlette"),))
     blob = tree.ids([LOCK])[LOCK]
     fact_store.shared(repo).put(app_routes.LOCK_INPUTS.extractor, blob, ["of", "another", "shape"])
     parsed: list[str] = []

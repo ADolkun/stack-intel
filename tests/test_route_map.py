@@ -1374,6 +1374,18 @@ def scan_of(*calls: dict[str, object], problems: list[Problem] | None = None) ->
     return route_map.FrontendScan(calls=list(calls), problems=problems or [], files_scanned=1, typescript_version="6")
 
 
+@pytest.mark.parametrize(
+    ("versions", "reached"), [(("1.10.0",), "/files/{name}-{ver}"), (("1.11.2",), "/files/{rest}")]
+)
+def test_the_locked_starlette_decides_what_a_call_reaches(versions: tuple[str, ...], reached: str) -> None:
+    routes = (live("GET", "/files/{name}-{ver}", 0), live("GET", "/files/{rest}", 1))
+    result = route_map.build_routes(
+        replace(model(*routes), starlette=versions), scan_of(call([{"text": "/files/a--"}]))
+    )
+
+    assert [row["backend"]["path"] for row in result["matches"]] == [reached]
+
+
 def test_build_routes_names_the_app_and_its_include_model() -> None:
     m = replace(model(live("GET", "/a", 0)), include_model=_COPY)
     assert route_map.build_routes(m, scan_of())["app"] == {

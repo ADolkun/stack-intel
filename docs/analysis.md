@@ -134,11 +134,12 @@ Backend paths become Starlette's path regexes (`{name}`, `{name:path}`, `{name:i
 - A hole glued to text or another hole inside a segment, or one that ends the URL, may be empty or hold `/`. Such a URL is matched character by character against the route's pattern, so convertors still apply. Every route that some value of its holes reaches is listed as `possible`, with reason `mixed_segment`, or `trailing_hole` when the URL ends in a hole, and none shadows another.
 - An exact match that fits every value the holes can take shadows every later route, because Starlette always dispatches there; a possible match never shadows.
 - `{name:path}` absorbs one or more segments, and the backend segments after it must match the end of the URL.
+- From Starlette 1.11.2 a `{y}` or `{p:path}` that follows another such parameter does not run over the text between them: in `/files/{name}-{ver}`, `ver` holds no `-`. The Starlette the `[backend] lock` names decides. Where it names none, or versions on both sides of 1.11.2 (a forked lock), or no lock is set, a match that only one of the two ways gives is `possible` (`starlette_version`). A URL matched character by character (above) is not held to it: it can list a route that 1.11.2 never reaches.
 - An `UNKNOWN` method matches any method (`possible`).
 - `WS` calls match only WebSocket routes, and HTTP calls never do.
 - Trailing slashes are significant when the app sets `redirect_slashes=False`. With `redirect_slashes=True` a slash-variant match is `possible` (`redirect`).
 
-A match row's `reason` is one of `literal`, `param`, `literal_on_param`, `hole_on_literal`, `mixed_segment`, `trailing_hole`, `multi_segment_hole`, `method_unknown`, `redirect` or `prop_flow` (an otherwise exact match of a prop-flow variant). Duplicate calls are merged only when file, line, column, method and path are all equal.
+A match row's `reason` is one of `literal`, `param`, `literal_on_param`, `hole_on_literal`, `mixed_segment`, `trailing_hole`, `multi_segment_hole`, `method_unknown`, `redirect`, `starlette_version` or `prop_flow` (an otherwise exact match of a prop-flow variant). Duplicate calls are merged only when file, line, column, method and path are all equal.
 
 ### Strings that name a route
 
