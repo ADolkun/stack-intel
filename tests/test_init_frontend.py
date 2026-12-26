@@ -2308,7 +2308,7 @@ _INSIDE = f"is a CommonJS export written inside a function or a block, {_HAND}"
         pytest.param(f"(() => {{\n  exports.api = {_EXPORTING}}})();\n", _INSIDE, id="in a function called at once"),
         pytest.param(f"try {{\n  exports.api = {_EXPORTING}}} catch {{}}\n", _INSIDE, id="in a block"),
         pytest.param(
-            _UMD + f"  exports.api = {_EXPORTING}}});\n",
+            _UMD + f"  var x;\n  x = 1;\n  exports.api = void 0;\n  exports.api = {_EXPORTING}}});\n",
             f"is an export that a UMD factory writes, {_HAND}",
             id="in a UMD factory",
         ),

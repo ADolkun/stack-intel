@@ -9643,7 +9643,8 @@ class RoutesAnalyzer {
     if (!ts.isFunctionExpression(unwrap(ts, call.expression))) return false;
     let written = 0;
     const count = (node) => {
-      if (writes(node) && sameMember(member(node.left), name)) written += 1;
+      // `exports.f = void 0` is the placeholder tsc and Babel write, no value of its own.
+      if (writes(node) && member(node.left) === name && !isUndefinedValue(ts, assignedValue(ts, node.right))) written += 1;
       ts.forEachChild(node, count);
     };
     count(factory);
