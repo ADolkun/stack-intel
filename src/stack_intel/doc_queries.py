@@ -53,8 +53,8 @@ class DocCheck:
     are the report's own plus the DI route gaps the runtime passed in
     (`queries.BACKEND_ROUTE_GAP_KINDS`): a failing route reference that a gap
     `problems.may_hide_routes` accepts could serve is `not_checked`, but for a whole
-    path the analysis knows with another method. A
-    `mount_shadows_route` gap never does, and a StaticFiles mount only for
+    path the analysis knows with another method under a gap that only hides router
+    registrations. A `mount_shadows_route` gap never does, and a StaticFiles mount only for
     `GET` and `HEAD`. ``docs_configured`` is False when the config has no
     ``[docs]`` table or it has no scope: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,

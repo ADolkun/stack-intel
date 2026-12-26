@@ -59,6 +59,10 @@ def gap(kind: str = "unresolved_include", prefix: str | None = None, **extra: An
     return row
 
 
+def captured_mount(prefix: str) -> dict[str, Any]:
+    return gap("asgi_mount", prefix, stage=app_routes.STAGE, file=None, line=None)
+
+
 def verdict(
     tmp_path: Path,
     mention: str,
@@ -134,10 +138,10 @@ def test_a_tail_mention_has_no_root_so_any_blocking_gap_covers_it(tmp_path: Path
 
 @pytest.mark.parametrize(
     "hidden",
-    [gap("opaque_router_call"), gap(prefix="/health"), gap(prefix=None), gap("asgi_mount", "/health")],
-    ids=["opaque-call", "include-under", "include-unknown-prefix", "mount-at-the-path-itself"],
+    [gap("opaque_router_call"), gap(prefix="/health"), gap(prefix=None)],
+    ids=["opaque-call", "include-under", "include-unknown-prefix"],
 )
-def test_a_known_path_with_another_method_stays_failing_whatever_is_unread(
+def test_a_known_path_with_another_method_stays_failing_under_an_unread_router_registration(
     tmp_path: Path, hidden: dict[str, Any]
 ) -> None:
     found = verdict(tmp_path, "DELETE /health", hidden)
@@ -154,6 +158,23 @@ def test_a_mount_that_takes_the_request_leaves_a_known_path_with_another_method_
     mount = gap("asgi_mount", prefix, stage=stage)
     found = verdict(tmp_path, "DELETE /articles/{article_id}", mount)
     assert found.status == "not_checked"
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        gap("unsupported_router_argument"),
+        gap("opaque_router_change"),
+        gap("unsupported_route_registration"),
+        gap("asgi_mount", "/health"),
+        captured_mount("/health"),
+    ],
+    ids=["routes-argument", "routes-append", "host", "static-mount-at-the-path", "captured-any-method-at-the-path"],
+)
+def test_a_gap_that_may_hide_a_mount_leaves_a_known_path_with_another_method_not_checked(
+    tmp_path: Path, hidden: dict[str, Any]
+) -> None:
+    assert verdict(tmp_path, "DELETE /health", hidden).status == "not_checked"
 
 
 def test_a_mount_elsewhere_leaves_a_known_path_with_another_method_failing(tmp_path: Path) -> None:
@@ -591,10 +612,6 @@ def test_a_static_files_mount_and_the_route_it_stands_for_agree_on_the_end_of_a_
     by_route = verdict(tmp_path / "route", mention, routes=[*ROUTES, catch_all])
     by_mount = verdict(tmp_path / "mount", mention, static("/svc/static"))
     assert (by_route.status in BROKEN_STATUSES) == (by_mount.status in BROKEN_STATUSES), (by_route, by_mount)
-
-
-def captured_mount(prefix: str) -> dict[str, Any]:
-    return gap("asgi_mount", prefix, stage=app_routes.STAGE, file=None, line=None)
 
 
 def test_a_captured_mount_covers_the_other_failing_statuses_and_keeps_its_text(tmp_path: Path) -> None:

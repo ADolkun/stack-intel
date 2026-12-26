@@ -2056,9 +2056,11 @@ def _page_hit(
 # A hidden route at the mention's path with its method would turn each of these into a pass, and a
 # hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
 # literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
-# as written (`_served_as_written`): that path is known, and only a mount that takes the request
-# (`_mount_takes`) leaves it unchecked.
+# as written (`_served_as_written`): that path is known, and `_ROUTER_REGISTRATIONS` leave it failing.
 _HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "weak_param", "unmounted"})
+# The gaps that hide router registrations and nothing else. Any other may hide a mount, which takes a
+# request that a route matches with another method only.
+_ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
 # What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
 # A route hidden outside the mention's path or its prefix can only win at the last stages of `match`
@@ -2080,16 +2082,6 @@ class _Reach:
     above: bool = False
     suffix_stage: bool = False
     root: str | None = None
-
-
-def _mount_takes(prefix: str | None, path: str) -> bool:
-    """Whether a mount at ``prefix`` takes a request for ``path`` that a route matches with another method
-    only: the mount matches in full, which wins. A ``Mount`` matches below its prefix, not the prefix itself.
-    """
-    if prefix is None:
-        return True
-    written, wanted = mention_segments(path), mention_segments(prefix.rstrip("/"))
-    return len(written) > len(wanted) and _is_under_prefix(written, wanted, glob=False)
 
 
 def _is_under_prefix(mention: Sequence[str], prefix: Sequence[str], *, glob: bool, above: bool = False) -> bool:
@@ -2257,15 +2249,10 @@ class RouteResolver:
             or (draft.status == "ambiguous" and not draft.literal)
         ):
             reach = self._reach(mention, tail, draft)
-            captured, gaps = [(prefix, prefix) for prefix in self.mounts], self.gaps
+            gaps = self.gaps
             if draft.status == "method_differs" and tail is None and self._served_as_written(mention.path):
-                captured = [(prefix, at) for prefix, at in captured if _mount_takes(prefix, mention.path)]
-                gaps = tuple(
-                    (prefix, gap)
-                    for prefix, gap in gaps
-                    if gap.get("kind") == "asgi_mount" and _mount_takes(prefix, mention.path)
-                )
-            if mounts := self._covering(captured, reach, hidden=True):
+                gaps = tuple((prefix, gap) for prefix, gap in gaps if gap.get("kind") not in _ROUTER_REGISTRATIONS)
+            if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
                     "not_checked",
