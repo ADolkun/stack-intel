@@ -373,6 +373,9 @@ whole create-renamed default
 whole create-renamed destructured
 whole create-renamed held
 whole create-renamed held-default
+whole import-default default
+whole import-default destructured-default
+whole import-default held-default
 whole import-default member
 whole import-named call
 whole namespace held
