@@ -1285,9 +1285,10 @@ LAYOUTS = {
 
 
 @pytest.mark.os_dependent
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["inside", "and-outside"])
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_the_base_of_a_subfolder_project_resolves_as_the_work_tree_does(
-    repo: Path, capsys: pytest.CaptureFixture[str], layout: str
+    repo: Path, capsys: pytest.CaptureFixture[str], layout: str, elsewhere: bool
 ) -> None:
     files, links = LAYOUTS[layout]
     project = _below(repo)
@@ -1306,8 +1307,11 @@ def test_the_base_of_a_subfolder_project_resolves_as_the_work_tree_does(
     _put(repo, ".gitignore", "node_modules\ndist\n")
     _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
     _target_call(project, "./client")
+    _put(repo, "apps/two/package.json", "{}\n")
     _commit(repo, "moved under apps/one")
     _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    if elsewhere:
+        _put(repo, "apps/two/package.json", '{"private": true}\n')
     code, out = _check(project, capsys)
     assert (code, "none lost" in out) == (0, True), out
 

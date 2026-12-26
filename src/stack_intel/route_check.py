@@ -25,7 +25,8 @@ leaves open. A call that had no route at the base already is silent.
 The base is analysed only when the change could matter and a call at the work
 tree may have lost its route. Its files are written to a scratch repository;
 installed packages are the work tree's, and submodules are not in it. For a project in a subfolder of its git
-repository, a call about to be ``new`` is judged again against a copy of the whole repository.
+repository, the copy is of the whole repository where the change touched a JSON file outside the folder, and
+a call about to be ``new`` is otherwise judged again against such a copy.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
 ``--base`` revision cannot be read, the analysis failed, or the app or the frontend
@@ -123,6 +124,8 @@ class _Base:
 class _Change:
     """``frontend``: whether the change touched what the frontend is read from. ``added`` are the
     paths it creates, ``touched`` the base's paths it changes, ``submodules`` the ones it moves.
+    ``folder`` is where the project is in its git repository, empty at the top; ``around``, whether
+    the change touched a config outside it, such as one the project extends.
     """
 
     frontend: bool
@@ -130,6 +133,8 @@ class _Change:
     added: tuple[str, ...] = ()
     touched: frozenset[str] = frozenset()
     submodules: tuple[str, ...] = ()
+    folder: str = ""
+    around: bool = False
 
 
 @dataclass(frozen=True)
@@ -342,7 +347,8 @@ def analyze(
         return Report(base, notes=tuple(notes), compared=compared, set_aside=set_aside)
     # After a change that touched nothing a call is read from, the calls of the base are the work tree's.
     shared = None if change.frontend or config.require_backend().source == "capture" else scan
-    before = _base_of(runtime, config, base, change, shared)
+    # A config outside the project's folder is the base's only where the copy holds it; else it is the work tree's.
+    before = _base_of(runtime, config, base, change, shared, change.folder if change.around else "")
     if isinstance(before, str):
         calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in (*rows, *caught))
         if not rows and not caught:
@@ -357,7 +363,7 @@ def analyze(
     if shared is not None:
         candidates = (*rows, *caught, *doubtful)
         found_calls = _proven(runtime, config, base, change, shared, judge, candidates, found_calls)
-    if any(call.cls == "new" for call in found_calls):
+    if change.folder and not change.around and any(call.cls == "new" for call in found_calls):
         found_calls = _confirmed(runtime, config, base, change, head, rows, caught, found_calls)
     ordered = sorted(found_calls, key=lambda call: (call.cls, call.file, call.line, call.path))
     return Report(base, tuple(ordered), tuple(notes), unrouted, compared=compared, set_aside=set_aside)
@@ -373,20 +379,17 @@ def _confirmed(
     caught: Sequence[Mapping[str, Any]],
     calls: set[Call],
 ) -> set[Call]:
-    """``calls``, those reported as new judged again, for a project in a subfolder of its git repository, against the
-    whole repository at ``base``. The project may read an extended config or a workspace package from outside its
+    """``calls``, those reported as new judged again against the whole repository at ``base``, for a project in a
+    subfolder of it whose first copy held its folder alone. The project may read an extended config or a workspace package from outside its
     folder, which the copy of the project alone lacks, and a call ``base`` had can read as another there. Only a
     ``new`` call is judged again, so this fails nothing that the first reading passed.
     """
-    prefix = (git_history.run_git(runtime.repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
-    if not prefix:
-        return calls
 
     def place(call: Call) -> tuple[str, int, str, str]:
         return call.file, call.line, call.method, call.path
 
     new = {place(call) for call in calls if call.cls == "new"}
-    before = _base_of(runtime, config, base, change, None, prefix)
+    before = _base_of(runtime, config, base, change, None, change.folder)
     if isinstance(before, str):
         why = f"the base could not be read: {before}"
         return {replace(call, cls="unproven", detail=why) if place(call) in new else call for call in calls}
@@ -515,6 +518,9 @@ def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
     extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
     fields = everywhere.split("\0")[:-1]
     paths = [*(change.path for change in changes), *fields[1::2]]
+    folder = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
+    # The frontend follows no source outside its root, so only JSON changes what is read there.
+    around = bool(folder) and any(p.endswith(".json") and not p.startswith(f"{folder}/") for p in fields[1::2])
     touched = frozenset(change.old_path or change.path for change in changes)
     added = tuple(c.path for c in changes if c.status in ("A", "R"))
     roots = [posixpath.normpath(backend.source_dir), *_frontend_roots(config)]
@@ -525,7 +531,7 @@ def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
     python = moved or any(path.endswith((*PY_SUFFIXES, ".toml")) or path in extras for path in paths)
     if not (frontend or python or submodules):
         return None
-    return _Change(frontend, python or bool(submodules), added, touched, submodules)
+    return _Change(frontend, python or bool(submodules), added, touched, submodules, folder, around)
 
 
 def _unread(result: Result) -> set[tuple[str | None, int | None]]:
@@ -903,7 +909,20 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     for path, data in contents.items():
         write_inside(top, path, data)
     link_packages(repo_top, top, list(dict.fromkeys([*map(posixpath.dirname, wanted), *directories])))
+    _link_ignored(repo_top, prefix, top)
     return None
+
+
+def _link_ignored(repo_top: Path, prefix: str, top: Path) -> None:
+    """Link what git ignores outside ``prefix``, such as a config a workspace package builds."""
+    listing = ("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    for entry in (git_history.run_git(repo_top, *listing) or "").split("\0"):
+        path = entry.rstrip("/")
+        if not path or path.startswith(f"{prefix}/") or "node_modules" in path.split("/"):
+            continue
+        link = top / path
+        if link.parent.is_dir() and not link.exists():
+            link.symlink_to(repo_top / path, target_is_directory=entry.endswith("/"))
 
 
 def _whole_copy(
