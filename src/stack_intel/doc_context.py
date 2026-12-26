@@ -291,13 +291,17 @@ _ROUTE_DENIED_RE = re.compile(
     re.IGNORECASE,
 )
 _ROUTE_NOUN = r"(?:\s+(?:endpoint|route)\b)?"
-_CLAUSE_END = r"(?=\s*(?:[.;)|]|$)|\s+(?:in\s+v\d|since\s|any\s?more\b))"
+_CLAUSE_END = r"(?=\s*(?:[.;)|]|$)|\s+(?:since\s|any\s?more\b))"
+# "removed in v2." is history; "is not available in v1." says the other versions have the route.
+_GONE_IN_VERSION = r"(?=\s+in\s+v?\d+(?:\.\d+)*\s*(?:[.;)|]|$))"
 _ROUTE_GONE_RE = re.compile(
     rf"^{_ROUTE_NOUN}\s+"
-    r"(?:(?:(?:(?:was|is|has\s+been|had\s+been|got)\s+(?:(?:now|already)\s+)?)?(?:removed|deleted|dropped|gone)"
-    r"|no\s+longer\s+exists|does\s+not\s+exist|doesn['’]t\s+exist"
+    r"(?:(?:(?:was|is|has\s+been|had\s+been|got)\s+(?:(?:now|already)\s+)?)?(?:removed|deleted|dropped|gone)"
+    rf"(?:{_CLAUSE_END}|{_GONE_IN_VERSION})"
+    r"|(?:no\s+longer\s+exists|does\s+not\s+exist|doesn['’]t\s+exist"
     r"|(?:is\s+(?:no\s+longer|not)|isn['’]t)\s+(?:served|available))"
-    rf"{_CLAUSE_END}|(?:was|is|has\s+been)\s+renamed\s+to\b)",
+    rf"{_CLAUSE_END}"
+    r"|(?:was|is|has\s+been)\s+renamed\s+to\b)",
     re.IGNORECASE,
 )
 _ROUTE_END_RE = re.compile(rf"^{_ROUTE_NOUN}{_CLAUSE_END}", re.IGNORECASE)

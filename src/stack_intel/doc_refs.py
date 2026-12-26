@@ -1089,7 +1089,7 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
                 yield mention, fence.content_line + offset, "fence", False
     for run in facts.text_runs:
         for mention in method_route_mentions(run.text):
-            yield replace(mention, gone=route_gone_cue(run.text, mention.text)), run.line, run.context, False
+            yield mention, run.line, run.context, False
 
 
 _INDEX_FAILURES = frozenset({"parse_failed", "decode_failed"})
