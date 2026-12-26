@@ -4194,6 +4194,34 @@ NOT_DECIDING: dict[str, dict[str, str]] = {
         "Procfile": "api: uvicorn api.main:app\nworker: uvicorn worker.main:app\n",
         "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
     },
+    "the-docs-name-a-factorys-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/main.py": FACTORY.replace(
+            "    return", '    @app.get("/ingest")\n    def take():\n        return []\n\n    return'
+        ),
+        "Procfile": "api: uvicorn api.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
+    },
+    "the-same-spec-runs-from-another-folder": {
+        "backend/main.py": app_serving("health"),
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+        "backend_v1/main.py": app_serving(*SIX),
+    },
+    "the-image-runs-no-fastapi-app": {
+        "Dockerfile": 'FROM python\nCOPY . .\nCMD ["gunicorn", "proj.wsgi:application"]\n',
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+    },
+    "only-the-makefile-runs-the-mock": {
+        "backend/__init__.py": "",
+        "backend/main.py": FACTORY,
+        "Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "backend.main:create_app"]\n',
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+        "Makefile": "mock:\n\tuvicorn mock.main:app\n",
+    },
 }
 
 

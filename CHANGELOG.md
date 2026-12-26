@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Added
 
-- Where the repository has several FastAPI apps, or nothing proves which one runs, `init` checks each against the frontend's calls and writes the one that answers most of them while no other answers a tenth as many, when a run command names it or it is the only app, with the numbers ([#369](https://github.com/ADolkun/stack-intel/issues/369)).
+- Where the repository has several FastAPI apps, or nothing proves which one runs, `init` checks each against the frontend's calls and writes the one that answers most of them while no other answers a tenth as many, when the repository's run commands serve it (or none serves anything and it is the only app), with the numbers ([#369](https://github.com/ADolkun/stack-intel/issues/369)).
 - `route-check` fails a change that leaves a frontend call with no backend route, compared with a base revision: a call that had a route and has none, or a new call with no route while the backend analysis is complete. What the analysis could not read is named and never fails. `[[route_check.ignore]]` accepts one call, with a reason. The pre-push script and the pull request workflow `init` writes run it ([#305](https://github.com/ADolkun/stack-intel/issues/305)).
 
 ### Changed

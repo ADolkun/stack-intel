@@ -1128,18 +1128,54 @@ def _doc_prefixes(reading: _Reading) -> tuple[str, ...]:
     return (prefix,) if usable and prefix else ()
 
 
-def _docs_name_another(survey: Survey, chosen: _Reading, rivals: Sequence[_Reading]) -> bool:
-    """Whether the docs name a route that ``chosen`` lacks and a rival serves. A mention no app serves is stale
-    text, which is no reason to doubt the choice.
+def _docs_name_another(survey: Survey, files: _Files, chosen: _Reading, rivals: Sequence[_Reading]) -> bool:
+    """Whether the docs name a route that ``chosen`` lacks and another part of the repository serves: a rival,
+    or code the analysis did not read as an app. A mention nothing serves is stale text, which is no reason to
+    doubt the choice.
     """
     missed = _missed_mentions(survey, chosen.config, _doc_prefixes(chosen))
     if isinstance(missed, str) or not missed:
         return False
+    if _declared(files, missed):
+        return True
     for rival in rivals:
         theirs = _missed_mentions(survey, rival.config, _doc_prefixes(rival))
         if not isinstance(theirs, str) and set(missed) - set(theirs):
             return True
     return False
+
+
+_ROUTE_DECORATOR = re.compile(
+    r"""@[\w.]+\.(get|post|put|patch|delete|head|options|route|api_route|websocket)\(\s*["'](/[^"'\n]*)["']"""
+)
+
+
+def _declared(files: _Files, mentions: Iterable[str]) -> bool:
+    """Whether a route decorator declares one of ``mentions`` (``METHOD /path`` or ``/path``), written in full."""
+
+    def shape(path: str) -> str:
+        return re.sub(r"\{[^}]*\}|<[^>]*>", "{}", path).rstrip("/")
+
+    wanted = {(method.lower(), shape(path)) for method, _, path in (text.rpartition(" ") for text in mentions)}
+    for rel in files.python:
+        text, _problem = code_paths.read_python_source(files.root / rel, rel)
+        for verb, path in _ROUTE_DECORATOR.findall(text or ""):
+            if any(shape(path) == sought and method in ("", verb, "route", "api_route") for method, sought in wanted):
+                return True
+    return False
+
+
+def _serves(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
+    """Whether ``ref`` runs this reading, or names it from a directory it could be run from."""
+    root = _root_dir(reading.config)
+    return _runs(ref, reading, refs) or (
+        _names(ref, reading) and ref.anchor in (None, root) and _at_or_above(_parent(ref.file), root)
+    )
+
+
+def _is_deployment(rel: str) -> bool:
+    name = posixpath.basename(rel).lower()
+    return "dockerfile" in name or name.startswith(("procfile", "compose.", "compose-", "docker-compose"))
 
 
 def _run_refs(survey: Survey) -> list[RunRef]:
@@ -1149,11 +1185,14 @@ def _run_refs(survey: Survey) -> list[RunRef]:
     )
 
 
-def _answering(survey: Survey, readings: Sequence[_Reading], *, alone: bool) -> tuple[_Reading, str] | None:
+def _answering(
+    survey: Survey, files: _Files, readings: Sequence[_Reading], *, alone: bool
+) -> tuple[_Reading, str] | None:
     """The reading that answers most of the frontend's calls while no other answers a tenth as many, with the
     numbers; None where no reading stands out. ``[backend]`` exists to be matched against those calls. The calls
-    only decide between apps: one that no run command names may be a mock or an old copy of an app the analysis
-    cannot read, so it must be named unless it is the repository's only app (``alone``).
+    alone would pick a mock or an old copy where the real app cannot be read, so the pick must be what the
+    repository runs: an app its images, compose files or Procfile serve, or where it has none of these, one
+    any server command serves. With no server command at all it must be the only app (``alone``).
     """
     # shape_frontend imports this module.
     from stack_intel.shape_frontend import answered_calls
@@ -1171,10 +1210,13 @@ def _answering(survey: Survey, readings: Sequence[_Reading], *, alone: bool) -> 
     if most < _ANSWERED_FLOOR or 2 * most <= calls or any(10 * other > most for other in rest):
         return None
     chosen = built[best][0]
-    if not alone and not any(ref.evidence and _names(ref, chosen) for ref in _run_refs(survey)):
+    refs = _run_refs(survey)
+    commands = [ref for ref in refs if ref.kind in ("command", "fastapi-default") and ref.evidence]
+    deciding = [ref for ref in commands if _is_deployment(ref.file)] or commands
+    if not (any(_serves(ref, chosen, refs) for ref in deciding) if deciding else alone):
         return None
     rivals = [reading for index, (reading, _) in enumerate(built) if index != best]
-    if _docs_name_another(survey, chosen, rivals):
+    if _docs_name_another(survey, files, chosen, rivals):
         return None
     said = f"answers {most} of {calls} frontend calls"
     if rest:
@@ -1247,7 +1289,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     if reason is not None:
         kept = survey.existing is not None and survey.existing.backend is not None
         alone = len(top) == 1 and not others and not unreadable
-        if kept or blocked or (chosen := _answering(survey, top, alone=alone)) is None:
+        if kept or blocked or (chosen := _answering(survey, files, top, alone=alone)) is None:
             left_out = LeftOut(reason, tuple(r.config for r in shown))
             return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
     proven = chosen[0] if chosen is not None else top[0]
