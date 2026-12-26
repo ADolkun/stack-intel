@@ -7131,7 +7131,6 @@ class RoutesAnalyzer {
       const value = await read(there.of);
       return value === null ? null : (value !== undefined) === there.given;
     }
-    // The init itself, and whatever else is truthy wherever one is given.
     // The init itself, where the client never assigns it.
     if (caller.given && ts.isIdentifier(e) && (await this.declsOf(e))[0] === k && (await this.assignmentsOf(k)).length === 0) return true;
     // `if (init.method)`, and `method` under any other test of its truth.

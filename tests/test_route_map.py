@@ -15445,6 +15445,8 @@ def test_an_init_that_may_have_been_replaced_is_not_taken_as_given(
     scan_tree: Callable[..., Scan], client_body: str
 ) -> None:
     client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
-    use = "import { api } from '../lib/api.js';\napi('/b', { method: 'DELETE' });\n"
+    use = "import { api } from '../lib/api.js';\napi('/b', { method: 'DELETE' });\napi('/m', { method: 'GET' });\n"
     scan = scan_tree({"lib/api.js": client_body, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
-    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN", "UNKNOWN"], (
+        scan.problems
+    )
