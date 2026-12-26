@@ -311,6 +311,35 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+def test_a_new_name_written_into_the_doc_by_the_change_is_not_listed(repo: Path, run: Run) -> None:
+    for rel in ("backend/svc/models.py", "docs/api.md"):
+        path = repo / rel
+        path.write_text(path.read_text(encoding="utf-8").replace("render_page", "render_front_page"), encoding="utf-8")
+    code, out, _ = run()
+    assert (code, _lines(out)) == (0, [])
+
+
+def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) -> None:
+    _put(repo, "docs/other.md", "# Other\n\nCall `render_list()`.\n")
+    _commit(repo, "ahead of the code")
+    _put(repo, "backend/svc/models.py", MODELS + "\n\ndef render_list():\n    return 1\n")
+    _, out, _ = run()
+    assert [line for line in _lines(out) if "signature changed" in line] == []
+
+
+@pytest.mark.parametrize(
+    "after",
+    [MAIN.replace("printers/{id}/test", "printers/{id}/probe"), MAIN.replace("app.post", "app.put")],
+    ids=["path", "method"],
+)
+def test_a_route_prefix_is_not_listed_for_a_change_under_it(repo: Path, run: Run, after: str) -> None:
+    _put(repo, "docs/api.md", "# API\n\nThe browser talks to the server under `/api/printers`.\n")
+    _commit(repo, "prefix")
+    _put(repo, "backend/svc/main.py", after)
+    _, out, _ = run()
+    assert _lines(out) == []
+
+
 @pytest.mark.parametrize("committed", [False, True])
 @pytest.mark.parametrize(
     ("file", "source", "name"),

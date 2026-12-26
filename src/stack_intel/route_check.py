@@ -137,6 +137,8 @@ class Report:
     unrouted: frozenset[Key] = frozenset()
     identical: bool = False
     whole: bool = True
+    # The frontend calls held against the base; None where the change needed no analysis.
+    compared: int | None = None
 
     @property
     def broken(self) -> tuple[Call, ...]:
@@ -298,7 +300,7 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
         notes.append(f"not checked: the frontend requests in {len(unread)} {where} that could not be read")
     rows, caught, doubtful = ([row for row in group if _key(row) not in accepted] for group in (rows, caught, doubtful))
     if not rows and not caught and not doubtful:
-        return Report(base, notes=tuple(notes))
+        return Report(base, notes=tuple(notes), compared=len(head["frontend_calls"]))
     before = _routes_at(runtime, config, base, change)
     if isinstance(before, str):
         calls = tuple(_call("unproven", row, f"the base could not be read: {before}") for row in (*rows, *caught))
@@ -313,7 +315,7 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
     ordered = sorted(
         {call for call in calls if call is not None}, key=lambda call: (call.cls, call.file, call.line, call.path)
     )
-    return Report(base, tuple(ordered), tuple(notes), unrouted)
+    return Report(base, tuple(ordered), tuple(notes), unrouted, compared=len(head["frontend_calls"]))
 
 
 def _overlapping(paths: Iterable[str], roots: Sequence[str]) -> tuple[str, ...]:
@@ -746,6 +748,13 @@ def text_lines(report: Report, config: str) -> list[str]:
     if unproven:
         out.append(f"{PROG}: not proven, so not failed:")
         out += [f"  {_line(call)}" for call in unproven]
+    if not report.calls and report.whole:
+        base = report.base[:12]
+        if report.compared is None:
+            out.append(f"{PROG}: no call lost: nothing a route or a call is read from differs from {base}")
+        else:
+            calls = f"{report.compared} frontend call{'s' if report.compared != 1 else ''}"
+            out.append(f"{PROG}: {calls} compared with {base}, none lost")
     out += [f"{PROG}: {note}" for note in report.notes]
     return out
 

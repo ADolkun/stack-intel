@@ -2033,8 +2033,12 @@ def _no_detail(_rows: Sequence[RouteRow]) -> None:
     return None
 
 
+# The detail of a mention that is only the start of routes, which `doc-impact` reads.
+START_OF_ROUTE = "the start of a live route"
+
+
 def _start_of_route(_rows: Sequence[RouteRow]) -> str:
-    return "the start of a live route"
+    return START_OF_ROUTE
 
 
 def _fits_by_word(rows: Sequence[RouteRow]) -> str:

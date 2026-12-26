@@ -838,7 +838,7 @@ class _Classifier:
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)
-            moved = self._changed_definition(ref)
+            moved = None if self._written(ref) else self._changed_definition(ref)
             return self._make(ref, "changed", moved, None) if moved is not None else None
         unproven: _Cause | None = None
         for produce in producers:
@@ -1216,6 +1216,14 @@ class _Classifier:
     def _doc_at_base(self, doc: str) -> str | None:
         return None if doc in self.added else self.old_paths.get(doc, doc)
 
+    def _written(self, ref: Reference) -> bool:
+        """Whether the change wrote the mention itself: on a line it changed, in words the doc did not hold."""
+        if not self._on_changed_line(ref.doc, ref.line):
+            return False
+        doc = self._doc_at_base(ref.doc)
+        before = None if doc is None else self._blob(doc)
+        return before is None or ref.text not in before
+
     def _link_at_base(self, ref: Reference) -> bool:
         """Whether a link resolved at the base, read as the docs check reads it from where its doc was:
         the path existed, and a fragment into a Markdown file named a heading or id there. A fragment
@@ -1394,7 +1402,10 @@ class _Classifier:
         return False
 
     def _changed_definition(self, ref: Reference) -> str | None:
-        if ref.kind not in ("symbol", "route"):
+        from stack_intel.doc_resolvers import START_OF_ROUTE
+
+        # A prefix names no route: a change under it is none of what it says.
+        if ref.kind not in ("symbol", "route") or ref.detail == START_OF_ROUTE:
             return None
         for loc in ref.defined_in:
             file, _, number = loc.rpartition(":")
@@ -1406,6 +1417,8 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
+                if before is None and not any(d.key == definition.key for ds in self.delta.base.values() for d in ds):
+                    return f"added in {where}"
                 if before is None:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
                     return f"{word} changed in {where}"

@@ -520,7 +520,20 @@ def test_a_change_that_cannot_matter_is_not_analyzed(
 ) -> None:
     monkeypatch.setattr(route_check, "_routes_at", pytest.fail)
     _put(repo, "README.md", "words\n")
-    assert _check(repo, capsys) == (0, "")
+    code, out = _check(repo, capsys)
+    assert code == 0
+    assert out.startswith("route-check: no call lost")
+
+
+def test_a_check_that_lost_nothing_says_what_it_compared(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, out = _check(repo, capsys)
+    assert code == 0
+    assert out.startswith("route-check: no call lost: nothing a route or a call is read from differs from ")
+    _edit(repo, API_FILE, "export function missing", "export const extra = 1;\n\nexport function missing")
+    code, out = _check(repo, capsys)
+    assert code == 0
+    assert "frontend calls compared with " in out
+    assert out.rstrip().endswith("none lost")
 
 
 def test_pushed_compares_with_the_remote_s_default_branch(
