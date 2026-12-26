@@ -601,6 +601,8 @@ class _Builder:
         self.include_prefixes: dict[_ProblemKey, set[str | None]] = {}
         # The limitations of mounts that serve static files, which can never add a route.
         self.static_mounts: set[_ProblemKey] = set()
+        # The unfollowed uses of a router that call or hand on ``mount`` or a Starlette registration.
+        self.may_mount: set[_ProblemKey] = set()
         self._event_modules: dict[int, str] = {}
         self.prefilter = prefilter
 
@@ -2021,6 +2023,8 @@ class _Builder:
                 problem = replace(problem, prefix=next(iter(prefixes)))
             if (problem.kind, problem.file, problem.line, problem.message) in static_mounts:
                 problem = replace(problem, static_files=True)
+            if (problem.kind, problem.file, problem.line, problem.message) in self.may_mount:
+                problem = replace(problem, may_mount=True)
             out.append(problem)
         return out
 
@@ -3408,12 +3412,19 @@ class _Effect(NamedTuple):
     changes: bool = False
     # The package functions (module, qualname, parameter) the router is handed to on the way.
     reached: frozenset[tuple[str, str, str]] = frozenset()
+    # By ``mount`` or a Starlette registration, which may take another route's requests.
+    mounts: bool = False
 
 
 def _joined(effects: Sequence[_Effect]) -> _Effect:
     """``effects`` as one: each distinct clause once, the functions all of them reach."""
     texts = list(dict.fromkeys(e.text for e in effects))
-    return _Effect("; ".join(texts), any(e.changes for e in effects), frozenset().union(*(e.reached for e in effects)))
+    return _Effect(
+        "; ".join(texts),
+        any(e.changes for e in effects),
+        frozenset().union(*(e.reached for e in effects)),
+        any(e.mounts for e in effects),
+    )
 
 
 class _Escapes:
@@ -3443,13 +3454,15 @@ class _Escapes:
             return
         if event.call is callee:
             what = b.sources.text(module, callee, 60)
-            b._limit(
+            key = b._limit(
                 "opaque_router_call",
                 file,
                 line,
                 f"{node.id}: {what} is used without being called here (bound to a name or passed on), so routes "
                 "or includes made through it are not in the analysis",
             )
+            if isinstance(callee, ast.Attribute) and callee.attr == router_bases.MOUNT:
+                b.may_mount.add(key)
             return
         if (
             isinstance(callee, ast.Attribute)
@@ -3480,13 +3493,15 @@ class _Escapes:
         if effect is not None:
             b.handed.update((node.id, *reached) for reached in effect.reached)
             callee_text = b.sources.text(module, callee, 60)
-            b._limit(
+            key = b._limit(
                 "opaque_router_change" if effect.changes else "opaque_router_call",
                 file,
                 line,
                 f"{node.id} is passed to {callee_text}(...), which {effect.text}; routes or dependencies "
                 f"{'changed' if effect.changes else 'added'} there are not in the analysis",
             )
+            if effect.mounts:
+                b.may_mount.add(key)
 
     def _reads_list(self, module: str, call: ast.AST) -> bool:
         """Whether ``call`` is an outside function known to only read the list it is handed."""
@@ -3592,7 +3607,7 @@ class _Escapes:
                 b._escape_memo[memo] = inner
         if inner is None:
             return None
-        return _Effect(f"{inner.text} (in {target.qualname})", inner.changes, inner.reached | {key})
+        return _Effect(f"{inner.text} (in {target.qualname})", inner.changes, inner.reached | {key}, inner.mounts)
 
     def _param_effect(
         self, target: Def, param: str, depth: int, seen: frozenset[tuple[str, str, str]], frame: _Frame | None
@@ -3665,9 +3680,9 @@ class _Escapes:
             if attr in router_bases.ROUTE_DECORATORS or attr in router_bases.REGISTRATION_CALLS:
                 return _Effect(f"registers routes on it (.{attr})")
             if attr in (router_bases.INCLUDE_ROUTER, router_bases.MOUNT):
-                return _Effect(f"calls .{attr}() on it")
+                return _Effect(f"calls .{attr}() on it", mounts=attr == router_bases.MOUNT)
             if attr in router_bases.STARLETTE_REGISTRATIONS:
-                return _Effect(f"registers Starlette routes on it (.{attr})")
+                return _Effect(f"registers Starlette routes on it (.{attr})", mounts=True)
             return None
         if attr not in router_bases.MUTATED_ATTRIBUTES:
             return None
