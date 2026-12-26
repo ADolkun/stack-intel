@@ -416,7 +416,7 @@ class _Registrations:
             **kwargs: Any,
         ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, kwargs.get("methods"))
-            if sys.version_info < (3, 13) and inspect.isclass(endpoint):
+            if sys.version_info < (3, 13) and inspect.isclass(endpoint) and not registrations.depth:
                 registrations.locate_class(endpoint, sys._getframe(1))  # noqa: SLF001 -- the caller is what is asked
             made = registrations.made(sys._getframe(1), path)  # noqa: SLF001 -- the caller is what is asked
             original_add(router, path, endpoint, *args, **kwargs)
