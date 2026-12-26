@@ -4,15 +4,18 @@ Copilot CLI runs the hooks of a trusted repository's ``.claude/settings.json``
 and passes them Claude Code's field names. Each hook reads that JSON from
 standard input and prints nothing, or one JSON object the harness reads:
 
-- ``session-start`` records the session's start: ``HEAD``, and a snapshot of
-  the files already changed then. It prints nothing.
+- ``session-start`` records the session's start: ``HEAD``, then a snapshot of
+  the files already changed then. A run cut before the snapshot leaves ``HEAD``
+  alone as the start, and Stop says what that includes. It prints nothing.
 - ``post-edit`` (PostToolUse on Write and Edit) reports, as
   ``additionalContext``, the doc references the edited file broke since the
   session started, each once per session. Claude Code reads it inside
   ``hookSpecificOutput``, Copilot CLI at the top level.
 - ``stop`` (Stop) checks what the session changed since it started, committed
   or not, made by any tool. A ``broken`` reference sends the turn back
-  (``decision: block``), once for each; anything less certain says nothing.
+  (``decision: block``), once for each; anything less certain says nothing. A
+  session that no ``session-start`` recorded a start for is sent back once
+  instead, to run ``doc-check``.
 - ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
   handler and the frontend call sites of a route path the search names.
 
@@ -22,7 +25,7 @@ most ``SNAPSHOT_FILES`` files and ``SNAPSHOT_BYTES``; any other file changed the
 and one past that, is left out of every report), written to an object directory
 in the session folder, and every analysis compares the work tree with it, within
 the same limits. A work tree the session has no start for gets
-one at its first hook, which says nothing. Commits count as the session's only
+one at its first hook. Commits count as the session's only
 while the ``HEAD`` reflog records every commit since its start as made there (a
 commit, an amend, a cherry-pick, a revert); a merge or fast-forward, a pull, a
 rebase, a reset or a branch switch starts the session again there, silently, and
@@ -374,9 +377,11 @@ class Start:
     head: str | None
     reflog: str | None
     out: frozenset[str]
+    head_only: bool = False
 
     def as_json(self) -> dict[str, Any]:
-        return {"commit": self.commit, "head": self.head, "reflog": self.reflog, "out": sorted(self.out)}
+        data = {"commit": self.commit, "head": self.head, "reflog": self.reflog, "out": sorted(self.out)}
+        return data | {"head_only": True} if self.head_only else data
 
     @classmethod
     def from_json(cls, data: object) -> Start | None:
@@ -387,7 +392,8 @@ class Start:
             return None
         if not all(value is None or isinstance(value, str) for value in (head, reflog)):
             return None
-        return cls(commit, head, reflog, frozenset(path for path in out if isinstance(path, str)))
+        files = frozenset(path for path in out if isinstance(path, str))
+        return cls(commit, head, reflog, files, head_only=data.get("head_only") is True)
 
 
 def _hooks_dir(root: Path) -> Path | None:
@@ -431,8 +437,26 @@ class Session:
         and delete the folders of sessions older than ``SESSION_DAYS``.
         """
         if self.read_start() is None:
-            self.record_start(config, replace=False)
+            # `HEAD` alone first: a snapshot cut at the hook's limit then still leaves a start.
+            self.record_head()
+            self.record_start(config, replace=True)
         _delete_old_sessions(self.folder.parent, keep=self.folder)
+
+    def record_head(self) -> None:
+        """``HEAD`` as the start, without the changed files: two git reads."""
+        from stack_intel import git_history
+
+        reflog = self.repo.read_reflog()
+        head = git_history.head_commit(self.root)
+        if head is not None:
+            self._write(Start(head, head, reflog[-1] if reflog else None, frozenset(), head_only=True), replace=False)
+
+    def never_started(self) -> bool:
+        """Whether no work tree has a start, noted so that Stop says the session was not checked."""
+        if any(self.folder.glob("start-*.json")):
+            return False
+        self.append("unchecked", True)
+        return True
 
     def record_start(self, config: Config, *, replace: bool) -> None:
         """Take the start now. ``replace``: over the one there (the session moved), else only when there is none.
@@ -440,8 +464,11 @@ class Session:
         """
         with view(self):
             start = _take_start(self.repo, config)
-        if start is None:
-            return
+        if start is not None:
+            self._write(start, replace=replace)
+
+    def _write(self, start: Start, *, replace: bool) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
         temporary = self.folder / f".start-{self.tree}-{os.getpid()}.tmp"
         temporary.write_text(json.dumps(start.as_json()), encoding="utf-8")
         try:
@@ -646,8 +673,12 @@ def _current_start(session: Session, config: Config) -> Start | None:
     there), or the session moved off it (a branch switch, a merge of older commits, a reset).
     """
     start = session.read_start()
-    if start is None or _moved(session.repo, start):
-        session.record_start(config, replace=start is not None)
+    if start is None:
+        session.never_started()
+        session.record_start(config, replace=False)
+        return None
+    if _moved(session.repo, start):
+        session.record_start(config, replace=True)
         return None
     return start
 
@@ -848,6 +879,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     relevance = Relevance(config)
     if not (relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)):
         if session.read_start() is None:
+            session.never_started()
             session.record_start(config, replace=False)
         return None
     start = _current_start(session, config)
@@ -890,6 +922,12 @@ def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
 
 
 def stop(config: Config, session: Session) -> dict[str, Any] | None:
+    if session.never_started():
+        # No snapshot here: it can run past the limit, and then nothing would be said.
+        session.record_head()
+    if session.events("unchecked") and not session.events("unchecked_told"):
+        session.defer("unchecked_told", value=True)
+        return {"decision": "block", "reason": _unchecked_reason(config)}
     start = _current_start(session, config)
     if start is None:
         return None
@@ -919,7 +957,7 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         session.defer("blocked", record)
         return None
     command = _doc_impact(config, start.head or "HEAD")
-    reason, shown = _block_reason(new, command)
+    reason, shown = _block_reason(new, command, head_only=start.head_only)
     # Only what the reason names is told: the rest comes at a later Stop.
     for impact in new[: max(shown, 1)]:
         record[_key(impact)][0] += 1
@@ -959,9 +997,22 @@ def _doc_impact(config: Config, since: str | None = None) -> str:
     return f"{_launcher(config)} doc-impact" + (f" --base {since[:12]}" if since is not None else "")
 
 
-def _block_reason(broken: Sequence[Impact], command: str) -> tuple[str, int]:
+def _unchecked_reason(config: Config) -> str:
+    return (
+        "stack-intel: this session was not checked from its start, because no start was recorded for it. "
+        f"Run `{_launcher(config)} doc-check` to check the docs as they are now, "
+        "and fix what this session broke or tell the user."
+    )
+
+
+def _block_reason(broken: Sequence[Impact], command: str, *, head_only: bool) -> tuple[str, int]:
+    since = (
+        "the changes since this session started, with what was not committed then (its start was cut short),"
+        if head_only
+        else "the changes of this session"
+    )
     head = (
-        f"stack-intel: the changes of this session broke {len(broken)} doc reference"
+        f"stack-intel: {since} broke {len(broken)} doc reference"
         f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"
     )
     return _fit(head, [_finding(impact) for impact in broken], STOP_LINES, STOP_CHARS, command)
