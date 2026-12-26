@@ -49,7 +49,9 @@ def test_a_bug_while_a_list_is_tried_is_not_a_value_to_quote(monkeypatch: pytest
 
 
 def compose(text: str) -> list[Any]:
-    return list(app_runs._compose(text, None, "compose.yml"))
+    # No file here reaches a line that reads the repository.
+    repo: Any = None
+    return list(app_runs._compose(text, repo, "compose.yml"))
 
 
 @pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE)
