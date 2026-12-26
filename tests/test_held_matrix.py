@@ -22,7 +22,7 @@ PARTS = 4
 
 def _programs() -> list[matrix.Cell]:
     """Every holder with every content and join, and every holder with every way of sending and kind of client. The
-    full product takes some minutes.
+    full product takes tens of minutes.
     """
     joined = matrix.cells(send=["direct"], kind=["call", "method"])
     sent = matrix.cells(content=["none", "get"], join=["under"])

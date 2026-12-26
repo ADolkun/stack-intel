@@ -622,7 +622,7 @@ def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unc
 def test_unread_modules_that_register_nothing_leave_route_checks_on(
     repo: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
 ) -> None:
-    write(repo, {**files, "docs/api.md": DOC + "\n`GET /nope` is not served.\n"})
+    write(repo, {**files, "docs/api.md": DOC + "\nCall `GET /nope` first.\n"})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "unread")
     capsys.readouterr()

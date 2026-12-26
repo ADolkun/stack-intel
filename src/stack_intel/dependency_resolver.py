@@ -71,6 +71,7 @@ from stack_intel.code_paths import PARSE_ERRORS
 from stack_intel.library_capture import DepNode
 from stack_intel.library_view import LibraryView, package_ids
 from stack_intel.problems import Problem
+from stack_intel.py_index import control_flow_bodies
 from stack_intel.py_values import opaque_decorator
 
 _Key = tuple[str, str, str, str | None, int | None, str]
@@ -102,7 +103,12 @@ SECURITY_LEAVES = {
 DATACLASS_DECORATORS = frozenset({"dataclasses.dataclass", "pydantic.dataclasses.dataclass"})
 # Pydantic's accepts only init=False and still generates its own __init__.
 STDLIB_DATACLASS = frozenset({"dataclasses.dataclass"})
+KEEPS_CONSTRUCTOR = frozenset(
+    {"typing.final", "typing.runtime_checkable", "typing_extensions.final", "typing_extensions.runtime_checkable"}
+)
+NAMED_TUPLE = frozenset({"typing.NamedTuple", "typing_extensions.NamedTuple"})
 DATACLASS_FIELD = frozenset({"dataclasses.field", "pydantic.dataclasses.Field", "pydantic.Field"})
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 PARTIAL = "functools.partial"
 WRAPS = "functools.wraps"
 CLASS_VARS = frozenset({"typing.ClassVar", "typing_extensions.ClassVar"})
@@ -112,8 +118,6 @@ TEXT_MAX = 60
 
 _FUNCTION_NODES = ast.FunctionDef | ast.AsyncFunctionDef
 _ScopeNode = FunctionNode | ast.ClassDef
-# Statement fields whose bodies run in the enclosing scope (no new scope).
-_BLOCK_FIELDS = ("body", "orelse", "finalbody", "handlers", "cases")
 
 BOTH_DECLARED_MESSAGE = "FastAPI rejects a dependency declared in both Annotated and the default"
 
@@ -304,6 +308,9 @@ class DependencyResolver:
         self._sub_deps: dict[_Key, list[DepUse]] = {}
         self._callables: dict[_Key, _Callable] = {}
         self._factories: dict[tuple[str, str, str | None], _Callable] = {}
+        self._searching: set[tuple[ast.AST, str]] = set()
+        self._twice_defined: set[ast.AST] = set()
+        self._checks_branches = True
         self._problems: list[Problem] = []
         self._problem_keys: set[tuple[str, str | None, int | None, str]] = set()
 
@@ -341,6 +348,8 @@ class DependencyResolver:
     def endpoint_deps(self, endpoint: Located) -> list[DepUse]:
         """Dependencies FastAPI reads from a route handler's parameters."""
         node = endpoint.node
+        if isinstance(node, _DEFINITIONS):
+            self._check_branches(endpoint.module, node)
         if isinstance(node, FunctionNode):
             return self._param_uses(_Params(endpoint.module, node, skip_first=False))
         if isinstance(node, ast.ClassDef):
@@ -1057,6 +1066,8 @@ class DependencyResolver:
         node = target.node
         if isinstance(node, ast.Lambda):
             return self._lambda(target.module, node), "<lambda>"
+        if isinstance(node, _DEFINITIONS):
+            self._check_branches(target.module, node)
         if isinstance(node, ast.ClassDef):
             dep = self._target(target.module, target.qualname, "class", node)
             return self._register(dep, self._class_params(target)), dep.name
@@ -1066,11 +1077,56 @@ class DependencyResolver:
             return self._register(dep, (_Params(target.module, node, skip_first=False),)), dep.name
         return f"{target.qualname} is not a function or class"
 
+    def _check_branches(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+        """Report a definition that another branch of an ``if`` gives other dependencies: which one the app
+        reads depends on the condition. A route's decorator registers the function under it, so that is not in
+        doubt.
+        """
+        index = self._module_index(module)
+        if index is None or not self._checks_branches or node in self._twice_defined:
+            return
+        if any(id(dec) in self.route_decorators for dec in node.decorator_list):
+            return
+        child: ast.AST = node
+        while isinstance(parent := index.parents.get(id(child)), ast.If):
+            other = parent.orelse if child in parent.body else parent.body
+            # What a type checker alone sees is not a second definition.
+            found = None if "TYPE_CHECKING" in _text(parent.test) else _defined_in(other, node.name)
+            if found is not None and self._lists(module, found) != self._lists(module, node):
+                self._twice_defined.add(node)
+                self._limit(
+                    "unresolved_dependency",
+                    module,
+                    node.lineno,
+                    f"{node.name} is also defined on line {found.lineno}, in another branch of an if, so which "
+                    "definition the app reads is not known",
+                )
+                return
+            child = parent
+
+    def _lists(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> list[str]:
+        """What a definition would list, read apart so that nothing it reports or registers is kept."""
+        probe = DependencyResolver(self._resolver, self._sources, stage=self._stage, library=self._library)
+        probe.route_decorators = self.route_decorators
+        probe._checks_branches = False
+        return [use.target.id for use in probe.endpoint_deps(Located(module, node, None))]
+
     def _class_params(self, cls: Def) -> tuple[_Params, ...]:
         """What FastAPI reads from a class: its ``__init__``, or the one a
-        ``@dataclass`` decorator generates.
+        ``@dataclass`` decorator generates. Where it reads another signature, that is reported and the
+        ``__init__`` is still listed.
         """
-        params = self._constructor(cls, set())
+        params = self._constructor(cls, set(), wide=False)
+        if params is None:
+            params = self._constructor(cls, set(), wide=True)
+        if (other := self._read_instead(cls, listed=_lists_any(params))) is not None:
+            self._limit(
+                "unresolved_dependency",
+                cls.module,
+                getattr(cls.node, "lineno", None),
+                f"dependency class {cls.qualname}: FastAPI may read its parameters from {other}, "
+                "so the listed ones may differ",
+            )
         if isinstance(params, str):
             self._limit(
                 "unresolved_dependency",
@@ -1081,11 +1137,79 @@ class DependencyResolver:
             return ()
         return params if params is not None else ()
 
-    def _constructor(self, cls: Def, seen: set[tuple[str, str]]) -> tuple[_Params, ...] | str | None:
+    def _read_instead(self, cls: Def, *, listed: bool) -> str | None:
+        """What comes before ``__init__`` in the signature of ``cls``, if something does."""
+        if self._metaclass_call(cls, set()):
+            return "its metaclass's __call__"
+        return "__new__" if self._new_comes_first(cls, listed=listed) else None
+
+    def _metaclass_call(self, cls: Def, seen: set[tuple[str, str]]) -> bool:
+        """Whether an in-package metaclass of ``cls`` or of a base defines ``__call__``."""
+        key = (cls.module, cls.qualname)
+        if key in seen or not isinstance(cls.node, ast.ClassDef):
+            return False
+        seen.add(key)
+        for expr in [k.value for k in cls.node.keywords if k.arg == "metaclass"]:
+            for target in _distinct(self._targets(cls.module, expr, expr, depth=0)):
+                if (
+                    isinstance(target, Def)
+                    and isinstance(target.node, ast.ClassDef)
+                    and (_binds(target.node, "__call__") or self._class_member(target, "__call__") is not None)
+                ):
+                    return True
+        return any(
+            isinstance(target, Def) and self._metaclass_call(target, seen)
+            for base in cls.node.bases
+            for target in _distinct(self._targets(cls.module, base, base, depth=0))
+        )
+
+    def _new_comes_first(self, cls: Def, *, listed: bool) -> bool:
+        """Whether ``__new__`` is what Python finds first, searching ``cls`` and its bases for it and
+        ``__init__``. A ``__new__`` that takes only its class differs from nothing when no parameter is listed.
+        """
+        for owner in self._search_order(cls, frozenset()):
+            assert isinstance(owner.node, ast.ClassDef)
+            own = {stmt.name: stmt.args for stmt in owner.node.body if isinstance(stmt, _FUNCTION_NODES)}
+            if (new := own.get("__new__")) is not None:
+                bare = len(new.posonlyargs + new.args) == 1 and not (new.vararg or new.kwarg or new.kwonlyargs)
+                return listed or not bare
+            if "__init__" in own or (
+                self._dataclass_fields(owner, frozenset(), wide=False) is not None
+                and self._generates_init(owner) is not False
+            ):
+                return False
+        return False
+
+    def _search_order(self, cls: Def, above: frozenset[ast.AST]) -> list[Def]:
+        """``cls`` and its in-package bases in the order Python searches them."""
+        node = cls.node
+        assert isinstance(node, ast.ClassDef)
+        above = above | {node}
+        bases = [
+            target
+            for base in node.bases
+            for target in _distinct(self._targets(cls.module, base, base, depth=0))
+            if isinstance(target, Def) and isinstance(target.node, ast.ClassDef) and target.node not in above
+        ]
+        pending = [*(self._search_order(base, above) for base in bases), bases]
+        order = [cls]
+        while pending := [seq for seq in pending if seq]:
+            later = {found.node for seq in pending for found in seq[1:]}
+            head = next((seq[0] for seq in pending if seq[0].node not in later), None)
+            # An order Python rejects.
+            if head is None:
+                break
+            order.append(head)
+            pending = [seq[1:] if seq[0].node is head.node else seq for seq in pending]
+        return order
+
+    def _constructor(self, cls: Def, seen: set[tuple[str, str]], *, wide: bool) -> tuple[_Params, ...] | str | None:
         """The ``__init__`` of ``cls`` or its nearest in-package base (depth-first,
         left to right), where a class's own ``__init__`` comes before the one its
         ``@dataclass`` generates, which comes before a base's; None when none is
-        in the package, the reason when the analysis cannot tell.
+        in the package, the reason when the analysis cannot tell. ``wide`` also
+        follows bases with type arguments and reads a ``NamedTuple``'s fields: a
+        second search, so that it replaces nothing the first one finds.
         """
         key = (cls.module, cls.qualname)
         if key in seen or not isinstance(cls.node, ast.ClassDef):
@@ -1101,15 +1225,36 @@ class DependencyResolver:
             generated = self._generates_init(cls)
             if generated is not False:
                 return fields if generated is True else generated
+        if wide:
+            if any(isinstance(stmt, _FUNCTION_NODES) and stmt.name == "__new__" for stmt in cls.node.body):
+                return None
+            if any(self._is_external(cls.module, base, base, NAMED_TUPLE) for base in cls.node.bases):
+                return self._tuple_params(cls)
         for base in cls.node.bases:
-            for target in _distinct(self._targets(cls.module, base, base, depth=0)):
+            for target in self._base_targets(cls, base, wide=wide):
                 if isinstance(target, Def) and isinstance(target.node, ast.ClassDef):
-                    found = self._constructor(target, seen)
+                    found = self._constructor(target, seen, wide=wide)
                     if isinstance(found, str):
                         return f"base class {target.qualname}: {found}"
                     if found is not None:
                         return found
         return None
+
+    def _tuple_params(self, cls: Def) -> tuple[_Params, ...]:
+        """The parameters of a ``NamedTuple``: its fields."""
+        assert isinstance(cls.node, ast.ClassDef)
+        fields = {
+            stmt.target.id: (stmt, stmt.value, cls.module)
+            for stmt in cls.node.body
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+        }
+        return self._field_params(cls.module, fields)
+
+    def _base_targets(self, cls: Def, base: ast.expr, *, wide: bool) -> list[_Resolved]:
+        """What a base of ``cls`` names; with ``wide``, ``Repo[int]`` is the class ``Repo``."""
+        if wide and isinstance(base, ast.Subscript):
+            base = base.value
+        return _distinct(self._targets(cls.module, base, base, depth=0))
 
     def _generates_init(self, cls: Def) -> bool | str:
         """Whether the dataclass decorator on ``cls`` generates ``__init__``;
@@ -1282,18 +1427,49 @@ class DependencyResolver:
         None for an undecorated class, the reason for a class decorator the
         analysis cannot read.
         """
+        fields = self._dataclass_fields(cls, frozenset(), wide=False)
+        if fields is None or isinstance(fields, str):
+            return fields
+        # Bases with type arguments add fields and replace none.
+        wider = self._dataclass_fields(cls, frozenset(), wide=True)
+        if isinstance(wider, str):
+            self._limit(
+                "unresolved_dependency",
+                cls.module,
+                getattr(cls.node, "lineno", None),
+                f"dependency class {cls.qualname}: {wider}, so some of its parameters are not known",
+            )
+        elif wider is not None:
+            fields = {**wider, **fields}
+        return self._field_params(cls.module, fields)
+
+    def _dataclass_fields(
+        self, cls: Def, above: frozenset[ast.AST], *, wide: bool
+    ) -> dict[str, tuple[ast.AnnAssign, ast.expr | None, str]] | str | None:
         node = cls.node
         assert isinstance(node, ast.ClassDef)
-        decorators = [dec for dec in node.decorator_list if id(dec) not in self.route_decorators]
+        decorators = [
+            dec
+            for dec in node.decorator_list
+            if id(dec) not in self.route_decorators and not self._is_external(cls.module, dec, dec, KEEPS_CONSTRUCTOR)
+        ]
         if not decorators:
             return None
         for dec in decorators:
             expr = dec.func if isinstance(dec, ast.Call) else dec
             if not self._is_external(cls.module, expr, dec, DATACLASS_DECORATORS):
                 return f"class decorator @{_text(dec)} may change its constructor"
-        fields = self._inherited_fields(node, cls.module)
-        if isinstance(fields, str):
-            return fields
+        above = above | {node}
+        fields: dict[str, tuple[ast.AnnAssign, ast.expr | None, str]] = {}
+        for base in reversed(node.bases):
+            for target in self._base_targets(cls, base, wide=wide):
+                # A class nested under its base's name is found as its own base.
+                if isinstance(target, Def) and isinstance(target.node, ast.ClassDef) and target.node not in above:
+                    inherited = self._dataclass_fields(target, above, wide=wide)
+                    if isinstance(inherited, str):
+                        return inherited
+                    if inherited is not None:
+                        fields.update(inherited)
         for stmt in node.body:
             if not (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)):
                 continue
@@ -1302,27 +1478,12 @@ class DependencyResolver:
                 fields.pop(stmt.target.id, None)
             elif kind == "field":
                 fields[stmt.target.id] = (stmt, default, cls.module)
-        return self._field_params(cls.module, fields)
+        return fields
 
     def _is_external(self, module: str, expr: ast.expr, ctx: ast.AST, names: frozenset[str]) -> bool:
         """Whether ``expr`` resolves to exactly one outside name among ``names``."""
         targets = _distinct(self._targets(module, expr, ctx, depth=0))
         return len(targets) == 1 and isinstance(targets[0], External) and targets[0].dotted in names
-
-    def _inherited_fields(
-        self, node: ast.ClassDef, module: str
-    ) -> dict[str, tuple[ast.AnnAssign, ast.expr | None, str]] | str:
-        """The fields of a dataclass's dataclass bases, or why one cannot be read."""
-        fields: dict[str, tuple[ast.AnnAssign, ast.expr | None, str]] = {}
-        for base in reversed(node.bases):
-            for target in _distinct(self._targets(module, base, base, depth=0)):
-                if isinstance(target, Def) and isinstance(target.node, ast.ClassDef):
-                    inherited = self._dataclass_params(target)
-                    if isinstance(inherited, str):
-                        return inherited
-                    if inherited is not None:
-                        fields.update(self._synthetic_fields(inherited))
-        return fields
 
     def _field(self, module: str, stmt: ast.AnnAssign) -> tuple[str, ast.expr | None]:
         """``("classvar", None)`` for a ``ClassVar``, ``("not_init", None)`` for
@@ -1380,17 +1541,6 @@ class DependencyResolver:
             )
             for written_in, kwonly, defaults in runs
         )
-
-    def _synthetic_fields(self, params: tuple[_Params, ...]) -> dict[str, tuple[ast.AnnAssign, ast.expr | None, str]]:
-        out: dict[str, tuple[ast.AnnAssign, ast.expr | None, str]] = {}
-        for group in params:
-            args = group.fn.args
-            index = self._module_index(group.module)
-            for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
-                stmt = index.parents.get(id(arg)) if index is not None else None
-                if isinstance(stmt, ast.AnnAssign):
-                    out[arg.arg] = (stmt, default, group.module)
-        return out
 
     @staticmethod
     def _returned_values(fn: ast.AST) -> list[ast.expr]:
@@ -1464,9 +1614,21 @@ class DependencyResolver:
         self._callables[key] = callable_
         return callable_
 
-    def _class_member(self, cls: Def, name: str, seen: set[tuple[str, str]] | None = None) -> _Member | None:
-        """``name`` defined in ``cls`` or its nearest in-package base (depth-first, left to right)."""
-        seen = set() if seen is None else seen
+    def _class_member(self, cls: Def, name: str) -> _Member | None:
+        """``name`` defined in ``cls`` or its nearest in-package base (depth-first, left to right),
+        bases with type arguments searched only when the others give none.
+        """
+        # A base written ``Filters.Base`` in a class itself named ``Filters`` asks for this member again.
+        if (cls.node, name) in self._searching:
+            return None
+        self._searching.add((cls.node, name))
+        try:
+            found = self._member_under(cls, name, set(), wide=False)
+            return found if found is not None else self._member_under(cls, name, set(), wide=True)
+        finally:
+            self._searching.remove((cls.node, name))
+
+    def _member_under(self, cls: Def, name: str, seen: set[tuple[str, str]], *, wide: bool) -> _Member | None:
         key = (cls.module, cls.qualname)
         if key in seen or not isinstance(cls.node, ast.ClassDef):
             return None
@@ -1474,10 +1636,13 @@ class DependencyResolver:
         for stmt in cls.node.body:
             if isinstance(stmt, _FUNCTION_NODES) and stmt.name == name:
                 return _Member(cls.module, f"{cls.qualname}.{name}", stmt, via_instance=False)
+        # A body that binds the name another way hides it from the second search.
+        if wide and _binds(cls.node, name):
+            return None
         for base in cls.node.bases:
-            for target in _distinct(self._targets(cls.module, base, base, depth=0)):
+            for target in self._base_targets(cls, base, wide=wide):
                 if isinstance(target, Def) and isinstance(target.node, ast.ClassDef):
-                    found = self._class_member(target, name, seen)
+                    found = self._member_under(target, name, seen, wide=wide)
                     if found is not None:
                         return found
         return None
@@ -1596,14 +1761,7 @@ class DependencyResolver:
             out.append(stmt)
             if isinstance(stmt, _ScopeNode):
                 continue
-            nested: list[ast.stmt] = []
-            for field in _BLOCK_FIELDS:
-                for child in getattr(stmt, field, None) or ():
-                    if isinstance(child, ast.stmt):
-                        nested.append(child)
-                    elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
-                        nested.extend(child.body)
-            stack.extend(reversed(nested))
+            stack.extend(reversed([child for block in control_flow_bodies(stmt) for child in block]))
         return out
 
     def _scopes(self, index: _ModuleIndex, ctx: ast.AST) -> list[_ScopeNode]:
@@ -1696,6 +1854,31 @@ class DependencyResolver:
         self._problems.append(
             problems.limitation(kind, stage=self._stage, file=file, line=line, message=f"{where}: {message}")
         )
+
+
+def _lists_any(params: tuple[_Params, ...] | str | None) -> bool:
+    return isinstance(params, str) or any(_read_parameters(group) for group in params or ())
+
+
+def _binds(cls: ast.ClassDef, name: str) -> bool:
+    """Whether the class body assigns ``name``."""
+    return any(
+        isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)
+        for stmt in cls.body
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign))
+        for node in ast.walk(stmt)
+    )
+
+
+def _defined_in(body: list[ast.stmt], name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    """The last definition of ``name`` in ``body``, which an ``@overload`` stub is not."""
+    found = None
+    for stmt in body:
+        if isinstance(stmt, _DEFINITIONS):
+            found = stmt if stmt.name == name else found
+        elif isinstance(stmt, ast.If):
+            found = _defined_in([*stmt.body, *stmt.orelse], name) or found
+    return found
 
 
 def _key(target: DepTarget) -> _Key:

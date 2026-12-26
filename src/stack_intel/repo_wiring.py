@@ -45,6 +45,7 @@ from stack_intel.config import (
     parse_config,
 )
 from stack_intel.doc_regions import MARKER_PREFIX, Region, Unavailable
+from stack_intel.doc_rules import matches_any
 from stack_intel.init_text import Item
 from stack_intel.wiring_plan import Change, Piece, Setup, Stop, appended
 
@@ -326,6 +327,42 @@ def _before_comments(text: str, table: str) -> str:
     return appended(head, table.splitlines()) + ("\n" + tail.lstrip("\n") if tail.strip() else "")
 
 
+def _skills_notes(setup: Setup, agents: AgentsConfig) -> tuple[Item, ...]:
+    """How to have skill folders checked. Proposed, not written: the skill rules can fail a clean repository,
+    and a skill may describe another project.
+    """
+    docs = setup.config.docs if setup.config is not None else None
+    scope = docs.scope if docs is not None else ()
+    # A skill the docs scope covers is checked more closely as a doc.
+    uncovered = [rel for rel in setup.files.files if rel.endswith("/SKILL.md") and not matches_any(rel, scope)]
+    folders = tuple(
+        folder
+        for folder in repo_shape.skill_folders(setup.files, agents)
+        if any(rel.startswith(f"{folder}/") for rel in uncovered)
+    )
+    if not folders:
+        return ()
+    named = ", ".join(f"{folder}/" for folder in folders)
+    rule = (
+        "[[docs.rules]]",
+        config_text.line("paths", tuple(f"{folder}/**" for folder in folders)),
+        config_text.line("checks", ("paths", "symbols", "links", "commands", "routes")),
+        config_text.line("reason", "these skills describe this project"),
+    )
+    return (
+        Item(
+            f"Not checked as skills: {named}. To check them (which may report new findings), set in [agents] of "
+            f"{CONFIG_REL}:",
+            block=(config_text.line("skill_dirs", (*agents.skill_dirs, *folders)),),
+        ),
+        Item(
+            "A path outside a skill's own folder is judged only under a rule of yours. Where these skills describe "
+            "this repository, add at the end of the file, or above the first [[docs.rules]] entry that matches them:",
+            block=rule,
+        ),
+    )
+
+
 def _agents_config(setup: Setup) -> list[Change]:
     """``[agents]`` with the launcher this run proved: a table appended when there is none, its ``tools``
     what something serves; in one ``init`` wrote (its launcher is ``init``'s form), the launcher moved and
@@ -338,10 +375,10 @@ def _agents_config(setup: Setup) -> list[Change]:
     if text is None and os.path.lexists(setup.root / CONFIG_REL):
         return []
     agents = setup.config.agents if setup.config is not None else None
+    setup.notes.extend(_skills_notes(setup, agents or AgentsConfig()))
     if agents is None:
-        table = config_text.render(
-            replace(repo_shape.empty_config(setup.root / CONFIG_REL), agents=AgentsConfig(launcher=proved, tools=tools))
-        )
+        proposed = AgentsConfig(launcher=proved, tools=tools)
+        table = config_text.render(replace(repo_shape.empty_config(setup.root / CONFIG_REL), agents=proposed))
         if setup.launcher is None:
             setup.notes.append(
                 Item(
