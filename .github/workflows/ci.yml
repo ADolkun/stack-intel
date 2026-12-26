@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 # A newer push to a pull request cancels its older run. A label's run waits instead: it is on the same commit, where
-# the gates of a cancelled run would leave red checks behind. Every other run has a group of its own, so a push to main starts
+# a cancelled run would leave cancelled checks behind. Every other run has a group of its own, so a push to main starts
 # at once, and only the macOS jobs of the older run are cancelled, by the groups of those jobs; a release commit's never.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
@@ -531,9 +531,8 @@ jobs:
       WITHOUT: "--without slow"
     steps: *suite-gate-steps
 
-  # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, since
-  # GitHub counts a skipped required check as passed. They pass when every one of those did, or when `mac` was skipped
-  # because no GitHub Mac was wanted (tests/test_ci_gate.py).
+  # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, and pass
+  # when every one of those did, or when `mac` was skipped because no GitHub Mac was wanted (tests/test_ci_gate.py).
   #
   # On a push to main a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
   # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs. A Linux shard
