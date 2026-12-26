@@ -36,6 +36,7 @@ import argparse
 import ast
 import functools
 import json
+import os
 import posixpath
 import re
 import sys
@@ -602,14 +603,29 @@ class _Analysis:
             return None
         return {change.path: lines.get(change.path, ()) for change in docs}
 
-    def _scope_docs(self) -> list[str]:
-        code, listing = git_history.git_bytes(
-            self.repo_root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
-        )
-        if code != 0:
-            return []
-        paths = (item.decode("utf-8", "surrogateescape") for item in listing.split(b"\0") if item)
-        return sorted({p for p in paths if self.relevance.is_doc(p)})
+    def _scope_docs(self) -> tuple[dict[str, list[str]], set[str]]:
+        """The docs ``doc-check`` reads as ``(searched, unsearchable)``: each file to ``git grep`` with the docs
+        it holds (a symlink's text is its target's), and the docs of a submodule, which no grep reaches.
+        """
+        from stack_intel.repo_files import list_repo_files
+
+        listed = list_repo_files(self.repo_root)
+        root = Path(os.path.realpath(self.repo_root))
+        prefixes = tuple(f"{path}/" for path in listed.submodules)
+        searched: dict[str, list[str]] = {}
+        unsearchable: set[str] = set()
+        for doc in sorted(p for p in listed.files if self.relevance.is_doc(p)):
+            path = doc
+            if doc in listed.symlinks:
+                path = os.path.relpath(os.path.realpath(root / doc), root)
+                # A dangling link, or one that leaves the repository, is read as an absent doc.
+                if path.startswith("..") or not (root / path).is_file():
+                    continue
+            if path.startswith(prefixes):
+                unsearchable.add(doc)
+            else:
+                searched.setdefault(path, []).append(doc)
+        return searched, unsearchable
 
     def _terms(
         self, delta: CodeDelta, changed: Iterable[Definition], changes: Iterable[FileChange]
@@ -643,25 +659,34 @@ class _Analysis:
         found = set(changed_docs)
         if not words and not literals and not handlers:
             return sorted(found)
-        every = self._scope_docs()
-        if len(words) + len(literals) + len(handlers) > _MAX_TERMS:
-            return sorted(found | set(every))
+        searched, unsearchable = self._scope_docs()
+        found |= unsearchable
+        files = sorted(searched)
+        if len(words) + len(literals) + len(handlers) <= _MAX_TERMS:
+            matched = self._matching(words, literals, handlers, files)
+            if matched is not None:
+                return sorted(found.union(*(searched[path] for path in matched)))
+        return sorted(found.union(*searched.values()))
+
+    def _matching(self, words: set[str], literals: set[str], handlers: set[str], files: list[str]) -> set[str] | None:
+        """Those of ``files`` holding a term; None when the search fails."""
+        found: set[str] = set()
         if handlers:
-            naming = self._grep(sorted(handlers), every, whole_words=True)
+            naming = self._grep(sorted(handlers), files, whole_words=True)
             if naming is None:
-                return sorted(found | set(every))
+                return None
             for pattern, ignore_case in _route_mention_patterns():
                 routed = self._grep([pattern], sorted(naming), regex=True, ignore_case=ignore_case)
                 if routed is None:
-                    return sorted(found | set(every))
+                    return None
                 found |= routed
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
-                matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words=whole_words)
+                matched = self._grep(terms[start : start + _GREP_CHUNK], files, whole_words=whole_words)
                 if matched is None:
-                    return sorted(found | set(every))
+                    return None
                 found |= matched
-        return sorted(found)
+        return found
 
     def _grep(
         self,
