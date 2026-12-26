@@ -478,6 +478,80 @@ BARE = "The list is at `/api/reports`."
 SENT = "Send `POST /api/reports`."
 
 
+ROUTED = 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/api")\n\n\n@router.get("/me")'
+
+
+@pytest.mark.parametrize(
+    ("declared", "mention", "listed"),
+    [
+        ('@app.get("/")', "`GET /` shows the home page.", True),
+        ('@app.get("/")', "To see it, call GET /.", True),
+        ('@app.get("/")', "**GET** / answers.", True),
+        ('@app.get("/me")', "`GET /me` returns the account.", True),
+        ('@app.get("/me")', "call GET /me.", True),
+        ('@app.get("/me")', "`GET .../me`", True),
+        ('@app.get("/{day}")', "`GET /{id}` returns one.", True),
+        ('@app.get("/{day}")', "Then GET /:day, once.", True),
+        # `docs.route_prefixes` is ["/api"]: a doc may leave it out, or write it.
+        (ROUTED, "`GET /me`", True),
+        ('@app.get("/{day}")', "`GET /api/{id}`", True),
+        ('@app.websocket("/ws")', "`WEBSOCKET /ws`", True),
+        ('@app.get("/v{n}/me")', "`GET /v1/me`", True),
+        ('@app.get("/")', "`POST /` makes one.", False),
+        ('@app.get("/me")', "`GET /menu` lists the dishes.", False),
+    ],
+)
+def test_removing_a_route_whose_path_has_no_word_lists_its_mention(
+    repo: Path, declared: str, mention: str, *, listed: bool
+) -> None:
+    home = f"\n\n{declared}\ndef home():\n    return 1\n"
+    if declared == ROUTED:
+        home += "\n\napp.include_router(router)\n"
+    _put(repo, "backend/svc/main.py", MAIN + home)
+    _put(repo, "docs/home.md", f"# Home\n\n{mention}\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN)
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [impact.doc for impact in report.impacts] == (["docs/home.md"] if listed else []), report.limitations
+
+
+PREFIXED_ROUTER = (
+    'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/v{n}/ai")\n\n\n'
+    '@router.get("/reports")\ndef reports():\n    return 1\n\n\napp.include_router(router)\n'
+)
+ADDED_ROUTE = 'def reports():\n    return 1\n\n\napp.add_api_route("/v{n}/me", reports)\n'
+
+
+@pytest.mark.parametrize(
+    ("before", "mention"),
+    [(PREFIXED_ROUTER, "`GET /v{n}/ai/reports`"), (ADDED_ROUTE, "`GET /v{n}/me`")],
+    ids=["a router prefix", "an added route"],
+)
+def test_a_removed_route_fragment_with_no_word_lists_its_mention(repo: Path, before: str, mention: str) -> None:
+    _put(repo, "backend/svc/main.py", f"{MAIN}\n\n{before}")
+    _put(repo, "docs/home.md", f"# Home\n\n{mention}\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", f"{MAIN}\n\n{before}".replace("/v{n}", "/v{n}/new"))
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True)
+    assert [impact.doc for impact in report.impacts] == ["docs/home.md"], report.limitations
+
+
+@pytest.mark.parametrize("path", ["/", "/me", "/{n}.csv", "/v{n}/me"])
+@pytest.mark.parametrize("edit", ["a new signature", "a new handler"])
+def test_an_edited_route_with_no_word_lists_its_mention_as_changed(repo: Path, path: str, edit: str) -> None:
+    home = f'\n\n@app.get("{path}")\ndef home():\n    return 1\n'
+    before = MAIN + home if edit == "a new signature" else MAIN
+    _put(repo, "backend/svc/main.py", before)
+    _put(repo, "docs/home.md", f"# Home\n\n`GET {path}`\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN + home.replace("home()", "home(day: str = '')"))
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    assert [(impact.doc, impact.cls) for impact in report.impacts] == [("docs/home.md", "changed")], report
+
+
 @pytest.mark.parametrize(
     ("before", "after", "mention", "cause"),
     [
@@ -3424,3 +3498,34 @@ def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Ru
     code, out, err = run("--base", "HEAD")
     assert code == 0, err
     assert not [line for line in _lines(out) if "broken" in line], out
+
+
+@pytest.mark.parametrize(
+    ("change", "cause"),
+    [
+        (("rm", "-q", "gen/table.py"), "gen/table.py was deleted"),
+        (("mv", "gen/table.py", "gen/rows.py"), "gen/table.py was renamed to gen/rows.py"),
+        # Untracked and deleted are one thing to any other checkout.
+        (("rm", "-q", "--cached", "gen/table.py"), "gen/table.py was deleted"),
+        # Only the path as written: a deeper file of the same name is another file.
+        (("rm", "-q", "deep/gen/other.py"), None),
+    ],
+    ids=["deleted", "renamed", "untracked", "another file"],
+)
+@pytest.mark.parametrize("alone", [True, False], ids=["the only file", "beside another"])
+def test_a_tracked_file_deleted_from_an_ignored_directory_is_listed_and_never_fails(
+    repo: Path, change: tuple[str, ...], cause: str | None, *, alone: bool
+) -> None:
+    _put(repo, ".gitignore", "gen/\n")
+    tracked = ["gen/table.py", "deep/gen/other.py", *([] if alone else ["gen/kept.py"])]
+    for rel in tracked:
+        _put(repo, rel, f"ROWS = {rel!r}\n")
+    _put(repo, "docs/gen.md", "# Generated\n\nThe table is in `gen/table.py`, and `gen/other.py` is local.\n")
+    _git(repo, "add", "-f", *tracked)
+    _commit(repo)
+    _git(repo, *change)
+    config, head = _analysis(repo)
+    report = doc_impact.analyze(repo, config, "base", "HEAD", head)
+    found = [(impact.doc, impact.text, impact.cls, impact.cause) for impact in report.impacts]
+    assert found == ([] if cause is None else [("docs/gen.md", "gen/table.py", "changed", cause)])
+    assert doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True).impacts == ()
