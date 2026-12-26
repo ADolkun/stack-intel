@@ -7205,7 +7205,7 @@ class RoutesAnalyzer {
       for (const object of await this.objectChoices(e.expression, new Map())) {
         if (!object?.expr) continue;
         const type = await checker.getNonNullableType(await checker.getTypeAtLocation(object.expr));
-        const property = this.checker.view(await checker.getPropertyOfType(type, nameNode.text));
+        const property = await this.checker.getPropertyOfType(type, nameNode.text);
         if (property) decls.push(...(await property.declarationNodes()));
       }
     }
