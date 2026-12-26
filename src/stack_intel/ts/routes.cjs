@@ -5274,13 +5274,13 @@ class RoutesAnalyzer {
     if (!init) return null;
     const name = holder === decl ? null : nameText(ts, decl.propertyName || decl.name);
     const whole = this.importedNamespace(init);
-    if (whole !== null) return { from: whole, exported: name ?? "*" };
-    if (name === null && ts.isPropertyAccessExpression(init) && init.name.text === "default") {
+    if (whole !== null) return { from: whole, exported: holder === decl ? "*" : name };
+    if (holder === decl && ts.isPropertyAccessExpression(init) && init.name.text === "default") {
       const from = this.importedNamespace(unwrap(ts, init.expression));
       if (from !== null) return { from, exported: "default" };
     }
-    const from = name === null ? this.requiredDefault(init) : this.requiredModule(init);
-    return from === null ? null : { from, exported: name ?? "default" };
+    const from = holder === decl ? this.requiredDefault(init) : this.requiredModule(init);
+    return from === null ? null : { from, exported: holder === decl ? "default" : name };
   }
 
   // The module whose default `require("m")` or `require("m").default` gives; null for any other expression.

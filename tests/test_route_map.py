@@ -6709,6 +6709,24 @@ def test_a_method_taken_from_an_imported_default_is_reported(scan_tree: Callable
     assert ["client_reference_not_called" in p.message for p in scan.problems] == [True]
 
 
+_UNNAMED_KEY = {
+    "of-the-namespace": 'const { ["get"]: send } = await import("axios"); return send("/api/items");',
+    "of-the-default": 'const { ["get"]: send } = (await import("axios")).default; return send("/api/items");',
+    "in-then": 'return import("axios").then(({ ["get"]: send }) => send("/api/items"));',
+}
+
+
+@pytest.mark.parametrize("body", _UNNAMED_KEY.values(), ids=_UNNAMED_KEY)
+def test_a_member_taken_by_a_computed_key_is_not_the_imported_client(scan_tree: Callable[..., Scan], body: str) -> None:
+    tree = {
+        "app/use.js": f"export async function f() {{ {body} }}\n",
+        "package.json": '{"dependencies":{"axios":"1"}}\n',
+    }
+    client = ClientSpec(kind="instance", package="axios", export="default")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert not scan.calls
+
+
 _PREFIX_WHERE_MISSING = (
     'const base = process.env.NEXT_PUBLIC_BASE ?? "";\n'
     'function apiPath(path: string) { return path.startsWith("/api") ? path : `/api${path}`; }\n'
