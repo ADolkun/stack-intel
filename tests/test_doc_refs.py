@@ -20,7 +20,7 @@ from doc_config import FAKE_ROOT, LAYOUT, config_text, doc_config
 from fake_repo_files import FakeRepoFiles
 from fixture_repo import hermetic_git
 
-from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, problems
+from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, problems
 from stack_intel.code_paths import FileStamp
 from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
@@ -5066,6 +5066,27 @@ def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Pa
         "a ~/ link points outside the repository; GitHub reads this one as docs/~/plans/tidy.md",
     )
     assert found.fix == "write the path as a code span, or link a file of the repository by a relative path"
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    ["[gone](missing-page)\n[gone too](other-page)", "See [`vanished_thing()`](missing-page)."],
+    ids=["link", "span-in-a-link"],
+)
+def test_a_link_the_site_reading_fails_on_is_a_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(doc_sites.Site, "resolve", failing)
+    files = {"docs/.vitepress/config.ts": "export default { cleanUrls: true };\n", "docs/a.md": markdown + "\n"}
+
+    report = build(tmp_path, files)
+
+    assert [(p.kind, p.step, p.file, p.exception) for p in report.problems if p.is_diagnostic] == [
+        ("analysis_failed", "resolve link", "docs/a.md", "TypeError")
+    ]
 
 
 @pytest.mark.parametrize(

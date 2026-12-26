@@ -20,7 +20,17 @@ from typing import Any, override
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 
-from stack_intel import cli, doc_impact, doc_impact_facts, fact_store, git_history, hooks, router_graph, ts_bridge
+from stack_intel import (
+    cli,
+    doc_impact,
+    doc_impact_facts,
+    doc_sites,
+    fact_store,
+    git_history,
+    hooks,
+    router_graph,
+    ts_bridge,
+)
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import BackendConfig, load_config
 
@@ -676,6 +686,22 @@ def test_a_removed_route_under_an_unread_router(
         _put(repo, f"backend/{name[3:]}" if name[0] == "." else f"backend/svc/{name}.py", text)
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
+
+
+def test_a_doc_that_could_not_be_read_hides_no_route(repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(doc_sites.Site, "resolve", failing)
+    for name, text in {"auth": AUTH, "main": WIRED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/.vitepress/config.ts", "export default { cleanUrls: true };\n")
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n\nSee [`gone()`](missing-page).\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    _, out, _ = run()
+
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)), out
 
 
 def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_about(repo: Path) -> None:
@@ -1653,6 +1679,50 @@ def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(
     ]
     assert code == 1
     assert "base_routes_unavailable" in err
+
+
+def test_an_error_in_the_base_build_is_named(repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    base_routes = doc_impact_facts.base_routes
+
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(
+        doc_impact_facts, "base_routes", lambda root, backend, base, _=None: base_routes(root, backend, base, failing)
+    )
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    _, _, err = run()
+
+    assert "base_routes_unavailable" in err
+    assert "could not be analyzed (TypeError)" in err
+
+
+def test_an_unreadable_base_is_said_for_a_removed_route_no_doc_word_names(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router = "from fastapi import APIRouter\n\nfrom svc.settings import P\n\nrouter = APIRouter(prefix=P)\n"
+    _put(repo, "backend/svc/odd.py", router + '\n\n@router.get("")\ndef odd():\n    return 1\n')
+    _commit(repo)
+    monkeypatch.setattr(doc_impact_facts, "base_routes", lambda *_: None)
+    _put(repo, "backend/svc/odd.py", router)
+    _, _, err = run()
+
+    assert err.count("base_routes_unavailable") == 1, err
+
+
+def test_an_error_outside_the_base_build_is_not_taken_for_one(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(doc_impact_facts, "write_inside", failing)
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+
+    code, _, err = run()
+
+    assert "planted" in err, (code, err)
+    assert "base_routes_unavailable" not in err
 
 
 def _mktree(repo: Path, entries: Sequence[str]) -> str:

@@ -4057,7 +4057,7 @@ class BackendBuilder:
         failures = modules.failures
         try:
             model = self._build(visible, modules)
-        except Exception:
+        except PARSE_ERRORS:
             if modules.failures == failures:
                 raise
         else:
@@ -4186,6 +4186,7 @@ def _build(
     )
     edge_rows = tuple(_edge_row(e) for e in edges)
     problems = list(sources.problems)
+    problems.extend(router_facts.summary_problems(sources.modules.values()))
     problems.extend(library.problems if library is not None else ())
     for analysis in builder._analyses.values():
         problems.extend(analysis.facts.problems)

@@ -921,6 +921,10 @@ def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
     return file
 
 
+class BaseBuildError(Exception):
+    """The analysis of the base copy failed; its cause is what it raised."""
+
+
 class BaseRoutes(NamedTuple):
     """``routes`` as ``(method, path, file, handler)``; ``gaps`` as ``route_judgement.gap_identity`` names them."""
 
@@ -963,7 +967,7 @@ def base_routes(
     """Every route the app mounted at ``base``, and what hid others from the analysis: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
-    the fact store of ``repo_root``. None when the base cannot be read or analyzed.
+    the fact store of ``repo_root``. None when the base cannot be read; an analysis that fails raises.
 
     A result without a diagnostic (one may be a failure that clears) is kept in that store under what
     was read from the base, so every later comparison with the same base takes it from there.
@@ -1003,8 +1007,8 @@ def base_routes(
                     python_version_file=backend.python_version_file,
                     store=store,
                 )
-        except Exception:  # noqa: BLE001 - the base routes only ever prove a break; without them nothing is proven
-            return None
+        except Exception as exc:
+            raise BaseBuildError from exc
         gaps = frozenset(
             route_judgement.gap_identity(root, problem.as_limitation())
             for problem in (*model.diagnostics, *model.limitations)

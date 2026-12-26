@@ -15062,6 +15062,400 @@ def test_the_scan_reads_no_request_from_a_dot_directory(scan_tree: Callable[...,
     assert not any("/." in file for file in files)
 
 
+# A client's module that requests the client's URL behind a base, each with a `PUT`.
+_BEHIND_PUT = "{ method: 'PUT' }"
+_ORIGIN_CONST = "const API = 'http://localhost:8000';\n"
+_BEHIND_CLIENT = "export function api(path) {{ return {request}; }}\n"
+BASE_BEFORE_URL = {
+    "added": _ORIGIN_CONST + _BEHIND_CLIENT.format(request=f"fetch(API + path, {_BEHIND_PUT})"),
+    "a-template": _ORIGIN_CONST + _BEHIND_CLIENT.format(request=f"fetch(`${{API}}${{path}}`, {_BEHIND_PUT})"),
+    "a-const": _ORIGIN_CONST
+    + f"export function api(path) {{ const url = API + path; return fetch(url, {_BEHIND_PUT}); }}\n",
+    "new-url": _ORIGIN_CONST + _BEHIND_CLIENT.format(request=f"fetch(new URL(API + path), {_BEHIND_PUT})"),
+    "a-url-object": _ORIGIN_CONST
+    + f"export function api(path) {{ const url = new URL(API + path); url.searchParams.set('a', '1');"
+    f" return fetch(url.toString(), {_BEHIND_PUT}); }}\n",
+    "a-function": _ORIGIN_CONST
+    + "const full = (p) => `${API}${p}`;\n"
+    + _BEHIND_CLIENT.format(request=f"fetch(full(path), {_BEHIND_PUT})"),
+    "a-port": "const API = `http://${window.location.hostname}:8000`;\n"
+    + _BEHIND_CLIENT.format(request=f"fetch(API + path, {_BEHIND_PUT})"),
+    "a-port-after-a-host": _BEHIND_CLIENT.format(request=f"fetch(window.host + ':8000' + path, {_BEHIND_PUT})"),
+    "a-protocol": "const API = `${window.location.protocol}//${window.location.host}`;\n"
+    + _BEHIND_CLIENT.format(request=f"fetch(API + path, {_BEHIND_PUT})"),
+    "no-scheme": _BEHIND_CLIENT.format(request=f"fetch('//api.example.com' + path, {_BEHIND_PUT})"),
+    "a-path-of-the-origin": _BEHIND_CLIENT.format(request=f"fetch('https://api.example.com/v1' + path, {_BEHIND_PUT})"),
+    "an-unreadable-base": _BEHIND_CLIENT.format(request=f"fetch(process.env.API + path, {_BEHIND_PUT})"),
+    "an-axios-instance": _ORIGIN_CONST
+    + "import axios from 'axios';\nconst http = axios.create();\n"
+    + _BEHIND_CLIENT.format(request="http.put(API + path)"),
+    "axios": _ORIGIN_CONST + "import axios from 'axios';\n" + _BEHIND_CLIENT.format(request="axios.put(API + path)"),
+    "a-body-of-the-init": _ORIGIN_CONST
+    + "export function api(path, init) { return fetch(API + path, { method: 'PUT', body: init.body }); }\n",
+    "a-helper": _ORIGIN_CONST
+    + f"const send = (u) => fetch(API + u, {_BEHIND_PUT});\n"
+    + _BEHIND_CLIENT.format(request="send(path)"),
+    "handed-to-a-helper": _ORIGIN_CONST
+    + f"const send = (u) => fetch(u, {_BEHIND_PUT});\n"
+    + _BEHIND_CLIENT.format(request="send(API + path)"),
+    "xhr": _ORIGIN_CONST
+    + "export function api(path) { const x = new XMLHttpRequest(); x.open('PUT', API + path); x.send(); }\n",
+}
+
+
+@pytest.mark.parametrize("wrapper", BASE_BEFORE_URL.values(), ids=BASE_BEFORE_URL)
+def test_a_base_before_a_clients_url_leaves_its_method_the_clients(
+    scan_tree: Callable[..., Scan], wrapper: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"] * 2, scan.problems
+    said = [(p.line, p.message) for p in scan.problems if p.message.startswith("api call:")]
+    assert [line for line, _ in said] == [2, 3], scan.problems
+    assert all("at frontend/lib/api.js:" in message for _, message in said), said
+
+
+# Requests that keep what is read for the client's callers: `api('/a')` and `api('/b', { method: 'DELETE' })`.
+BEFORE_URL_KEPT = {
+    "an-init-passed-on": (
+        _ORIGIN_CONST + "export function api(path, init) { return fetch(API + path, init); }\n",
+        "GET DELETE",
+    ),
+    "a-get": (_ORIGIN_CONST + "export function api(path) { return fetch(API + path); }\n", "GET UNKNOWN"),
+    "an-init-not-passed-on": (
+        _ORIGIN_CONST + "export function api(path, init) { return fetch(API + path, { cache: 'no-store' }); }\n",
+        "GET UNKNOWN",
+    ),
+    # A path before the URL is another path, which only `base_path` names.
+    "a-path": (_BEHIND_CLIENT.format(request=f"fetch('/v2' + path, {_BEHIND_PUT})"), "GET DELETE"),
+    "a-query": (
+        _BEHIND_CLIENT.format(request=f"fetch('https://t.example.com/r?u=' + path, {_BEHIND_PUT})"),
+        "GET DELETE",
+    ),
+}
+
+
+@pytest.mark.parametrize(("wrapper", "methods"), BEFORE_URL_KEPT.values(), ids=BEFORE_URL_KEPT)
+def test_a_base_before_a_clients_url_keeps_what_it_does_not_change(
+    scan_tree: Callable[..., Scan], wrapper: str, methods: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == methods.split(), scan.problems
+
+
+# Plain scripts share one scope: a function of the client's name with no init parameter is no part of the client where
+# its `module` declares one; one with an init of its own is read with it.
+@pytest.mark.parametrize(
+    ("client", "other", "default", "method"),
+    [
+        (
+            "function api(url) { return fetch(url, { method: 'PUT' }); }",
+            "function api(url, init) { return fetch(url, init); }",
+            "GET",
+            "UNKNOWN",
+        ),
+        (
+            "function api(url) { return fetch(url, { method: 'PUT' }); }",
+            "function api(url, init) { return fetch(url, init); }",
+            "PUT",
+            "PUT",
+        ),
+        (
+            "function api(url, init) { return fetch(url, init); }",
+            "function api(url) { return fetch(url, { method: 'PUT' }); }",
+            "GET",
+            "GET",
+        ),
+        (
+            "function api(url, init) { return fetch(url, init); }",
+            "function api(url, init) { return fetch(url, { method: 'PUT' }); }",
+            "GET",
+            "UNKNOWN",
+        ),
+        (
+            "function api(url) { return fetch(url); }",
+            "function api(url, init) { return fetch(url, { method: 'PUT' }); }",
+            "GET",
+            "UNKNOWN",
+        ),
+    ],
+    ids=["no-init", "no-init-configured-method", "an-init", "another-with-an-init", "no-init-get"],
+)
+@pytest.mark.parametrize("module", ["lib/a.js", "lib/z.js"])
+def test_a_plain_scripts_client_is_read_from_its_module(
+    scan_tree: Callable[..., Scan], module: str, client: str, other: str, default: str, method: str
+) -> None:
+    spec = ClientSpec(
+        kind="call", module=f"frontend/{module}", export="api", url_arg=0, init_arg=1, default_method=default
+    )
+    tree = {module: f"{client}\n", "lib/m.js": f"{other}\n", "app/use.js": "api('/a');\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == [method], scan.problems
+
+
+# Each kind of client that reads a method, requesting behind an origin with another than its caller's.
+_ORIGIN_REQUEST = "fetch(API + {url}, {{ method: 'PUT' }})"
+BASE_BEFORE_URL_KINDS = {
+    "method": (
+        {"kind": "method", "member": "send", "url_arg": 0, "init_arg": 1},
+        f"export class Api {{ send(path, init) {{ return {_ORIGIN_REQUEST.format(url='path')}; }} }}\nexport const api = new Api();\n",
+        "api.send('/a', { method: 'DELETE' });",
+        "Api",
+    ),
+    "options": (
+        {"kind": "options", "options_arg": 0, "url_property": "url", "method_property": "method"},
+        f"export function api(o) {{ return {_ORIGIN_REQUEST.format(url='o.url')}; }}\n",
+        "api({ url: '/a', method: 'DELETE' });",
+        "api",
+    ),
+    "instance": (
+        {"kind": "instance"},
+        f"export const api = {{ request: (config) => {_ORIGIN_REQUEST.format(url='config.url')} }};\n",
+        "api.request({ url: '/a', method: 'DELETE' });",
+        "api",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("options", "module", "call", "export"), BASE_BEFORE_URL_KINDS.values(), ids=BASE_BEFORE_URL_KINDS
+)
+def test_a_base_before_a_url_is_read_for_each_kind_of_client(
+    scan_tree: Callable[..., Scan], options: dict[str, Any], module: str, call: str, export: str
+) -> None:
+    client = ClientSpec(module="frontend/lib/api.js", export=export, **options)
+    use = f"import {{ api }} from '../lib/api.js';\n{call}\n"
+    scan = scan_tree(
+        {"lib/api.js": _ORIGIN_CONST + module, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))
+    )
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
+
+
+@pytest.mark.parametrize(
+    "namesake",
+    [
+        "function api(url, init) { return fetch(url, { ...init, method: 'PUT' }); }",
+        "function api(url, body) { return fetch(url, { method: 'POST', body }); }",
+    ],
+    ids=["an-init-of-its-own", "a-body"],
+)
+def test_a_script_that_calls_its_own_namesake_is_not_listed_with_the_clients_method(
+    scan_tree: Callable[..., Scan], namesake: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": "function api(url, init) { return fetch(url, init); }\n",
+        "app/admin.js": f"{namesake}\napi('/a');\napi('/b', {{ method: 'DELETE' }});\n",
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    rows = [c["method"] for c in scan.calls if c["file"] == "frontend/app/admin.js" and c["client"] == "api"]
+    assert rows == ["UNKNOWN", "UNKNOWN"], scan.problems
+
+
+_LOAD = "const load = (u) => fetch(API + u);\n"
+_UMI = "import request from 'umi-request';\n"
+
+
+def _api_of(body: str, head: str = _LOAD) -> str:
+    return _ORIGIN_CONST + head + f"export function api(path, body) {{ {body} }}\n"
+
+
+def _method_of_api(scan_tree: Callable[..., Scan], wrapper: str) -> tuple[Scan, list[str]]:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a', { x: 1 });\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    return scan, [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
+
+
+# A client, or a helper of it, that requests behind an origin and also hands the URL to a call the scan does not read.
+# Without the origin the request is not found, so what is sent is not known, and reading the origin keeps that.
+SECOND_SENDERS = {
+    "ajax": _api_of("if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return load(path);"),
+    "ajax-options-in-a-const": _api_of(
+        "const o = { url: API + path, method: 'POST', data: body }; if (body) return $.ajax(o); return load(path);"
+    ),
+    "a-post-in-the-helper": _api_of(
+        "return send(path, body);",
+        "async function send(u, data) { if (data) return $.post(API + u, data); return fetch(API + u); }\n",
+    ),
+    "a-beacon": _api_of("if (body) return navigator.sendBeacon(API + path, body); return load(path);"),
+    "umi-in-the-helper": _api_of(
+        "return send(path, body);",
+        _UMI + "function send(u, d) { if (d) return request.post(API + u, { data: d }); return fetch(API + u); }\n",
+    ),
+}
+# Calls that name the URL their own way: `url` is the URL, `path` the part behind the origin.
+_OWN_WAYS = {
+    "tus": "new tus.Upload(body, {{ endpoint: {url} }})",
+    "a-uri": "request({{ uri: {url}, method: 'POST' }})",
+    "a-path": "send({{ path: {path}, method: 'POST' }})",
+    "a-worker": "worker.postMessage({{ url: {url}, method: 'POST' }})",
+    "a-match": "client.match({url}, {{ method: 'POST' }})",
+    "an-uploader": "new Uploader({{ url: {url}, method: 'POST' }})",
+}
+SECOND_SENDERS |= {
+    f"{name}-in-the-client": _api_of(
+        f"if (body) return {way.format(url='API + path', path='path')}; return load(path);"
+    )
+    for name, way in _OWN_WAYS.items()
+}
+SECOND_SENDERS |= {
+    f"{name}-in-the-helper": _api_of(
+        "return upload(path, body);",
+        f"function upload(u, body) {{ if (body) return {way.format(url='API + u', path='u')}; return fetch(API + u); }}\n",
+    )
+    for name, way in _OWN_WAYS.items()
+}
+
+
+@pytest.mark.parametrize("wrapper", SECOND_SENDERS.values(), ids=SECOND_SENDERS)
+def test_a_second_sender_beside_a_request_behind_an_origin_is_unknown(
+    scan_tree: Callable[..., Scan], wrapper: str
+) -> None:
+    scan, methods = _method_of_api(scan_tree, wrapper)
+    assert methods == ["UNKNOWN"], scan.problems
+    said = [p.message for p in scan.problems if p.message.startswith("api call:")]
+    assert len(said) == 1, scan.problems
+    assert "at frontend/lib/api.js:" in said[0], said
+
+
+# Reading an origin never turns UNKNOWN into a method: each answers as it does without reading one. A helper that
+# requests behind an origin is not found so. A request of the client's own stands whatever else takes the URL, and so does
+# one through a helper beside an object with no `method`, the init handed on, or an `axios` request.
+AS_WITHOUT_THE_ORIGIN = {
+    "a-helper-and-a-log": (_api_of("console.log('get', path); return load(path);"), "UNKNOWN"),
+    "a-helper-and-tests-of-the-url": (
+        _api_of("if (path.startsWith('/x')) throw new Error(path); return load(path);"),
+        "UNKNOWN",
+    ),
+    "a-function-that-builds-it": (
+        _api_of("return fetch(API + clean(path));", "const clean = (u) => u;\n"),
+        "GET",
+    ),
+    "encoded": (_api_of("return fetch(encodeURI(API + path));", ""), "GET"),
+    "an-object-that-names-its-method-type": (
+        _api_of("if (body) return $.ajax({ url: API + path, type: 'POST', data: body }); return load(path);"),
+        "GET",
+    ),
+    "an-object-with-no-method": (
+        _api_of("if (body) return request.post(API + path, { data: body }); return load(path);", _UMI + _LOAD),
+        "GET",
+    ),
+    "the-init-handed-on": (_api_of("if (body) return $.post(API + encodeURI(path), body); return load(path);"), "GET"),
+    "an-axios-request": (
+        _api_of(
+            "if (body) return axios.post(API + encodeURI(path), body); return load(path);",
+            "import axios from 'axios';\n" + _LOAD,
+        ),
+        "GET",
+    ),
+    "a-helper-beside-a-request-of-its-own": (
+        _api_of("if (body) return load(path); return fetch(API + path);"),
+        "GET",
+    ),
+    "a-post-beside-a-request-of-its-own": (
+        _api_of("if (body) return $.post(API + path, body); return fetch(API + path);", ""),
+        "GET",
+    ),
+    "an-ajax-beside-a-request-of-its-own": (
+        _api_of(
+            "if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return fetch(API + path);", ""
+        ),
+        "GET",
+    ),
+    "a-beacon-beside-a-request-of-its-own": (
+        _api_of("if (body) return navigator.sendBeacon(API + path, body); return fetch(API + path);", ""),
+        "GET",
+    ),
+    "umi-beside-a-request-of-its-own": (
+        _api_of("if (body) return request.post(API + path, { data: body }); return fetch(API + path);", _UMI),
+        "GET",
+    ),
+    "a-helper-that-sends-beside-a-request-of-its-own": (
+        _api_of(
+            "if (body) return post(API + path, body); return fetch(API + path);",
+            "const post = (u, b) => $.ajax({ url: u, method: 'POST', data: b });\n",
+        ),
+        "GET",
+    ),
+    "a-helper-that-passes-it-on-and-sends": (
+        _api_of("return send(API + path, body);", "function send(u, d) { if (d) $.post(u, d); return fetch(u, d); }\n"),
+        "GET",
+    ),
+    "an-origin-handed-to-a-helper-that-passes-it-on": (
+        _api_of("if (body) return $.post(path, body); return send(API + path);", "const send = (u) => fetch(u);\n"),
+        "GET",
+    ),
+}
+
+
+@pytest.mark.parametrize(("wrapper", "method"), AS_WITHOUT_THE_ORIGIN.values(), ids=AS_WITHOUT_THE_ORIGIN)
+def test_reading_an_origin_only_makes_a_method_stricter(
+    scan_tree: Callable[..., Scan], wrapper: str, method: str
+) -> None:
+    scan, methods = _method_of_api(scan_tree, wrapper)
+    assert methods == [method], scan.problems
+
+
+# A test that asks whether there is an init, joined with one of its method, is read along each caller's branch.
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "!init || init.method === 'GET'",
+        "!init || !init.method",
+        "init?.method === 'GET' || !init",
+        "!(init && init.method !== 'GET')",
+    ],
+)
+@pytest.mark.parametrize("base", ["", "API + "], ids=["as-given", "behind-an-origin"])
+def test_a_test_of_whether_there_is_an_init_is_decided_for_a_caller_that_gives_one(
+    scan_tree: Callable[..., Scan], condition: str, base: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    wrapper = _ORIGIN_CONST + (
+        f"export function api(path, init) {{ if ({condition}) return fetch({base}path, {{ cache: 'no-store' }});"
+        f" return fetch({base}path, init); }}\n"
+    )
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\napi('/c', { method: 'GET' });\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    methods = [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert methods == ["GET", "DELETE", "GET"], scan.problems
+
+
+@pytest.mark.parametrize(
+    ("client_body", "call"),
+    [
+        (
+            (
+                "function norm(x) { x = x && x.body ? x : null; return x; }\n"
+                "export async function api(path, init) { if (!norm(init) || init.method === 'GET') "
+                "return fetch(path, { cache: 'no-store' }); return fetch(path, init); }\n"
+            ),
+            "api('/b', { method: 'DELETE' });",
+        ),
+        (
+            (
+                "const isPublic = (p) => p.length > 1;\n"
+                "export async function api(path, init) { init = isPublic(path) ? undefined : init; "
+                "if (!init || init.method === 'GET') return fetch(path, { method: 'PUT' }); return fetch(path, init); }\n"
+            ),
+            "api('/m', { method: 'GET' });",
+        ),
+    ],
+    ids=["a-helper-that-may-give-null", "an-init-the-client-drops"],
+)
+def test_an_init_that_may_have_been_replaced_is_not_taken_as_given(
+    scan_tree: Callable[..., Scan], client_body: str, call: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = f"import {{ api }} from '../lib/api.js';\n{call}\n"
+    scan = scan_tree({"lib/api.js": client_body, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
+
+
 def _prop_scan(scan_tree: Callable[..., Scan], use: str) -> tuple[list[tuple[str, str]], list[int]]:
     """The (method, URL) rows of one module of components and hooks, and the lines named as unread."""
     api = "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n"
