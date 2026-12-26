@@ -286,19 +286,28 @@ def _searched_docs(repo_root: Path, config: Config, relevance: Relevance) -> dic
     return searched
 
 
-def read_through(repo_root: Path, config: Config, relevance: Relevance, paths: Iterable[str]) -> dict[str, list[str]]:
+def read_through(
+    repo_root: Path, config: Config, relevance: Relevance, paths: Iterable[str]
+) -> tuple[dict[str, list[str]], str | None]:
     """``{file: docs read from it}`` for the files that are no doc by name, a symlink's target or an ``@``
-    import. Empty, and nothing listed, unless one of ``paths`` may be such a file. Raises ``RepoFilesError``.
+    import. Empty, and nothing listed, unless one of ``paths`` may be such a file. With it, why the files could
+    not be listed, else None.
     """
     if all(relevance.is_doc(path) or PurePosixPath(path).suffix.lower() not in _READ_SUFFIXES for path in paths):
-        return {}
+        return {}, None
+    from stack_intel.repo_files import RepoFilesError
+
+    try:
+        searched = _searched_docs(repo_root, config, relevance)
+    except RepoFilesError as exc:
+        return {}, str(exc)
     out: dict[str, list[str]] = {}
-    for owner, files in _searched_docs(repo_root, config, relevance).items():
+    for owner, files in searched.items():
         for inner, docs in files.items():
             path = f"{owner}/{inner}" if owner else inner
             if not relevance.is_doc(path):
                 out[path] = docs
-    return out
+    return out, None
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -344,13 +353,8 @@ def unstaged_changes(repo_root: Path, config: Config) -> bool:
     """
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
-    from stack_intel.repo_files import RepoFilesError
-
-    try:
-        read = read_through(repo_root, config, relevance, (change.path for change in changes or ()))
-    except RepoFilesError:
-        return True
-    return any(relevance.relevant(change) or change.path in read for change in changes or ())
+    read, unlisted = read_through(repo_root, config, relevance, (change.path for change in changes or ()))
+    return unlisted is not None or any(relevance.relevant(change) or change.path in read for change in changes or ())
 
 
 def _base_routes_unavailable(why: str) -> dict[str, Any]:
@@ -449,14 +453,8 @@ def analyze(
         return ImpactReport(kind, scope.base, limitations=(_note("history_unavailable", message),))
     listed = git_history.flag_chance_renames(repo_root, scope, listed)
     relevance = Relevance(config)
-    from stack_intel.repo_files import RepoFilesError
-
-    read: dict[str, list[str]] = {}
-    unlisted: tuple[dict[str, Any], ...] = ()
-    try:
-        read = read_through(repo_root, config, relevance, (change.path for change in listed))
-    except RepoFilesError as exc:
-        unlisted = (_note("analysis_unavailable", str(exc)),)
+    read, why = read_through(repo_root, config, relevance, (change.path for change in listed))
+    unlisted = () if why is None else (_note("analysis_unavailable", why),)
     relevant = [change for change in listed if relevance.relevant(change) or change.path in read]
     if not relevant:
         return ImpactReport(kind, scope.base, limitations=unlisted)
@@ -471,8 +469,9 @@ def analyze(
         focused=focus,
         read_through=read,
     )
-    analysis.limitations.extend(unlisted)
     report = analysis.run(kind)
+    # The search for candidates lists the files too, and says so itself.
+    report = replace(report, limitations=(*report.limitations, *(n for n in unlisted if n not in report.limitations)))
     skipped = sum(1 for change in listed if change.unpaired)
     if not skipped:
         return report

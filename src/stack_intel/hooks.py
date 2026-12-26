@@ -765,11 +765,12 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
     ones past that, and the other files, which a comparison sees by name only.
     """
     from stack_intel.definition_files import is_definition_file
-    from stack_intel.doc_impact import Relevance
+    from stack_intel.doc_impact import Relevance, read_through
 
     relevance = Relevance(config)
     paths = sorted(paths)
-    read = _read_by_docs(root, config, paths)
+    # Files that cannot be listed are reported by the comparison itself.
+    read, _ = read_through(root, config, relevance, paths)
     staged: list[str] = []
     past: set[str] = set()
     other: set[str] = set()
@@ -789,17 +790,6 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
             size += st.st_size
             staged.append(path)
     return staged, past, other
-
-
-def _read_by_docs(root: Path, config: Config, paths: Iterable[str]) -> dict[str, list[str]]:
-    """``doc_impact.read_through``, empty when the files cannot be listed: the comparison says that itself."""
-    from stack_intel.doc_impact import Relevance, read_through
-    from stack_intel.repo_files import RepoFilesError
-
-    try:
-        return read_through(root, config, Relevance(config), paths)
-    except RepoFilesError:
-        return {}
 
 
 def _take_start(repo: Repo, config: Config) -> Start | None:
@@ -1041,7 +1031,7 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, comman
 
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
     from stack_intel.definition_files import is_definition_file
-    from stack_intel.doc_impact import Relevance
+    from stack_intel.doc_impact import Relevance, read_through
     from stack_intel.terminal import printable
 
     tool_input = payload.get("tool_input")
@@ -1065,7 +1055,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         relevance.is_doc(rel)
         or relevance.is_code(rel)
         or is_definition_file(rel)
-        or _read_by_docs(session.root, config, (rel,))
+        or read_through(session.root, config, relevance, (rel,))[0]
     ):
         if session.read_start() is None:
             session.never_started()
