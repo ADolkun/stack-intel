@@ -2686,8 +2686,9 @@ class RoutesAnalyzer {
     const value = ts.isPropertyAssignment(last) ? unwrap(ts, last.initializer) : last;
     if (sole && isFunctionValue(ts, value) && !this.clientModules.has(sf.fileName)) return null;
     if (await this.isChangedExport(last, name, null)) return UNRESOLVED;
+    // A property that only holds a value says nothing of how a `call` client requests, save one that is its function.
     const own = this.clientOfDecls([last]);
-    if (own) return own;
+    if (own && (own.kind === "instance" || (!ts.isGetAccessor(last) && this.clientFunction(last)))) return own;
     const given = ts.isShorthandPropertyAssignment(last) ? last.name : this.exportedValue(last);
     return (given && (await this.clientOf(given, depth + 1))) || UNRESOLVED;
   }

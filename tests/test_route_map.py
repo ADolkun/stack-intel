@@ -11459,6 +11459,34 @@ def test_a_commonjs_default_that_may_not_hold_the_function_is_reported(
     assert _rows_and_reported_lines(scan) == ([], [2])
 
 
+_POSTS = 'exports.s = (u) => fetch(u, { method: "POST" });\nexports.api = { s: exports.s };\n'
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        'module.exports = { default: require("./b.js").s };\n',
+        'const b = require("./b.js");\nmodule.exports = { default: b.api.s };\n',
+        'const b = require("./b.js");\nmodule.exports = { get default() { return b.s; } };\n',
+    ],
+)
+def test_a_commonjs_default_holding_another_modules_function_is_reported(
+    scan_tree: Callable[..., Scan], literal: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="default", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": literal, "lib/b.js": _POSTS, "app/use.js": _DEFAULT_TAKES["member"]}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
+def test_an_instance_written_in_place_as_a_commonjs_default_gives_its_rows(scan_tree: Callable[..., Scan]) -> None:
+    client = ClientSpec(kind="instance", module="frontend/lib/api.js", export="default")
+    api = "module.exports = { default: { get(url) { return fetch(url); } } };\n"
+    use = 'const m = require("../lib/api.js");\nm.default.get("/api/x");\n'
+    scan = scan_tree({"lib/api.js": api, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
 @pytest.mark.parametrize(
     "define",
     [
