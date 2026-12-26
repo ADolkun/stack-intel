@@ -16,18 +16,21 @@ Exit codes: 0 complete, 2 incomplete (diagnostics present), 1 refused or failed.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import hashlib
 import json
+import os
 import posixpath
 import sys
+import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
-from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO, cast
 
+from stack_intel import code_paths, fact_store, provision, queries, route_matching, route_strings, ts_bridge
 from stack_intel import include_model as include_models
-from stack_intel import provision, queries, route_matching, route_strings, ts_bridge
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import (
@@ -219,6 +222,8 @@ class FrontendScan:
     client_names: tuple[str, ...] = ()
     # None when the helper could not record them (no host filesystem API).
     config_reads: ConfigReads | None = None
+    # The files the scan read that it was not given.
+    program_reads: ConfigReads | None = None
     # Asked for by ``init`` alone (``propose_wrappers``).
     wrappers: tuple[Wrapper, ...] = ()
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
@@ -230,23 +235,97 @@ class FrontendScan:
 
 @dataclass(frozen=True)
 class ConfigReads:
-    """What the helper's config reader read: each file with the SHA-256 of the
-    bytes it got (None when it could not read it), and each existence probe
-    (``kind`` "file" or "directory") with its answer. Other answers to the same
-    reads would give other compiler options.
+    """What a scan looked up: each file read with the SHA-256 of its bytes (None
+    when it could not be read), each existence probe (``kind`` "file" or
+    "directory") with its answer, and each path asked for its link with where
+    it led inside the repository (None: outside, or an installed package).
+    Other answers to the same lookups could give another reading.
     """
 
     files: tuple[tuple[Path, str | None], ...]
     probes: tuple[tuple[Path, str, bool], ...]
+    links: tuple[tuple[Path, str | None], ...] = ()
 
     @classmethod
-    def from_response(cls, raw: RoutesConfigReadsJson | None) -> ConfigReads | None:
+    def from_response(cls, raw: RoutesConfigReadsJson | None, root: Path) -> ConfigReads | None:
         if raw is None:
             return None
+        real_root = root.resolve()
         return cls(
             files=tuple((Path(f["path"]), f["sha256"]) for f in raw["files"]),
             probes=tuple((Path(p["path"]), p["kind"], p["exists"]) for p in raw["probes"]),
+            links=tuple((Path(k["path"]), _link_target(k["target"], real_root)) for k in raw.get("links", ())),
         )
+
+    def to_row(self, root: Path) -> ConfigReads:
+        """With every path relative to ``root``, to keep for another checkout."""
+        return self._moved(lambda path: Path(os.path.relpath(path, root)))
+
+    def from_row(self, root: Path) -> ConfigReads:
+        return self._moved(lambda path: Path(os.path.normpath(root / path)))
+
+    def _moved(self, move: Callable[[Path], Path]) -> ConfigReads:
+        return ConfigReads(
+            files=tuple((move(path), sha256) for path, sha256 in self.files),
+            probes=tuple((move(path), kind, exists) for path, kind, exists in self.probes),
+            links=tuple((move(path), target) for path, target in self.links),
+        )
+
+
+def _link_target(real: str, real_root: Path) -> str | None:
+    # The helper gets the name as the disk has it and Python the name as written, which differ in case or accent form
+    # where the filesystem takes either.
+    path, root = Path(_folded(real)), Path(_folded(str(real_root)))
+    if not path.is_relative_to(root) or "node_modules" in path.parts:
+        return None
+    return path.relative_to(root).as_posix()
+
+
+def _folded(path: str) -> str:
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+@dataclass
+class ScanReads:
+    """What a scan read that the frontend fingerprint does not cover: what its
+    config reader and module resolution looked up, and its program's unlisted
+    files (`ConfigReads`). They are only known once the helper has run, so they
+    are checked against what the helper got, not against stamps taken before the
+    scan: whoever keeps a scan stores these beside it and asks `confirm`.
+    """
+
+    root: Path
+    config: ConfigReads | None
+    program: ConfigReads | None = None
+    # The stamps of the read files when their content last matched, once
+    # they are past the racy window: equal stamps then confirm without a read.
+    confirmed: str | None = None
+
+    def confirm(self, now: int) -> bool:
+        recorded = [reads for reads in (self.config, self.program) if reads is not None]
+        for path, kind, exists in (probe for reads in recorded for probe in reads.probes):
+            if (path.is_file() if kind == "file" else path.is_dir()) != exists:
+                return False
+        real_root = self.root.resolve()
+        for path, target in (link for reads in recorded for link in reads.links):
+            if _link_target(os.path.realpath(path), real_root) != target:
+                return False
+        files = [file for reads in recorded for file in reads.files]
+        stamps = [(path, code_paths.path_stamp(path)) for path, _ in files]
+        digest = hashlib.sha256(usedforsecurity=False)
+        digest.update("\n".join(f"{path}\0{stamp}" for path, stamp in stamps).encode("utf-8", "surrogateescape"))
+        key = digest.hexdigest()
+        if key == self.confirmed:
+            return True
+        # No digest for a program file: the helper could not show that the compiler read what is there.
+        if self.program is not None and any(sha256 is None for _, sha256 in self.program.files):
+            return False
+        # Stamps first, then content: an edit after the stamps changes them.
+        if any(code_paths.file_digest(path) != sha256 for path, sha256 in files):
+            return False
+        if not any(stamp is not None and code_paths.is_racy(stamp, now) for _, stamp in stamps):
+            self.confirmed = key
+        return True
 
 
 @dataclass(frozen=True)
@@ -365,9 +444,10 @@ def scan_frontend(
     run_helper: Callable[..., Mapping[str, Any]] = ts_bridge.run_helper,
     propose_wrappers: bool = False,
     set_aside_replaced: bool = False,
-    only: AbstractSet[str] | None = None,
+    store: fact_store.FactStore = fact_store.NO_STORE,
+    wait: bool = True,
 ) -> FrontendScan | FrontendUnavailable:
-    """Run the ``routes`` helper over the frontend, or over the files of ``only`` among them.
+    """Run the ``routes`` helper over the frontend, or take the scan ``store`` keeps of the same one (``kept_scan``).
 
     ``files`` defaults to every git-visible ``TS_SUFFIXES`` file under the
     frontend root (``RepoFilesError`` when git cannot list the repository). A
@@ -396,30 +476,35 @@ def scan_frontend(
             # The app's requests: agent skills, CI scripts and Storybook make none of them.
             dot_directories=False,
         )
-    if only is not None:
-        files = [file for file in files if file.rel in only]
     if not toolchain.available:
         return FrontendUnavailable.from_problem(ts_bridge.incomplete_toolchain_problem(toolchain), walk_problems)
-    try:
-        response = run_helper(
-            toolchain,
-            "routes",
-            routes_request(
-                repo_root,
-                frontend,
-                files,
-                packages=declared_packages(repo_root, frontend.root, visible),
-                propose_wrappers=propose_wrappers,
-                set_aside_replaced=set_aside_replaced,
-            ),
-            timeout_s=ts_bridge.ROUTES_TIMEOUT_S,
-        )
-    except ts_bridge.ToolchainUnavailable as exc:
-        return FrontendUnavailable.from_problem(exc.problem, walk_problems)
-    except ts_bridge.HelperError as exc:
-        return FrontendUnavailable.from_problem(exc.problem(), walk_problems)
+    request = routes_request(
+        repo_root,
+        frontend,
+        files,
+        packages=declared_packages(repo_root, frontend.root, visible),
+        propose_wrappers=propose_wrappers,
+        set_aside_replaced=set_aside_replaced,
+    )
     scanned = frozenset(f.rel for f in files)
-    return _scan_from_response(cast("RoutesResponse", response), repo_root, frontend.root, scanned, walk_problems)
+
+    def read() -> tuple[FrontendScan | FrontendUnavailable, RoutesResponse | None]:
+        try:
+            response = run_helper(toolchain, "routes", request, timeout_s=ts_bridge.ROUTES_TIMEOUT_S)
+        except ts_bridge.ToolchainUnavailable as exc:
+            return FrontendUnavailable.from_problem(exc.problem, []), None
+        except ts_bridge.HelperError as exc:
+            return FrontendUnavailable.from_problem(exc.problem(), []), None
+        answer = cast("RoutesResponse", response)
+        return _scan_from_response(answer, repo_root, frontend.root, scanned, []), answer
+
+    if store is fact_store.NO_STORE:
+        scan = read()[0]
+    else:
+        from stack_intel import kept_scan
+
+        scan = kept_scan.kept(store, repo_root, request, files, toolchain, read, wait=wait)
+    return dataclasses.replace(scan, problems=[*walk_problems, *scan.problems])
 
 
 def _rel(path: str, repo_root: Path) -> str:
@@ -437,6 +522,15 @@ def _missing_module_message(rel: str, frontend_root: str, scanned: frozenset[str
     if beside != posixpath.normpath(rel) and beside in scanned:
         message += f"; did you mean {beside}? (`module` is repository-relative)"
     return message
+
+
+def _unlisted(
+    reads: RoutesConfigReadsJson | None, repo_root: Path, scanned: frozenset[str]
+) -> RoutesConfigReadsJson | None:
+    """The program's reads without the files the scan was given, whose stamps the caller holds."""
+    if reads is None:
+        return None
+    return {**reads, "files": [f for f in reads["files"] if _rel(f["path"], repo_root) not in scanned]}
 
 
 def _scan_from_response(
@@ -536,7 +630,10 @@ def _scan_from_response(
         files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
-        config_reads=ConfigReads.from_response(response.get("config_reads")),
+        config_reads=ConfigReads.from_response(response.get("config_reads"), repo_root),
+        program_reads=ConfigReads.from_response(
+            _unlisted(response.get("program_reads"), repo_root, scanned), repo_root
+        ),
         wrappers=wrappers,
         refused_wrappers=refused,
         unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),
@@ -777,7 +874,6 @@ def compute_routes(
     *,
     toolchain: ts_bridge.Toolchain | None = None,
     model_builder: Callable[[Path, BackendConfig], BackendModel | CapturedApp] | None = None,
-    frontend_files: AbstractSet[str] | None = None,
 ) -> RoutesResult:
     """Build the backend model and scan the frontend concurrently, then match.
 
@@ -787,7 +883,7 @@ def compute_routes(
     backend, frontend = config.require_backend(), config.require_frontend()
     toolchain = toolchain or provision.find_toolchain(repo_root, frontend_root=frontend.root)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        scan_future = pool.submit(scan_frontend, repo_root, frontend, toolchain, only=frontend_files)
+        scan_future = pool.submit(scan_frontend, repo_root, frontend, toolchain, store=fact_store.shared(repo_root))
         model = (model_builder or build_backend_model)(repo_root, backend)
         scan = scan_future.result()
     result = build_routes(model, scan)

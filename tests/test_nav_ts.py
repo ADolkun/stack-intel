@@ -1214,6 +1214,21 @@ def test_every_way_to_replace_a_module_makes_its_members_stand_ins(fresh: Callab
     assert residual(answer, "other_definition", "another_definition") == [("tests/plain.test.ts", 2, 16)]
 
 
+@pytest.mark.parametrize("api", ["vi", "jest"])
+def test_a_mocked_module_name_with_a_lone_surrogate_leaves_the_engine_running(
+    fresh: Callable[..., Path], api: str
+) -> None:
+    mocked = (
+        f'import {{ target }} from "../src/def";\ndeclare const {api}: any;\n'
+        f'{api}.mock("\\ud800", () => ({{ target: 1 }}));\ntarget();\n'
+    )
+    files = {
+        "tsconfig.json": str(SMALL["tsconfig.json"]).replace('["src"]', '["src", "tests"]'),
+        "tests/mocked.test.ts": mocked,
+    }
+    assert asker(fresh(files))("target").status == "proven"
+
+
 @pytest.mark.parametrize("shimmed", ["tsconfig.test.json", "tsconfig.json"])
 def test_a_site_the_projects_disagree_about_is_not_proven(fresh: Callable[..., Path], shimmed: str) -> None:
     """One project maps `@/def` to a shim, so the use is the definition's in the other project only.

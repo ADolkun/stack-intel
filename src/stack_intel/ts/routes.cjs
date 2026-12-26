@@ -60,6 +60,10 @@ const RENAMING_KINDS = [
 const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // The packages whose instances take a request as `(url, config)` as well as one object.
 const URL_FIRST_PACKAGES = new Set(["axios", "ky"]);
+
+function packageName(specifier) {
+  return specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+}
 // The members of an `instance` client that make a request, each to the method it
 // sends; axios's `…Form` ones send a form body. `request` reads its method from
 // its config object and is not listed.
@@ -334,7 +338,8 @@ async function run(ts, request) {
       client_names: analyzer.req.clients.map((spec) => spec.label),
       ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches }),
       files_failed: failures,
-      config_reads: configReads,
+      program_reads: await compiler.programReads(readSourceText),
+      config_reads: configReads(),
       timings_ms: { program: tProgram - t0, extract: tExtract - tProgram },
     };
   } finally {
@@ -2672,6 +2677,8 @@ class RoutesAnalyzer {
     if (exportsUses === 0) return null;
     const added = this.addedExport(sf, name);
     if (added) return (!(await this.isChangedExport(added, name, null)) && (await this.clientOf(this.exportedValue(added), depth + 1))) || UNRESOLVED;
+    const relayed = name === "default" ? await this.relayedDefault(sf, depth) : undefined;
+    if (relayed !== undefined) return relayed;
     const literal = wholeExports.find((v) => ts.isObjectLiteralExpression(v) && this.isOnlyModuleExports(v));
     const keys = literal ? this.literalKeys(literal) : [null];
     if (keys.includes(null)) return UNRESOLVED;
@@ -2684,6 +2691,28 @@ class RoutesAnalyzer {
     if (await this.isChangedExport(last, name, null)) return UNRESOLVED;
     const given = ts.isShorthandPropertyAssignment(last) ? last.name : this.exportedValue(last);
     return (given && (await this.clientOf(given, depth + 1))) || UNRESOLVED;
+  }
+
+  // What the `default` of a module is whose one use of its exports hands on what `require` gives, undefined where it
+  // does not. A declared package holds no client of the program unless an entry or the scan reads requests of that
+  // package, or the program writes the member onto it. Other names stay unproven: what is copied onto the package
+  // object is not all followed, and nothing else reports a named request.
+  async relayedDefault(sf, depth) {
+    const ts = this.ts;
+    const { exportsUses, exportsPassedOn, wholeExports } = this.fileFacts(sf);
+    if (exportsUses !== 1 || exportsPassedOn || wholeExports.length !== 1 || !this.runsAtLoad(wholeExports[0])) return undefined;
+    const load = unwrap(ts, wholeExports[0]);
+    if (!ts.isCallExpression(load) || !ts.isIdentifier(load.expression) || load.expression.text !== "require" || !(await this.isLoader(load.expression))) return undefined;
+    const arg = load.arguments.length > 0 ? unwrap(ts, load.arguments[0]) : null;
+    if (!arg || !ts.isStringLiteralLike(arg)) return undefined;
+    const module = await this.moduleOfLoad(load);
+    if (module && !(await module.declarationNodes())[0].isDeclarationFile) return depth > 8 ? UNRESOLVED : this.clientExport(module, "default", depth + 1);
+    const samePackage = (specifier) => packageName(specifier) === packageName(arg.text);
+    if (!this.isPackageImport(arg.text) || [...URL_FIRST_PACKAGES].some(samePackage) || this.packageClients.some((spec) => samePackage(spec.package))) return UNRESOLVED;
+    // findWrite skips what is copied onto a package and keys that cannot be read, so the second are asked apart.
+    const holders = await this.memberWrites.exportsOf(sf);
+    for (const holder of holders) if ((await this.memberWrites.unreadableOn(holder)).length > 0) return UNRESOLVED;
+    return (await this.memberWrites.findWrite(holders, "default", { has: true })) ? UNRESOLVED : null;
   }
 
   // The assignment of `name` onto the object `module.exports` already holds, which the checker lists no export for:
@@ -7643,6 +7672,8 @@ class RoutesAnalyzer {
     const decls = [...declared];
     // The checker types `c ? new A() : new Sub()` as `A` alone, so each value is asked too.
     if ((await this.wayTo(e.expression)).several) {
+      // The compiler dies on a name with a lone surrogate, so which declarations it has is not known.
+      if (!isWellFormed(nameNode.text)) return [];
       const checker = this.checker.checker;
       for (const object of await this.objectChoices(e.expression, new Map())) {
         if (!object?.expr) continue;
@@ -12306,8 +12337,7 @@ class RoutesAnalyzer {
   isPackageImport(specifier) {
     if (/^[./]/.test(specifier)) return false;
     if (specifier.startsWith("node:")) return true;
-    const parts = specifier.split("/");
-    if (!this.req.packages.has(specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0])) return false;
+    if (!this.req.packages.has(packageName(specifier))) return false;
     return !Object.keys(this.compiler.options.ownPaths || {}).some((pattern) => {
       const star = pattern.indexOf("*");
       return star < 0 ? pattern === specifier : specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1));

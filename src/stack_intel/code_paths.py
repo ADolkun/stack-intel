@@ -63,13 +63,14 @@ MAX_PARSE_SIZE = 5 * 1024 * 1024
 GIT_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 
 
-def git_environment(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
+def git_environment(overrides: Mapping[str, str] | None = None, *, without: tuple[str, ...] = ()) -> dict[str, str]:
     """The environment of every ``git`` stack-intel starts: messages in English (some are matched), and
     no lazy fetch from a promisor remote, so an object a partial clone lacks reads as absent instead
     of starting a download. Git older than 2.45 ignores ``GIT_NO_LAZY_FETCH``, which is why a partial
     clone is also treated as limited history (``git_history.history_state``).
     """
-    return {**os.environ, **(overrides or {}), "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1"}
+    inherited = {name: value for name, value in os.environ.items() if name not in without}
+    return {**inherited, **(overrides or {}), "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1"}
 
 
 def spawn_git(
@@ -78,8 +79,10 @@ def spawn_git(
     env: Mapping[str, str] | None = None,
     stdin: bytes | None = None,
     timeout: float | None = None,
+    without: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[bytes]:
-    """``git`` in ``directory``, in ``git_environment(env)``, its output captured; raises ``GIT_ERRORS``.
+    """``git`` in ``directory``, in ``git_environment(env, without=without)``, its output captured; raises
+    ``GIT_ERRORS``.
 
     Called so that Python starts it with ``posix_spawn``: the program by its path, ``-C`` for ``cwd``
     and descriptors left open. A forked child has to be scheduled before its parent goes on, which cost
@@ -91,7 +94,7 @@ def spawn_git(
     def run(program: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             [program, "-C", str(directory), *args],
-            env=git_environment(env),
+            env=git_environment(env, without=without),
             input=stdin,
             capture_output=True,
             timeout=timeout,
@@ -112,33 +115,63 @@ def spawn_git(
 
 @contextmanager
 def hook_git_variables(directory: Path) -> Generator[None]:
-    """While the block runs, what a git hook exports holds for a git command started in any folder.
+    """While the block runs, what a git hook exports holds for a git command started in ``directory``.
 
     A hook of a linked worktree gets ``GIT_DIR`` with no ``GIT_WORK_TREE``, and a git command started below the
     top of the work tree then takes its own folder for the top: ``GIT_DIR`` is taken out where git finds the
-    same repository from ``directory``. Under ``git --work-tree`` both may be relative to the hook's folder.
+    same repository without it. Under ``git --work-tree`` both are given and may be relative to the hook's folder.
+    And what a superproject's hook exports, its index included, is taken out for a ``directory`` in a submodule.
     """
-    exported = {name: os.environ[name] for name in ("GIT_DIR", "GIT_WORK_TREE") if name in os.environ}
+    names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+    exported = {name: os.environ[name] for name in names if name in os.environ}
     try:
-        if "GIT_WORK_TREE" in exported:
-            os.environ.update({name: str(Path(value).absolute()) for name, value in exported.items() if value})
-        elif "GIT_DIR" in exported:
-            del os.environ["GIT_DIR"]
-            if not _is_found_from(directory, exported["GIT_DIR"]):
-                os.environ["GIT_DIR"] = exported["GIT_DIR"]
+        if exported:
+            _leave_out_hook_variables(directory, exported)
         yield
     finally:
         os.environ.update(exported)
 
 
-def _is_found_from(directory: Path, git_dir: str) -> bool:
+def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> None:
+    named = Path(exported["GIT_DIR"]).resolve() if "GIT_DIR" in exported else None
+    work_tree = exported.get("GIT_WORK_TREE")
+    os.environ.pop("GIT_DIR", None)
+    os.environ.pop("GIT_WORK_TREE", None)
+    asked = _git_path(directory, "--absolute-git-dir")
+    if not work_tree and asked is not None and asked == named:
+        return
+    here = _git_path(Path(), "--absolute-git-dir")
+    hooked = named or here
+    if asked is not None and asked != hooked and (here == hooked or (work_tree and _is_apart(directory, work_tree))):
+        # The hook's repository is not the one asked about, so its index is not either.
+        index = exported.get("GIT_INDEX_FILE")
+        # git reads a relative one from the top of the work tree.
+        top = Path(work_tree).resolve() if work_tree else _git_path(Path(), "--show-toplevel")
+        if index and top is not None and (top / index).resolve().parent == hooked:
+            del os.environ["GIT_INDEX_FILE"]
+        return
+    for name in ("GIT_DIR", "GIT_WORK_TREE"):
+        if value := exported.get(name):
+            os.environ[name] = str(Path(value).absolute())
+
+
+def _is_apart(directory: Path, work_tree: str) -> bool:
+    """Whether ``directory`` is in a repository of its own that does not hold ``work_tree``: one inside it or beside
+    it, such as a submodule of a store kept elsewhere. An overlay's own repository holds it, and is left alone.
+    """
+    top = _git_path(directory, "--show-toplevel")
+    return top is not None and not Path(work_tree).resolve().is_relative_to(top)
+
+
+def _git_path(directory: Path, asked: str) -> Path | None:
+    """The folder ``git rev-parse <asked>`` names from ``directory``."""
     try:
-        found = spawn_git(directory, "rev-parse", "--absolute-git-dir", timeout=GIT_TIMEOUT_S)
+        found = spawn_git(directory, "rev-parse", asked, timeout=GIT_TIMEOUT_S)
     except GIT_ERRORS:
-        return False
+        return None
     if found.returncode != 0:
-        return False
-    return Path(os.fsdecode(found.stdout.rstrip(b"\r\n"))).resolve() == Path(git_dir).resolve()
+        return None
+    return Path(os.fsdecode(found.stdout.rstrip(b"\r\n"))).resolve()
 
 
 def path_in(root: Path, path: str) -> str | None:
@@ -510,6 +543,20 @@ def read_file_bytes(path: Path) -> bytes:
 
 def bytes_digest(data: bytes) -> str:
     return hashlib.sha256(data, usedforsecurity=False).hexdigest()
+
+
+def file_digest(path: Path) -> str | None:
+    try:
+        return bytes_digest(read_file_bytes(path))
+    except OSError:
+        return None
+
+
+def path_stamp(path: Path) -> FileStamp | None:
+    try:
+        return FileStamp.from_stat(path.stat())
+    except OSError:
+        return None
 
 
 def is_racy(stamp: FileStamp, now_ns: int, window_ns: int = RACY_WINDOW_NS) -> bool:

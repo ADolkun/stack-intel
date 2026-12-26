@@ -1313,6 +1313,29 @@ def test_a_call_after_two_byte_order_marks_has_its_own_column_and_callee(
     assert (call["column"], call["callee"]) == (read.index('apiJson("') + 1, "apiJson")
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"tsconfig.json": ("\ufeff// \ud800\n" + TSCONFIG).encode("utf-16-le", "surrogatepass")},
+        {"app/odd.ts": 'import a from "\\ud800";\nexport * from "\\ud800";\n'},
+        {"app/odd.ts": 'export const b = require("\\ud800");\nexport const c = () => import("\\ud800");\n'},
+        {
+            "app/odd.ts": 'import { apiJson } from "@/lib/api";\nclass A { "\\ud83d"() { return "a" } }\n'
+            'export const f = (c: boolean) => apiJson(`/x/${(c ? new A() : new A())["\\ud83d"]()}`);\n'
+        },
+    ],
+    ids=["a-config", "an-imported-name", "a-required-name", "a-member-name"],
+)
+def test_a_lone_surrogate_outside_the_calls_does_not_lose_the_scan(
+    scan_tree: Callable[..., Scan], files: dict[str, str | bytes]
+) -> None:
+    caller = 'import { apiJson } from "@/lib/api";\napiJson("/x");\n'
+    scan = scan_tree(base_tree(EXPORTED_CLIENTS, **{"app/calls.ts": caller, **files}))
+
+    [call] = scan.at("app/calls.ts", 2)
+    assert call["callee"] == "apiJson"
+
+
 _ENDPOINT = Located("case", ast.Pass())
 # The include model of the FastAPI version the backend locks.
 _COPY = include_model.for_version("0.135.2", source=None)
@@ -11413,6 +11436,123 @@ def test_an_unreadable_default_is_reported_only_where_it_goes_somewhere(
     assert _rows_and_reported_lines(scan) == ([], [1] if reported else [])
 
 
+_RELAYED_TAKES = {
+    "require": 'const m = require("../lib/date.js");\n(m.default || m)("2020");\n',
+    "import": 'import * as m from "../lib/date.js";\n(m.default || m)("2020");\n',
+}
+
+
+@pytest.mark.parametrize("take", _RELAYED_TAKES)
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"lib/date.js": 'module.exports = require("dayjs");\n'},
+        {"lib/date.js": 'module.exports = require("@day/js/locale");\n'},
+        {
+            "lib/date.js": 'module.exports = require("./day.js");\n',
+            "lib/day.js": 'module.exports = require("dayjs");\n',
+        },
+    ],
+)
+def test_a_module_that_hands_on_a_package_is_no_client(
+    scan_tree: Callable[..., Scan], take: str, files: dict[str, str]
+) -> None:
+    manifest = '{"dependencies":{"dayjs":"1","@day/js":"1"}}\n'
+    tree = {**DEFAULT_LIB, **files, "package.json": manifest, "app/use.js": _RELAYED_TAKES[take]}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([], [])
+
+
+@pytest.mark.parametrize("package", ["axios", "axios/dist/node/axios.cjs", "@acme/api", "@acme/api/v2"])
+def test_a_module_that_hands_on_a_package_with_requests_of_its_own_is_reported(
+    scan_tree: Callable[..., Scan], package: str
+) -> None:
+    clients = (*ALIAS_CLIENTS, ClientSpec(kind="instance", package="@acme/api", export="default", base_path="/api"))
+    tree = {
+        **DEFAULT_LIB,
+        "lib/date.js": f'module.exports = require("{package}");\n',
+        "package.json": '{"dependencies":{"axios":"1","@acme/api":"1"}}\n',
+        "app/use.js": 'require("../lib/date.js").default("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert _rows_and_reported_lines(scan) == ([], [1])
+
+
+_SENDER = "exports.default = function send(url) { return fetch(url); };\n"
+_HANDS_DAYJS = {"lib/date.js": 'module.exports = require("dayjs");\n'}
+_CALL_DEFAULT = 'require("../lib/date.js").default("/api/x");\n'
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            **_HANDS_DAYJS,
+            "app/use.js": 'const m = require("../lib/date.js");\nm.default = require("../lib/rj.js").default;\n'
+            'm.default("/api/x");\n',
+        },
+        {
+            **_HANDS_DAYJS,
+            "lib/set.js": 'require("./date.js").default = require("./rj.js").default;\n',
+            "app/use.js": 'require("../lib/set.js");\n\n' + _CALL_DEFAULT,
+        },
+        {
+            **_HANDS_DAYJS,
+            "lib/set.js": 'Object.assign(require("./date.js"), { default: require("./rj.js").default });\n',
+            "app/use.js": 'require("../lib/set.js");\n\n' + _CALL_DEFAULT,
+        },
+        {
+            "lib/install.js": 'module.exports = (mod) => { mod.exports = require("./send.js"); };\n',
+            "lib/send.js": _SENDER,
+            "lib/date.js": 'module.exports = require("dayjs");\nrequire("./install.js")(module);\n',
+            "app/use.js": "\n\n" + _CALL_DEFAULT,
+        },
+        {
+            "lib/w.js": 'const { default: f } = require("./rj.js");\nmodule.exports = { default: f };\n',
+            "lib/date.js": 'Object.assign(require("dayjs"), require("./w.js"));\nmodule.exports = require("dayjs");\n',
+            "app/use.js": "\n\n" + _CALL_DEFAULT,
+        },
+    ],
+)
+def test_a_handed_on_package_that_the_program_may_change_is_reported(
+    scan_tree: Callable[..., Scan], files: dict[str, str]
+) -> None:
+    tree = {**DEFAULT_LIB, "package.json": '{"dependencies":{"dayjs":"1"}}\n', **files}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert 3 in _rows_and_reported_lines(scan)[1]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "lib/set.js": 'Object.assign(require("./date.js"), require("./api.js"));\n',
+            "app/use.js": 'require("../lib/set.js");\nrequire("../lib/date.js").send("/api/x");\n',
+        },
+        {"app/use.js": '\nrequire("../lib/date.js").send("/api/x");\n'},
+    ],
+)
+def test_a_named_member_of_a_handed_on_package_stays_reported(
+    scan_tree: Callable[..., Scan], files: dict[str, str]
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="send", url_arg=0, init_arg=1)
+    tree = {
+        **_HANDS_DAYJS,
+        "lib/api.js": "exports.send = function send(url) { return fetch(url); };\n",
+        "package.json": '{"dependencies":{"dayjs":"1"}}\n',
+        **files,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert 2 in _rows_and_reported_lines(scan)[1]
+
+
+def test_a_module_that_hands_on_a_client_module_gives_its_rows(scan_tree: Callable[..., Scan]) -> None:
+    use = 'const m = require("../lib/on.js");\nm.default("/api/x");\n'
+    tree = {**DEFAULT_LIB, "lib/on.js": 'module.exports = require("./rj.js");\n', "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
 @pytest.mark.parametrize(
     "define",
     [
@@ -17005,3 +17145,29 @@ def test_a_helper_that_may_send_more_stays_an_unread_path(
     assert "/a" in [render(u) for c in scan.calls for u in c["urls"]], scan.problems
     helpers = [p for p in scan.kinds("unresolved_frontend_path") if str(p.file).startswith("frontend/lib/use")]
     assert len(helpers) == 1, scan.problems
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        'types="vite/client"',
+        'path="../node_modules/vite/client.d.ts"',
+        'path="../vendor/node_modules/vite/client.d.ts"',
+    ],
+    ids=["types", "path", "path-into-another-folder"],
+)
+def test_an_installed_package_changes_no_answer(scan_tree: Callable[..., Scan], reference: str) -> None:
+    tree = base_tree(
+        **{
+            "app/env.d.ts": f"/// <reference {reference} />\n",
+            "app/use.ts": 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch(VITE_BASE);\n',
+        }
+    )
+    installed = tree | {
+        "node_modules/vite/package.json": '{"name":"vite","version":"1.0.0"}\n',
+        "node_modules/vite/client.d.ts": 'declare const VITE_BASE = "/items";\n',
+        "vendor/node_modules/vite/client.d.ts": 'declare const VITE_BASE = "/items";\n',
+    }
+    without, with_it = scan_tree(tree), scan_tree(installed)
+    assert with_it.calls == without.calls
+    assert [str(p) for p in with_it.problems] == [str(p) for p in without.problems]
