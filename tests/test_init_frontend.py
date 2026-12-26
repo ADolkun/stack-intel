@@ -476,9 +476,25 @@ def test_no_next_step_asks_for_a_frontend_that_names_no_ui_framework(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = write_bun_shape(isolated / "repo")
+    (repo / ".stack-intel/config.toml").unlink()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
-    assert "Choose the frontend" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "web/package.json names no UI framework" in out
+    assert "Choose the frontend" not in out
+    assert (repo / ".stack-intel/config.toml").is_file()
+
+
+@pytest.mark.parametrize(("dependency", "asked"), [("left-pad", False), ("lit", True)])
+def test_several_frontends_are_asked_about_only_when_one_has_a_ui(isolated: Path, dependency: str, asked: bool) -> None:
+    package = json.dumps({"dependencies": {dependency: "1"}})
+    files: dict[str, str] = {}
+    for name in ("infra", "worker"):
+        files |= frontend_files(name) | {f"{name}/package.json": package}
+    finding = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL].finding
+    assert isinstance(finding, LeftOut)
+    assert len(finding.candidates) == 2
+    assert finding.unasked is not asked
 
 
 def test_a_bun_project_with_react(isolated: Path) -> None:
