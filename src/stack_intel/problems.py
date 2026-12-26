@@ -312,6 +312,23 @@ def hidden_under(gap: Mapping[str, Any]) -> str | None:
     return named if isinstance(named, str) else None
 
 
+def diagnostic_text(row: Mapping[str, Any], *, named: bool = True) -> str:
+    """A diagnostic's file, message and fix. ``named=False`` where the caller shows the file itself."""
+    file, fix = row.get("file"), row.get("fix")
+    message = strip_fix(str(row.get("message")), fix)
+    if named and file and str(file) not in message:
+        message = f"{file}: {message}"
+    return f"{message.removesuffix('.')}. Fix: {fix}" if fix else message
+
+
+def why_no_app(diagnostics: Iterable[Mapping[str, Any]], *, named: bool = True) -> str | None:
+    """Why the static analysis serves no route since ``backend.app`` did not resolve, and the fix."""
+    for row in diagnostics:
+        if row.get("kind") == "unresolved_app":
+            return diagnostic_text(row, named=named)
+    return None
+
+
 @dataclass(frozen=True)
 class Problem:
     """One diagnostic (``category`` set) or limitation (``category`` None).
@@ -577,14 +594,8 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
 
 def diagnostic_rows(diagnostics: Sequence[Mapping[str, Any]]) -> list[str]:
     """One indented line per diagnostic, naming its file, with its fix when it has one."""
-    rows = []
-    for row in diagnostics:
-        file, message = row.get("file"), str(row.get("message"))
-        where = f"{file}: " if file and str(file) not in message else ""
-        fix = f" Fix: {row['fix']}" if row.get("fix") else ""
-        # Each row is escaped here: callers join rows into one text.
-        rows.append(printable(f"  [{row['kind']}] {where}{message}{fix}"))
-    return rows
+    # Each row is escaped here: callers join rows into one text.
+    return [printable(f"  [{row['kind']}] {diagnostic_text(row)}") for row in diagnostics]
 
 
 def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None = None) -> str:

@@ -504,7 +504,7 @@ def test_cli_prints_a_diagnostics_fix(
     model, _ = _model(diagnostics=(factory,))
     monkeypatch.setattr(di_map, "compute", lambda root, backend: di_map.build_di(model))
     assert _dump_di("--json", "--repo-root", _repo(tmp_path)) == 2
-    assert "  [unresolved_app] pkg/main.py: m Fix: set app\n" in capsys.readouterr().err
+    assert "  [unresolved_app] pkg/main.py: m. Fix: set app\n" in capsys.readouterr().err
 
 
 def test_cli_text_report_prints_the_incomplete_banner_once_on_stdout(

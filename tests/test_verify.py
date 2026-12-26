@@ -882,6 +882,31 @@ def test_a_docs_check_is_skipped_without_a_docs_table(tmp_path: Path) -> None:
     assert verify.run_check(check, subject_for(tmp_path / "again", docs=True)).status == "pass"
 
 
+def test_no_backend_check_passes_over_an_app_that_did_not_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    config = '[backend]\nroot = "backend"\npackage = "app"\napp = "app.main:create_app()"\n\n[backend.capture]\npython = "python"\n\n[docs]\nscope = ["*.md"]\n'
+    write(root / ".stack-intel" / "config.toml", config)
+    write(root / "backend" / "app" / "__init__.py", "")
+    write(root / "backend" / "app" / "main.py", "def create_app():\n    return 1\n")
+    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
+    outcomes = verify.verify(runtime)
+    needs_backend = {check.name for check in verify.CHECKS if "backend" in check.needs}
+    needs_backend.add("library-capture")
+    ran = [outcome for outcome in outcomes if outcome.name in needs_backend and outcome.status != "skipped"]
+    assert {outcome.status for outcome in ran} == {"error"}
+    assert all("create_app()" in outcome.detail and "Fix: " in outcome.detail for outcome in ran)
+    assert {outcome.name for outcome in ran} >= {
+        "backend-content",
+        "handler-locations",
+        "docs-routes-are-live",
+        "library-capture",
+    }
+    assert verify.exit_code(outcomes) == 2
+
+
 def test_every_check_has_a_unique_name() -> None:
     names = [check.name for check in verify.CHECKS]
     assert len(names) == len(set(names))

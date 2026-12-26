@@ -18,6 +18,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - `capture` and `verify library-capture` on an incomplete static analysis, such as an app factory or a file that does not parse, list each cause with its file and fix under the `INCOMPLETE` line, which alone named neither (#302).
+- A check no longer passes over an app that did not resolve, such as an app factory (`app = "app.main:create_app()"`), where no route is read: every `verify` check that needs the backend could not run, and says why with the fix (some passed over zero routes), `route-check` exits 2 instead of 0, and `doc-impact` notes `unresolved_app` instead of printing nothing (#301).
+- `route-check` exits 2, not 0, when the frontend was not analyzed, such as without TypeScript (#301). `route-check --pushed`, which the pre-push script runs, says `not checked` and exits 0 there, so such a machine can still push.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
