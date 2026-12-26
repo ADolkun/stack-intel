@@ -9639,22 +9639,60 @@ class RoutesAnalyzer {
     return ts.isIdentifier(e) || ts.isPropertyAccessExpression(e);
   }
 
-  // Whether the reference is all that the client's own module gives `exports.f`, in an assignment whose value goes
-  // nowhere else, written once, with `exports` handed to nothing: `f` of the module is then the client, and its takes
-  // are followed as those of `export { client as f }` are, so nothing is lost here.
+  // Whether the reference is all that the client's own module gives `exports.f`, written once, in a file that only
+  // ever writes its exports: `f` of the module is then the client, and its takes are followed as those of
+  // `export { client as f }` are, so nothing is lost here.
   async isOwnExportOf(node, spec) {
     const ts = this.ts;
     const sf = node.getSourceFile();
     if (spec === UNRESOLVED || !this.configured.some(([decl, other]) => other === spec && decl.getSourceFile() === sf)) return false;
-    const { ownWrites, exportsPassedOn } = this.fileFacts(sf);
-    if (exportsPassedOn) return false;
     const { node: given, parent } = parentThroughTransparent(ts, this.isMemberAccess(node) ? node.parent : node);
-    if (!ts.isBinaryExpression(parent) || parent.right !== given || parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken || !this.isDiscarded(parent)) return false;
+    if (!ts.isBinaryExpression(parent) || parent.right !== given || parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
     const read = this.accessPath(unwrap(ts, parent.left));
     const path = read && this.ownExportPath(read);
-    if (path?.length !== 1 || ownWrites.filter((write) => write.member === path[0]).length !== 1) return false;
+    if (path?.length !== 1 || this.fileFacts(sf).ownWrites.filter((write) => write.member === path[0]).length !== 1) return false;
+    if (!this.onlyWritesExports(sf)) return false;
     const module = await this.asModule(await this.checker.getSymbolAtLocation(sf));
     return Boolean(module) && (await this.clientExport(module, path[0])) === spec;
+  }
+
+  // Whether no code of the file can reach its exports: each `exports` and `module` of it is written, in a statement
+  // that keeps nothing of the value, is asked its `typeof`, or takes the mark `__esModule`, and `this` is not read
+  // outside a function.
+  onlyWritesExports(sf) {
+    const ts = this.ts;
+    let only = true;
+    walkNodes(ts, sf, (node) => {
+      if (node.kind === ts.SyntaxKind.ThisKeyword) {
+        only &&= Boolean(ts.findAncestor(node.parent, (p) => ts.isClassLike(p) || (ts.isFunctionLike(p) && !ts.isArrowFunction(p))));
+      } else if (ts.isIdentifier(node) && (node.text === "exports" || node.text === "module") && this.isCommonJsName(node)) {
+        only &&= this.onlyWritesExportsAt(node);
+      }
+    });
+    return only;
+  }
+
+  onlyWritesExportsAt(id) {
+    const ts = this.ts;
+    const assigns = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    if (ts.isTypeOfExpression(id.parent)) return true;
+    let at = id;
+    if (id.text === "module") {
+      if (!isModuleExports(ts, id.parent)) return false;
+      at = id.parent;
+      if (ts.isTypeOfExpression(at.parent)) return true;
+    }
+    const call = at.parent;
+    if (ts.isCallExpression(call) && call.arguments[0] === at && call.expression.getText() === "Object.defineProperty") {
+      return Boolean(call.arguments[1]) && ts.isStringLiteral(call.arguments[1]) && call.arguments[1].text === "__esModule";
+    }
+    if ((ts.isPropertyAccessExpression(at.parent) || ts.isElementAccessExpression(at.parent)) && at.parent.expression === at) at = at.parent;
+    let written = at.parent;
+    if (!assigns(written) || written.left !== at) return false;
+    // `exports = module.exports = v` gives the value to the other of the two names.
+    const named = (target) => isModuleExports(ts, target) || (ts.isIdentifier(target) && target.text === "exports");
+    while (assigns(written.parent) && written.parent.right === written && named(written.parent.left)) written = written.parent;
+    return this.isDiscarded(written);
   }
 
   // Whether the value `expr` reads is only discarded or tested, so nothing can come to call it.

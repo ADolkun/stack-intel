@@ -11507,6 +11507,22 @@ def test_a_literal_default_of_the_files_own_function_is_quiet_where_it_shares_a_
     assert [p for p in scan.problems if p.file == "frontend/app/use.js"] == []
 
 
+@pytest.mark.parametrize(
+    "api",
+    [
+        "exports = module.exports = {};\nexports.send = send;",
+        'Object.defineProperty(exports, "__esModule", { value: true });\nexports.send = send;',
+        'if (typeof module !== "undefined") module.exports.send = send;',
+        "exports.__esModule = true;\nexports.send = send;",
+    ],
+)
+def test_a_file_that_only_writes_its_exports_is_quiet(scan_tree: Callable[..., Scan], api: str) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="send", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": f"function send(url) {{ return fetch(url); }}\n{api}\n", "app/use.js": "\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert scan.problems == []
+
+
 # A client module's own export of the client: what takes it is followed, as for `export { send }`.
 _OWN_EXPORTS = {
     "exports": "exports.send = send;",
@@ -11547,6 +11563,14 @@ def test_a_client_modules_own_export_of_the_client_is_no_diagnostic(
         '(exports.send = send)("/api/x");',
         "exports.send = send;\nwindow.API = exports;",
         "exports.send = send;\nfor (const f of Object.values(exports)) f();",
+        "var api = exports = module.exports = {};\nexports.send = send;\nwindow.API = api;",
+        "window.API = module.exports = exports;\nexports.send = send;",
+        "const api = module.exports = {};\nmodule.exports.send = send;",
+        "reg(module.exports = exports);\nexports.send = send;",
+        "exports.send = send;\nwindow.go = exports.send;",
+        "exports.send = send;\nwindow.API = this;",
+        "exports.send = send;\nexports.other = () => exports.send('/api/y');",
+        "window.x && (exports.send = send);",
     ],
 )
 def test_a_client_handed_on_where_it_is_not_the_export_is_reported(scan_tree: Callable[..., Scan], api: str) -> None:
