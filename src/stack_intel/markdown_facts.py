@@ -114,6 +114,8 @@ class CodeSpan:
     last link of an earlier cell of the same table row.
     ``headings``: the texts of the enclosing headings, outermost first.
     ``link``: the destination of the link whose text holds the span.
+    ``removal_listed``: the sentence opens with ``Delete:`` or ``Removed:`` and holds only code spans
+    from there to this one (read on the whole sentence, which ``sentence`` may cut).
     """
 
     text: str
@@ -125,6 +127,7 @@ class CodeSpan:
     headings: tuple[str, ...] = ()
     links_before: tuple[str, ...] = ()
     link: str | None = None
+    removal_listed: bool = False
 
 
 @dataclass(frozen=True)
@@ -721,6 +724,7 @@ class _SpanContext(NamedTuple):
     trail: str
     sentence: str
     links_before: tuple[str, ...]
+    removal_listed: bool
 
 
 def _flow(children: Sequence[Token]) -> list[tuple[int, _Piece]]:
@@ -757,6 +761,11 @@ def _sentence_window(sentence: str, start: int, end: int) -> str:
     return sentence[first : first + SENTENCE_LIMIT]
 
 
+# A removal label and nothing but other code spans and separators: ``Delete: `a`, `b` and ``. Not
+# ``DELETE:``, which names the HTTP method.
+_REMOVAL_LIST_RE = re.compile(r"(?:\[[ xX]?\]\s*)?(?:[Rr]emoved?|[Dd]eleted?)\s*:(?:\s|,|\band\b|\bor\b|`[^`]*`)*")
+
+
 def _span_contexts(flow: Sequence[tuple[int, _Piece]]) -> dict[int, _SpanContext]:
     """The prose around each code span of one inline block (its ``_flow``), by child index."""
     rendered = [
@@ -783,6 +792,7 @@ def _span_contexts(flow: Sequence[tuple[int, _Piece]]) -> dict[int, _SpanContext
             trail=_edge_words(flow, position, 1),
             sentence=sentence,
             links_before=links,
+            removal_listed=_REMOVAL_LIST_RE.fullmatch(full[first:start].strip()) is not None,
         )
     return out
 
@@ -1011,6 +1021,7 @@ class _Collector:
                         headings=self.path,
                         links_before=(*row_links[-1:], *around.links_before),
                         link=open_link,
+                        removal_listed=around.removal_listed,
                     )
                 )
                 self.host_cues.extend(

@@ -1432,3 +1432,47 @@ def test_a_full_run_ends_with_the_rule_for_records_and_a_run_on_named_files_does
     named = io.StringIO()
     doc_check.check(make_runtime(repo, fixture_fakes()), io.StringIO(), named, files=["docs/plans/cache.md"])
     assert "[[docs.rules]]" not in named.getvalue()
+
+
+@pytest.mark.usefixtures("_hermetic_git")
+@pytest.mark.parametrize(
+    ("sentence", "findings"),
+    [
+        ("- Delete: `app/old.py`, `app/older.py`", 0),
+        ("**Removed:** `app/old.py` and `app/older.py`.", 0),
+        ("- [ ] delete: `app/old.py`, `app/older.py`", 0),
+        ("- Delete: `app/old.py`, `app/never.py`", 1),
+        ("Do not delete: `app/old.py`.", 1),
+        ("- Keep: `app/old.py`, `app/older.py`", 2),
+        # Only the list the label heads: not what a clause or the next line says of another path.
+        ("Remove: the retry loop in `app/old.py`.", 1),
+        ("Delete: `app/old.py`; keep `app/older.py` as the helper.", 1),
+        ("Delete: `app/old.py`\nModify: `app/older.py`", 1),
+        ("`app/kept.py` stays. Delete: `app/old.py`.", 0),
+        ("DELETE: `app/old.py` handles it.", 1),
+        # A path in parentheses says where the removed thing was.
+        ("Removed: `legacy_retry` (`app/old.py`).", 1),
+        pytest.param(
+            "- Delete: " + ", ".join(f"`app/long_module_name_{n}.py`" for n in range(12)), 0, id="a long list"
+        ),
+    ],
+)
+def test_a_removal_label_covers_the_deleted_paths_of_its_list(tmp_path: Path, sentence: str, findings: int) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", DOCS_ONLY_CONFIG)
+    write(repo / "app" / "old.py", "x = 1\n")
+    write(repo / "app" / "older.py", "y = 2\n")
+    write(repo / "app" / "kept.py", "z = 3\n")
+    listed = [repo / "app" / f"long_module_name_{n}.py" for n in range(12)]
+    for path in listed:
+        write(path, "x = 1\n")
+    write(repo / "docs" / "a.md", f"# Notes\n\n{sentence}\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "c"], cwd=repo, check=True)
+    (repo / "app" / "old.py").unlink()
+    (repo / "app" / "older.py").unlink()
+    for path in listed:
+        path.unlink()
+    out, err = io.StringIO(), io.StringIO()
+    doc_check.check(AnalysisRuntime(repo, ConfigFile.locate(repo), []), out, err)
+    assert len(out.getvalue().splitlines()) == findings, out.getvalue() + err.getvalue()
