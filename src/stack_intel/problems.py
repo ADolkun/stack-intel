@@ -124,7 +124,7 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
     "unresolved_http_method": "a frontend call's HTTP method could not be evaluated; it is reported as UNKNOWN",
     "url_variants_truncated": "a frontend URL has more variants than the evaluator keeps",
-    "unresolved_prop_value": "a component prop that feeds a URL receives a non-literal value at some call site",
+    "unresolved_prop_value": "a component prop or function parameter that feeds a URL receives a non-literal value at some call site",
     "recursive_router_call": (
         "a function called at import calls itself, directly or through other functions; the recursive call is "
         "not followed"
