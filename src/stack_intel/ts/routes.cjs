@@ -12062,8 +12062,12 @@ class RoutesAnalyzer {
   // through the checker (`tie: "fn"`), or could not be traced (`tie:
   // "untied"`, its value then unknown). Sites of other declarations are dropped.
   async sitesOf(fn, name) {
+    const ts = this.ts;
     if (this.callSites.has(fn)) return this.callSites.get(fn);
-    const names = await this.aliasNames(new Set([name]), { wrapperCalls: true });
+    // A component or a hook is also handed on: rendered, wrapped, or called on an object that holds it. A plain function
+    // is followed only where it is called by a name of its own, or on a namespace.
+    const plain = this.propFlowTarget(fn) === null;
+    const names = await this.aliasNames(new Set([name]), { wrapperCalls: !plain });
     const index = await this.siteIndex();
     const sites = [];
     const bySource = new Map();
@@ -12073,7 +12077,8 @@ class RoutesAnalyzer {
     }
     for (const [src, entries] of bySource) {
       await this.guarded(src, async () => {
-        for (const entry of entries) await this.addSite(sites, entry, fn);
+        const namespaces = plain ? namespaceImports(ts, src.sf) : null;
+        for (const entry of entries) if (!plain || callsByName(ts, entry, namespaces)) await this.addSite(sites, entry, fn);
       });
     }
     this.callSites.set(fn, sites);
@@ -12561,6 +12566,22 @@ function isWriteTarget(ts, id) {
   if (ts.isBinaryExpression(parent)) return parent.left === node && parent.operatorToken.kind >= K.FirstAssignment && parent.operatorToken.kind <= K.LastAssignment;
   if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) return parent.operator === K.PlusPlusToken || parent.operator === K.MinusMinusToken;
   return (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node;
+}
+
+function namespaceImports(ts, sf) {
+  const names = new Set();
+  for (const statement of sf.statements) {
+    const bindings = ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings : null;
+    if (bindings && ts.isNamespaceImport(bindings)) names.add(bindings.name.text);
+  }
+  return names;
+}
+
+// Whether a site of siteIndex calls a plain function: `get()`, or `ns.get()` on a namespace, but no `cache.get()`.
+function callsByName(ts, { kind, node, target }, namespaces) {
+  if (kind !== "call") return false;
+  const callee = unwrap(ts, node.expression);
+  return callee === target || (ts.isPropertyAccessExpression(callee) && namespaces.has(unwrap(ts, callee.expression).text));
 }
 
 // The node and its nearest ancestor that is not a transparent wrapper.

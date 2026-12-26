@@ -6562,6 +6562,22 @@ def test_the_url_handed_to_a_helper_is_followed_to_its_calls(
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
 
 
+def test_a_member_call_that_only_shares_a_helpers_name_is_no_site_of_it(scan_tree: Callable[..., Scan]) -> None:
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/api.ts": "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n",
+        "lib/get.ts": 'import { apiFetch } from "./api";\nexport function get(url: string) { return apiFetch(url); }\n',
+        "lib/use.ts": (
+            'import * as http from "./get";\nhttp.get("/export");\n'
+            "export function read(cache: any, key: string) { return cache.get(key) || new Map().get(key); }\n"
+        ),
+    }
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export"]
+    assert not scan.kinds("unresolved_prop_value")
+
+
 # (a helper and its calls; the URLs listed for them), each a case where following would state more than is sent
 _HELPERS_NOT_FOLLOWED = {
     "two-parameters": (
