@@ -92,6 +92,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A class dependency under a base written with type arguments (`class UserRepo(Repo[int])`) keeps the parameters of that base, and a `NamedTuple` dependency those of its fields. Both lost them and said the map was complete (#414).
 - A dependency or handler that another branch of an `if` defines with other parameters is reported as `unresolved_dependency`, as are a `__new__` behind a shared base and a metaclass `__call__ = …`. All three listed the wrong dependencies, or none, with no limitation (#428, #430).
 - `init` says that the pre-push hook refuses every push, and the CI job fails every pull request, until the findings already there are fixed, where the run leaves such a check, and shows the `[[docs.ignore]]` entry that accepts one on purpose ([#376](https://github.com/ADolkun/stack-intel/issues/376)).
+- **A check can now fail where it passed.** A route the change removes is `broken` in `doc-impact`, and in the hooks that run it, although a part of the app the analysis cannot read might have served it, such as a router sharing its prefix, unless the change handed it to that part ([#370](https://github.com/ADolkun/stack-intel/issues/370)).
 
 ## 0.3.0rc11 - 2026-12-25
 
