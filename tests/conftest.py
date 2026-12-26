@@ -109,6 +109,14 @@ def history_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
 
 
 @pytest.fixture(autouse=True)
+def hint_search_not_cut_by_a_slow_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search that words a fix stops after two real seconds, and a test's hint must not depend on them."""
+    from stack_intel import doc_fixes
+
+    monkeypatch.setattr(doc_fixes, "_HINT_SECONDS", 60.0)
+
+
+@pytest.fixture(autouse=True)
 def fact_store_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Parsed facts are kept in the user's cache; a test must not read or write it, nor another test's."""
     path = tmp_path_factory.mktemp("fact-store") / fact_store.FILE_NAME
