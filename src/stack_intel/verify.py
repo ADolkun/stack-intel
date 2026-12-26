@@ -27,6 +27,7 @@ Checks:
 
 A check whose config tables are missing (``Check.needs``) is skipped, never
 run against an empty side, so none passes vacuously.
+Nor does one that needs the backend pass over an app that did not resolve.
 
 Output is one line per check; a failing check lists up to 20 offending rows.
 
@@ -53,7 +54,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import quote, unquote
 
-from stack_intel import code_paths, code_words, doc_regions, problems, py_index
+from stack_intel import code_paths, code_words, doc_check, doc_regions, problems, py_index
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot, NotAnalysed
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.doc_commands import continues
@@ -651,6 +652,13 @@ class Subject:
         return self.runtime.get_backend_model()
 
     @cached_property
+    def why_no_app(self) -> str | None:
+        backend = self.config.backend
+        if backend is None or backend.source == "capture":
+            return None
+        return problems.why_no_app(problem.as_dict() for problem in self.model.diagnostics)
+
+    @cached_property
     def di(self) -> Mapping[str, Any]:
         return self.runtime.get_di()
 
@@ -673,7 +681,10 @@ class Subject:
 
     @cached_property
     def report(self) -> DocReport:
-        return self.runtime.get_doc_report().report
+        report = self.runtime.get_doc_report().report
+        if empty := doc_check.empty_scope(self.runtime, self.config, report):
+            raise CannotRun(". Fix: ".join(empty))
+        return report
 
     def read_line(self, rel: str, line: int) -> str:
         return self.read_lines(rel)[line - 1]
@@ -1076,6 +1087,9 @@ def run_check(check: Check, subject: Subject) -> Outcome:
     try:
         if missing := subject.config.missing(*check.needs):
             return Outcome(check.name, "skipped", f"the config has no {table_names(missing, 'or')} table")
+        # With no live route, a check that compares with the routes would pass over nothing.
+        if {"backend", "backend.capture"}.intersection(check.needs) and (unresolved := subject.why_no_app):
+            return Outcome(check.name, "error", unresolved)
         verdict = check.run(subject)
         if isinstance(verdict, Skip):
             return Outcome(check.name, "skipped", verdict.reason)
