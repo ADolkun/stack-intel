@@ -874,6 +874,13 @@ def test_a_name_python_and_typescript_both_define_is_ambiguous_until_a_side_is_n
     assert ask("target", file_hint="tool.py").engine.startswith("ty ")
 
 
+def test_a_file_that_starts_with_two_byte_order_marks_is_proven(fresh: Callable[..., Path]) -> None:
+    root = fresh({"src/marks.ts": b"\xef\xbb\xbf\xef\xbb\xbfexport function marked() {}\nmarked();\n"})
+    answer = asker(root)("marked")
+    assert answer.status == "proven"
+    assert lines(answer.sites) == {("src/marks.ts", 2)}
+
+
 @pytest.mark.os_dependent
 def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_checked(
     fresh: Callable[..., Path],

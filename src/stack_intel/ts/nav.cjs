@@ -37,7 +37,7 @@
 // (`scanWord`), and `nav_ts.py` refuses an answer where the two differ.
 
 const path = require("path");
-const { ProtocolError, callerName, lineColumn, lineStarts, wellFormed } = require("./common.cjs");
+const { ProtocolError, callerName, lineColumn, lineStarts, readSourceText, wellFormed } = require("./common.cjs");
 const progress = require("./progress.cjs");
 const { openProjects, requestFailure } = require("./tsapi.cjs");
 
@@ -1552,7 +1552,8 @@ async function run(ts, request) {
   const response = { protocol: request.protocol, mode: "nav", schema: NAV_SCHEMA };
   if (ts.navigationProblem) return { ...response, status: "unsupported", detail: ts.navigationProblem };
   const clock = new Clock(read.stopAt);
-  const opened = await openProjects(ts, read.frontendRoot, read.configs);
+  const listed = [...new Set((batch ?? [read]).flatMap((item) => item.files))];
+  const opened = await openProjects(ts, read.frontendRoot, read.configs, listed, readSourceText);
   const answers = [];
   try {
     if (batch !== null) {
