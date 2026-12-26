@@ -4180,7 +4180,28 @@ def test_a_backend_chosen_by_calls_names_what_else_runs(with_toolchain: Path) ->
     }
     repo = committed_repo(with_toolchain / "repo", files)
     row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
-    assert row.lines == ("The repository also runs second.main:app (Procfile:2)",)
+    assert row.lines == (
+        "Other FastAPI apps here: second.main:app in ./",
+        "The repository also runs second.main:app (Procfile:2)",
+    )
+    assert row.comment == ("Chosen by the frontend's calls.", *row.lines)
+
+
+def test_a_command_with_a_name_two_folders_hold_is_named_beside_the_pick(with_toolchain: Path) -> None:
+    files = {
+        "backend/main.py": app_serving("health"),
+        "backend_old/main.py": app_serving(*SIX),
+        "docker-compose.yml": "services:\n  api:\n    build: ./backend\n    command: uvicorn main:app\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value.root == "backend_old"
+    assert row.lines == (
+        "Other FastAPI apps here: main:app in backend/",
+        "The repository also runs main:app (docker-compose.yml (services.api.command))",
+    )
     assert row.comment == ("Chosen by the frontend's calls.", *row.lines)
 
 

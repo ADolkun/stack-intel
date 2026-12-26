@@ -1171,21 +1171,27 @@ def _also_declared(method: str, path: str, declared: set[tuple[str, str]]) -> bo
     )
 
 
-def _also_run(survey: Survey, chosen: _Reading) -> str | None:
-    """What the repository's server commands run besides ``chosen``, each with a place, so a wrong pick shows."""
-    root = _root_dir(chosen.config)
+def _caveat(survey: Survey, files: _Files, chosen: _Reading, apps: Sequence[_Reading]) -> tuple[str, ...]:
+    """What else could be the backend: the other apps, and what server commands run that is not shown to be
+    ``chosen``, so a wrong pick shows.
+    """
+    said = []
+    if rivals := [f"{r.config.app} in {r.config.root}/" for r in apps if r is not chosen]:
+        said.append(f"Other FastAPI apps here: {', '.join(rivals)}")
     refs = _run_refs(survey)
     others: dict[str, str] = {}
     for ref in refs:
         if ref.kind not in ("command", "fastapi-default", "code", "project", "unreadable") or not ref.evidence:
             continue
-        if _runs(ref, chosen, refs) or (_names(ref, chosen) and _at_or_above(_parent(ref.file), root)):
+        # A name alone does not tie a command to the pick: two folders may hold a main:app.
+        only = _names(ref, chosen) and _only_file(files, ref) == chosen.file
+        if only or _runs(ref, chosen, refs) or _can_only_run(ref, chosen, files):
             continue
         target = f"{ref.spec}:{ref.attribute}" if ref.attribute and not ref.path else ref.spec or "an app"
         others.setdefault(target, ref.where)
-    if not others:
-        return None
-    return "The repository also runs " + ", ".join(f"{target} ({where})" for target, where in others.items())
+    if others:
+        said.append("The repository also runs " + ", ".join(f"{t} ({where})" for t, where in others.items()))
+    return tuple(said)
 
 
 def _run_refs(survey: Survey) -> list[RunRef]:
@@ -1316,7 +1322,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     if chosen is not None:
         said = chosen[1]
         sites_note = next((line for line in lines if " created at " in line), None)
-        caveat = tuple(line for line in (_also_run(survey, proven), sites_note) if line is not None)
+        caveat = (*_caveat(survey, files, proven, top), *((sites_note,) if sites_note is not None else ()))
         row = Row(
             LABEL,
             Proven(config),
