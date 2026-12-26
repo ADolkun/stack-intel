@@ -15356,6 +15356,35 @@ AS_WITHOUT_THE_ORIGIN = {
         _api_of("if (body) return $.post(API + path, body); return fetch(API + path);", ""),
         "GET",
     ),
+    "an-ajax-beside-a-request-of-its-own": (
+        _api_of(
+            "if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return fetch(API + path);", ""
+        ),
+        "GET",
+    ),
+    "a-beacon-beside-a-request-of-its-own": (
+        _api_of("if (body) return navigator.sendBeacon(API + path, body); return fetch(API + path);", ""),
+        "GET",
+    ),
+    "umi-beside-a-request-of-its-own": (
+        _api_of("if (body) return request.post(API + path, { data: body }); return fetch(API + path);", _UMI),
+        "GET",
+    ),
+    "a-helper-that-sends-beside-a-request-of-its-own": (
+        _api_of(
+            "if (body) return post(API + path, body); return fetch(API + path);",
+            "const post = (u, b) => $.ajax({ url: u, method: 'POST', data: b });\n",
+        ),
+        "GET",
+    ),
+    "a-helper-that-passes-it-on-and-sends": (
+        _api_of("return send(API + path, body);", "function send(u, d) { if (d) $.post(u, d); return fetch(u, d); }\n"),
+        "GET",
+    ),
+    "an-origin-handed-to-a-helper-that-passes-it-on": (
+        _api_of("if (body) return $.post(path, body); return send(API + path);", "const send = (u) => fetch(u);\n"),
+        "GET",
+    ),
 }
 
 
