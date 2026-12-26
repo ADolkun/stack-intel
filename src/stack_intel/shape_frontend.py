@@ -127,6 +127,8 @@ _OTHER_CLIENTS = re.compile(
     r"""|node-fetch|isomorphic-fetch|undici|graphql-request|swr)['"]""",
     re.MULTILINE,
 )
+# Outside files named one by one in a row's reason.
+_NAMED = 10
 # Requests no config expresses: other browser APIs, jQuery, ofetch's global, and a query function whose URL is
 # the query key (TanStack Query's default ``queryFn``).
 _OTHER_CALLS = re.compile(
@@ -601,6 +603,7 @@ class _Client:
     where: str
     spec: ClientSpec | None
     why: str = ""
+    outside: bool = False  # a file outside the frontend root
 
     def text(self) -> str:
         return f"Found {self.what} in {self.where}{', ' + self.why if self.why else ''}"
@@ -805,14 +808,15 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
         return None
     why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
-        return _Client("JavaScript outside the frontend root", rel, None, why)
+        return _Client("JavaScript outside the frontend root", rel, None, why, outside=True)
     if rel.endswith(_TEMPLATES):
         try:
             text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
         except OSError:
             return None
         if (pos := text.lower().find("<script")) >= 0:
-            return _Client("<script> in a template outside the frontend root", f"{rel}:{_line(text, pos)}", None, why)
+            what = "<script> in a template outside the frontend root"
+            return _Client(what, f"{rel}:{_line(text, pos)}", None, why, outside=True)
     return None
 
 
@@ -1152,11 +1156,14 @@ def _placed_fetch(
 
 
 def _clients_row(
-    survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
+    survey: Survey,
+    frontend: FrontendConfig,
+    backend: BackendConfig,
+    toolchain: ts_bridge.Toolchain,
+    found: list[_Client],
 ) -> Row[tuple[ClientSpec, ...]]:
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
-    found = _found_clients(survey, frontend)
     line = _Client.unmatched
 
     def placed() -> list[_Client]:
@@ -1319,6 +1326,59 @@ def _clients_row(
     return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), notes=patched, lines=tuple(dropped))
 
 
+def _clients_beside(
+    survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
+) -> Row[tuple[ClientSpec, ...]]:
+    """The clients row, with the frontend's own clients still offered where only files outside it are in the way:
+    init cannot tell whose those files are, so it names them and leaves the choice.
+    """
+    from stack_intel.repo_shape import LeftOut, Proven
+
+    found = _found_clients(survey, frontend)
+    row = _clients_row(survey, frontend, backend, toolchain, found)
+    inside = [client for client in found if not client.outside]
+    if not inside or len(inside) == len(found) or not isinstance(row.finding, LeftOut):
+        return row
+    offered = _clients_row(survey, frontend, backend, toolchain, inside)
+    if not isinstance(offered.finding, Proven):
+        return row
+    unread = _unread_outside(survey, frontend)
+    reason = (
+        f"the route analysis does not read {unread}, outside the frontend root; take the clients below when none "
+        "of those files calls the backend"
+    )
+    return replace(
+        row,
+        finding=LeftOut(reason, (offered.finding.value,)),
+        lines=(
+            # The outside files only: the rest of ``row`` says the clients were never matched.
+            *(client.text() for client in found if client.outside),
+            "These clients match the backend's routes:",
+            *offered.detail,
+            *offered.lines,
+        ),
+        notes=(*row.notes, *offered.notes),
+    )
+
+
+def _unread_outside(survey: Survey, frontend: FrontendConfig) -> str:
+    """Every script and template outside the frontend root that is no build output of it: the first ones by name,
+    then how many more.
+    """
+    root = "" if frontend.root == "." else frontend.root
+    built = _build_output(survey, frontend)
+    names = [
+        client.where
+        for rel in sorted(survey.files.files)
+        if not code_paths.is_test_path(rel)
+        and not _under(rel, root)
+        and (built is None or not _under(rel, built))
+        and (client := _outside_script(survey, rel)) is not None
+    ]
+    more = f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
+    return ", ".join(names[:_NAMED]) + more
+
+
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
     """``[frontend]``, with what its TypeScript reading needs that is missing."""
     row, detected = _frontend_finding(survey)
@@ -1353,7 +1413,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     if frontend is None or frontend.clients:
         return
     if existing is not None and existing.backend is not None:
-        yield _clients_row(
+        yield _clients_beside(
             survey, frontend, existing.backend, provision.find_toolchain(survey.root, frontend_root=frontend.root)
         )
         return
@@ -1361,7 +1421,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     if backend is None or isinstance(backend.finding, Absent):
         return
     if isinstance(backend.finding, Proven):
-        yield _clients_row(
+        yield _clients_beside(
             survey, frontend, backend.finding.value, provision.find_toolchain(survey.root, frontend_root=frontend.root)
         )
         return

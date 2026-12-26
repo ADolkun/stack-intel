@@ -17,9 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- A function that requests the URL it is handed, as it is (`apiFetch(url)`, `apiFetch(o.url)`, also destructured or returned by a hook), is followed to the literals its callers pass, so the route they reach is no longer listed as uncalled or named only by a string. A component or hook was already followed (#321).
 - A template that starts with `/`, passed for a URL to such a function, a component or a hook (`` save(`/places/${id}`) ``), is followed as a string is, its holes as parameters.
-- A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
@@ -67,6 +65,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` no longer says a signature changed where only a handler's route decorators did. Where only the HTTP method changed, a doc that names the function is not listed. No check can now fail where it passed ([#358](https://github.com/ADolkun/stack-intel/issues/358)).
 - A URL or method built from a method of `this` that a subclass declares again (`requestJson(this.path(), { method: this.verb() })`) was read from the class that writes the call. It is unresolved: an `unresolved_frontend_path` diagnostic, a path parameter where the method gives only a later part of the URL, or an `UNKNOWN` method (#236).
 - With an `instance` client for `axios` or `ky`, a call on the instance from `await import(…)` or in an `import(…).then(…)` callback got no row and no diagnostic. It is listed (#237). A wrapper that sends through axios loaded this way is now read like one with a static import, so a row of it can move from `GET` to `UNKNOWN`. So does a call through `.default` of a namespace of any configured package (`import * as m from "…"; m.default.get(…)`).
+- `doc-check` exits 2, not 0, when `[docs] scope` names files and matches none, such as after the docs moved, and the `docs-*` checks of `verify` could not run there; both said nothing was wrong over zero docs (#352).
+- `capture` and `verify library-capture` on an incomplete static analysis, such as an app factory or a file that does not parse, list each cause with its file and fix under the `INCOMPLETE` line, which alone named neither (#302).
+- A check no longer passes over an app that did not resolve, such as an app factory (`app = "app.main:create_app()"`), where no route is read: every `verify` check that needs the backend could not run, and says why with the fix (some passed over zero routes), `route-check` exits 2 instead of 0, and `doc-impact` notes `unresolved_app` instead of printing nothing (#301).
+- `route-check` exits 2, not 0, when the frontend was not analyzed, such as without TypeScript (#301). `route-check --pushed`, which the pre-push script runs, says `not checked` and exits 0 there, so such a machine can still push.
+- A function that requests the URL it is handed, as it is (`apiFetch(url)`, `apiFetch(o.url)`, also destructured or returned by a hook), is followed to the literals its callers pass, so the route they reach is no longer listed as uncalled or named only by a string. A component or hook was already followed (#321).
+- A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).
+- Where only scripts or templates outside the frontend root keep `init` from writing the frontend clients, it now offers the ones that match as a table to uncomment, beside the names of those files ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
 
 ## 0.3.0rc11 - 2026-12-25
 

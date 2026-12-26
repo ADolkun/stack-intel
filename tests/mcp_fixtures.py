@@ -457,10 +457,11 @@ class FakeFacts:
 
 @dataclass
 class FakeModel:
-    """Stands in for `backend_model.BackendModel`; only `sources` is read by the runtime."""
+    """Stands in for `backend_model.BackendModel`; only `sources` is read by the runtime, and `diagnostics` by verify."""
 
     sources: Any
     serial: int
+    diagnostics: tuple[Any, ...] = ()
 
 
 class FakeAnalyzers:
