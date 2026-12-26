@@ -164,6 +164,23 @@ def test_each_planted_drift_prints_its_exact_line_and_exits_1(
     assert "1 finding in" in err
 
 
+@pytest.mark.parametrize(
+    ("scope", "agent_file", "code"),
+    [('scope = ["handbook/**/*.md"]', False, 2), ('scope = ["handbook/**/*.md"]', True, 2), ("", True, 0)],
+    ids=["no-agent-files", "agent-files", "no-scope"],
+)
+def test_a_docs_scope_that_matches_no_file_is_not_a_pass(
+    tmp_path: Path, scope: str, agent_file: bool, code: int
+) -> None:
+    repo = make_repo(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", f"[docs]\n{scope}\n")
+    if agent_file:
+        write(repo / "AGENTS.md", "# Agents\n")
+    got, out, err = check(repo, fixture_fakes())
+    assert (got, out) == (code, "")
+    assert ("[docs] scope matches no file (handbook/**/*.md)" in err) == (code == 2)
+
+
 def test_an_incomplete_report_exits_2_and_names_the_diagnostic(repo: Path) -> None:
     fakes = fixture_fakes()
     fakes.di = di_result(

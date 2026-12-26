@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import quote, unquote
 
-from stack_intel import code_paths, code_words, doc_regions, problems, py_index
+from stack_intel import code_paths, code_words, doc_check, doc_regions, problems, py_index
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot, NotAnalysed
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.doc_commands import continues
@@ -673,7 +673,10 @@ class Subject:
 
     @cached_property
     def report(self) -> DocReport:
-        return self.runtime.get_doc_report().report
+        report = self.runtime.get_doc_report().report
+        if empty := doc_check.empty_scope(self.config, report):
+            raise CannotRun(empty)
+        return report
 
     def read_line(self, rel: str, line: int) -> str:
         return self.read_lines(rel)[line - 1]

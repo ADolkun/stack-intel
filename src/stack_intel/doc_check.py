@@ -57,10 +57,13 @@ from typing import TYPE_CHECKING, TextIO, cast
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, problems, repo_files, timings
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured
+from stack_intel.doc_rules import matches_any
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
+    from stack_intel.config import Config
+    from stack_intel.doc_refs import DocReport
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -211,6 +214,18 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
     )
 
 
+def empty_scope(config: Config, report: DocReport) -> str | None:
+    """Why the docs half checks nothing although ``[docs] scope`` names files, None when it does not."""
+    scope = () if config.docs is None else config.docs.scope
+    # The report also lists the agent files, which are checked whatever the scope says.
+    if not scope or any(matches_any(doc, scope) for doc in report.docs):
+        return None
+    return (
+        f"[docs] scope matches no file ({', '.join(scope)}), so no doc was checked. "
+        "Fix: correct [docs] scope, or remove the [docs] table to check the agent files alone"
+    )
+
+
 def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Checked | CannotRun:
     """Run the check and return its result as data, or why it could not run."""
     try:
@@ -248,6 +263,8 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
             skipped = tuple(skipped_names)
         elif report is None and not agents.files:
             return CannotRun(f"{config_path} has no [docs] table and there are no agent files to check")
+        if files is None and report is not None and (empty := empty_scope(runtime.config(PROG), report)):
+            return CannotRun(empty)
         result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
         if files is None:
             result = _absent_route_table_fails(runtime, result)

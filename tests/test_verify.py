@@ -1133,6 +1133,7 @@ NEEDS = {
 
 def test_a_check_whose_tables_are_missing_is_skipped_and_never_runs(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
+    write(repo / "docs" / "a.md", "# A\n")
     write_config(repo, DOCS_ONLY_CONFIG)
     write(repo / "backend" / "service_backend" / "api.py", "def handler():\n    pass\n")
     fakes = FakeAnalyzers()
@@ -1151,6 +1152,7 @@ def test_a_check_whose_tables_are_missing_is_skipped_and_never_runs(tmp_path: Pa
 
 def test_the_route_checks_need_both_sides(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
+    write(repo / "docs" / "a.md", "# A\n")
     write_config(repo, BACKEND_ONLY_CONFIG)
     checks = [c for c in verify.CHECKS if c.name in ("routes-content", "docs-routes-are-live")]
     outcomes = {o.name: o for o in verify.verify(make_runtime(repo, FakeAnalyzers()), checks)}
