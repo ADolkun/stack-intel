@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from functools import partial
 from pathlib import Path
 from typing import Any, override
@@ -19,9 +20,9 @@ from typing import Any, override
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 
-from stack_intel import cli, doc_impact, doc_impact_facts, git_history, hooks, ts_bridge
+from stack_intel import cli, doc_impact, doc_impact_facts, git_history, hooks, router_graph, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
-from stack_intel.config import load_config
+from stack_intel.config import BackendConfig, load_config
 
 CONFIG = """\
 [backend]
@@ -1566,6 +1567,57 @@ def test_a_changed_method_does_not_break_a_mention_whose_prefix_the_base_did_not
     _put(repo, "backend/svc/main.py", ROUTER_MAIN.replace("/api/v1", "/api/v2").replace("router.post(", "router.put("))
     out = run("--fail-on-broken")[1]
     assert "broken: POST /api/v2/printers/{id}/test" not in out
+
+
+def test_the_routes_of_one_base_are_built_once_and_of_other_inputs_again(repo: Path) -> None:
+    backend = BackendConfig("backend", "svc", "svc.main:app", "backend/uv.lock", None)
+    built: list[Path] = []
+
+    def build_at(root: Path, visible: AbstractSet[str]) -> object:
+        built.append(root)
+        return router_graph.build_backend_model(
+            root / "backend", "svc", "svc.main:app", root, lock=backend.lock, visible=visible
+        )
+
+    def routes(base: str, config: BackendConfig = backend) -> object:
+        return doc_impact_facts.base_routes(repo, config, base, build_at)
+
+    first = _git(repo, "rev-parse", "HEAD").strip()
+    once = routes(first)
+    assert once is not None
+    assert routes(first) == once
+    assert len(built) == 1
+    routes(first, dataclasses.replace(backend, app="svc.main:other"))
+    assert len(built) == 2
+    _put(repo, "backend/uv.lock", "version = 1\n")
+    routes(_commit(repo, "a lock"))
+    assert len(built) == 3
+    _put(repo, "backend/svc/main.py", MAIN.replace("printers/{id}/test", "printers/{id}/probe"))
+    moved = _commit(repo, "another route")
+    assert routes(moved) != once
+    assert len(built) == 4
+
+
+def test_the_routes_of_a_base_with_a_diagnostic_are_built_each_time(repo: Path) -> None:
+    backend = BackendConfig("backend", "svc", "svc.main:app", None, None)
+    built: list[Path] = []
+
+    def build_at(root: Path, visible: AbstractSet[str]) -> object:
+        built.append(root)
+        return router_graph.build_backend_model(root / "backend", "svc", "svc.main:app", root, visible=visible)
+
+    _put(repo, "backend/svc/broken.py", "def (:\n")
+    base = _commit(repo, "a file that does not parse")
+    for _ in range(2):
+        assert doc_impact_facts.base_routes(repo, backend, base, build_at) is not None
+    assert len(built) == 2
+
+
+def test_the_kept_routes_of_a_base_still_prove_a_removed_route_broken(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    first = run("--fail-on-broken")
+    assert "broken: POST /api/printers/{id}/test" in first[1]
+    assert run("--fail-on-broken")[:2] == first[:2]
 
 
 def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(

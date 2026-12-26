@@ -503,6 +503,33 @@ def test_no_route_rows_when_a_source_changes_under_the_same_stamp_while_the_docs
     assert checkout.check().out == checkout.uncached().out
 
 
+def test_route_rows_of_a_file_just_written_are_kept_when_the_build_read_it(checkout: Checkout) -> None:
+    os.utime(checkout.root / EXTRA_FILE)
+    first = checkout.check()
+    results: list[Result] = []
+    counts = checkout.counted(lambda: results.append(checkout.check()))
+    assert (counts.backend_models, counts.di_builds) == (0, 0)
+    reference = checkout.uncached()
+    assert first.out == reference.out
+    assert results[0].out == reference.out
+
+
+def test_no_route_rows_when_a_file_just_written_is_edited_and_put_back_under_one_stamp(checkout: Checkout) -> None:
+    """As under a file clock too coarse to show either write: only the bytes the build read show them."""
+    path = checkout.root / EXTRA_FILE
+    os.utime(path)
+    stamp = path.stat()
+    original = path.read_text(encoding="utf-8")
+
+    def write(text: str) -> None:
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    _check_with(checkout, lambda: write(original.replace('"/ping"', '"/pong"')), lambda: write(original))
+    assert _route_rows() == 0
+    assert checkout.check().out == checkout.uncached().out
+
+
 def test_no_route_rows_when_the_config_changes_while_the_docs_check_builds(checkout: Checkout) -> None:
     """The build reads the config again, so it may build from a newer ``[backend]`` table than the key holds."""
     original = (checkout.root / CONFIG_FILE).read_text(encoding="utf-8")
