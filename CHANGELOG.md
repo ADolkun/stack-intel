@@ -138,6 +138,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A call after bytes that are not valid UTF-8 is reported at the column an editor shows and with its own callee, where both could be a few characters off and `verify call-sites` flagged the row ([#433](https://github.com/ADolkun/stack-intel/issues/433)).
 - A plugin that only `.claude-plugin/marketplace.json` declares is read from its `source` folder for a `${CLAUDE_PLUGIN_ROOT}/` link. It was read from the outer plugin's folder, so a link to a file that exists was reported as broken, and a link to a file only the outer plugin holds passed ([#457](https://github.com/ADolkun/stack-intel/issues/457)).
 - A call with a hole reaches a route such as `/f/{p:path}.json` over several URL segments, as `/f/a/${n}.json` does; it was reported as having no route ([#489](https://github.com/ADolkun/stack-intel/issues/489)).
+- `did you mean` in a `doc-check` fix names only a typo (one letter added, left out or swapped; for a command also other separators), no longer the nearest name by spelling ([#454](https://github.com/ADolkun/stack-intel/issues/454)). Only the fix text changes.
 
 ## 0.3.0rc11 - 2026-12-25
 

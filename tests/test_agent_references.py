@@ -77,10 +77,10 @@ def test_without_docs_other_markdown_is_not_checked(tmp_path: Path) -> None:
 
 
 def test_with_docs_a_stale_command_in_a_rule_outside_the_scope_is_a_finding(tmp_path: Path) -> None:
-    files = {"Makefile": MAKEFILE, ".claude/rules/x.md": "Run `make lnt` before committing.\n", "docs/a.md": "# A\n"}
+    files = {"Makefile": MAKEFILE, ".claude/rules/x.md": "Run `make lnit` before committing.\n", "docs/a.md": "# A\n"}
     assert findings(repo(tmp_path, DOCS, files)) == [
         (
-            ".claude/rules/x.md:1: command not found: make lnt (Makefile defines no target 'lnt'). "
+            ".claude/rules/x.md:1: command not found: make lnit (Makefile defines no target 'lnit'). "
             "Fix: did you mean make lint?"
         )
     ]
