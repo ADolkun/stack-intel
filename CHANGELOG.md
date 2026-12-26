@@ -120,6 +120,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   - Of two page scripts that each declare a hook of one name, each keeps its own callers. A call from a third script is `unresolved_prop_value` where the two differ.
   - Code after an `if` whose `else` alone goes on, or alone returns, is read as under its test, also for the method a client gives. A function declared below an early `return` is no longer read as behind it: it is hoisted.
 - `doc-check` names the new path of a file whose rename is staged, instead of asking to restore it ([#377](https://github.com/ADolkun/stack-intel/issues/377)). No check can now fail where it passed.
+- A module with aliases that loop, such as `node = node.next` followed by a change to `node`, no longer makes a command or a git hook take memory until the machine runs out. The standard library's `contextlib.py` passed 3 GB ([#469](https://github.com/ADolkun/stack-intel/issues/469)).
 
 ## 0.3.0rc11 - 2026-12-25
 
