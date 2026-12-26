@@ -416,6 +416,11 @@ def test_handler_locations_reads_a_module_in_the_encoding_it_names(
     subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
     assert verify.check_handler_locations(subject).rows == []
 
+    (root / "page.tsx").write_bytes('fetch("/a");\n'.encode("utf-16"))
+    assert subject.read_lines("page.tsx")[0] == 'fetch("/a");'
+    (root / "doc.py").write_bytes("# coding: nosuch\ncaf\u00e9\n".encode())
+    assert subject.read_doc_lines("doc.py")[1] == "caf\u00e9"
+
 
 TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"
 

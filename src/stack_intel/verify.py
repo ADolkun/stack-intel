@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import codecs
 import json
 import re
 import subprocess
@@ -690,13 +691,21 @@ class Subject:
         return self.read_lines(rel)[line - 1]
 
     def read_lines(self, rel: str) -> list[str]:
+        """A code file's lines, decoded as the analyzer of its language decodes it."""
         path = self.repo_root / rel
-        # A Python file names its own encoding.
+        data = read_regular_file(path, self.repo_root)
         if path.suffix == ".py":
-            text = code_paths.decode_python(read_regular_file(path, self.repo_root))
+            text = code_paths.decode_python(data)
         else:
-            text = read_regular_text(path, self.repo_root, encoding="utf-8-sig")
+            utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+            text = data.decode("utf-16" if utf16 else "utf-8-sig", "replace")
         return code_paths.split_source_lines(text)
+
+    def read_doc_lines(self, rel: str) -> list[str]:
+        """A doc's lines: the docs check reads every doc as UTF-8, whatever it is named."""
+        return code_paths.split_source_lines(
+            read_regular_text(self.repo_root / rel, self.repo_root, encoding="utf-8-sig")
+        )
 
 
 def check_backend_content(s: Subject) -> Verdict:
@@ -999,7 +1008,7 @@ def check_docs_reference_lines(s: Subject) -> Verdict:
     report = s.report
     return Verdict(
         f"{sum(len(e.references) for e in report.docs.values())} references",
-        misplaced_references(report.docs, s.read_lines),
+        misplaced_references(report.docs, s.read_doc_lines),
     )
 
 
