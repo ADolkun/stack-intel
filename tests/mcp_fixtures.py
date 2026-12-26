@@ -564,6 +564,9 @@ class FakeAnalyzers:
                     raise ToolchainUnavailable(fake.symbols)
                 return fake.symbols
 
+            def unread_files(self, name: str, side: str, *, jsx_root: str | None = None) -> None:
+                return None
+
             def python_symbols(self, problems: list[object]) -> list[dict[str, object]]:
                 fake._count("python_symbols")
                 problems.extend(fake.py_symbol_problems)

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict, cast
 
 from stack_intel import problems, route_paths, route_strings
 from stack_intel.backend_model import UNRESOLVED_PATH_PART
-from stack_intel.code_paths import is_test_path
+from stack_intel.code_paths import in_dot_dir, is_test_path
 from stack_intel.limitation_sites import Conditions
 from stack_intel.protocol_match import ClassRec, listing_threshold
 from stack_intel.result_types import (
@@ -191,6 +191,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
         frozenset({ROUTE_LIST}),
     ),
     "not_configured": frozenset({ROUTE_LIST, ROUTE_MISSING, SYMBOL, DOCS}),
+    "files_not_read": frozenset({SYMBOL, PROTOCOL, REGISTRY, JSX_USAGE}),
     "frontend_provisioning": _FRONTEND,
     **dict.fromkeys(
         (
@@ -1690,6 +1691,8 @@ def named_classes(records: Iterable[Any], name: str, file_hint: str | None) -> t
         ),
         key=class_order,
     )
+    # A skill's example class of the same name does not make the application's ambiguous.
+    named = [rec for rec in named if not in_dot_dir(rec.file)] or named
     return [rec for rec in named if rec.protocol], [rec for rec in named if not rec.protocol]
 
 

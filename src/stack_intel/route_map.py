@@ -379,6 +379,8 @@ def scan_frontend(
             stage=STAGE,
             generated_parent=frontend_root,
             visible=visible,
+            # The app's requests: agent skills, CI scripts and Storybook make none of them.
+            dot_directories=False,
         )
     if not toolchain.available:
         return FrontendUnavailable.from_problem(ts_bridge.incomplete_toolchain_problem(toolchain), walk_problems)

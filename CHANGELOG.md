@@ -23,6 +23,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A Python function behind a decorator that returns an object, such as `functools.cache`, `functools.lru_cache`, `functools.singledispatch` or a decorator that returns a class with `__call__`, now has its calls in `symbol_refs` and `refs`: they were not proven, and `--callers` said "0 callers" ([#303](https://github.com/ADolkun/stack-intel/issues/303)).
 - `--callers` now says "0 callers" only where nothing shows a caller. It says "no proven caller, which does not show that there is none" where a site is not proven, not read or a possible override, a string names the function, it is used as a value, imported under another name or receives a decorator such as `@celery_app.task`, or it is a special method. It names the decorator or the other name. A call of a variable that holds a function (`cached = functools.cache(load)`) is listed as not proven. The JSON payload has new `handed_to` and `imported_as` lists.
 - `runtime-check` no longer fails for routes registered in a loop, or in the branches of an `if`/`else` written as blocks. It traces the lines the analysis recorded as a loop, a branch or a path it could not evaluate while it imports the app: a runtime route that such a call registered, with the analyzed prefix and the listed handler, is explained and still compared (location and dependencies), and a route whose branch or loop did not run is explained with the line. A route the app takes out again, serves in another order or registers by another call still fails, and some forms still fail that need not: a one-line `if`, an `include_router` in a loop, and before Python 3.11 a decorator or a call over several lines. **A check can now pass where it failed before:** a route under a branch that the imported app did not take, as for a setting not given with `--set`, is listed as explained instead of failing the check ([#225](https://github.com/ADolkun/stack-intel/issues/225)).
+- Source files in a dot directory (`.claude/hooks`, `.agents`, `.github/scripts`, `.storybook`) are read like any
+  other: their definitions, references and names were missing, and a repository whose code all lies in one had no
+  symbols. The route scan still reads no dot directory, and `.tox`, `.nox` and `.yarn` are skipped by name. A
+  definition in a dot directory makes a doc mention resolve and never fail. A miss of `symbol_resolve`, `refs`,
+  `protocol-implementers` or `jsx_usage` now counts the source files it never reads (`files_not_read`). What can
+  fail where it passed before: `doc-impact --fail-on-broken` on a change that removes a definition in a dot
+  directory which a doc names.
 
 ## 0.3.0rc11 - 2026-12-25
 
