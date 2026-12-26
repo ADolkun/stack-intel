@@ -616,7 +616,6 @@ def _refuse_incomplete(diagnostics: Sequence[Mapping[str, Any]]) -> int:
         + problems.incomplete_banner(diagnostics),
         file=sys.stderr,
     )
-    for diagnostic in diagnostics:
-        fix = f" Fix: {diagnostic['fix']}" if diagnostic.get("fix") else ""
-        print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}{fix}"), file=sys.stderr)
+    for row in problems.diagnostic_rows(diagnostics):
+        print(printable(row), file=sys.stderr)
     return 2

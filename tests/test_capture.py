@@ -267,6 +267,30 @@ def test_check_exits_2_when_the_app_cannot_be_run(repo: Path) -> None:
     assert "no such file" in err
 
 
+@pytest.mark.parametrize(
+    ("app", "extra", "named"),
+    [("pkg.main:create_app()", None, ["create_app()", "Fix: "]), ("pkg.main:app", "def (\n", ["pkg/broken.py"])],
+    ids=["factory", "unparsable"],
+)
+def test_an_incomplete_analysis_names_each_cause(repo: Path, app: str, extra: str | None, named: list[str]) -> None:
+    config = repo / ".stack-intel" / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace("pkg.main:app", app), encoding="utf-8")
+    # Never run: the analysis refuses first.
+    write(repo / "backend" / ".venv" / "bin" / "python", "")
+    if extra is not None:
+        write(repo / "backend" / "pkg" / "broken.py", extra)
+    test_verify.git(repo, "add", "-A")
+    code, _, err = run_capture(repo)
+    outcome = verify.run_check(
+        verify.Check("library-capture", verify.check_library_capture, ("backend.capture",)),
+        verify.Subject(AnalysisRuntime(repo, ConfigFile.locate(repo), [])),
+    )
+    assert (code, outcome.status) == (2, "error")
+    for text in named:
+        assert text in err
+        assert text in outcome.detail
+
+
 PASS_THROUGH = """
 
 def passthrough(dep=None):

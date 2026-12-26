@@ -61,7 +61,7 @@ from stack_intel.config import LOCK_FIX, BackendConfig, CaptureConfig
 from stack_intel.file_reads import read_regular_text
 from stack_intel.library_capture import CaptureFormatError, LibraryCapture
 from stack_intel.library_view import LibraryView
-from stack_intel.terminal import printable
+from stack_intel.terminal import printable, printable_lines
 
 if TYPE_CHECKING:
     from stack_intel.analysis_runtime import RouteInputs
@@ -126,7 +126,8 @@ def _analyze(
     )
     di = di_map.build_di(model)
     if di["diagnostics"]:
-        raise CaptureError(problems.incomplete_banner(di["diagnostics"]))
+        rows = problems.diagnostic_rows(di["diagnostics"])
+        raise CaptureError("\n".join([problems.incomplete_banner(di["diagnostics"]), *rows]))
     return model, di
 
 
@@ -726,7 +727,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         path = repo_root / capture_config.file
         different = compare(path, capture, repo_root) if args.check else []
     except (CaptureError, runner.OracleRunError) as exc:
-        print(printable(f"capture: {exc}"), file=sys.stderr)
+        print(printable_lines(f"capture: {exc}".split("\n")), file=sys.stderr)
         return 2
     for note in notes:
         print(printable(f"capture: not captured, {note}"), file=sys.stderr)

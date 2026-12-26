@@ -575,6 +575,17 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
     return f"⚠ INCOMPLETE — {', '.join(parts) or 'no diagnostics recorded'}; {tail}."
 
 
+def diagnostic_rows(diagnostics: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One indented line per diagnostic, naming its file, with its fix when it has one."""
+    rows = []
+    for row in diagnostics:
+        file, message = row.get("file"), str(row.get("message"))
+        where = f"{file}: " if file and str(file) not in message else ""
+        fix = f" Fix: {row['fix']}" if row.get("fix") else ""
+        rows.append(f"  [{row['kind']}] {where}{message}{fix}")
+    return rows
+
+
 def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None = None) -> str:
     """Multi-line banner for non-fatal limitations, one `printable` bullet per entry.
 
