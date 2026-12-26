@@ -1149,12 +1149,16 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
             unfinished = hook_calls.Found(unchecked="the comparison did not finish")
             calls, unsaid = _calls_block(config, session, start, unfinished)
             # The first cut leaves a reading behind for the next Stop to find. After a second of the same
-            # changes, the next would only wait out the limit again.
+            # changes, the next would only wait out the limit again, unless the reader was still at it.
             cut = session.events("stop_cut")
-            done_at_cut = "stop_digest" if cut and cut[-1] == digest else "stop_cut"
-            _keep_if_cut(session, _joined(docs, calls), [(done_at_cut, digest), *records, *unsaid])
+            again = bool(cut) and cut[-1] == digest
+            said_cut = _joined(docs, calls)
+            done_at_cut = "stop_digest" if again and reading is None else "stop_cut"
+            _keep_if_cut(session, said_cut, [(done_at_cut, digest), *records, *unsaid])
             if reading is not None:
                 reading.wait()
+                if again:
+                    _keep_if_cut(session, said_cut, [("stop_digest", digest), *records, *unsaid])
             with _scratch(session):
                 found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)

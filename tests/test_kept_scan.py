@@ -70,6 +70,12 @@ def _link(repo: Path, target: str) -> None:
     link.symlink_to(target, target_is_directory=True)
 
 
+@pytest.fixture(autouse=True)
+def _asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Threads that enter `nobody_asked` together leave the flag as the last one out found it.
+    monkeypatch.setattr(reading_turns, "_unasked", False)
+
+
 @pytest.fixture
 def typescript_toolchain(kept_toolchain: ts_bridge.Toolchain) -> ts_bridge.Toolchain:
     return kept_toolchain
@@ -258,23 +264,19 @@ def test_a_row_that_names_its_checkout_is_told_apart(row: dict[str, str], root: 
     assert kept_scan._names(row, {Path(root)}) is named
 
 
-def _places(repo: Path) -> Path:
-    places = ts_bridge.repo_cache_dir(repo, "places", {})
-    assert places is not None
-    return places
-
-
 @contextlib.contextmanager
-def _every_place_taken(repo: Path) -> Generator[None]:
+def _every_place_taken() -> Generator[None]:
     with contextlib.ExitStack() as held:
         for number in range(reading_turns.AT_ONCE):
-            held.enter_context(setup.exclusive(_places(repo) / f"reading-place-{number}.lock", wait=False))
+            held.enter_context(
+                setup.exclusive(ts_bridge.cache_dir({}) / "places" / f"reading-place-{number}.lock", wait=False)
+            )
         yield
 
 
 def test_a_command_does_not_wait_for_a_place(repo: Path, typescript_toolchain: ts_bridge.Toolchain) -> None:
     helper = Helper()
-    with _every_place_taken(repo):
+    with _every_place_taken():
         _scan(repo, typescript_toolchain, helper)
 
     assert helper.runs == 1
@@ -288,7 +290,7 @@ def test_a_reading_nobody_asked_for_waits_for_a_place(repo: Path, typescript_too
             _scan(repo, typescript_toolchain, helper)
 
     waiter = threading.Thread(target=unasked)
-    with _every_place_taken(repo):
+    with _every_place_taken():
         waiter.start()
         waiter.join(1)
         assert helper.runs == 0
@@ -308,7 +310,7 @@ def test_a_reading_nobody_asked_for_takes_the_one_another_made_while_it_waited(
             found.append(_scan(repo, typescript_toolchain, helper))
 
     waiter = threading.Thread(target=unasked)
-    with _every_place_taken(repo):
+    with _every_place_taken():
         waiter.start()
         waiter.join(0.5)
         # This thread stands for a command in another process, which shares no flag with the waiter.
@@ -351,3 +353,30 @@ def test_no_more_readings_nobody_asked_for_run_at_once_than_there_are_places(
 
     assert helper.runs == len(copies)
     assert max(most) == reading_turns.AT_ONCE
+
+
+def test_a_reader_whose_files_changed_while_it_waited_reads_nothing(
+    repo: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    helper = Helper()
+    ended: list[bool] = []
+
+    def reader() -> None:
+        frontend = load_config(repo).require_frontend()
+        with reading_turns.nobody_asked():
+            try:
+                route_map.scan_frontend(
+                    repo, frontend, typescript_toolchain, run_helper=helper, store=fact_store.shared(repo), wait=False
+                )
+            except BlockingIOError:
+                ended.append(True)
+
+    listed = next(rel for rel in TREE if rel.endswith(".ts"))
+    waiter = threading.Thread(target=reader)
+    with _every_place_taken():
+        waiter.start()
+        waiter.join(1)
+        _put(repo, listed, (repo / listed).read_text(encoding="utf-8") + "export const edited = 1;\n")
+    waiter.join(60)
+
+    assert (ended, helper.runs) == ([True], 0)

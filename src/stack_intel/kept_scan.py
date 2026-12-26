@@ -50,7 +50,8 @@ def kept(
     or without ``wait``, ``BlockingIOError``.
     """
     sources = {file.rel: code_paths.file_digest(file.path) for file in files}
-    places = ts_bridge.repo_cache_dir(repo_root, "places") or ts_bridge.repo_cache_dir(repo_root, "places", {})
+    # One set for the user, whichever cache this process was given.
+    places = ts_bridge.cache_dir({}) / "places"
     # Another TypeScript than the pinned one is not told apart by its version.
     if not toolchain.pinned or None in sources.values():
         with reading_turns.turn(None, places, _never):
@@ -66,6 +67,9 @@ def kept(
     with reading_turns.turn(state, places, lambda: _load(store, key, repo_root), wait=wait) as made:
         if made is not None or (made := _load(store, key, repo_root)) is not None:
             return made
+        # What a reader reads is only to be kept, and cannot be once a file changed while it waited.
+        if not wait and any(code_paths.file_digest(file.path) != sources[file.rel] for file in files):
+            raise BlockingIOError
         scan, response = read()
         if response is not None and isinstance(scan, FrontendScan):
             _keep(store, key, repo_root, scan, response, sources)
