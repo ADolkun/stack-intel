@@ -42,7 +42,7 @@ the signature.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 
@@ -1078,9 +1078,9 @@ class DependencyResolver:
         return f"{target.qualname} is not a function or class"
 
     def _check_branches(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
-        """Report a definition that another branch of an ``if`` gives other dependencies: which one the app
-        reads depends on the condition. A route's decorator registers the function under it, so that is not in
-        doubt.
+        """Report a definition that another branch of an ``if``, or the same function, gives other
+        dependencies: which one the app reads is not followed. A route's decorator registers the function under
+        it, so that is not in doubt.
         """
         index = self._module_index(module)
         if index is None or not self._checks_branches or node in self._twice_defined:
@@ -1103,6 +1103,28 @@ class DependencyResolver:
                 )
                 return
             child = parent
+        for found in self._namesakes(index, node):
+            if self._lists(module, found) != self._lists(module, node):
+                self._twice_defined.add(node)
+                self._limit(
+                    "unresolved_dependency",
+                    module,
+                    node.lineno,
+                    f"{node.name} is also defined on line {found.lineno} of the same function, so which "
+                    "definition the app reads is not known",
+                )
+                return
+
+    def _namesakes(
+        self, index: _ModuleIndex, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+    ) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
+        """The other definitions of ``node``'s name in the function that defines it."""
+        scope = next(iter(self._scopes(index, node)), None)
+        if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+            return
+        for stmt in self._block_statements(scope.body):
+            if isinstance(stmt, _DEFINITIONS) and stmt is not node and stmt.name == node.name:
+                yield stmt
 
     def _lists(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> list[str]:
         """What a definition would list, read apart so that nothing it reports or registers is kept."""

@@ -21,6 +21,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- A function that defines two inner functions of one name with different dependencies, such as a dependency factory with one on each path, reports a limitation naming both lines. The first one's dependencies were listed and nothing said so ([#435](https://github.com/ADolkun/stack-intel/issues/435)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

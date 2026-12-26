@@ -1778,6 +1778,32 @@ def test_a_definition_in_each_branch_of_an_if_is_reported(
     assert [p[0] for p in a.problems()] == (["unresolved_dependency"] if reported else [])
 
 
+_INNER = "    def h(db=Depends(get_db)):\n        pass\n"
+_INNER_OTHER = "    def h(user=Depends(get_user)):\n        pass\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        pytest.param(
+            "    if admin:\n" + textwrap.indent(_INNER_OTHER + "    return h\n", "    ") + _INNER + "    return h\n",
+            9,
+            id="each returned on its own path",
+        ),
+        pytest.param(_INNER_OTHER + _INNER + "    return h\n", 8, id="redefined"),
+        pytest.param(_INNER + _INNER + "    return h\n", None, id="with the same parameters"),
+    ],
+)
+def test_two_inner_functions_of_one_name_are_reported(
+    analyze: Callable[[Mapping[str, str]], Analysis], body: str, line: int | None
+) -> None:
+    head = "from fastapi import Depends\n" + _TWICE
+    a = analyze({"pkg/a.py": head + "def make(admin):\n" + body + "def f(k=Depends(make(False))):\n    pass\n"})
+    (use,) = a.params("pkg.a", "f")
+    a.resolver.sub_deps(use.target)
+    assert [(p[0], p[2]) for p in a.problems()] == ([] if line is None else [("unresolved_dependency", line)])
+
+
 def test_a_route_decorated_in_each_branch_is_not_in_doubt(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     source = (
         "from fastapi import Depends\n"
