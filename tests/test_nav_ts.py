@@ -809,7 +809,7 @@ def test_an_at_where_the_name_is_not_written_starts_no_helper(
         assert nowhere.status == "not_found"
         assert nowhere.detail == f"`list` is not written on {place}"
     # Written there, and in a kind of file no engine reads.
-    assert ask("list", at="web/src/widget.vue:3").status == "not_proven"
+    assert "is a kind of file the engine does not read" in ask("list", at="web/src/widget.vue:3").detail
     assert requests == []
 
 
@@ -959,8 +959,11 @@ def test_a_line_of_a_file_the_engine_does_not_read_is_not_called_unwritten(
     ask = asker(root)
     answer = ask("bad", at=f"{name}:2")
     assert (answer.status, answer.detail) == (
-        "not_proven",
-        f"{name} is a kind of file the engine does not read, so nothing in it is proven",
+        "not_found",
+        (
+            f"`bad` on {name}:2 is not searched: {name} is a kind of file the engine does not read; "
+            "give at= a line of a Python or TypeScript file"
+        ),
     )
     assert ask("bad", at=f"{name}:4").detail == f"`bad` is not written on {name}:4"
 

@@ -155,15 +155,11 @@ UNPROVABLE: Mapping[nav.Reason, tuple[str, str]] = {
 }
 
 
-def _why_unproven(rel: str, reason: nav.Reason) -> tuple[str, str]:
+def unprovable(rel: str, reason: nav.Reason) -> EngineProblem:
+    is_, fix = UNPROVABLE[reason]
     # A Python file may be UTF-8 and declare another encoding.
     if reason == "encoding" and not rel.endswith(TS_SUFFIXES):
-        return "is not in UTF-8, or declares another encoding", "save it as UTF-8 with no coding line"
-    return UNPROVABLE[reason]
-
-
-def unprovable(rel: str, reason: nav.Reason) -> EngineProblem:
-    is_, fix = _why_unproven(rel, reason)
+        is_, fix = "is not in UTF-8, or declares another encoding", "save it as UTF-8 with no coding line"
     return EngineProblem("engine_failed", f"{rel} {is_}, so nothing in it is proven", fix)
 
 
@@ -752,11 +748,10 @@ def unsearched(
     """
     rel, line = PurePosixPath(at[0]).as_posix().removeprefix("./"), at[1]
     suffix = PurePosixPath(rel).suffix
-    # A file without a suffix may be a Python script.
-    if not suffix or rel not in visible:
-        return None
     language = "backend" if suffix in SOURCE_SUFFIXES else "frontend" if suffix in TS_SUFFIXES else None
-    if language is not None and searched in (language, "both"):
+    if not suffix and _is_script(rel, root / rel):
+        language = "backend"
+    if rel in visible and language is not None and searched in (language, "both"):
         return None
     leaf = nav.split_name(name)[1]
     try:
@@ -765,21 +760,15 @@ def unsearched(
         return None
     if not (0 < line <= len(lines) and re.search(rf"(?<![\w$]){re.escape(leaf)}(?![\w$])", lines[line - 1])):
         return None
-    if language is not None:
-        only = "Python" if searched == "backend" else "TypeScript"
-        detail = f"`{leaf}` on {rel}:{line} is not searched: only the {only} side is asked"
-        return nav.NavAnswer(name=name, view=view, status="not_found", detail=detail)
-    return nav.failure(
-        name,
-        view,
-        "engine_failed",
-        f"{rel} is a kind of file the engine does not read, so nothing in it is proven",
-        "give at= a line of a Python or TypeScript file",
-        target=None,
-        engine="",
-        identifiers=(),
-        strings=(),
-        comments=0,
+    if rel not in visible:
+        why = f"git does not list {rel}"
+    elif language is None:
+        why = f"{rel} is a kind of file the engine does not read; give at= a line of a Python or TypeScript file"
+    else:
+        why = f"only the {'Python' if searched == 'backend' else 'TypeScript'} side is asked"
+    # `not_found`, since a failure's answer counts the sites, and none was looked for.
+    return nav.NavAnswer(
+        name=name, view=view, status="not_found", detail=f"`{leaf}` on {rel}:{line} is not searched: {why}"
     )
 
 
@@ -1069,15 +1058,11 @@ def _prove(
     if at_target not in listed:
         held = scans.get(target.file)
         if held is not None and target.line in held.import_lines:
-            for candidate in candidates:
-                found = scans.get(candidate.file)
-                if found is not None and found.unchecked == "encoding":
-                    is_, fix = _why_unproven(candidate.file, "encoding")
-                    detail = (
-                        f"ty reads no definition of `{leaf}` past the import on {target.file}:{target.line}; "
-                        f"{candidate.file} {is_}, and ty does not read it"
-                    )
-                    raise EngineProblem("engine_failed", detail, fix)
+            detail = (
+                f"ty reads no definition of `{leaf}` past the import on {target.file}:{target.line}: what it names "
+                "may be missing, or a file ty does not read, such as one that is not in UTF-8"
+            )
+            raise EngineProblem("engine_failed", detail, "ask with at= on the line of the definition")
         raise EngineProblem(
             "engine_failed", f"ty's references of `{leaf}` lack its definition at {target.file}:{target.line}"
         )

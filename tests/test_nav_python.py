@@ -1463,9 +1463,7 @@ def test_a_definition_in_a_file_that_is_not_utf8_says_so(
         assert (answer.status, answer.detail) == ("not_found", "`thing` is not written on shop/latin.py:4")
     elif at == "shop/use.py:2":
         assert answer.status == "not_proven"
-        assert answer.detail == (
-            f"ty reads no definition of `thing` past the import on shop/use.py:1; {why}, and ty does not read it"
-        )
+        assert answer.detail.startswith("ty reads no definition of `thing` past the import on shop/use.py:1: ")
     else:
         assert (answer.status, answer.detail) == ("not_proven", f"{why}, so nothing in it is proven")
 
@@ -1525,25 +1523,45 @@ def test_a_definition_behind_a_link_says_so(tmp_path: Path, monkeypatch: pytest.
 
 @pytest.mark.os_dependent
 @pytest.mark.parametrize(
-    ("at", "side", "detail"),
+    ("at", "side", "why"),
     [
-        ("page.html:1", "both", "page.html is a kind of file the engine does not read, so nothing in it is proven"),
-        ("nb.ipynb:1", "backend", "nb.ipynb is a kind of file the engine does not read, so nothing in it is proven"),
-        ("doc.md:1", "both", "doc.md is a kind of file the engine does not read, so nothing in it is proven"),
-        ("c.ts:1", "backend", "`thing` on c.ts:1 is not searched: only the Python side is asked"),
-        ("doc.md:2", "both", "`thing` is not written on doc.md:2"),
+        ("page.html:1", "both", "page.html is a kind of file the engine does not read"),
+        ("nb.ipynb:1", "backend", "nb.ipynb is a kind of file the engine does not read"),
+        ("doc.md:1", "both", "doc.md is a kind of file the engine does not read"),
+        ("Makefile:2", "both", "Makefile is a kind of file the engine does not read"),
+        ("tool:2", "frontend", "only the TypeScript side is asked"),
+        ("c.ts:1", "backend", "only the Python side is asked"),
+        ("generated.py:1", "both", "git does not list generated.py"),
     ],
-    ids=["html-without-frontend", "notebook", "markdown", "the-other-side", "not-written"],
+    ids=["html-without-frontend", "notebook", "markdown", "no-suffix", "a-script", "the-other-side", "ignored"],
 )
 def test_a_place_the_search_does_not_read_is_not_called_unwritten(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, side: str, detail: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, side: str, why: str
 ) -> None:
     hermetic_git(monkeypatch, tmp_path / "home")
     files: dict[str, str | bytes] = _LATIN | {
         "page.html": "<script>thing()</script>\n",
         "nb.ipynb": '{"cells": [{"source": ["thing()"]}]}\n',
         "doc.md": "call thing\nnothing else\n",
+        "Makefile": "run:\n\tthing\n",
+        "tool": "#!/usr/bin/env python\nthing()\n",
         "c.ts": "thing();\n",
+        ".gitignore": "generated.py\n",
+        "generated.py": "thing()\n",
     }
-    answer = asker(nav_fixture.build(tmp_path / "repo", files).resolve())("thing", at=at, side=side)
-    assert answer.detail == detail
+    if side == "frontend":
+        files[".stack-intel/config.toml"] = '[frontend]\nroot = "."\n'
+    ask = asker(nav_fixture.build(tmp_path / "repo", files).resolve())
+    answer = ask("thing", at=at, side=side)
+    assert answer.status == "not_found"
+    assert answer.detail.startswith(f"`thing` on {at} is not searched: {why}")
+    assert "sites spell" not in text_of(answer)
+
+
+@pytest.mark.os_dependent
+def test_a_line_without_the_name_is_called_unwritten_in_any_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    ask = asker(nav_fixture.build(tmp_path / "repo", _LATIN | {"doc.md": "call thing\nno name\n"}).resolve())
+    assert ask("thing", at="doc.md:2").detail == "`thing` is not written on doc.md:2"
