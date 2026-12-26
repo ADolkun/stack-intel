@@ -755,9 +755,7 @@ def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange]) -> 
     return digest.hexdigest()
 
 
-def _analyze(
-    root: Path, config: Config, start: Start, changes: Sequence[FileChange], *, broken_only: bool
-) -> ImpactReport:
+def _analyze(root: Path, config: Config, start: Start, changes: Sequence[FileChange]) -> ImpactReport:
     from stack_intel import doc_impact
 
     head = doc_impact.RuntimeHead(root, None)
@@ -769,7 +767,7 @@ def _analyze(
         "HEAD",
         head,
         changes=changes,
-        broken_only=broken_only,
+        broken_only=True,
         base_commit=start.commit,
         focus=True,
     )
@@ -804,9 +802,10 @@ def _finding(impact: Impact) -> str:
     return printable(f"- {impact.doc}:{impact.line}: {text} ({impact.cause}). Fix: {fix}")
 
 
-def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, command: str) -> str:
+def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, command: str) -> tuple[str, int]:
     """``head`` and the leading ``lines`` within ``max_lines`` lines and ``max_chars`` characters,
-    with a line that gives the count left out and the ``command`` that lists them, when some are.
+    with a line that gives the count left out and the ``command`` that lists them, when some are;
+    and how many of ``lines`` it holds.
     """
 
     def more(count: int) -> str:
@@ -822,7 +821,7 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, comman
         shown.append(line)
     left = len(lines) - len(shown)
     text = "\n".join([head, *shown, *([more(left)] if left else [])])
-    return text[:max_chars]
+    return text[:max_chars], len(shown)
 
 
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
@@ -859,7 +858,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         edited = [change for change in changes or () if rel in change.paths]
         if not edited:
             return None
-        report = _analyze(session.root, config, start, edited, broken_only=True)
+        report = _analyze(session.root, config, start, edited)
     impacts = sorted(_in_scope(report.impacts, start), key=lambda i: (i.doc, i.line))
     reported = {key for value in session.events("reported") if isinstance(value, list) for key in value}
     new = [(impact, key) for impact, key in zip(impacts, _occurrence_keys(impacts), strict=True) if key not in reported]
@@ -868,7 +867,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     session.defer("reported", sorted(key for _, key in new))
     count = len(new)
     head = printable(f"stack-intel: this edit of {rel} broke {count} doc reference{'s' if count != 1 else ''}:")
-    text = _fit(
+    text, _ = _fit(
         head, [_finding(impact) for impact, _ in new], POST_EDIT_FINDINGS + 1, POST_EDIT_CHARS, _doc_impact(config)
     )
     if copilot:
@@ -906,20 +905,24 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         if (done and done[-1] == digest) or (pending and pending[-1] == digest and digest not in analyzed):
             return None
         session.append("stop_pending", digest)
-        report = _analyze(session.root, config, start, changes, broken_only=False) if changes else None
+        report = _analyze(session.root, config, start, changes) if changes else None
     session.append("stop_analyzed", digest)
     session.defer("stop_digest", digest)
-    if report is None:
-        return None
-    broken = [impact for impact in _in_scope(report.impacts, start) if impact.cls == "broken"]
-    broken.sort(key=lambda i: (i.doc, i.line))
-    told = {key for value in session.events("blocked") if isinstance(value, list) for key in value}
-    new = [(impact, key) for impact, key in zip(broken, _occurrence_keys(broken), strict=True) if key not in told]
+    broken = sorted(_in_scope(report.impacts if report else (), start), key=lambda i: (i.doc, i.line))
+    keys = _occurrence_keys(broken)
+    blocked = session.events("blocked")
+    told = set(blocked[-1]) if blocked and isinstance(blocked[-1], list) else set[str]()
+    # A finding this Stop no longer finds is forgotten, so it is told again if it breaks again.
+    still = told.intersection(keys)
+    new = [(impact, key) for impact, key in zip(broken, keys, strict=True) if key not in told]
     if not new:
+        session.defer("blocked", sorted(still))
         return None
-    session.defer("blocked", sorted(key for _, key in new))
     command = _doc_impact(config, start.head or "HEAD")
-    return {"decision": "block", "reason": _block_reason([impact for impact, _ in new], command)}
+    reason, shown = _block_reason([impact for impact, _ in new], command)
+    # Only what the reason names is told: the rest comes at a later Stop.
+    session.defer("blocked", sorted(still.union(key for _, key in new[: max(shown, 1)])))
+    return {"decision": "block", "reason": reason}
 
 
 def _launcher(config: Config) -> str:
@@ -933,7 +936,7 @@ def _doc_impact(config: Config, since: str | None = None) -> str:
     return f"{_launcher(config)} doc-impact" + (f" --base {since[:12]}" if since is not None else "")
 
 
-def _block_reason(broken: Sequence[Impact], command: str) -> str:
+def _block_reason(broken: Sequence[Impact], command: str) -> tuple[str, int]:
     head = (
         f"stack-intel: the changes of this session broke {len(broken)} doc reference"
         f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"

@@ -215,7 +215,7 @@ def test_a_code_edit_that_cannot_break_a_route_reads_no_routes(repo: Path, monke
     assert "render_page" in text
     assert reads == []
     stop(repo)
-    assert len(reads) == 1
+    assert reads == []
 
 
 @pytest.mark.parametrize(
@@ -419,6 +419,35 @@ def test_a_finding_is_blocked_once_and_a_later_one_comes_alone(repo: Path) -> No
     assert "render_page" not in later["reason"]
 
 
+def test_findings_a_block_had_no_room_for_come_at_the_next_stop(repo: Path) -> None:
+    names = [f"render_{n}" for n in range(10)]
+    _put(repo, "backend/svc/pages.py", "".join(f"def {name}():\n    return 1\n\n\n" for name in names))
+    _put(repo, "docs/pages.md", "# Pages\n\n" + "".join(f"`{name}()` draws one.\n\n" for name in names))
+    _commit(repo)
+    start(repo)
+    _put(repo, "backend/svc/pages.py", "")
+    first = stop(repo)
+    assert first is not None
+    told = {name for name in names if name in first["reason"]}
+    assert 0 < len(told) < len(names)
+    _put(repo, "docs/other.md", "# Other\n\nAn unrelated edit.\n")
+    second = stop(repo, active=True)
+    assert second is not None
+    assert {name for name in names if name in second["reason"]} == set(names) - told
+
+
+def test_a_finding_fixed_and_then_broken_again_is_told_again(repo: Path) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    assert stop(repo) is not None
+    _put(repo, "backend/svc/models.py", MODELS)
+    assert stop(repo) is None
+    _remove_render_page(repo)
+    again = stop(repo)
+    assert again is not None
+    assert "render_page" in again["reason"]
+
+
 def test_a_changed_signature_says_nothing(repo: Path) -> None:
     start(repo)
     _put(
@@ -443,7 +472,8 @@ def test_a_launcher_with_braces_keeps_the_hooks_speaking(repo: Path) -> None:
 
 def test_the_more_line_names_the_command_as_given() -> None:
     lines = [f"- line {n}" for n in range(5)]
-    text = hooks._fit("head", lines, 3, 1_000, "${X:-stack-intel} doc-impact")
+    text, shown = hooks._fit("head", lines, 3, 1_000, "${X:-stack-intel} doc-impact")
+    assert shown == 1
     assert text.splitlines()[-1] == "- … 4 more: `${X:-stack-intel} doc-impact` lists them"
 
 
