@@ -949,6 +949,20 @@ def test_a_line_written_in_a_utf_16_file_is_not_called_unwritten(fresh: Callable
     assert (answer.status, answer.detail) == ("not_proven", "src/bad.ts is not in UTF-8, so nothing in it is proven")
 
 
+@pytest.mark.parametrize("name", ["src/App.vue", "src/page.html"])
+def test_a_line_of_a_file_the_engine_does_not_read_is_not_called_unwritten(
+    fresh: Callable[..., Path], name: str
+) -> None:
+    root = fresh({name: "<script>\nfunction bad() {}\nbad();\n</script>\n"})
+    ask = asker(root)
+    answer = ask("bad", at=f"{name}:2")
+    assert (answer.status, answer.detail) == (
+        "not_proven",
+        f"{name} is a kind of file the engine does not read, so nothing in it is proven",
+    )
+    assert ask("bad", at=f"{name}:4").detail == f"`bad` is not written on {name}:4"
+
+
 @pytest.mark.os_dependent
 def test_a_definition_asked_for_through_a_link_says_why(fresh: Callable[..., Path]) -> None:
     root = fresh({"src/bad.ts": _BAD})

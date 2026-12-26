@@ -2131,7 +2131,10 @@ class AnalysisRuntime:
                 index = self._symbol_index(config)
                 visible = self._repo_files("symbol_refs").files
                 frontend = config.frontend
-                at_typescript = place is not None and place[0].endswith(code_paths.TS_SUFFIXES)
+                # A file of a kind the engine does not read is the TypeScript scan's to list.
+                at_typescript = place is not None and place[0].endswith(
+                    (*code_paths.TS_SUFFIXES, *nav_ts.UNREAD_SUFFIXES)
+                )
                 wants_typescript = searched == "frontend" or at_typescript
                 with self._step("symbol_refs", STEP_RESOLVE_SYMBOL):
                     if searched != "frontend":

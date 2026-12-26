@@ -148,6 +148,20 @@ def engine_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in ENVIRONMENT_VARIABLES}
 
 
+# Why a definition's own file proves nothing, and what to do about it.
+UNPROVABLE: Mapping[nav.Reason, tuple[str, str]] = {
+    "encoding": ("is not in UTF-8", "save it as UTF-8"),
+    "symlink": ("is a symbolic link", "check the sites below by hand"),
+    "syntax_error": ("has a syntax error", "fix the syntax error"),
+    "unsupported_file": ("is a kind of file the engine does not read", "check the sites below by hand"),
+}
+
+
+def unprovable(rel: str, reason: nav.Reason) -> EngineProblem:
+    is_, fix = UNPROVABLE[reason]
+    return EngineProblem("engine_failed", f"{rel} {is_}, so nothing in it is proven", fix)
+
+
 @dataclass
 class _FileScan:
     r"""Where one file spells the name. ``lines`` and every position count lines as LSP does (ended
@@ -706,12 +720,10 @@ def _group(scans: Mapping[str, _FileScan], leaf: str, file: str, line: int) -> d
 
 def _target(candidate: nav.Candidate, leaf: str, scans: Mapping[str, _FileScan]) -> nav.Target:
     scanned = scans.get(candidate.file)
+    if scanned is not None and scanned.unchecked in UNPROVABLE:
+        raise unprovable(candidate.file, scanned.unchecked)
     column = next(
-        (
-            column
-            for line, column in (scanned.identifiers if scanned and scanned.unchecked is None else ())
-            if line == candidate.line
-        ),
+        (column for line, column in (scanned.identifiers if scanned else ()) if line == candidate.line),
         None,
     )
     if column is None:
@@ -829,6 +841,12 @@ def navigate(
                 and any(p[0] == line for p in in_file.identifiers)
             ):
                 return not_found(f"`{leaf}` on {rel}:{line} is not checked", (rel, line))
+            if (
+                in_file is not None
+                and in_file.unchecked in UNPROVABLE
+                and any(p[0] == line for p in in_file.identifiers)
+            ):
+                return failed(unprovable(rel, in_file.unchecked))
             if not on_line:
                 return not_found(f"`{leaf}` is not written on {rel}:{line}", (rel, line))
             use = (rel, on_line[0])
@@ -935,6 +953,8 @@ def _target_at_use(
     if module:
         return not_found(f"`{leaf}` on {rel}:{position[0]} is the module {file}, not a name defined in a file")
     scanned = scans.get(file)
+    if scanned is not None and scanned.unchecked in UNPROVABLE and (line, column) in scanned.identifiers:
+        raise unprovable(file, scanned.unchecked)
     if scanned is None or scanned.unchecked is not None or (line, column) not in scanned.identifiers:
         return not_found(f"`{leaf}` on {rel}:{position[0]} is defined at {file}:{line} under another name")
     for candidate in candidates:

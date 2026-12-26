@@ -1442,3 +1442,37 @@ def test_an_import_under_another_name_is_read_in_every_layout(source: str) -> No
     line, column = next((number, text.index("name")) for number, text in enumerate(lines, 1) if "name" in text)
     scanned = nav_python._FileScan(lines, import_lines={line})
     assert nav_python._other_names({"m.py": scanned}, "name", [("m.py", (line, column))]) == ("other",)
+
+
+_LATIN: dict[str, str | bytes] = {
+    "shop/__init__.py": "",
+    "shop/latin.py": b"# -*- coding: latin-1 -*-\n# \xe9\ndef thing():\n    pass\n",
+    "shop/use.py": "from shop.latin import thing\nthing()\n",
+}
+
+
+@pytest.mark.parametrize("at", [None, "shop/latin.py:3", "shop/latin.py:4"])
+def test_a_definition_in_a_file_that_is_not_utf8_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str | None
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    answer = asker(nav_fixture.build(tmp_path / "repo", _LATIN).resolve())("thing", at=at)
+    if at == "shop/latin.py:4":
+        assert (answer.status, answer.detail) == ("not_found", "`thing` is not written on shop/latin.py:4")
+    else:
+        assert (answer.status, answer.detail) == (
+            "not_proven",
+            "shop/latin.py is not in UTF-8, so nothing in it is proven",
+        )
+
+
+def test_a_use_of_a_definition_in_a_file_with_a_syntax_error_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    files: dict[str, str | bytes] = _LATIN | {"shop/latin.py": "def thing():\n    pass\n\n\ndef (:\n"}
+    answer = asker(nav_fixture.build(tmp_path / "repo", files).resolve())("thing", at="shop/use.py:2")
+    assert (answer.status, answer.detail) == (
+        "not_proven",
+        "shop/latin.py has a syntax error, so nothing in it is proven",
+    )
