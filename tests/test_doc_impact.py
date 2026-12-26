@@ -311,6 +311,53 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+def test_a_changed_route_method_flags_no_doc_that_only_names_the_handler(repo: Path, run: Run) -> None:
+    _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
+    _put(repo, "docs/url.md", "`/api/printers/{id}/test`\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace("@app.post(", "@app.put("))
+    _, out, _ = run()
+    broken, changed = _lines(out)
+    assert broken.startswith("docs/api.md:3: broken: POST /api/printers/{id}/test (")
+    assert changed == (
+        "docs/url.md:1: changed: /api/printers/{id}/test (route method changed from POST to PUT in "
+        "backend/svc/main.py:7)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('{id}/test")', '{id}/test", status_code=201)'),
+        (
+            '@app.post("/api/printers/{id}/test")',
+            '@app.post("/api/printers/{id}/test")\n@app.put("/api/printers/{id}/test")',
+        ),
+    ],
+)
+def test_a_changed_route_decorator_is_not_called_a_signature_change(repo: Path, run: Run, old: str, new: str) -> None:
+    _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace(old, new))
+    _, out, _ = run()
+    (line,) = _lines(out)
+    assert line.startswith("docs/api.md:3: changed: POST /api/printers/{id}/test (route declaration changed in ")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("(id: int)", "(id: int, force: bool = False)"), ("def test_printer", "@traced\ndef test_printer")],
+)
+def test_a_handler_changed_beside_its_route_flags_its_name(repo: Path, run: Run, old: str, new: str) -> None:
+    _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace("@app.post(", "@app.put(").replace(old, new))
+    _, out, _ = run()
+    assert any(
+        line.startswith("docs/plan.md:1: changed: `test_printer` (signature changed in ") for line in _lines(out)
+    )
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")

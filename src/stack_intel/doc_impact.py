@@ -1245,10 +1245,38 @@ class _Classifier:
                 continue
             at = int(number)
             for definition in self.changed:
-                if definition.file == file and at in definition.header:
+                if definition.file != file or at not in definition.header:
+                    continue
+                where = f"{file}:{definition.line}"
+                before = self._before_route_change(definition)
+                if before is None:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
-                    return f"{word} changed in {file}:{definition.line}"
+                    return f"{word} changed in {where}"
+                if ref.kind == "route":
+                    return f"{_route_change(before.routes, definition.routes)} in {where}"
         return None
+
+    def _before_route_change(self, definition: Definition) -> Definition | None:
+        """The base definition, when only route decorators differ from it: a doc that names the function
+        states nothing that changed.
+        """
+        before, after = (
+            [d for d in side.get(definition.file, ()) if d.key == definition.key]
+            for side in (self.delta.base, self.delta.head)
+        )
+        if len(before) != 1 or len(after) != 1:
+            return None
+        same = before[0].undecorated == definition.undecorated
+        return before[0] if same and before[0].decorators != definition.decorators else None
+
+
+def _route_change(before: Sequence[tuple[str | None, str]], after: Sequence[tuple[str | None, str]]) -> str:
+    gone, new = set(before) - set(after), set(after) - set(before)
+    if len(gone) == len(new) == 1:
+        ((old_method, old_path),), ((new_method, new_path),) = gone, new
+        if old_path == new_path and old_method and new_method:
+            return f"route method changed from {old_method} to {new_method}"
+    return "route declaration changed"
 
 
 def _fits(mention: Sequence[str], fragment: Sequence[str], start: int, param: str) -> bool:
