@@ -408,6 +408,11 @@ def check_lines(
     lines += [f"  {line}" for line in findings[:FINDINGS_SHOWN]]
     if problems > FINDINGS_SHOWN:
         lines.append(f"  … and {problems - FINDINGS_SHOWN} more.")
+    if checked.records:
+        counted, how, *block = checked.records
+        if scratch:
+            how = how.replace(scratch, CONFIG_REL)
+        lines += item_lines(Item(printable(f"{counted} {how}"), block=tuple(block)), 2, "  ")
     incomplete = notes[: 1 + len(result.diagnostics)] if not result.complete else []
     limitations = notes[len(incomplete) :]
     lines += _notes_lines(incomplete, scratch)

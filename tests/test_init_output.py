@@ -187,6 +187,15 @@ def test_only_the_first_ten_findings_are_shown() -> None:
     assert lines[2:] == [f"  docs/a.md:{n}: broken link {n}" for n in range(1, 11)] + ["  … and 4 more."]
 
 
+def test_the_first_check_gives_the_records_rule_unwrapped_and_names_the_config() -> None:
+    block = ("[[docs.rules]]", 'paths = ["docs/a long folder name that would wrap/plans/**"]', 'checks = ["links"]')
+    records = ("10 of 14 findings are in records.", "Add at the end of /tmp/x/config.toml:", *block)
+    found = doc_check.Checked(checked(14).result, records=records)
+    lines = init_output.check_lines(found, proposed=True, verbose=False, scratch="/tmp/x/config.toml")
+    assert lines[-3:] == [f"    {line}" for line in block]
+    assert " ".join(line.strip() for line in lines[-5:-3]).endswith("Add at the end of .stack-intel/config.toml:")
+
+
 def test_an_incomplete_check_says_so_and_why() -> None:
     lines = init_output.check_lines(checked(2, complete=False), proposed=False, verbose=False)
     assert lines[1] == "Docs check: incomplete, 2 problems so far (3 docs, 2 agent files)"
