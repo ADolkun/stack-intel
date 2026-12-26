@@ -36,7 +36,6 @@ import argparse
 import json
 import posixpath
 import sys
-from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -47,7 +46,7 @@ from urllib.parse import unquote
 
 from stack_intel import git_history
 from stack_intel.agent_globs import path_glob
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_under
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_test_path, is_under
 from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
 from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE
@@ -384,9 +383,9 @@ def analyze(
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
         return ImpactReport(kind, scope.base)
-    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only=broken_only, focused=focus).run(
-        kind
-    )
+    report = _Analysis(
+        repo_root, config, scope, head, relevance, relevant, listed, broken_only=broken_only, focused=focus
+    ).run(kind)
     skipped = sum(1 for change in listed if change.unpaired)
     if not skipped:
         return report
@@ -437,6 +436,7 @@ class _Analysis:
         head: Head,
         relevance: Relevance,
         changes: list[FileChange],
+        listed: Sequence[FileChange],
         *,
         broken_only: bool = False,
         focused: bool = False,
@@ -447,6 +447,8 @@ class _Analysis:
         self.head = head
         self.relevance = relevance
         self.changes = changes
+        # Every changed path, the ones no doc can be touched by included.
+        self.listed = listed
         self.broken_only = broken_only
         self.focused = focused
         self.limitations: list[dict[str, Any]] = []
@@ -710,7 +712,6 @@ class _Classifier:
     _doc_lines: dict[str, list[str] | None] = field(init=False)
     _types: dict[str, str | None] = field(init=False)
     _routes: tuple[tuple[str, tuple[str, ...], str], ...] | None = field(init=False)
-    _base_unread: tuple[tuple[str, str], ...] = field(init=False)
 
     def __post_init__(self) -> None:
         self.gone = {}
@@ -724,7 +725,6 @@ class _Classifier:
         self._doc_lines = {}
         self._types = {}
         self._routes = None
-        self._base_unread = ()
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
             if change.status == "D":
@@ -939,23 +939,9 @@ class _Classifier:
         if not all(gap.partition(" ")[0] in ROUTER_REGISTRATIONS for gap in ref.unread):
             return None
         cause = self._removed_route(ref)
-        if cause is None or not cause.proof():
+        if cause is None or not cause.proof() or self._still_fits(ref):
             return None
-        head = Counter(
-            (str(gap.get("kind")), str(gap.get("message")))
-            for gap in self.result.report.route_limitations
-            if gap.get("kind") in ROUTER_REGISTRATIONS
-        )
-        if head - Counter(self._base_unread) or self._adds_a_handler() or self._still_fits(ref):
-            return None
-        return cause if self._registrations_untouched() else None
-
-    def _adds_a_handler(self) -> bool:
-        """A route handler the base did not have where it is now: a route may have moved to it."""
-        had = {(file, d.key) for file, definitions in self.delta.base.items() for d in definitions if d.routes}
-        return any(
-            d.routes and (file, d.key) not in had for file, definitions in self.delta.head.items() for d in definitions
-        )
+        return cause if self._edits_handlers_alone() else None
 
     def _still_fits(self, ref: Reference) -> bool:
         """Whether something the app serves now could answer the mention, by a parameter, a catch-all or a
@@ -982,34 +968,33 @@ class _Classifier:
                 continue
             if any(match(variant, row.segments) is not None for variant in variants):
                 return True
-        return methods_compatible(method, "GET") and any(
-            gap.get("static_files") is True and path.startswith(str(gap.get("prefix") or ""))
-            for gap in report.route_limitations
+        return method in (None, "GET", "HEAD") and any(
+            gap.get("static_files") is True for gap in report.route_limitations
         )
 
-    def _registrations_untouched(self) -> bool:
-        """Whether each file that holds an unread router registration differs from the base in its route
-        handlers alone: the gap's message does not say all a registration does.
+    def _edits_handlers_alone(self) -> bool:
+        """Whether the change edits one Python module, in its route handlers alone, and no dependency
+        file. A route can move, or an unread router start to serve it, through anything else.
         """
-        from stack_intel.doc_impact_facts import beside_handlers
-        from stack_intel.doc_resolvers import ROUTER_REGISTRATIONS
+        from stack_intel.doc_impact_facts import differ_beside_handlers
 
-        holding = {
-            gap.get("file") for gap in self.result.report.route_limitations if gap.get("kind") in ROUTER_REGISTRATIONS
-        }
-        root = self.analysis.repo_root
-        for change in self.analysis.changes:
-            if change.path not in holding:
-                continue
-            old = change.old_path or change.path
-            before = git_history.blob_contents(root, self._base, [old]).get(old)
-            try:
-                after = (root / change.path).read_bytes()
-            except OSError:
+        modules = []
+        for change in self.analysis.listed:
+            name = posixpath.basename(change.path)
+            if _is_dependency_file(name):
                 return False
-            if before is None or beside_handlers(before) is None or beside_handlers(before) != beside_handlers(after):
-                return False
-        return True
+            if name.endswith(PY_SUFFIXES) and not is_test_path(change.path):
+                modules.append(change)
+        if len(modules) != 1:
+            return False
+        (change,) = modules
+        old = change.old_path or change.path
+        before = git_history.blob_contents(self.analysis.repo_root, self._base, [old]).get(old)
+        try:
+            after = (self.analysis.repo_root / change.path).read_bytes()
+        except OSError:
+            return False
+        return before is not None and not differ_beside_handlers(before, after)
 
     def _vanished_path(self, ref: Reference) -> _Cause | None:
         if ref.kind not in ("path", "link") or not ref.broken or not ref.target:
@@ -1233,7 +1218,7 @@ class _Classifier:
         """The routes the app served at the base, as ``(method, segments, path)``, root catch-alls left out
         as the docs check leaves them out of its matching; empty with a limitation when they cannot be read.
         """
-        from stack_intel.doc_impact_facts import BaseRoutes, base_routes
+        from stack_intel.doc_impact_facts import base_routes
         from stack_intel.doc_rules import backend_route_segments, is_root_catch_all
 
         if self._routes is None:
@@ -1245,7 +1230,7 @@ class _Classifier:
                 else None
             )
             if found is None:
-                found = BaseRoutes()
+                found = ()
                 message = (
                     "the routes come from a captured table, which is not read at the base, so a failing route "
                     "mention is broken only as new text"
@@ -1255,8 +1240,7 @@ class _Classifier:
                 )
                 self.analysis.limitations.append(_note("base_routes_unavailable", message))
             prefixes = self.result.report.config.route_prefixes
-            self._base_unread = found.unread
-            rows = ((method, backend_route_segments(path), path) for method, path in found.routes)
+            rows = ((method, backend_route_segments(path), path) for method, path in found)
             self._routes = tuple(row for row in rows if not is_root_catch_all(row[1], prefixes))
         return self._routes
 
@@ -1343,6 +1327,14 @@ class _Classifier:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
                     return f"{word} changed in {file}:{definition.line}"
         return None
+
+
+def _is_dependency_file(name: str) -> bool:
+    return (
+        name == "pyproject.toml"
+        or name.endswith(".lock")
+        or (name.startswith("requirements") and name.endswith(".txt"))
+    )
 
 
 def _fits(mention: Sequence[str], fragment: Sequence[str], start: int, param: str) -> bool:

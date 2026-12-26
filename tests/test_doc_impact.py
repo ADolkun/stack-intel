@@ -361,7 +361,7 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
         pytest.param({"main": WIRED}, {"auth": RENAMED}, True, id="renamed"),
         pytest.param({"main": WIRED}, {"auth": GONE}, True, id="removed"),
         pytest.param({"main": CALLED}, {"auth": RENAMED}, True, id="opaque-call"),
-        pytest.param({"main": WIRED}, {"main": LOWER, "auth": RENAMED}, True, id="registration-moved-down"),
+        pytest.param({"main": WIRED}, {"main": LOWER, "auth": RENAMED}, False, id="two-modules-edited"),
         pytest.param(
             {"main": WIRED},
             {
@@ -444,6 +444,28 @@ VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = libra
             False,
             id="unread-router-built-differently",
         ),
+        pytest.param(
+            {"main": WIRED, "wiring": "FEATURES = [1]\n"},
+            {"wiring": "FEATURES = [1, 2]\n", "auth": GONE},
+            False,
+            id="settings-in-another-file",
+        ),
+        pytest.param(
+            {"main": INCLUDED},
+            {
+                "auth": GONE,
+                "tokens": 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/api/auth/reset")\n'
+                '\n\n@router.post("")\ndef reset():\n    return 1\n',
+            },
+            False,
+            id="moved-to-an-empty-path",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../pyproject": '[project]\nname = "x"\n'},
+            False,
+            id="dependency-file-changed",
+        ),
     ],
 )
 def test_a_removed_route_under_an_unread_router(
@@ -454,7 +476,7 @@ def test_a_removed_route_under_an_unread_router(
     _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
     _commit(repo)
     for name, text in head.items():
-        _put(repo, f"backend/svc/{name}.py", text)
+        _put(repo, f"backend/svc/{name}.py" if name[0] != "." else f"backend/{name[3:]}.toml", text)
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
 

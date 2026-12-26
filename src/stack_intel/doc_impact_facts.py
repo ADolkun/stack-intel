@@ -160,25 +160,34 @@ def _is_route_decorator(decorator: ast.expr) -> bool:
     return decorator.func.attr in _ROUTE_DECORATORS and (not path or path.startswith("/"))
 
 
-class _WithoutHandlers(ast.NodeTransformer):
+class _Without(ast.NodeTransformer):
+    def __init__(self, names: AbstractSet[str]) -> None:
+        self.names = names
+
     @override
     def visit(self, node: ast.AST) -> ast.AST | None:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
-            map(_is_route_decorator, node.decorator_list)
-        ):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in self.names:
             return None
         return self.generic_visit(node)
 
 
-def beside_handlers(data: bytes) -> str | None:
-    """A Python module without its route handlers, as a syntax dump: equal on both sides of a change that
-    touched only them. None when it does not parse.
+def differ_beside_handlers(before: bytes, after: bytes) -> bool:
+    """Whether two versions of a Python module differ in more than the functions that are route handlers
+    on either side. True when one does not parse.
     """
     try:
-        tree = ast.parse(data)
+        trees = ast.parse(before), ast.parse(after)
     except SyntaxError, ValueError, RecursionError:
-        return None
-    return ast.dump(_WithoutHandlers().generic_visit(tree))
+        return True
+    handlers = {
+        node.name
+        for tree in trees
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and any(map(_is_route_decorator, node.decorator_list))
+    }
+    old, new = (ast.dump(_Without(handlers).generic_visit(tree)) for tree in trees)
+    return old != new
 
 
 def _call_route(call: ast.Call) -> str | None:
@@ -865,26 +874,15 @@ def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
     return file
 
 
-@dataclass(frozen=True)
-class BaseRoutes:
-    """``routes``: the ``(method, path)`` of every route the app mounted; ``unread``: the ``(kind,
-    message)`` of each router registration it did not read.
-    """
-
-    routes: tuple[tuple[str, str], ...] = ()
-    unread: tuple[tuple[str, str], ...] = ()
-
-
 def base_routes(
     repo_root: Path, backend: BackendConfig, base: str, build_at: BuildAt | None = None
-) -> BaseRoutes | None:
-    """The routes the app mounted at ``base``: the backend package, its
+) -> tuple[tuple[str, str], ...] | None:
+    """The ``(method, path)`` of every route the app mounted at ``base``: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
     the fact store of ``repo_root``. None when the base cannot be read or analyzed.
     """
     from stack_intel import fact_store, router_graph
-    from stack_intel.doc_resolvers import ROUTER_REGISTRATIONS
 
     package_dir = posixpath.normpath(backend.source_dir)
     listed = git_history.tree_files(repo_root, base, [package_dir])
@@ -917,11 +915,4 @@ def base_routes(
                 )
         except Exception:  # noqa: BLE001 - the base routes only ever prove a break; without them nothing is proven
             return None
-    return BaseRoutes(
-        tuple((route.method, route.path) for route in model.routes),
-        tuple(
-            (problem.kind, problem.message)
-            for problem in (*model.limitations, *model.diagnostics)
-            if problem.kind in ROUTER_REGISTRATIONS
-        ),
-    )
+    return tuple((route.method, route.path) for route in model.routes)
