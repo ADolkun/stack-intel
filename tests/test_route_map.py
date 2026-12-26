@@ -15107,6 +15107,14 @@ _OWN_REQUESTS = {
         f"return retry(() => fetch({_ENV}, init));",
     ),
     "two-requests": ("", f"return fetch({_ENV}, init).catch(() => fetch({_ENV}, init));"),
+    "base-added-in-a-second-step": (
+        "",
+        "const url = `/api${path}`;\n  return fetch(`${process.env.API_URL}${url}`, init);",
+    ),
+    "base-added-by-a-helper": (
+        "const withHost = (u: string) => `${process.env.API_URL}${u}`;\n",
+        "return fetch(withHost(`/api${path}`), init);",
+    ),
     "helper-that-only-logs": ("function note(u: string) { console.log(u); }\n", f"note(path);\n  {_ENV_SENT}"),
     "without-a-base-too": ("", f"if (init?.signal) return fetch(`/api${{path}}`, init);\n  {_ENV_SENT}"),
 }
@@ -15132,6 +15140,8 @@ def _behind_base_scan(
         "lib/api.ts": api,
         "lib/use.ts": use,
         "lib/config.ts": "export const base = process.env.API_URL;\n",
+        "lib/a.ts": 'import { other } from "./b";\nexport const base = other ?? "";\n',
+        "lib/b.ts": 'import { base } from "./a";\nexport const other = base ?? "";\n',
     }
     frontend = replace(FRONTEND, clients=(FETCH_SPEC, _prefix_client("apiFetch"), *clients))
     return scan_tree(tree, frontend), api
@@ -15154,6 +15164,9 @@ def test_a_clients_own_request_behind_a_base_is_not_reported(
 _MARKED = f"/* sent */ {_ENV_SENT}"
 _SEND_BARE = "function send(u: string, i?: RequestInit) { return fetch(`${process.env.API_URL}${u}`, i); }\n"
 _FORCE = 'function force(i: any) { i.method = "PUT"; }\n'
+_ENV_PATH_URL = "`${process.env.BASE_PATH}/api${path}`"
+_URL = "const url = (p: string) => `${process.env.BASE_PATH}/api${p}`;\n"
+_WITH_HOST = "const withHost = (u: string) => `${process.env.HOST}${u}`;\n"
 
 
 def _with_url(url: str) -> str:
@@ -15230,6 +15243,30 @@ _NOT_OWN_REQUESTS = {
     "base-of-a-call": ("declare const getBase: () => string;\n", _with_url("`${getBase()}/api${path}`")),
     "base-of-a-let": ("let base = process.env.API_URL;\n", _with_url("`${base}/api${path}`")),
     "two-bases": ("", _with_url("`${process.env.HOST}${process.env.STAGE}/api${path}`")),
+    "two-bases-in-two-steps": (
+        "",
+        f"const url = {_ENV_PATH_URL};\n  /* sent */ return fetch(`${{process.env.HOST}}${{url}}`, init);",
+    ),
+    "two-bases-through-a-helper-of-the-host": (
+        _WITH_HOST,
+        f"const url = {_ENV_PATH_URL};\n  /* sent */ return fetch(withHost(url), init);",
+    ),
+    "two-bases-into-a-helper-of-the-host": (_WITH_HOST, f"/* sent */ return fetch(withHost({_ENV_PATH_URL}), init);"),
+    "two-bases-through-a-helper-of-the-url": (_URL, "/* sent */ return fetch(process.env.HOST + url(path), init);"),
+    "two-bases-through-two-helpers": (_WITH_HOST + _URL, "/* sent */ return fetch(withHost(url(path)), init);"),
+    "two-bases-around-a-helper-that-hands-the-url-back": (
+        "function same(u: string) { return u; }\n" + _URL,
+        "/* sent */ return fetch(`${process.env.HOST}${same(url(path))}`, init);",
+    ),
+    "two-bases-where-only-missing": (
+        _PREFIX_WHERE_MISSING,
+        "const url = `${process.env.BASE_PATH}${apiPath(path)}`;\n  /* sent */ return fetch(`${base}${url}`, init);",
+    ),
+    "a-base-that-falls-back-to-itself": (
+        "",
+        f'const base = base || "";\n  {_with_url("`${base}/api${path}`")}',
+    ),
+    "bases-that-fall-back-to-each-other": ('import { base } from "./a";\n', _with_url("`${base}/api${path}`")),
     "a-shadowed-process": (
         "declare const settings: any;\nconst process = settings;\n",
         _with_url(_ENV),
