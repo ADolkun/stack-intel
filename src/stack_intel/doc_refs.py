@@ -1742,6 +1742,7 @@ class _Run:
                             status="not_checked",
                             detail=f"not generated: {body.reason}",
                             checked=False,
+                            unread=body.unread,
                         )
                     )
                     continue
@@ -2310,8 +2311,8 @@ class _Run:
                     used = True
                 elif draft.status == "not_checked":
                     used = True
-                    # An ignored reference names no untracked file to add (`_untracked`).
-                    draft.untracked = ()
+                    # An ignored reference names no untracked file to add (`_untracked`), and needs no route read.
+                    draft.untracked = draft.unread = ()
             # Nor is it known of a doc a focused report resolved in part, or of a route one left out.
             if not used and self.lines is None and (self.route_refs or entry.kind != "route"):
                 findings.append(

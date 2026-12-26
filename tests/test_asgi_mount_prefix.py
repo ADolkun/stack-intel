@@ -442,3 +442,52 @@ def test_a_classmethod_of_another_class_that_sets_get_response_on_cls_keeps_the_
     )
     verdicts = route_verdicts(tmp_path, monkeypatch, SPA_OVERRIDE + mount, mentions=SPA_MENTIONS)
     assert verdicts == {"DELETE /api/nope": "missing", "POST /api/items": "method_differs"}
+
+
+THINGS = """\
+from functools import partial
+from importlib import import_module
+import os
+
+from fastapi import FastAPI
+
+from pkg.legacy import legacy
+
+app = FastAPI()
+
+
+@app.get("/things/{id}")
+def thing(id: int):
+    return []
+
+
+"""
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'def install(a):\n    a.host("{h}", legacy)\n\n\ninstall(app)\n',
+        'def late(a):\n    a.mount("/", legacy)\n\n\ngo = lambda: late(app)\ngo()\n',
+        'm = app.mount\nm("/", legacy)\n',
+        'partial(app.mount, "/")(legacy)\n',
+    ],
+    ids=["host-in-a-helper", "mount-behind-a-lambda", "mount-bound", "mount-partial"],
+)
+def test_a_router_call_that_may_mount_leaves_a_known_path_with_another_method_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use: str
+) -> None:
+    mentions = ("DELETE /things/{id}",)
+    package = {"legacy": "async def legacy(scope, receive, send):\n    pass\n"}
+    verdicts = route_verdicts(tmp_path, monkeypatch, THINGS + use, mentions=mentions, package=package)
+    assert verdicts == {"DELETE /things/{id}": "not_checked"}
+
+
+def test_a_plugin_named_by_the_environment_leaves_a_known_path_with_another_method_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mentions = ("DELETE /things/{id}",)
+    package = {"legacy": "async def legacy(scope, receive, send):\n    pass\n"}
+    main = THINGS + 'import_module(os.environ["PLUG"]).register(app)\n'
+    verdicts = route_verdicts(tmp_path, monkeypatch, main, mentions=mentions, package=package)
+    assert verdicts == {"DELETE /things/{id}": "method_differs"}

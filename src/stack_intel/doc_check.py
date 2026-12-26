@@ -22,7 +22,9 @@ summary (`timings`).
 Standard output holds only the findings, one ``path:line: message`` line each
 (or, with ``--json``, one JSON document). Everything else goes to standard
 error: the incomplete banner, the analysis limitations (informational) and a
-one-line summary.
+one-line summary. Route references left unchecked because routes were not
+read are named before the findings and in the summary, and the JSON reads
+``complete: false``; the exit code does not change.
 
 Exit codes:
 
@@ -142,6 +144,8 @@ def summary(result: doc_queries.DocCheck) -> str:
     references = references_text(result)
     covered = result.agent_files
     state = "" if result.complete else "; INCOMPLETE"
+    if result.unread_routes:
+        state += f"; {_count(result.unread_routes, 'route reference')} NOT CHECKED"
     defaults = f"; {_count(result.default_rule_docs, 'doc')} under default rules" if result.default_rule_docs else ""
     defaults += f"; {_count(len(result.notes), 'note')}" if result.notes else ""
     if not result.docs_configured:
@@ -195,10 +199,14 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
         message=f"{cast('str', absent['message']).removesuffix(f': {fix}')}, so no route mention was checked",
         fix=fix,
     )
+    # The diagnostic says why, so the line about unread routes only names it; other reasons stay as they are.
+    own = (absent["message"], problems.ROUTES_CAPTURE_STALE)
+    reasons = ("the route capture is not in the commit" if r in own else r for r in result.unread_reasons)
     return dataclasses.replace(
         result,
         complete=False,
         diagnostics=[*result.diagnostics, dict(diagnostic.as_diagnostic())],
+        unread_reasons=tuple(dict.fromkeys(reasons)),
         limitations=[lim for lim in result.limitations if lim is not absent],
     )
 
@@ -275,6 +283,8 @@ def check(
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
     else:
         findings, notes = doc_presenters.doc_check_lines(result)
+        if unread := doc_presenters.unread_routes_line(result):
+            print(printable(f"{PROG}: {unread}"), file=err)
         for line in findings:
             print(line, file=out)
         for line in [*(printable(note) for note in result.notes), *notes]:

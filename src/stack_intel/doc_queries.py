@@ -52,8 +52,9 @@ class DocCheck:
     (skipped, not-checked and Tier B references are not). ``limitations``
     are the report's own plus the DI route gaps the runtime passed in
     (`queries.BACKEND_ROUTE_GAP_KINDS`): a failing route reference that a gap
-    `problems.may_hide_routes` accepts could serve is `not_checked`. A
-    `mount_shadows_route` gap never does, and a StaticFiles mount only for
+    `problems.may_hide_routes` accepts could serve is `not_checked`, but for a whole
+    path the analysis knows with another method under a gap that only hides router
+    registrations. A `mount_shadows_route` gap never does, and a StaticFiles mount only for
     `GET` and `HEAD`. ``docs_configured`` is False when the config has no
     ``[docs]`` table or it has no scope: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
@@ -62,6 +63,10 @@ class DocCheck:
     ``home_outside``: the ``~/`` paths no ``[docs.home_paths]`` key maps and the ``~name/`` paths, which lie
     outside the repository and are left out of every count above.
     ``agent_files``: the part of the above that lies in agent files.
+    ``unread_routes``: the route mentions and route tables left ``not_checked``
+    because the analysis did not read every route, and ``unread_reasons``: what it did not
+    read. Either makes the answer not complete, though ``complete`` (no
+    diagnostic) alone decides the exit code.
     """
 
     findings: list[Any]
@@ -78,6 +83,8 @@ class DocCheck:
     notes: list[str] = field(default_factory=list)
     unchecked: dict[str, int] = field(default_factory=dict)
     home_outside: int = 0
+    unread_routes: int = 0
+    unread_reasons: tuple[str, ...] = ()
 
     @property
     def default_rule_docs(self) -> int:
@@ -85,12 +92,13 @@ class DocCheck:
 
     @property
     def analysis(self) -> dict[str, Any]:
-        return {"complete": self.complete, "diagnostics": self.diagnostics, "analysis_limitations": self.limitations}
+        complete = self.complete and not self.unread_routes
+        return {"complete": complete, "diagnostics": self.diagnostics, "analysis_limitations": self.limitations}
 
     @property
     def relevance(self) -> Relevance:
         """A route limitation can hide or flip only a route reference, so it belongs to a check that reported one."""
-        routes = bool(self.reference_counts.get("route"))
+        routes = bool(self.reference_counts.get("route") or self.unread_routes)
         flags = tuple(routes or lim.get("kind") not in DOC_ROUTE_KINDS for lim in self.limitations)
         return Relevance(tuple(self.limitations), flags)
 
@@ -174,6 +182,7 @@ def doc_check(
     agent_docs = {entry.doc for entry in report.docs.values() if entry.agent}
     agent_paths = agent_docs | set(agent_files)
     unchecked = Counter(ref.status for ref in references if not ref.checked)
+    unread = [ref for ref in references if ref.unread]
     return DocCheck(
         findings=findings,
         doc_count=len(report.docs),
@@ -199,6 +208,8 @@ def doc_check(
         notes=list(report.notes),
         unchecked=dict(unchecked),
         home_outside=len(everything) - len(references),
+        unread_routes=len(unread),
+        unread_reasons=tuple(dict.fromkeys(reason for ref in unread for reason in ref.unread)),
     )
 
 

@@ -371,13 +371,14 @@ class Launcher:
             ),
         ]
 
-    def git_hook(self, args: str, *, quiet: bool = False) -> str:
+    def git_hook(self, args: str, *, quiet: bool = False, added: bool = False) -> str:
         """A lefthook command: passes with a note when the launcher cannot start, so a uv failure is never
         read as a finding; CI is the gate. It runs offline, after ``REFRESH``. The check's exit code is the
         command's, except when uv itself failed to start it (its first line, past uv's warnings, is uv's
         ``error:``; stack-intel never starts a line so): a fetch beside it can refresh uv's cached index page
         between the probe and the check. ``quiet``: the check's output is printed only when it fails, for a
-        command that prints a summary even when clean (``doc-check``).
+        command that prints a summary even when clean (``doc-check``). ``added``: a command releases before it
+        lack, so a recorded one that does not know it is skipped, while the newest is fetched beside the hook.
 
         Releases since 0.3.0rc7 print ``_CONFIG_REFUSED`` for every config error, but exit 2 alone also means
         a check that could not run, and the recorded release may predate a key the config uses. So on exit 2
@@ -401,12 +402,17 @@ class Launcher:
             f'elif [ -n "$_si_how" ]; then {self.use} && {{ {_NOTE}; {run}}}; '
             f"else {shown}{skipped}; fi;; esac; "
         )
+        command = args.partition(" ")[0]
+        unknown = (
+            f"case $_si_rc:$_si_out in 2:*\"invalid choice: '{command}'\"*) "
+            f'echo "stack-intel: $_si_v has no {command}; skipped"; exit 0;; esac; '
+        )
         succeeded = "[ $_si_rc -eq 0 ] && exit 0; "
         leave = succeeded + shown if quiet else '[ -z "$_si_out" ] || ' + shown + succeeded
         return (
             "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
             f"skipped'; exit 0; }}; {self.record}; {self.ready} || {{ {self._cannot_start('; skipped')}; exit 0; }}; "
-            f"{self.refresh}; {_NOTE}; {run}{newest}"
+            f"{self.refresh}; {_NOTE}; {run}{newest}{unknown if added else ''}"
             f"{leave}"
             f'case {first} in error:*) echo "stack-intel: uv could not start stack-intel $_si_v; skipped"; '
             "exit 0;; esac; "

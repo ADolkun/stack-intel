@@ -305,11 +305,15 @@ def test_a_pre_commit_config_gets_the_entry_and_keeps_every_other_byte(
 
 def test_each_pre_commit_hook_runs_its_line_through_sh() -> None:
     hooks = pre_commit_hooks(f"repos:\n{wiring_git.pre_commit_text(L)}")
-    lines = [L.git_hook(wiring_git.IMPACT_ARGS), L.git_hook(wiring_git.CHECK_ARGS, quiet=True)]
+    lines = [
+        L.git_hook(wiring_git.IMPACT_ARGS),
+        L.git_hook(wiring_git.CHECK_ARGS, quiet=True),
+        L.git_hook(wiring_git.ROUTE_PUSH_ARGS, quiet=True, added=True),
+    ]
     assert [[*shlex.split(str(hook["entry"])), *hook["args"]] for hook in hooks] == [
         ["sh", "-c", line] for line in lines
     ]
-    assert [hook["stages"] for hook in hooks] == [["pre-commit"], ["pre-push"]]
+    assert [hook["stages"] for hook in hooks] == [["pre-commit"], ["pre-push"], ["pre-push"]]
     text = f"repos:\n{wiring_git.pre_commit_text(L)}"
     assert launcher.move(text, NEW) == f"repos:\n{wiring_git.pre_commit_text(NEW)}", "every launcher in it moves"
 
@@ -330,7 +334,12 @@ def test_the_language_follows_the_declared_minimum(
     text += "        language: system\n"
     repo = repo_with(tmp_path, {PRE_COMMIT: text})
     assert init(repo) == 0
-    assert [hook["language"] for hook in pre_commit_hooks(read(repo, PRE_COMMIT))] == ["system", language, language]
+    assert [hook["language"] for hook in pre_commit_hooks(read(repo, PRE_COMMIT))] == [
+        "system",
+        language,
+        language,
+        language,
+    ]
     assert read(repo, PRE_COMMIT).startswith(text)
 
 
@@ -1008,7 +1017,7 @@ def test_the_real_lefthook_runs_the_hook_and_passes_with_the_note(machine: Machi
 
 def hook_lines() -> dict[str, str]:
     data = yaml.safe_load(wiring_git.hooks_text(L))
-    before_push = wiring_git.script_text(L).splitlines()[-1]
+    before_push = L.git_hook(wiring_git.CHECK_ARGS, quiet=True)
     return {"pre-commit": next(iter(data["pre-commit"]["commands"].values()))["run"], "pre-push": before_push}
 
 
@@ -1025,6 +1034,28 @@ def run_line(line: str, bin_dir: Path, tmp_path: Path, **env: str) -> subprocess
 @pytest.fixture
 def uvx(tmp_path: Path) -> Path:
     return fake_uvx.install(tmp_path / "uvx-bin")
+
+
+@pytest.mark.parametrize("code", ["0", "1"])
+def test_the_pre_push_script_runs_both_checks_and_fails_with_either(uvx: Path, tmp_path: Path, code: str) -> None:
+    out = run_line(wiring_git.script_text(L), uvx, tmp_path, CHECK_EXIT=code)
+    assert out.returncode == int(code), out.stdout + out.stderr
+    ran = (tmp_path / "uvx.log").read_text(encoding="utf-8")
+    assert " doc-check" in ran
+    assert " route-check --pushed" in ran
+
+
+def test_the_pre_push_script_skips_a_recorded_release_without_route_check(uvx: Path, tmp_path: Path) -> None:
+    refusal = "stack-intel: error: argument command: invalid choice: 'route-check' (choose from 'doc-check')"
+    out = run_line(
+        L.git_hook(wiring_git.ROUTE_PUSH_ARGS, quiet=True, added=True),
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSAL=refusal,
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "1.0.1 has no route-check; skipped" in out.stdout
 
 
 def uvx_calls(tmp_path: Path, count: int) -> list[str]:
@@ -1411,9 +1442,8 @@ def test_an_edited_rc6_workflow_takes_todays_run_scripts_and_keeps_the_rest(
     assert text.endswith(lint)
     assert "name: Docs gate\n" in text
     steps = yaml.safe_load(text)["jobs"]["docs"]["steps"]
-    today = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"]
     assert [step.get("name") for step in steps] == [None, None, "Check docs", "Doc impact", "Lint"]
-    assert [step["run"] for step in steps[2:4]] == [step["run"] for step in today[2:4]]
+    assert [step["run"] for step in steps[2:4]] == todays_runs()
     assert steps[4]["run"] == "make lint"
     assert init(repo) == 0
     assert read(repo, WORKFLOW) == text, "a second run writes nothing"
@@ -1427,7 +1457,9 @@ def rc6_runs() -> tuple[str, str]:
 
 
 def todays_runs() -> list[str]:
-    return [step["run"] for step in yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"][2:4]]
+    """Today's Docs check and Doc impact scripts, the two rc6 had too."""
+    steps = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"]
+    return [step["run"] for step in steps if step.get("name") in ("Docs check", "Doc impact")]
 
 
 def test_an_earlier_script_in_a_flow_style_step_is_replaced_as_a_quoted_scalar() -> None:
