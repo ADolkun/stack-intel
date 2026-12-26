@@ -71,6 +71,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A function that requests the URL it is handed, as it is (`apiFetch(url)`, `apiFetch(o.url)`, also destructured or returned by a hook), is followed to the literals its callers pass, so the route they reach is no longer listed as uncalled or named only by a string. A component or hook was already followed (#321).
 - A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).
 - Where only scripts or templates outside the frontend root keep `init` from writing the frontend clients, it now offers the ones that match as a table to uncomment, beside the names of those files ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
+- The pre-push hook checks the commit being pushed, not the work tree (`doc-check --pushed`): an uncommitted rename, such as another session's in a shared checkout, no longer refuses a clean push, and a fix left uncommitted no longer lets a broken commit through. `init` run again moves the hook to it (#384).
 
 ## 0.3.0rc11 - 2026-12-25
 
