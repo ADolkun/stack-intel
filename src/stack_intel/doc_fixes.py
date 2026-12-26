@@ -108,11 +108,22 @@ def _starts_a_word(name: str, at: int) -> bool:
     return at == 0 or not name[at - 1].isalpha() or (name[at].isupper() and name[at - 1].islower())
 
 
+def _inflects(name: str, at: int) -> bool:
+    """Whether the letter at ``at`` ends a word as another form of it: ``s`` (not of ``ss``), or the ``d``
+    or ``r`` of ``-ed`` and ``-er``.
+    """
+    after = name[at + 1 : at + 2]
+    if after.isalpha() and not (after.isupper() and name[at].islower()):
+        return False
+    letter, before = name[at], name[at - 1]
+    return (letter == "s" and before != "s") or (letter in "dr" and before == "e")
+
+
 class Typos:
     """The names of a pool that a word is a typo of: one letter added, left out or swapped with its
     neighbour, in a word of four or more. A changed letter, another case or style, a digit, the first letter
-    of a word (``IClock``, ``run_async``) and a final ``s`` (``loads``) make other names, however close the
-    spelling. ``separators`` also takes the names that differ only in them (``test-unit``, ``test:unit``).
+    of a word (``IClock``, ``run_async``) and another form of one (``loads``, ``created``) make other names,
+    however close the spelling. ``separators`` also takes the names that differ only in them (``test-unit``, ``test:unit``).
     The candidates are built from the word, so a large pool costs a word no more than a small one.
     """
 
@@ -127,14 +138,14 @@ class Typos:
         """At most two: those differing in separators first, then in name order."""
         found = sorted(self._unseparated.get(_unseparated(word), ()))
         edits = {name for name in self._one_edit(word) if name in self._names}
-        found += sorted(edits - {f"{word}s", word.removesuffix("s"), *found})
+        found += sorted(edits - set(found))
         return [name for name in found if name != word][:2]
 
     def _one_edit(self, word: str) -> Iterator[str]:
         if len(word) < _SHORTEST_TYPO:
             return
         for at, letter in enumerate(word):
-            if letter.isalpha() and not _starts_a_word(word, at):
+            if letter.isalpha() and not _starts_a_word(word, at) and not _inflects(word, at):
                 yield word[:at] + word[at + 1 :]
         for at in range(len(word) - 1):
             first, second = word[at], word[at + 1]
@@ -143,7 +154,7 @@ class Typos:
         for at in range(1, len(word) + 1):
             for letter in self._letters:
                 longer = word[:at] + letter + word[at:]
-                if not _starts_a_word(longer, at):
+                if not (_starts_a_word(longer, at) or _inflects(longer, at)):
                     yield longer
 
 
