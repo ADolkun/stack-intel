@@ -1956,21 +1956,87 @@ def test_fastapi_run_discovering_the_app_says_why_it_is_unproven(isolated: Path)
     assert any(cause in note for note in notes), notes
 
 
-def test_two_apps_are_each_named_with_what_starts_them(isolated: Path) -> None:
-    scripts = '[project]\nname = "pkg"\nversion = "0.1.0"\ndependencies = ["fastapi"]\n[project.scripts]\nshop = "pkg.main:run"\nshop-demo = "pkg.demo:main"\n'
-    demo = "from fastapi import FastAPI\n\n\ndef create_demo_app():\n    app = FastAPI()\n    return app\n\n\ndef main():\n    pass\n"
-    repo = scratch_repo(
-        isolated / "repo",
-        {
-            "src/pkg/__init__.py": "",
-            "src/pkg/main.py": SERVED_APP + "\n\ndef run():\n    pass\n",
-            "src/pkg/demo.py": demo,
-            "pyproject.toml": HATCHLING + scripts,
-            "uv.lock": FASTAPI_LOCK,
-        },
-    )
-    finding, lines = left_out(repo)
+STARTER_DEMO = """from fastapi import FastAPI
+
+
+def create_demo_app():
+    app = FastAPI()
+    return app
+"""
+RUNS = "\n\ndef main():\n    import uvicorn\n\n    uvicorn.run({})\n"
+STARTER_IMAGE = 'FROM python:3.14-slim\nCMD ["uvicorn", {}]\n'
+SCRIPTS = '[project.scripts]\nshop = "pkg.main:run"\nshop-demo = "pkg.demo:main"\n'
+# case: (files added or replaced, what starts the app, what starts the demo)
+STARTERS: dict[str, tuple[dict[str, str], str, str]] = {
+    "none": ({}, "", ""),
+    "console-scripts": (
+        {"pyproject.toml": SCRIPTS},
+        "pyproject.toml [project.scripts] shop",
+        "pyproject.toml [project.scripts] shop-demo",
+    ),
+    "server-command": ({"Dockerfile": STARTER_IMAGE.format('"pkg.main:app"')}, "Dockerfile:2", ""),
+    "factory-command": (
+        {"Dockerfile": STARTER_IMAGE.format('"--factory", "pkg.demo:create_demo_app"')},
+        "",
+        "Dockerfile:2",
+    ),
+    "compose": (
+        {"compose.yaml": "services:\n  api:\n    command: uvicorn pkg.main:app\n"},
+        "compose.yaml (services.api.command)",
+        "",
+    ),
+    "another-app-of-the-module": ({"Dockerfile": STARTER_IMAGE.format('"pkg.main:admin"')}, "", ""),
+    "run-given-its-own-app": ({"src/pkg/main.py": SERVED_APP + RUNS.format("app")}, "src/pkg/main.py:{}", ""),
+    "run-naming-the-other-module": (
+        {"src/pkg/demo.py": STARTER_DEMO + RUNS.format('"pkg.main:app"')},
+        "src/pkg/demo.py:12",
+        "",
+    ),
+    "run-given-an-expression": ({"src/pkg/demo.py": STARTER_DEMO + RUNS.format("create_demo_app()")}, "", ""),
+    "a-test-image": ({"tests/Dockerfile": STARTER_IMAGE.format('"pkg.main:app"')}, "", ""),
+    "an-example-compose": (
+        {"examples/compose.yaml": "services:\n  api:\n    command: uvicorn pkg.main:app\n"},
+        "",
+        "",
+    ),
+    "many": (
+        {f"deploy{n}/Dockerfile": STARTER_IMAGE.format('"pkg.main:app"') for n in range(5)},
+        "deploy0/Dockerfile:2, deploy1/Dockerfile:2, deploy2/Dockerfile:2 and 2 more",
+        "",
+    ),
+}
+
+
+def starter_repo(root: Path, extra: dict[str, str]) -> Path:
+    project = HATCHLING + '[project]\nname = "pkg"\nversion = "0.1.0"\ndependencies = ["fastapi"]\n'
+    files = {
+        "src/pkg/__init__.py": "",
+        "src/pkg/main.py": SERVED_APP,
+        "src/pkg/demo.py": STARTER_DEMO,
+        "uv.lock": FASTAPI_LOCK,
+        **extra,
+    }
+    files["pyproject.toml"] = project + extra.get("pyproject.toml", "")
+    return scratch_repo(root, files)
+
+
+@pytest.mark.parametrize(("extra", "app", "demo"), STARTERS.values(), ids=STARTERS.keys())
+def test_two_apps_are_each_named_with_what_starts_them(
+    isolated: Path, extra: dict[str, str], app: str, demo: str
+) -> None:
+    app = app.format(SERVED_APP.count("\n") + 6)
+    finding, lines = left_out(starter_repo(isolated / "repo", extra))
     assert finding.reason == "another FastAPI app is created outside this app and the apps it mounts"
-    assert "pkg.main:app under src is started by pyproject.toml [project.scripts] shop" in lines
-    other = "Another FastAPI app is created at src/pkg/demo.py:5, started by pyproject.toml [project.scripts] shop-demo"
-    assert other in lines
+    said = [line for line in lines if line.startswith("pkg.main:app under src is started by")]
+    assert said == ([f"pkg.main:app under src is started by {app}"] if app else [])
+    other = "Another FastAPI app is created at src/pkg/demo.py:5"
+    assert (f"{other}, started by {demo}" if demo else other) in lines
+
+
+def test_an_object_given_to_a_run_call_is_not_taken_for_a_module_of_its_name(isolated: Path) -> None:
+    repo = starter_repo(
+        isolated / "repo", {"src/pkg/main.py": SERVED_APP + RUNS.format("app"), "src/app.py": STARTER_DEMO}
+    )
+    _, lines = left_out(repo)
+    assert any("src/app.py:5" in line for line in lines), lines
+    assert not any("src/app.py:5, started by" in line for line in lines), lines

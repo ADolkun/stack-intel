@@ -1101,17 +1101,24 @@ def _run_refs(survey: Survey) -> list[RunRef]:
     )
 
 
-def _started_by(files: _Files, refs: Sequence[RunRef], rel: str) -> str:
-    """Each command, script and call that runs a function or app of ``rel``, after "started by"; "" when none
-    can be told.
+def _started_by(files: _Files, refs: Sequence[RunRef], rel: str, attribute: str | None = None) -> str:
+    """What starts the app of ``rel``, and of the name ``attribute`` when given: the commands, scripts and calls
+    that name it, after "started by"; "" when none does. A call given an object starts an app of its own file, one
+    given any other expression names none.
     """
-    wheres = dict.fromkeys(
-        ref.where
-        for ref in refs
-        if ref.evidence
-        and ((ref.kind in ("code", "object") and ref.file == rel) or (ref.spec and _only_file(files, ref) == rel))
+    wheres = list(
+        dict.fromkeys(
+            ref.where
+            for ref in refs
+            if ref.evidence
+            and (ref.file == rel if ref.kind == "object" else bool(ref.spec) and _only_file(files, ref) == rel)
+            # A console script names the function it calls, not the app.
+            and (attribute is None or ref.kind == "script" or ref.attribute == attribute)
+        )
     )
-    return f"started by {', '.join(wheres)}" if wheres else ""
+    if not wheres:
+        return ""
+    return f"started by {', '.join(wheres[:3])}" + (f" and {len(wheres) - 3} more" if len(wheres) > 3 else "")
 
 
 def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
@@ -1152,7 +1159,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     lines.extend(
         f"{reading.config.app} under {reading.config.root} is {starts}"
         for reading in shown
-        if (starts := _started_by(files, starting, reading.file))
+        if (starts := _started_by(files, starting, reading.file, reading.config.app.partition(":")[2]))
     )
     if others:
         sited = [
