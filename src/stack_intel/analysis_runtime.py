@@ -2099,8 +2099,6 @@ class AnalysisRuntime:
         def listed(found: Iterable[Any]) -> list[nav.Candidate]:
             return [nav.Candidate(c.file, c.start_line, c.kind, c.scope, c.container, c.signature) for c in found]
 
-        picked = place is not None or bool(file_hint)
-
         def narrowed(options: Sequence[nav.Candidate], of: str | None) -> list[nav.Candidate]:
             hinted = [c for c in options if not file_hint or symbol_resolve.file_hint_matches(c.file, file_hint)]
             return nav.narrow(hinted, of)
@@ -2127,10 +2125,10 @@ class AnalysisRuntime:
                         owner_leaf = nav.split_name(owner)[1] if owner is not None else None
                         try:
                             index_fix = nav_ts.fix_index(leaf, kept=self._facts_cache().keeps())
-                            # A script in a dot directory does not stop the wait for the application's
-                            # definition, unless it is the one asked for.
-                            answered = picked or any(not code_paths.in_dot_dir(c.file) for c in in_python)
-                            if in_python and answered and not wants_typescript:
+                            # A script in a dot directory does not stop the wait for TypeScript, whose
+                            # definition may be the application's.
+                            answered = any(not code_paths.in_dot_dir(c.file) for c in in_python)
+                            if answered and not wants_typescript:
                                 # Python has an answer, so TypeScript's is taken only as far as its
                                 # index is built: no helper is started or waited for.
                                 spelling = started.scanned.files
@@ -2165,15 +2163,6 @@ class AnalysisRuntime:
                             unread = nav_ts.problem_of(exc, seconds, index_fix)
         finally:
             self._lock.release()
-
-        # `nav.narrow` prefers the application's definitions within a language; this does across the two.
-        theirs_named = narrowed(typescript, owner)
-        if not picked and any(not code_paths.in_dot_dir(c.file) for c in (*in_python, *theirs_named)):
-            if all(code_paths.in_dot_dir(c.file) for c in in_python):
-                python.clear()
-                in_python.clear()
-            if all(code_paths.in_dot_dir(c.file) for c in theirs_named):
-                typescript = []
 
         unparsed = {
             p.file: (

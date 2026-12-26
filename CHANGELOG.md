@@ -16,8 +16,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - Source files in a dot directory (`.claude/hooks`, `.agents`, `.github/scripts`, `.storybook`) are read like any
   other: their definitions, references and names were missing, and a repository whose code all lies in one had no
   symbols. The route scan still reads no dot directory, and `.tox`, `.nox` and `.yarn` are skipped by name. A
-  definition in a dot directory makes a doc mention resolve and never fail, and `refs` answers for one only where
-  no other file has a definition of the name (in the class asked for), or `at` or `file_hint` picks it. A miss of `symbol_resolve`, `refs`,
+  definition in a dot directory makes a doc mention resolve and never fail. A miss of `symbol_resolve`, `refs`,
   `protocol-implementers` or `jsx_usage` now counts the source files it never reads (`files_not_read`). What can
   fail where it passed before: `doc-impact --fail-on-broken` on a change that removes a definition in a dot
   directory which a doc names.
