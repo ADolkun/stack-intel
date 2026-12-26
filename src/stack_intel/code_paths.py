@@ -110,6 +110,29 @@ def spawn_git(
     return run("git")
 
 
+def forget_hook_git_dir(directory: Path) -> None:
+    """Take ``GIT_DIR`` out of the environment where git finds the same repository from ``directory``.
+
+    A hook of a linked worktree gets it with no ``GIT_WORK_TREE``, and a git command started below the top of
+    the work tree then takes its own folder for the top.
+    """
+    exported = os.environ.get("GIT_DIR")
+    if exported is None or "GIT_WORK_TREE" in os.environ:
+        return
+    del os.environ["GIT_DIR"]
+    try:
+        found = spawn_git(directory, "rev-parse", "--absolute-git-dir", timeout=GIT_TIMEOUT_S)
+    except GIT_ERRORS:
+        found = None
+    same = (
+        found is not None
+        and found.returncode == 0
+        and Path(os.fsdecode(found.stdout.rstrip(b"\r\n"))).resolve() == Path(exported).resolve()
+    )
+    if not same:
+        os.environ["GIT_DIR"] = exported
+
+
 def keep_descriptors_from_children() -> None:
     """Mark what this process was started with above standard error as not for its children: a daemon
     git starts would hold a caller's pipe open.
