@@ -2090,23 +2090,33 @@ def test_the_deadline_covers_the_scan_and_a_scan_it_stops_starts_no_helper(
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("a helper was started after the deadline")
 
+    # The index is built with a real helper, which no busy machine may stop.
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 600.0)
     index_ready = ask("accounts.list")
     assert index_ready.status == "proven"
     now = [0.0]
     read = nav_ts._read
 
-    # A file takes 100 s to read, and only that moves the clock: other code reads it too, and more on a busy machine.
+    listing = AnalysisRuntime._repo_files
+
+    # Listing the repository and reading a file take 100 s each, and nothing else moves the clock: other code reads it
+    # too, and more on a busy machine. The listing is inside the deadline, which begins with the call.
+    def list_slowly(self: AnalysisRuntime, *args: Any, **kwargs: Any) -> Any:
+        now[0] += 100.0
+        return listing(self, *args, **kwargs)
+
     def read_slowly(root: Path, rel: str, needle: bytes | None = None) -> object:
         now[0] += 100.0
         return read(root, rel, needle)
 
     monkeypatch.setattr(nav_python.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(nav_ts, "_read", read_slowly)
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 250.0)
+    monkeypatch.setattr(AnalysisRuntime, "_repo_files", list_slowly)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 350.0)
     monkeypatch.setattr(ts_bridge, "run_helper", refuse)
     answer = ask("accounts.list")
     assert (answer.status, answer.cause) == ("not_proven", "scan_timeout")
-    assert "the 250 s ran out while reading the files: scanned 3 of 20 files" in answer.detail
+    assert "the 350 s ran out while reading the files: scanned 3 of 20 files" in answer.detail
     assert "again" not in answer.fix
     assert answer.sites == ()
     assert not complete(answer)

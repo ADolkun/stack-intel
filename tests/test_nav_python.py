@@ -1033,14 +1033,22 @@ def test_the_deadline_covers_the_scan_and_a_scan_it_stops_proves_nothing(
     now = [0.0]
     spells = nav_python._spells
 
-    # A file takes 100 s to read, and only that moves the clock: other code reads it too, and more on a busy machine.
+    listing = AnalysisRuntime._repo_files
+
+    # Listing the repository and reading a file take 100 s each, and nothing else moves the clock: other code reads it
+    # too, and more on a busy machine. The listing is inside the deadline, which begins with the call.
+    def list_slowly(self: AnalysisRuntime, *args: Any, **kwargs: Any) -> Any:
+        now[0] += 100.0
+        return listing(self, *args, **kwargs)
+
     def spells_slowly(data: bytes, needle: bytes, leaf: str) -> bool:
         now[0] += 100.0
         return spells(data, needle, leaf)
 
     monkeypatch.setattr(nav_python.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(nav_python, "_spells", spells_slowly)
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 250.0)
+    monkeypatch.setattr(AnalysisRuntime, "_repo_files", list_slowly)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 350.0)
     monkeypatch.setattr(nav_python, "LspSession", refuse)
     result = queries.symbol_refs(ask("total_price"), limit=None)
     answer = result.answer
