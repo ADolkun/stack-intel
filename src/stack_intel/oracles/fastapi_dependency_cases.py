@@ -1400,7 +1400,7 @@ DEPENDENCY_CASES["d32"] = _case(
     {
         "main.py": """
             from dataclasses import dataclass
-            from typing import Generic, TypeVar
+            from typing import Generic, NamedTuple, TypeVar
             from fastapi import Depends, FastAPI
             from APP_PKG.deps import get_db, get_user
             app = FastAPI()
@@ -1420,6 +1420,38 @@ DEPENDENCY_CASES["d32"] = _case(
             @dataclass
             class UserRecord(Record[int]):
                 db: str = Depends(get_db)
+
+            class Row(NamedTuple):
+                db: str = Depends(get_db)
+
+            class SubRow(Row):
+                pass
+
+            class Base:
+                def __init__(self, user=Depends(get_user)):
+                    self.user = user
+
+            class Mixin(Base, Generic[T]):
+                pass
+
+            class Concrete(Base):
+                def __init__(self, db=Depends(get_db)):
+                    self.db = db
+
+            class Service(Mixin[int], Concrete):
+                pass
+
+            @app.get("/row")
+            def row(found: Row = Depends(Row)):
+                return None
+
+            @app.get("/subrow")
+            def subrow(found: SubRow = Depends(SubRow)):
+                return None
+
+            @app.get("/diamond")
+            def diamond(found: Service = Depends(Service)):
+                return None
 
             @app.get("/repo")
             def repo(found: UserRepo = Depends(UserRepo)):

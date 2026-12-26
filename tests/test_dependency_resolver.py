@@ -1575,8 +1575,57 @@ def test_an_id_the_package_cannot_be_matched_to_is_not_found(
     assert a.resolver.leaf(leaf_id) is None
 
 
-def test_a_named_tuple_dependency_is_reported(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
-    source = "from typing import NamedTuple\nfrom fastapi import Depends\nclass K(NamedTuple):\n    q: int = 1\n"
-    a = analyze({"pkg/a.py": source + "def f(k=Depends(K)):\n    pass\n"})
-    a.params("pkg.a", "f")
-    assert [p[0] for p in a.problems()] == ["unresolved_dependency"]
+UNDER_A_GENERIC_BASE: dict[str, tuple[str, list[str], list[str]]] = {
+    "a nested dataclass named like its base": (
+        (
+            "@dataclass\nclass Q(Generic[T]):\n    db: str = Depends(get_db)\n"
+            "class Outer:\n    @dataclass\n    class Q(Q[int]):\n        user: str = Depends(get_user)\n"
+        ),
+        ["get_user"],
+        [],
+    ),
+    "a nested class named like its base": (
+        (
+            "class Q(Generic[T]):\n    def __init__(self, db=Depends(get_db)):\n        pass\n"
+            "class Outer:\n    class Q(Q[int]):\n        pass\n"
+        ),
+        [],
+        [],
+    ),
+    "a decorated base beside a plain one": (
+        (
+            "def register(c):\n    return c\n@register\nclass Tagged(Generic[T]):\n    pass\n"
+            "class Service:\n    def __init__(self, db=Depends(get_db)):\n        pass\n"
+            "class K(Tagged[int], Service):\n    pass\n"
+        ),
+        ["get_db"],
+        [],
+    ),
+    "a decorated base of a dataclass": (
+        (
+            "def register(c):\n    return c\n@register\nclass Tagged(Generic[T]):\n    pass\n"
+            "@dataclass\nclass K(Tagged[int]):\n    db: str = Depends(get_db)\n"
+        ),
+        ["get_db"],
+        ["unresolved_dependency"],
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(UNDER_A_GENERIC_BASE))
+def test_a_base_with_type_arguments_takes_nothing_away(
+    analyze: Callable[[Mapping[str, str]], Analysis], form: str
+) -> None:
+    source, deps, problems = UNDER_A_GENERIC_BASE[form]
+    head = (
+        "from dataclasses import dataclass\nfrom typing import Generic, TypeVar\nfrom fastapi import Depends\n"
+        "T = TypeVar('T')\ndef get_db():\n    pass\ndef get_user():\n    pass\n"
+    )
+    # In ``Outer``'s own body, ``Q`` is the nested class.
+    scope = "    " if "class Outer" in source else ""
+    named = "Q" if scope else "K"
+    handler = f"{scope}def f(k=Depends({named})):\n{scope}    pass\n"
+    a = analyze({"pkg/a.py": head + source + handler})
+    (use,) = a.params("pkg.a", "f")
+    assert [sub.target.name for sub in a.resolver.sub_deps(use.target)] == deps
+    assert [p[0] for p in a.problems()] == problems
