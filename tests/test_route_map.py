@@ -3860,6 +3860,7 @@ def test_routes_protocol_rejects_a_malformed_request(typescript_toolchain: ts_br
         "tsconfig": None,
         "files": [],
         "clients": [{"kind": "call", "module": "frontend/lib/api.ts"}],
+        "test_rule": {"dirs": [], "name": "$^"},
     }
     with pytest.raises(ts_bridge.HelperError) as err:
         ts_bridge.run_helper(typescript_toolchain, "routes", request, timeout_s=60)
