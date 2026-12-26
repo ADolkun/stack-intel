@@ -411,7 +411,7 @@ def _compare_python(delta: CodeDelta, python: _PythonFiles, contents: _Contents)
 
 def python_indexed(rel: str) -> bool:
     """Whether the symbol index reads a tracked Python file: it walks every one, ``[backend]`` or not,
-    except under ``SKIP_DIRS`` (``iter_source_files``).
+    except under ``UNWALKED_DIRS`` (``iter_source_files``).
     """
     return not under_skip_dir(rel)
 

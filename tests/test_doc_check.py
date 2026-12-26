@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Unpack
 
 import pytest
-from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, hermetic_git
+from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, git_init, hermetic_git
 from init_repos import snapshot
 from mcp_fixtures import (
     CONFIG_FILE,
@@ -1188,3 +1188,25 @@ def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:
 def test_the_summary_is_silent_without_a_default_rule(repo: Path) -> None:
     _, _, err = check(repo, fixture_fakes())
     assert "default rules" not in err
+
+
+def test_a_definition_in_a_dot_directory_never_makes_a_mention_fail(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {
+        ".stack-intel/config.toml": '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n'
+        '[docs]\nscope = ["docs/*.md"]\n',
+        "app/__init__.py": "",
+        "app/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n\n\nclass Settings:\n    colour: str = 'red'\n",
+        ".claude/hooks/gh.py": "class Client:\n    colour = 1\n\n    def fetch(self):\n        return 1\n",
+        "docs/g.md": "# G\n\nUse `Client.stream` of the library, `item.colour` and `Settings.gone`.\n",
+    }
+    for rel, text in files.items():
+        write(tmp_path / rel, text)
+    git_init(tmp_path)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    cli.main(["doc-check", "--repo-root", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "Settings.gone" in out
+    assert "Client.stream" not in out
+    assert "item.colour" not in out

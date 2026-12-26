@@ -157,6 +157,9 @@ async function main() {
     ".git",
     ".venv",
     "venv",
+    ".tox",
+    ".nox",
+    ".yarn",
   ]);
   // Generated output, skipped only as direct children of the frontend root.
   const GENERATED = new Set(["coverage", "out", "build", "playwright-report", "test-results", "storybook-static"]);
@@ -178,7 +181,7 @@ async function main() {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
         const generated = atFrontendRoot && GENERATED.has(e.name);
-        if (!SKIP.has(e.name) && !e.name.startsWith(".") && !generated) walk(p, acc);
+        if (!SKIP.has(e.name) && !generated) walk(p, acc);
       } else if (e.isFile() && EXT.some((x) => e.name.endsWith(x))) {
         acc.push(p);
       }

@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 
 from stack_intel import code_paths
 from stack_intel.backend_model import PyModule
-from stack_intel.code_paths import FileStamp, SourceFile
+from stack_intel.code_paths import FileStamp, SourceFile, in_dot_dir
 from stack_intel.code_words import OVERSIZED, CodeWords, oversized, plain_words
 from stack_intel.file_reads import read_regular_file
 from stack_intel.module_changes import ChangesElsewhere, ImportCycles, WordIndex, import_edges
@@ -140,6 +140,13 @@ class RepoModules:
                 by_name.setdefault(found.module, []).append(file)
             elif found.words is not None:
                 loose.append(_File("", found.source, is_package=False, words=found.words))
+        # A script in a dot directory is no module the application can import, so it does not take a
+        # module's name from a file that is one.
+        for name, files in by_name.items():
+            own = [f for f in files if not in_dot_dir(f.source.rel)]
+            if own and len(own) < len(files):
+                loose.extend(f for f in files if in_dot_dir(f.source.rel) and f.words is not None)
+                by_name[name] = own
         self._files = {name: files[0] for name, files in by_name.items() if len(files) == 1}
         self._shared = {name: tuple(files) for name, files in by_name.items() if len(files) > 1}
         known: set[str] = set()

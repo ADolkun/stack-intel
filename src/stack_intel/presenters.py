@@ -1380,8 +1380,11 @@ def jsx_usage(result: queries.JsxUsageResult, *, budget: int | None = None) -> B
         filters.append("self-closing tags excluded")
     filters.append("test files included" if result.include_tests else "test files excluded")
     scope = f" ({', '.join(filters)})"
+    named: frozenset[str] = frozenset()
     if not usages.total:
         lines = [f"No JSX usages of <{result.component}> found under {result.root}/{scope}."]
+        unread, named = _not_looked_for(result.problems)
+        lines.extend(unread)
     else:
         lines = [
             f"Found {usages.total} JSX usages of <{result.component}> across {result.file_count} file(s){scope}:",
@@ -1411,7 +1414,7 @@ def jsx_usage(result: queries.JsxUsageResult, *, budget: int | None = None) -> B
         "include_self_close": result.include_self_close,
         "include_tests": result.include_tests,
     }
-    return Body("\n".join(lines), payload, relevance=result.relevance)
+    return Body("\n".join(lines), payload, relevance=result.relevance, named_kinds=named)
 
 
 def _symbol_row(row: queries.SymbolRow) -> dict[str, Any]:
@@ -2634,6 +2637,7 @@ def _protocol_not_found(result: queries.ProtocolAnswer) -> Body:
     """``ambiguous``, ``not_found`` or ``not_a_protocol``: every list empty."""
     query = printable(result.query)
     where = f" in files matching '{printable(result.file_hint)}'" if result.file_hint else ""
+    named: frozenset[str] = frozenset()
     if result.status == "ambiguous":
         lines = [
             f"{len(result.candidates)} Protocols named '{query}'{where}; pass file_hint or the module:qualname id:"
@@ -2647,7 +2651,8 @@ def _protocol_not_found(result: queries.ProtocolAnswer) -> Body:
             lines.append("Other classes of that name:")
             lines.extend(_class_row(other, other.id) for other in result.candidates[1:])
     else:
-        lines = [f"No Protocol named '{query}'{where}."]
+        unread, named = _not_looked_for(result.analysis["analysis_limitations"])
+        lines = [f"No Protocol named '{query}'{where}.", *unread]
         if result.suggestions:
             lines.append(f"Did you mean {', '.join(result.suggestions)}?")
         lines.append("With no protocol, the tool lists every Protocol.")
@@ -2664,7 +2669,7 @@ def _protocol_not_found(result: queries.ProtocolAnswer) -> Body:
         **_empty_lists(),
         "rule": None,
     }
-    return Body("\n".join(lines), payload, relevance=result.relevance)
+    return Body("\n".join(lines), payload, relevance=result.relevance, named_kinds=named)
 
 
 # While the reply has a budget, a line of an entry or a row is cut to this many characters.

@@ -574,13 +574,14 @@ class SymbolIndex:
         """The files git sees, so ignored build output never ranks. Raises ``RepoFilesError``."""
         return list_repo_files(self.repo_root).files
 
-    def _unread_files(self, name: str, side: str) -> Problem | None:
+    def unread_files(self, name: str, side: str) -> Problem | None:
         """What an answer that found nothing did not look at: the files git lists that no walk reads."""
         visible = self._visible_files()
         left: list[tuple[str, list[str]]] = []
         if side != "frontend":
             python = [rel for rel in visible if rel.endswith(PY_SUFFIXES) and under_skip_dir(rel)]
             left.append(("Python files under skipped directories", python))
+            left.append(("`.pyi` stub files", [rel for rel in visible if rel.endswith(".pyi")]))
         root = self.layout.frontend_root
         if side != "backend" and root is not None:
             scripts = [rel for rel in visible if rel.endswith(TS_SUFFIXES)]
@@ -1279,7 +1280,7 @@ class SymbolIndex:
                 candidates.extend(self.typescript_candidates(name, kind, problems))
             else:
                 frontend_problem = self._resolve_both(name, kind, candidates, problems)
-            if not candidates and (unread := self._unread_files(name, side)) is not None:
+            if not candidates and (unread := self.unread_files(name, side)) is not None:
                 problems.append(unread)
         diagnostics, _ = partition(problems)
         return SymbolResult(

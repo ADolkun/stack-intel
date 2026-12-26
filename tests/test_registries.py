@@ -502,6 +502,19 @@ def _summary(found: registries.Resolved) -> tuple[list[str | None], list[tuple[i
     return [e.key for e in found.entries], [(u.line, u.reason) for u in found.unresolved]
 
 
+def test_a_dot_directory_takes_neither_a_module_name_nor_a_class_name_from_the_application(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "keys.py": 'A = "a"\n',
+            ".claude/hooks/keys.py": 'A = "z"\n',
+            ".claude/skills/demo/example.py": "class PluginSpec:\n    pass\n",
+            "pkg/p.py": "from keys import A\nfrom pkg.spec import PluginSpec\n\nX = PluginSpec(name=A)\n",
+        },
+    )
+    assert (found.checked.error, _summary(found)) == (None, (["a"], []))
+
+
 def test_a_key_names_the_single_target_assignment_that_binds_its_string(tmp_path: Path) -> None:
     found = _found(
         tmp_path,

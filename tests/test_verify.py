@@ -29,7 +29,7 @@ from mcp_fixtures import (
 )
 from no_clients_repo import no_clients_repo, no_clients_runtime
 
-from stack_intel import cli, code_paths, doc_queries, symbol_resolve, ts_bridge, verify
+from stack_intel import cli, code_paths, doc_queries, symbol_resolve, tool_answers, ts_bridge, verify
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
 from stack_intel.doc_refs import reference_message
@@ -1213,3 +1213,20 @@ def test_library_capture_names_the_capture_table_when_the_backend_is_there(tmp_p
         make_runtime(repo, FakeAnalyzers()), [c for c in verify.CHECKS if c.name == "library-capture"]
     )
     assert result.detail == "the config has no [backend.capture] table"
+
+
+def test_the_oracles_read_the_dot_directories_the_tool_reads(repo: Path) -> None:
+    write(repo / "frontend/.storybook/preview.tsx", "export const Preview = () => <App />;\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    assert cli.main(["verify", "jsx-oracle", "declaration-oracle", "--repo-root", str(repo)]) == 0
+
+
+def test_only_a_miss_names_the_files_it_never_read(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(repo / "venv/tool.py", "def vendored():\n    pass\n")
+    write(repo / "frontend/build/out.tsx", "export const built = 1;\n")
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    assert "venv/tool.py" in tool_answers.protocol_implementers("Nope")
+    assert "frontend/build/out.tsx" in tool_answers.jsx_usage("Nope")
+    refs = tool_answers.symbol_refs("list_items", output_format="json")
+    assert "list_items" in refs
+    assert "files_not_read" not in refs

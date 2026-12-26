@@ -2444,3 +2444,14 @@ def test_files_in_dot_directories_are_indexed_and_a_miss_names_the_files_never_r
             ),
         )
     ]
+
+
+def _no_toolchain() -> ts_bridge.Toolchain:
+    raise AssertionError("no TypeScript here")
+
+
+def test_a_name_found_in_neither_language_counts_stubs_as_unread(tmp_path: Path) -> None:
+    write(tmp_path / "stubs/a.pyi", "class OnlyStub: ...\n")
+    index = _index(tmp_path, ts_facts.FactsCache(tmp_path, _no_toolchain), LAYOUT)
+    [problem] = index.resolve("OnlyStub", side="backend").problems
+    assert (problem.kind, "stubs/a.pyi" in problem.message) == ("files_not_read", True)

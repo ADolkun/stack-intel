@@ -30,7 +30,7 @@ from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_direct
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.bun_declared import BUN_VERSION_FILES, BunDeclaration, era_of
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import TS_SUFFIXES, directories_of, is_under
+from stack_intel.code_paths import TS_SUFFIXES, directories_of, in_dot_dir, is_under
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     EMPTY,
@@ -425,7 +425,10 @@ def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozen
     return frozenset(
         row.name
         for row in rows
-        if row.kind in CLASS_KINDS and row.language == "python" and row.file.startswith(backend_prefix)
+        if row.kind in CLASS_KINDS
+        and row.language == "python"
+        and row.file.startswith(backend_prefix)
+        and not in_dot_dir(row.file)
     )
 
 
@@ -2885,7 +2888,8 @@ class SymbolResolver:
         module of the head's name: a doc's excerpt of that code does not excuse a misspelled member.
         """
         head = parts[0]
-        return head in self.ctx.by_name or parts[-1] in self.ctx.by_name or bool(self.modules().get((head,)))
+        defined = any(not in_dot_dir(row.file) for name in (head, parts[-1]) for row in self.ctx.by_name.get(name, ()))
+        return defined or bool(self.modules().get((head,)))
 
     def _other_site(self, link: str | None) -> str | None:
         """The host of a web link that is not to one of the repository's own remotes."""
@@ -2996,13 +3000,16 @@ class SymbolResolver:
             return []
         if mention.jsx or is_camel_case(parts[-1]):
             return []
-        if any(row.kind in CLASS_KINDS for row in self.ctx.by_name.get(head, ())):
+        if any(row.kind in CLASS_KINDS and not in_dot_dir(row.file) for row in self.ctx.by_name.get(head, ())):
             return []
         rows = [
             row
             for row in self.ctx.by_name.get(parts[-1], ())
             if row.container and row.scope in ("class", "object") and (row.kind == "method" or not mention.call)
         ]
+        # A definition in a dot directory may make a mention resolve and never make one fail: a second
+        # attribute of the name there does not make the application's one ambiguous.
+        rows = [row for row in rows if not in_dot_dir(row.file)] or rows
         if not mention.call and len(rows) != 1:
             return []
         return sorted(rows, key=lambda row: (row.file, row.line))

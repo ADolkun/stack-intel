@@ -14,9 +14,12 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - Source files in a dot directory (`.claude/hooks`, `.agents`, `.github/scripts`, `.storybook`) are read like any
-  other: their definitions, references, route calls and names were missing, and a repository whose code all lies in one
-  had no symbols. The route scan still reads no dot directory. `.yarn`, `.tox` and `.nox` are skipped by name. A `symbol_resolve` or `refs` answer that finds no
-  definition now counts the source files it never reads (`files_not_read`).
+  other: their definitions, references and names were missing, and a repository whose code all lies in one had no
+  symbols. The route scan still reads no dot directory, and `.tox`, `.nox` and `.yarn` are skipped by name. A
+  definition in a dot directory makes a doc mention resolve and never fail. A miss of `symbol_resolve`, `refs`,
+  `protocol-implementers` or `jsx_usage` now counts the source files it never reads (`files_not_read`). What can
+  fail where it passed before: `doc-impact --fail-on-broken` on a change that removes a definition in a dot
+  directory which a doc names.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).

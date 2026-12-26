@@ -1917,6 +1917,10 @@ class AnalysisRuntime:
                 except ts_bridge.HelperError as exc:
                     raise self._helper_failed("jsx_usage", exc) from exc
             self._helper_failures.pop(FACTS_MODE, None)
+            if not usages:
+                index = self._symbol_index(self.config("jsx_usage"))
+                if (unread := index.unread_files(component, "frontend")) is not None:
+                    found.append(unread)
             return JsxResult(list(usages), found)
 
     def symbol_side(self, side: str) -> str:
@@ -1997,6 +2001,8 @@ class AnalysisRuntime:
                     )
                 if not protocols:
                     suggestions = tuple(queries.protocol_suggestions(table.records, protocol))
+                    if (unread := index.unread_files(protocol, "backend")) is not None:
+                        found.append(unread)
                     return queries.ProtocolFound("not_found", suggestions=suggestions, problems=tuple(found))
                 lists = matcher.implementers(protocols[0])
                 chosen = entry(protocols[0])
@@ -2236,7 +2242,9 @@ class AnalysisRuntime:
             answer = unchecked(answer, f"{unbuilt.detail}. Fix: {unbuilt.fix}")
         # A file that does not parse is in the answer as not checked when it spells the name, and
         # says nothing about it otherwise.
-        kept = tuple(p for p in problems if p.kind not in _NOT_PARSED)
+        # One language's miss says nothing about an answer the other one gave.
+        found = answer.status != "not_found"
+        kept = tuple(p for p in problems if p.kind not in _NOT_PARSED and not (found and p.kind == "files_not_read"))
         return dataclasses.replace(answer, problems=kept)
 
     def consumers(self, definitions: Sequence[Any]) -> list[nav.NavAnswer] | FrontendProblem:

@@ -23,10 +23,11 @@ from pathlib import Path
 from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import Problem, diagnostic
 
-# Installed or generated code, skipped wherever it is. `.yarn` holds the package manager's own bundles.
-SKIP_DIRS = frozenset(
-    {"node_modules", "__pycache__", ".next", "dist", ".git", ".venv", "venv", ".tox", ".nox", ".yarn"}
-)
+# Installed or generated code, never in git: the docs check reads a path through one as local-only.
+SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".next", "dist", ".git", ".venv", "venv"})
+# What no walk enters: those, tool environments, and `.yarn`, which is committed but holds the package
+# manager's own bundles.
+UNWALKED_DIRS = SKIP_DIRS | {".tox", ".nox", ".yarn"}
 # Build, coverage and test-report output that frontend tooling writes at the top
 # of the frontend root. Skipped only there: the same names are legitimate deeper
 # (a Next.js `app/build/` route segment, a backend `coverage` package).
@@ -184,7 +185,7 @@ def iter_source_files(
 ) -> list[SourceFile]:
     """Every file under ``root`` ending in one of ``suffixes``, sorted by ``rel``.
 
-    Skips ``SKIP_DIRS`` and symlinks. With ``visible``
+    Skips ``UNWALKED_DIRS`` and symlinks. With ``visible``
     (``RepoFiles.files``: tracked plus untracked-not-ignored), a file whose
     ``rel`` is not in it is skipped, so ignored build output is never read, and
     a directory that holds none of them is not entered (an ignored data
@@ -250,7 +251,7 @@ def iter_source_files(
                     and entry.name in FRONTEND_GENERATED_DIRS
                     and _real_key(current) == generated_key
                 )
-                if entry.name in SKIP_DIRS or generated or (not dot_directories and entry.name.startswith(".")):
+                if entry.name in UNWALKED_DIRS or generated or (not dot_directories and entry.name.startswith(".")):
                     continue
                 if wanted is None or rel_of(Path(entry.path)) in wanted:
                     stack.append(entry.path)
@@ -286,8 +287,15 @@ def directories_of(rels: Iterable[str], found: set[str] | None = None) -> set[st
 
 
 def under_skip_dir(rel: str) -> bool:
-    """Whether a directory above the file is one of ``SKIP_DIRS``."""
-    return any(part in SKIP_DIRS for part in rel.split("/")[:-1])
+    """Whether a directory above the file is one of ``UNWALKED_DIRS``."""
+    return any(part in UNWALKED_DIRS for part in rel.split("/")[:-1])
+
+
+def in_dot_dir(rel: str) -> bool:
+    """Whether a directory above the file has a name that starts with a dot: agent skills and hooks, CI
+    scripts, Storybook. Python cannot import from one, so what it defines is not the application's.
+    """
+    return any(part.startswith(".") for part in rel.split("/")[:-1])
 
 
 def is_test_path(rel: str) -> bool:

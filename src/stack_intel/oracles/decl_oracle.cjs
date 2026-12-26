@@ -144,6 +144,9 @@ async function main() {
     ".git",
     ".venv",
     "venv",
+    ".tox",
+    ".nox",
+    ".yarn",
   ]);
   // Generated output, skipped only as direct children of the frontend root.
   const GENERATED = new Set(["coverage", "out", "build", "playwright-report", "test-results", "storybook-static"]);
@@ -156,7 +159,7 @@ async function main() {
   function walk(d, acc, top = true) {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       if (e.isDirectory()) {
-        if (!SKIP.has(e.name) && e.name[0] !== "." && !(top && GENERATED.has(e.name))) walk(path.join(d, e.name), acc, false);
+        if (!SKIP.has(e.name) && !(top && GENERATED.has(e.name))) walk(path.join(d, e.name), acc, false);
       } else if (e.isFile() && EXT.test(e.name)) {
         acc.push(path.join(d, e.name));
       }
