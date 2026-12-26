@@ -51,6 +51,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` places the global `fetch` in the file that calls it most, as the route helper reads the calls, not at the first
   word like it: a comment, a string, a method or a local `fetch` could be named as the client's line. A `fetch` with no
   call read is not named (#334).
+- The Claude Code Stop hook no longer ends a turn with a line about `changed` references: it was shown only to the person, after the agent had stopped, and named docs that were often still right. `doc-impact` still lists them. A `broken` reference is sent back to the agent once; one already sent back is not repeated when a later one joins it ([#340](https://github.com/ADolkun/stack-intel/issues/340)).
 
 ## 0.3.0rc11 - 2026-12-25
 
