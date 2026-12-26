@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `init` sets `[agents] skill_dirs` for a folder that holds `<name>/SKILL.md`, no longer suggests adding them to `[docs]`, and prints the `[[docs.rules]]` entry under which their paths are judged ([#372](https://github.com/ADolkun/stack-intel/issues/372)).
+- For a folder that holds `<name>/SKILL.md`, `init` proposes `[agents] skill_dirs`, and the `[[docs.rules]]` entry under which their paths are judged, and no longer suggests adding it to `[docs]` ([#372](https://github.com/ADolkun/stack-intel/issues/372)).
 
 ### Added
 

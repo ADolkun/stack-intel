@@ -151,6 +151,9 @@ def skill_folders(survey_files: RepoFiles, agents: AgentsConfig) -> tuple[str, .
             continue
         if not code_paths.is_test_path(rel):
             found.add("/".join(folder))
+    # A SKILL.md inside another skill is that skill's material, such as a template.
+    skills = tuple(f"{rel.removesuffix('SKILL.md')}" for rel in survey_files.files if rel.endswith("/SKILL.md"))
+    found = {folder for folder in found if not f"{folder}/".startswith(skills)}
     return tuple(sorted(found - set(agent_files.skill_roots(agents))))
 
 

@@ -45,6 +45,7 @@ from stack_intel.config import (
     parse_config,
 )
 from stack_intel.doc_regions import MARKER_PREFIX, Region, Unavailable
+from stack_intel.doc_rules import matches_any
 from stack_intel.init_text import Item
 from stack_intel.wiring_plan import Change, Piece, Setup, Stop, appended
 
@@ -326,10 +327,20 @@ def _before_comments(text: str, table: str) -> str:
     return appended(head, table.splitlines()) + ("\n" + tail.lstrip("\n") if tail.strip() else "")
 
 
-def _skills_note(folders: tuple[str, ...], agents: AgentsConfig | None) -> Item:
-    """How to have the skills in ``folders`` checked. The rule is for the person to add: a skill may describe
-    another project, and init cannot tell.
+def _skills_notes(setup: Setup, agents: AgentsConfig) -> tuple[Item, ...]:
+    """How to have skill folders checked. Proposed, not written: the skill rules can fail a clean repository,
+    and a skill may describe another project.
     """
+    docs = setup.config.docs if setup.config is not None else None
+    scope = docs.scope if docs is not None else ()
+    # A skill the docs scope covers is checked more closely as a doc.
+    folders = tuple(
+        folder
+        for folder in repo_shape.skill_folders(setup.files, agents)
+        if not any(rel.startswith(f"{folder}/") and matches_any(rel, scope) for rel in setup.files.files)
+    )
+    if not folders:
+        return ()
     named = ", ".join(f"{folder}/" for folder in folders)
     rule = (
         "[[docs.rules]]",
@@ -337,16 +348,16 @@ def _skills_note(folders: tuple[str, ...], agents: AgentsConfig | None) -> Item:
         config_text.line("checks", ("paths", "symbols", "links", "commands", "routes")),
         config_text.line("reason", "these skills describe this project"),
     )
-    judged = "a path outside a skill's own folder is judged only under a rule of yours"
-    if agents is None:
-        return Item(
-            f"Checked as skills: {named}. But {judged}; where they describe this repository, add to {CONFIG_REL}:",
+    return (
+        Item(
+            f"Not checked as skills: {named}. To check them, set in [agents] of {CONFIG_REL}:",
+            block=(config_text.line("skill_dirs", (*agents.skill_dirs, *folders)),),
+        ),
+        Item(
+            "A path outside a skill's own folder is judged only under a rule of yours. Where these skills describe "
+            "this repository, add at the end of the file, above any [[docs.rules]] entry that matches them:",
             block=rule,
-        )
-    return Item(
-        f"Skills not checked: {named}. To check them, add to [agents] in {CONFIG_REL} (and, since {judged}, "
-        "the rule below it where they describe this repository):",
-        block=(config_text.line("skill_dirs", (*agents.skill_dirs, *folders)), "", *rule),
+        ),
     )
 
 
@@ -362,11 +373,9 @@ def _agents_config(setup: Setup) -> list[Change]:
     if text is None and os.path.lexists(setup.root / CONFIG_REL):
         return []
     agents = setup.config.agents if setup.config is not None else None
-    folders = repo_shape.skill_folders(setup.files, agents or AgentsConfig())
-    if folders:
-        setup.notes.append(_skills_note(folders, agents))
+    setup.notes.extend(_skills_notes(setup, agents or AgentsConfig()))
     if agents is None:
-        proposed = AgentsConfig(skill_dirs=folders, launcher=proved, tools=tools)
+        proposed = AgentsConfig(launcher=proved, tools=tools)
         table = config_text.render(replace(repo_shape.empty_config(setup.root / CONFIG_REL), agents=proposed))
         if setup.launcher is None:
             setup.notes.append(
