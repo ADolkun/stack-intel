@@ -2092,14 +2092,21 @@ def test_the_deadline_covers_the_scan_and_a_scan_it_stops_starts_no_helper(
 
     index_ready = ask("accounts.list")
     assert index_ready.status == "proven"
-    ticks = iter(range(10_000))
-    # Each look at the clock is one second later: the deadline falls while the files are read.
-    monkeypatch.setattr(nav_python.time, "monotonic", lambda: float(next(ticks)))
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 5.0)
+    now = [0.0]
+    read = nav_ts._read
+
+    # A file takes 100 s to read, and only that moves the clock: other code reads it too, and more on a busy machine.
+    def read_slowly(root: Path, rel: str, needle: bytes | None = None) -> object:
+        now[0] += 100.0
+        return read(root, rel, needle)
+
+    monkeypatch.setattr(nav_python.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(nav_ts, "_read", read_slowly)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 250.0)
     monkeypatch.setattr(ts_bridge, "run_helper", refuse)
     answer = ask("accounts.list")
     assert (answer.status, answer.cause) == ("not_proven", "scan_timeout")
-    assert "the 5 s ran out while reading the files: scanned 3 of 20 files" in answer.detail
+    assert "the 250 s ran out while reading the files: scanned 3 of 20 files" in answer.detail
     assert "again" not in answer.fix
     assert answer.sites == ()
     assert not complete(answer)

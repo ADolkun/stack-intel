@@ -1030,10 +1030,17 @@ def test_the_deadline_covers_the_scan_and_a_scan_it_stops_proves_nothing(
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("an engine was started after the deadline")
 
-    ticks = iter(range(1000))
-    # Each look at the clock is one second later: the deadline falls while the files are read.
-    monkeypatch.setattr(nav_python.time, "monotonic", lambda: float(next(ticks)))
-    monkeypatch.setattr(nav_python, "DEADLINE_S", 5.0)
+    now = [0.0]
+    spells = nav_python._spells
+
+    # A file takes 100 s to read, and only that moves the clock: other code reads it too, and more on a busy machine.
+    def spells_slowly(data: bytes, needle: bytes, leaf: str) -> bool:
+        now[0] += 100.0
+        return spells(data, needle, leaf)
+
+    monkeypatch.setattr(nav_python.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(nav_python, "_spells", spells_slowly)
+    monkeypatch.setattr(nav_python, "DEADLINE_S", 250.0)
     monkeypatch.setattr(nav_python, "LspSession", refuse)
     result = queries.symbol_refs(ask("total_price"), limit=None)
     answer = result.answer
