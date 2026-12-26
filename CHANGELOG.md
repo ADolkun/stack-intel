@@ -109,6 +109,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - **A check can now fail where it passed.** A route whose own path is only a parameter (`@router.patch("/{id}")` under a prefixed router) that changes method or is removed is connected to the doc naming it, so `doc-impact` and the hooks list it ([#362](https://github.com/ADolkun/stack-intel/issues/362)).
 - `route-check --pushed`, which the pre-push script runs, compared the work tree: an uncommitted change refused a push that did not carry it, and a fix not committed let a broken commit through. It reads `HEAD`, as `doc-check --pushed` does (#443).
 - `doc-impact` no longer lists a class or a factory function as changed when only the decorator of its first member changed ([#368](https://github.com/ADolkun/stack-intel/issues/368)). No check can now fail where it passed.
+- The frontend route scan could list requests nobody sends, or drop a caller without saying so, where it follows the parameter of a component or hook to its call sites ([#337](https://github.com/ADolkun/stack-intel/issues/337)). **Which rows and diagnostics move:**
+  - Two parameters of one function are no longer combined across callers: `` `${base}${op}` `` lists one URL per call site. A site that chooses between values for both is reported instead.
+  - A request under an `if`, a `switch`, `&&` or a ternary on another argument is listed only for the sites whose arguments reach it, so each caller keeps its own method and URL. That is decided only for `p`, `!p`, `p === x`, `p !== x`, `&&` or `||` of those and a `switch` on `p`, where `p` is a parameter or a destructured name and the site writes it as a literal or leaves it to a literal default. Where any other test reads what a site writes out (`url.startsWith("http")`, `opts.on`, `cache.has(key)`, `const on = flag`), that site's value is `unresolved_prop_value` instead of listed.
+  - A parameter's own default (`o: { url?: string } = { url: "/b" }`) is read for a call that leaves the argument out.
+  - A call through a member that a type declares (`api.useGet(…)` of an interface), one through an object's member that is written again, and one of a variable or member chosen among functions, add `unresolved_prop_value`. A component or hook held under another name (`{ Cell: UrlCell }`, `<t.Cell />`) has that site read.
+  - Of two page scripts that each declare a hook of one name, each keeps its own callers. A call from a third script is `unresolved_prop_value` where the two differ.
+  - Code after an `if` whose `else` alone goes on, or alone returns, is read as under its test, also for the method a client gives. A function declared below an early `return` is no longer read as behind it: it is hoisted.
 
 ## 0.3.0rc11 - 2026-12-25
 
