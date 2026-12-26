@@ -6,6 +6,7 @@ import ast
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -419,21 +420,46 @@ def test_a_finding_is_blocked_once_and_a_later_one_comes_alone(repo: Path) -> No
     assert "render_page" not in later["reason"]
 
 
-def test_findings_a_block_had_no_room_for_come_at_the_next_stop(repo: Path) -> None:
-    names = [f"render_{n}" for n in range(10)]
-    _put(repo, "backend/svc/pages.py", "".join(f"def {name}():\n    return 1\n\n\n" for name in names))
-    _put(repo, "docs/pages.md", "# Pages\n\n" + "".join(f"`{name}()` draws one.\n\n" for name in names))
+@pytest.mark.parametrize("names", [[f"render_{n}" for n in range(10)], ["render_a"] * 5 + ["render_b"] * 5])
+@pytest.mark.parametrize("fix_the_named", [True, False], ids=["fixed", "left"])
+def test_findings_a_block_had_no_room_for_come_at_the_next_stop(
+    repo: Path, names: list[str], fix_the_named: bool
+) -> None:
+    _put(repo, "backend/svc/pages.py", "".join(f"def {name}():\n    return 1\n\n\n" for name in dict.fromkeys(names)))
+    lines = [f"`{name}()` draws one." for name in names]
+    _put(repo, "docs/pages.md", "\n".join(lines) + "\n")
     _commit(repo)
     start(repo)
     _put(repo, "backend/svc/pages.py", "")
-    first = stop(repo)
-    assert first is not None
-    told = {name for name in names if name in first["reason"]}
-    assert 0 < len(told) < len(names)
-    _put(repo, "docs/other.md", "# Other\n\nAn unrelated edit.\n")
-    second = stop(repo, active=True)
-    assert second is not None
-    assert {name for name in names if name in second["reason"]} == set(names) - told
+
+    def named(out: dict[str, Any] | None) -> set[int]:
+        assert out is not None
+        return {int(n) for n in re.findall(r"docs/pages\.md:(\d+):", out["reason"])}
+
+    first = named(stop(repo))
+    assert 0 < len(first) < len(names)
+    if fix_the_named:
+        _put(
+            repo, "docs/pages.md", "\n".join("Gone." if n in first else line for n, line in enumerate(lines, 1)) + "\n"
+        )
+    else:
+        _put(repo, "docs/other.md", "# Other\n\nAn unrelated edit.\n")
+    assert named(stop(repo, active=True)) == set(range(1, len(names) + 1)) - first
+
+
+def test_a_failed_analysis_keeps_what_was_told(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel.doc_impact import ImpactReport
+
+    start(repo)
+    _remove_render_page(repo)
+    assert stop(repo) is not None
+    failed = ImpactReport("base", None, limitations=({"kind": "analysis_unavailable"},))
+    with monkeypatch.context() as patched:
+        patched.setattr(hooks, "_analyze", lambda *_: failed)
+        _put(repo, "docs/other.md", "# Other\n\nAn unrelated edit.\n")
+        assert stop(repo) is None
+    _put(repo, "docs/other.md", "# Other\n\nAnother.\n")
+    assert stop(repo) is None
 
 
 def test_a_finding_fixed_and_then_broken_again_is_told_again(repo: Path) -> None:

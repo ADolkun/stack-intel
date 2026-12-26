@@ -909,20 +909,43 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
     session.append("stop_analyzed", digest)
     session.defer("stop_digest", digest)
     broken = sorted(_in_scope(report.impacts if report else (), start), key=lambda i: (i.doc, i.line))
-    keys = _occurrence_keys(broken)
     blocked = session.events("blocked")
-    told = set(blocked[-1]) if blocked and isinstance(blocked[-1], list) else set[str]()
-    # A finding this Stop no longer finds is forgotten, so it is told again if it breaks again.
-    still = told.intersection(keys)
-    new = [(impact, key) for impact, key in zip(broken, keys, strict=True) if key not in told]
+    before = cast("dict[str, list[int]]", blocked[-1]) if blocked and isinstance(blocked[-1], dict) else {}
+    new, told = _untold(broken, before)
+    # A part of the analysis that failed finds nothing, so what was told there stays told.
+    failed = report is not None and any(note.get("kind") == "analysis_unavailable" for note in report.limitations)
+    record = before | told if failed else told
     if not new:
-        session.defer("blocked", sorted(still))
+        session.defer("blocked", record)
         return None
     command = _doc_impact(config, start.head or "HEAD")
-    reason, shown = _block_reason([impact for impact, _ in new], command)
+    reason, shown = _block_reason(new, command)
     # Only what the reason names is told: the rest comes at a later Stop.
-    session.defer("blocked", sorted(still.union(key for _, key in new[: max(shown, 1)])))
+    for impact in new[: max(shown, 1)]:
+        record[_key(impact)][0] += 1
+    session.defer("blocked", record)
     return {"decision": "block", "reason": reason}
+
+
+def _untold(broken: Sequence[Impact], before: Mapping[str, list[int]]) -> tuple[list[Impact], dict[str, list[int]]]:
+    """The findings of ``broken`` not yet sent back, and for each text how many were sent and how many
+    failed. A text that fails fewer times than before lost ones that were sent, not ones still to send.
+    """
+    record: dict[str, list[int]] = {}
+    for impact in broken:
+        record.setdefault(_key(impact), [0, 0])[1] += 1
+    for key, counts in record.items():
+        sent, failing = before.get(key, (0, 0))
+        counts[0] = max(0, sent - max(0, failing - counts[1]))
+    skip = {key: sent for key, (sent, _) in record.items()}
+    new: list[Impact] = []
+    for impact in broken:
+        key = _key(impact)
+        if skip[key]:
+            skip[key] -= 1
+        else:
+            new.append(impact)
+    return new, record
 
 
 def _launcher(config: Config) -> str:
