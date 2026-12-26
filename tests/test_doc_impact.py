@@ -325,6 +325,13 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+def test_a_comment_above_the_first_statement_is_no_signature_change(repo: Path, run: Run) -> None:
+    signature = "def save(self, force: bool = False):\n"
+    _put(repo, "backend/svc/models.py", MODELS.replace(signature, signature + "\n        # Kept for a retry.\n"))
+    code, out, _ = run()
+    assert (code, _lines(out)) == (0, [])
+
+
 def test_a_new_name_written_into_the_doc_by_the_change_is_not_listed(repo: Path, run: Run) -> None:
     for rel in ("backend/svc/models.py", "docs/api.md"):
         path = repo / rel

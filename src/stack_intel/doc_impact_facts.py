@@ -230,6 +230,16 @@ class PythonFile:
     routes: Counter[str]
 
 
+def _last_of_declaration(lines: Sequence[str], opens: int, body: int) -> int:
+    """The last line of a declaration that starts on line ``opens``, whose body starts on line ``body``:
+    a comment between them says nothing of the declaration.
+    """
+    last = max(opens, body - 1)
+    while last > opens and lines[last - 1].strip()[:1] in ("#", ""):
+        last -= 1
+    return last
+
+
 def python_file(rel: str, data: bytes) -> PythonFile:
     """One parse and one walk of the source serve both its definitions and its route paths."""
     from stack_intel.py_index import index_python_module
@@ -260,9 +270,9 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         if node is not None:
             start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
             first = node.body[0]
-            end = max(node.lineno, first.lineno - 1)
+            end = _last_of_declaration(lines, node.lineno, first.lineno)
             begins = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", ()))])
-            own = range(start, max(node.lineno, begins - 1) + 1)
+            own = range(start, _last_of_declaration(lines, node.lineno, begins) + 1)
         else:
             start, end = symbol.line, symbol.end_line or symbol.line
             own = None
