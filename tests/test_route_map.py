@@ -17286,6 +17286,11 @@ ONE_SENDER = {
     "settings-extended-by-the-init": _sender_client(
         "const s = { url, method: 'GET' };\n$.extend(s, init);\nreturn $.ajax(s);", _JQUERY
     ),
+    "settings-given-a-type": _sender_client(
+        "const s = { url, type: 'GET' };\nif (init.method) s.type = init.method;\n"
+        "if (window.legacy) return $.ajax(s);\n" + _REQUEST,
+        _JQUERY,
+    ),
     "a-job-given-the-method": _sender_client(
         "const job = { method: 'GET', url };\nif (init.method) job.method = init.method;\nqueue.add(job);\n" + _REQUEST,
         "import queue from 'queue';",
