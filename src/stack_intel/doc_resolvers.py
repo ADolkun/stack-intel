@@ -2705,9 +2705,6 @@ def _fence_label(fence: Fence) -> str | None:
     return match.group(1).lower() if match else None
 
 
-PLATFORM_CLASS = "a class of Python's standard library or of the browser"
-
-
 class SymbolResolver:
     """Symbol mentions against the symbol index, then what tracked code binds
     and uses: the top-level names of each Python module (``modules``) and the
@@ -3250,7 +3247,7 @@ class SymbolResolver:
         if self._platform(mention):
             return draft.set("unresolved", _PLATFORM, checked=False)
         if self._platform_class(mention):
-            return draft.set("unresolved", PLATFORM_CLASS, checked=False)
+            return draft.set("unresolved", "a class of Python's standard library or of the browser", checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
         # No submodule exemption: backend code imports and names what it uses

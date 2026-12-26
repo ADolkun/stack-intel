@@ -427,9 +427,6 @@ def _intersects(header: range, lines: Iterable[range]) -> bool:
     return any(line.start < header.stop and header.start < line.stop for line in lines)
 
 
-_REMOVE_OR_IGNORE = "remove the mention, or ignore it with a reason in [[docs.ignore]]"
-
-
 class _Analysis:
     def __init__(
         self,
@@ -804,24 +801,18 @@ class _Classifier:
         return self._types[path]
 
     def _impact(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> Impact | None:
-        from stack_intel.doc_resolvers import PLATFORM_CLASS
-
         producers = (
             lambda: self._removal(ref, removed, by_name),
             lambda: self._vanished_path(ref),
             lambda: self._removed_command(ref),
             lambda: self._link_of_moved_doc(ref),
         )
-        # A removed class that shares a platform class's name is not excused by it.
-        excused = self._removal(ref, removed, by_name) if ref.detail == PLATFORM_CLASS else None
-        if not ref.broken and excused is None:
+        if not ref.broken:
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)
             moved = self._changed_definition(ref)
             return self._make(ref, "changed", moved, None) if moved is not None else None
-        if not ref.broken and excused is not None:
-            return self._make(ref, "broken", excused.text, excused.fix)
         unproven: _Cause | None = None
         for produce in producers:
             cause = produce()
@@ -888,15 +879,12 @@ class _Classifier:
         return {text for text in texts if any(text in body for body in bodies)}
 
     def _removal(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
-        from stack_intel.doc_resolvers import PLATFORM_CLASS
         from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, qualifiers_match, route_tail
 
         if ref.kind == "symbol" and ref.target and not ref.defined_in:
             parts = ref.target.split(".")
             for definition in removed:
-                if parts[-1] != definition.name or not (
-                    ref.broken or definition.indexed or ref.detail == PLATFORM_CLASS
-                ):
+                if parts[-1] != definition.name or not (ref.broken or definition.indexed):
                     continue
                 if len(parts) == 1:
                     if by_name.get(definition.name):
@@ -913,8 +901,7 @@ class _Classifier:
                 # A bare name resolved at the base as a word of the code file that defined it; a
                 # qualified one only through the symbol index, which lists the definition when indexed.
                 cause = f"{definition.qualified} was removed from {definition.file}"
-                fix = _REMOVE_OR_IGNORE if ref.detail == PLATFORM_CLASS else None
-                return _Cause(cause, fix, _settled(value=len(parts) == 1 or definition.indexed))
+                return _Cause(cause, None, _settled(value=len(parts) == 1 or definition.indexed))
         if ref.kind == "route" and ref.broken and ref.route is not None and self.delta.fragments:
             path = ref.route[1]
             tail = route_tail(path)
