@@ -209,12 +209,12 @@ PyprojectReader = Callable[[str], "frozenset[str] | Unreadable"]
 TextReader = Callable[[str], "str | None"]
 # The slugs of the repository's own remotes (`git_history.remote_slugs`).
 RemotesReader = Callable[[], Collection[str]]
-# The paths this repository's history deleted, None where the history may be cut off.
+# The paths this repository deleted, committed or not, None where the history may be cut off.
 RemovedReader = Callable[[], "PathHistory | None"]
 
 
 class PathHistory:
-    """The file paths commits reachable from HEAD deleted (``git_history.removed_paths``), sorted, so a
+    """The file paths deleted by commits reachable from HEAD or not yet committed, sorted, so a
     path, a directory, a path's tail or a glob is looked up without another git call.
     """
 
@@ -1259,6 +1259,10 @@ class PathResolver:
         parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
         written = posixpath.normpath(parsed.path) if parsed is not None else None
         return {path for path in (draft.target, written) if path and not _is_pattern(path)}
+
+    def mapped_here(self, draft: Draft) -> bool:
+        """A ``[docs.home_paths]`` path to a file this repository has or once had: it is about this repository."""
+        return draft.home is not None and self._belongs_here(draft, draft.text)
 
     def _belongs_here(self, draft: Draft, token: str, *, any_case: bool = False) -> bool:
         """The path is, or once was, a file or directory of this repository, so a sentence about another

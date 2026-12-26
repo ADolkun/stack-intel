@@ -145,11 +145,11 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "HEAD has more commits than the docs check reads for deleted paths, so it reads the history as cut off"
     ),
     "history_timeout": (
-        "git did not list the paths the history deleted in time, so the docs check reads the history as cut off"
+        "git did not list the deleted paths in time, so the docs check reads what it asked for as unknown"
     ),
     "history_unreadable": (
-        "git failed to count the commits or list the paths the history deleted, so the docs check reads the "
-        "history as cut off"
+        "git failed to count the commits or list the deleted paths, so the docs check reads what it asked for "
+        "as unknown"
     ),
     "unparsable_code_file": (
         "the docs check could not parse a code file, so it sees none of its definitions and reads its words as plain "

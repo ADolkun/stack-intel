@@ -6,6 +6,7 @@ directory, from the repository root alone. Each control keeps a lookup the docs 
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -493,4 +494,29 @@ def test_the_rename_fix_of_a_home_mention_is_written_under_the_key(repo: Path, r
             "docs/api.md:3: broken: `~/code/sample/scripts/x.py` (scripts/x.py was renamed to scripts/y.py). "
             "Fix: renamed to ~/code/sample/scripts/y.py; point the mention at ~/code/sample/scripts/y.py"
         )
+    ]
+
+
+PLAIN_SKILL_CONFIG = dataclasses.replace(CONFIG, agent_files=frozenset({SKILL}), skill_roots=(".claude/skills",))
+CUED_SKILL = (
+    "---\nname: s\ndescription: d\n---\n"
+    "In your project, run `~/code/sample/scripts/old.py`.\n\n"
+    "Read `~/code/sample/scripts/never.py` or `scripts/old.py`.\n"
+)
+
+
+@pytest.mark.parametrize("state", ["committed", "uncommitted"])
+def test_a_mapped_path_the_repository_had_fails_in_a_skill_and_one_it_never_had_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    root = checkout(tmp_path, monkeypatch, {"scripts/old.py": "x\n", SKILL: CUED_SKILL})
+    (root / "scripts/old.py").rename(root / "scripts/new.py")
+    if state == "committed":
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "rename"], cwd=root, check=True)
+    refs = report_of(root, PLAIN_SKILL_CONFIG).docs[SKILL].references
+    assert sorted((ref.text, ref.status) for ref in refs if ref.kind == "path") == [
+        ("scripts/old.py", "not_checked"),
+        ("~/code/sample/scripts/never.py", "not_checked"),
+        ("~/code/sample/scripts/old.py", "missing"),
     ]
