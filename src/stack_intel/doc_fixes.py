@@ -311,6 +311,8 @@ class FixBuilder:
         path = draft.target
         if not path:
             return _REMOVE_OR_IGNORE
+        if draft.kind == "link" and draft.text.startswith("~/"):
+            return "write the path as a code span, or link a file of the repository by a relative path"
         if has_glob(path):
             return f"remove the mention, or add a file that matches {self._under_alias(draft, path)}"
         if draft.kind == "link" and (linked := self._linked(draft, path)) is not None:
