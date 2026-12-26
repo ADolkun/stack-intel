@@ -18,7 +18,7 @@ from typing import Any, override
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 
-from stack_intel import cli, doc_impact, doc_impact_facts, git_history, ts_bridge
+from stack_intel import cli, doc_impact, doc_impact_facts, git_history, hooks, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import load_config
 
@@ -407,6 +407,263 @@ def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run:
     assert code == 1
 
 
+AUTH = """\
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.post("/reset")
+def reset():
+    return 1
+"""
+GONE = AUTH.replace('@router.post("/reset")\n', "")
+RENAMED = AUTH.replace('"/reset"', '"/reset-confirm"')
+WIRED = """\
+from fastapi import APIRouter, FastAPI
+from vendor_auth import library
+
+from svc import auth
+
+app = FastAPI()
+app.include_router(library.router(), prefix="/api/auth")
+app.include_router(auth.router, prefix="/api/auth")
+"""
+READ = WIRED.replace('app.include_router(library.router(), prefix="/api/auth")\n', "")
+CALLED = WIRED.replace('app.include_router(library.router(), prefix="/api/auth")\n', "library.wire(app)\n")
+MOUNTED = WIRED.replace("include_router(library.router(), prefix=", "mount(path=").replace(
+    'path="/api/auth")', 'path="/api/auth", app=library.site)'
+)
+LOWER = WIRED.replace("app = FastAPI()\n", "# Sessions.\n\n\napp = FastAPI()\n")
+MOVED = WIRED.replace(
+    "app.include_router(auth.router",
+    'app.include_router(tokens.router, prefix="/api/auth")\napp.include_router(auth.router',
+).replace("from svc import auth", "from svc import auth, tokens")
+BOTH = "from fastapi import APIRouter\n\nrouter = APIRouter()\n"
+FULL = AUTH.replace('"/reset"', '"/api/auth/reset"')
+INCLUDED = WIRED.replace(
+    'app.include_router(auth.router, prefix="/api/auth")\n',
+    'app.include_router(auth.router, prefix="/api/auth")\napp.include_router(tokens.router)\n',
+).replace("from svc import auth", "from svc import auth, tokens")
+WIRE = CALLED.replace("library.wire(app)", 'library.wire(app, features=["login"])')
+OWN = (
+    WIRED.replace("app = FastAPI()\n", 'app = FastAPI()\nsecure = APIRouter(prefix="/api/auth")\n')
+    + 'app.include_router(library.limited(secure))\n\n\n@app.post("/api/auth/reset")\ndef own_reset():\n    return 1\n'
+)
+VARIABLE = WIRED.replace("app = FastAPI()\n", "app = FastAPI()\nsessions = library.router()\n").replace(
+    "library.router(), prefix", "sessions, prefix"
+)
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "broken"),
+    [
+        pytest.param({"main": WIRED}, {"auth": RENAMED}, True, id="renamed"),
+        pytest.param({"main": WIRED}, {"auth": GONE}, True, id="removed"),
+        pytest.param({"main": CALLED}, {"auth": RENAMED}, True, id="opaque-call"),
+        pytest.param({"main": WIRED}, {"main": LOWER, "auth": RENAMED}, True, id="two-modules-edited"),
+        pytest.param(
+            {"main": WIRED},
+            {
+                "main": WIRED.replace('prefix="/api/auth")\n', 'prefix="/api/session")\n').replace(
+                    'library.router(), prefix="/api/session"', 'library.router(), prefix="/api/auth"'
+                )
+            },
+            True,
+            id="own-prefix-changed-beside-the-unread-include",
+        ),
+        pytest.param({"main": MOUNTED}, {"auth": RENAMED}, False, id="mount"),
+        pytest.param({"main": READ}, {"main": WIRED, "auth": RENAMED}, False, id="include-added"),
+        pytest.param(
+            {"main": WIRED},
+            {"main": WIRED.replace("library.router()", "library.router(tokens=True)"), "auth": RENAMED},
+            False,
+            id="include-reworded",
+        ),
+        pytest.param(
+            {"main": READ},
+            {"main": READ.replace("auth.router", "library.router()")},
+            False,
+            id="include-stops-resolving",
+        ),
+        pytest.param({"main": WIRED}, {"main": MOVED, "auth": GONE, "tokens": AUTH}, False, id="moved-to-a-file"),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": AUTH.replace('@router.post("/reset")', '@router.api_route("/reset", methods=["POST"])')},
+            False,
+            id="api-route-form",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE + 'router.add_api_route("/reset", reset, methods=["POST"])\n'},
+            False,
+            id="add-api-route-form",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {
+                "main": WIRED.replace('auth.router, prefix="/api/auth"', 'auth.router, prefix="/api"'),
+                "auth": AUTH.replace('"/reset"', '"/auth/reset"'),
+            },
+            False,
+            id="prefix-moved-into-the-path",
+        ),
+        pytest.param(
+            {"main": INCLUDED}, {"auth": GONE, "tokens": FULL}, False, id="moved-to-a-handler-in-another-file"
+        ),
+        pytest.param(
+            {"main": WIRED}, {"main": INCLUDED, "auth": GONE, "moved": FULL}, False, id="moved-to-an-untracked-file"
+        ),
+        pytest.param(
+            {"main": WIRED, "auth": AUTH + '\n\n@router.post("/{action}")\ndef act(action: str):\n    return 2\n'},
+            {"auth": GONE + '\n\n@router.post("/{action}")\ndef act(action: str):\n    return 2\n'},
+            False,
+            id="a-parameter-route-still-fits",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"main": WIRED + 'app.mount("/api/auth", library.site)\n', "auth": GONE},
+            False,
+            id="mount-added",
+        ),
+        pytest.param(
+            {"main": WIRED.replace('library.router(), prefix="/api/auth"', 'library.router(), prefix="/api/v2"')},
+            {"main": WIRED, "auth": GONE},
+            False,
+            id="unread-include-moved-onto-the-path",
+        ),
+        pytest.param(
+            {"main": WIRE},
+            {"main": WIRE.replace('["login"]', '["login", "reset"]'), "auth": GONE},
+            False,
+            id="unread-call-arguments-changed",
+        ),
+        pytest.param(
+            {"main": WIRED, "wiring": "FEATURES = [1]\n"},
+            {"wiring": "FEATURES = [1, 2]\n", "auth": GONE},
+            True,
+            id="settings-in-another-file",
+        ),
+        pytest.param(
+            {"main": INCLUDED},
+            {
+                "auth": GONE,
+                "tokens": 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/api/auth/reset")\n'
+                '\n\n@router.post("")\ndef reset():\n    return 1\n',
+            },
+            False,
+            id="moved-to-an-empty-path",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../pyproject.toml": '[project]\nname = "x"\n'},
+            True,
+            id="dependency-file-changed",
+        ),
+        pytest.param(
+            {"main": OWN, "auth": GONE},
+            {"main": OWN.replace('"/api/auth/reset")', '"/api/auth/again")')},
+            True,
+            id="repathed-on-the-app",
+        ),
+        pytest.param(
+            {"main": WIRED},
+            {"auth": GONE, "../tests/test_auth.py": "AUTH = 1\n", "../web/api.ts": "export {};\n"},
+            True,
+            id="tests-and-frontend-changed",
+        ),
+    ],
+)
+def test_a_removed_route_under_an_unread_router(
+    repo: Path, run: Run, base: dict[str, str], head: dict[str, str], *, broken: bool
+) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, **base}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    for name, text in head.items():
+        _put(repo, f"backend/{name[3:]}" if name[0] == "." else f"backend/svc/{name}.py", text)
+    _, out, _ = run()
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
+
+
+def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_about(repo: Path) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": WIRED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    config, head = _analysis(repo)
+    asked = [git_history.FileChange("M", "backend/svc/auth.py")]
+    broken = doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).impacts
+    assert [impact.cls for impact in broken] == ["broken"]
+    _put(repo, "backend/svc/moved.py", AUTH)
+    assert doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).silent
+
+
+@pytest.mark.parametrize(
+    ("new_file", "reported"),
+    [
+        pytest.param(FULL.replace("def reset", "def request_reset"), False, id="literal-path"),
+        pytest.param('@router.post("")\ndef create():\n    return 1\n', False, id="empty-path"),
+        pytest.param("@router.post(PATH)\ndef create():\n    return 1\n", False, id="constant-path"),
+        pytest.param('api.add_api_route("", create)\n', False, id="add-api-route"),
+        pytest.param("def half_typed(:\n", False, id="syntax-error"),
+        pytest.param("def helper():\n    return 1\n", True, id="no-route"),
+    ],
+)
+def test_a_removed_route_an_untracked_file_may_declare_is_not_broken(
+    repo: Path, run: Run, new_file: str, *, reported: bool
+) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    session = {"session_id": "s1", "cwd": str(repo)}
+    hooks.respond("session-start", session | {"hook_event_name": "SessionStart", "source": "startup"})
+    _put(repo, "backend/svc/auth.py", GONE)
+    _put(repo, "backend/svc/moved.py", new_file)
+    assert any(": broken: " in line for line in _lines(run()[1])) is reported
+    stopped = hooks.respond("stop", session | {"hook_event_name": "Stop", "stop_hook_active": False})
+    assert ("POST /api/auth/reset" in str(stopped)) is reported
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("locked", "reported"),
+    [pytest.param(True, False, id="unreadable"), pytest.param(False, True, id="editor-lock-link")],
+)
+def test_an_untracked_path_that_cannot_be_read_does_not_end_the_report(
+    repo: Path, run: Run, *, locked: bool, reported: bool
+) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    if locked:
+        _put(repo, "backend/svc/moved.py", "def helper():\n    return 1\n")
+        (repo / "backend/svc/moved.py").chmod(0)
+    else:
+        (repo / "backend/svc/.#auth.py").symlink_to("someone@host.1234")
+    assert any(": broken: " in line for line in _lines(run()[1])) is reported
+
+
+@pytest.mark.os_dependent
+def test_a_page_mention_is_not_broken_because_the_pages_could_not_be_read(repo: Path, run: Run) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, ".stack-intel/config.toml", FRONTEND_CONFIG + '\n[frontend.pages]\nkind = "next-app"\n')
+    _put(repo, "web/tsconfig.json", "{}\n")
+    _put(repo, "web/routes/settings/page.tsx", "export default function Settings() { return null }\n")
+    (repo / "web/app").symlink_to("routes")
+    _put(repo, "docs/auth.md", "The call is `POST /api/auth/reset`.\n\nThe page is `/api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    broken = [line for line in _lines(run()[1]) if ": broken: " in line]
+    assert [line.split(":")[1] for line in broken] == ["1"], broken
+
+
 UNNAMED_HEAD = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
 UNNAMED_TAIL = '\n\n@router.get("/all")\ndef all_places():\n    return []\n\n\napp.include_router(router)\n'
 UNNAMED = '@router.patch("/{id}")\ndef update_place(id: int):\n    return id\n'
@@ -444,6 +701,155 @@ def test_a_route_that_is_only_a_parameter_on_a_prefixed_router_is_connected_to_i
     _, out, _ = run()
     broken = [f.partition("docs/places.md:")[2].partition(". Fix:")[0] for f in _lines(out) if ": broken: " in f]
     assert broken == ([] if line is None else [f"1: {line}"]), out
+
+
+def test_a_tail_mention_is_not_the_route_of_an_edited_parameter_only_handler(repo: Path, run: Run) -> None:
+    orders = '\n\n@app.get("/orders")\ndef orders():\n    return []\n\n\n@app.get("/v2/orders")\ndef more():\n    return []\n'
+    route = '@router.get("/{id}")\ndef get_place(id: str):\n    return id\n'
+    _put(repo, "backend/svc/main.py", UNNAMED_HEAD + route + UNNAMED_TAIL + orders)
+    _put(repo, "docs/places.md", "`GET .../orders` lists the orders.\n")
+    _commit(repo)
+    _put(
+        repo,
+        "backend/svc/main.py",
+        UNNAMED_HEAD + route.replace('"/{id}"', '"/{id}", summary="x"') + UNNAMED_TAIL + orders,
+    )
+    assert not any(": broken: " in line for line in _lines(run()[1]))
+
+
+def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _git(repo, "add", "backend/svc/models.py")
+    _put(repo, "backend/svc/util.py", "def util():\n    return 2\n")
+    (repo / "docs/api.md").write_text(DOC.replace("`Printer.reset`", "`Printer.gone`"))
+    _, staged, _ = run("--staged")
+    assert [line.split(": ")[1] for line in _lines(staged)] == ["broken"]
+    assert "render_page" in staged
+    assert "Printer.gone" not in staged
+    _, work_tree, _ = run()
+    assert "Printer.gone" in work_tree
+
+
+def test_fail_on_broken_sets_the_exit_code_only_for_broken_impacts(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace("def save(self, force: bool = False):", "def save(self, a=1):"))
+    assert run("--fail-on-broken")[0] == 0
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    assert run()[0] == 0
+    assert run("--fail-on-broken")[0] == 1
+
+
+def test_a_staged_fail_is_a_listing_while_unrelated_work_in_progress_exists(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _git(repo, "add", "backend/svc/models.py")
+    code, out, err = run("--staged", "--fail-on-broken")
+    assert code == 1
+    assert "render_page" in out
+    _put(repo, "backend/svc/util.py", "def util():\n    return 2\n")
+    code, out, err = run("--staged", "--fail-on-broken")
+    assert code == 0
+    assert "render_page" in out
+    assert "unstaged changes present; not failing" in err
+    document = json.loads(run("--staged", "--fail-on-broken", "--json")[1])
+    assert [n["kind"] for n in document["limitations"]] == ["unstaged_changes_present"]
+
+
+def test_a_staged_mention_only_an_untracked_file_defines_is_a_note(repo: Path, run: Run) -> None:
+    """Not broken, since the work tree defines it, and not silent: the note says to add the file."""
+    _put(repo, "backend/svc/export.py", "def render_csv():\n    return ''\n")
+    _put(repo, "docs/api.md", DOC + "- `render_csv()` exports a printer list.\n")
+    _git(repo, "add", "docs/api.md")
+    code, out, err = run("--staged", "--fail-on-broken", "--json")
+    assert code == 0, err
+    document = json.loads(out)
+    assert document["impacts"] == []
+    assert [(n["kind"], n["file"]) for n in document["limitations"]] == [
+        ("untracked_code_file", "backend/svc/export.py")
+    ]
+    assert "git add backend/svc/export.py" in document["limitations"][0]["message"]
+
+
+def test_an_untracked_file_under_the_code_root_also_stops_a_staged_fail(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _git(repo, "add", "backend/svc/models.py")
+    _put(repo, "backend/svc/scratch.py", "x = 1\n")
+    assert run("--staged", "--fail-on-broken")[0] == 0
+    _put(repo, "notes.txt", "outside any root\n")
+    (repo / "backend/svc/scratch.py").unlink()
+    assert run("--staged", "--fail-on-broken")[0] == 1
+
+
+def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_listed(repo: Path, run: Run) -> None:
+    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/old.py`.\n")
+    _commit(repo, "old broken")
+    _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/old.py`.\n\nAlso `backend/svc/new.py`.\n")
+    _, out, _ = run()
+    assert _lines(out) == [
+        (
+            "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
+            "Fix: remove the mention, or restore backend/svc/new.py"
+        )
+    ]
+
+
+def test_a_committed_removal_is_found_against_an_earlier_base(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
+    _commit(repo, "remove")
+    assert run()[1] == ""
+    code, out, _ = run("--base", "HEAD~1", "--fail-on-broken")
+    assert code == 1
+    assert "render_page" in out
+
+
+def test_a_relative_link_that_a_doc_move_broke_is_broken_and_an_old_broken_link_is_not(repo: Path, run: Run) -> None:
+    _put(repo, "docs/guide.md", "# Guide\n\nSee [other](other.md) and [gone](gone.md).\n")
+    _commit(repo, "guide")
+    (repo / "docs/sub").mkdir()
+    _git(repo, "mv", "docs/guide.md", "docs/sub/guide.md")
+    code, out, _ = run()
+    assert code == 0
+    assert _lines(out) == [
+        (
+            "docs/sub/guide.md:3: broken: other.md (docs/sub/guide.md was moved from docs/guide.md, where "
+            "other.md resolved). "
+            "Fix: point the link at ../other.md"
+        )
+    ]
+
+
+def test_a_removed_script_with_a_bun_mention_is_changed_not_broken(repo: Path, run: Run) -> None:
+    _put(repo, "package.json", json.dumps({"scripts": {"dev": "vite", "build": "vite build"}}))
+    _put(repo, "README.md", "Run `bun run dev` or `bun run build`.\n")
+    _commit(repo, "scripts")
+    _put(repo, "package.json", json.dumps({"scripts": {"build": "vite build"}}))
+    code, out, _ = run("--fail-on-broken")
+    assert code == 0
+    assert _lines(out) == ["README.md:1: changed: `bun run dev` (script `dev` was removed from package.json)"]
+
+
+def test_a_removed_route_path_breaks_the_doc_that_names_it(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    _, out, _ = run()
+    lines = _lines(out)
+    assert len(lines) == 1
+    assert lines[0].startswith("docs/api.md:3: broken: POST /api/printers/{id}/test (the route path ")
+    assert "/api/printers/{id}/test was removed from backend/svc/main.py" in lines[0]
+    assert ". Fix: " in lines[0]
+
+
+def test_a_moved_definition_is_not_a_removal(repo: Path, run: Run) -> None:
+    models = MODELS.replace('def render_page():\n    return "page"\n', "")
+    _put(repo, "backend/svc/models.py", models)
+    _put(repo, "backend/svc/pages.py", 'def render_page():\n    return "page"\n')
+    _, out, _ = run()
+    assert "render_page" not in out
+
+
+def test_nothing_relevant_changed_prints_nothing_and_loads_no_analysis(repo: Path, run: Run) -> None:
+    _put(repo, "notes.txt", "x\n")
+    _put(repo, "scripts/run.sh", "echo\n")
+    assert run() == (0, "", "")
+    assert run("--json") == (0, "", "")
+    assert run("--staged", "--fail-on-broken") == (0, "", "")
 
 
 @budget
