@@ -7391,7 +7391,8 @@ class RoutesAnalyzer {
         else if ((spec.kind === "call" || spec.kind === "method") && fn.parameters[spec.urlArg]) out.push({ fn, k: this.noInit(fn), args, absent: true });
       }
     }
-    return out;
+    // Where one function of a client takes an init, one with none is a namesake, as `api` of another script.
+    return out.some(({ absent }) => !absent) ? out.filter(({ absent }) => !absent) : out;
   }
 
   // What stands for the init of a client that has no parameter for one: no expression of the client is a copy of it,

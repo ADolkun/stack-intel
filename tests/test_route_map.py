@@ -4899,6 +4899,16 @@ def test_a_client_with_no_init_parameter_is_listed_with_what_it_sends(
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == [method], scan.problems
 
 
+def test_a_namesake_with_no_init_parameter_is_no_part_of_a_client(scan_tree: Callable[..., Scan]) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": "function api(url, init = {}) { return fetch(url, { ...init }); }\napi('/a', { method: 'POST' });\n",
+        "lib/other.js": "function api(url) { return fetch(url, { cache: 'no-store' }); }\n",
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/lib/api.js"] == ["POST"], scan.problems
+
+
 # Wrappers as people write them, each a module that exports its client. A string is the body of `api(url, init = {})`,
 # a `call` client; `(head, body)` puts `head` before it.
 _CONFIG_BUILT = "const config = { method: init.method || 'GET', body: init.body, headers: { a: 't' } };"
