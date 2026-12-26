@@ -35,7 +35,11 @@ def make_repo(tmp_path: Path, files: dict[str, str | bytes] | None = None) -> Pa
     config = root / CONFIG_REL
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(CONFIG_TEXT)
-    for rel, content in (files or {}).items():
+    # The scope of CONFIG_TEXT has to match a doc, or the docs check could not run.
+    files = files or {}
+    if not any(rel.startswith("docs/") for rel in files):
+        files = {"docs/empty.md": "# Empty\n", **files}
+    for rel, content in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content if isinstance(content, bytes) else content.encode())
