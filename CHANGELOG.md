@@ -79,6 +79,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `runtime-check` and `capture` with an app interpreter older than Python 3.13 locate a class that a module defines again under the same name, and registers as a route after each definition, at its own `class` line rather than the first one's (#230).
 - A template that starts with `/`, passed for a URL to such a function, a component or a hook (`` save(`/places/${id}`) ``), is followed as a string is, its holes as parameters.
 - For a folder that holds `<name>/SKILL.md`, `init` proposes `[agents] skill_dirs`, and the `[[docs.rules]]` entry under which their paths are judged, and no longer suggests adding it to `[docs]` ([#372](https://github.com/ADolkun/stack-intel/issues/372)).
+- A route in a code span whose sentence says the route is gone ("the old `POST /x` is gone") is no longer a finding, whose fix made the doc false ([#371](https://github.com/ADolkun/stack-intel/issues/371)). No check can now fail where it passed.
 
 ## 0.3.0rc11 - 2026-12-25
 
