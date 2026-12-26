@@ -13,7 +13,8 @@ every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refuse
 message under ``FAIL_QUIETLY``), and ``STALE_PAGE`` every online call for the newest release, as uv's cached index page
 from before it was published does, until a call with ``--refresh-package`` reads the page again. ``REFUSES``
 (space-separated versions) makes any command but ``--version`` of those releases print ``$REFUSAL`` (default
-``REFUSAL``) on standard error and exit ``$REFUSE_EXIT`` (default 2), as a release does for a config it cannot read.
+``REFUSAL``) on standard error and exit ``$REFUSE_EXIT`` (default 2), as a release does for a config it cannot read;
+under ``REFUSES_ARG``, only a command that holds that argument.
 ``SLEEP`` makes every call
 (``uv``'s too) take that many seconds, as a cold download does.
 """
@@ -65,7 +66,7 @@ else
 fi
 case " $* " in
   *" --version "*) echo "stack-intel $v";;
-  *) [ -z "$REFUSES" ] || case " $REFUSES " in *" $v "*) printf '%s\n' "${REFUSAL:-__REFUSAL__}" >&2; exit "${REFUSE_EXIT:-2}";; esac
+  *) [ -z "$REFUSES" ] || case "$*" in *"$REFUSES_ARG"*) false;; *) true;; esac || case " $REFUSES " in *" $v "*) printf '%s\n' "${REFUSAL:-__REFUSAL__}" >&2; exit "${REFUSE_EXIT:-2}";; esac
     echo "ran $kind $v: $*"; exit "${CHECK_EXIT:-0}";;
 esac
 """  # noqa: E501 -- the lines are the script under test

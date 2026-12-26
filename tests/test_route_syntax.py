@@ -939,6 +939,8 @@ def test_no_syntax_fails_the_route_scan(
     typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ts_bridge, "HELPER", Path(__file__).with_name("route_syntax_check.cjs"))
+    # What is tested is the syntax, and a busy machine runs past the product's limit.
+    monkeypatch.setattr(ts_bridge, "ROUTES_TIMEOUT_S", 900.0)
     files, broken = _files()
     write_tree(tmp_path, files)
     frontend = replace(JS_FRONTEND, clients=CLIENTS)

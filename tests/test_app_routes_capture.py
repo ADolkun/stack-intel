@@ -3022,7 +3022,7 @@ def test_capture_without_a_lock_says_how_to_set_one(repo: Path) -> None:
 
 def test_doc_check_exits_0_with_a_stale_table(repo: Path) -> None:
     capture_and_commit(repo)
-    write(repo, "docs/guide.md", GUIDE + "- `GET /api/nothing` is not served.\n")
+    write(repo, "docs/guide.md", GUIDE + "- `GET /api/nothing` lists nothing.\n")
     assert run_cli("doc-check", "--repo-root", str(repo))[0] == 1
     write(repo, "backend/pkg/api.py", API + "\n")
     code, out, err = run_cli("doc-check", "--repo-root", str(repo))

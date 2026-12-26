@@ -6776,6 +6776,178 @@ def test_a_url_or_method_from_an_overridden_method_is_not_the_base_class_value(
     assert [p.kind for p in scan.problems] == (unread if rows else ["unresolved_frontend_path"])
 
 
+_AB = (
+    'export class A { path() { return "/api/a"; } verb() { return "GET"; } init() { return {}; } }\n'
+    'export class B { path() { return "/api/b"; } verb() { return "PUT"; } init() { return { method: "PUT" }; } }\n'
+)
+_PLAIN = (
+    'const a = { url: "/api/a", method: "GET", path: () => "/api/a" };\n'
+    'const b = { url: "/api/b", method: "PUT", path() { return "/api/b"; } };\n'
+)
+_DERIVED = _AB + 'class C extends A { path() { return "/api/c"; } }\n'
+_SHARED = 'class Base { path() { return "/api/base"; } }\nclass C extends Base {}\nclass D extends Base {}\n'
+
+
+def _load(params: str, expr: str, before: str = _AB) -> str:
+    return f"{before}export function load({params}) {{ return requestJson({expr}); }}\n"
+
+
+_TABLE = (
+    'const T = { a: { api: "/api/t", method: "POST", path: (id: string) => `/api/t/${id}` },\n'
+    '  b: { api: "/api/t", method: "POST", path(id: string) { return `/api/t/${id}`; } } };\n'
+)
+_ALIKE = 'class E { path() { return "/api/same"; } }\nclass F { path() { return "/api/same"; } }\n'
+_BY_KEY = "k: keyof typeof T"
+# Read in every order, the entries lose the scan to its time limit.
+_CALLS_BACK = "".join(f"  k{n}: {{ p: (k: string): string => T[k as keyof typeof T].p(k) }},\n" for n in range(12))
+_UNKNOWN_URL: tuple[list[tuple[str, str]], list[str]] = ([], ["unresolved_frontend_path"])
+_UNKNOWN_METHOD = ([("UNKNOWN", "/api/items")], ["unresolved_http_method"])
+
+
+def _read(*paths: str) -> tuple[list[tuple[str, str]], list[str]]:
+    return [("GET", path) for path in paths], []
+
+
+_UNION: dict[str, tuple[str, tuple[list[tuple[str, str]], list[str]]]] = {
+    "url-method": (_load("x: A | B", "x.path()"), _UNKNOWN_URL),
+    "element-access": (_load("x: A | B", 'x["path"]()'), _UNKNOWN_URL),
+    "optional-parameter": (_load("x?: A | B", "x?.path()"), _UNKNOWN_URL),
+    "beside-null": (_load("x: A | B | null", "x!.path()"), _UNKNOWN_URL),
+    "a-field": (
+        _AB + "export class S { constructor(private api: A | B) {} go() { return requestJson(this.api.path()); } }\n",
+        _UNKNOWN_URL,
+    ),
+    "either-instance": (
+        _load("", "x.path()", _AB + "declare const c: boolean;\nconst x = c ? new A() : new B();\n"),
+        _UNKNOWN_URL,
+    ),
+    # The checker types these as the base class alone.
+    "a-class-or-its-subclass-instance": (
+        _load("", "x.path()", _DERIVED + "declare const c: boolean;\nconst x = c ? new A() : new C();\n"),
+        _UNKNOWN_URL,
+    ),
+    "a-nullish-default": (_load("x?: A", "(x ?? new C()).path()", _DERIVED), _UNKNOWN_URL),
+    "a-member-holding-either": (
+        _load("", "s.api.path()", _AB + "declare const c: boolean;\nconst s = { api: c ? new A() : new B() };\n"),
+        _UNKNOWN_URL,
+    ),
+    "a-class-or-an-interface": (
+        _load("x: A | Named", "x.path()", _AB + "interface Named { path(): string }\n"),
+        _UNKNOWN_URL,
+    ),
+    "object-literals": (_load("x: typeof a | typeof b", "x.path()", _PLAIN), _UNKNOWN_URL),
+    "a-property": (_load("x: typeof a | typeof b", "x.url", _PLAIN), _UNKNOWN_URL),
+    "getters": (
+        _load(
+            "x: A | B",
+            "x.url",
+            'class A { get url() { return "/api/a"; } }\nclass B { get url() { return "/api/b"; } }\n',
+        ),
+        _UNKNOWN_URL,
+    ),
+    "static-methods": (
+        _load(
+            "K: typeof A | typeof B",
+            "K.path()",
+            'class A { static path() { return "/api/a"; } }\nclass B { static path() { return "/api/b"; } }\n',
+        ),
+        _UNKNOWN_URL,
+    ),
+    "a-class-or-its-subclass": (_load("x: A | C", "x.path()", _DERIVED), _UNKNOWN_URL),
+    "http-method": (_load("x: A | B", '"/api/items", { method: x.verb() }'), _UNKNOWN_METHOD),
+    "http-method-property": (
+        _load("x: typeof a | typeof b", '"/api/items", { method: x.method }', _PLAIN),
+        _UNKNOWN_METHOD,
+    ),
+    "an-init-a-method-gives": (_load("x: A | B", '"/api/items", { ...x.init() }'), _UNKNOWN_METHOD),
+    "null-beside-one": (_load("x: A | null", "x!.path()"), _read("/api/a")),
+    "optional-one": (_load("x?: A", "x?.path()"), _read("/api/a")),
+    "inherited-by-both": (_load("x: C | D", "x.path()", _SHARED), _read("/api/base")),
+    "inherited-instances": (
+        _load("", "x.path()", _SHARED + "declare const c: boolean;\nconst x = c ? new C() : new D();\n"),
+        _read("/api/base"),
+    ),
+    "a-subclass-that-declares-none": (
+        _load("x: A | C", "x.path()", _AB + "class C extends A {}\n"),
+        _read("/api/a"),
+    ),
+    "one-generic-class": (
+        _load("x: G<string> | G<number>", "x.path()", 'class G<T> { path() { return "/api/g"; } }\n'),
+        _read("/api/g"),
+    ),
+    "a-class-merged-with-an-interface": (
+        _load("x: M", "x.path()", 'interface M { path(): string }\nclass M { path() { return "/api/m"; } }\n'),
+        _read("/api/m"),
+    ),
+    "narrowed": (
+        _AB + "export function load(x: A | B) { if (x instanceof A) return requestJson(x.path()); return null; }\n",
+        _read("/api/a"),
+    ),
+    "one-of-two-literals": (
+        _load("", "x.url", _PLAIN + "declare const c: boolean;\nconst x = c ? a : b;\n"),
+        _read("/api/a", "/api/b"),
+    ),
+    "a-table-of-one-method": (
+        _load(_BY_KEY, '"/api/items", { method: T[k].method }', _TABLE),
+        ([("POST", "/api/items")], []),
+    ),
+    "a-table-of-one-url": (_load(_BY_KEY, "T[k].api", _TABLE), _read("/api/t")),
+    "a-table-of-one-template": (_load(_BY_KEY, 'T[k].path("1")', _TABLE), _read("/api/t/1")),
+    "a-const-table-of-one-url": (
+        _load(_BY_KEY, "T[k].api", 'const T = { a: { api: "/api/t" }, b: { api: "/api/t" } } as const;\n'),
+        _read("/api/t"),
+    ),
+    "classes-that-give-one-url": (_load("x: E | F", "x.path()", _ALIKE), _read("/api/same")),
+    "a-table-of-two-methods": (
+        _load(
+            _BY_KEY,
+            '"/api/items", { method: T[k].method }',
+            'const T = { a: { method: "POST" }, b: { method: "PUT" } };\n',
+        ),
+        _UNKNOWN_METHOD,
+    ),
+    "a-table-of-two-templates": (
+        _load(_BY_KEY, "T[k].path()", 'const T = { a: { path: () => "/api/a" }, b: { path: () => "/api/b" } };\n'),
+        _UNKNOWN_URL,
+    ),
+    "a-written-method": (
+        _load(_BY_KEY, '"/api/items", { method: T[k].method }', _TABLE + 'T.b.method = "PUT";\n'),
+        _UNKNOWN_METHOD,
+    ),
+    "a-written-url": (_load(_BY_KEY, "T[k].api", _TABLE + 'T.b.api = "/api/w";\n'), _UNKNOWN_URL),
+    "a-written-function": (
+        _load(_BY_KEY, 'T[k].path("1")', _TABLE + 'T.b.path = () => "/api/w";\n'),
+        _UNKNOWN_URL,
+    ),
+    "entries-that-call-back-into-their-table": (
+        _load(_BY_KEY, "T[k].p(k)", f"const T = {{\n{_CALLS_BACK}}};\n"),
+        _UNKNOWN_URL,
+    ),
+    "a-namespace-member": (
+        'import * as barrel from "../lib/barrel";\n' + _load("", "`/api/x?${barrel.urls}`", ""),
+        _read("/api/x?{query:barrel.urls}"),
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "answer"), _UNION.values(), ids=_UNION)
+def test_a_member_that_several_classes_of_a_union_declare_is_read_only_where_all_agree(
+    scan_tree: Callable[..., Scan], source: str, answer: tuple[list[tuple[str, str]], list[str]]
+) -> None:
+    rows, kinds = answer
+    tree = {
+        "lib/api.ts": "export function requestJson(url: string, init?: RequestInit) { return fetch(url, init); }\n",
+        "lib/urls.ts": 'export const users = "/users";\n',
+        "lib/barrel.ts": 'export * as urls from "./urls";\n',
+        "src/use.ts": f'import {{ requestJson }} from "../lib/api";\n{source}',
+    }
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="requestJson", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(FRONTEND, tsconfig=None, clients=(client,)))
+    assert [(c["method"], render(url)) for c in scan.calls for url in c["urls"]] == rows
+    line = next(n for n, text in enumerate(tree["src/use.ts"].splitlines(), 1) if "requestJson(" in text)
+    assert [(p.kind, p.line) for p in scan.problems] == [(kind, line) for kind in kinds]
+
+
 _DYNAMICALLY_IMPORTED = {
     "destructured": 'async function f() { const { default: axios } = await import("axios"); return axios.get("/api/items"); }',
     "written-in-place": 'async function f() { return (await import("axios")).default.get("/api/items"); }',
@@ -7095,6 +7267,124 @@ def test_a_configured_clients_own_request_is_not_listed_again_at_its_callers(
     }
     scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
     assert [(c["callee"], render(c["urls"][0])) for c in scan.calls] == [("api", "/export")]
+
+
+_HELPERS_HANDED_A_TEMPLATE = {
+    "a-parameter": ("function get(url: string) { return apiFetch(url); }", "get(`/export/${id}`);"),
+    "a-destructured-parameter": (
+        "const save = ({ url }: { url: string }) => apiFetch(url);",
+        "save({ url: `/export/${id}` });",
+    ),
+    "a-member-of-a-parameter": (
+        "function download(o: { url: string }) { return apiFetch(o.url); }",
+        "download({ url: `/export/${id}` });",
+    ),
+}
+
+
+@pytest.mark.parametrize(("helper", "call"), _HELPERS_HANDED_A_TEMPLATE.values(), ids=_HELPERS_HANDED_A_TEMPLATE)
+def test_a_template_under_a_path_handed_to_a_helper_is_followed(
+    scan_tree: Callable[..., Scan], helper: str, call: str
+) -> None:
+    scan = _helper_scan(scan_tree, helper, "declare const id: string;\n" + call)
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export/{param:id}"]
+
+
+_FIVE_CHOICES = "".join(f'/${{{name} ? "1" : "2"}}' for name in "abcde")
+# (the components after `Panel`, the URLs listed, whether a site is named as unread)
+_TEMPLATES_BUILT_FROM_A_PROP: dict[str, tuple[str, list[str], bool]] = {
+    "of-an-outer-component": (
+        (
+            "function Outer({ kind }: { kind: string }) { return <Panel url={`/x/${kind}`} />; }\n"
+            'export const A = () => <><Outer kind="alpha" /><Outer kind="a/b" /></>;\n'
+        ),
+        ["/x/a/b", "/x/alpha"],
+        False,
+    ),
+    "of-two-components-with-one-name": (
+        (
+            "function One({ kind }: { kind: string }) { return <Panel url={`/x/${kind}`} />; }\n"
+            "function Two({ kind }: { kind: string }) { return <Panel url={`/x/${kind}`} />; }\n"
+            'export const A = () => <><One kind="one" /><Two kind="two" /></>;\n'
+        ),
+        ["/x/one", "/x/two"],
+        False,
+    ),
+    "of-the-component-itself": (
+        (
+            "export function Tree({ path }: { path: string }) {\n"
+            "  return <><Panel url={`/x/${path}`} /><Tree path={`/y/${path}`} /></>;\n"
+            "}\n"
+            'export const A = () => <Tree path="root" />;\n'
+        ),
+        ["/x//y/{param:path}", "/x/root"],
+        False,
+    ),
+    "of-a-prop-read-before-and-after-it-is-assigned": (
+        (
+            "function Outer({ kind }: { kind: string }) {\n"
+            "  const first = <Panel url={`/x/${kind}`} />;\n"
+            '  kind = "b";\n'
+            "  return <>{first}<Panel url={`/x/${kind}`} /></>;\n"
+            "}\n"
+            'export const A = () => <Outer kind="a" />;\n'
+        ),
+        ["/x/a", "/x/{param:kind}"],
+        False,
+    ),
+    "with-more-values-than-are-listed": (
+        (
+            "declare const a: boolean, b: boolean, c: boolean, d: boolean, e: boolean, id: string;\n"
+            f"export const A = () => <Panel url={{`/x{_FIVE_CHOICES}/${{id}}`}} />;\n"
+        ),
+        [],
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("components", "urls", "unread"), _TEMPLATES_BUILT_FROM_A_PROP.values(), ids=_TEMPLATES_BUILT_FROM_A_PROP
+)
+def test_a_template_built_from_a_prop_reads_the_values_of_the_prop(
+    scan_tree: Callable[..., Scan], components: str, urls: list[str], unread: bool
+) -> None:
+    use = (
+        'import { apiFetch } from "./api";\n'
+        f"function Panel({{ url }}: {{ url: string }}) {{ apiFetch(url); return null; }}\n{components}"
+    )
+    api = "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/use.tsx": use}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert sorted(render(url) for c in scan.calls for url in c["urls"]) == urls
+    assert bool(scan.kinds("unresolved_prop_value")) is unread
+
+
+def test_a_template_under_a_path_handed_to_a_component_prop_is_followed(scan_tree: Callable[..., Scan]) -> None:
+    use = (
+        'import { apiFetch } from "./api";\ndeclare const id: string;\n'
+        "export function Panel({ url }: { url: string }) { apiFetch(url); return null; }\n"
+        "export const P = () => <Panel url={`/export/${id}`} />;\n"
+    )
+    api = "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/use.tsx": use}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export/{param:id}"]
+    assert not scan.kinds("unresolved_prop_value")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["`${base}/export`", "`export/${id}`", "`https://host/${id}`", "`/export/${id}` || base"],
+    ids=["no-leading-text", "not-rooted", "another-host", "or-an-unread-value"],
+)
+def test_a_template_that_is_no_path_of_this_app_stays_unread(scan_tree: Callable[..., Scan], value: str) -> None:
+    helper = "function get(url: string) { return apiFetch(url); }"
+    scan = _helper_scan(scan_tree, helper, f"declare const id: string, base: string;\nget({value});")
+    assert not scan.calls
+    assert [p.line for p in scan.kinds("unresolved_prop_value")] == [4]
 
 
 _DECLARED = "export function get(url: string) { return apiFetch(url); }"

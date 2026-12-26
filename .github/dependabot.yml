@@ -1,10 +1,12 @@
 version: 2
+# No labels: each one added as a pull request opens would start CI again (ci.yml runs on `labeled`).
 updates:
   - package-ecosystem: github-actions
     directories:
       - /
       - /.github/actions/bun-only
       - /.github/actions/wheel-smoke
+    labels: []
     schedule:
       interval: weekly
     # A compromised release is usually caught and pulled within days; security updates skip the wait.
@@ -22,6 +24,7 @@ updates:
     # Never edit pyproject.toml: the default strategy widens upper bounds, and fastapi-copy's
     # `fastapi<0.137` is the version boundary its group exists for, not a stale cap.
     versioning-strategy: lockfile-only
+    labels: []
     schedule:
       interval: weekly
     cooldown:
@@ -37,6 +40,7 @@ updates:
   - package-ecosystem: npm
     directory: /tools/oxlint
     versioning-strategy: lockfile-only
+    labels: []
     schedule:
       interval: weekly
     cooldown:
@@ -53,6 +57,7 @@ updates:
     ignore:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+    labels: []
     schedule:
       interval: weekly
     cooldown:

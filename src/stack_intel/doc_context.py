@@ -278,6 +278,49 @@ def relatively_imported(path: str, sentence: str) -> bool:
     return False
 
 
+# A route is more often what a sentence says something about ("the limit on `POST /x` was removed",
+# "if `GET /x` does not exist") than what is gone, so the cue needs the route as the clause's first words
+# and a singular verb that ends it: there is no history to confirm it.
+_CLAUSE_START = r"(?:^|[.;]\s)\s*(?:(?:[-*+]|\d+[.)]|#+)\s+)?"
+_ROUTE_LEAD = r"(?:(?:the|an?)\s+)?(?:(?:old|former|previous)\s+)?(?:(?:GET|POST|PUT|PATCH|DELETE)\s+)?$"
+_ROUTE_SUBJECT_RE = re.compile(_CLAUSE_START + _ROUTE_LEAD, re.IGNORECASE)
+_ROUTE_DENIED_RE = re.compile(
+    _CLAUSE_START
+    + r"(?:(?:we\s+)?(?:have\s+)?(?:removed|deleted|dropped)|there(?:\s+is|['’]s)\s+no(?:\s+longer\s+an?)?)\s+"
+    + _ROUTE_LEAD,
+    re.IGNORECASE,
+)
+_ROUTE_NOUN = r"(?:\s+(?:endpoint|route)\b)?"
+_CLAUSE_END = r"(?=\s*(?:[.;)|]|$)|\s+(?:since\s|any\s?more\b))"
+# "removed in v2." is history; "is not available in v1." says the other versions have the route.
+_GONE_IN_VERSION = r"(?=\s+in\s+v?\d+(?:\.\d+)*\s*(?:[.;)|]|$))"
+_ROUTE_GONE_RE = re.compile(
+    rf"^{_ROUTE_NOUN}\s+"
+    r"(?:(?:(?:was|is|has\s+been|had\s+been|got)\s+(?:(?:now|already)\s+)?)?(?:removed|deleted|dropped|gone)"
+    rf"(?:{_CLAUSE_END}|{_GONE_IN_VERSION})"
+    r"|(?:no\s+longer\s+exists|does\s+not\s+exist|doesn['’]t\s+exist"
+    r"|(?:is\s+(?:no\s+longer|not)|isn['’]t)\s+(?:served|available))"
+    rf"{_CLAUSE_END}"
+    r"|(?:was|is|has\s+been)\s+renamed\s+to\b)",
+    re.IGNORECASE,
+)
+_ROUTE_END_RE = re.compile(rf"^{_ROUTE_NOUN}{_CLAUSE_END}", re.IGNORECASE)
+
+
+def route_gone_cue(sentence: str, written: str) -> bool:
+    """The sentence says, each time it writes the route ``written`` (with its backticks in a code span),
+    that it is gone or not there.
+    """
+    said = []
+    for match in re.finditer(rf"{re.escape(written)}(?![\w/{{-])", sentence):
+        before, rest = sentence[: match.start()], sentence[match.end() :]
+        said.append(
+            (_ROUTE_SUBJECT_RE.search(before) is not None and _ROUTE_GONE_RE.match(rest) is not None)
+            or (_ROUTE_DENIED_RE.search(before) is not None and _ROUTE_END_RE.match(rest) is not None)
+        )
+    return bool(said) and all(said)
+
+
 def removal_cue(sentence: str, text: str) -> bool:
     """The sentence says the code span ``text`` was removed, deleted, renamed or is gone."""
     quoted = f"`{text}`"

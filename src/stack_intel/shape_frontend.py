@@ -90,8 +90,10 @@ _PROXY_NOTE = "a dev proxy or gateway may rewrite the path"
 # A backend gap (a library-built router) leaves every call with no route unconfirmed, so a wrong base_path would
 # pass as unconfirmed calls alone; most of a client's calls that fetch no public file must still match exactly.
 _EXACT_SHARE = 0.9
+NEEDS_BACKEND = "init proposes clients only beside a proven [backend]"
 _UI_PACKAGES = frozenset(
     {"react", "react-dom", "vue", "svelte", "solid-js", "preact", "next", "nuxt", "vite", "astro", "@angular/core"}
+    | {"lit", "ember-source", "mithril", "@builder.io/qwik", "@stencil/core"}
 )
 _UI_PREFIXES = ("@remix-run/", "@sveltejs/")
 # Frameworks that serve ``public/`` at the site root.
@@ -568,8 +570,10 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     configured = survey.existing is not None and survey.existing.frontend is not None
 
     def left_out(reason: str, choices: tuple[FrontendConfig, ...]) -> tuple[Row[FrontendConfig], None]:
+        # A step that asks for a frontend is moot when no candidate has a sign of a UI.
+        unasked = bool(choices) and not any(_names_ui(survey, "" if c.root == "." else c.root) for c in choices)
         # A kept [frontend] names the project, so a reading left out is moot.
-        finding = Absent() if configured else LeftOut(reason, choices)
+        finding = Absent() if configured else LeftOut(reason, choices, unasked)
         return Row(LABEL, finding, _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
 
     readings = [_reading(survey, directory) for directory in sorted(owners)]
@@ -1155,6 +1159,33 @@ def _placed_fetch(
     return [replace(client, where=where) if client is fetch else client for client in found]
 
 
+def answered_calls(survey: Survey, models: Sequence[BackendModel]) -> tuple[list[int], int] | None:
+    """For each model, how many of the frontend's calls a route of it answers, and how many calls there are;
+    None when no frontend is detected or its calls cannot be read.
+    """
+    from stack_intel.repo_shape import Proven
+
+    frontend = survey.existing.frontend if survey.existing is not None else None
+    if frontend is None:
+        finding = _frontend_finding(survey)[0].finding
+        if not isinstance(finding, Proven):
+            return None
+        frontend = finding.value
+    specs = [client.spec for client in _found_clients(survey, frontend) if client.spec is not None]
+    toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
+    if not specs or not toolchain.available:
+        return None
+    scan = _scan(survey, frontend, specs, toolchain, propose_wrappers=True)
+    if not isinstance(scan, str) and scan.wrappers:
+        specs = [*specs, *(_wrapper_spec(wrapper) for wrapper in scan.wrappers)]
+        scan = _scan(survey, frontend, specs, toolchain)
+    if isinstance(scan, str):
+        return None
+    tallies = [_tallies(survey, frontend, model, scan).values() for model in models]
+    calls = max((sum(t.calls - t.assets for t in each) for each in tallies), default=0)
+    return [sum(t.exact for t in each) for each in tallies], calls
+
+
 def _clients_row(
     survey: Survey,
     frontend: FrontendConfig,
@@ -1437,7 +1468,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
         return
     found = _found_clients(survey, frontend)
     if found:
-        reason = "init proposes clients only beside a proven [backend]"
+        reason = NEEDS_BACKEND
         toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
         lines = tuple(
             client.unmatched() for client in _placed_fetch(survey, frontend, found, toolchain) if client.where
