@@ -383,7 +383,7 @@ def test_a_file_keyed_by_servers_is_left_and_its_step_followed_adds_the_server(
     args = _rerun(
         out, f"{readers} no server from {rel}, because it has VS Code's servers key. Rename the key to mcpServers"
     )
-    assert args == ["--add", "mcp"]
+    assert args == ["--skip", "hooks", "--add", "mcp"]
     if rel == ".github/mcp.json":
         assert READ_COMMITTED not in flat(out)
         assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
@@ -412,7 +412,7 @@ def test_the_entry_an_earlier_init_put_beside_servers_stays_and_the_rename_follo
     assert READ_COMMITTED in flat(out)
     assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
     args = _rerun(out, "Rename that key to mcpServers")
-    assert args == ["--add", "mcp"]
+    assert args == ["--skip", "hooks", "--add", "mcp"]
     write(repo / ".github" / "mcp.json", text.replace('"servers"', '"mcpServers"', 1))
     assert init(repo, *args) == 0
     out = capsys.readouterr().out
@@ -532,7 +532,7 @@ def test_a_bare_map_mcp_json_gets_the_server_in_the_map_and_claude_code_its_ways
     assert """json.load(open(".mcp.json"))["stack-intel"]""" in flat(out)
     assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
     args = _rerun(out, "Or put the servers in an mcpServers object")
-    assert args == ["--add", "mcp"]
+    assert args == ["--skip", "hooks", "--add", "mcp"]
     write(repo / ".mcp.json", json.dumps({"mcpServers": data(repo, ".mcp.json")}, indent=2) + "\n")
     assert init(repo, *args, "--skip", "hooks") == 0
     out = capsys.readouterr().out
@@ -1485,7 +1485,7 @@ def test_moving_the_copilot_servers_into_mcp_json_as_printed_gives_claude_code_t
     assert init(repo, "--skip", "hooks") == 0
     out = capsys.readouterr().out
     args = _rerun(out, "Or move the servers of .github/mcp.json into a .mcp.json")
-    assert args == ["--add", "mcp"]
+    assert args == ["--skip", "hooks", "--add", "mcp"]
     _moved_to_mcp_json(repo, key)
     assert init(repo, *args) == 0
     assert data(repo, ".mcp.json") == {
@@ -1501,7 +1501,7 @@ def test_fixing_an_uneditable_mcp_json_as_printed_gives_claude_code_the_server(
     out = capsys.readouterr().out
     assert read(repo, ".github/mcp.json") == "{}\n"
     args = _rerun(out, "Or fix .mcp.json and run")
-    assert args == ["--add", "mcp"]
+    assert args == ["--skip", "hooks", "--add", "mcp"]
     write(repo / ".mcp.json", '{\n  "mcpServers": {"db": {"command": "db-mcp"}}\n}\n')
     assert init(repo, *args) == 0
     servers = {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}

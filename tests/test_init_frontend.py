@@ -3831,7 +3831,8 @@ def test_with_yes_next_names_the_left_out_backend_its_mention_and_how_it_comes_b
     assert "the docs name routes it does not serve: GET /api/orders (README.md:3)" in flat(out)
     assert (
         "1. Choose the backend: uncomment its candidate in .stack-intel/config.toml, then run: "
-        "uvx stack-intel@latest init Until then, the docs check does not check route mentions "
+        "uvx stack-intel@latest init --skip agents,mcp,hooks,git-hooks,ci "
+        "Until then, the docs check does not check route mentions "
         "and no frontend client is proven."
     ) in flat(out.split("\nNext\n", 1)[1])
     written = load_config(repo)
