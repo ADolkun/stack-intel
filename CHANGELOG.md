@@ -21,6 +21,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- The request a `call` client itself makes behind a base from the environment (``fetch(`${process.env.API_URL}/api${path}`, init)``), also with its `base_path` added only where the path lacks it, is no longer an `unresolved_frontend_path` that opens every route answer as incomplete. This holds only where its callers' rows name what is sent: the URL goes to `fetch` alone, always behind that prefix, and with the client's own init. A preflight or any other init, a base from a parameter or a call, and a second request without the prefix stay reported ([docs/configuration.md](docs/configuration.md#own-requests-behind-a-base); [#354](https://github.com/ADolkun/stack-intel/issues/354)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
