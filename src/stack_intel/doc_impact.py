@@ -896,8 +896,11 @@ class _Classifier:
             why = next((cause for produce in producers if (cause := produce()) is not None), None)
             if why is not None:
                 return self._make(ref, "changed", why.text, None)
-            moved = self._changed_definition(ref)
-            return self._make(ref, "changed", moved, None) if moved is not None else None
+            # `broken_only` drops what is only changed, so it is not read for.
+            moved = None if self.analysis.broken_only else self._changed_definition(ref)
+            if moved is None or self._written(ref):
+                return None
+            return self._make(ref, "changed", moved, None)
         unproven: _Cause | None = None
         for produce in producers:
             cause = produce()
@@ -1286,6 +1289,15 @@ class _Classifier:
     def _doc_at_base(self, doc: str) -> str | None:
         return None if doc in self.added else self.old_paths.get(doc, doc)
 
+    def _written(self, ref: Reference) -> bool:
+        """Whether the change wrote the mention itself: on a line it changed, in words no doc or agent
+        file held at the base, so that text moved between docs keeps its place in the listing.
+        """
+        if not self._on_changed_line(ref.doc, ref.line):
+            return False
+        held = self._held_at_base([ref.text])
+        return held is not None and ref.text not in held
+
     def _link_at_base(self, ref: Reference) -> bool:
         """Whether a link resolved at the base, read as the docs check reads it from where its doc was:
         the path existed, and a fragment into a Markdown file named a heading or id there. A fragment
@@ -1459,6 +1471,17 @@ class _Classifier:
         return None
 
     def _changed_definition(self, ref: Reference) -> str | None:
+        from stack_intel.doc_resolvers import START_OF_ROUTE
+
+        cause = self._definition_change(ref)
+        # A prefix names no route, so a change under it is none of what it says. A route moved deeper
+        # leaves its old path the start of one, which only the base tells apart.
+        prefix = cause is not None and ref.detail == START_OF_ROUTE and ref.route is not None
+        if prefix and self._base_route_table() and not self._serving_at_base(ref):
+            return None
+        return cause
+
+    def _definition_change(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
             return None
         for loc in ref.defined_in:
@@ -1471,6 +1494,13 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
+                if before is None and not any(d.key == definition.key for ds in self.delta.base.values() for d in ds):
+                    if ref.kind == "symbol":
+                        return f"added in {where}"
+                    # A handler that was only renamed says nothing of the others the mention points at.
+                    if (cause := self._new_handler(definition, where)) is not None:
+                        return cause
+                    continue
                 if before is None:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
                     return f"{word} changed in {where}"
@@ -1479,6 +1509,29 @@ class _Classifier:
                 if before.method_free != definition.method_free:
                     return f"route declaration changed in {where}"
         return None
+
+    def _new_handler(self, definition: Definition, where: str) -> str | None:
+        """What a handler of a name its file did not have means for a route it serves. It can replace only
+        a handler that is gone, and changes a method only of routes nothing in the file serves now.
+        """
+        paths = {path for _, path in definition.routes}
+        kept = {d.key for d in self.delta.head.get(definition.file, ())}
+        gone = [
+            d
+            for d in self.delta.base.get(definition.file, ())
+            if d.key not in kept and paths & {path for _, path in d.routes}
+        ]
+        same = [d for d in gone if d.routes == definition.routes]
+        if same:
+            # Another name alone changes nothing a route mention says.
+            if any(_unnamed(d) == _unnamed(definition) for d in same):
+                return None
+            return f"signature changed in {where}"
+        served = {route for d in self.delta.head.get(definition.file, ()) for route in d.routes}
+        replaced = [d for d in gone if not served.intersection(d.routes)]
+        if not replaced:
+            return f"added in {where}"
+        return f"{_route_change(replaced[0], definition)} in {where}"
 
     def _before_route_change(self, definition: Definition) -> Definition | None:
         """The base definition, when only route decorators differ from it."""
@@ -1490,6 +1543,12 @@ class _Classifier:
             return None
         routed = _route_count(before[0]) or _route_count(definition)
         return before[0] if routed and before[0].route_free == definition.route_free else None
+
+
+def _unnamed(definition: Definition) -> tuple[str, ...]:
+    """``route_free`` with the definition's own name left out of its signature."""
+    signature, *decorators = definition.route_free or ("",)
+    return signature.replace(f"def {definition.name}(", "def (", 1), *decorators
 
 
 def _route_count(definition: Definition) -> int:
