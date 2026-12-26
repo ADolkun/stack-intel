@@ -19,6 +19,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-check` names, in a note, each `[docs] scope` pattern that matches no file, so docs moved out of one pattern do not drop out of the check without a word. The exit code does not change ([#360](https://github.com/ADolkun/stack-intel/issues/360)).
 - `doc-impact` reads the changed files at the base through one git process instead of one for each ([#279](https://github.com/ADolkun/stack-intel/issues/279)).
 - mcp 2.4 no longer titles the parameters in the tool list. It also passes the word `"null"` on as text; the server still reads it as leaving an optional argument out.
+- Where `init` leaves `[backend]` out and there are several FastAPI apps, a line for each app the repository names says which lines name its file, test files, lock files and commented-out lines left out, and none where more than ten apps are open ([#355](https://github.com/ADolkun/stack-intel/issues/355)).
 
 ### Fixed
 
