@@ -984,6 +984,7 @@ _THROUGH_A_LOCAL = {
         "def put(x):\n    global _active\n    _active = x\n"
         "def f():\n    s = settings\n    put(s)\ns = _active\ns.PREFIX = '/v2'\n"
     ),
+    "its type": "def get():\n    s = settings\n    return type(s)\ns = get()\ns.PREFIX = '/v2'\n",
     "a choice": "def f():\n    global t\n    s = settings\n    t = s or None\ns = t\ns.PREFIX = '/v2'\n",
 }
 

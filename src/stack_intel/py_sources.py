@@ -1454,38 +1454,49 @@ def _module_aliases(tree: ast.Module) -> list[tuple[str, tuple[str, tuple[str, .
     under it, and it would join the module's name spelled alike.
     """
     out: list[tuple[str, tuple[str, tuple[str, ...]]]] = []
-    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    # (node, the names whose aliases count there; None for every name)
-    todo: deque[tuple[ast.AST, set[str] | None]] = deque([(tree, None)])
+    parents: dict[int, ast.AST] = {}
+
+    # Asked only of a function that binds an alias: judging every load costs more than the rest of the pass.
+    @functools.cache
+    def counted(fn: FunctionNode) -> set[str]:
+        if not parents:
+            parents.update({id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)})
+        return _passed_on(fn, parents)
+
+    # (node, the function whose body it is in; None at module or class level)
+    todo: deque[tuple[ast.AST, FunctionNode | None]] = deque([(tree, None)])
     while todo:
-        node, declared = todo.popleft()
+        node, fn = todo.popleft()
         if isinstance(node, FunctionNode):
-            declared = _function_locals(node)[1] | _passed_on(node, parents)
+            fn = node
         elif isinstance(node, ast.ClassDef):
-            declared = None
+            fn = None
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
             source = _receiver(node.value)
             if source is not None and not any(isinstance(n, ast.Subscript) for n in ast.walk(node.value)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 out.extend(
-                    (t.id, source)
-                    for t in targets
-                    if isinstance(t, ast.Name) and (declared is None or t.id in declared)
+                    (t.id, source) for t in targets if isinstance(t, ast.Name) and (fn is None or t.id in counted(fn))
                 )
-        todo.extend((child, declared) for child in ast.iter_child_nodes(node))
+        todo.extend((child, fn) for child in ast.iter_child_nodes(node))
     return out
 
 
 def _passed_on(fn: FunctionNode, parents: dict[int, ast.AST]) -> set[str]:
     """Names that ``fn`` uses as more than a read (``py_escapes.reads_only``), so
-    the object may leave under another name, or that a ``nonlocal`` declares.
+    the object may leave under another name, or that a ``global`` or ``nonlocal``
+    in it declares.
     """
     names: set[str] = set()
     for node in ast.walk(fn):
-        if isinstance(node, ast.Nonlocal):
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
             names.update(node.names)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and not py_escapes.reads_only(node, parents):
-            names.add(node.id)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            call = parents.get(id(node))
+            # ``type(x)`` reads ``x`` and hands on its class, which shares its attributes.
+            typed = isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "type"
+            if typed or not py_escapes.reads_only(node, parents):
+                names.add(node.id)
     return names
 
 
