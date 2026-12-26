@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
-## Unreleased
+## 0.3.0rc12 - 2026-12-26
 
 0.3.0rc12 follows 0.3.0rc11. Upgrade: rc11 can take all of a machine's memory on ordinary Python, where a module's aliases loop ([#469](https://github.com/ADolkun/stack-intel/issues/469)). New is a check of frontend calls: `route-check` fails a change that leaves one with no backend route, and the Stop hook says so in a Claude Code session. `doc-check`, `doc-impact` and the route scan get many fixes to what they report. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved.
 
@@ -28,17 +28,26 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact --fail-on-broken`, and the hooks that run it, can fail on:
   - a removed route that an unread part of the app might have served, or whose own path is only a parameter or has no word, such as `GET /{id}`;
   - a route written short, without its prefix or from a constant, in a doc that names a changed definition;
+  - a route mention that the change takes away without removing a declared path, such as a path held in a constant or a removed `include_router`;
+  - a doc that is a symlink or in a submodule, or that a linked rules folder or an `@` import leads to, which it did not read;
   - a doc that `.gitignore` also matches, a removed definition in a dot directory, or a removed file or heading behind a `${CLAUDE_SKILL_DIR}` or `${CLAUDE_PLUGIN_ROOT}` link;
   - anything at all on a machine with git's `color.ui` or `color.grep` set to `always`, where it listed nothing.
-- An `[[docs.ignore]]` entry can now be unused, which is a finding: one for a `${CLAUDE_SKILL_DIR}` or `${CLAUDE_PLUGIN_ROOT}` link, for prose such as `a GET / POST pair`, or for a route that a second FastAPI app serves. Delete it.
+- An `[[docs.ignore]]` entry can now be unused, which is a finding: one for a `${CLAUDE_SKILL_DIR}` or `${CLAUDE_PLUGIN_ROOT}` link, for prose such as `a GET / POST pair`, for a deleted path that a `Delete:` or `Removed:` list names, or for a route that a second FastAPI app serves. Delete it.
 - `verify` checks that need the backend say they could not run on an app that does not resolve, where some passed over zero routes, and `runtime-check` exits 2 on an incomplete static analysis, where it could exit 1.
 - `capture --check` fails on a captured table that holds the interpreter's absolute path: run `stack-intel capture` once and commit the file.
 - A git hook of your own that runs stack-intel below the top of a linked worktree after `cd` must pass `--repo-root .`.
+
+**What the hooks do differently**, with no `init`:
+
+- At SessionStart, and at a Stop after a frontend file changed, they read the frontend in a background process of its own, which ends within 60 seconds. The reading is kept, so a change to the backend alone starts no TypeScript compiler.
+- At most two such readings run at once for one user, over every checkout.
+- The Stop hook no longer ends a turn with a line about `changed` references; `doc-impact` still lists them.
 
 **Replies that change:** an uncalled route that only prose or a test names is listed as backend-only again. A backend-only list is not confirmed where a file outside the frontend may call the backend. More client calls have the method `UNKNOWN`, with the line, where another method may be sent. `--callers` says "no proven caller" where it cannot show there is none. `doc_refs` for a file counts the mentions of its symbols by doc. ty moves to 1.5.0.
 
 **Known limits, for a later release:**
 
+- On a large frontend, one reading holds about 2 GB, and after a frontend edit the Stop hook can say the calls were not checked; a later Stop or `route-check` checks them ([#595](https://github.com/ADolkun/stack-intel/issues/595)).
 - `doc-check` can report a CamelCase name of another system as a missing symbol ([#574](https://github.com/ADolkun/stack-intel/issues/574)).
 - Some client forms still list the caller's method where another is sent, or are not read ([#280](https://github.com/ADolkun/stack-intel/issues/280), [#590](https://github.com/ADolkun/stack-intel/issues/590)).
 - Some client options read as `UNKNOWN` where nothing changes them ([#238](https://github.com/ADolkun/stack-intel/issues/238), [#239](https://github.com/ADolkun/stack-intel/issues/239)).
