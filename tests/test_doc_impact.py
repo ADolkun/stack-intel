@@ -3422,6 +3422,7 @@ def test_a_tail_that_was_ambiguous_at_the_base_is_not_broken(repo: Path, run: Ru
     assert not [line for line in _lines(out) if "broken" in line], out
 
 
+@pytest.mark.os_dependent
 def test_docs_git_grep_cannot_search_are_read_as_doc_check_reads_them(repo: Path, tmp_path: Path) -> None:
     library = git_init(tmp_path / "library")
     _put(library, "guide.md", "Run `python tools/mail.py`.\n")
