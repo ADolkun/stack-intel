@@ -8,10 +8,12 @@ checkout finds it too.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -59,7 +61,13 @@ def kept(
         return read()[0]
     # One reader of a state at a time, in this process or another, so that the others take its scan. Without this
     # they pile up, and a hook that would have found the scan reads beside them.
-    with setup.exclusive(cast("Path", store.path).parent / f"reading-{key[:2]}.lock", wait=wait):
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(setup.exclusive(cast("Path", store.path).parent / f"reading-{key[:2]}.lock", wait=wait))
+        except OSError as error:
+            # A sandbox may not write the cache another process writes: then it reads without the lock.
+            if isinstance(error, BlockingIOError):
+                raise
         if (scan := _load(store, key, repo_root)) is not None:
             return scan
         scan, response = read()
@@ -115,9 +123,16 @@ def _keep(
     if not ScanReads(root, config, program).confirm(time.time_ns()):
         return
     row = dataclasses.replace(scan, timings_ms={}, config_reads=config.to_row(root), program_reads=program.to_row(root))
-    text = json.dumps(dataclasses.asdict(row), default=str)
-    if any(str(path) in text for path in {root, root.resolve()}):
+    if _names(dataclasses.asdict(row), {root, root.resolve()}):
         return
     _SCANS.save(store, key, (row, *(_SCANS.load(store, key) or ()))[:KEPT_PER_KEY])
     # A hook may be ended before its exit.
     store.flush()
+
+
+def _names(row: object, roots: set[Path]) -> bool:
+    """Whether ``row`` holds one of ``roots``, as a path of its own or inside a message."""
+    text = json.dumps(row, default=str, ensure_ascii=False)
+    # As JSON writes it, and not as a part of a longer name such as `frontend/app` for a checkout at `/app`.
+    written = (re.escape(json.dumps(str(root), ensure_ascii=False)[1:-1]) for root in roots)
+    return any(re.search(rf"(?<![\w.-]){name}(?![\w.-])", text) is not None for name in written)
