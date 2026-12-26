@@ -30,6 +30,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` and the hooks keep the routes of the base they compare with, so one base is analyzed once (#442).
 - A hook reads no symbol index when the change removed no definition and wrote no line of a doc (#442).
 - A hook no longer words a fix from git history for a stale reference it does not list, on an old line that names nothing the change touched. Where a repository has many renamed files its docs still name, the Stop check finishes inside its limit. No check result changes ([#537](https://github.com/ADolkun/stack-intel/issues/537)).
+- The frontend scan is kept between runs, so the hooks, the commands and the MCP server read the frontend once for each state of it. After a change to the backend alone, `route-check` and the Stop hook start no TypeScript compiler. A call through a file git does not show is then reported lost when a tracked file holds its path, and stays unproven, with a note to generate the file again, when that file may hold it ([#504](https://github.com/ADolkun/stack-intel/issues/504)).
+- Where the config has `[backend]` and `[[frontend.clients]]`, the hooks read the frontend in a process of their own that their time limit does not end: SessionStart starts it, and so does Stop after a frontend file changed. It ends after 60 seconds at the latest. A Stop cut while comparing compares the same changes once more ([#504](https://github.com/ADolkun/stack-intel/issues/504)).
 
 ### Fixed
 
@@ -179,6 +181,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The pre-push script `init` writes passes `shellcheck` and `shfmt -i 2 -ci`, so a repository that checks every shell script no longer has to leave it out. It runs what it ran; a later `init` replaces one an earlier release wrote ([#583](https://github.com/ADolkun/stack-intel/issues/583)).
 - `doc-impact` reads a doc that is a symlink or in a submodule, and the files a linked rules folder or an `@` import leads to, as `doc-check` does; a change that broke a mention there listed nothing. **`--fail-on-broken` can now fail where it passed** ([#547](https://github.com/ADolkun/stack-intel/issues/547)).
 - The Stop and PostToolUse hooks see a change that keeps a file's size and was made in the second the file was staged. Their copy of the git index was newer than the original, so git took such a file for unchanged and the hook said nothing.
+- `doc-impact` lists as broken a route mention the change took away without removing a path it declares, such as a path or prefix held in a constant (`ME = "/v1/me"`) or a removed `include_router`; it listed nothing. **`--fail-on-broken` can now fail where it passed** ([#521](https://github.com/ADolkun/stack-intel/issues/521)).
+- In the hook of a `git --work-tree` commit, `--repo-root <submodule>` checks the submodule; it exited 2, reading it against the superproject's work tree ([#575](https://github.com/ADolkun/stack-intel/issues/575)).
+- A call of `.default` on a CommonJS file that only hands a declared package on (`module.exports = require("dayjs")`) is no `client_not_resolved` diagnostic, which left `dump routes` incomplete. Where the file hands on a client module of the repository, the call of its `default` now has its row (#241).
 
 ## 0.3.0rc11 - 2026-12-25
 
