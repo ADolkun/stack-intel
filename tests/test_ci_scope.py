@@ -33,10 +33,12 @@ REQUIRED = {
 OWN = {"author": "Owner", "head_repo": "Owner/repo", "head_ref": "fix/one", "labels": list[str]()}
 
 
-def full(event: str, pull: dict[str, object]) -> bool:
+def full(event: str, pull: dict[str, object], *, proven: str = "") -> bool:
     """A variant suite's `if`, evaluated over the context values it uses."""
     given: dict[str, Any] = {**OWN, **pull}
     values = {
+        "!cancelled()": True,
+        "needs.linux-proof.outputs.proven": proven,
         "github.event_name": event,
         "github.head_ref": given["head_ref"] if event == "pull_request" else "",
         "github.event.pull_request.labels.*.name": given["labels"],
@@ -52,7 +54,7 @@ def full(event: str, pull: dict[str, object]) -> bool:
         "startsWith": lambda text, start: text.startswith(start),
         "contains": lambda held, item: item in held,
     }
-    return bool(eval(expression.replace("||", " or ").strip(), {"__builtins__": {}}, functions))  # noqa: S307 -- our own
+    return bool(eval(expression.replace("||", " or ").replace("&&", " and ").strip(), {"__builtins__": {}}, functions))  # noqa: S307 -- our own
 
 
 @pytest.mark.parametrize(
@@ -83,8 +85,9 @@ def test_every_variant_is_left_out_by_the_same_condition_and_the_short_set_by_no
     conditions = {JOBS[suite]["if"] for suite, _ in VARIANTS.values()}
 
     assert len(conditions) == 1
-    for name in ("lint", "suite", "wheel"):
+    for name in ("lint", "wheel"):
         assert "if" not in JOBS[name]
+    assert JOBS["suite"]["if"] == "${{ !cancelled() && needs.linux-proof.outputs.proven != 'true' }}"
 
 
 @pytest.mark.parametrize(("gate", "variant"), VARIANTS.items())
@@ -142,3 +145,36 @@ def test_a_closed_pull_request_cancels_its_run_with_no_job_of_its_own() -> None:
     assert WORKFLOW["concurrency"]["group"].startswith("${{ github.workflow }}-")
     assert [job["if"] for job in closed["jobs"].values()] == ["github.event.action != 'closed'"]
     assert not {job["name"] for job in closed["jobs"].values()} & REQUIRED
+
+
+def test_a_push_leaves_out_only_a_proven_tree() -> None:
+    assert not full("push", {}, proven="true")
+    assert full("push", {}, proven="false")
+    assert JOBS["linux-proof"]["if"] == "github.event_name == 'push'"
+    assert JOBS["linux-proof"]["permissions"] == {"contents": "read", "actions": "read"}
+
+
+def test_the_proof_asks_for_every_linux_check_the_ruleset_requires() -> None:
+    script = (ROOT / "scripts/linux_proven.py").read_text(encoding="utf-8")
+
+    for required in REQUIRED:
+        assert (f'"{required}",' in script) is required.startswith("test (ubuntu")
+
+
+def test_a_pull_request_records_the_tree_it_tests() -> None:
+    steps = JOBS["lint"]["steps"]
+    record = next(step for step in steps if step.get("id") == "tree")
+    upload = steps[steps.index(record) + 1]
+
+    assert record["if"] == upload["if"] == "github.event_name == 'pull_request'"
+    assert "HEAD^{tree}" in record["run"]
+    assert upload["with"]["name"] == "tree-${{ steps.tree.outputs.sha }}"
+
+
+def test_nothing_about_the_proof_turns_a_run_red() -> None:
+    steps = JOBS["linux-proof"]["steps"]
+    assert all(step["continue-on-error"] for step in steps)
+    assert steps[-1]["timeout-minutes"] < JOBS["linux-proof"]["timeout-minutes"]
+
+    (upload,) = [step for step in JOBS["lint"]["steps"] if str(step.get("with", {}).get("name")).startswith("tree-")]
+    assert upload["continue-on-error"]
