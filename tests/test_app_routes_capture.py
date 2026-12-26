@@ -2669,7 +2669,8 @@ def test_the_lock_is_parsed_once_per_blob(repo: Path, monkeypatch: pytest.Monkey
         raise AssertionError("parsed again")
 
     monkeypatch.setattr(toolchain_pins, "lock_packages", refused)
-    assert app_routes.load(repo, backend, tree).stale is None
+    loaded = app_routes.load(repo, backend, tree)
+    assert (loaded.stale, loaded.starlette) == (None, (importlib.metadata.version("starlette"),))
     blob = tree.ids([LOCK])[LOCK]
     fact_store.shared(repo).put(app_routes.LOCK_INPUTS.extractor, blob, ["of", "another", "shape"])
     parsed: list[str] = []
