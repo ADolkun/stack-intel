@@ -20,10 +20,27 @@ from stack_intel.config import CLIENTS_FIX
 TOOLS_LIST = Path(__file__).with_name("mcp_tools_list.json")
 
 
+def _without_titles(value: object) -> object:
+    """``value`` without its schemas' ``title`` annotations, which the MCP library derives from parameter names, or
+    leaves out, as its version pleases. A parameter named ``title`` has a schema, not a string, and stays.
+    """
+    if isinstance(value, dict):
+        return {k: _without_titles(v) for k, v in value.items() if k != "title" or not isinstance(v, str)}
+    if isinstance(value, list):
+        return [_without_titles(item) for item in value]
+    return value
+
+
 def test_the_tool_list_equals_the_snapshot_taken_before_the_answers_moved() -> None:
     tools = asyncio.run(mcp_server.mcp.list_tools())
     listed = [{"name": t.name, "description": t.description, "inputSchema": t.input_schema} for t in tools]
-    assert json.dumps(listed, indent=2, ensure_ascii=False) + "\n" == TOOLS_LIST.read_text(encoding="utf-8")
+    assert _without_titles(listed) == _without_titles(json.loads(TOOLS_LIST.read_text(encoding="utf-8")))
+
+
+def test_only_a_title_annotation_is_left_out_of_the_tool_list_comparison() -> None:
+    schema = {"title": "Args", "properties": {"title": {"title": "Title", "type": "string"}}, "anyOf": [{"title": "X"}]}
+
+    assert _without_titles(schema) == {"properties": {"title": {"type": "string"}}, "anyOf": [{}]}
 
 
 def test_importing_the_tool_answers_loads_neither_mcp_nor_pydantic() -> None:
