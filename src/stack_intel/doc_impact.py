@@ -37,6 +37,7 @@ import json
 import posixpath
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -1212,7 +1213,7 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 if ref.status == "method_differs":
-                    if before is not None and self._served(before, ref.route) and self._served_at_base(ref):
+                    if before is not None and self._served(before.routes, ref.route) and self._served_at_base(ref):
                         cause = f"the route declaration at {where} no longer serves {ref.route[0]}"
                         return self._make(ref, "broken", cause, ref.fix)
                     continue
@@ -1220,8 +1221,8 @@ class _Classifier:
         return None
 
     @staticmethod
-    def _served(definition: Definition, route: tuple[str | None, str]) -> bool:
-        """Whether a route decorator of ``definition`` served ``route``: the same method, and its path
+    def _served(routes: Sequence[tuple[str | None, str]], route: tuple[str | None, str]) -> bool:
+        """Whether a route decorator declaring ``routes`` served ``route``: the same method, and its path
         ends the mention's path (a router prefix may come before it).
         """
         from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, route_tail
@@ -1229,7 +1230,7 @@ class _Classifier:
         method, path = route
         tail = route_tail(path)
         mention = mention_segments(path if tail is None else tail)
-        for served_method, served_path in definition.routes:
+        for served_method, served_path in routes:
             parsed = backend_route_segments(served_path)
             start = len(mention) - len(parsed)
             if served_method == method and start >= 0 and _fits(mention, parsed, start, PARAM):
@@ -1253,25 +1254,40 @@ class _Classifier:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
                     return f"{word} changed in {where}"
                 if ref.kind == "route":
-                    return f"{_route_change(before.routes, definition.routes)} in {where}"
+                    gone = set(before.routes) - set(definition.routes)
+                    new = set(definition.routes) - set(before.routes)
+                    if not (gone or new) or self._path_served((*gone, *new), ref.route):
+                        return f"{_route_change(gone, new)} in {where}"
+                elif before.method_free != definition.method_free:
+                    return f"route declaration changed in {where}"
         return None
 
     def _before_route_change(self, definition: Definition) -> Definition | None:
-        """The base definition, when only route decorators differ from it: a doc that names the function
-        states nothing that changed.
-        """
+        """The base definition, when only route decorators differ from it."""
         before, after = (
             [d for d in side.get(definition.file, ()) if d.key == definition.key]
             for side in (self.delta.base, self.delta.head)
         )
-        if len(before) != 1 or len(after) != 1:
+        if len(before) != 1 or len(after) != 1 or before[0].decorators == definition.decorators:
             return None
-        same = before[0].undecorated == definition.undecorated
-        return before[0] if same and before[0].decorators != definition.decorators else None
+        same = definition.route_free and before[0].route_free == definition.route_free
+        return before[0] if same else None
+
+    def _path_served(self, routes: Sequence[tuple[str | None, str]], mentioned: tuple[str | None, str] | None) -> bool:
+        """Whether the mention names one of ``routes``, so a change to another route the same function
+        serves is not said of it.
+        """
+        if mentioned is None:
+            return True
+        method, path = mentioned
+        return any(
+            self._served(((None, served_path),), (None, path))
+            for served_method, served_path in routes
+            if method is None or served_method is None or served_method == method
+        )
 
 
-def _route_change(before: Sequence[tuple[str | None, str]], after: Sequence[tuple[str | None, str]]) -> str:
-    gone, new = set(before) - set(after), set(after) - set(before)
+def _route_change(gone: AbstractSet[tuple[str | None, str]], new: AbstractSet[tuple[str | None, str]]) -> str:
     if len(gone) == len(new) == 1:
         ((old_method, old_path),), ((new_method, new_path),) = gone, new
         if old_path == new_path and old_method and new_method:

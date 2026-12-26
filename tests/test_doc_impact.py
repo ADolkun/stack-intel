@@ -325,37 +325,67 @@ def test_a_changed_route_method_flags_no_doc_that_only_names_the_handler(repo: P
     )
 
 
+HANDLER = (
+    MAIN
+    + """\
+ITEM = "/items"
+
+
+def admin(handler):
+    return handler
+
+
+class Places:
+    @app.patch("/api/places")
+    @admin
+    def update_place(self):
+        return 1
+"""
+)
+PATCHED = '    @app.patch("/api/places")\n'
+
+
 @pytest.mark.parametrize(
-    ("old", "new"),
+    ("base", "head", "cause"),
     [
-        ('{id}/test")', '{id}/test", status_code=201)'),
-        (
-            '@app.post("/api/printers/{id}/test")',
-            '@app.post("/api/printers/{id}/test")\n@app.put("/api/printers/{id}/test")',
-        ),
+        (PATCHED, PATCHED.replace("patch", "put"), None),
+        ('patch("/api/places")', 'put("")', "route declaration changed"),
+        ('patch("/api/places")', 'patch("/api/places", dependencies=[])', "route declaration changed"),
+        (PATCHED + "    @admin\n", "    @admin\n" + PATCHED, "signature changed"),
+        ("def update_place(self)", "def update_place(self, force: bool = False)", "signature changed"),
     ],
 )
-def test_a_changed_route_decorator_is_not_called_a_signature_change(repo: Path, run: Run, old: str, new: str) -> None:
-    _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
+def test_a_handlers_name_is_listed_unless_only_its_method_changed(
+    repo: Path, run: Run, base: str, head: str, cause: str | None
+) -> None:
+    _put(repo, "backend/svc/main.py", HANDLER)
+    _put(repo, "docs/plan.md", "`Places.update_place` needs an admin.\n")
     _commit(repo)
-    _put(repo, "backend/svc/main.py", MAIN.replace(old, new))
+    _put(repo, "backend/svc/main.py", HANDLER.replace(base, head))
     _, out, _ = run()
-    (line,) = _lines(out)
-    assert line.startswith("docs/api.md:3: changed: POST /api/printers/{id}/test (route declaration changed in ")
+    listed = [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    assert [line.partition(" (")[2].partition(" in ")[0] for line in listed] == ([cause] if cause else [])
 
 
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [("(id: int)", "(id: int, force: bool = False)"), ("def test_printer", "@traced\ndef test_printer")],
-)
-def test_a_handler_changed_beside_its_route_flags_its_name(repo: Path, run: Run, old: str, new: str) -> None:
-    _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
+@pytest.mark.parametrize("path", ['""', "ITEM", 'f"{ITEM}/all"'])
+def test_a_method_change_on_a_path_not_written_out_lists_no_name(repo: Path, run: Run, path: str) -> None:
+    text = HANDLER.replace('"/api/places"', path)
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "Extend `Places.update_place` next.\n")
     _commit(repo)
-    _put(repo, "backend/svc/main.py", MAIN.replace("@app.post(", "@app.put(").replace(old, new))
+    _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
     _, out, _ = run()
-    assert any(
-        line.startswith("docs/plan.md:1: changed: `test_printer` (signature changed in ") for line in _lines(out)
-    )
+    assert not [line for line in _lines(out) if line.startswith("docs/plan.md")]
+
+
+def test_a_method_change_lists_neither_the_class_nor_another_route_of_the_handler(repo: Path, run: Run) -> None:
+    text = HANDLER.replace(PATCHED, '    @app.get("/api/spots")\n' + PATCHED)
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "`Places` holds `GET /api/spots`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
+    _, out, _ = run()
+    assert not [line for line in _lines(out) if line.startswith("docs/plan.md")]
 
 
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:

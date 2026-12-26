@@ -66,8 +66,9 @@ class Definition:
     ``paths``: the URL paths its header names. ``indexed``: the symbol index lists
     definitions of its file, so a doc's name for it is resolved against them.
     ``decorators``: the source of its decorators; ``routes``: the ``(method or None,
-    path)`` its route decorators declare. ``undecorated``: the header without its route
-    decorators.
+    path)`` its route decorators declare. Where it has route decorators, two readings of the
+    declaration to compare: ``method_free``, without their HTTP method, and ``route_free``,
+    without them but where they stand.
     """
 
     name: str
@@ -81,7 +82,8 @@ class Definition:
     indexed: bool = True
     decorators: str = ""
     routes: tuple[tuple[str | None, str], ...] = ()
-    undecorated: str = ""
+    method_free: str = ""
+    route_free: str = ""
 
     @property
     def key(self) -> tuple[str | None, str]:
@@ -143,24 +145,47 @@ def _string_argument(call: ast.Call, keyword: str | None = None) -> str | None:
     return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
 
 
-def _route_decorators(node: ast.AST) -> list[tuple[ast.Call, str | None, str]]:
+def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
     out = []
     for decorator in getattr(node, "decorator_list", ()):
         if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
             name = decorator.func.attr
             path = _string_argument(decorator)
             if name in _ROUTE_DECORATORS and path is not None and path.startswith("/"):
-                out.append((decorator, name.upper() if name in _HTTP_METHODS else None, path))
-    return out
+                out.append((name.upper() if name in _HTTP_METHODS else None, path))
+    return tuple(out)
 
 
-def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
-    return tuple((method, path) for _, method, path in _route_decorators(node))
-
-
-def _undecorated(lines: Sequence[str], header: range, node: ast.AST) -> str:
-    routed = {line for call, _, _ in _route_decorators(node) for line in range(call.lineno, (call.end_lineno or 0) + 1)}
-    return "\n".join(lines[line - 1] for line in header if line not in routed)
+def _without_routes(
+    lines: Sequence[str], node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, end: int
+) -> tuple[str, str]:
+    """``Definition.method_free`` and ``route_free``. A route decorator may name its path by ``""`` or by a
+    constant; a literal that is no path (``mock.patch("a.b")``) makes it none.
+    """
+    signature = "\n".join(lines[node.lineno - 1 : end])
+    method_free, route_free, routed = [signature], [signature], False
+    for decorator in node.decorator_list:
+        compared = decorator
+        func = decorator.func if isinstance(decorator, ast.Call) else None
+        path = _string_argument(decorator) if isinstance(decorator, ast.Call) else None
+        if (
+            isinstance(decorator, ast.Call)
+            and isinstance(func, ast.Attribute)
+            and func.attr in _ROUTE_DECORATORS
+            and (not path or path.startswith("/"))
+        ):
+            routed = True
+            route_free.append("route")
+            if func.attr != "websocket":
+                compared = ast.Call(
+                    ast.Attribute(func.value, "route", ast.Load()),
+                    decorator.args,
+                    [keyword for keyword in decorator.keywords if keyword.arg != "methods"],
+                )
+        else:
+            route_free.append(ast.dump(decorator))
+        method_free.append(ast.dump(compared))
+    return ("\n".join(method_free), "\n".join(route_free)) if routed else ("", "")
 
 
 def _call_route(call: ast.Call) -> str | None:
@@ -225,14 +250,16 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         node = nodes.get(symbol.node)
         if node is not None:
             start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
-            end = max(node.lineno, node.body[0].lineno - 1)
+            first = node.body[0]
+            below = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", ()))])
+            end = max(node.lineno, below - 1)
         else:
             start, end = symbol.line, symbol.end_line or symbol.line
         header = range(start, end + 1)
         paths = tuple(dict.fromkeys(path_literals("\n".join(lines[start - 1 : end]))))
         decorators = "\n".join(lines[start - 1 : node.lineno - 1]) if node is not None else ""
         found = _decorator_routes(node) if node is not None else ()
-        undecorated = _undecorated(lines, header, node) if node is not None else ""
+        method_free, route_free = _without_routes(lines, node, end) if node is not None else ("", "")
         out.append(
             Definition(
                 symbol.name,
@@ -245,7 +272,8 @@ def python_file(rel: str, data: bytes) -> PythonFile:
                 paths,
                 decorators=decorators,
                 routes=found,
-                undecorated=undecorated,
+                method_free=method_free,
+                route_free=route_free,
             )
         )
     return PythonFile(out, routes)
