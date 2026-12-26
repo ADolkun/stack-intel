@@ -1494,8 +1494,11 @@ class _Classifier:
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
-                if before is None and not any(d.key == definition.key for ds in self.delta.base.values() for d in ds):
+                if before is None and not self._key_at_base(definition):
                     if ref.kind == "symbol":
+                        # A name that also means an older definition was not about this one.
+                        if any(self._defined_at_base(other) for other in ref.defined_in):
+                            continue
                         return f"added in {where}"
                     # A handler that was only renamed says nothing of the others the mention points at.
                     if (cause := self._new_handler(definition, where)) is not None:
@@ -1509,6 +1512,17 @@ class _Classifier:
                 if before.method_free != definition.method_free:
                     return f"route declaration changed in {where}"
         return None
+
+    def _key_at_base(self, definition: Definition) -> bool:
+        return any(d.key == definition.key for ds in self.delta.base.values() for d in ds)
+
+    def _defined_at_base(self, loc: str) -> bool:
+        file, _, number = loc.rpartition(":")
+        if not number.isdigit():
+            return False
+        if file not in self.delta.head:
+            return True
+        return any(int(number) in d.own and self._key_at_base(d) for d in self.delta.head[file])
 
     def _new_handler(self, definition: Definition, where: str) -> str | None:
         """What a handler of a name its file did not have means for a route it serves. It can replace only

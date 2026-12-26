@@ -2550,3 +2550,36 @@ def test_the_fix_of_a_staged_change_says_only_what_git_shows(
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     out = capsys.readouterr().out
     assert fix in out, out
+
+
+KEPT = "class Ref:\n    line: int = 0\n\n    def read(self):\n        return self.line\n"
+ADDED = "\n\nclass Row:\n    line: int = 0\n"
+
+
+@pytest.mark.parametrize(
+    ("mention", "after", "listed"),
+    [
+        pytest.param("line", {"a.py": KEPT + ADDED}, [], id="new-field"),
+        pytest.param("line", {"b.py": ADDED}, [], id="new-file"),
+        pytest.param("Row.line", {"a.py": KEPT + ADDED}, ["3"], id="named-ahead"),
+        pytest.param("line", {"a.py": KEPT.replace("line: int = 0", 'line: str = ""')}, ["3"], id="changed"),
+        pytest.param(
+            "line",
+            {"a.py": "x = 1\n", "b.py": KEPT.replace("line: int = 0", 'line: str = ""')},
+            ["3"],
+            id="moved-and-changed",
+        ),
+    ],
+)
+def test_a_new_definition_of_a_name_that_already_resolved_is_not_listed(
+    repo: Path, run: Run, mention: str, after: dict[str, str], listed: list[str]
+) -> None:
+    _put(repo, "backend/svc/a.py", KEPT)
+    _put(repo, "docs/refs.md", f"# Refs\n\nEvery finding has a `{mention}`.\n")
+    _commit(repo)
+    for name, text in after.items():
+        _put(repo, f"backend/svc/{name}", text)
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    found = [line.partition("docs/refs.md:")[2].split(": ")[0] for line in _lines(out) if "docs/refs.md:" in line]
+    assert found == listed, out
