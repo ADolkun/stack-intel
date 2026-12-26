@@ -84,6 +84,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `verify` reads code as its analyzer does: a Python file in the encoding its coding line names, a frontend file in UTF-16 after a byte order mark. A latin-1 module or a UTF-16 page ended a check in `UnicodeDecodeError` (#422).
 - `init` no longer asks, as a next step, to choose a frontend it has just said it cannot show is one: a package that names no UI framework ([#375](https://github.com/ADolkun/stack-intel/issues/375)).
 - The config `init` writes no longer keeps a comment saying clients wait for a proven `[backend]`, which stayed false after a candidate was uncommented ([#378](https://github.com/ADolkun/stack-intel/issues/378)).
+- A route in a code span whose sentence says the route is gone ("the old `POST /x` is gone") is no longer a finding, whose fix made the doc false ([#371](https://github.com/ADolkun/stack-intel/issues/371)). No check can now fail where it passed.
 
 ## 0.3.0rc11 - 2026-12-25
 
