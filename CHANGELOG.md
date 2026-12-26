@@ -102,6 +102,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A session whose start hook ended at its limit was never checked, and nothing said so. SessionStart records `HEAD` before the changed files, and Stop says once when a session has no start (#447).
 - A link through `${CLAUDE_SKILL_DIR}/` in a `SKILL.md`, or `${CLAUDE_PLUGIN_ROOT}/` in a `SKILL.md` or a plugin's `commands/` or `agents/` file, is no longer a broken link when the file is there ([#412](https://github.com/ADolkun/stack-intel/issues/412)). A check can now fail where it passed: a `[[docs.ignore]]` entry that silenced such a link is now unused (delete it), a `..` after the variable is followed, which may reach nothing, and `doc-impact --fail-on-broken` now fails when a change deletes, renames or moves what such a link reaches, or removes its heading.
 - A value in a JSON object that no shell quotes wrap, such as `{"method": "tools/list"}` in a code span or a heredoc, is no longer a stale path: a path that does not resolve there is `not_checked` ([#293](https://github.com/ADolkun/stack-intel/issues/293)).
+- A PostToolUse or Stop check that ran out of time printed nothing, which read as nothing broke, and Stop did not look at the same changes again. It now says once that it did not finish, with the `doc-impact` command, and the next Stop checks again (#442).
 
 ## 0.3.0rc11 - 2026-12-25
 
