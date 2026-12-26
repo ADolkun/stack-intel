@@ -230,12 +230,18 @@ class PythonFile:
     routes: Counter[str]
 
 
-def _last_of_declaration(lines: Sequence[str], opens: int, body: int) -> int:
-    """The last line of a declaration that starts on line ``opens``, whose body starts on line ``body``:
-    a comment between them says nothing of the declaration.
+def _last_of_declaration(
+    lines: Sequence[str], node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, body: int
+) -> int:
+    """The last line of ``node``'s declaration, its body starting on line ``body``: a comment between
+    them says nothing of the declaration.
     """
-    last = max(opens, body - 1)
-    while last > opens and lines[last - 1].strip()[:1] in ("#", ""):
+    parts = [*node.bases, *node.keywords] if isinstance(node, ast.ClassDef) else [node.args, node.returns]
+    nodes = (child for part in parts if part is not None for child in ast.walk(part))
+    # A line of a multi-line default may start with `#` too.
+    written = max([node.lineno, *(getattr(child, "end_lineno", None) or 0 for child in nodes)])
+    last = max(written, body - 1)
+    while last > written and lines[last - 1].strip()[:1] in ("#", ""):
         last -= 1
     return last
 
@@ -270,9 +276,9 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         if node is not None:
             start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
             first = node.body[0]
-            end = _last_of_declaration(lines, node.lineno, first.lineno)
+            end = _last_of_declaration(lines, node, first.lineno)
             begins = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", ()))])
-            own = range(start, _last_of_declaration(lines, node.lineno, begins) + 1)
+            own = range(start, _last_of_declaration(lines, node, begins) + 1)
         else:
             start, end = symbol.line, symbol.end_line or symbol.line
             own = None

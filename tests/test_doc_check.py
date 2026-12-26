@@ -729,6 +729,7 @@ SECOND_APP = """\
 from fastapi import APIRouter, FastAPI
 
 admin = FastAPI()
+sub = FastAPI()
 users = APIRouter()
 forgotten = APIRouter()
 
@@ -754,6 +755,14 @@ def legacy() -> None:
 @admin.get("/shop/items")
 def shop_items() -> None:
     pass
+
+
+@sub.get("/ping")
+def ping() -> None:
+    pass
+
+
+admin.mount("/sub", sub)
 """
 
 
@@ -765,7 +774,7 @@ def second_app_repo(root: Path) -> Path:
             '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
         ),
         "docs/api.md": (
-            "`GET /items`\n`GET /admin/users`\n`PUT /admin/users`\n`GET /admin/gone`\n`GET /legacy`\n`GET .../items`\n"
+            "`GET /items`\n`GET /admin/users`\n`PUT /admin/users`\n`GET /admin/gone`\n`GET /legacy`\n`GET .../items`\n`GET /sub/ping`\n"
         ),
         "app/__init__.py": "",
         "app/main.py": UNTRACKED_APP,
@@ -788,7 +797,7 @@ def test_end_to_end_a_route_of_a_second_app_is_served(tmp_path: Path) -> None:
     assert [line.split(". Fix:")[0] for line in out.splitlines()] == [
         "docs/api.md:3: route method differs: PUT /admin/users (served: GET)",
         "docs/api.md:4: route not found: GET /admin/gone (not in the analyzed backend routes)",
-        "docs/api.md:5: route not mounted: GET /legacy (legacy at app/admin.py:22 is not mounted on the app)",
+        "docs/api.md:5: route not mounted: GET /legacy (legacy at app/admin.py:23 is not mounted on the app)",
     ]
 
 

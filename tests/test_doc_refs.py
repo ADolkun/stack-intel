@@ -21,6 +21,7 @@ from fake_repo_files import FakeRepoFiles
 from fixture_repo import hermetic_git
 
 from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, problems
+from stack_intel.backend_model import other_apps
 from stack_intel.code_paths import FileStamp
 from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
@@ -5172,3 +5173,63 @@ def test_a_plugin_only_a_marketplace_declares_is_read_from_its_source(
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
     report = build(tmp_path, files, cfg=config)
     assert [r.status for r in report.references() if r.kind == "link"] == [status]
+
+
+def _app_row(method: str, path: str, file: str = "backend/admin.py") -> dict[str, Any]:
+    return {"method": method, "path": path, "kind": "http", "handler": "h", "file": file, "line": 1, "other_app": True}
+
+
+SECOND_APP_ROUTES = [
+    _app_row("GET", "/admin/users"),
+    _app_row("GET", "/{full_path:path}"),
+    _app_row("GET", "/files/{name:path}"),
+    _app_row("POST", "/shop/checkout"),
+    _app_row("POST", "/health"),
+    _app_row("POST", "/auth/me"),
+    _app_row("GET", "/articles/camo-types"),
+    _app_row("GET", "/fresh", "backend/new_admin.py"),
+]
+
+
+@pytest.mark.parametrize(
+    ("mention", "alone", "beside"),
+    [
+        ("`GET /admin/users`", "missing", "ok"),
+        ("`/admin/users`", "skipped", "ok"),
+        ("`PUT /admin/users`", "missing", "method_differs"),
+        ("`GET /files/a.txt`", "missing", "ok"),
+        ("`POST /auth/me`", "method_differs", "ok"),
+        ("`GET /articles/camo-types`", "weak_param", "ok"),
+        ("`GET /fresh`", "missing", "not_checked"),
+        ("`GET /admin/gone`", "missing", "missing"),
+        ("`GET /nowhere`", "missing", "missing"),
+        ("`GET /legacy/thing`", "unmounted", "unmounted"),
+        ("`GET /health`", "ok", "ok"),
+        ("`POST .../checkout`", "suffix", "suffix"),
+        ("`GET /appointments/{id}`", "ok", "ok"),
+    ],
+)
+def test_a_second_apps_routes_only_excuse_a_mention_or_name_its_method(
+    tmp_path: Path, mention: str, alone: str, beside: str
+) -> None:
+    files = {"docs/a.md": mention + "\n", "backend/admin.py": "", "backend/new_admin.py": ""}
+    for name, routes, status in (("alone", ROUTES, alone), ("beside", ROUTES + SECOND_APP_ROUTES, beside)):
+        report = build(tmp_path / name, files, routes=routes, untracked=["backend/new_admin.py"])
+        assert one(report, "route").status == status, name
+
+
+@pytest.mark.parametrize(
+    ("routers", "expected"),
+    [
+        ([], set()),
+        ([("main:app", "FastAPI", True)], set()),
+        ([("main:app", "FastAPI", True), ("admin:admin", "FastAPI", False)], {"admin:admin"}),
+        ([("main:app", "FastAPI", True), ("main:sub", "FastAPI", True)], set()),
+        ([("main:app", "FastAPI", True), ("util:router", "APIRouter", False)], set()),
+        # The configured app is not known, so none is a second one.
+        ([("a:app", "FastAPI", False), ("b:app", "FastAPI", False)], set()),
+        ([("main:router", "APIRouter", True), ("b:app", "FastAPI", False)], set()),
+    ],
+)
+def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expected: set[str]) -> None:
+    assert other_apps(routers) == expected

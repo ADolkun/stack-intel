@@ -325,11 +325,57 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
-def test_a_comment_above_the_first_statement_is_no_signature_change(repo: Path, run: Run) -> None:
-    signature = "def save(self, force: bool = False):\n"
-    _put(repo, "backend/svc/models.py", MODELS.replace(signature, signature + "\n        # Kept for a retry.\n"))
+_SAVE = "    def save(self, force: bool = False):\n"
+_SAVE_CHANGED = ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
+
+
+@pytest.mark.parametrize(
+    ("new", "expected"),
+    [
+        pytest.param(_SAVE + "        # Kept for a retry.\n", [], id="comment"),
+        pytest.param(_SAVE + "\n", [], id="blank"),
+        pytest.param(_SAVE + "\n        # One.\n\n        # Two.\n", [], id="several"),
+        pytest.param(_SAVE + "# At the margin.\n", [], id="unindented"),
+        pytest.param(_SAVE.replace("False", "True") + "        # Now forced.\n", _SAVE_CHANGED, id="default"),
+        pytest.param(
+            "    @staticmethod\n" + _SAVE + "        # Static.\n",
+            [_SAVE_CHANGED[0].replace("py:2", "py:3")],
+            id="decorator",
+        ),
+        pytest.param(_SAVE.replace("):", "):  # noqa"), _SAVE_CHANGED, id="comment-on-the-line"),
+        pytest.param(
+            _SAVE.replace("):", ",\n        # why\n        extra: int = 0,\n    ):"),
+            _SAVE_CHANGED,
+            id="parameter-after-a-comment",
+        ),
+    ],
+)
+def test_a_comment_above_the_first_statement_is_no_signature_change(
+    repo: Path, run: Run, new: str, expected: list[str]
+) -> None:
+    _put(repo, "backend/svc/models.py", MODELS.replace(_SAVE, new))
     code, out, _ = run()
-    assert (code, _lines(out)) == (0, [])
+    assert (code, _lines(out)) == (0, expected)
+
+
+@pytest.mark.parametrize(
+    ("source", "header", "own"),
+    [
+        pytest.param("def f():\n    # c\n    return 1\n", 1, 1, id="function"),
+        pytest.param("def f(): return 1\n", 1, 1, id="one-line"),
+        pytest.param("def f(\n    a: int,\n) -> int:\n    # c\n\n    return a\n", 3, 3, id="signature-lines"),
+        pytest.param("async def f():\n\n    # c\n    return 1\n", 1, 1, id="async"),
+        pytest.param("class C:\n    # c\n    x = 1\n", 1, 1, id="class"),
+        pytest.param("class C:\n    # c\n    @property\n    def x(self): return 1\n", 3, 1, id="decorated-member"),
+        pytest.param('def f():\n    """Doc."""\n', 1, 1, id="docstring"),
+        pytest.param('def f(a="""\n#"""):\n    return a\n', 2, 2, id="hash-in-a-default"),
+    ],
+)
+def test_where_a_declaration_ends(source: str, header: int, own: int) -> None:
+    built = doc_impact_facts.python_file("m.py", source.encode()).definitions
+    assert built is not None
+    (found,) = (d for d in built if d.name in ("f", "C"))
+    assert (found.header.stop - 1, found.own.stop - 1) == (header, own)
 
 
 def test_a_new_name_written_into_the_doc_by_the_change_is_not_listed(repo: Path, run: Run) -> None:
