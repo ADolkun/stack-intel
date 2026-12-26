@@ -16,9 +16,9 @@ import re
 import shutil
 import subprocess
 import tokenize
-from collections.abc import Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,6 +108,56 @@ def spawn_git(
         with suppress(OSError):
             return run(found)
     return run("git")
+
+
+@contextmanager
+def hook_git_variables(directory: Path) -> Generator[None]:
+    """While the block runs, what a git hook exports holds for a git command started in ``directory``.
+
+    A hook of a linked worktree gets ``GIT_DIR`` with no ``GIT_WORK_TREE``, and a git command started below the
+    top of the work tree then takes its own folder for the top: ``GIT_DIR`` is taken out where git finds the
+    same repository without it. Under ``git --work-tree`` both may be relative to the hook's folder. And what a
+    superproject's hook exports, its index included, is taken out for a ``directory`` in a submodule.
+    """
+    names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+    exported = {name: os.environ[name] for name in names if name in os.environ}
+    try:
+        if "GIT_WORK_TREE" in exported:
+            for name in ("GIT_DIR", "GIT_WORK_TREE"):
+                if value := exported.get(name):
+                    os.environ[name] = str(Path(value).absolute())
+        elif "GIT_DIR" in exported or "GIT_INDEX_FILE" in exported:
+            _leave_out_hook_variables(directory, exported)
+        yield
+    finally:
+        os.environ.update(exported)
+
+
+def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> None:
+    os.environ.pop("GIT_DIR", None)
+    named = Path(exported["GIT_DIR"]).resolve() if "GIT_DIR" in exported else None
+    asked = _git_dir_of(directory)
+    if asked is not None and asked == named:
+        return
+    here = _git_dir_of(Path())
+    hooked = named or here
+    if asked is not None and here == hooked and asked != hooked:
+        # The hook's repository is not the one asked about, so its index is not either.
+        index = exported.get("GIT_INDEX_FILE")
+        if index and Path(index).resolve().parent == hooked:
+            del os.environ["GIT_INDEX_FILE"]
+    elif named is not None:
+        os.environ["GIT_DIR"] = exported["GIT_DIR"]
+
+
+def _git_dir_of(directory: Path) -> Path | None:
+    try:
+        found = spawn_git(directory, "rev-parse", "--absolute-git-dir", timeout=GIT_TIMEOUT_S)
+    except GIT_ERRORS:
+        return None
+    if found.returncode != 0:
+        return None
+    return Path(os.fsdecode(found.stdout.rstrip(b"\r\n"))).resolve()
 
 
 def keep_descriptors_from_children() -> None:
