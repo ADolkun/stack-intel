@@ -1078,7 +1078,7 @@ def _refusal_row(
     specs = [client.spec for client in found if client.spec is not None]
     labels = dict(zip(specs, scan.client_names, strict=True))
     lines = []
-    for client in found:
+    for client in (c for c in found if c.where):
         calls = tallies.get(labels[client.spec] if client.spec is not None else "", _Tally()).calls
         note = f"{_calls(calls)} of its own{'' if replaced else '; add it too'}" if calls else "no calls of its own"
         lines.append(f"{client.text()}{'; ' if client.why else ', '}{note}")
@@ -1128,16 +1128,42 @@ def _refusal_row(
     )
 
 
+def _placed_fetch(
+    survey: Survey, frontend: FrontendConfig, found: list[_Client], toolchain: ts_bridge.Toolchain
+) -> list[_Client]:
+    """``found`` with ``fetch`` placed in the file that calls it most, as the route helper reads the calls: the first
+    text match may be a comment, a string or another function of that name. With no call read, ``fetch`` has no place
+    and is not named.
+    """
+    fetch = next((c for c in found if c.spec is not None and c.spec.kind == "global"), None)
+    if fetch is None or fetch.spec is None or not toolchain.available:
+        return found
+    scan = _scan(survey, frontend, [fetch.spec], toolchain)
+    if isinstance(scan, str):
+        return found
+    read = [site for site in scan.fetch_sites if site[0] in survey.files.files and not code_paths.is_test_path(site[0])]
+    certain = [site for site in read if not site[2]]
+    lines: dict[str, set[int]] = {}
+    for rel, line, _unsure in certain or read:
+        lines.setdefault(rel, set()).add(line)
+    most = min(lines, key=lambda rel: (-len(lines[rel]), rel), default=None)
+    where = "" if most is None else f"{most}:{min(lines[most])}"
+    return [replace(client, where=where) if client is fetch else client for client in found]
+
+
 def _clients_row(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     found = _found_clients(survey, frontend)
-    named = tuple(client.unmatched() for client in found)
+    line = _Client.unmatched
+
+    def placed() -> list[_Client]:
+        return [client for client in _placed_fetch(survey, frontend, found, toolchain) if client.where]
 
     def left_out(reason: str, *more: str) -> Row[tuple[ClientSpec, ...]]:
-        return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*named, *more))
+        return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*map(line, placed()), *more))
 
     if not found:
         return Row(CLIENTS_LABEL, Absent(), _place_clients, lines=("no fetch, axios or other HTTP client call found",))
@@ -1177,7 +1203,10 @@ def _clients_row(
     # What a wrapper's `via` names them by.
     proposing = dict(zip(specs, scan.client_names, strict=True))
     if scan.refused_wrappers:
-        return _refusal_row(found, scan, _tallies(survey, frontend, model, scan))
+        # Unfiltered: the row pairs every client with its name in the scan.
+        return _refusal_row(
+            _placed_fetch(survey, frontend, found, toolchain), scan, _tallies(survey, frontend, model, scan)
+        )
     patched = tuple(
         Item(f"{file}:{line} replaces `fetch` and may change what is sent; calls are read as their callers write them.")
         for file, line in scan.unproven_patches
@@ -1201,7 +1230,7 @@ def _clients_row(
             "would show as unreached"
         )
     tallies = _tallies(survey, frontend, model, scan)
-    named = tuple(client.text() for client in found)
+    line = _Client.text
     bases = [spec for spec in specs if spec.base_path]
     stripped: dict[str, _Tally] = {}
     if bases:
@@ -1339,7 +1368,10 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     found = _found_clients(survey, frontend)
     if found:
         reason = "init proposes clients only beside a proven [backend]"
-        lines = tuple(client.unmatched() for client in found)
+        toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
+        lines = tuple(
+            client.unmatched() for client in _placed_fetch(survey, frontend, found, toolchain) if client.where
+        )
         yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=lines)
 
 

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict, cast
 
 from stack_intel import problems, route_paths, route_strings
 from stack_intel.backend_model import UNRESOLVED_PATH_PART
-from stack_intel.code_paths import is_test_path
+from stack_intel.code_paths import in_dot_dir, is_test_path
 from stack_intel.limitation_sites import Conditions
 from stack_intel.protocol_match import ClassRec, listing_threshold
 from stack_intel.result_types import (
@@ -191,6 +191,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
         frozenset({ROUTE_LIST}),
     ),
     "not_configured": frozenset({ROUTE_LIST, ROUTE_MISSING, SYMBOL, DOCS}),
+    "files_not_read": frozenset({SYMBOL, PROTOCOL, REGISTRY, JSX_USAGE}),
     "frontend_provisioning": _FRONTEND,
     **dict.fromkeys(
         (
@@ -1109,8 +1110,8 @@ class OrphanGaps:
     """The findings after which a route figure may differ from the app's.
 
     An orphan list is confirmed when no finding can take an entry off it, and
-    complete when none can add one. A backend route some string names is never
-    on the backend-only list (`route_strings.name_orphans`).
+    complete when none can add one. A backend route named by a string that can send a request is
+    never on the backend-only list (`route_strings.name_orphans`).
 
     A finding with a ``prefix`` (an unresolved include) only moves what lies
     under it. For a figure, ``down_paths`` are the paths of the entries the
@@ -1367,7 +1368,7 @@ def route_match(
     query = RouteQuery(path=path, handler=handler, frontend_func=frontend_func, match=match)
     gaps = orphan_gaps(data)
     if unavailable is not None:
-        backend: list[MatchBackendSide] = [r for r in _live_routes(data) if _orphan_matches_backend(r, query)]
+        backend = [cast("MatchBackendSide", r) for r in _live_routes(data) if _orphan_matches_backend(r, query)]
         shown = page(backend, limit)
         kinds = {ROUTE_LIST} if shown.items else {ROUTE_LIST, ROUTE_MISSING}
         paths = _asked(query, [r["path"] for r in backend])
@@ -1690,6 +1691,8 @@ def named_classes(records: Iterable[Any], name: str, file_hint: str | None) -> t
         ),
         key=class_order,
     )
+    # A skill's example class of the same name does not make the application's ambiguous.
+    named = [rec for rec in named if not in_dot_dir(rec.file)] or named
     return [rec for rec in named if rec.protocol], [rec for rec in named if not rec.protocol]
 
 

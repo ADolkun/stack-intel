@@ -30,7 +30,7 @@ from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_direct
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.bun_declared import BUN_VERSION_FILES, BunDeclaration, era_of
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import TS_SUFFIXES, directories_of, is_under
+from stack_intel.code_paths import TS_SUFFIXES, directories_of, in_dot_dir, is_under
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     EMPTY,
@@ -209,12 +209,12 @@ PyprojectReader = Callable[[str], "frozenset[str] | Unreadable"]
 TextReader = Callable[[str], "str | None"]
 # The slugs of the repository's own remotes (`git_history.remote_slugs`).
 RemotesReader = Callable[[], Collection[str]]
-# The paths this repository's history deleted, None where the history may be cut off.
+# The paths this repository deleted, committed or not, None where the history may be cut off.
 RemovedReader = Callable[[], "PathHistory | None"]
 
 
 class PathHistory:
-    """The file paths commits reachable from HEAD deleted (``git_history.removed_paths``), sorted, so a
+    """The file paths deleted by commits reachable from HEAD or not yet committed, sorted, so a
     path, a directory, a path's tail or a glob is looked up without another git call.
     """
 
@@ -381,6 +381,8 @@ class Draft:
     untracked: tuple[str, ...] = ()
     # The `[docs.home_paths]` entry (key, directory) a `~/` path was read through.
     home: tuple[str, str] | None = None
+    # What the analysis could not read that may serve a `not_checked` route.
+    unread: tuple[str, ...] = ()
 
     def set_untracked(self, files: Iterable[str], verb: str) -> Draft:
         self.untracked = tuple(sorted(set(files)))
@@ -408,6 +410,7 @@ class Draft:
             defined_in=self.defined_in,
             route=self.route,
             fix=self.fix,
+            unread=self.unread,
         )
 
 
@@ -425,7 +428,10 @@ def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozen
     return frozenset(
         row.name
         for row in rows
-        if row.kind in CLASS_KINDS and row.language == "python" and row.file.startswith(backend_prefix)
+        if row.kind in CLASS_KINDS
+        and row.language == "python"
+        and row.file.startswith(backend_prefix)
+        and not in_dot_dir(row.file)
     )
 
 
@@ -1254,6 +1260,10 @@ class PathResolver:
         written = posixpath.normpath(parsed.path) if parsed is not None else None
         return {path for path in (draft.target, written) if path and not _is_pattern(path)}
 
+    def mapped_here(self, draft: Draft) -> bool:
+        """A ``[docs.home_paths]`` path to a file this repository has or once had: it is about this repository."""
+        return draft.home is not None and self._belongs_here(draft, draft.text)
+
     def _belongs_here(self, draft: Draft, token: str, *, any_case: bool = False) -> bool:
         """The path is, or once was, a file or directory of this repository, so a sentence about another
         repository does not explain it away. A brace path or a glob counts only through history, for an
@@ -2052,8 +2062,12 @@ def _page_hit(
 
 # A hidden route at the mention's path with its method would turn each of these into a pass, and a
 # hidden include could mount the router `unmounted` names. `ambiguous` joins them unless it is among
-# literal routes (`Draft.literal`).
-_HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "method_differs", "weak_param", "unmounted"})
+# literal routes (`Draft.literal`). `method_differs` joins them unless a route serves the mention's path
+# as written (`_served_as_written`): that path is known, and `_ROUTER_REGISTRATIONS` leave it failing.
+_HIDDEN_ROUTE_OVERTURNS = frozenset({"missing", "weak_param", "unmounted"})
+# The gaps that, without `may_mount`, hide router registrations. Any other may hide a mount, which
+# takes a request that a route matches with another method only.
+_ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
 # What a catch-all that answers `GET` would turn into a pass (`_defer_to_catch_all`), and `missing`.
 _STATIC_FILES_SERVES = frozenset({"missing", "method_differs", "weak_param"})
 # A route hidden outside the mention's path or its prefix can only win at the last stages of `match`
@@ -2159,6 +2173,7 @@ class RouteResolver:
         might be what the doc names (only a mention without a method can be one).
         """
         if method is None and not self.ctx.pages_available:
+            draft.unread = ("frontend pages that could not be read",)
             return draft.set("not_checked", "frontend pages could not be read", checked=False)
         return draft.set("missing", detail)
 
@@ -2236,9 +2251,18 @@ class RouteResolver:
             draft = self.match(draft, mention.method, mention.path)
         reach = None
         if (self.mounts or self.gaps) and (
-            draft.status in _HIDDEN_ROUTE_OVERTURNS or (draft.status == "ambiguous" and not draft.literal)
+            draft.status in _HIDDEN_ROUTE_OVERTURNS
+            or draft.status == "method_differs"
+            or (draft.status == "ambiguous" and not draft.literal)
         ):
             reach = self._reach(mention, tail, draft)
+            gaps = self.gaps
+            if draft.status == "method_differs" and tail is None and self._served_as_written(mention.path):
+                gaps = tuple(
+                    (prefix, gap)
+                    for prefix, gap in gaps
+                    if gap.get("kind") not in _ROUTER_REGISTRATIONS or gap.get("may_mount")
+                )
             if mounts := self._covering([(prefix, prefix) for prefix in self.mounts], reach, hidden=True):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
@@ -2247,7 +2271,8 @@ class RouteResolver:
                     "whose routes are not captured",
                     checked=False,
                 )
-            elif serving := self._covering(self.gaps, reach, hidden=True):
+                draft.unread = tuple(f"an application mounted at {prefix or '/'}" for prefix in mounts)
+            elif serving := self._covering(gaps, reach, hidden=True):
                 draft.target, draft.defined_in = None, ()
                 draft.set(
                     "not_checked",
@@ -2255,6 +2280,7 @@ class RouteResolver:
                     '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app',
                     checked=False,
                 )
+                draft.unread = tuple(gap_text([gap]) for gap in serving)
         if draft.status == "missing" and has_segment_glob(mention.path) and self._glob_could_fit(mention, tail):
             # `/item*` may name `/items`, which is no route under `/item`.
             draft.set("not_checked", "a route could start with the text before the wildcard", checked=False)
@@ -2271,6 +2297,8 @@ class RouteResolver:
                 )
         if self.unknown is not None and draft.status != "frontend":
             draft.target, draft.defined_in = None, ()
+            if self.ctx.config.backend_configured:
+                draft.unread = (self.unknown,)
             return draft.set("not_checked", self.unknown, checked=False)
         return draft
 
@@ -2283,6 +2311,18 @@ class RouteResolver:
         if bare or mention.gated or route_tail(mention.path) is not None or has_route_placeholder(mention.path):
             return None
         return route_root(mention_segments(mention.path), prefixes)
+
+    def _served_as_written(self, path: str) -> bool:
+        """Whether a live route serves ``path`` as the doc writes it, segment for segment. A fit through a
+        catch-all or a configured prefix does not say what else is served at the path.
+        """
+        written = mention_segments(path)
+        catches = {CATCH, CATCH_OPT}
+        return any(
+            written == row.segments
+            or (not catches & {*written, *row.segments} and match_segments(written, row.segments) == "exact")
+            for row in self.live_routes
+        )
 
     def _reach(self, mention: RouteMention, tail: str | None, draft: Draft) -> _Reach:
         if tail is not None:
@@ -2885,7 +2925,8 @@ class SymbolResolver:
         module of the head's name: a doc's excerpt of that code does not excuse a misspelled member.
         """
         head = parts[0]
-        return head in self.ctx.by_name or parts[-1] in self.ctx.by_name or bool(self.modules().get((head,)))
+        defined = any(not in_dot_dir(row.file) for name in (head, parts[-1]) for row in self.ctx.by_name.get(name, ()))
+        return defined or bool(self.modules().get((head,)))
 
     def _other_site(self, link: str | None) -> str | None:
         """The host of a web link that is not to one of the repository's own remotes."""
@@ -2996,13 +3037,16 @@ class SymbolResolver:
             return []
         if mention.jsx or is_camel_case(parts[-1]):
             return []
-        if any(row.kind in CLASS_KINDS for row in self.ctx.by_name.get(head, ())):
+        if any(row.kind in CLASS_KINDS and not in_dot_dir(row.file) for row in self.ctx.by_name.get(head, ())):
             return []
         rows = [
             row
             for row in self.ctx.by_name.get(parts[-1], ())
             if row.container and row.scope in ("class", "object") and (row.kind == "method" or not mention.call)
         ]
+        # A definition in a dot directory may make a mention resolve and never make one fail: a second
+        # attribute of the name there does not make the application's one ambiguous.
+        rows = [row for row in rows if not in_dot_dir(row.file)] or rows
         if not mention.call and len(rows) != 1:
             return []
         return sorted(rows, key=lambda row: (row.file, row.line))
@@ -3070,7 +3114,10 @@ class SymbolResolver:
         return len(parts) > 1 and (
             head in self.ctx.python_classes
             or bool(self.modules().get((head,)))
-            or any(row.language not in NATIVE_LANGUAGES for row in self.ctx.by_name.get(head, ()))
+            or any(
+                row.language not in NATIVE_LANGUAGES and not in_dot_dir(row.file)
+                for row in self.ctx.by_name.get(head, ())
+            )
         )
 
     def _in_go_package(self, row: SymbolRow, qualifier: Sequence[str]) -> bool:

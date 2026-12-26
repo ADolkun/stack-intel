@@ -750,6 +750,8 @@ def registry_lookup(
         if names and (invalid := _check_choice("registry", registry, names, optional=True)):
             return respond(invalid, output_format)
         result = queries.registry_lookup(key, registry, rt.registry_lookup(), limit=limit)
+        if result.status == "not_found" and key is not None:
+            result.problems.extend(queries.problem_dicts(rt.unread_python(key)))
         return respond(
             presenters.registry_lookup(result, budget=_budget("registry_lookup", limit)),
             output_format,

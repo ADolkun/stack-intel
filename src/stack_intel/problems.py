@@ -145,11 +145,11 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "HEAD has more commits than the docs check reads for deleted paths, so it reads the history as cut off"
     ),
     "history_timeout": (
-        "git did not list the paths the history deleted in time, so the docs check reads the history as cut off"
+        "git did not list the deleted paths in time, so the docs check reads what it asked for as unknown"
     ),
     "history_unreadable": (
-        "git failed to count the commits or list the paths the history deleted, so the docs check reads the "
-        "history as cut off"
+        "git failed to count the commits or list the deleted paths, so the docs check reads what it asked for "
+        "as unknown"
     ),
     "unparsable_code_file": (
         "the docs check could not parse a code file, so it sees none of its definitions and reads its words as plain "
@@ -193,6 +193,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
     "not_configured": (
         "the config has no [backend] or no [frontend] table, so that side is not analyzed; "
         "the message names what is missing from the answer"
+    ),
+    "files_not_read": (
+        "no definition was found, and some source files of the repository are never read, so the name may be "
+        "defined in one of them; the message counts them"
     ),
     "string_search_unread": (
         "a file the route string search covers could not be read, so a route a string in it names may be listed "
@@ -338,6 +342,8 @@ class Problem:
     # asgi_mount only: the mounted app is StaticFiles keeping Starlette's `__call__` and `get_response`, so it
     # adds no route and answers 405 to every method but GET and HEAD.
     static_files: bool = False
+    # opaque_router_call only: the code the analysis saw uses ``mount`` or a Starlette registration.
+    may_mount: bool = False
 
     @property
     def is_diagnostic(self) -> bool:
@@ -360,6 +366,8 @@ class Problem:
             out["prefix"] = self.prefix
         if self.static_files:
             out["static_files"] = True
+        if self.may_mount:
+            out["may_mount"] = True
         return out
 
     def as_diagnostic(self) -> DiagnosticDict:

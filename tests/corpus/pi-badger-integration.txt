@@ -334,6 +334,6 @@ rule_docs []
 symbol historical 8
 symbol missing 67
 symbol not_checked 1
-symbol ok 3488
+symbol ok 3490
 symbol skipped 12
-symbol unresolved 446
+symbol unresolved 444
