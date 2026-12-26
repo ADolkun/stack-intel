@@ -427,6 +427,25 @@ def test_handler_locations_reads_a_module_once_however_many_routes_it_has(
     assert (len(parsed), len(split)) == (1, 1)
 
 
+def test_handler_locations_reads_a_module_in_the_encoding_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    source = "# -*- coding: latin-1 -*-\r\nfrom fastapi import FastAPI\r\n\r\napp = FastAPI()\r\n\r\n\r\n"
+    source += '@app.get("/a")\r\ndef a():\r\n    return "\u00e9"\r\n'
+    (root / "backend" / "service_backend" / "main.py").write_bytes(source.encode("latin-1"))
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+    assert verify.check_handler_locations(subject).rows == []
+
+    (root / "page.tsx").write_bytes('fetch("/a");\n'.encode("utf-16"))
+    assert subject.read_lines("page.tsx")[0] == 'fetch("/a");'
+    (root / "doc.py").write_bytes("# coding: nosuch\ncaf\u00e9\n".encode())
+    assert subject.read_doc_lines("doc.py")[1] == "caf\u00e9"
+
+
 TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"
 
 
