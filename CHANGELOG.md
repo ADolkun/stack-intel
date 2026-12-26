@@ -8,11 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- A script under `.github/`, or a file of another Python project, no longer makes `init` leave the backend's frontend clients out; it is named beside them as unread ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
-
-### Fixed
-
-- A script or a template outside the frontend root no longer makes `init` leave every client out: the clients are proposed, and those files are named beside them as unread ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
+- A script under `.github/`, or a file of another Python project with its own FastAPI app, no longer makes `init` leave the backend's frontend clients out; it is named beside them as unread ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
 
 ### Added
 

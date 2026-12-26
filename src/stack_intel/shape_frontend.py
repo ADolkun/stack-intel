@@ -129,6 +129,7 @@ _OTHER_CLIENTS = re.compile(
 )
 # Requests no config expresses: other browser APIs, jQuery, ofetch's global, and a query function whose URL is
 # the query key (TanStack Query's default ``queryFn``).
+_FASTAPI_APP = re.compile(rb"\bFastAPI\s*\(")
 _OTHER_CALLS = re.compile(
     r"\bnew\s+(XMLHttpRequest|EventSource|WebSocket)\b|\b(navigator\s*\.\s*sendBeacon)\s*\("
     r"|(?<![\w$.])((?:\$|jQuery)\s*\.\s*(?:ajax|get|post|getJSON))\s*\(|(?<![\w$.])(\$fetch)\s*\("
@@ -601,7 +602,7 @@ class _Client:
     where: str
     spec: ClientSpec | None
     why: str = ""
-    outside: str = ""  # the file, when it is outside the frontend root
+    aside: bool = False  # outside the frontend root and not the backend's either
 
     def text(self) -> str:
         return f"Found {self.what} in {self.where}{', ' + self.why if self.why else ''}"
@@ -806,7 +807,7 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
         return None
     why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
-        return _Client("JavaScript outside the frontend root", rel, None, why, outside=rel)
+        return _Client("JavaScript outside the frontend root", rel, None, why)
     if rel.endswith(_TEMPLATES):
         try:
             text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
@@ -814,25 +815,38 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
             return None
         if (pos := text.lower().find("<script")) >= 0:
             what = "<script> in a template outside the frontend root"
-            return _Client(what, f"{rel}:{_line(text, pos)}", None, why, outside=rel)
+            return _Client(what, f"{rel}:{_line(text, pos)}", None, why)
     return None
 
 
 def _not_of_the_app(survey: Survey, rel: str, backend: BackendConfig) -> bool:
     """Whether ``rel``, outside the frontend, is not the backend's either: a CI script under ``.github/``, or a file
-    of another Python project, such as the page a second app serves.
+    of a Python project that has its own FastAPI app and does not hold the backend's, such as the page it serves.
     """
     if rel.startswith(".github/"):
         return True
-    root = "" if backend.root == "." else backend.root
-    directory = _dir(rel)
-    while directory and _join(directory, "pyproject.toml") not in survey.files.files:
-        directory = _dir(directory)
-    return bool(directory) and not (root and (_under(root, directory) or root == directory))
+    project = _dir(rel)
+    while project and _join(project, "pyproject.toml") not in survey.files.files:
+        project = _dir(project)
+    module = backend.app.partition(":")[0].replace(".", "/")
+    if not project or _under(_join("" if backend.root == "." else backend.root, module), project):
+        return False
+    return any(_creates_app(survey, path) for path in survey.files.files if _under(path, project))
 
 
-def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
-    """Every client the frontend's non-test source names, the first site of each."""
+def _creates_app(survey: Survey, rel: str) -> bool:
+    if not rel.endswith(".py") or code_paths.is_test_path(rel):
+        return False
+    try:
+        return _FASTAPI_APP.search(read_regular_file(survey.root / rel, survey.root)) is not None
+    except OSError:
+        return False
+
+
+def _found_clients(survey: Survey, frontend: FrontendConfig, backend: BackendConfig | None = None) -> list[_Client]:
+    """Every client the frontend's non-test source names, the first site of each. With a ``backend``, the first
+    site that is not the app's is kept beside the first that may be.
+    """
     root = "" if frontend.root == "." else frontend.root
     built: list[str | None] = []
 
@@ -841,12 +855,12 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
             built.append(_build_output(survey, frontend))
         return built[0] is not None and _under(rel, built[0])
 
-    found: dict[ClientSpec | str, _Client] = {}
+    found: dict[ClientSpec | str | tuple[str, bool], _Client] = {}
     accounted: set[tuple[str, int]] = set()
     base_urls: list[tuple[str, int, int]] = []
 
     def add(client: _Client) -> None:
-        found.setdefault(client.spec if client.spec is not None else client.what, client)
+        found.setdefault(client.spec if client.spec is not None else (client.what, client.aside), client)
 
     for rel in sorted(survey.files.files):
         component = rel.endswith(_COMPONENT_SUFFIXES)
@@ -854,7 +868,8 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
             continue
         if not _under(rel, root):
             if (outside := _outside_script(survey, rel)) is not None and not in_build_output(rel):
-                add(outside)
+                aside = backend is not None and _not_of_the_app(survey, rel, backend)
+                add(replace(outside, aside=aside))
             continue
         if component:
             what = f"{posixpath.splitext(rel)[1]} components"
@@ -1341,14 +1356,13 @@ def _clients_row(
 def _clients_beside(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
-    found = _found_clients(survey, frontend)
-    aside = [client for client in found if client.outside and _not_of_the_app(survey, client.outside, backend)]
-    rest = [client for client in found if client not in aside]
-    if not aside or not rest:
+    found = _found_clients(survey, frontend, backend)
+    rest = [client for client in found if not client.aside]
+    if not rest or len(rest) == len(found):
         return _clients_row(survey, frontend, backend, toolchain, found)
     # Named beside the proposal, not blocking it.
     row = _clients_row(survey, frontend, backend, toolchain, rest)
-    return replace(row, lines=(*row.lines, *(client.text() for client in aside)))
+    return replace(row, lines=(*(client.text() for client in found if client.aside), *row.lines))
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
