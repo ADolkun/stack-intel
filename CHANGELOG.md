@@ -33,6 +33,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- A call of `.default` on a CommonJS file that only hands a package on (`module.exports = require("dayjs")`) is no `client_not_resolved` diagnostic, which left `dump routes` incomplete. Where the file hands on a client module of the repository, the call now has its row (#241).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
