@@ -1434,3 +1434,62 @@ def test_a_write_on_what_a_generator_yields_reaches_the_instance(tmp_path: Path)
             (11, "name is set after construction at pkg/gen.py:17"),
         ],
     )
+
+
+AUDIT_PROTOCOL = """\
+    from typing import Protocol
+
+    class Audit(Protocol):
+        @property
+        def audit_id(self) -> str: ...
+        def run(self) -> None: ...
+"""
+AUDIT = RegistryConfig("audit", "protocol", "Audit", "audit_id")
+
+
+@pytest.mark.parametrize(
+    "test_file",
+    [
+        'from pkg import fresh\nfrom unittest.mock import patch\n\nwith patch.object(fresh, "OTHER", 1):\n    pass\n',
+        "import inspect\nfrom pkg import fresh\n\ninspect.getsource(fresh)\n",
+        'from pkg import fresh\n\nfresh.AUDIT_ID = "changed"\n',
+    ],
+)
+def test_what_a_test_file_does_to_a_module_does_not_change_the_id_the_app_reads(tmp_path: Path, test_file: str) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/protocol.py": AUDIT_PROTOCOL,
+        "pkg/fresh.py": """\
+            AUDIT_ID = "freshness"
+
+            class Freshness:
+                @property
+                def audit_id(self) -> str:
+                    return AUDIT_ID
+                def run(self) -> None: ...
+        """,
+        "tests/test_fresh.py": test_file,
+    }
+    found = _found(tmp_path, files, AUDIT)
+    assert _keys(found) == [("pkg/fresh.py", 3, "freshness")]
+    assert found.unresolved == ()
+
+
+def test_an_id_formatted_from_the_instance_is_a_pattern(tmp_path: Path) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/protocol.py": AUDIT_PROTOCOL,
+        "pkg/dyn.py": """\
+            KIND = "size"
+
+            class Dynamic:
+                def __init__(self, limit):
+                    self.limit = limit
+                @property
+                def audit_id(self) -> str:
+                    return f"{KIND}-{self.limit}"
+                def run(self) -> None: ...
+        """,
+    }
+    found = _found(tmp_path, files, AUDIT)
+    assert _keys(found) == [("pkg/dyn.py", 3, "pattern size-{self.limit}")]

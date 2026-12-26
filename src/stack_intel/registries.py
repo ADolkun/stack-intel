@@ -1365,7 +1365,8 @@ class Registries:
                     if isinstance(part, str):
                         parts.append(part)
                         continue
-                    if isinstance(part, UnknownParameter):
+                    # `self.x` is this instance's own value: no caller passes it, so it is a hole.
+                    if isinstance(part, UnknownParameter) and not _reads_self(value.value):
                         return part
                     holes.append(self._text(loc.module, value.value))
                 else:
@@ -2163,6 +2164,15 @@ def _is_function(target: object, module: str, qualname: str) -> bool:
         and isinstance(target.node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and (target.module, target.qualname) == (module, qualname)
     )
+
+
+def _reads_self(node: ast.expr) -> bool:
+    """``self.x``, ``self.a.b`` and the like."""
+    if not isinstance(node, ast.Attribute):
+        return False
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return isinstance(node, ast.Name) and node.id == "self"
 
 
 def _reason(found: Unknown) -> str:

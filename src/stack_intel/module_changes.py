@@ -61,6 +61,7 @@ from typing import Protocol, cast
 
 from stack_intel import py_escapes
 from stack_intel.ast_nodes import FunctionNode, body_nodes
+from stack_intel.code_paths import is_test_path
 from stack_intel.code_words import CodeWords
 from stack_intel.py_index import Import, module_imports
 from stack_intel.py_sources import (
@@ -239,15 +240,16 @@ class ChangesElsewhere[F: ModuleFile]:
         words = names | {part for o in objects for part in o.split(".")}
         self._index_spelling(words)
         ancestors = {p for o in objects for p in _prefixes(o)}
+        counts = self._counted(module)
         changed = [hit for t in targets for hit in self._changes_under.get(t, ())]
         changed += [hit for p in ancestors for hit in self._changes_exact.get(p, ())]
         changed += [hit for p in ancestors for hit in self._changes_under.get(f"{p}.__dict__", ())]
         changed += [hit for hit in self._globals_hits if _spells(hit.file, names)]
-        if hit := _first(h for h in changed if h.file is not own):
+        if hit := _first(h for h in changed if h.file is not own and counts(h.file)):
             return f"changed in place by another module ({_place(hit)})"
         handed = [hit for p in ancestors for hit in self._escapes_exact.get(p, ())]
         handed += [hit for p in ancestors for hit in self._escapes_under.get(f"{p}.__dict__", ())]
-        if hit := _first(h for h in handed if h.file is not own):
+        if hit := _first(h for h in handed if h.file is not own and counts(h.file)):
             return f"handed on by another module ({_place(hit)})"
         candidates = {id(site): site for site in self._computed_lookups}
         for p in ancestors:
@@ -256,6 +258,7 @@ class ChangesElsewhere[F: ModuleFile]:
             site
             for site in candidates.values()
             if site.file is not own
+            and counts(site.file)
             and site.reaches(host.readings(site.named or ""), objects)
             and (
                 _spells(site.file, words)
@@ -279,15 +282,30 @@ class ChangesElsewhere[F: ModuleFile]:
         if cached is None:
             aliases = self._aliases(module, name)
             targets = {f"{m}.{n}" for m, n in aliases}
+            counts = self._counted(module)
             self._index_spelling({n for _, n in aliases} | {part for m, _ in aliases for part in m.split(".")})
             names = {n for _, n in aliases}
             cached = (
-                any(self._escapes_under.get(t) for t in targets)
-                or any(self._escapes_exact.get(p) for t in targets for p in _prefixes(t) if p != t)
-                or any(name in self._lookups_by_attr for name in names)
+                any(counts(h.file) for t in targets for h in self._escapes_under.get(t, ()))
+                or any(
+                    counts(h.file)
+                    for t in targets
+                    for p in _prefixes(t)
+                    if p != t
+                    for h in self._escapes_exact.get(p, ())
+                )
+                or any(counts(site.file) for name in names for site in self._lookups_by_attr.get(name, ()))
             )
             self._escaped[key] = cached
         return cached
+
+    def _counted(self, module: str) -> Callable[[F], bool]:
+        """Whether what a file does to a module can reach ``module``'s values. A test runs in its own
+        process, so what it does to a module the app imports does not change what the app reads.
+        """
+        own = self._host.own_file(module)
+        in_test = own is not None and is_test_path(own.rel)
+        return lambda file: in_test or not is_test_path(file.rel)
 
     def _aliases(self, module: str, name: str) -> set[tuple[str, str]]:
         """``(module, name)`` and every ``(importing module, local name)`` bound to it by a from-import or a
