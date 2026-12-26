@@ -20,6 +20,8 @@ from test_value_oracle import CALL, Case, Row, run_cases
 from stack_intel import ts_bridge
 
 RIGHT, UNKNOWN, MISSING, WRONG = "right", "unknown", "missing", "wrong"
+# The scan failed on the program, or the runtime does not make its three requests.
+CRASH, INVALID = "crash", "invalid"
 
 
 @dataclass(frozen=True)
@@ -301,8 +303,6 @@ def judged(
         repo = trees.write(numbers, "run")
         ran = run_cases(root, repo, trees.table, toolchain)
         scanned = trees.scan(source, numbers, "scan")
-        assert not scanned.crashed, (scanned.crashed, scanned.together)
-        assert not scanned.together, (scanned.crashed, scanned.together)
         rows: dict[tuple[str, int], list[Row]] = {}
         for call in scanned.calls:
             parts = call["file"].split("/")
@@ -315,13 +315,17 @@ def judged(
         for number, program in enumerate(rendered):
             key = f"c{number}"
             shown = "".join(text for name, text in program.files.items() if name.startswith("lib/c"))
-            assert key not in ran["errors"], (ran["errors"][key], shown)
-            made = [(method, url) for method, url in ran["requests"][key]]
-            statuses = []
-            for index, url in enumerate(("/a", "/b", "/c")):
-                truth = [request for request in made if request[1] == url]
-                assert truth, (made, shown)
-                statuses.append(_status(truth, rows.get((key, index + 2), [])))
+            made = [(method, url) for method, url in ran["requests"].get(key, [])]
+            truths = [[request for request in made if request[1] == url] for url in ("/a", "/b", "/c")]
+            if key in ran["errors"] or not all(truths):
+                why = f"runtime: {made} {ran['errors'].get(key, '')}"
+                out.append(Outcome((INVALID,) * len(truths), f"{shown}\n{why}"))
+                continue
+            if number in scanned.crashed or scanned.together:
+                why = scanned.crashed.get(number, scanned.together)
+                out.append(Outcome((CRASH,) * len(truths), f"{shown}\nthe scan failed: {why}"))
+                continue
+            statuses = [_status(truth, rows.get((key, index + 2), [])) for index, truth in enumerate(truths)]
             said = [
                 f"  {p.kind} {p.file}:{p.line} {p.message.split(': ', 1)[-1]}"
                 for p in scanned.problems
