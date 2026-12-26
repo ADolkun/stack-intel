@@ -1451,6 +1451,7 @@ _LATIN: dict[str, str | bytes] = {
 }
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("at", [None, "shop/latin.py:3", "shop/latin.py:4"])
 def test_a_definition_in_a_file_that_is_not_utf8_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str | None
@@ -1466,6 +1467,7 @@ def test_a_definition_in_a_file_that_is_not_utf8_says_so(
         )
 
 
+@pytest.mark.os_dependent
 def test_a_use_of_a_definition_in_a_file_with_a_syntax_error_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
