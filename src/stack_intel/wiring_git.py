@@ -55,6 +55,7 @@ _LEFTHOOK_HEADER = (
 )
 IMPACT_ARGS = "doc-impact --staged --fail-on-broken"
 CHECK_ARGS = "doc-check"
+CHECK_PUSH_ARGS = "doc-check --pushed"
 ROUTE_PUSH_ARGS = "route-check --pushed"
 ROUTE_CI_ARGS = 'route-check --base "origin/$BASE_REF"'
 IMPACT_SUMMARY = 'doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"'
@@ -118,7 +119,7 @@ def script_text(value: Launcher) -> str:
     """
     return (
         f"#!/bin/sh\n{_LEFTHOOK_HEADER}\n"
-        f"( {value.git_hook(CHECK_ARGS, quiet=True)} ); _si_docs=$?\n"
+        f"( {value.git_hook(CHECK_PUSH_ARGS, quiet=True)} ); _si_docs=$?\n"
         f"( {value.git_hook(ROUTE_PUSH_ARGS, quiet=True, added=True)} ) || exit $?\n"
         "exit $_si_docs\n"
     )
@@ -392,7 +393,7 @@ def pre_commit_text(value: Launcher, language: str = "system", indent: str = "",
     lines = ["- repo: local", "  hooks:"]
     for name, line, stage in (
         ("doc-impact", value.git_hook(IMPACT_ARGS), "pre-commit"),
-        ("doc-check", value.git_hook(CHECK_ARGS, quiet=True), "pre-push"),
+        ("doc-check", value.git_hook(CHECK_PUSH_ARGS, quiet=True), "pre-push"),
         ("route-check", value.git_hook(ROUTE_PUSH_ARGS, quiet=True, added=True), "pre-push"),
     ):
         lines += [
@@ -407,6 +408,9 @@ def pre_commit_text(value: Launcher, language: str = "system", indent: str = "",
             "      pass_filenames: false",
             f"      stages: [{stage}]",
         ]
+        if name == "doc-check":
+            # A passing run says here that it read the work tree; pre-commit would drop it.
+            lines.append("      verbose: true")
     return "".join(f"{indent}{line}{newline}" for line in lines)
 
 
@@ -893,7 +897,7 @@ class GitHooksPiece:
         shown = _shown(setup.launcher)
         return Item(
             f"{manager} runs this repository's git hooks. Add these two commands there:",
-            block=(f"before a commit: {shown} {IMPACT_ARGS}", f"before a push:   {shown} {CHECK_ARGS}"),
+            block=(f"before a commit: {shown} {IMPACT_ARGS}", f"before a push:   {shown} {CHECK_PUSH_ARGS}"),
         )
 
     def present(self, setup: Setup) -> bool:

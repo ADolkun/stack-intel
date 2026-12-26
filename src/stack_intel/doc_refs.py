@@ -94,6 +94,7 @@ from stack_intel.doc_commands import (
     command_mentions,
     fence_command_mentions,
 )
+from stack_intel.doc_context import route_gone_cue
 from stack_intel.doc_fixes import FixBuilder
 from stack_intel.doc_history import history_context
 from stack_intel.doc_report import (
@@ -1078,13 +1079,10 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
     """
     for span in facts.code_spans:
         mentions = method_route_mentions(span.text, code=True)
-        if mentions:
-            for mention in mentions:
-                yield mention, span.line, span.context, False
-        else:
-            bare = bare_route_mention(span.text)
-            if bare is not None:
-                yield bare, span.line, span.context, True
+        bare = None if mentions else bare_route_mention(span.text)
+        gone = route_gone_cue(span.sentence, f"`{span.text}`")
+        for mention in mentions or ([] if bare is None else [bare]):
+            yield replace(mention, gone=gone), span.line, span.context, bare is not None
     for fence in facts.fences:
         for offset, text in enumerate(fence.lines):
             for mention in method_route_mentions(text, code=True):

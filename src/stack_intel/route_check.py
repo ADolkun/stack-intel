@@ -699,7 +699,7 @@ def _other(head: Result, key: Key) -> str:
 
 
 @contextmanager
-def _outside_the_hook() -> Generator[None]:
+def outside_the_hook() -> Generator[None]:
     held = {name: os.environ.pop(name) for name in _HOOK_REPOSITORY if name in os.environ}
     try:
         yield
@@ -736,7 +736,7 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
     contents = git_history.blob_contents(repo_root, base, [prefix + path for path in wanted])
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
-    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, _outside_the_hook():
+    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
         root = Path(scratch).resolve()
         written = [
             path.removeprefix(prefix)
@@ -751,7 +751,7 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
             return "git could not set up a scratch copy"
         (root / ".git" / "info").mkdir(exist_ok=True)
         (root / ".git" / "info" / "exclude").write_text("node_modules\n.venv\nvenv\n", encoding="utf-8")
-        _link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
+        link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
         if captured and backend.capture is not None:
             _link_interpreter(repo_root, root, backend.capture.python)
         result = route_map.compute_routes(
@@ -779,7 +779,7 @@ def _link_interpreter(repo_root: Path, root: Path, python: str) -> None:
         link.symlink_to(installed, target_is_directory=True)
 
 
-def _link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> None:
+def link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> None:
     """The work tree's installed packages, for imports the scratch copy resolves through them."""
     for directory in {"", *directories}:
         installed = repo_root / directory / "node_modules"

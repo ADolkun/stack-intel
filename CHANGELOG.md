@@ -9,11 +9,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Added
 
 - `route-check` fails a change that leaves a frontend call with no backend route, compared with a base revision: a call that had a route and has none, or a new call with no route while the backend analysis is complete. What the analysis could not read is named and never fails. `[[route_check.ignore]]` accepts one call, with a reason. The pre-push script and the pull request workflow `init` writes run it ([#305](https://github.com/ADolkun/stack-intel/issues/305)).
+- Where the repository has several FastAPI apps, or nothing proves which one runs, `init` checks each against the frontend's calls and writes the one that answers most of them while no other answers a tenth as many, when a server command names it (or there is none and it is the only app) and no other code declares its routes, with the numbers, and names what else the repository runs, above `[backend]` too ([#369](https://github.com/ADolkun/stack-intel/issues/369)).
 
 ### Changed
 
 - ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
 - The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
+- A first route query builds the route graph faster: a module is walked for `del` and `global` statements only where its source has the keyword (#346).
 
 ### Fixed
 
@@ -72,6 +74,18 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A function that requests the URL it is handed, as it is (`apiFetch(url)`, `apiFetch(o.url)`, also destructured or returned by a hook), is followed to the literals its callers pass, so the route they reach is no longer listed as uncalled or named only by a string. A component or hook was already followed (#321).
 - A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).
 - Where only scripts or templates outside the frontend root keep `init` from writing the frontend clients, it now offers the ones that match as a table to uncomment, beside the names of those files ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
+- The pre-push hook checks the commit being pushed, not the work tree (`doc-check --pushed`): an uncommitted rename, such as another session's in a shared checkout, no longer refuses a clean push, and a fix left uncommitted no longer lets a broken commit through. `init` run again moves the hook to it (#384).
+- A class passed to `add_api_route` is the route's handler, located at the class, as with a route decorator on it; it was `unresolved:` at the registering call (#230).
+- `verify handler-locations` is much faster on a file with many routes: it reads and parses each file once rather than once per route (#230).
+- `runtime-check` and `capture` with an app interpreter older than Python 3.13 locate a class that a module defines again under the same name, and registers as a route after each definition, at its own `class` line rather than the first one's (#230).
+- A template that starts with `/`, passed for a URL to such a function, a component or a hook (`` save(`/places/${id}`) ``), is followed as a string is, its holes as parameters.
+- A method or property read from a value that may be one of several classes or objects (`x: A | B`) was taken from the first of them alone, so the URL or method the others give had no row and no diagnostic. Where more than one of them declares it, it is now read only where every declaration gives the same, such as a table whose entries hold one method, and is unknown otherwise: the URL is listed as not static, the method as `UNKNOWN`, naming the line. So is `c ? new A() : new Sub()`, read directly or through a `const`. Kept in a field, returned by a function, taken as a parameter's default, destructured or awaited, it is still read from the base class. A member that only one of them declares, beside an index signature or a mapped type that declares none (`A | { [key: string]: () => string }`), is still read from that one ([#383](https://github.com/ADolkun/stack-intel/issues/383)).
+- For a folder that holds `<name>/SKILL.md`, `init` proposes `[agents] skill_dirs`, and the `[[docs.rules]]` entry under which their paths are judged, and no longer suggests adding it to `[docs]` ([#372](https://github.com/ADolkun/stack-intel/issues/372)).
+- `init` no longer says a client config cannot name an export that a UMD factory writes (`exports.api = …`); a hand-written entry can (#230).
+- `verify` reads code as its analyzer does: a Python file in the encoding its coding line names, a frontend file in UTF-16 after a byte order mark. A latin-1 module or a UTF-16 page ended a check in `UnicodeDecodeError` (#422).
+- `init` no longer asks, as a next step, to choose a frontend it has just said it cannot show is one: a package that names no UI framework ([#375](https://github.com/ADolkun/stack-intel/issues/375)).
+- The config `init` writes no longer keeps a comment saying clients wait for a proven `[backend]`, which stayed false after a candidate was uncommented ([#378](https://github.com/ADolkun/stack-intel/issues/378)).
+- A route in a code span whose sentence says the route is gone ("the old `POST /x` is gone") is no longer a finding, whose fix made the doc false ([#371](https://github.com/ADolkun/stack-intel/issues/371)). No check can now fail where it passed.
 
 ## 0.3.0rc11 - 2026-12-25
 

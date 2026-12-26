@@ -2217,6 +2217,8 @@ class RouteResolver:
         """
         draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
         ctx = self.ctx
+        if mention.gone and draft.status in BROKEN_STATUSES:
+            return draft.set("not_checked", "the sentence says the route is gone", checked=False)
         if draft.status not in BROKEN_STATUSES or not (
             ctx.untracked_routes or ctx.untracked_unmounted or ctx.untracked_pages
         ):
