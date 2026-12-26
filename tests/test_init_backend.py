@@ -1954,3 +1954,23 @@ def test_fastapi_run_discovering_the_app_says_why_it_is_unproven(isolated: Path)
     _, notes = left_out(scratch_repo(isolated / "repo", files))
     cause = "Dockerfile:4 runs it, but init cannot tell it runs from ./: a .dockerignore may leave app/main.py out"
     assert any(cause in note for note in notes), notes
+
+
+def test_two_apps_are_each_named_with_what_starts_them(isolated: Path) -> None:
+    scripts = '[project]\nname = "pkg"\nversion = "0.1.0"\ndependencies = ["fastapi"]\n[project.scripts]\nshop = "pkg.main:run"\nshop-demo = "pkg.demo:main"\n'
+    demo = "from fastapi import FastAPI\n\n\ndef create_demo_app():\n    app = FastAPI()\n    return app\n\n\ndef main():\n    pass\n"
+    repo = scratch_repo(
+        isolated / "repo",
+        {
+            "src/pkg/__init__.py": "",
+            "src/pkg/main.py": SERVED_APP + "\n\ndef run():\n    pass\n",
+            "src/pkg/demo.py": demo,
+            "pyproject.toml": HATCHLING + scripts,
+            "uv.lock": FASTAPI_LOCK,
+        },
+    )
+    finding, lines = left_out(repo)
+    assert finding.reason == "another FastAPI app is created outside this app and the apps it mounts"
+    assert "pkg.main:app under src is started by pyproject.toml [project.scripts] shop" in lines
+    other = "Another FastAPI app is created at src/pkg/demo.py:5, started by pyproject.toml [project.scripts] shop-demo"
+    assert other in lines

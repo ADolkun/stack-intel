@@ -1094,6 +1094,26 @@ def _unproven(
     return (disagreement, ()) if disagreement is not None else None
 
 
+def _run_refs(survey: Survey) -> list[RunRef]:
+    tracked = survey.files
+    return run_refs(
+        survey.root, tracked.files, tracked.submodules, tracked.uninitialized_submodules, frozenset(tracked.symlinks)
+    )
+
+
+def _started_by(files: _Files, refs: Sequence[RunRef], rel: str) -> str:
+    """Each command, script and call that runs a function or app of ``rel``, after "started by"; "" when none
+    can be told.
+    """
+    wheres = dict.fromkeys(
+        ref.where
+        for ref in refs
+        if ref.evidence
+        and ((ref.kind in ("code", "object") and ref.file == rel) or (ref.spec and _only_file(files, ref) == rel))
+    )
+    return f"started by {', '.join(wheres)}" if wheres else ""
+
+
 def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
     # repo_shape lists this detector, so its row types are imported when the detector runs.
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
@@ -1121,12 +1141,25 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     shown = [*top, *blocked]
     covered = set().union(*(_covered(r.model) for r in shown if r.model is not None))
     others = set(sites) - covered
+    lead = ""
     if others:
         if not shown:
             lead = "FastAPI apps are created" if len(others) > 1 else "A FastAPI app is created"
         else:
             lead = "Other FastAPI apps are created" if len(others) > 1 else "Another FastAPI app is created"
-        lines.append(f"{lead} at {_sites_text(others)}")
+    # A choice between apps needs what starts each.
+    starting = _run_refs(survey) if others or len(top) > 1 else []
+    lines.extend(
+        f"{reading.config.app} under {reading.config.root} is {starts}"
+        for reading in shown
+        if (starts := _started_by(files, starting, reading.file))
+    )
+    if others:
+        sited = [
+            f"{rel}:{line}" + (f", {starts}" if (starts := _started_by(files, starting, rel)) else "")
+            for rel, line in sorted(others)
+        ]
+        lines.append(f"{lead} at {'; '.join(sited)}")
     single = top[0] if len(top) == 1 and not others and not unreadable and not blocked else None
     stray = _stray(files, found.registrations, single.model) if single is not None and single.model is not None else []
     if stray:
@@ -1150,13 +1183,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         reason = f"{mounted} mounts it into another application, which the analysis cannot read"
         notes = (*notes, _capture_note())
     else:
-        refs = run_refs(
-            survey.root,
-            survey.files.files,
-            survey.files.submodules,
-            survey.files.uninitialized_submodules,
-            frozenset(survey.files.symlinks),
-        )
+        refs = _run_refs(survey)
         unproven = _unproven(survey, files, top[0], refs, stray=bool(stray))
         reason = unproven[0] if unproven is not None else None
         if unproven is not None:
