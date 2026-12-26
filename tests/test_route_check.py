@@ -134,7 +134,15 @@ def _more(call: str) -> str:
     return f"{API}\nexport const more = (name: string) => {call};\n"
 
 
+READ_HANDLER = '@router.get("/items/{item_id}")\ndef read_item(item_id: str):\n    return item_id\n'
+SPLIT = '@router.get("/items/daily")\ndef daily():\n    return 1\n\n\n@router.get("/items/weekly")\ndef weekly():\n    return 2\n'
+LISTED = 'from vendor import install\n\nMODULES = ["svc.users"]\ninstall(app, MODULES)\n'
+IMPORTED = "from vendor import install\n\nfrom svc.modules import MODULES\n\ninstall(app, MODULES)\n"
+UNPROVEN_BOTH = [("unproven", "GET", "/api/items/{id}"), ("unproven", "POST", "/api/items")]
+HANDLER = "export const GET = () => new Response();\n"
 GENERATED = 'import { OLD } from "./generated";\n' + API.replace('"/api/never"', "OLD")
+GENERATED_URL = ("frontend/src/generated.ts", 'export const OLD = "/api/legacy";\n')
+GENERATED_BASE = (("frontend/.gitignore", "generated.ts\n"), (API_FILE, GENERATED))
 Edit = tuple[str, str, str] | tuple[str, str | None]
 Calls = list[tuple[str, str, str]]
 
@@ -272,6 +280,74 @@ def _case(name: str, *change: Edit, code: int = 0, calls: Calls | None = None, b
             "old call the base could not read",
             (ITEMS_FILE, "return 1", "return 2"),
             before=(("frontend/.gitignore", "generated.ts\n"), (API_FILE, GENERATED)),
+        ),
+        _case(
+            "parameter route split into literal routes",
+            (ITEMS_FILE, READ_HANDLER, SPLIT),
+            calls=[("unproven", "GET", "/api/items/{id}")],
+        ),
+        _case(
+            "file with a request the base could not read renamed",
+            (API_FILE, None),
+            ("frontend/src/usage.ts", GENERATED),
+            GENERATED_URL,
+            before=GENERATED_BASE,
+            calls=[("unproven", "GET", "/api/legacy")],
+        ),
+        _case(
+            "request the base could not read moved to another file",
+            (API_FILE, API.replace('return fetch("/api/never");', "return null;")),
+            ("frontend/src/other.ts", GENERATED),
+            GENERATED_URL,
+            before=(*GENERATED_BASE, ("frontend/src/other.ts", "export const other = 1;\n")),
+            calls=[("unproven", "GET", "/api/legacy")],
+        ),
+        _case(
+            "router moved into a list the unread call is given",
+            (MAIN_FILE, INCLUDE, ""),
+            (MAIN_FILE, '["svc.users"]', '["svc.users", "svc.items"]'),
+            before=((MAIN_FILE, MAIN + LISTED),),
+            calls=UNPROVEN_BOTH,
+        ),
+        _case(
+            "router moved into an imported list the unread call is given",
+            (MAIN_FILE, INCLUDE, ""),
+            ("backend/svc/modules.py", 'MODULES = ["svc.users"]\nMODULES.append("svc.items")\n'),
+            before=((MAIN_FILE, MAIN + IMPORTED), ("backend/svc/modules.py", 'MODULES = ["svc.users"]\n')),
+            calls=UNPROVEN_BOTH,
+        ),
+        _case(
+            "include dropped beside an unread call with an unchanged list",
+            (MAIN_FILE, INCLUDE, ""),
+            before=((MAIN_FILE, MAIN + LISTED),),
+            code=1,
+            calls=[LOST_READ, LOST_CREATE],
+        ),
+        _case(
+            "new call a frontend catch-all handler serves",
+            ("frontend/app/(site)/api/auth/[...all]/route.ts", HANDLER),
+            (API_FILE, _more('fetch("/api/auth/session")')),
+            calls=[("unproven", "GET", "/api/auth/session")],
+        ),
+        _case(
+            "new call beside a catch-all page",
+            (API_FILE, _more('fetch("/api/nothing")')),
+            before=(("frontend/app/[[...slug]]/page.tsx", "export default () => null;\n"),),
+            code=1,
+            calls=[("new", "GET", "/api/nothing")],
+        ),
+        _case(
+            "route moved to a frontend handler",
+            (ITEMS_FILE, READ_HANDLER, ""),
+            ("frontend/app/api/items/[id]/route.ts", HANDLER),
+            calls=[("unproven", "GET", "/api/items/{id}")],
+        ),
+        _case(
+            "route lost behind a proxy the frontend had",
+            (ITEMS_FILE, READ_ROUTE, MOVED_ROUTE),
+            before=(("frontend/app/api/[...path]/route.ts", HANDLER),),
+            code=1,
+            calls=[LOST_READ],
         ),
         _case(
             "route lost to a catch-all the base had",
@@ -451,6 +527,67 @@ def test_a_moved_submodule_leaves_the_base_unread(
     _edit(repo / "backend", "svc/items.py", READ_ROUTE, MOVED_ROUTE)
     _commit(repo / "backend", "moved")
     assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/items/{id}"), ("unproven", "GET", "/api/never")])
+
+
+def _submodule(repo: Path, at: str, library: Path) -> None:
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), at)
+
+
+def test_a_call_in_a_submodule_is_not_new(repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, "legacy.ts", 'export const legacy = () => fetch("/api/legacy");\n')
+    _commit(library)
+    _submodule(repo, "frontend/lib", library)
+    _commit(repo, "a submodule")
+    _put(repo, "frontend/src/other.ts", "export const other = 1;\n")
+    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/legacy")])
+
+
+def test_an_unrelated_submodule_does_not_hide_a_lost_route(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, "theme.css", "a {}\n")
+    _commit(library)
+    _submodule(repo, "theme", library)
+    _commit(repo, "a theme")
+    _put(repo / "theme", "theme.css", "b {}\n")
+    _commit(repo / "theme", "restyled")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+
+
+def test_pushed_leaves_out_what_a_merged_branch_already_broke(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    _git(repo, "checkout", "-q", "-b", "topic")
+    for number in (1, 2):
+        _put(repo, f"backend/svc/own{number}.py", "OWN = 1\n")
+        _commit(repo, f"own {number}")
+    _git(repo, "push", "-q", "origin", "topic")
+    _git(repo, "checkout", "-q", "-b", "theirs", "HEAD~2")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    _commit(repo, "broken on main")
+    _git(repo, "push", "-q", "origin", "theirs:main")
+    _git(repo, "checkout", "-q", "topic")
+    _git(repo, "merge", "-q", "--no-edit", "theirs")
+    assert _calls(repo, capsys, "--pushed") == (0, [])
+    _edit(repo, ITEMS_FILE, '@router.post("/items")', '@router.put("/items")')
+    _commit(repo, "broken here")
+    assert _calls(repo, capsys, "--pushed") == (1, [LOST_CREATE])
+
+
+@pytest.mark.os_dependent
+def test_a_linked_directory_does_not_hide_a_lost_route(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "docs/readme.md", "x\n")
+    _commit(repo, "docs")
+    (repo / "skills").symlink_to("docs", target_is_directory=True)
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    assert _calls(repo, capsys) == (1, [LOST_READ])
 
 
 @pytest.mark.os_dependent
