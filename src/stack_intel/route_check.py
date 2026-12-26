@@ -38,7 +38,6 @@ import json
 import os
 import posixpath
 import re
-import shutil
 import sys
 import tempfile
 from collections import Counter
@@ -356,8 +355,45 @@ def analyze(
     if shared is not None:
         candidates = (*rows, *caught, *doubtful)
         found_calls = _proven(runtime, config, base, change, shared, judge, candidates, found_calls)
+    if any(call.cls == "new" for call in found_calls):
+        found_calls = _confirmed(runtime, config, base, change, head, rows, caught, found_calls)
     ordered = sorted(found_calls, key=lambda call: (call.cls, call.file, call.line, call.path))
     return Report(base, tuple(ordered), tuple(notes), unrouted, compared=compared, set_aside=set_aside)
+
+
+def _confirmed(
+    runtime: AnalysisRuntime,
+    config: Config,
+    base: str,
+    change: _Change,
+    head: Result,
+    rows: Sequence[Mapping[str, Any]],
+    caught: Sequence[Mapping[str, Any]],
+    calls: set[Call],
+) -> set[Call]:
+    """``calls``, those reported as new judged again, for a project in a subfolder of its git repository, against the
+    whole repository at ``base``. The project may read an extended config or a workspace package from outside its
+    folder, which the copy of the project alone lacks, and a call ``base`` had can read as another there. Only a
+    ``new`` call is judged again, so this fails nothing that the first reading passed.
+    """
+    prefix = (git_history.run_git(runtime.repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
+    if not prefix:
+        return calls
+
+    def place(call: Call) -> tuple[str, int, str, str]:
+        return call.file, call.line, call.method, call.path
+
+    new = {place(call) for call in calls if call.cls == "new"}
+    before = _base_of(runtime, config, base, change, None, prefix)
+    if isinstance(before, str):
+        why = f"the base could not be read: {before}"
+        return {replace(call, cls="unproven", detail=why) if place(call) in new else call for call in calls}
+    judge = _Judge(runtime.repo_root, head, before, base, config, change)
+    again = [judge.without_route(row, caught=False) for row in rows]
+    again += [judge.without_route(row, caught=True) for row in caught]
+    return {call for call in calls if place(call) not in new} | {
+        call for call in again if call is not None and place(call) in new
+    }
 
 
 def _proven(
@@ -783,10 +819,11 @@ def outside_the_hook() -> Generator[None]:
 
 
 def _base_of(
-    runtime: AnalysisRuntime, config: Config, base: str, change: _Change, scan: FrontendScan | None
+    runtime: AnalysisRuntime, config: Config, base: str, change: _Change, scan: FrontendScan | None, prefix: str = ""
 ) -> _Base | str:
     """The routes and calls of ``base``, or why they could not be read whole. With a ``scan`` the calls are
-    taken from it, and only the backend of ``base`` is built.
+    taken from it, and only the backend of ``base`` is built. With the ``prefix`` of a project in a subfolder of its
+    git repository, the whole repository is copied, with the project at that place in it.
     """
     from stack_intel.doc_impact_facts import write_inside
 
@@ -813,30 +850,20 @@ def _base_of(
     contents = git_history.blob_contents(repo_root, base, wanted)
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
-    prefix = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
-    changed = ""
-    if prefix and scan is None:
-        argv = ("diff", "--name-only", "--no-renames", "--no-relative", "--no-ext-diff", "-z", base)
-        listing = git_history.run_git(repo_root, *argv)
-        if listing is None:
-            return "git could not list what changed"
-        changed = listing
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
-        # The copy lies as deep as the project does, so that a path out of it leads where it does in the work tree.
         top = Path(scratch).resolve()
         root = top / prefix
         root.mkdir(parents=True, exist_ok=True)
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
+        if prefix:
+            frontend = config.frontend
+            assert frontend is not None
+            repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1]
+            folders = ["", frontend.root, *(posixpath.dirname(path) for path in written)]
+            directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in folders]
+            if lacking := _write_around(repo_top, base, prefix, top, directories):
+                return lacking
         if scan is None:
-            if prefix:
-                repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1]
-                if lacking := _mirror_above(repo_top, base, prefix, top, changed.split("\0")[:-1]):
-                    return lacking
-                frontend = config.frontend
-                assert frontend is not None
-                folders = ["", frontend.root, *(posixpath.dirname(path) for path in written)]
-                # A package linked from the project that lies outside it is the copy's too.
-                link_packages(repo_top, top, [posixpath.normpath(f"{prefix}/{folder}") for folder in folders])
             made = _whole_copy(runtime, config, root, written)
             if isinstance(made, str):
                 return made
@@ -852,74 +879,24 @@ def _base_of(
     return _Base(result, gaps)
 
 
-def _mirror_above(repo_top: Path, base: str, prefix: str, top: Path, changed: Sequence[str]) -> str | None:
-    """For a project in the subfolder ``prefix`` of its git repository ``repo_top``, what lies outside it, in the copy
-    ``top``: links to the work tree's entries, except a file the change touched (``changed``), which is as ``base``
-    held it. Why ``base``'s could not be read, else None.
+def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories: Sequence[str]) -> str | None:
+    """Write what ``base`` held outside the folder ``prefix`` to the copy ``top``, and link the packages installed
+    there and in ``directories``; a link to a package of the repository leads into the copy. Why that could not be
+    read, else None.
     """
     from stack_intel.doc_impact_facts import write_inside
 
-    changed = [path for path in changed if not path.startswith(f"{prefix}/")]
-    # A workspace package is found by its real path: a config in a linked one would be read, with what it extends,
-    # in the work tree. So where a config changed, their configs are copies.
-    packages = _workspace_packages(repo_top, prefix) if any(path.endswith(".json") for path in changed) else set()
-    copied = tuple(f"{package}/" for package in packages)
-    holding = (*changed, prefix, *(f"{package}/package.json" for package in packages))
-    real = {folder.as_posix() for path in holding for folder in PurePosixPath(path).parents}
-    folders = ["."]
-    for folder in folders:
-        for entry in (repo_top / folder).iterdir():
-            path = posixpath.normpath(f"{folder}/{entry.name}")
-            link = top / path
-            if path == prefix or path in changed or entry.name == ".git":
-                continue
-            if entry.name == "node_modules":
-                _link_each(repo_top, top, entry, link)
-            elif entry.is_symlink():
-                # A relative link leads within the copy, as it did within the repository.
-                link.symlink_to(entry.readlink(), target_is_directory=entry.is_dir())
-            elif entry.is_dir() and (path in real or path.startswith(copied)):
-                link.mkdir(exist_ok=True)
-                folders.append(path)
-            elif path.startswith(copied) and path.endswith(".json"):
-                shutil.copyfile(entry, link)
-            else:
-                link.symlink_to(entry, target_is_directory=entry.is_dir())
     listed = git_history.tree_files(repo_top, base)
     if listed is None:
-        return "git could not list the files above the project"
-    wanted = [path for path in set(listed).intersection(changed) if path.endswith(_READ_AT_BASE)]
+        return "git could not list the files around the project"
+    wanted = [path for path in listed if path.endswith(_READ_AT_BASE) and not path.startswith(f"{prefix}/")]
     contents = git_history.blob_contents(repo_top, base, wanted)
     if len(contents) != len(wanted):
-        return f"{len(wanted) - len(contents)} of the files above the project could not be read at the base"
+        return f"{len(wanted) - len(contents)} of the files around the project could not be read"
     for path, data in contents.items():
         write_inside(top, path, data)
+    link_packages(repo_top, top, list(dict.fromkeys([*map(posixpath.dirname, wanted), *directories])))
     return None
-
-
-def _workspace_packages(repo_top: Path, prefix: str) -> set[str]:
-    """The folders of the repository that a ``node_modules`` of the project, of a folder above it or of such a package
-    links to.
-    """
-    found: set[str] = set()
-    folders = [folder.as_posix() for folder in PurePosixPath(prefix).parents]
-    folders += [
-        prefix,
-        *(path.parent.relative_to(repo_top).as_posix() for path in repo_top.glob(f"{prefix}/*/node_modules")),
-    ]
-    for folder in folders:
-        installed = repo_top / folder / "node_modules"
-        entries = list(installed.iterdir()) if installed.is_dir() else []
-        for entry in entries:
-            if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
-                entries.extend(entry.iterdir())
-            elif entry.is_symlink() and (target := entry.resolve()).is_relative_to(repo_top):
-                parts = target.relative_to(repo_top).parts
-                package = "/".join(parts)
-                if parts and "node_modules" not in parts and package not in found:
-                    found.add(package)
-                    folders.append(package)
-    return {package for package in found if not f"{package}/".startswith(f"{prefix}/")}
 
 
 def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str]) -> RoutesResult | str:

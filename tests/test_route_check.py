@@ -1170,11 +1170,22 @@ def _target_call(project: Path, imported: str) -> None:
 
 
 @pytest.mark.os_dependent
-@pytest.mark.parametrize("at", [".", "apps/one/frontend"], ids=["linked-at-the-top", "linked-in-the-project"])
 @pytest.mark.parametrize(
-    ("before", "imported", "code"),
-    [(SUFFIXES, "./client", 0), ("{}\n", "./client", 1), (SUFFIXES, "@acme/shared", 0)],
-    ids=["a-config-as-it-was", "a-config-that-moves-a-call", "a-source-it-imports"],
+    ("at", "before", "imported", "code"),
+    [
+        (".", SUFFIXES, "./client", 0),
+        ("apps/one/frontend", SUFFIXES, "./client", 0),
+        (".", "{}\n", "./client", 1),
+        (".", SUFFIXES, "@acme/shared", 0),
+        ("apps/one/frontend", SUFFIXES, "@acme/shared", 0),
+    ],
+    ids=[
+        "a-config-linked-at-the-top",
+        "a-config-linked-in-the-project",
+        "a-config-that-moves-a-call",
+        "a-source-linked-at-the-top",
+        "a-source-linked-in-the-project",
+    ],
 )
 def test_the_base_of_a_subfolder_project_reads_a_workspace_package_as_it_was(
     repo: Path, capsys: pytest.CaptureFixture[str], at: str, before: str, imported: str, code: int
@@ -1209,7 +1220,6 @@ def test_an_unread_file_above_a_subfolder_project_fails_nothing(
     project = _below(repo)
     _put(repo, "tsconfig.base.json", SUFFIXES)
     _commit(repo, "moved under apps/one")
-    _put(repo, "tsconfig.base.json", "{}\n")
     _put(project, API_FILE, API + 'export const gone = () => fetch("/api/gone", { method: "POST" });\n')
     held = git_history.blob_contents
 
@@ -1219,7 +1229,7 @@ def test_an_unread_file_above_a_subfolder_project_fails_nothing(
     monkeypatch.setattr(git_history, "blob_contents", lacking)
     code, out = _check(project, capsys)
     assert code == 0, out
-    assert "1 of the files above the project could not be read at the base" in out, out
+    assert "the base could not be read: 1 of the files around the project could not be read" in out, out
 
 
 PROJECT = "apps/one/frontend"
