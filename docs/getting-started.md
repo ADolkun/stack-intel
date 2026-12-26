@@ -38,9 +38,9 @@ Detected
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
-Wrote 12 files
+Wrote 13 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
-                                     agent-card-subagent.json, generated.toml, lefthook.yml
+                                     agent-card-subagent.json, generated.toml, mcp.sh, lefthook.yml
   AGENTS.md                          new, with the routing block
   .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
@@ -78,7 +78,7 @@ What it writes, each a piece `--skip` leaves out (`--skip mcp,ci`):
 | --- | --- | --- |
 | (always) | `.stack-intel/config.toml`, `.stack-intel/init.toml` | The config it detected, with the left-out candidates as comments at the end, and the release that last ran `init`, which no line runs. An existing config is kept as it is but for `[agents]`: `init` adds that table when there is none, and moves the `launcher` of one it wrote when an earlier release's spelling or the backend's Python changes. |
 | `agents` | `AGENTS.md`, `CLAUDE.md`, `.stack-intel/agent-card.md`, `.stack-intel/agent-card-subagent.json` | The [routing block](agents.md#the-routing-block), in the instruction files the repository has (`AGENTS.md`, and `CLAUDE.md` or `.claude/CLAUDE.md` unless it imports `AGENTS.md`), and the [agent cards](agents.md#the-agent-cards). It creates `AGENTS.md` only when there is none of them, and never creates `CLAUDE.md` or adds an `@AGENTS.md` import: Claude Code reads `AGENTS.md` itself when there is no `CLAUDE.md`. |
-| `mcp` | `.mcp.json`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). Beside a `.github/mcp.json` it creates no `.mcp.json`, which would hide that file from Copilot CLI; Next then says how each person adds the server to Claude Code. |
+| `mcp` | `.mcp.json`, `.stack-intel/mcp.sh`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). Beside a `.github/mcp.json` it creates no `.mcp.json`, which would hide that file from Copilot CLI; Next then says how each person adds the server to Claude Code. |
 | `hooks` | `.claude/settings.json` | The four [Claude Code hooks](agents.md#claude-code-and-copilot-cli-hooks). |
 | `git-hooks` | `.stack-intel/lefthook.yml`, `.lefthook/pre-push/stack-intel-doc-check`, `lefthook.yml`, or `.pre-commit-config.yaml` | The [git hooks](agents.md#git-hooks-lefthook): `doc-impact` before a commit, `doc-check` before a push. It then runs `lefthook install` when `lefthook` is on `PATH` and no other hook would be switched off. With a `.pre-commit-config.yaml` and no lefthook config, it adds [an entry there](agents.md#git-hooks-pre-commit) instead. Not set up beside husky or a `core.hooksPath`. |
 | `ci` | `.github/workflows/stack-intel.yml` | The [CI job](agents.md#ci), for a repository with `.github/workflows/` or a github.com remote. |

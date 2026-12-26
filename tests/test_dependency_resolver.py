@@ -1778,6 +1778,88 @@ def test_a_definition_in_each_branch_of_an_if_is_reported(
     assert [p[0] for p in a.problems()] == (["unresolved_dependency"] if reported else [])
 
 
+_INNER = "    def h(db=Depends(get_db)):\n        pass\n"
+_INNER_OTHER = "    def h(user=Depends(get_user)):\n        pass\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        pytest.param(
+            "    if admin:\n" + textwrap.indent(_INNER_OTHER + "    return h\n", "    ") + _INNER + "    return h\n",
+            9,
+            id="each returned on its own path",
+        ),
+        pytest.param(_INNER_OTHER + _INNER + "    return h\n", 8, id="redefined"),
+        pytest.param(
+            "    if admin:\n        def one(user=Depends(get_user)):\n            pass\n"
+            "        def h(who=Depends(one)):\n            pass\n        return h\n"
+            "    def two(db=Depends(get_db)):\n        pass\n"
+            "    def h(who=Depends(two)):\n        pass\n    return h\n",
+            11,
+            id="differing one level down",
+        ),
+        pytest.param(
+            "    if admin:\n        class h:\n            def __call__(self, user=Depends(get_user)):\n                pass\n"
+            "        return h()\n"
+            "    class h:\n        def __call__(self, db=Depends(get_db)):\n            pass\n    return h()\n",
+            9,
+            id="instances of two classes",
+        ),
+        pytest.param(
+            "    class A:\n        def __call__(self, user=Depends(get_user)):\n            pass\n"
+            "    class B:\n        def __call__(self, db=Depends(get_db)):\n            pass\n"
+            "    if admin:\n        class h(A):\n            pass\n        return h()\n"
+            "    class h(B):\n        pass\n    return h()\n",
+            15,
+            id="instances inheriting different calls",
+        ),
+        pytest.param(
+            "    class A:\n        def __call__(self, db=Depends(get_db)):\n            pass\n"
+            "    if admin:\n        class h(A):\n            pass\n        return h()\n"
+            "    class h:\n        def __call__(self, db=Depends(get_db)):\n            pass\n    return h()\n",
+            None,
+            id="an inherited call that lists the same",
+        ),
+        pytest.param(
+            _INNER + "    @app.get('/me')\n    def h(user=Depends(h)):\n        pass\n    return h\n",
+            None,
+            id="a route handler of the same name",
+        ),
+        pytest.param(_INNER + _INNER + "    return h\n", None, id="with the same parameters"),
+    ],
+)
+def test_two_inner_functions_of_one_name_are_reported(
+    analyze: Callable[[Mapping[str, str]], Analysis], body: str, line: int | None
+) -> None:
+    head = "from fastapi import Depends\n" + _TWICE
+    a = analyze({"pkg/a.py": head + "def make(admin):\n" + body + "def f(k=Depends(make(False))):\n    pass\n"})
+    module = a.sources.module("pkg.a")
+    assert module is not None
+    a.resolver.route_decorators.update(
+        id(dec) for node in ast.walk(module.tree) if isinstance(node, ast.FunctionDef) for dec in node.decorator_list
+    )
+    (use,) = a.params("pkg.a", "f")
+    a.resolver.sub_deps(use.target)
+    assert [(p[0], p[2]) for p in a.problems()] == ([] if line is None else [("unresolved_dependency", line)])
+
+
+@pytest.mark.parametrize("decorator", ["", "@classmethod\n    ", "@staticmethod\n    "])
+def test_an_instance_reads_every_parameter_of_its_call_but_the_bound_one(
+    analyze: Callable[[Mapping[str, str]], Analysis], decorator: str
+) -> None:
+    first = "" if "static" in decorator else "self, "
+    source = (
+        "from fastapi import Depends\n"
+        + _TWICE
+        + f"class C:\n    {decorator}def __call__({first}db=Depends(get_db)):\n        pass\n"
+        + "def f(k=Depends(C())):\n    pass\n"
+    )
+    a = analyze({"pkg/a.py": source})
+    (use,) = a.params("pkg.a", "f")
+    assert [sub.target.id for sub in a.resolver.sub_deps(use.target)] == ["pkg.a:get_db"]
+
+
 def test_a_route_decorated_in_each_branch_is_not_in_doubt(analyze: Callable[[Mapping[str, str]], Analysis]) -> None:
     source = (
         "from fastapi import Depends\n"

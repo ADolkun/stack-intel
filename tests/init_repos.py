@@ -94,6 +94,7 @@ def write_template_snapshot(directory: Path, version: str, entries: Mapping[str,
     )
     write(snapshot_dir / template_snapshots.LEFTHOOK, wiring_git.hooks_text(at))
     write(snapshot_dir / template_snapshots.SCRIPT, wiring_git.script_text(at))
+    write(snapshot_dir / template_snapshots.MCP_SCRIPT, wiring_json.mcp_script_text(at))
     return snapshot_dir
 
 

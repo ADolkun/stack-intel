@@ -1,7 +1,7 @@
 """``stack-intel route-check``: a change that leaves a frontend call with no backend route.
 
 The change is the work tree against the commit its branch forked from
-(``--base REV``, ``HEAD`` by default), or, with ``--pushed``, against the newest
+(``--base REV``, ``HEAD`` by default), or, with ``--pushed``, what ``HEAD`` holds against the newest
 commit a remote already has. A merge has one per merged side: a call broken against any of them
 fails, unless a side broke it itself, which its merge base shows. A call is the method and path it requests,
 parameters aside, so moving it or renaming a variable changes nothing. It fails
@@ -162,7 +162,27 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace, context: Context) -> int:
-    repo_root, config = context.repo_root, context.config
+    return _run(args, context.repo_root, context.config, context.repo_root, args.config)
+
+
+def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
+    """``--pushed``: ``HEAD``'s config and code. Raises ``ConfigError`` as a plain run does."""
+    from stack_intel import pushed_copy
+    from stack_intel.config import load_config
+
+    def at(root: Path, config: Path | None) -> int:
+        loaded = load_config(root, config)
+        pushed_copy.link_interpreter(repo_root, root, loaded)
+        if args.config is not None:
+            # The advice names a file to edit, which the copy's is not.
+            loaded = replace(loaded, display=str(args.config))
+        return _run(args, root, loaded, repo_root, config)
+
+    return pushed_copy.run_on_head(repo_root, args.config, PROG, at)
+
+
+def _run(args: argparse.Namespace, repo_root: Path, config: Config, source: Path, config_arg: Path | None) -> int:
+    """Check ``repo_root``; ``source`` is the repository that knows what its remotes hold, which a copy does not."""
     if config.backend is None or config.frontend is None or not config.frontend.clients:
         what = "[backend]" if config.backend is None else "[[frontend.clients]] entry"
         print(f"{PROG}: off: {config.display} has no {what}")
@@ -171,7 +191,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         print(f"{PROG}: --base {args.base!r} is not a revision", file=sys.stderr)
         return EXIT_USAGE
     if args.pushed:
-        bases = _pushed_bases(repo_root)
+        bases = _pushed_bases(source)
     else:
         bases = [at] if (at := git_history.resolve_base(repo_root, args.base or "HEAD")) is not None else []
     if not bases:
@@ -185,7 +205,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         )
         return EXIT_USAGE
     try:
-        report = _compare(repo_root, config, bases, args.config)
+        report = _compare(repo_root, config, bases, config_arg)
     except _Blind as exc:
         # A push is not held up for a tool this machine lacks: CI compares with --base and fails there.
         if args.pushed and isinstance(exc, _NoFrontend):
@@ -669,7 +689,7 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
         (root / ".git" / "info" / "exclude").write_text("node_modules\n.venv\nvenv\n", encoding="utf-8")
         link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
         if captured and backend.capture is not None:
-            _link_interpreter(repo_root, root, backend.capture.python)
+            link_interpreter(repo_root, root, backend.capture.python)
         result = route_map.compute_routes(
             root,
             config,
@@ -686,13 +706,17 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
     return _Base(result, gaps)
 
 
-def _link_interpreter(repo_root: Path, root: Path, python: str) -> None:
-    """The virtual environment the capture interpreter lives in, when it is inside the repository."""
+def link_interpreter(repo_root: Path, root: Path, python: str) -> Path | None:
+    """The link made to the virtual environment the capture interpreter lives in, when it is inside the
+    repository.
+    """
     environment = posixpath.dirname(posixpath.dirname(python))
     installed, link = repo_root / environment, root / environment
     if environment and git_history.safe_path(environment) and installed.is_dir() and not link.exists():
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(installed, target_is_directory=True)
+        return link
+    return None
 
 
 def link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> None:
