@@ -59,6 +59,8 @@ class UrlUses {
   async of(spec, fn, url, k) {
     const walk = { spec, fn, url, k, seen: new Set(), requests: [], unread: [], named: new Map(), handed: [], built: new Set(), returns: false };
     await this.walkBinding(url, walk);
+    // Marked after the walk: the URL in a choice reaches such a request before the builder beside it does.
+    for (const r of walk.requests) if (walk.built.has(r.call)) Object.assign(r, { own: r.passes ?? true, covers: false });
     const requests = [];
     for (const request of walk.requests) if (!(await this.isDroppedProbe(request, walk))) requests.push(request);
     const covering = requests.filter((r) => r.covers).map((r) => r.call);
@@ -426,8 +428,19 @@ class UrlUses {
     if (at === made.expression || !ts.isIdentifier(made.expression)) return this.unread(made, walk);
     const name = made.expression.text;
     if (URL_HOLDERS.has(name)) return made;
-    if (/(Error|Exception)$/.test(name) || ts.isThrowStatement(parentThroughTransparent(ts, made).parent)) return null;
-    return this.unread(made, walk);
+    return this.isThrown(made) ? null : this.unread(made, walk);
+  }
+
+  // An `Error`, or what is thrown.
+  isThrown(made) {
+    const ts = this.ts;
+    return /(Error|Exception)$/.test(nameText(ts, made.expression) ?? "") || ts.isThrowStatement(parentThroughTransparent(ts, made).parent);
+  }
+
+  isConsole(callee) {
+    const ts = this.ts;
+    const base = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? unwrap(ts, callee.expression) : null;
+    return Boolean(base) && ts.isIdentifier(base) && base.text === "console" && !this.a.isBound(base);
   }
 
   // The value is the argument `at` of `call`: the node that holds it next, or null where it ends.
@@ -436,8 +449,7 @@ class UrlUses {
     const a = this.a;
     const callee = unwrap(ts, call.expression);
     const member = ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
-    const base = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? unwrap(ts, callee.expression) : null;
-    if (base && ts.isIdentifier(base) && base.text === "console" && !a.isBound(base)) return null;
+    if (this.isConsole(callee)) return null;
     const written = ts.isIdentifier(callee) ? callee.text : calledMember(ts, call);
     if (ONLY_TESTS.has(written)) return null;
     if (PASSES_ON.has(written) && !(await a.helperOf(call))) return this.walkPassedOn(call, at, written, walk);
@@ -466,7 +478,7 @@ class UrlUses {
   }
 
   // Whether a function the program does not declare only builds a URL, as `urlJoin(base, url)`: it is no verb, is handed
-  // neither the init nor a method or body, and what it gives is only requested. `walk.built` takes those requests, whose
+  // neither the init nor a method or body, and what it gives is requested, and else only reported. `walk.built` takes those requests, whose
   // URL is taken for the client's, though not for sure enough to cover another use of it.
   async buildsUrl(call, walk) {
     const a = this.a;
@@ -479,14 +491,17 @@ class UrlUses {
     }
     const requests = await this.requestsOf(call, walk);
     for (const request of requests ?? []) walk.built.add(request);
-    return Boolean(requests);
+    return requests !== null && requests.length > 0;
   }
 
-  // The requests that take `node` as their URL, directly or through a `const`, a template, a sum or `new URL`; null
-  // where anything else is done with it, or nothing.
+  // The requests that take `node` as their URL, directly or through a `const`, a template, a sum, `new URL` or a choice
+  // with the URL itself; none where it is only reported, null where anything else is done with it.
   async requestsOf(node, walk) {
     const ts = this.ts;
+    if (await this.isReported(node, walk)) return [];
     const { node: at, parent: up } = parentThroughTransparent(ts, node);
+    const other = this.otherChoice(at, up);
+    if (other) return (await this.isTheUrl(other, walk)) ? this.requestsOf(up, walk) : null;
     if (ts.isTemplateSpan(up)) return this.requestsOf(up.parent, walk);
     if (ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.PlusToken) return this.requestsOf(up, walk);
     if (ts.isNewExpression(up)) return nameText(ts, up.expression) === "URL" && up.arguments?.[0] === at ? this.requestsOf(up, walk) : null;
@@ -498,13 +513,52 @@ class UrlUses {
         if (!found) return null;
         requests.push(...found);
       }
-      return requests.length > 0 ? requests : null;
+      return requests;
     }
     if (ts.isShorthandPropertyAssignment(up) || (ts.isPropertyAssignment(up) && up.initializer === at)) {
       const object = parentThroughTransparent(ts, up.parent);
       return ts.isCallExpression(object.parent) ? this.requestAt(object.parent, object.node, up.name.text, walk) : null;
     }
     return ts.isCallExpression(up) && at !== up.expression ? this.requestAt(up, at, null, walk) : null;
+  }
+
+  // What `up` may give instead of its branch `at`.
+  otherChoice(at, up) {
+    const ts = this.ts;
+    if (ts.isConditionalExpression(up)) {
+      if (at === up.condition) return null;
+      return at === up.whenTrue ? up.whenFalse : up.whenTrue;
+    }
+    const choices = [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken];
+    if (!ts.isBinaryExpression(up) || !choices.includes(up.operatorToken.kind)) return null;
+    return at === up.left ? up.right : up.left;
+  }
+
+  async isTheUrl(expr, walk) {
+    const e = unwrap(this.ts, expr);
+    return this.ts.isIdentifier(e) && (await this.a.declsOf(e))[0] === walk.url;
+  }
+
+  // Whether `node`, or what is made of it, is only reported: `console`, a logger's member, an `Error`, what is thrown,
+  // or a helper of the program that does no more with it than a harmless use.
+  async isReported(node, walk) {
+    const ts = this.ts;
+    const a = this.a;
+    const { node: at, parent: up } = parentThroughTransparent(ts, node);
+    if (ts.isAwaitExpression(up)) return false;
+    if (this.goesOn(at, up) || (ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.PlusToken)) return this.isReported(up, walk);
+    if (ts.isThrowStatement(up)) return true;
+    if (ts.isNewExpression(up)) return at !== up.expression && !URL_HOLDERS.has(nameText(ts, up.expression)) && this.isThrown(up);
+    if (!ts.isCallExpression(up) || at === up.expression) return false;
+    const callee = unwrap(ts, up.expression);
+    if (this.isConsole(callee)) return true;
+    if (PASSES_ON.has(ts.isIdentifier(callee) ? callee.text : calledMember(ts, up)) && !(await a.helperOf(up))) return this.isReported(up, walk);
+    const configured = await a.knownClientCall(up);
+    if (configured && configured.spec !== UNRESOLVED) return false;
+    const helper = (await a.helperOf(up)) ?? (await this.madeFunction(up));
+    if (!helper) return ts.isPropertyAccessExpression(callee) && REPORTS.has(callee.name.text);
+    const read = await this.helperReading(up, helper, up.arguments.indexOf(at), walk);
+    return Boolean(read) && !read.flows.sends && !read.flows.unread && !read.flows.returns;
   }
 
   // [call] where `call` requests what it takes at `at`, or at the `property` of the config there.
@@ -574,11 +628,10 @@ class UrlUses {
     if (!(await a.requestUrl(known.call, spec, known.verb)) && !(await this.configNamesUrl(known, walk))) return this.unread(call, walk);
     const made = await this.judgedInit(known, walk);
     if (!made) return this.unread(call, walk);
-    const built = walk.built.has(call);
-    const own = built || (await a.requestsOwnUrl(known.call, known, walk.url, walk.spec));
+    const own = await a.requestsOwnUrl(known.call, known, walk.url, walk.spec);
     // Another request that only reports the URL.
     if (!own && (await a.requestsInQuery(known.call, known, walk.url))) return null;
-    walk.requests.push({ call, known, made, own, read: true, covers: own && !built && spec !== walk.spec });
+    walk.requests.push({ call, known, made, own, read: true, covers: own && spec !== walk.spec });
     return null;
   }
 
@@ -653,9 +706,8 @@ class UrlUses {
     const ownUrl = () => a.requestsOwnUrl(call, { spec: BUILTIN_FETCH, verb: null }, walk.url, walk.spec);
     const sends = (method) => ({ holders: [], sets: [a.setAt(call, method, false)] });
     if (member === "sendBeacon") {
-      const built = walk.built.has(call);
-      const isOwn = built || (await ownUrl());
-      walk.requests.push({ call, known: null, made: sends("POST"), own: isOwn, read: true, covers: isOwn && !built });
+      const isOwn = await ownUrl();
+      walk.requests.push({ call, known: null, made: sends("POST"), own: isOwn, read: true, covers: isOwn });
       return null;
     }
     const made = INSTANCE_VERBS.has(member) ? sends(INSTANCE_VERBS.get(member)) : await this.handedObject(call, at, walk);
@@ -778,8 +830,8 @@ class UrlUses {
     if (flows.sends) {
       const made = await this.handedInit(call, helper.fn, initAt, walk);
       if (!made) return this.unread(call, walk);
-      const own = flows.own && (walk.built.has(call) || (await this.a.requestsOwnUrl(call, { spec, verb: null }, walk.url, walk.spec)));
-      this.addHelper(walk, call, helper.fn, spec, flows, { made, own });
+      const own = flows.own && (await this.a.requestsOwnUrl(call, { spec, verb: null }, walk.url, walk.spec));
+      this.addHelper(walk, call, helper.fn, spec, flows, { made, own, passes: flows.own });
     } else if (flows.unread) this.unread(call, walk, flows.at);
     return flows.returns ? call : null;
   }
@@ -808,7 +860,7 @@ class UrlUses {
   }
 
   addHelper(walk, call, fn, spec, flows, request) {
-    const covers = request.own && flows.reads && flows.sure && fn !== walk.fn && !walk.built.has(call);
+    const covers = request.own && flows.reads && flows.sure && fn !== walk.fn;
     walk.requests.push({ call, known: { spec, verb: null, nameNode: null, call }, read: flows.reads, covers, ...request });
   }
 

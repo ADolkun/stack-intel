@@ -5113,12 +5113,6 @@ URL_USES_UNREAD = {
         "const u = sdk.sign(url); window.queue.push(u); return fetch(u, init);",
         _NEITHER,
     ),
-    "what-a-package-gives-also-logged": (
-        _SDK,
-        _INIT,
-        "const u = sdk.sign(url); console.log(u); return fetch(u, init);",
-        _NEITHER,
-    ),
     "what-a-package-gives-awaited": (_SDK, _INIT, "return fetch(await sdk.sign(url), init);", _NEITHER),
     "what-a-package-gives-followed-by-then": (
         _SDK,
@@ -5139,6 +5133,42 @@ URL_USES_UNREAD = {
         _SDK,
         _INIT,
         "fetch(sdk.sign(url), { method: 'POST' }); return fetch(url, init);",
+        _NEITHER,
+    ),
+    "a-package-logged-beside-a-built-url": (
+        _SDK,
+        _INIT,
+        "console.log(sdk.send(url)); return fetch(sdk.sign(url), init);",
+        _NEITHER,
+    ),
+    "a-built-url-or-another-value": (
+        _SDK,
+        _INIT,
+        "return fetch(window.x ? sdk.sign(url) : '/health', init);",
+        _NEITHER,
+    ),
+    "a-built-url-or-the-url-changed": (
+        _SDK,
+        _INIT,
+        "return fetch(window.x ? url + '/raw' : sdk.sign(url), init);",
+        _NEITHER,
+    ),
+    "a-built-url-tested": (
+        _SDK,
+        _INIT,
+        "const u = sdk.sign(url); if (u.startsWith('/')) window.n++; return fetch(u, init);",
+        _NEITHER,
+    ),
+    "a-built-url-a-log-helper-also-keeps": (
+        _SDK + "\nconst log = (m) => { console.log(m); window.queue.push(m); };",
+        _INIT,
+        "const u = sdk.sign(url); log(u); return fetch(u, init);",
+        _NEITHER,
+    ),
+    "what-a-package-gives-awaited-in-a-log": (
+        _SDK,
+        _INIT,
+        "const u = sdk.save(url); console.log(await u); return fetch(u, init);",
         _NEITHER,
     ),
 }
@@ -5408,6 +5438,55 @@ URL_USES_KEPT = {
             "return send(url, init);",
         ),
         "a-package-that-sends-the-init": (_SDK, "const r = await sdk.send(url, init); return fetch(r.next);"),
+        "a-built-url-also-logged": (
+            _JOIN,
+            "const full = urlJoin(window.API, url); console.log(full); return fetch(full, init);",
+        ),
+        "a-built-url-a-logger-takes": (
+            _JOIN + "\nimport log from 'log';",
+            "const full = urlJoin(window.API, url); log.debug('request', { url: full }); return fetch(full, init);",
+        ),
+        "a-built-url-in-an-error": (
+            _JOIN,
+            "const full = urlJoin(window.API, url); const r = await fetch(full, init); if (!r.ok) throw new Error(`${full}: ${r.status}`); return r;",
+        ),
+        "a-built-url-in-an-error-of-its-own": (
+            _JOIN + "\n" + _THROWS,
+            "const full = urlJoin(window.API, url); const r = await fetch(full, init); if (!r.ok) throw new ApiError(full, r.status); return r;",
+        ),
+        "a-built-url-a-log-helper-takes": (
+            _JOIN + "\nconst log = (m) => console.log(m);",
+            "const full = urlJoin(window.API, url); log(full); return fetch(full, init);",
+        ),
+        "a-built-url-a-helper-logs-in-a-query": (
+            _JOIN + "\nconst log = (m) => fetch('/log?m=' + m);",
+            "const full = urlJoin(window.API, url); log(full); return fetch(full, init);",
+        ),
+        "the-url-or-a-built-url-in-a-const": (
+            _JOIN,
+            "const full = url.startsWith('http') ? url : urlJoin(window.API, url); return fetch(full, init);",
+        ),
+        "a-built-url-or-the-url-in-a-ternary": (
+            _JOIN,
+            "return fetch(window.relative ? urlJoin(window.API, url) : url, init);",
+        ),
+        "a-built-url-before-the-url-after-or": (_JOIN, "return fetch(urlJoin(window.API, url) || url, init);"),
+        "a-built-url-after-the-url-and-two-question-marks": (
+            _JOIN,
+            "return fetch(url ?? urlJoin(window.API, url), init);",
+        ),
+        "a-built-url-or-the-url-in-a-helper": (
+            _JOIN + "\nconst send = (u, o) => fetch(window.abs ? u : urlJoin(window.API, u), o);",
+            "return send(url, init);",
+        ),
+        "a-built-url-or-the-url-a-helper-requests": (
+            _JOIN + "\nfunction send(u, o) { return fetch(u, o); }",
+            "return send(window.abs ? url : urlJoin(window.API, url), init);",
+        ),
+        "a-built-url-logged-as-json": (
+            _JOIN,
+            "const full = urlJoin(window.API, url); console.log(JSON.stringify({ full })); return fetch(full, init);",
+        ),
         "all-arguments-handed-to-fetch": ("", "return fetch.apply(this, arguments);"),
     }.items()
 }
