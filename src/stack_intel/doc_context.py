@@ -278,29 +278,45 @@ def relatively_imported(path: str, sentence: str) -> bool:
     return False
 
 
-# A route is more often the subject of what it does ("`DELETE /x` removed members are kept", "no longer
-# requires a token"), so its cue is narrower than a path's: it has no history to confirm it.
+# A route is more often the subject of what it does ("`DELETE /x` removed members are kept", "is not
+# available to guests"), so its cue must end the clause: it has no history to confirm it.
+_ROUTE_NOUN = r"(?:\s+(?:endpoint|route|call|method|API)s?\b)?"
+_CLAUSE_END = r"(?=\s*(?:[.;:,)|]|$)|\s+(?:in\s+(?:v?\d|version\b)|since\s|as\s+of\s|any\s?more\b|and\s|because\s))"
 _ROUTE_GONE_AFTER_RE = re.compile(
-    r"^\s+(?:(?:was|were|is|has\s+been|have\s+been|got)\s+(?:now\s+)?(?:removed|deleted|renamed|gone)\b"
-    r"|(?:removed|deleted|gone)(?=\s+in\b|\s*[.;,)]|\s*$)"
-    r"|(?:(?:is|are)\s+)?(?:no\s+longer|not|does\s+not|doesn't)\s+(?:exists?|served|available)\b)",
+    rf"^{_ROUTE_NOUN}(?:\s*(?:,|and|or)\s*`[^`]*`{_ROUTE_NOUN})*\s+"
+    r"(?:(?:(?:was|were|is|are|has\s+been|have\s+been|had\s+been|got)\s+(?:(?:now|already)\s+)?)?"
+    r"(?:removed|deleted|dropped|gone)"
+    r"|has\s+gone"
+    r"|(?:was|is|has\s+been)\s+renamed(?=\s+to\b|\s*[.;,)]|\s*$)"
+    r"|(?:(?:is|are)\s+)?(?:no\s+longer|not)\s+(?:served|available)"
+    r"|(?:no\s+longer|does\s+not|doesn['’]t|do\s+not|don['’]t)\s+exists?"
+    r"|(?:isn['’]t|aren['’]t)\s+served)"
+    rf"(?:{_CLAUSE_END}|(?<=renamed))",
     re.IGNORECASE,
 )
 _ROUTE_GONE_BEFORE_RE = re.compile(
-    r"\b(?:removed|deleted|renamed|remove|delete|removes|deletes|renames|dropped|there\s+is\s+no)\s+"
-    r"(?:(?:the|a|an|old)\s+)*$",
+    r"\b(?:removed|deleted|dropped|there(?:\s+is|['’]s)\s+no(?:\s+longer(?:\s+(?:a|an|any))?)?):?\s+"
+    r"(?:(?:the|a|an|old)\s+)*(?:(?:GET|POST|PUT|PATCH|DELETE)\s+)?$",
     re.IGNORECASE,
 )
+_ROUTE_END_RE = re.compile(rf"^{_ROUTE_NOUN}{_CLAUSE_END}", re.IGNORECASE)
 
 
 def route_gone_cue(sentence: str, written: str) -> bool:
-    """The sentence says the route ``written`` (with its backticks in a code span) is gone or not there."""
-    at = sentence.find(written)
-    while at >= 0:
-        if _ROUTE_GONE_AFTER_RE.match(sentence[at + len(written) :]) or _ROUTE_GONE_BEFORE_RE.search(sentence[:at]):
-            return True
-        at = sentence.find(written, at + 1)
-    return False
+    """The sentence says, each time it writes the route ``written`` (with its backticks in a code span),
+    that it is gone or not there.
+    """
+    said = []
+    for match in re.finditer(rf"{re.escape(written)}(?![\w/{{-])", sentence):
+        rest = sentence[match.end() :]
+        said.append(
+            _ROUTE_GONE_AFTER_RE.match(rest) is not None
+            or (
+                _ROUTE_GONE_BEFORE_RE.search(sentence[: match.start()]) is not None
+                and _ROUTE_END_RE.match(rest) is not None
+            )
+        )
+    return bool(said) and all(said)
 
 
 def removal_cue(sentence: str, text: str) -> bool:

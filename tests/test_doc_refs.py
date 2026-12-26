@@ -4892,8 +4892,38 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
         ("The token is gone after `POST /api/members`.", False),
         ("Removed: nothing. Call `POST /api/members`.", False),
         ("Without a token `POST /api/members` answers 401.", False),
+        ("`POST /api/members` endpoint was removed.", True),
+        ("The `POST /api/members` endpoint is gone.", True),
+        ("The `POST /api/members` route no longer exists.", True),
+        ("`POST /api/members` and `PUT /api/members` are gone.", True),
+        ("There is no longer a `POST /api/members` endpoint.", True),
+        ("`POST /api/members` was renamed to `POST /api/invites`.", True),
+        ("`POST /api/members` isn’t served.", True),
+        ("Removed: `POST /api/members`", True),
+        ("We dropped `POST /api/members` because nothing called it.", True),
+        ("We removed DELETE `/articles/{id}/nope`.", True),
+        ("To remove a member, call DELETE `/articles/{id}/nope`.", False),
+        ("**DELETE** `/articles/{id}/nope` removes a member.", False),
+        ("- DELETE `/articles/{id}/nope`", False),
+        ("### DELETE `/articles/{id}/nope`", False),
+        ("Delete `/articles/{id}/nope` to remove a member.", False),
+        ("`POST /api/members` is not available to guests.", False),
+        ("`POST /api/members` is not available in the sandbox.", False),
+        ("`POST /api/members` is no longer available without a token.", False),
+        ("`POST /api/members` is not served over plain HTTP.", False),
+        ("`POST /api/members` is removed from the cache after a minute.", False),
+        ("`POST /api/members` was renamed from `POST /api/old`.", False),
+        ("There is no `POST /api/members` rate limit.", False),
+        ("We removed the `POST /api/members` token parameter.", False),
+        ("Remove the `POST /api/members` cache entry first.", False),
+        ("There is no POST /api/members/bulk. Send POST /api/members for each member.", False),
+        ("There is no POST /api/members. Send POST /api/members for each member.", False),
     ],
 )
 def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, markdown: str, *, gone: bool) -> None:
-    found = one(build(tmp_path, {"docs/a.md": f"{markdown}\n"}), "route")
-    assert (found.status == "not_checked") is gone, found
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
+    found = [r for r in report.references() if r.kind == "route" and "bulk" not in r.text and "PUT" not in r.text]
+    found = [r for r in found if "invites" not in r.text and "old" not in r.text]
+    assert found
+    assert {r.status for r in found} <= {"missing", "method_differs", "not_checked"}, found
+    assert all((r.detail == "the sentence says the route is gone") is gone for r in found), found
