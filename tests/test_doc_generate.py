@@ -1195,6 +1195,6 @@ def test_the_reads_in_vue_svelte_and_astro_files_are_listed(tmp_path: Path) -> N
 
 def test_the_environment_that_this_repository_hands_to_git_blocks_the_table_with_its_line(tmp_path: Path) -> None:
     text = (Path(__file__).parent.parent / "src/stack_intel/code_paths.py").read_text()
-    lineno = next(i for i, line in enumerate(text.splitlines(), 1) if "{**os.environ" in line)
+    lineno = next(i for i, line in enumerate(text.splitlines(), 1) if "os.environ.items()" in line)
     found = reason(env(tmp_path, {"code_paths.py": text}))
     assert f"code_paths.py:{lineno} uses the whole environment" in found
