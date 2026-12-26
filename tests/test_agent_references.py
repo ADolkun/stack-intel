@@ -143,6 +143,7 @@ def test_a_changelog_keeps_its_default_rule_when_an_agent_file_imports_it(tmp_pa
 
 def test_a_user_rule_still_overrides_the_changelog_rule_of_an_imported_changelog(tmp_path: Path) -> None:
     files = {"CLAUDE.md": "@CHANGELOG.md\n", "CHANGELOG.md": "Removed `src/legacy.py`.\n", "src/app.py": "x = 1\n"}
+    files["docs/a.md"] = "# A\n"
     rule = '\n[[docs.rules]]\npaths = ["CHANGELOG.md"]\nchecks = ["paths"]\nreason = "kept current"\n'
     out = findings(repo(tmp_path, DOCS + rule, files))
     assert [line.split(": ", 1)[0] for line in out] == ["CHANGELOG.md:1"]
@@ -155,6 +156,7 @@ def test_a_user_rule_narrows_a_vendored_agent_file(tmp_path: Path) -> None:
         "vendor/AGENTS.md": "Edit `src/gone.py`.\n",
         "vendor/pkg/CLAUDE.md": "Edit `src/gone.py`.\n",
     }
+    files["docs/a.md"] = "# A\n"
     rule = '\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = ["links"]\nreason = "vendored"\n'
     out = findings(repo(tmp_path, DOCS + rule, files))
     assert [line.split(": ", 1)[0] for line in out] == ["AGENTS.md:1"]
