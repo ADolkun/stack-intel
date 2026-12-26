@@ -195,6 +195,10 @@ class _Run:
         text = config_text.render(proposal)
         if not text:
             return ""
+        for row in self.rows:
+            if row.comment:
+                above = "\n".join(_commented("\n".join(row.comment)))
+                text = text.replace(f"[{row.label}]\n", f"{above}\n[{row.label}]\n", 1)
         comments: list[str] = []
         for row in self.rows:
             if isinstance(row.finding, LeftOut):

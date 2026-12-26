@@ -1155,6 +1155,33 @@ def _placed_fetch(
     return [replace(client, where=where) if client is fetch else client for client in found]
 
 
+def answered_calls(survey: Survey, models: Sequence[BackendModel]) -> tuple[list[int], int] | None:
+    """For each model, how many of the frontend's calls a route of it answers, and how many calls there are;
+    None when no frontend is detected or its calls cannot be read.
+    """
+    from stack_intel.repo_shape import Proven
+
+    frontend = survey.existing.frontend if survey.existing is not None else None
+    if frontend is None:
+        finding = _frontend_finding(survey)[0].finding
+        if not isinstance(finding, Proven):
+            return None
+        frontend = finding.value
+    specs = [client.spec for client in _found_clients(survey, frontend) if client.spec is not None]
+    toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
+    if not specs or not toolchain.available:
+        return None
+    scan = _scan(survey, frontend, specs, toolchain, propose_wrappers=True)
+    if not isinstance(scan, str) and scan.wrappers:
+        specs = [*specs, *(_wrapper_spec(wrapper) for wrapper in scan.wrappers)]
+        scan = _scan(survey, frontend, specs, toolchain)
+    if isinstance(scan, str):
+        return None
+    tallies = [_tallies(survey, frontend, model, scan).values() for model in models]
+    calls = max((sum(t.calls - t.assets for t in each) for each in tallies), default=0)
+    return [sum(t.exact for t in each) for each in tallies], calls
+
+
 def _clients_row(
     survey: Survey,
     frontend: FrontendConfig,
