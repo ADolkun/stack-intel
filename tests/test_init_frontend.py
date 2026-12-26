@@ -4141,6 +4141,7 @@ def test_the_backend_that_answers_the_frontends_calls_is_written(
         "second/__init__.py": "",
         "second/main.py": app_serving(*second),
         **(frontend_files(**{"src/api.ts": calls}) if calls else {}),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
     }
     repo = committed_repo(with_toolchain / "repo", files)
     row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
@@ -4150,3 +4151,54 @@ def test_the_backend_that_answers_the_frontends_calls_is_written(
         assert isinstance(row.finding, Proven), row.finding
         assert row.finding.value.app == f"{written[0]}.main:app"
         assert row.source == written[1]
+
+
+def test_a_stale_doc_route_that_no_app_serves_does_not_stop_the_calls_deciding(with_toolchain: Path) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*SIX),
+        "second/__init__.py": "",
+        "second/main.py": app_serving("health"),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
+        "README.md": "# Shop\n\nOrders were read from `GET /gone`.\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value.app == "first.main:app"
+
+
+FACTORY = "from fastapi import FastAPI\n\n\ndef create_app():\n    return FastAPI()\n"
+NOT_DECIDING: dict[str, dict[str, str]] = {
+    "the-real-app-is-a-factory": {
+        "backend/__init__.py": "",
+        "backend/main.py": FACTORY,
+        "Procfile": "web: uvicorn --factory backend.main:create_app\n",
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+    },
+    "nothing-runs-the-answering-one": {
+        "backend/__init__.py": "",
+        "backend/main.py": app_serving("health"),
+        "Procfile": "web: uvicorn backend.main:app\n",
+        "old/__init__.py": "",
+        "old/main.py": app_serving(*SIX),
+    },
+    "a-mock-under-scripts": {"scripts/mock.py": app_serving(*SIX)},
+    "the-docs-name-another-apps-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/main.py": app_serving("ingest"),
+        "Procfile": "api: uvicorn api.main:app\nworker: uvicorn worker.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
+    },
+}
+
+
+@pytest.mark.parametrize("files", NOT_DECIDING.values(), ids=NOT_DECIDING.keys())
+def test_the_calls_do_not_pick_an_app_that_may_not_be_the_backend(with_toolchain: Path, files: dict[str, str]) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**files, **frontend_files(**{"src/api.ts": CALLS_SIX})})
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, LeftOut), row.finding

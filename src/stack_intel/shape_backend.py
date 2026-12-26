@@ -26,6 +26,8 @@ candidates and the reason:
   specific``, ``route not mounted``). Docs whose route mentions all pass without failing (``prefix``,
   ``framework``, ``frontend``, ``skipped``, ``not_checked``) count as docs that name no route, which no
   route can contradict.
+
+With a frontend, its calls decide where those do not (`_answering`).
 """
 
 from __future__ import annotations
@@ -982,13 +984,25 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
     """Why the docs in scope disagree with ``config``: a route they name that it does not serve. None when
     they name no route or none fails; a mention that only names the start of its routes (``/api/*``) agrees.
     """
+    places = _missed_mentions(survey, config, prefixes)
+    if isinstance(places, str):
+        return places
+    if not places:
+        return None
+    missing = [f"{text} ({', '.join(places[text])})" for text in sorted(places)]
+    shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+    return f"the docs name routes it does not serve: {shown}"
+
+
+def _missed_mentions(survey: Survey, config: BackendConfig, prefixes: tuple[str, ...]) -> dict[str, list[str]] | str:
+    """The route mentions of the docs that fail under ``config``, each with its places; or why none was judged."""
     from stack_intel import doc_check
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.repo_shape import Proven, empty_config
 
     docs = next((r.finding.value for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
     if docs is None:
-        return None
+        return {}
     with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
         path = Path(scratch) / "config.toml"
         docs = replace(docs, route_prefixes=prefixes)
@@ -1003,11 +1017,7 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
     for found in result.findings:
         if found.kind == "route":
             places.setdefault(found.text, []).append(f"{found.file}:{found.line}")
-    if not places:
-        return None
-    missing = [f"{text} ({', '.join(places[text])})" for text in sorted(places)]
-    shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
-    return f"the docs name routes it does not serve: {shown}"
+    return places
 
 
 def _applied_prefix(model: BackendModel) -> str | None:
@@ -1103,21 +1113,56 @@ def _unproven(
             if ref.not_installed and ref.spec == module:
                 place += f" (not through an installed project: {ref.not_installed})"
             return f"{ref.where} runs {runs}{place}, which is not shown to be this app", ()
-    model = reading.model
-    prefix = _applied_prefix(model) if model is not None else None
-    usable = prefix is not None and model is not None and _catch_all(model, prefix) is None
-    disagreement = _doc_disagreement(survey, reading.config, (prefix,) if usable and prefix else ())
+    disagreement = _docs_against(survey, reading)
     return (disagreement, ()) if disagreement is not None else None
 
 
-def _answering(survey: Survey, readings: Sequence[_Reading]) -> tuple[_Reading, str] | None:
+def _docs_against(survey: Survey, reading: _Reading) -> str | None:
+    return _doc_disagreement(survey, reading.config, _doc_prefixes(reading))
+
+
+def _doc_prefixes(reading: _Reading) -> tuple[str, ...]:
+    model = reading.model
+    prefix = _applied_prefix(model) if model is not None else None
+    usable = prefix is not None and model is not None and _catch_all(model, prefix) is None
+    return (prefix,) if usable and prefix else ()
+
+
+def _docs_name_another(survey: Survey, chosen: _Reading, rivals: Sequence[_Reading]) -> bool:
+    """Whether the docs name a route that ``chosen`` lacks and a rival serves. A mention no app serves is stale
+    text, which is no reason to doubt the choice.
+    """
+    missed = _missed_mentions(survey, chosen.config, _doc_prefixes(chosen))
+    if isinstance(missed, str) or not missed:
+        return False
+    for rival in rivals:
+        theirs = _missed_mentions(survey, rival.config, _doc_prefixes(rival))
+        if not isinstance(theirs, str) and set(missed) - set(theirs):
+            return True
+    return False
+
+
+def _run_refs(survey: Survey) -> list[RunRef]:
+    tracked = survey.files
+    return run_refs(
+        survey.root, tracked.files, tracked.submodules, tracked.uninitialized_submodules, frozenset(tracked.symlinks)
+    )
+
+
+def _answering(survey: Survey, readings: Sequence[_Reading], *, alone: bool) -> tuple[_Reading, str] | None:
     """The reading that answers most of the frontend's calls while no other answers a tenth as many, with the
-    numbers; None where no reading stands out. ``[backend]`` exists to be matched against those calls.
+    numbers; None where no reading stands out. ``[backend]`` exists to be matched against those calls. The calls
+    only decide between apps: one that no run command names may be a mock or an old copy of an app the analysis
+    cannot read, so it must be named unless it is the repository's only app (``alone``).
     """
     # shape_frontend imports this module.
     from stack_intel.shape_frontend import answered_calls
 
-    built = [(reading, reading.model) for reading in readings if reading.model is not None]
+    built = [
+        (reading, reading.model)
+        for reading in readings
+        if reading.model is not None and _not_the_backend(survey, reading.file) is None
+    ]
     if not built or (counted := answered_calls(survey, [model for _, model in built])) is None:
         return None
     answered, calls = counted
@@ -1125,10 +1170,16 @@ def _answering(survey: Survey, readings: Sequence[_Reading]) -> tuple[_Reading, 
     most, rest = answered[best], answered[:best] + answered[best + 1 :]
     if most < _ANSWERED_FLOOR or 2 * most <= calls or any(10 * other > most for other in rest):
         return None
+    chosen = built[best][0]
+    if not alone and not any(ref.evidence and _names(ref, chosen) for ref in _run_refs(survey)):
+        return None
+    rivals = [reading for index, (reading, _) in enumerate(built) if index != best]
+    if _docs_name_another(survey, chosen, rivals):
+        return None
     said = f"answers {most} of {calls} frontend calls"
     if rest:
         said += f", the others at most {max(rest)}" if any(rest) else ", the others none"
-    return built[best][0], said
+    return chosen, said
 
 
 def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
@@ -1187,13 +1238,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         reason = f"{mounted} mounts it into another application, which the analysis cannot read"
         notes = (*notes, _capture_note())
     else:
-        refs = run_refs(
-            survey.root,
-            survey.files.files,
-            survey.files.submodules,
-            survey.files.uninitialized_submodules,
-            frozenset(survey.files.symlinks),
-        )
+        refs = _run_refs(survey)
         unproven = _unproven(survey, files, top[0], refs, stray=bool(stray))
         reason = unproven[0] if unproven is not None else None
         if unproven is not None:
@@ -1201,7 +1246,8 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     chosen = None
     if reason is not None:
         kept = survey.existing is not None and survey.existing.backend is not None
-        if kept or blocked or (chosen := _answering(survey, top)) is None:
+        alone = len(top) == 1 and not others and not unreadable
+        if kept or blocked or (chosen := _answering(survey, top, alone=alone)) is None:
             left_out = LeftOut(reason, tuple(r.config for r in shown))
             return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
     proven = chosen[0] if chosen is not None else top[0]
