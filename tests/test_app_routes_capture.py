@@ -12,6 +12,7 @@ and ``backend/uv.lock`` locks every distribution installed there.
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import hashlib
 import io
@@ -35,6 +36,7 @@ from stack_intel import (
     app_routes,
     capture,
     cli,
+    doc_queries,
     library_capture,
     repo_init,
     repo_shape,
@@ -2899,7 +2901,9 @@ def test_a_capture_file_git_does_not_track_is_no_table_for_the_docs_check(repo: 
 def test_doc_check_is_incomplete_without_a_table_and_says_how_to_make_one(repo: Path) -> None:
     code, _, err = run_cli("doc-check", "--repo-root", str(repo))
     assert code == 2
-    assert err.startswith("⚠ INCOMPLETE — 1 captured route table is not in the commit; results may be imprecise.\n")
+    first, second = err.splitlines()[:2]
+    assert first.startswith("doc-check: 3 route references NOT CHECKED, ")
+    assert second == "⚠ INCOMPLETE — 1 captured route table is not in the commit; results may be imprecise."
     assert (
         f"  [routes_capture_absent] there is no route capture ({CAPTURE_FILE} does not exist), so no route mention "
         f"was checked Fix: run stack-intel capture and commit {CAPTURE_FILE}\n"
@@ -2915,6 +2919,21 @@ def test_doc_check_is_incomplete_without_a_table_and_says_how_to_make_one(repo: 
         ("routes_capture_absent", f"run stack-intel capture and commit {CAPTURE_FILE}")
     ]
     assert "routes_capture_stale" not in {lim["kind"] for lim in payload["analysis_limitations"]}
+
+
+def test_a_missing_table_shortens_only_its_own_reason(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    read = doc_queries.doc_check
+
+    def with_another_reason(*args: Any, **kwargs: Any) -> doc_queries.DocCheck:
+        result = read(*args, **kwargs)
+        return dataclasses.replace(result, unread_reasons=("frontend pages", *result.unread_reasons))
+
+    monkeypatch.setattr(doc_queries, "doc_check", with_another_reason)
+    _, out, _ = run_cli("doc-check", "--repo-root", str(repo), "--json")
+    assert json.loads(out)["routes_not_checked"]["reasons"] == [
+        "frontend pages",
+        "the route capture is not in the commit",
+    ]
 
 
 def test_doc_check_is_incomplete_while_git_does_not_track_the_table(repo: Path) -> None:
@@ -3119,7 +3138,7 @@ def test_a_library_route_is_never_backend_only(frontend_repo: Path) -> None:
     orphans = [*routes["backend_only"], *routes["backend_only_string_referenced"]]
     assert [(r["method"], r["path"]) for r in orphans] == [("DELETE", "/api/items/{item_id}")]
     sites = {site["file"] for r in routes["backend_only_string_referenced"] for site in r["strings"]}
-    assert sites == {"docs/guide.md", "frontend/api.ts"}, "the capture file names every route and uses none"
+    assert sites == {"frontend/api.ts"}, "the capture file names every route and uses none, a doc sends nothing"
     assert [r["path"] for r in routes["library_routes"]] == ["/jobs", "/jobs/{job_id}/runs/{run_id}"]
     assert routes["summary"]["matched_library_routes"] == 1
 
@@ -3307,3 +3326,30 @@ def test_init_leaves_the_clients_out_when_git_ignores_the_table(init_repo: Path)
         f"the route capture {CAPTURE_FILE} is ignored by git, so it is not tracked: "
         f"remove the ignore rule for {CAPTURE_FILE}, or run git add -f {CAPTURE_FILE}"
     )
+
+
+def test_route_check_reads_the_committed_table_of_the_base(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    # The `repo` fixture moved HOME, and the cache with it.
+    assert typescript_toolchain.typescript_dir is not None
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(typescript_toolchain.typescript_dir.parents[3]))
+    frontend = '\n[frontend]\nroot = "frontend"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'
+    config = repo / ".stack-intel" / "config.toml"
+    config.write_text(CONFIG + frontend, encoding="utf-8")
+    api = repo / "frontend" / "src" / "api.ts"
+    api.parent.mkdir(parents=True)
+    api.write_text('export const items = () => fetch("/api/items");\n', encoding="utf-8")
+
+    def commit(message: str) -> None:
+        test_verify.git(repo, "add", "-A")
+        capture_and_commit(repo)
+        test_verify.git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message)
+
+    commit("base")
+    served = repo / "backend" / "pkg" / "api.py"
+    served.write_text(API.replace('@router.get("/items")', '@router.get("/things")'), encoding="utf-8")
+    commit("moved")
+    code, out, err = run_cli("route-check", "--repo-root", str(repo), "--base", "HEAD~1")
+    assert code == 1, out + err
+    assert "lost GET /api/items  frontend/src/api.ts:1" in out

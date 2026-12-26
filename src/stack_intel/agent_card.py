@@ -107,7 +107,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Protocol implementers",
         ("protocol_implementers",),
         ("protocol-implementers --protocol <protocol>",),
-        requires=("python",),
+        requires=("protocols",),
     ),
     Capability(
         "code.registries",
@@ -231,19 +231,21 @@ _UNLOCKED = "If uv finds no solution for `stack-intel[locked]`, use `{unlocked}`
 _SUBAGENT_REST = "Else: LSP (other languages, packages); names or strings: `rg`."
 
 
-def _tables(config: Config | None, *, python: bool | None) -> frozenset[str]:
-    """The config tables rows may require (``frontend.clients`` included), and ``python`` when the repository
-    has Python; None stands for a repository that has them all. ``python`` None follows ``[backend]``, for a
-    caller that has no repository to look at.
+def _tables(config: Config | None, *, python: bool | None, protocols: bool | None = None) -> frozenset[str]:
+    """The config tables rows may require (``frontend.clients`` included), ``python`` when the repository
+    has Python and ``protocols`` when a class of it is a Protocol; None stands for a repository that has them
+    all. ``python`` None follows ``[backend]``, for a caller that has no repository to look at, and
+    ``protocols`` None follows ``python``.
     """
     if config is None:
-        return frozenset({"backend", "frontend", "frontend.clients", "docs", "python", "registries"})
+        return frozenset({"backend", "frontend", "frontend.clients", "docs", "python", "protocols", "registries"})
     has_python = "backend" in config.tables if python is None else python
     return frozenset(
         {
             *config.tables,
             *(() if config.missing("frontend.clients") else ("frontend.clients",)),
             *(("python",) if has_python else ()),
+            *(("protocols",) if has_python and protocols is not False else ()),
         }
     )
 
@@ -364,6 +366,7 @@ def _lines(
     spelling: _Spelling,
     *,
     python: bool | None,
+    protocols: bool | None = None,
     answered_by: Literal["tool", "command"] | None = None,
     nav: Nav = "both",
     files: bool = True,
@@ -372,7 +375,7 @@ def _lines(
     navigation lines (``nav`` says which parts) where the first navigation row
     stands. ``answered_by``: only the rows an MCP tool answers, or only those only a command answers.
     """
-    tables = _tables(config, python=python)
+    tables = _tables(config, python=python, protocols=protocols)
     lines: list[str] = []
     navigated = False
     for row in CAPABILITIES:
@@ -390,10 +393,14 @@ def _lines(
 
 
 def tool_names(
-    config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
+    config: Config | None,
+    provides: Mapping[str, Mapping[str, Provider]] = PROVIDES,
+    *,
+    python: bool | None = None,
+    protocols: bool | None = None,
 ) -> tuple[str, ...]:
     """The MCP tools the instructions name for ``config``."""
-    tables = _tables(config, python=python)
+    tables = _tables(config, python=python, protocols=protocols)
     languages = [language for language in NAV_LANGUAGES if LANGUAGE_TABLES[language] in tables]
     names: list[str] = []
     for row in CAPABILITIES:
@@ -422,10 +429,21 @@ def _unlocked(config: Config | None) -> list[str]:
 
 
 def routing_body(
-    config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
+    config: Config | None,
+    provides: Mapping[str, Mapping[str, Provider]] = PROVIDES,
+    *,
+    python: bool | None = None,
+    protocols: bool | None = None,
 ) -> str:
     """The lines of the ``agents`` region."""
-    lines = _lines(config, provides, "routing", _spelling(config, prefix="stack-intel ", brief=False), python=python)
+    lines = _lines(
+        config,
+        provides,
+        "routing",
+        _spelling(config, prefix="stack-intel ", brief=False),
+        python=python,
+        protocols=protocols,
+    )
     lead, unlocked = _cli_lead(config), _unlocked(config)
     if lead and unlocked:
         lead, unlocked = [f"{lead[0]} {unlocked[0]}"], cast("list[str]", [])
@@ -439,10 +457,14 @@ def content_lines(text: str) -> int:
 
 
 def render_routing(
-    config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
+    config: Config | None,
+    provides: Mapping[str, Mapping[str, Provider]] = PROVIDES,
+    *,
+    python: bool | None = None,
+    protocols: bool | None = None,
 ) -> str:
     """The ``AGENTS.md`` block: the ``agents`` region with its markers."""
-    return wrap(ROUTING_KIND, routing_body(config, provides, python=python))
+    return wrap(ROUTING_KIND, routing_body(config, provides, python=python, protocols=protocols))
 
 
 def card_text(
@@ -451,19 +473,24 @@ def card_text(
     provides: Mapping[str, Mapping[str, Provider]] = PROVIDES,
     *,
     python: bool | None = None,
+    protocols: bool | None = None,
 ) -> str:
     """The text an agent reads from a card. The subagent card names what stack-intel
     answers and sends everything else to LSP and `rg` in one line.
     """
     spelling = _spelling(config, prefix="", brief=True)
     if form == "session":
-        lines = [*_cli_lead(config), *_lines(config, provides, "card", spelling, python=python), _RG_BRIEF]
+        lines = [
+            *_cli_lead(config),
+            *_lines(config, provides, "card", spelling, python=python, protocols=protocols),
+            _RG_BRIEF,
+        ]
         return "\n".join([_ROUTING_TITLE, "", *(f"- {line}" for line in lines), ""])
-    tables = _tables(config, python=python)
+    tables = _tables(config, python=python, protocols=protocols)
     navigates = any(LANGUAGE_TABLES[language] in tables for language in NAV_LANGUAGES)
     spelling = replace(spelling, launcher_once=True)
     lines = [
-        *_lines(config, provides, "card", spelling, python=python, nav="stack-intel", files=False),
+        *_lines(config, provides, "card", spelling, python=python, protocols=protocols, nav="stack-intel", files=False),
         _SUBAGENT_REST if navigates else _RG_BRIEF,
     ]
     lead = (_CLI_SUBAGENT_LEAD if spelling.tools == "cli" else _SUBAGENT_LEAD).format(launcher=spelling.launcher)
@@ -476,11 +503,12 @@ def render_card(
     provides: Mapping[str, Mapping[str, Provider]] = PROVIDES,
     *,
     python: bool | None = None,
+    protocols: bool | None = None,
 ) -> str:
     """The file of a card form: Markdown for ``session``; for ``subagent`` the
     JSON a ``SubagentStart`` hook prints.
     """
-    text = card_text(config, form, provides, python=python)
+    text = card_text(config, form, provides, python=python, protocols=protocols)
     if form == "session":
         return text
     hook = {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}}
@@ -488,28 +516,45 @@ def render_card(
 
 
 def render_instructions(
-    config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
+    config: Config | None,
+    provides: Mapping[str, Mapping[str, Provider]] = PROVIDES,
+    *,
+    python: bool | None = None,
+    protocols: bool | None = None,
 ) -> str:
     """The MCP server instructions. ``config`` None names every tool."""
     spelling = _spelling(config, prefix="", brief=True, tools="mcp")
-    tools = _lines(config, provides, "instructions", spelling, python=python, answered_by="tool", nav="stack-intel")
-    stays = _navigation(_tables(config, python=python), provides, spelling, parts="lsp")
-    commands = _lines(config, provides, "instructions", spelling, python=python, answered_by="command")
-    navigation = _navigation(_tables(config, python=python), provides, spelling, parts="stack-intel")
+    tools = _lines(
+        config,
+        provides,
+        "instructions",
+        spelling,
+        python=python,
+        protocols=protocols,
+        answered_by="tool",
+        nav="stack-intel",
+    )
+    stays = _navigation(_tables(config, python=python, protocols=protocols), provides, spelling, parts="lsp")
+    commands = _lines(
+        config, provides, "instructions", spelling, python=python, protocols=protocols, answered_by="command"
+    )
+    navigation = _navigation(
+        _tables(config, python=python, protocols=protocols), provides, spelling, parts="stack-intel"
+    )
     lead = [_INSTRUCTIONS_LEAD]
     rest = [*stays, _RG_BRIEF, *commands]
     if len(navigation) == 1:
         line = navigation[0]
         lead = [_NAVIGATION_LEAD.format(navigation=line[0].lower() + line[1:])]
         tools = [tool for tool in tools if tool != line]
-    elif not navigation and "docs" in _tables(config, python=python):
+    elif not navigation and "docs" in _tables(config, python=python, protocols=protocols):
         lead = [_DOCS_LEAD, _INSTRUCTIONS_LEAD]
     lines = [
         *lead,
         *(f"- {line}" for line in tools),
         *(f"- {line}" for line in rest),
     ]
-    tables = _tables(config, python=python)
+    tables = _tables(config, python=python, protocols=protocols)
     caveats = [text for needs, text in _INSTRUCTIONS_CAVEATS if all(table in tables for table in needs)]
     return "\n".join([*lines, *caveats])
 
@@ -518,7 +563,9 @@ def inputs(config: Config | None, *, python: bool | None = None) -> str:
     """What of ``config`` and the repository the routing block and the cards depend on, scheme v1 of
     ``generated_record``. Every value shows in the texts, so a change that moves one also changes them. ``launcher`` and
     ``tools`` are what the config sets, None when it sets nothing, so a release that changes a default words the text
-    differently for the same inputs. A renderer that starts reading anything else needs a new scheme.
+    differently for the same inputs. A renderer that starts reading anything else needs a new scheme. Whether the
+    repository has a Protocol class is left out on purpose: the first one would then fail the docs check of a
+    repository that changed no setup, and without it the old text reads as another release's, a note.
     """
     tables = _tables(config, python=python)
     routes = next(row for row in CAPABILITIES if row.key == "routes.match")
@@ -536,7 +583,7 @@ def inputs(config: Config | None, *, python: bool | None = None) -> str:
     return json.dumps(shown, ensure_ascii=False)
 
 
-def generated(config: Config | None, *, python: bool | None = None) -> Generated:
+def generated(config: Config | None, *, python: bool | None = None, protocols: bool | None = None) -> Generated:
     """The ``agents`` region body and the two card files for ``config``, in a repository that has Python
     when ``python`` says so (None: when ``config`` has ``[backend]``).
     """
@@ -544,10 +591,10 @@ def generated(config: Config | None, *, python: bool | None = None) -> Generated
     from stack_intel import launcher
 
     return Generated(
-        regions=((ROUTING_KIND, routing_body(config, python=python)),),
+        regions=((ROUTING_KIND, routing_body(config, python=python, protocols=protocols)),),
         files=(
-            (CARD_SESSION, render_card(config, "session", python=python)),
-            (CARD_SUBAGENT, render_card(config, "subagent", python=python)),
+            (CARD_SESSION, render_card(config, "session", python=python, protocols=protocols)),
+            (CARD_SUBAGENT, render_card(config, "subagent", python=python, protocols=protocols)),
         ),
         fix=launcher.sync_fix(launcher_of(config)),
         record_fix=launcher.record_fix(launcher_of(config)),

@@ -54,6 +54,7 @@ class LimitationDict(TypedDict):
     # None when any part is not known
     prefix: NotRequired[str | None]
     static_files: NotRequired[bool]  # asgi_mount: the mounted app is StaticFiles, which adds no route
+    may_mount: NotRequired[bool]  # opaque_router_call: the code calls mount or a Starlette registration
 
 
 ErrorCode = Literal[
@@ -317,6 +318,8 @@ class MatchBackendSide(TypedDict):
     file: str
     line: int
     library: LibraryRow | None
+    # On an uncalled route: the places that name it without requesting it.
+    mentions: NotRequired[list[StringSiteDict]]
 
 
 class MatchFrontendSide(TypedDict):
@@ -365,7 +368,7 @@ class RoutesSummary(TypedDict):
     matched_routes: int
     matched_calls: int
     match_rows: int
-    backend_only: int  # no caller and no string naming it
+    backend_only: int  # no caller and no string that could send a request
     backend_only_string_referenced: int
     frontend_only: int
     test_calls_skipped: int
@@ -652,9 +655,13 @@ class RoutesRefusedJson(TypedDict):
     replaced: NotRequired[bool]
 
 
-class RoutesPatchJson(TypedDict):
+class RoutesSiteJson(TypedDict):
     file: str
     line: int
+
+
+class RoutesFetchSiteJson(RoutesSiteJson):
+    unsure: bool  # what is called may also be something else
 
 
 class RoutesResponse(TypedDict):
@@ -678,10 +685,12 @@ class RoutesResponse(TypedDict):
     limitations: list[RoutesLimitationJson]
     missing_client_modules: list[str]
     client_names: list[str]
+    # Each call that is or may be of the configured global ``fetch``, where it is written.
+    fetch_sites: list[RoutesFetchSiteJson]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
     timings_ms: dict[str, int]
     # Only in the answer to ``propose_wrappers``.
     wrappers: NotRequired[list[RoutesWrapperJson]]
     refused_wrappers: NotRequired[list[RoutesRefusedJson]]
-    unproven_patches: NotRequired[list[RoutesPatchJson]]
+    unproven_patches: NotRequired[list[RoutesSiteJson]]

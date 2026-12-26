@@ -24,6 +24,16 @@ def _finding_line(finding: Finding) -> str:
     return f"{finding.file}:{finding.line}: {finding.message}{fix}"
 
 
+def unread_routes_line(result: doc_queries.DocCheck) -> str | None:
+    """What says up front that route references went unchecked for want of routes, and why; None when none did."""
+    count = result.unread_routes
+    if not count:
+        return None
+    references = "route reference" if count == 1 else "route references"
+    reasons = problems.listed(result.unread_reasons)
+    return f"{count} {references} NOT CHECKED, as routes the analysis did not read may serve them: {reasons}"
+
+
 def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]:
     """(finding lines, note lines). A finding line is ``path:line: message``,
     `printable`; the notes are the incomplete banner with every diagnostic,
@@ -63,6 +73,11 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
         "notes": result.notes,
         "doc_count": result.doc_count,
         "reference_counts": result.reference_counts,
+        "routes_not_checked": (
+            {"references": result.unread_routes, "reasons": list(result.unread_reasons)}
+            if result.unread_routes
+            else None
+        ),
         "home_outside": result.home_outside,
         "rule_docs": result.rule_docs,
         "agent_files": {
