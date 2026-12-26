@@ -65,6 +65,13 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   other check on the image still has to pass, and it has to install the project in a step `init` can read.
 - `init` no longer adds its routing block beside a `Which tool answers what` section an instruction file writes
   itself; it says where the section is and how to hand it over (#349).
+- `doc-impact` no longer says a signature changed where only a handler's route decorators did. Where only the HTTP method changed, a doc that names the function is not listed. No check can now fail where it passed ([#358](https://github.com/ADolkun/stack-intel/issues/358)).
+- A URL or method built from a method of `this` that a subclass declares again (`requestJson(this.path(), { method: this.verb() })`) was read from the class that writes the call. It is unresolved: an `unresolved_frontend_path` diagnostic, a path parameter where the method gives only a later part of the URL, or an `UNKNOWN` method (#236).
+- With an `instance` client for `axios` or `ky`, a call on the instance from `await import(…)` or in an `import(…).then(…)` callback got no row and no diagnostic. It is listed (#237). A wrapper that sends through axios loaded this way is now read like one with a static import, so a row of it can move from `GET` to `UNKNOWN`. So does a call through `.default` of a namespace of any configured package (`import * as m from "…"; m.default.get(…)`).
+- `doc-check` exits 2, not 0, when `[docs] scope` names files and matches none, such as after the docs moved, and the `docs-*` checks of `verify` could not run there; both said nothing was wrong over zero docs (#352).
+- `capture` and `verify library-capture` on an incomplete static analysis, such as an app factory or a file that does not parse, list each cause with its file and fix under the `INCOMPLETE` line, which alone named neither (#302).
+- A check no longer passes over an app that did not resolve, such as an app factory (`app = "app.main:create_app()"`), where no route is read: every `verify` check that needs the backend could not run, and says why with the fix (some passed over zero routes), `route-check` exits 2 instead of 0, and `doc-impact` notes `unresolved_app` instead of printing nothing (#301).
+- `route-check` exits 2, not 0, when the frontend was not analyzed, such as without TypeScript (#301). `route-check --pushed`, which the pre-push script runs, says `not checked` and exits 0 there, so such a machine can still push.
 
 ## 0.3.0rc11 - 2026-12-25
 
