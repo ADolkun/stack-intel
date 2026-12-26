@@ -1586,13 +1586,15 @@ def batch_blobs(
         line = out[at:end]
         header = line.split()
         at = end + 1
-        held[path] = None
         # A name with spaces makes a "missing" line any number of words long.
-        if not line.endswith(b" missing") and len(header) == 3 and header[2].isdigit():
-            size = int(header[2])
-            if header[1] == b"blob":
-                held[path] = out[at : at + size]
-            at += size + 1
+        if line.endswith(b" missing") or len(header) != 3 or not header[2].isdigit():
+            held[path] = None
+            continue
+        size = int(header[2])
+        if at + size >= len(out):
+            break
+        held[path] = out[at : at + size] if header[1] == b"blob" else None
+        at += size + 1
     return held
 
 

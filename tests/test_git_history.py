@@ -1751,3 +1751,76 @@ def test_a_commit_git_does_not_have_leaves_the_others_abbreviated(repo: Path) ->
     reader._short.clear()
     reader._abbreviate({"1" * 40, sha})
     assert reader._short == {sha: _git(repo, "log", "-1", "--format=%h", "HEAD")}
+
+
+_LATIN1 = "caf\udce9.py"
+_HELD = {
+    "first.py": b"one\n",
+    "empty.py": b"",
+    "with space.py": b"two\n",
+    _LATIN1: b"three\n",
+    "link": b"first.py",
+    "dir": None,
+    "sub": None,
+    "unfetched-sub": None,
+    "gone.py": None,
+    "gone with space.py": None,
+    "gone blob 5": None,
+    "last.py": b"no newline at the end",
+}
+
+
+def _index(repo: Path, mode: str, object_id: str, path: str) -> None:
+    entry = os.fsencode(f"{mode} {object_id}\t{path}\0")
+    subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=repo, input=entry, check=True)
+
+
+@pytest.mark.parametrize("rev", ["HEAD", ""], ids=["commit", "index"])
+@pytest.mark.parametrize("order", [list(_HELD), list(reversed(_HELD))], ids=["forward", "backward"])
+def test_a_batch_read_answers_each_path_as_a_read_of_its_own(repo: Path, rev: str, order: list[str]) -> None:
+    _put(repo, "dir/inner.py", "x\n")
+    _commit(repo)
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    for path, data in _HELD.items():
+        if data is not None:
+            object_id = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"], cwd=repo, input=data, check=True, capture_output=True
+            ).stdout.decode()
+            _index(repo, "120000" if path == "link" else "100644", object_id.strip(), path)
+    # A commit this repository has, whose answer carries its content, and one it lacks.
+    _index(repo, "160000", head, "sub")
+    _index(repo, "160000", "1" * 40, "unfetched-sub")
+    _git(repo, "commit", "-q", "-m", "held")
+
+    held = git_history.batch_blobs(repo, rev, order)
+
+    assert held == {path: _HELD[path] for path in order}
+    assert held == {path: git_history.show(repo, rev, path) for path in order}
+
+
+def test_a_path_with_a_newline_is_left_to_a_read_of_its_own(repo: Path) -> None:
+    _put(repo, "a.py", "x\n")
+    _commit(repo)
+
+    assert git_history.batch_blobs(repo, "HEAD", ["a.py", "b\nc.py", "a.py"]) == {"a.py": b"x\n"}
+
+
+@pytest.mark.parametrize(
+    ("code", "out", "held"),
+    [
+        (0, b"", {}),
+        (128, b"0123 blob 1\nx\n0123 blob 1\ny\n", {}),
+        (0, b"0123 tag 2\nxx\n0123 blob 1\ny\n", {"a": None, "b": b"y"}),
+        (0, b"HEAD:a ambiguous\n0123 blob 1\ny\n", {"a": None, "b": b"y"}),
+        (0, b"HEAD:a blob 5 missing\n0123 blob 1\ny\n", {"a": None, "b": b"y"}),
+        (0, b"0123 blob 1\nx\n0123 blob 9\nshort", {"a": b"x"}),
+        (0, b"0123 blob 1\nx\n0123 bl", {"a": b"x"}),
+    ],
+    ids=["nothing", "git-failed", "tag", "ambiguous", "missing-many-words", "cut-in-content", "cut-in-header"],
+)
+def test_each_form_of_a_batch_answer(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, code: int, out: bytes, held: dict[str, bytes | None]
+) -> None:
+    monkeypatch.setattr(git_history, "git_bytes", lambda *_, **__: (code, out))
+
+    assert git_history.batch_blobs(repo, "HEAD", ["a", "b"]) == held
