@@ -3572,6 +3572,38 @@ _HIDDEN_CLIENTS = {
         {"gen.ts": "export const apiJson = (p: string) => fetch(p);\nexport { apiJson as send };\n"},
         'import { send } from "./gen";\nexport const q = () => send("/a");\n',
     ),
+    "subclassed-beside": _Hidden(
+        _MEMBER,
+        {
+            "gen.ts": "export class Api { request(p: string) { return fetch(p); } }\n",
+            "core.ts": (
+                'import { Api } from "./gen";\n'
+                "class Loud extends Api { request(p: string) { return fetch(p, { method: 'PUT' }); } }\n"
+                "export const api: Api = new Loud();\n"
+            ),
+        },
+        'import { api } from "./core";\nexport const q = () => api.request("/a");\n',
+    ),
+    "re-exported-beside": _Hidden(
+        _CALLS,
+        {
+            "gen.ts": "export const apiJson = (p: string) => fetch(p);\n",
+            "beside.ts": 'export { apiJson as send } from "./gen";\n',
+        },
+        'import { send } from "./beside";\nexport const q = () => send("/a");\n',
+    ),
+    "required-helper": _Hidden(
+        _CALLS,
+        {
+            "gen.ts": (
+                "declare const require: (name: string) => any;\n"
+                'const { prep } = require("./prep");\n'
+                "export function apiJson(p: string, init: RequestInit) { prep(init); return fetch(p, init); }\n"
+            ),
+            "prep.ts": "exports.prep = (o: RequestInit) => { o.method = 'PUT'; };\n",
+        },
+        _POSTS,
+    ),
     "base-path-missing": _Hidden(
         _CALLS,
         {"gen.ts": "export const apiJson = (p: string) => fetch(`/api${p}`);\n"},

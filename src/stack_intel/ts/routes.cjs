@@ -335,6 +335,8 @@ async function run(ts, request) {
   }
 }
 
+const CODE_FILE_RE = /\.[cm]?[jt]sx?$/i;
+
 // The options by which axios and ky take a prefix with the request.
 const BASE_URL_KEYS = new Set(["baseURL", "prefix", "prefixUrl"]);
 
@@ -940,35 +942,17 @@ class RoutesAnalyzer {
       this.sources.push({ sf, path: file.path, isTest: file.is_test });
     }
     this.sourcesByPath = [...this.sources].sort(byPath);
-    this.readSources = [...this.sources, ...(await this.unscannedBehindClients())];
+    this.readSources = [...this.sources, ...(await this.unscanned())];
     this.readByPath = [...this.readSources].sort(byPath);
   }
 
-  // The files a configured client's module is, or takes something from, that are not scanned, as those of a
-  // gitignored generated client.
-  async unscannedBehindClients() {
-    const ts = this.ts;
-    const modules = await Promise.all(this.req.clients.map((spec) => (spec.module ? this.moduleFile(spec.module) : undefined)));
-    const queue = [...new Set(modules.filter(Boolean))];
-    const seen = new Set(queue);
+  // The program's own files that are not scanned, as a gitignored generated client and whatever is beside it.
+  async unscanned() {
     const scanned = new Set(this.sources.map((src) => src.sf));
-    const found = [];
-    for (let i = 0; i < queue.length; i += 1) {
-      const sf = queue[i];
-      if (sf.isDeclarationFile) continue;
-      if (!scanned.has(sf)) found.push({ sf, path: sf.fileName, isTest: false });
-      for (const statement of sf.statements) {
-        const specifier = ts.isImportEqualsDeclaration(statement) ? statement.moduleReference.expression : statement.moduleSpecifier;
-        if (!specifier || !ts.isStringLiteralLike(specifier)) continue;
-        const file = await this.compiler.resolveFileName(specifier.text, sf.fileName);
-        const next = file && this.compiler.isInternal(file) ? await this.program.getSourceFile(file) : undefined;
-        if (next && !seen.has(next)) {
-          seen.add(next);
-          queue.push(next);
-        }
-      }
-    }
-    return found;
+    const names = await this.compiler.program.getSourceFileNames();
+    const own = names.filter((name) => CODE_FILE_RE.test(name) && this.compiler.isInternal(name));
+    const files = await Promise.all(own.map((name) => this.program.getSourceFile(name)));
+    return files.filter((sf) => sf && !sf.isDeclarationFile && !scanned.has(sf)).map((sf) => ({ sf, path: sf.fileName, isTest: false }));
   }
 
   async perFile(fn) {
