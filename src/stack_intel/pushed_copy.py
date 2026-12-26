@@ -61,13 +61,25 @@ def link_interpreter(source: Path, root: Path, config: Config) -> None:
     backend = config.backend
     if backend is None or backend.source != "capture" or backend.capture is None:
         return
-    link = route_check.link_interpreter(source, root, backend.capture.python)
-    if link is None:
-        return
-    # `.venv/` in a `.gitignore` does not match a link, which git would then list.
-    top = Path((git_history.run_git(root, "rev-parse", "--show-toplevel") or "").removesuffix("\n"))
-    with (top / ".git" / "info" / "exclude").open("a", encoding="utf-8") as exclude:
-        exclude.write(f"/{link.relative_to(top).as_posix()}\n")
+    try:
+        link = route_check.link_interpreter(source, root, backend.capture.python)
+        if link is None:
+            return
+        top = git_history.run_git(root, "rev-parse", "--show-toplevel")
+        if top is None:
+            raise CopyFailed("git could not name the top of the copy")
+        tree = Path(top.removesuffix("\n"))
+        # `.venv/` in a `.gitignore` does not match a link, which git would then list. A git template
+        # directory may leave a clone without `info/`.
+        exclude = tree / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        line = f"/{link.relative_to(tree).as_posix()}\n"
+        held = exclude.read_text(encoding="utf-8", errors="surrogateescape") if exclude.is_file() else ""
+        if line not in held:
+            with exclude.open("a", encoding="utf-8", errors="surrogateescape") as file:
+                file.write(f"\n{line}")
+    except OSError as exc:
+        raise CopyFailed(str(exc)) from exc
 
 
 @contextmanager
