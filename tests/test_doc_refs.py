@@ -650,7 +650,69 @@ def test_quoted_data_and_call_arguments_are_no_stale_paths(tmp_path: Path, markd
 def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
     files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
     found = refs(build(tmp_path, files), kind="path")
-    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a quoted JSON payload")}
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        'Send `{"method": "tools/list"}` now.',
+        'Send `POST /rpc {"params": {"method": "tools/list"}}` now.',
+        '```sh\ncurl -d @- x <<EOF\n{"method": "tools/list"}\nEOF\n```',
+        '```sh\ncurl -d @- x <<EOF\n{\n  "id": 1,\n  "method": "tools/list"\n}\nEOF\n```',
+        '```bash\necho {"method": "tools/list"}\n```',
+        '```\n{"method": "tools/list"}\n```',
+        '```console\n$ echo {"method": "tools/list"}\n```',
+        '```sh\ncat <<EOF\n{"id": $ID, "n": ${N}, "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"id": "$(uuidgen)", "at": `date +%s`, "method": "tools/list"}\nEOF\n```',
+        '```sh\nRESPONSE=$(curl -s -d @- x <<EOF\n{"method": "tools/list"}\nEOF\n)\n```',
+        '`id=$(rpc {"method": "tools/list"})`',
+        '```sh\nid=`rpc {"method": "tools/list"}`\n```',
+        '```sh\ncat <<EOF\n{"n": ' + "9" * 4400 + ', "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"n": $(jq -n ' + "x" * 4400 + '), "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": {"b": {"c": {"d": {"e": [' + '{"method": "tools/list"}, ' * 3 + "...\nEOF\n```",
+    ],
+    ids=[
+        "span",
+        "span-nested",
+        "heredoc",
+        "heredoc-lines",
+        "unquoted-word",
+        "no-language",
+        "console",
+        "spliced-variable",
+        "spliced-substitution",
+        "heredoc-in-substitution",
+        "substitution-span",
+        "backtick-command",
+        "long-number",
+        "long-substitution",
+        "cut-off-sample",
+    ],
+)
+def test_a_value_in_json_without_shell_quotes_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        'Run `{"a": 1} tools/gone.py`.',
+        'Run `{"a": tools/gone.py}`.',
+        '```sh\ncat <<EOF\n{"a": "$(cat tools/gone.py)"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": "`cat tools/gone.py`"}\nEOF\n```',
+        '```js\n{"main": "tools/gone.py"}\n```',
+        '```sh\ncat <<EOF\n["tools/gone.py"]\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": "$(cat $(ls) tools/gone.py)"}\nEOF\n```',
+    ],
+    ids=["beside", "not-json", "substitution", "backticks", "code-fence", "list", "nested-substitution"],
+)
+def test_a_path_that_unquoted_json_does_not_hold_stays_stale(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert [(r.status, r.target) for r in found if r.status == "missing"] == [("missing", "tools/gone.py")]
 
 
 @pytest.mark.parametrize(
@@ -4981,6 +5043,18 @@ def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, mark
     found = [r for r in build(tmp_path, {"docs/a.md": f"{markdown}\n"}).references() if r.kind == "route"]
     assert {r.status for r in found} <= {"missing", "method_differs", "not_checked"}, found
     assert sum(r.detail == "the sentence says the route is gone" for r in found) == gone, found
+
+
+@pytest.mark.scaling
+def test_objects_nested_in_one_that_never_closes_are_read_in_linear_time() -> None:
+    import scaling_check
+
+    from stack_intel.doc_rules import json_payloads
+
+    def read(lines: list[str]) -> object:
+        return list(json_payloads(lines, unquoted=True))
+
+    scaling_check.assert_scales_linearly(lambda n: ['{"a":' * n], read, 2_000)
 
 
 @pytest.mark.parametrize("ignore", ["", "*~\n"])
