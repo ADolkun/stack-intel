@@ -13133,18 +13133,19 @@ class RoutesAnalyzer {
     if (!(await this.writtenRead(access, decls[0]))) return tie;
     const values = tie === "other" && this.memberValues.get(access.name.text);
     if (!values) return "untied";
-    return (await this.mayBeGiven(access.name.text, values, fn, depth)) ? "untied" : "other";
+    return (await this.mayBeGiven(access.name.text, values, fn)) ? "untied" : "other";
   }
 
   // Whether one of `values`, assigned to the members called `name`, may be `fn`. Asked once for each name: what is
-  // assigned may lead back to the same members, and a name still being asked counts as one that may.
-  async mayBeGiven(name, values, fn, depth) {
+  // assigned may lead back to the same members, and a name still being asked counts as one that may. The values start at
+  // one depth, so that the answer kept for a name does not depend on who asked first.
+  async mayBeGiven(name, values, fn) {
     let names = this.givenMembers.get(fn);
     if (!names) this.givenMembers.set(fn, (names = new Map()));
     if (names.has(name)) return names.get(name);
     names.set(name, true);
     for (const value of values) {
-      if (this.ts.isPropertyAccessExpression(unwrap(this.ts, value)) || (await this.tieExpr(value, fn, depth + 1)) !== "other") return true;
+      if (this.ts.isPropertyAccessExpression(unwrap(this.ts, value)) || (await this.tieExpr(value, fn, 1)) !== "other") return true;
     }
     names.set(name, false);
     return false;

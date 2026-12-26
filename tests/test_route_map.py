@@ -15704,6 +15704,18 @@ _PROVEN_OR_KEPT: dict[str, tuple[str, list[tuple[str, str]], list[int]]] = {
         _gets("/a"),
         list(range(10, 130, 6)),
     ),
+    "a-member-first-asked-at-the-depth-limit": (
+        (
+            "function Item({ url }: { url: string }) { apiFetch(url); return null; }\n"
+            "function Row() { return null; }\nfunction Menu() { return null; }\nfunction List() { return null; }\n"
+            "const V: any = {};\nexport const t = { view: Item };\nMenu.Item = wrap(Item);\nList.Item = Row;\n"
+            "const k0 = Menu.Item;\nconst k1 = k0;\nV.view = k1;\n"
+            'export const A = () => <>\n<V.view url="/v" />\n<Item url="/b" />\n<Menu.Item url="/a" />\n'
+            '<List.Item url="/l" />\n</>;\n'
+        ),
+        _gets("/b"),
+        [14, 16, 17],
+    ),
     "a-member-named-as-an-unrelated-component": (
         (
             "function MenuItem() { return null; }\nfunction Item({ url }: { url: string }) { apiFetch(url); return null; }\n"
