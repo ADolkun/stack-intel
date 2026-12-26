@@ -324,7 +324,50 @@ def test_a_new_name_a_doc_already_held_is_listed_as_added(repo: Path, run: Run) 
     _commit(repo, "ahead of the code")
     _put(repo, "backend/svc/models.py", MODELS + "\n\ndef render_list():\n    return 1\n")
     _, out, _ = run()
-    assert [line for line in _lines(out) if "signature changed" in line] == []
+    assert _lines(out) == ["docs/other.md:3: changed: `render_list()` (added in backend/svc/models.py:18)"]
+
+
+def test_a_mention_moved_to_a_new_doc_is_listed_when_what_it_names_changed(repo: Path, run: Run) -> None:
+    moved = "Call `render_page()` with a.\n"
+    _put(repo, "docs/other.md", "# Other\n\n" + moved)
+    _commit(repo, "a sentence")
+    _put(repo, "docs/other.md", "# Other\n")
+    _put(repo, "docs/new.md", "# New\n\n" + moved)
+    _git(repo, "add", "-A")
+    _put(repo, "backend/svc/models.py", MODELS.replace("def render_page():", "def render_page(force=False):"))
+    _, out, _ = run()
+    assert [line for line in _lines(out) if line.startswith("docs/new.md:")] == [
+        "docs/new.md:3: changed: `render_page()` (signature changed in backend/svc/models.py:14)"
+    ]
+
+
+LIST_ROUTE = """
+
+@app.get("/api/reports")
+def reports():
+    return []
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "listed"),
+    [
+        ('"/api/reports"', '"/api/reports/all"', True),
+        ('"/api/reports"', '"/api/reports/{day}"', True),
+        ("def reports():", "def list_reports():", False),
+    ],
+    ids=["moved deeper", "given a parameter", "handler renamed"],
+)
+def test_a_route_mention_is_listed_when_the_route_it_named_changed(
+    repo: Path, run: Run, old: str, new: str, *, listed: bool
+) -> None:
+    _put(repo, "backend/svc/main.py", MAIN + LIST_ROUTE)
+    _put(repo, "docs/api.md", "# API\n\nThe list is at `/api/reports`.\n")
+    _commit(repo, "a list")
+    _put(repo, "backend/svc/main.py", MAIN + LIST_ROUTE.replace(old, new))
+    _, out, _ = run()
+    lines = _lines(out)
+    assert [line.split(" (")[0] for line in lines] == (["docs/api.md:3: changed: /api/reports"] if listed else []), out
 
 
 @pytest.mark.parametrize(

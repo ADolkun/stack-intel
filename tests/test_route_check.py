@@ -536,6 +536,15 @@ def test_a_check_that_lost_nothing_says_what_it_compared(repo: Path, capsys: pyt
     assert out.rstrip().endswith("none lost")
 
 
+def test_an_accepted_call_is_not_counted_as_kept(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ignore = '\n[[route_check.ignore]]\nmethod = "GET"\npath = "/api/items/{id}"\nreason = "gone on purpose"\n'
+    _put(repo, ".stack-intel/config.toml", CONFIG + ignore)
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    code, out = _check(repo, capsys)
+    assert code == 0
+    assert "none newly lost (1 call without a route not counted" in out
+
+
 def test_pushed_compares_with_the_remote_s_default_branch(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -733,6 +742,9 @@ def test_pushed_leaves_out_what_a_merged_branch_already_broke(
     _git(repo, "checkout", "-q", "topic")
     _git(repo, "merge", "-q", "--no-edit", "theirs")
     assert _calls(repo, capsys, "--pushed") == (0, [])
+    code, out = _check(repo, capsys, "--pushed")
+    assert (code, "none lost" in out) == (0, False), out
+    assert "none newly lost (" in out
     _edit(repo, ITEMS_FILE, '@router.post("/items")', '@router.put("/items")')
     _commit(repo, "broken here")
     assert _calls(repo, capsys, "--pushed") == (1, [LOST_CREATE])
