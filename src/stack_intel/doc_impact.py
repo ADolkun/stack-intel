@@ -515,7 +515,7 @@ class _Analysis:
             found = self.base_routes if handlers else None
             self._unnamed = [
                 (method, path)
-                for method, path, file, handler in (found.routes if found is not None else ())
+                for method, path, file, handler in (found.served if found is not None else ())
                 if (file, handler) in handlers
             ]
         return self._unnamed
@@ -1406,7 +1406,7 @@ class _Classifier:
             prefixes = self.result.report.config.route_prefixes
             rows = (
                 (method, backend_route_segments(path), path, file, handler)
-                for method, path, file, handler in (found.routes if found is not None else ())
+                for method, path, file, handler in (found.served if found is not None else ())
             )
             self._routes = tuple(row for row in rows if not is_root_catch_all(row[1], prefixes))
         return self._routes

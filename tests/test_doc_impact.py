@@ -1756,12 +1756,23 @@ def test_the_routes_of_one_base_are_built_once_and_of_other_inputs_again(repo: P
     [
         [],
         {"routes": []},
-        {"routes": [["GET", "/a", "a.py"]], "gaps": []},
-        {"routes": [["GET", "/a", "a.py", 1]], "gaps": []},
-        {"routes": [], "gaps": [["kind", None, "message"]]},
-        {"routes": [], "gaps": [["kind", 1, "message", ""]]},
+        {"routes": [], "gaps": []},
+        {"routes": [["GET", "/a", "a.py"]], "gaps": [], "others": []},
+        {"routes": [["GET", "/a", "a.py", 1]], "gaps": [], "others": []},
+        {"routes": [], "gaps": [], "others": [["GET"]]},
+        {"routes": [], "gaps": [["kind", None, "message"]], "others": []},
+        {"routes": [], "gaps": [["kind", 1, "message", ""]], "others": []},
     ],
-    ids=["no table", "no gaps", "a short route", "a number in a route", "a short gap", "a number in a gap"],
+    ids=[
+        "no table",
+        "no gaps",
+        "no second app",
+        "a short route",
+        "a number in a route",
+        "a short second-app route",
+        "a short gap",
+        "a number in a gap",
+    ],
 )
 def test_a_stored_row_of_another_shape_is_not_taken_for_the_routes_of_a_base(repo: Path, value: object) -> None:
     backend = BackendConfig("backend", "svc", "svc.main:app", None, None)
@@ -2634,3 +2645,16 @@ def test_a_new_definition_of_a_name_that_already_resolved_is_not_listed(
     _, out, _ = run()
     found = [line.partition("docs/refs.md:")[2].split(": ")[0] for line in _lines(out) if "docs/refs.md:" in line]
     assert found == listed, out
+
+
+def test_a_route_a_second_app_no_longer_serves_is_broken(repo: Path, run: Run) -> None:
+    served = (
+        'from fastapi import FastAPI\n\nadmin = FastAPI()\n\n\n@admin.get("/admin/users")\ndef users():\n    pass\n'
+    )
+    _put(repo, "backend/svc/admin.py", served)
+    _put(repo, "docs/admin.md", "# Admin\n\nList with `GET /admin/users`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/admin.py", served.replace("/admin/users", "/admin/people"))
+    code, out, err = run("--base", "HEAD")
+    assert code == 0, err
+    assert [line for line in _lines(out) if "docs/admin.md" in line and "broken" in line], out

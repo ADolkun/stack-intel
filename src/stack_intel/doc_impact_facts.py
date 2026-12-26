@@ -29,6 +29,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from stack_intel import git_history, route_judgement
+from stack_intel.backend_model import other_apps
 from stack_intel.code_paths import (
     PY_SUFFIXES,
     TS_SUFFIXES,
@@ -926,10 +927,17 @@ class BaseBuildError(Exception):
 
 
 class BaseRoutes(NamedTuple):
-    """``routes`` as ``(method, path, file, handler)``; ``gaps`` as ``route_judgement.gap_identity`` names them."""
+    """``routes``, and ``others`` of a second FastAPI app, as ``(method, path, file, handler)``; ``gaps`` as
+    ``route_judgement.gap_identity`` names them.
+    """
 
     routes: tuple[tuple[str, str, str, str], ...]
     gaps: frozenset[tuple[object, ...]]
+    others: tuple[tuple[str, str, str, str], ...] = ()
+
+    @property
+    def served(self) -> tuple[tuple[str, str, str, str], ...]:
+        return (*self.routes, *self.others)
 
 
 # The fact store's name for a `BaseRoutes`, kept under `_base_key`.
@@ -949,16 +957,21 @@ def _stored_base_routes(value: object) -> BaseRoutes | None:
     """``value`` when it has the shape of a stored `BaseRoutes`, else None."""
     if not isinstance(value, dict):
         return None
-    routes, gaps = value.get("routes"), value.get("gaps")
-    if not isinstance(routes, list) or not isinstance(gaps, list):
+    routes, gaps, others = value.get("routes"), value.get("gaps"), value.get("others")
+    if not isinstance(routes, list) or not isinstance(gaps, list) or not isinstance(others, list):
         return None
-    if not all(isinstance(row, list) and len(row) == 4 and all(isinstance(v, str) for v in row) for row in routes):
+    rows = [*routes, *others]
+    if not all(isinstance(row, list) and len(row) == 4 and all(isinstance(v, str) for v in row) for row in rows):
         return None
     if not all(
         isinstance(gap, list) and len(gap) == 4 and all(v is None or isinstance(v, str) for v in gap) for gap in gaps
     ):
         return None
-    return BaseRoutes(tuple((m, p, f, h) for m, p, f, h in routes), frozenset(tuple(gap) for gap in gaps))
+    return BaseRoutes(
+        tuple((m, p, f, h) for m, p, f, h in routes),
+        frozenset(tuple(gap) for gap in gaps),
+        tuple((m, p, f, h) for m, p, f, h in others),
+    )
 
 
 def base_routes(
@@ -1013,7 +1026,13 @@ def base_routes(
             route_judgement.gap_identity(root, problem.as_limitation())
             for problem in (*model.diagnostics, *model.limitations)
         )
-    found = BaseRoutes(tuple((route.method, route.path, route.file, route.handler) for route in model.routes), gaps)
+    apps = other_apps((node.id, node.kind, node.served) for node in model.routers)
+    found = BaseRoutes(
+        tuple((route.method, route.path, route.file, route.handler) for route in model.routes),
+        gaps,
+        tuple((r.method, r.path, r.file, r.handler) for r in model.unmounted_routes if r.chain[0] in apps),
+    )
     if not model.diagnostics:
-        store.put(_BASE_ROUTES, key, {"routes": [list(row) for row in found.routes], "gaps": [list(g) for g in gaps]})
+        rows = {"routes": [list(row) for row in found.routes], "others": [list(row) for row in found.others]}
+        store.put(_BASE_ROUTES, key, {**rows, "gaps": [list(g) for g in gaps]})
     return found

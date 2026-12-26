@@ -116,6 +116,7 @@ class RouteRow:
     segments: tuple[str, ...] = ()
     library: str = ""  # where installed code defines the handler; ``file``/``line`` are then the include that mounts it
     handler_id: str = ""  # ``module:qualname``; ``handler`` is the short name
+    other_app: bool = False  # served by a FastAPI app beside the configured one
 
     @property
     def display(self) -> str:
@@ -273,6 +274,7 @@ def route_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[RouteRow, ...]:
             segments=backend_route_segments(str(row["path"])),
             library=library_text(row["library"]) if row.get("library") else "",
             handler_id=str(row.get("handler_id", "")),
+            other_app=bool(row.get("other_app")),
         )
         for row in rows
     )
