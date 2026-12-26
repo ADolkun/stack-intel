@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import os
 import posixpath
 import typing
 from collections.abc import Callable, Mapping
@@ -27,6 +26,7 @@ import annotated_types
 
 from stack_intel import (
     analysis_runtime,
+    code_paths,
     doc_presenters,
     doc_queries,
     doc_rules,
@@ -264,14 +264,10 @@ def _repo_path(argument: str, value: str) -> tuple[str | None, presenters.Body |
         return invalid("must not contain a NUL byte")
     text = value.strip()
     if Path(text).is_absolute():
-        repo_root = current_runtime().repo_root
-        normalized = os.path.normpath(text)
-        for root in dict.fromkeys((str(repo_root), str(repo_root.resolve()))):
-            if normalized == root or normalized.startswith(root.rstrip(os.sep) + os.sep):
-                text = Path(os.path.relpath(normalized, root)).as_posix()
-                break
-        else:
+        inside = code_paths.path_in(current_runtime().repo_root, text)
+        if inside is None:
             return invalid("is outside the repository; give a repository-relative path")
+        text = inside
     rel = doc_rules.normalize_repo_path(text)
     if rel is None:
         if posixpath.normpath(text) == ".":
