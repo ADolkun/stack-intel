@@ -20,6 +20,15 @@ VARIANTS = {
     "test-node24": ("suite-node24", "test (ubuntu-latest, Node 24)"),
     "test-bun": ("suite-bun", "test (ubuntu-latest, Bun 1.4.5 without Node)"),
 }
+# Every check the main ruleset requires.
+REQUIRED = {
+    "lint",
+    "test (ubuntu-latest)",
+    "test (macos-latest)",
+    "wheel (ubuntu-latest)",
+    "wheel (macos-latest)",
+    *(required for _, required in VARIANTS.values()),
+}
 OWN = {"author": "Owner", "head_repo": "Owner/repo", "head_ref": "fix/one", "labels": list[str]()}
 
 
@@ -89,9 +98,14 @@ def test_a_gate_of_a_variant_left_out_does_not_report_the_required_check(gate: s
     name = re.fullmatch(r"\$\{\{ (.+) && '([^']+)' \|\| '([^']+)' \}\}", job["name"])
     assert name, job["name"]
     assert (name[1], name[2]) == (ran, required)
-    assert name[3] not in {other for _, other in VARIANTS.values()}
+    assert name[3] not in REQUIRED
 
 
-def test_adding_the_label_starts_a_run() -> None:
+def test_adding_the_label_starts_a_run_that_cancels_none() -> None:
     # `on` is YAML 1.1's true.
     assert set(WORKFLOW[True]["pull_request"]["types"]) == {"opened", "synchronize", "reopened", "labeled"}
+    assert WORKFLOW["concurrency"]["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}"
+    )
+    updates = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))["updates"]
+    assert [update["labels"] for update in updates] == [[]] * len(updates)
