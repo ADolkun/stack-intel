@@ -214,7 +214,7 @@ RemovedReader = Callable[[], "PathHistory | None"]
 
 
 class PathHistory:
-    """The file paths commits reachable from HEAD deleted (``git_history.removed_paths``), sorted, so a
+    """The file paths deleted by commits reachable from HEAD or not yet committed, sorted, so a
     path, a directory, a path's tail or a glob is looked up without another git call.
     """
 
