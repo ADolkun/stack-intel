@@ -4835,6 +4835,13 @@ METHOD_SENDS = {
         _SENT,
     ),
     "a-member-of-an-injected-object-handed-both": ("", "return window.http.fetch(url, init);", _SENT),
+    "a-beacon": ("", "navigator.sendBeacon(url);", _CHANGED),
+    "an-object-written-for-a-package": (
+        "import sdk from 'sdk';",
+        "return sdk.request(url, { method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-body-alone-handed-to-a-package": ("import sdk from 'sdk';", "return sdk.put(url, init.body);", _CHANGED),
 }
 
 
@@ -4874,6 +4881,8 @@ NO_INIT_PARAMETER = {
     "the-configured-method": ("return fetch(url, { method: 'PUT' });", "PUT", "PUT"),
     "no-init": ("return fetch(url);", "GET", "GET"),
     "a-helper-that-sets-one": ("return put(url);", "GET", "UNKNOWN"),
+    "a-request-not-found": ("return window.sdk.send(url, window.body);", "GET", "UNKNOWN"),
+    "a-request-not-found-with-a-configured-method": ("return window.sdk.send(url, window.body);", "PUT", "PUT"),
 }
 
 
