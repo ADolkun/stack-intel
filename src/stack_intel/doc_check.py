@@ -57,10 +57,13 @@ from typing import TYPE_CHECKING, TextIO, cast
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, problems, repo_files, timings
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured
+from stack_intel.doc_rules import matches_any
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
+    from stack_intel.config import Config
+    from stack_intel.doc_refs import DocReport
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -211,6 +214,36 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
     )
 
 
+def empty_scope(runtime: AnalysisRuntime, config: Config, report: DocReport) -> tuple[str, str] | None:
+    """What is wrong and the fix, when ``[docs] scope`` names files and matches none."""
+    scope = () if config.docs is None else config.docs.scope
+    # The report also lists the agent files, which are checked whatever the scope says.
+    if not scope or any(matches_any(doc, scope) for doc in report.docs):
+        return None
+    fix = "correct [docs] scope"
+    if runtime.analyzers.list_repo_files(runtime.repo_root).uninitialized_submodules:
+        fix += ", or check the submodules out (git submodule update --init --recursive)"
+    # Without agent files there is nothing left to check once the scope is gone.
+    if report.docs:
+        fix += "; to check the agent files alone, remove scope, route_prefixes and [docs.reachability]"
+    return f"[docs] scope matches no file ({', '.join(scope)}), so no doc was checked", fix
+
+
+def _empty_scope_fails(
+    runtime: AnalysisRuntime, report: DocReport, result: doc_queries.DocCheck
+) -> doc_queries.DocCheck:
+    """``result``, incomplete when the scope matches no file; what the agent files were found to say stays."""
+    if (empty := empty_scope(runtime, runtime.config(PROG), report)) is None:
+        return result
+    message, fix = empty
+    diagnostic = problems.diagnostic(
+        "docs_scope_empty", stage="docs check", step="list docs", file=None, message=message, fix=fix
+    )
+    return dataclasses.replace(
+        result, complete=False, diagnostics=[*result.diagnostics, dict(diagnostic.as_diagnostic())]
+    )
+
+
 def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Checked | CannotRun:
     """Run the check and return its result as data, or why it could not run."""
     try:
@@ -251,6 +284,8 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
         result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
         if files is None:
             result = _absent_route_table_fails(runtime, result)
+            if report is not None:
+                result = _empty_scope_fails(runtime, report, result)
         return Checked(result, skipped)
     except analysis_runtime.AnalysisFailed as exc:
         return CannotRun(exc.message)

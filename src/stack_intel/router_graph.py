@@ -4241,7 +4241,7 @@ def _app_routes(
             step="resolve app",
             file=mod.rel if mod else app_module,
             message=f"{app}: could not resolve the app ({reasons})",
-            fix=_factory_fix(app),
+            fix=_factory_fix(app) or "set backend.app to the module:attribute that binds the FastAPI app",
         )
     )
     return routes

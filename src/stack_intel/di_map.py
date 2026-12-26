@@ -451,9 +451,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
             print(problems.incomplete_banner(result["diagnostics"]), file=sys.stderr)
     else:
         print(format_text(result))
-    for diagnostic in result["diagnostics"]:
-        fix = f" Fix: {diagnostic['fix']}" if diagnostic.get("fix") else ""
-        print(printable(f"  [{diagnostic['kind']}] {diagnostic['message']}{fix}"), file=sys.stderr)
+    for row in problems.diagnostic_rows(result["diagnostics"]):
+        print(row, file=sys.stderr)
     if result["diagnostics"]:
         return 2
     return 0
