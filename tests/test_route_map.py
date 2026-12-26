@@ -16637,8 +16637,9 @@ def _use(body: str) -> dict[str, str]:
 
 
 _DOWNLOAD = "function download(url: string) { return apiFetch(url); }\n"
-_DEFAULTED = 'function download(url = "/d") { return apiFetch(url); }\n'
+_DOWNLOAD_DEFAULTED = 'function download(url = "/d") { return apiFetch(url); }\n'
 _ONE_OF_TWO = 'function pathOf(kind: string) { if (kind === "daily") return "/b"; else return "/c"; }\n'
+_CLIENT_DEFAULTED = 'export function apiFetch(path = "/x", init?: RequestInit) { return fetch(path, init); }\n'
 
 # (the files beside the client, the URLs listed): every use of the helper is a call whose URL is read
 _HELPERS_WHOSE_CALLS_ARE_ALL_READ: dict[str, tuple[dict[str, str], list[str]]] = {
@@ -16672,7 +16673,7 @@ _HELPERS_WHOSE_CALLS_ARE_ALL_READ: dict[str, tuple[dict[str, str], list[str]]] =
     ),
     "arguments-written-out-to-a-default": (
         _use(
-            _DEFAULTED + "declare const id: string;\ndeclare const all: boolean;\n"
+            _DOWNLOAD_DEFAULTED + "declare const id: string;\ndeclare const all: boolean;\n"
             'download(); download("/a"); download(`/b/${id}`); download("/c/" + id);\n'
             'download(all ? "/e" : ("/f" as string));'
         ),
@@ -16787,38 +16788,43 @@ _HELPERS_THAT_MAY_SEND_MORE: dict[str, dict[str, str]] = {
     "a-default-and-a-function-that-may-not-return": _called_and(
         'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
         "export const open = (kind: string) => download(pathOf(kind));",
-        _DEFAULTED,
+        _DOWNLOAD_DEFAULTED,
     ),
     "a-default-and-an-optional-object": _called_and(
-        'declare const all: boolean;\nconst o = all ? { p: "/b" } : undefined;\ndownload(o?.p);', _DEFAULTED
+        'declare const all: boolean;\nconst o = all ? { p: "/b" } : undefined;\ndownload(o?.p);', _DOWNLOAD_DEFAULTED
     ),
     "a-default-and-a-bare-return": _called_and(
         'function pathOf(kind: string) { if (kind !== "daily") return; return "/b"; }\n'
         "export const open = (kind: string) => download(pathOf(kind));",
-        _DEFAULTED,
+        _DOWNLOAD_DEFAULTED,
     ),
     "a-default-and-a-switch-with-no-default": _called_and(
         'function pathOf(kind: string) { switch (kind) { case "daily": return "/b"; } }\n'
         "export const open = (kind: string) => download(pathOf(kind));",
-        _DEFAULTED,
+        _DOWNLOAD_DEFAULTED,
     ),
     "a-default-and-a-method-that-may-not-return": _called_and(
         'const paths = { of(kind: string) { if (kind === "daily") return "/b"; } };\n'
         "export const open = (kind: string) => download(paths.of(kind));",
-        _DEFAULTED,
+        _DOWNLOAD_DEFAULTED,
     ),
     "a-default-and-a-result-held-in-a-const": _called_and(
         'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
         "export const open = (kind: string) => { const path = pathOf(kind); return download(path); };",
-        _DEFAULTED,
+        _DOWNLOAD_DEFAULTED,
     ),
     "a-default-and-a-choice-of-which-one-side-may-be-nothing": _called_and(
         'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
         'export const open = (kind: string) => download(kind ? "/c" : pathOf(kind));',
-        _DEFAULTED,
+        _DOWNLOAD_DEFAULTED,
     ),
+    "a-default-of-the-clients-own": _called_and(
+        'function pathOf(kind: string) { if (kind === "daily") return "/b"; }\n'
+        "export const open = (kind: string) => download(pathOf(kind));"
+    )
+    | {"lib/api.ts": _CLIENT_DEFAULTED},
     "a-default-and-a-function-that-always-returns": _called_and(
-        _ONE_OF_TWO + "export const open = (kind: string) => download(pathOf(kind));", _DEFAULTED
+        _ONE_OF_TWO + "export const open = (kind: string) => download(pathOf(kind));", _DOWNLOAD_DEFAULTED
     ),
     "a-member-of-a-parameter": _use(
         'function download(o: { url: string }) { return apiFetch(o.url); }\ndownload({ url: "/a" });'

@@ -12719,6 +12719,9 @@ class RoutesAnalyzer {
     const unreadable = (label, where, node, why) => {
       this.addLimitation("unresolved_prop_value", where, node, `${name}: \`${label}\` feeds a URL but ${why}`);
     };
+    // What the helper passes the URL to may have a default of its own for it.
+    const sentTo = helper ? await this.helperNamed(asked.at) : null;
+    const sentAs = sentTo?.parameters[asked.at.arguments.findIndex((each) => unwrap(ts, each) === unwrap(ts, asked.url))];
     for (const site of await this.sitesOf(fn, key)) {
       if (site.src.isTest && !src.isTest) continue;
       // A configured client's call is listed where it is written, under whatever name it has there.
@@ -12758,7 +12761,7 @@ class RoutesAnalyzer {
       }
       if (options.every((each) => each.length === 0)) continue;
       // The default stands in for `undefined`, and what is read of an argument may leave that out.
-      const passed = helper && wanted[0].param.initializer && site.node.arguments[wanted[0].index];
+      const passed = helper && (wanted[0].param.initializer || sentAs?.initializer) && site.node.arguments[wanted[0].index];
       if (!passed || isNeverUndefined(ts, passed)) listed.add(site.node);
       // Which value of one goes with which of another is not known.
       if (options.filter((each) => each.length > 1).length > 1) {
