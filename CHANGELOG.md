@@ -55,6 +55,12 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - **A check can now fail where it passed.** A rename or deletion that is not committed yet counts as history, so a sentence cue no longer hides the old path from `doc-check` and `doc-impact` until the commit ([#328](https://github.com/ADolkun/stack-intel/issues/328)).
 - **A check can now fail where it passed.** Where the checked root is a subfolder of the git repository, deleted paths are now read relative to that folder, so its own committed renames count as history, and a file the parent folder deleted no longer does.
 - **A check can now fail where it passed.** In a skill file, a `~/` path that `[docs.home_paths]` maps to a file the repository no longer has, but once had, is reported instead of being `not_checked` as another project's ([#327](https://github.com/ADolkun/stack-intel/issues/327)).
+- **A check can now fail where it passed.** A code span whose file moved into a subfolder (`rules/x.md` to `agent/rules/x.md`) no longer passes by matching the end of the new path, when the doc naming it has not changed since before the move and no other file ends that way ([#329](https://github.com/ADolkun/stack-intel/issues/329)).
+- `init` no longer leaves `[backend]` out because an image has a `RUN`, `ENV` or `ARG` it cannot read, when a server
+  command of that image names the app's module and no other file in the repository can be that module (#347). Every
+  other check on the image still has to pass, and it has to install the project in a step `init` can read.
+- `init` no longer adds its routing block beside a `Which tool answers what` section an instruction file writes
+  itself; it says where the section is and how to hand it over (#349).
 
 ## 0.3.0rc11 - 2026-12-25
 
