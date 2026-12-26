@@ -33,6 +33,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- `doc-impact` and the hooks check an edit of the file a doc is read from: the target of a symlinked doc and an `@` imported file outside the doc scope. `--fail-on-broken` can now fail where it passed, on what `doc-check` already reported ([#605](https://github.com/ADolkun/stack-intel/issues/605)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

@@ -1890,3 +1890,20 @@ def test_a_doc_edit_is_silent_when_what_a_changed_line_reads_fails(
     analysis_fails(part)
     assert edit(repo, "docs/api.md") is None
     assert stop(repo) is None
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("event", ["post-edit through the link", "post-edit of the target", "stop"])
+def test_an_edit_of_the_file_a_linked_doc_points_at_is_checked(repo: Path, event: str) -> None:
+    _put(repo, "notes/real.md", "Nothing yet.\n")
+    (repo / "docs/link.md").symlink_to("../notes/real.md")
+    _commit(repo, "link")
+    start(repo)
+    _put(repo, "notes/real.md", "See [the guide](gone.md).\n")
+
+    if event == "stop":
+        out = stop(repo)
+    else:
+        out = edit(repo, "docs/link.md" if event == "post-edit through the link" else "notes/real.md")
+
+    assert "docs/link.md:1" in json.dumps(out), out

@@ -3725,3 +3725,29 @@ def test_a_tracked_file_deleted_from_an_ignored_directory_is_listed_and_never_fa
     found = [(impact.doc, impact.text, impact.cls, impact.cause) for impact in report.impacts]
     assert found == ([] if cause is None else [("docs/gen.md", "gen/table.py", "changed", cause)])
     assert doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True).impacts == ()
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("args", [(), ("--base", "HEAD")], ids=["default", "base"])
+def test_an_edit_of_the_file_a_linked_doc_points_at_is_an_edit_of_the_doc(
+    repo: Path, run: Run, args: tuple[str, ...]
+) -> None:
+    _put(repo, "notes/real.md", "Nothing yet.\n")
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs/link.md").symlink_to("../notes/real.md")
+    _commit(repo)
+    _put(repo, "notes/real.md", "See [the guide](gone.md).\n")
+    lines = _lines(run(*args)[1])
+    assert any(line.startswith("docs/link.md:1: broken: ") for line in lines), lines
+
+
+@pytest.mark.parametrize(("imported", "reported"), [(True, True), (False, False)], ids=["imported", "named by nothing"])
+def test_an_edit_of_an_imported_file_is_an_edit_of_a_doc(
+    repo: Path, run: Run, *, imported: bool, reported: bool
+) -> None:
+    _put(repo, "CLAUDE.md", "@notes/real.md\n" if imported else "Notes are in the notes folder.\n")
+    _put(repo, "notes/real.md", "Nothing yet.\n")
+    _commit(repo)
+    _put(repo, "notes/real.md", "See [the guide](gone.md).\n")
+    lines = _lines(run()[1])
+    assert any(line.startswith("notes/real.md:1: broken: ") for line in lines) is reported, lines

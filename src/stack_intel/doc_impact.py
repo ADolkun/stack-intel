@@ -44,7 +44,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
 
 from stack_intel import git_history, problems, route_judgement
@@ -76,6 +76,7 @@ MAX_LINES = 20
 _MAX_TERMS = 300
 _GREP_CHUNK = 100
 _PATH_CHUNK = 500
+_READ_SUFFIXES = frozenset({"", ".md", ".mdc", ".mdx", ".markdown", ".txt"})
 _MIN_SEGMENT = 3
 
 AGENT_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md"})
@@ -251,6 +252,55 @@ class Relevance:
         )
 
 
+def _searched_docs(repo_root: Path, config: Config, relevance: Relevance) -> dict[str, dict[str, list[str]]]:
+    """The docs ``doc-check`` reads, as ``{repository: {file to grep: the docs it holds}}``, the repository
+    being ``""`` or a submodule's directory: ``git grep`` reads a symlink's target path, not what it
+    points at, and stops at a submodule, so each file is searched where it is.
+    """
+    from stack_intel.agent_files import instruction_scope
+    from stack_intel.config import AgentsConfig
+    from stack_intel.repo_files import list_repo_files
+
+    listed = list_repo_files(repo_root)
+    imported = instruction_scope(repo_root, listed, config.agents or AgentsConfig())
+    docs = {path for path in listed.files if relevance.is_doc(path)}.union(imported)
+    root = Path(os.path.realpath(repo_root))
+
+    @functools.cache
+    def repository(directory: str) -> str:
+        if not directory or (root / directory / ".git").exists():
+            return directory
+        return repository(posixpath.dirname(directory))
+
+    searched: dict[str, dict[str, list[str]]] = {}
+    for doc in sorted(docs):
+        path = doc
+        if doc in listed.symlinks:
+            path = os.path.relpath(os.path.realpath(root / doc), root)
+            # A dangling link, or one that leaves the repository, is read as an absent doc.
+            if path.startswith("..") or not (root / path).is_file():
+                continue
+        owner = repository(posixpath.dirname(path))
+        inner = path.removeprefix(f"{owner}/") if owner else path
+        searched.setdefault(owner, {}).setdefault(inner, []).append(doc)
+    return searched
+
+
+def read_through(repo_root: Path, config: Config, relevance: Relevance, paths: Iterable[str]) -> dict[str, list[str]]:
+    """``{file: docs read from it}`` for the files that are no doc by name, a symlink's target or an ``@``
+    import. Empty, and nothing listed, unless one of ``paths`` may be such a file. Raises ``RepoFilesError``.
+    """
+    if all(relevance.is_doc(path) or PurePosixPath(path).suffix.lower() not in _READ_SUFFIXES for path in paths):
+        return {}
+    out: dict[str, list[str]] = {}
+    for owner, files in _searched_docs(repo_root, config, relevance).items():
+        for inner, docs in files.items():
+            path = f"{owner}/{inner}" if owner else inner
+            if not relevance.is_doc(path):
+                out[path] = docs
+    return out
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument(
@@ -294,7 +344,13 @@ def unstaged_changes(repo_root: Path, config: Config) -> bool:
     """
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
-    return any(relevance.relevant(change) for change in changes or ())
+    from stack_intel.repo_files import RepoFilesError
+
+    try:
+        read = read_through(repo_root, config, relevance, (change.path for change in changes or ()))
+    except RepoFilesError:
+        return True
+    return any(relevance.relevant(change) or change.path in read for change in changes or ())
 
 
 def _base_routes_unavailable(why: str) -> dict[str, Any]:
@@ -393,12 +449,30 @@ def analyze(
         return ImpactReport(kind, scope.base, limitations=(_note("history_unavailable", message),))
     listed = git_history.flag_chance_renames(repo_root, scope, listed)
     relevance = Relevance(config)
-    relevant = [change for change in listed if relevance.relevant(change)]
+    from stack_intel.repo_files import RepoFilesError
+
+    read: dict[str, list[str]] = {}
+    unlisted: tuple[dict[str, Any], ...] = ()
+    try:
+        read = read_through(repo_root, config, relevance, (change.path for change in listed))
+    except RepoFilesError as exc:
+        unlisted = (_note("analysis_unavailable", str(exc)),)
+    relevant = [change for change in listed if relevance.relevant(change) or change.path in read]
     if not relevant:
-        return ImpactReport(kind, scope.base)
-    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only=broken_only, focused=focus).run(
-        kind
+        return ImpactReport(kind, scope.base, limitations=unlisted)
+    analysis = _Analysis(
+        repo_root,
+        config,
+        scope,
+        head,
+        relevance,
+        relevant,
+        broken_only=broken_only,
+        focused=focus,
+        read_through=read,
     )
+    analysis.limitations.extend(unlisted)
+    report = analysis.run(kind)
     skipped = sum(1 for change in listed if change.unpaired)
     if not skipped:
         return report
@@ -520,6 +594,7 @@ class _Analysis:
         *,
         broken_only: bool = False,
         focused: bool = False,
+        read_through: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         self.repo_root = repo_root
         self.config = config
@@ -529,6 +604,7 @@ class _Analysis:
         self.changes = changes
         self.broken_only = broken_only
         self.focused = focused
+        self.read_through = read_through or {}
         self.limitations: list[dict[str, Any]] = []
         self._unnamed: list[tuple[str, str]] | None = None
 
@@ -568,14 +644,24 @@ class _Analysis:
 
         changes = self.changes
         base = self.scope.base or ""
-        docs = [c for c in changes if c.status != "D" and self.relevance.is_doc(c.path)]
+        written = [
+            c for c in changes if c.status != "D" and (self.relevance.is_doc(c.path) or c.path in self.read_through)
+        ]
         source = [
             c
             for c in changes
             if any(self.relevance.is_code(p) or is_definition_file(p) for p in c.paths)
             or any(touches_cargo_or_go(p) for p in c.paths)
         ]
-        lines = git_history.changed_lines(self.repo_root, self.scope, [*docs, *source])
+        lines = git_history.changed_lines(self.repo_root, self.scope, [*written, *source])
+        docs: list[FileChange] = []
+        for change in written:
+            if (read_as := self.read_through.get(change.path)) is None:
+                docs.append(change)
+                continue
+            for doc in read_as:
+                docs.append(change._replace(path=doc, old_path=None))
+                lines[doc] = lines.get(change.path, ())
         delta = code_delta(self.repo_root, self.config, source, base, self.head.facts_cache)
         self.limitations.extend(delta.limitations)
         changed = [d for defs in delta.head.values() for d in defs if _intersects(d.header, lines.get(d.file, ()))]
@@ -602,39 +688,6 @@ class _Analysis:
         if source or any(change.status in ("D", "R") for change in self.changes):
             return None
         return {change.path: lines.get(change.path, ()) for change in docs}
-
-    def _scope_docs(self) -> dict[str, dict[str, list[str]]]:
-        """The docs ``doc-check`` reads, as ``{repository: {file to grep: the docs it holds}}``, the repository
-        being ``""`` or a submodule's directory: ``git grep`` reads a symlink's target path, not what it
-        points at, and stops at a submodule, so each file is searched where it is.
-        """
-        from stack_intel.agent_files import instruction_scope
-        from stack_intel.config import AgentsConfig
-        from stack_intel.repo_files import list_repo_files
-
-        listed = list_repo_files(self.repo_root)
-        imported = instruction_scope(self.repo_root, listed, self.config.agents or AgentsConfig())
-        docs = {path for path in listed.files if self.relevance.is_doc(path)}.union(imported)
-        root = Path(os.path.realpath(self.repo_root))
-
-        @functools.cache
-        def repository(directory: str) -> str:
-            if not directory or (root / directory / ".git").exists():
-                return directory
-            return repository(posixpath.dirname(directory))
-
-        searched: dict[str, dict[str, list[str]]] = {}
-        for doc in sorted(docs):
-            path = doc
-            if doc in listed.symlinks:
-                path = os.path.relpath(os.path.realpath(root / doc), root)
-                # A dangling link, or one that leaves the repository, is read as an absent doc.
-                if path.startswith("..") or not (root / path).is_file():
-                    continue
-            owner = repository(posixpath.dirname(path))
-            inner = path.removeprefix(f"{owner}/") if owner else path
-            searched.setdefault(owner, {}).setdefault(inner, []).append(doc)
-        return searched
 
     def _terms(
         self, delta: CodeDelta, changed: Iterable[Definition], changes: Iterable[FileChange]
@@ -689,7 +742,7 @@ class _Analysis:
         from stack_intel.repo_files import RepoFilesError
 
         try:
-            searched = self._scope_docs()
+            searched = _searched_docs(self.repo_root, self.config, self.relevance)
         except RepoFilesError as exc:
             self.limitations.append(_note("analysis_unavailable", str(exc)))
             return []
@@ -1167,7 +1220,9 @@ class _Classifier:
             paths = git_history.tree_files(repo_root, base)
             if paths is None:
                 return None
-        docs = sorted(path for path in paths if self.analysis.relevance.is_doc(path))
+        docs = sorted(
+            path for path in paths if self.analysis.relevance.is_doc(path) or path in self.analysis.read_through
+        )
         contents = git_history.blob_contents(repo_root, base, docs)
         if len(contents) != len(docs):
             return None

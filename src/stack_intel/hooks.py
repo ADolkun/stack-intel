@@ -768,17 +768,19 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
     from stack_intel.doc_impact import Relevance
 
     relevance = Relevance(config)
+    paths = sorted(paths)
+    read = _read_by_docs(root, config, paths)
     staged: list[str] = []
     past: set[str] = set()
     other: set[str] = set()
     count = size = 0
-    for path in sorted(paths):
+    for path in paths:
         try:
             st = (root / path).lstat()
         except OSError:
             staged.append(path)
             continue
-        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path)):
+        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path) or path in read):
             other.add(path)
         elif count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
             past.add(path)
@@ -787,6 +789,17 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
             size += st.st_size
             staged.append(path)
     return staged, past, other
+
+
+def _read_by_docs(root: Path, config: Config, paths: Iterable[str]) -> dict[str, list[str]]:
+    """``doc_impact.read_through``, empty when the files cannot be listed: the comparison says that itself."""
+    from stack_intel.doc_impact import Relevance, read_through
+    from stack_intel.repo_files import RepoFilesError
+
+    try:
+        return read_through(root, config, Relevance(config), paths)
+    except RepoFilesError:
+        return {}
 
 
 def _take_start(repo: Repo, config: Config) -> Start | None:
@@ -1048,7 +1061,12 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     if rel is None:
         return None
     relevance = Relevance(config)
-    if not (relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)):
+    if not (
+        relevance.is_doc(rel)
+        or relevance.is_code(rel)
+        or is_definition_file(rel)
+        or _read_by_docs(session.root, config, (rel,))
+    ):
         if session.read_start() is None:
             session.never_started()
             session.record_start(config, replace=False)
@@ -1061,7 +1079,9 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         return None
     with view(session):
         changes = session_changes(session, config, start)
-        edited = [change for change in changes if rel in change.paths]
+        # An edit through a link changes the file it points at.
+        written = {rel, _relative(session.root, session.root, os.path.realpath(session.root / rel)) or rel}
+        edited = [change for change in changes if written.intersection(change.paths)]
         if not edited:
             return None
         report = _analyze(session.root, config, start, edited)
