@@ -327,8 +327,10 @@ _R1_RE = re.compile(rf"(?<![\w/.-])({_METHOD_ALT})[ \t]+((?:\.\.\.|…)?/[^\s`'\
 # (`get /appointments`, an HTTP client call); prose does not, and English
 # words there ("Cloud Trace / Logging") would read as routes.
 _R1_CODE_RE = re.compile(_R1_RE.pattern, re.IGNORECASE)
-_NEXT_METHOD_RE = re.compile(rf"[ \t]+({_METHOD_ALT})(?![\w/])")
-_NEXT_ACRONYM_RE = re.compile(r"[ \t]+[A-Z]{2,}(?![\w/])")
+# Not before a path of its own: `GET / POST /items` lists two routes.
+_NO_PATH_NEXT = r"(?![\w/]|[ \t]+(?:\.\.\.|…)?/\S)"
+_NEXT_METHOD_RE = re.compile(rf"[ \t]+({_METHOD_ALT}){_NO_PATH_NEXT}")
+_NEXT_ACRONYM_RE = re.compile(rf"[ \t]+[A-Z]{{2,}}{_NO_PATH_NEXT}")
 _ROUTE_TEXT_RE = re.compile(r"(?:([A-Za-z]+)\s+)?(/\S*)")
 _CLOSERS = {")": "(", "]": "[", ">": "<", "}": "{"}
 _SENTENCE_END = ".:!?"
@@ -397,7 +399,9 @@ class RouteMention:
 
 
 def _between_names(method: str, text: str, end: int) -> bool:
-    return bool(_NEXT_METHOD_RE.match(text, end) or (method == "WS" and _NEXT_ACRONYM_RE.match(text, end)))
+    return bool(
+        _NEXT_METHOD_RE.match(text, end) or (canonical_method(method) == "WS" and _NEXT_ACRONYM_RE.match(text, end))
+    )
 
 
 def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention]:
