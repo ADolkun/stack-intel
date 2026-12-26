@@ -444,7 +444,15 @@ def source_text(mod: PyModule, node: ast.AST, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+# A statement cannot be written without its keyword, and the walks for these two are much of a warm build.
+_DEL = re.compile(r"\bdel\b")
+_GLOBAL = re.compile(r"\bglobal\b")
+
+
 class ParsedModule(Protocol):
+    @property
+    def text(self) -> str: ...
+
     @property
     def tree(self) -> ast.Module: ...
 
@@ -957,7 +965,7 @@ class ModuleScope:
         """Module names a function or class body rebinds through ``global``."""
         if self._global_names is None:
             names: set[str] = set()
-            for node in ast.walk(self.module.tree):
+            for node in ast.walk(self.module.tree) if _GLOBAL.search(self.module.text) else ():
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     for bound in _global_bindings(node):
                         if isinstance(bound, (ast.Import, ast.ImportFrom)):
@@ -1075,7 +1083,8 @@ class ModuleScope:
         a ``del``, so a binding of one of these names may be gone by the time it is read.
         """
         if self._deleted is None:
-            self._deleted = frozenset(_module_deletes(self.module.tree))
+            found = _module_deletes(self.module.tree) if _DEL.search(self.module.text) else set()
+            self._deleted = frozenset(found)
         return self._deleted
 
     def exports(self) -> tuple[str, ...] | None:
