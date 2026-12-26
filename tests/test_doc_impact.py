@@ -3195,6 +3195,86 @@ def test_a_git_hook_of_a_linked_worktree_reads_a_subfolder(
     assert "app/rules.py was renamed to app/limits.py" in out, out
 
 
+def test_a_superproject_s_own_check_in_its_hook_reads_past_its_submodule(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, "lib.py", "X = 1\n")
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _commit(repo, "a submodule")
+    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    argv = ["doc-impact", "--repo-root", str(repo), "--staged"]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # A plain commit in the main checkout gets the index by a relative path.
+    monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
+    monkeypatch.chdir(repo)
+
+    assert (cli.main(argv), *capsys.readouterr()) == outside
+
+
+def test_a_work_tree_the_hook_names_is_not_a_submodule_s(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, "lib.py", "X = 1\n")
+    # A second file, so the submodule still reads as checked out.
+    _put(library, "keep.py", "Y = 1\n")
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _put(repo, "docs/other.md", "# Other\n\nSee `vendor/lib.py`.\n")
+    _commit(repo, "a submodule")
+    (repo / "vendor" / "lib.py").unlink()
+    argv = ["doc-check", "--repo-root", str(repo)]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # ``git --work-tree=. commit`` exports it to the hook.
+    monkeypatch.setenv("GIT_WORK_TREE", ".")
+    monkeypatch.chdir(repo)
+
+    assert "vendor/lib.py" in outside[1], outside
+    assert (cli.main(argv), *capsys.readouterr()) == outside
+
+
+@pytest.mark.parametrize("index", ["absolute", "relative"])
+@pytest.mark.parametrize("checkout", ["main", "linked"])
+def test_a_superproject_s_hook_checks_its_submodule(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    checkout: str,
+    index: str,
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    _put(library, "app/rules.py", "def helper():\n    return 1\n")
+    _put(library, "docs/a.md", "See `app/rules.py` and `app/gone.py`.\n")
+    _commit(library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _commit(repo, "a submodule")
+    top = repo
+    if checkout == "linked":
+        top = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-q", str(top), "-b", "other")
+        _git(top, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+    argv = ["doc-check", "--repo-root", str(top / "vendor")]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # What git exports to the superproject's pre-commit hook: its index, and in a linked worktree its git directory.
+    git_dir = _git(top, "rev-parse", "--absolute-git-dir")
+    if checkout == "linked":
+        monkeypatch.setenv("GIT_DIR", git_dir)
+    # A linked worktree's index is always given in full; a subfolder is where the relative one misleads.
+    exported = ".git/index" if index == "relative" and checkout == "main" else f"{git_dir}/index"
+    monkeypatch.setenv("GIT_INDEX_FILE", exported)
+    monkeypatch.chdir(top / "docs" if index == "relative" else top)
+
+    inside = (cli.main(argv), *capsys.readouterr())
+
+    assert outside[0] == 1, outside
+    assert inside == outside
+    assert os.environ["GIT_INDEX_FILE"] == exported
+
+
 def test_a_removed_current_folder_is_no_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
