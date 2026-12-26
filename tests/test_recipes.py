@@ -385,6 +385,7 @@ def test_ci_job_names_are_the_required_checks() -> None:
     jobs = _jobs()
     assert set(jobs) == {
         "lint",
+        "linux-proof",
         *SUITES,
         *(gate for gate, _ in SUITES.values()),
         "macos-group",
@@ -408,14 +409,16 @@ def test_a_gate_stands_for_every_shard_of_its_variant(suite: str) -> None:
     sharded, gate = jobs[suite], jobs[SUITES[suite][0]]
 
     assert set(sharded["strategy"]["matrix"]) == {"shard"}, "strategy.job-total must count only the shards"
-    # Only the variants can be left out, and then their gate is too.
-    left_out = "" if suite == "suite" else f" && needs.{suite}.result != 'skipped'"
-    assert sharded.get("if") == (jobs["suite-python315"]["if"] if left_out else None)
+    # A suite that is left out has its gate left out too.
+    assert sharded["needs"] == ["linux-proof"]
+    unproven = "${{ !cancelled() && needs.linux-proof.outputs.proven != 'true'"
+    assert sharded["if"].startswith(unproven)
+    assert sharded["if"] == (f"{unproven} }}}}" if suite == "suite" else jobs["suite-python315"]["if"])
     assert sharded["env"]["SHARD"] == "${{ matrix.shard }}/${{ strategy.job-total }}"
     assert sharded["env"]["SHARD_TIMES"] == "tests/shard_times.json"
     assert sharded["steps"] == jobs["suite"]["steps"]
     assert gate["needs"] == [suite]
-    assert gate["if"] == f"${{{{ !cancelled(){left_out} }}}}"
+    assert gate["if"] == f"${{{{ !cancelled() && needs.{suite}.result != 'skipped' }}}}"
     assert gate["env"] == {
         "RESULT": f"${{{{ needs.{suite}.result }}}}",
         "RECORDS": sharded["env"]["RECORDS"],

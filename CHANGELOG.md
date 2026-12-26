@@ -21,6 +21,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 - A session whose start hook ended at its limit was never checked, and nothing said so. SessionStart records `HEAD` before the changed files, and Stop says once when a session has no start (#447).
 - A PostToolUse or Stop check that ran out of time printed nothing, which read as nothing broke, and Stop did not look at the same changes again. It now says once that it did not finish, with the `doc-impact` command, and the next Stop checks again (#442).
+- A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
 - `runtime-check` on an incomplete static analysis, such as the `unresolved_app` of an app factory (`app = "app.main:create_app()"`), no longer reports every runtime route as `route_missing` and exits 1. It says the check could not run, prints each diagnostic, with its fix when it has one, and exits 2, without importing the app. So it does for any diagnostic, such as a file that does not parse, where it could also exit 1 before ([#272](https://github.com/ADolkun/stack-intel/issues/272)).
@@ -87,6 +88,12 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` no longer asks, as a next step, to choose a frontend it has just said it cannot show is one: a package that names no UI framework ([#375](https://github.com/ADolkun/stack-intel/issues/375)).
 - The config `init` writes no longer keeps a comment saying clients wait for a proven `[backend]`, which stayed false after a candidate was uncommented ([#378](https://github.com/ADolkun/stack-intel/issues/378)).
 - A route in a code span whose sentence says the route is gone ("the old `POST /x` is gone") is no longer a finding, whose fix made the doc false ([#371](https://github.com/ADolkun/stack-intel/issues/371)). No check can now fail where it passed.
+- With git's `color.ui` or `color.grep` set to `always`, `doc-impact` no longer misses every doc that a change touches. A check can now fail where it passed on such a machine.
+- A class of Python's standard library or of the browser (`HTMLParser`, `IntersectionObserver`) that no code of the repository uses is `unresolved`, not `symbol not found` ([#373](https://github.com/ADolkun/stack-intel/issues/373)). No check can now fail where it passed.
+- A class dependency that FastAPI reads from a metaclass's `__call__` or from `__new__` is reported as `unresolved_dependency`. The dependency map lists what `__init__` takes, and said that was complete (#230).
+- A class dependency under a base written with type arguments (`class UserRepo(Repo[int])`) keeps the parameters of that base, and a `NamedTuple` dependency those of its fields. Both lost them and said the map was complete (#414).
+- A dependency or handler that another branch of an `if` defines with other parameters is reported as `unresolved_dependency`, as are a `__new__` behind a shared base and a metaclass `__call__ = …`. All three listed the wrong dependencies, or none, with no limitation (#428, #430).
+- `init` says that the pre-push hook refuses every push, and the CI job fails every pull request, until the findings already there are fixed, where the run leaves such a check, and shows the `[[docs.ignore]]` entry that accepts one on purpose ([#376](https://github.com/ADolkun/stack-intel/issues/376)).
 
 ## 0.3.0rc11 - 2026-12-25
 
