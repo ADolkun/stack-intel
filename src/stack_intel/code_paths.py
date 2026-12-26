@@ -462,6 +462,20 @@ def bytes_digest(data: bytes) -> str:
     return hashlib.sha256(data, usedforsecurity=False).hexdigest()
 
 
+def file_digest(path: Path) -> str | None:
+    try:
+        return bytes_digest(read_file_bytes(path))
+    except OSError:
+        return None
+
+
+def path_stamp(path: Path) -> FileStamp | None:
+    try:
+        return FileStamp.from_stat(path.stat())
+    except OSError:
+        return None
+
+
 def is_racy(stamp: FileStamp, now_ns: int, window_ns: int = RACY_WINDOW_NS) -> bool:
     """True when ``stamp`` is too recent (or in the future) to trust alone.
 

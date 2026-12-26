@@ -16,6 +16,7 @@ Exit codes: 0 complete, 2 incomplete (diagnostics present), 1 refused or failed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import posixpath
 import sys
@@ -25,8 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO, cast
 
+from stack_intel import code_paths, provision, queries, route_matching, route_strings, ts_bridge
 from stack_intel import include_model as include_models
-from stack_intel import provision, queries, route_matching, route_strings, ts_bridge
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import TS_SUFFIXES, SourceFile, is_test_path, iter_source_files, rel_posix
@@ -240,6 +241,48 @@ class ConfigReads:
             files=tuple((Path(f["path"]), f["sha256"]) for f in raw["files"]),
             probes=tuple((Path(p["path"]), p["kind"], p["exists"]) for p in raw["probes"]),
         )
+
+
+@dataclass
+class ScanReads:
+    """What a scan read that the frontend fingerprint does not cover: the
+    config reads its options came from, and its program's unlisted files
+    (`ConfigReads`). They are only known once the helper has run, so they are
+    checked against what the helper got, not against stamps taken before the
+    scan: whoever keeps a scan stores these beside it and asks `confirm`.
+    """
+
+    config: ConfigReads | None
+    program: ConfigReads | None = None
+    # When the scan began. The program's files are hashed after the compiler
+    # read them, so one that changed since then proves nothing.
+    since: int = 0
+    # The stamps of the read files when their content last matched, once
+    # they are past the racy window: equal stamps then confirm without a read.
+    confirmed: str | None = None
+
+    def confirm(self, now: int) -> bool:
+        recorded = [reads for reads in (self.config, self.program) if reads is not None]
+        for path, kind, exists in (probe for reads in recorded for probe in reads.probes):
+            if (path.is_file() if kind == "file" else path.is_dir()) != exists:
+                return False
+        files = [file for reads in recorded for file in reads.files]
+        stamps = [(path, code_paths.path_stamp(path)) for path, _ in files]
+        digest = hashlib.sha256(usedforsecurity=False)
+        digest.update("\n".join(f"{path}\0{stamp}" for path, stamp in stamps).encode("utf-8", "surrogateescape"))
+        key = digest.hexdigest()
+        if key == self.confirmed:
+            return True
+        for path, _ in () if self.program is None else self.program.files:
+            stamp = code_paths.path_stamp(path)
+            if stamp is not None and code_paths.is_racy(stamp, self.since):
+                return False
+        # Stamps first, then content: an edit after the stamps changes them.
+        if any(code_paths.file_digest(path) != sha256 for path, sha256 in files):
+            return False
+        if not any(stamp is not None and code_paths.is_racy(stamp, now) for _, stamp in stamps):
+            self.confirmed = key
+        return True
 
 
 @dataclass(frozen=True)

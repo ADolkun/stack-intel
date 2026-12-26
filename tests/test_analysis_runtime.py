@@ -1546,8 +1546,8 @@ def test_an_unlisted_file_changed_since_the_scan_began_confirms_nothing(tmp_path
     module = write(tmp_path / "gen.ts", _AT_ITEMS, 1000)
     read = route_map.ConfigReads(files=((module, code_paths.bytes_digest(module.read_bytes())),), probes=())
     changed = module.stat().st_mtime_ns
-    assert not analysis_runtime._ScanReads(None, read, since=changed).confirm(LATE_NS)
-    assert analysis_runtime._ScanReads(None, read, since=LATE_NS).confirm(LATE_NS)
+    assert not route_map.ScanReads(None, read, since=changed).confirm(LATE_NS)
+    assert route_map.ScanReads(None, read, since=LATE_NS).confirm(LATE_NS)
 
 
 @pytest.mark.usefixtures("module_git")
