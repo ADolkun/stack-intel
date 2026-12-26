@@ -1197,7 +1197,13 @@ class _Classifier:
         ):
             return True
         mounted = {(row.file, row.handler) for row in report.routes}
-        return route_judgement.within_reach(((file, handler),), mounted, lambda: self._added[0], lambda: self._added[1])
+        return route_judgement.within_reach(
+            ((file, handler, method, path),),
+            mounted,
+            lambda: self._added[0],
+            lambda: self._added[1],
+            lambda: self._declared,
+        )
 
     @functools.cached_property
     def _head_gaps(self) -> list[Mapping[str, Any]]:
@@ -1234,6 +1240,13 @@ class _Classifier:
             path.endswith(PY_SUFFIXES) and not is_test_path(path) and _may_declare_route(self.analysis.repo_root / path)
             for path in listed.files - listed.tracked
         )
+
+    @functools.cached_property
+    def _declared(self) -> list[route_judgement.Declared]:
+        root, backend = self.analysis.repo_root, self.analysis.config.backend
+        assert backend is not None
+        modified = [change.path for change in self._since_base if change.status == "M"]
+        return route_judgement.declared_since(root, self._base, modified, backend)
 
     @functools.cached_property
     def _added(self) -> tuple[str, list[str]]:
