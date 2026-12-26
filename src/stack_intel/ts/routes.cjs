@@ -12043,7 +12043,7 @@ class RoutesAnalyzer {
     const index = fn.parameters.indexOf(param);
     if (index < 0) return null;
     const label = ts.isIdentifier(param.name) ? [param.name.text, ...propPath].join(".") : propPath.join(".");
-    const acc = { literals: new Set(), nonLiteral: false };
+    const acc = { literals: new Map(), nonLiteral: false };
     const unreadable = (where, node, why) => {
       acc.nonLiteral = true;
       this.addLimitation("unresolved_prop_value", where, node, `${name}: \`${label}\` feeds a URL but ${why}`);
@@ -12065,14 +12065,15 @@ class RoutesAnalyzer {
     const literals = [];
     let assigned = null;
     // Only max_url_variants of them are kept: sorted, the same ones whatever order the sites are read in.
-    for (const text of [...acc.literals].sort()) {
+    for (const key of [...acc.literals.keys()].sort()) {
+      const parts = acc.literals.get(key);
       if (reaching.length === 0) {
-        literals.push([{ text }]);
+        literals.push(parts);
         continue;
       }
       // What the function adds to a literal, or replaces it with, is what the URL holds.
       const ctx = this.newContext({ propFlow: false, record: false });
-      const after = await this.afterWrites(binding, reaching, [makeVariant([{ text }], "literal")], new Map(), ctx, 0);
+      const after = await this.afterWrites(binding, reaching, [makeVariant(parts, "literal")], new Map(), ctx, 0);
       if (after.write) {
         acc.nonLiteral = true;
         assigned = after.write;
@@ -12166,9 +12167,9 @@ class RoutesAnalyzer {
     }
     const value = await this.siteValue(site, index, propPath);
     if (value === undefined) return "omitted";
-    const texts = value === null ? null : await this.literalTexts(value);
-    if (texts === null) unreadable(site.src, site.node, "this site passes a value that is not a string literal");
-    else for (const t of texts) acc.literals.add(t);
+    const values = value === null ? null : await this.siteParts(value);
+    if (values === null) unreadable(site.src, site.node, "this site passes a value that is not a string literal");
+    else for (const parts of values) acc.literals.set(parts.map((part) => (part.hole === undefined ? part.text : `{${part.expr}}`)).join(""), parts);
     return "read";
   }
 
@@ -12177,7 +12178,7 @@ class RoutesAnalyzer {
     if (!fallback) return;
     const texts = await this.literalTexts(fallback);
     if (texts !== null) {
-      for (const t of texts) acc.literals.add(t);
+      for (const t of texts) acc.literals.set(t, [{ text: t }]);
       return;
     }
     const owner = this.sourceOf(fallback.expr);
@@ -12208,6 +12209,20 @@ class RoutesAnalyzer {
   sourceOf(node) {
     const sf = node.getSourceFile();
     return this.sources.find((s) => s.sf === sf) || null;
+  }
+
+  // The URL parts of each value a site may pass: a string, or a template that starts as a path, whose other parts
+  // stay holes of the site. Null where one of them is neither.
+  async siteParts(value) {
+    const ctx = this.newContext({ propFlow: false, record: false });
+    const values = [];
+    for (const v of await this.evalExpr(value.expr, value.env, ctx, 0)) {
+      const parts = compress(v.parts);
+      const path = parts.length > 0 && parts[0].hole === undefined && parts[0].text.startsWith("/");
+      if (!path && parts.some((part) => part.hole !== undefined)) return null;
+      values.push(parts.length ? parts.map((part) => (part.hole === undefined ? part : { ...part, propFlowDone: true })) : [{ text: "" }]);
+    }
+    return values;
   }
 
   async literalTexts(value) {

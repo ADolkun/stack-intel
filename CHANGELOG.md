@@ -18,6 +18,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Fixed
 
 - A function that requests the URL it is handed, as it is (`apiFetch(url)`, `apiFetch(o.url)`, also destructured or returned by a hook), is followed to the literals its callers pass, so the route they reach is no longer listed as uncalled or named only by a string. A component or hook was already followed (#321).
+- A template that starts with `/`, passed for a URL to such a function, a component or a hook (`` save(`/places/${id}`) ``), is followed as a string is, its holes as parameters.
 - A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

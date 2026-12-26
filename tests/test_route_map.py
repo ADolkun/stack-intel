@@ -6809,6 +6809,53 @@ def test_the_url_handed_to_a_helper_is_followed_to_its_calls(
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
 
 
+_HELPERS_HANDED_A_TEMPLATE = {
+    "a-parameter": ("function get(url: string) { return apiFetch(url); }", "get(`/export/${id}`);"),
+    "a-destructured-parameter": (
+        "const save = ({ url }: { url: string }) => apiFetch(url);",
+        "save({ url: `/export/${id}` });",
+    ),
+    "a-member-of-a-parameter": (
+        "function download(o: { url: string }) { return apiFetch(o.url); }",
+        "download({ url: `/export/${id}` });",
+    ),
+}
+
+
+@pytest.mark.parametrize(("helper", "call"), _HELPERS_HANDED_A_TEMPLATE.values(), ids=_HELPERS_HANDED_A_TEMPLATE)
+def test_a_template_under_a_path_handed_to_a_helper_is_followed(
+    scan_tree: Callable[..., Scan], helper: str, call: str
+) -> None:
+    scan = _helper_scan(scan_tree, helper, "declare const id: string;\n" + call)
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export/{param:id}"]
+
+
+def test_a_template_under_a_path_handed_to_a_component_prop_is_followed(scan_tree: Callable[..., Scan]) -> None:
+    use = (
+        'import { apiFetch } from "./api";\ndeclare const id: string;\n'
+        "export function Panel({ url }: { url: string }) { apiFetch(url); return null; }\n"
+        "export const P = () => <Panel url={`/export/${id}`} />;\n"
+    )
+    api = "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/use.tsx": use}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/export/{param:id}"]
+    assert not scan.kinds("unresolved_prop_value")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["`${base}/export`", "`export/${id}`", "`https://host/${id}`", "`/export/${id}` || base"],
+    ids=["no-leading-text", "not-rooted", "another-host", "or-an-unread-value"],
+)
+def test_a_template_that_is_no_path_of_this_app_stays_unread(scan_tree: Callable[..., Scan], value: str) -> None:
+    helper = "function get(url: string) { return apiFetch(url); }"
+    scan = _helper_scan(scan_tree, helper, f"declare const id: string, base: string;\nget({value});")
+    assert not scan.calls
+    assert [p.line for p in scan.kinds("unresolved_prop_value")] == [4]
+
+
 _DECLARED = "export function get(url: string) { return apiFetch(url); }"
 _DEFAULT = "export default function get(url: string) { return apiFetch(url); }"
 _ARROW = "export const get = (url: string) => apiFetch(url);"
