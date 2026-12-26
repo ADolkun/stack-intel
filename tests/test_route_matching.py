@@ -491,6 +491,138 @@ def test_a_path_param_with_more_beside_it_is_not_matched_by_any_hole(
 
 
 @pytest.mark.parametrize(
+    ("paths", "parts", "reached"),
+    [
+        (
+            ("/f/{p:path}.json", "/f/{rest:path}"),
+            [text("/f/a/"), hole("n"), text(".json")],
+            [("/f/{p:path}.json", "exact")],
+        ),
+        (("/f/{p:path}-{q}",), [text("/f/"), hole("d"), text("/x-y")], [("/f/{p:path}-{q}", "exact")]),
+        (
+            ("/f/{p:path}.json/meta",),
+            [text("/f/a/"), hole("n"), text(".json/meta")],
+            [("/f/{p:path}.json/meta", "exact")],
+        ),
+        (("/f/{p:path}.json",), [text("/f/a/"), hole("n")], [("/f/{p:path}.json", "possible")]),
+        (("/f/{a}-{p:path}",), [text("/f/x-y/"), hole("n")], [("/f/{a}-{p:path}", "possible")]),
+        (("/f/{p:path}.json",), [text("/f/"), hole("d"), text("/report")], []),
+        (("/f/{p:path}.json",), [text("/f/a/"), hole("n"), text(".json/")], []),
+        (
+            ("/{repo:path}.git/{rest:path}", "/{owner}/{name}/{rest:path}"),
+            [text("/"), hole("r"), text(".git/info/refs")],
+            [("/{repo:path}.git/{rest:path}", "exact")],
+        ),
+        (
+            ("/{repo:path}.git/{rest:path}",),
+            [text("/a/"), hole("r"), text(".git/info/refs")],
+            [("/{repo:path}.git/{rest:path}", "exact")],
+        ),
+        (
+            ("/f/{p:path}.zip/{m:path}",),
+            [text("/f/"), hole("n"), text(".zip/a/"), hole("x")],
+            [("/f/{p:path}.zip/{m:path}", "exact")],
+        ),
+        (
+            ("/f/v{p:path}/{q:path}", "/f/{r:path}"),
+            [text("/f/v1/"), hole("a"), text("/"), hole("b")],
+            [("/f/v{p:path}/{q:path}", "exact")],
+        ),
+        (
+            ("/f/{p:path}/b/{q:path}.json",),
+            [text("/f/x/b/c/"), hole("n"), text(".json")],
+            [("/f/{p:path}/b/{q:path}.json", "exact")],
+        ),
+        (
+            ("/f/{p:path}.json/{a}/{b}",),
+            [text("/f/"), hole("n"), text(".json/"), hole("ab")],
+            [("/f/{p:path}.json/{a}/{b}", "possible")],
+        ),
+        (("/f/v{p:path}/{a}/{b}",), [text("/f/v1/"), hole("ab")], [("/f/v{p:path}/{a}/{b}", "possible")]),
+        (("/v{p:path}", "/v{p:path}/{y}"), [text("/v1/"), hole("n")], [("/v{p:path}", "exact")]),
+        (
+            ("/repos/{repo:path}.git/{a}/{b}",),
+            [text("/repos/"), hole("r"), text(".git/"), hole("a"), text("/"), hole("b")],
+            [("/repos/{repo:path}.git/{a}/{b}", "exact")],
+        ),
+        (
+            ("/f/v{p:path}/{a}/{b}",),
+            [text("/f/v1/"), hole("a"), text("/"), hole("b")],
+            [("/f/v{p:path}/{a}/{b}", "exact")],
+        ),
+        (
+            ("/r/{p:path}/blob/{q:path}/raw", "/r/{o:path}"),
+            [text("/r/"), hole("h"), text("/blob/a/blob/raw")],
+            [("/r/{o:path}", "exact")],
+        ),
+        (
+            ("/r/{p:path}/blob/{q:path}/{n:int}", "/r/{o:path}"),
+            [text("/r/"), hole("h"), text("/blob/a/blob/"), hole("n")],
+            [("/r/{o:path}", "exact")],
+        ),
+        (
+            ("/{w}/{x}/{y}/{z}", "/{p:path}.json/{a}/{b}/{r:path}"),
+            [text("/x.json/"), hole("h"), text("/y/z")],
+            [("/{w}/{x}/{y}/{z}", "possible"), ("/{p:path}.json/{a}/{b}/{r:path}", "possible")],
+        ),
+        (("/items/{x:slug}",), [text("/items/"), hole("s")], [("/items/{x:slug}", "exact")]),
+        (
+            ("/items/{x:slug}", "/items/{y}"),
+            [text("/items/"), hole("s")],
+            [("/items/{x:slug}", "exact"), ("/items/{y}", "exact")],
+        ),
+        (
+            ("/{p:path}.j/{q:path}/{x}",),
+            [text("/x.j/"), hole("h"), text(".j/"), hole("g")],
+            [("/{p:path}.j/{q:path}/{x}", "possible")],
+        ),
+    ],
+    ids=[
+        "suffix",
+        "literal-last",
+        "rest-after",
+        "last-hole",
+        "str-opens",
+        "cannot-end-so",
+        "trailing-slash",
+        "two-paths",
+        "two-paths-wide-first",
+        "two-paths-hole-after",
+        "two-paths-shadow",
+        "second-path-wide",
+        "hole-spans-after",
+        "hole-spans-after-glued",
+        "takes-the-rest",
+        "own-sure-match",
+        "own-sure-match-opened-by-text",
+        "second-path-guarded",
+        "second-path-guarded-int",
+        "shadowed-span",
+        "own-convertor",
+        "own-convertor-before-a-param",
+        "second-path-guarded-alone",
+    ],
+)
+def test_a_path_param_with_more_beside_it_spans_segments_of_a_url_with_holes(
+    paths: tuple[str, ...], parts: list[dict[str, str]], reached: list[tuple[str, str]]
+) -> None:
+    rs = routes(*(("GET", path) for path in paths))
+    compiled = rmatch.compile_backend(rs, redirect_slashes=False, starlette=("1.11.2",))
+
+    assert [(m[1], m[2]) for m in found(compiled, url(*parts))] == reached
+
+
+def test_a_hole_on_a_literal_after_a_path_param_with_more_beside_it_reaches_that_route() -> None:
+    rs = routes(("GET", "/f/{p:path}.json/meta"), ("GET", "/f/{rest:path}"))
+    compiled = rmatch.compile_backend(rs, redirect_slashes=False, starlette=("1.11.2",))
+
+    found_, earlier = compiled.readings(url(text("/f/a/"), hole("n"), text(".json/"), hole("x")))
+
+    assert [m.route.path for m in found_] == ["/f/{rest:path}"]
+    assert [m.route.path for m in earlier] == ["/f/{p:path}.json/meta"]
+
+
+@pytest.mark.parametrize(
     ("path", "tail"),
     [
         (_GLUED, ".json"),
