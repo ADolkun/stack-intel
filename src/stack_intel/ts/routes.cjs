@@ -6015,13 +6015,13 @@ class RoutesAnalyzer {
       const kept = base.pos >= fn.pos && base.end <= fn.end && this.isConstDeclaration(parent) && parent.initializer === node;
       const held = kept ? this.writtenOut(base, path.keys) : null;
       if (!held) continue;
-      const names = async (node) => ts.isIdentifier(node) && (await this.declsOf(node))[0] === k;
+      const isInit = async (node) => ts.isIdentifier(node) && (await this.declsOf(node))[0] === k;
       if (ts.isObjectLiteralExpression(held)) {
         const spread = [];
-        for (const p of held.properties) if (ts.isSpreadAssignment(p)) spread.push(await names(unwrap(ts, p.expression)));
+        for (const p of held.properties) if (ts.isSpreadAssignment(p)) spread.push(await isInit(unwrap(ts, p.expression)));
         if (!spread.includes(true)) continue;
         uses.holders.push(held);
-      } else if (!(await names(held))) continue;
+      } else if (!(await isInit(held))) continue;
       paths.push(path);
     }
     // `send(req)`: a function handed the object may write on what is in it.
