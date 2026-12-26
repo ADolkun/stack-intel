@@ -1313,6 +1313,25 @@ def test_a_call_after_two_byte_order_marks_has_its_own_column_and_callee(
     assert (call["column"], call["callee"]) == (read.index('apiJson("') + 1, "apiJson")
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"tsconfig.json": ("\ufeff// \ud800\n" + TSCONFIG).encode("utf-16-le", "surrogatepass")},
+        {"app/odd.ts": 'import a from "\\ud800";\nexport * from "\\ud800";\n'},
+        {"app/odd.ts": 'export const b = require("\\ud800");\nexport const c = () => import("\\ud800");\n'},
+    ],
+    ids=["a-config", "an-imported-name", "a-required-name"],
+)
+def test_a_lone_surrogate_outside_the_calls_does_not_lose_the_scan(
+    scan_tree: Callable[..., Scan], files: dict[str, str | bytes]
+) -> None:
+    caller = 'import { apiJson } from "@/lib/api";\napiJson("/x");\n'
+    scan = scan_tree(base_tree(EXPORTED_CLIENTS, **{"app/calls.ts": caller, **files}))
+
+    [call] = scan.at("app/calls.ts", 2)
+    assert call["callee"] == "apiJson"
+
+
 _ENDPOINT = Located("case", ast.Pass())
 # The include model of the FastAPI version the backend locks.
 _COPY = include_model.for_version("0.135.2", source=None)

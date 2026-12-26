@@ -3,7 +3,7 @@
 // lives outside the frontend, whose package.json may set "type": "module".
 
 const fs = require("fs");
-const { LoadError, loadTypeScript: loadApi } = require("./tsapi.cjs");
+const { LoadError, isResolvable, loadTypeScript: loadApi, wellFormed } = require("./tsapi.cjs");
 
 // A request the helper refuses: helper.cjs exits 2 with {"protocol_error"}.
 class ProtocolError extends Error {}
@@ -168,15 +168,6 @@ function scriptKindFor(ts, filePath) {
   if (lower.endsWith(".jsx")) return ts.ScriptKind.JSX;
   if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) return ts.ScriptKind.JS;
   throw new Error(`${filePath}: unsupported file extension`);
-}
-
-const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-// Lone surrogates would reach Python as unencodable str values.
-function wellFormed(s) {
-  if (typeof s !== "string") return s;
-  if (typeof s.toWellFormed === "function") return s.toWellFormed();
-  return s.replace(LONE_SURROGATE_RE, "\uFFFD");
 }
 
 // The parent rule (docs/analysis.md, "Parent rule"): a function declaration
@@ -482,6 +473,7 @@ module.exports = {
   utf8DecodeError,
   scriptKindFor,
   wellFormed,
+  isResolvable,
   readmeFunctionName,
   callerName,
   callerPlace,

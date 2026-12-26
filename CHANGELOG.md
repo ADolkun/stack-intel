@@ -161,6 +161,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-check` no longer reports a route of a second FastAPI app in the repository as `not mounted`: a mention such an app serves passes, and `doc-impact` reports it once that app stops serving it. A check can now fail where it passed: a `[[docs.ignore]]` entry added for such a mention is now unused, so delete it ([#528](https://github.com/ADolkun/stack-intel/issues/528)).
 - `doc-impact` no longer reports `signature changed` for a comment added above a function's or class's first statement.
 - In a git hook of a linked worktree, a `--repo-root` below the top of the repository is read as that folder, not as the top of the work tree, and without `--repo-root` the top is the default there as everywhere (a hook that relied on `cd` passes `--repo-root .`): `doc-impact` there said a moved file could not be read and suggested a path with the folder twice ([#557](https://github.com/ADolkun/stack-intel/issues/557)).
+- A lone surrogate in a UTF-16 config file or in a module name such as `"\ud800"` no longer loses the whole route scan, and `verify declaration-oracle` no longer reports a name that holds one as found by the oracle alone ([#544](https://github.com/ADolkun/stack-intel/issues/544)).
 
 ## 0.3.0rc11 - 2026-12-25
 

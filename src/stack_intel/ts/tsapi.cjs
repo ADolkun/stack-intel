@@ -16,6 +16,19 @@ const { createRequire } = require("module");
 const { pathToFileURL } = require("url");
 const progress = require("./progress.cjs");
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+// Lone surrogates would reach Python as unencodable str values.
+function wellFormed(s) {
+  if (typeof s !== "string") return s;
+  if (typeof s.toWellFormed === "function") return s.toWellFormed();
+  return s.replace(LONE_SURROGATE_RE, "\uFFFD");
+}
+
+// Whether the compiler's server can be asked to resolve a specifier: it refuses an
+// empty one, and a lone surrogate breaks the request. Neither names a file.
+const isResolvable = (specifier) => specifier !== "" && specifier === wellFormed(specifier);
+
 class LoadError extends Error {}
 
 // A function-like node, as TypeScript 6's `ts.isFunctionLike` defined it:
@@ -403,7 +416,7 @@ class Compiler {
     for (const sf of sourceFiles) {
       const dir = path.dirname(sf.fileName);
       for (const literal of [...sf.imports, ...sf.moduleAugmentations]) {
-        if (literal.text === "") continue;
+        if (!isResolvable(literal.text)) continue;
         const key = `${dir}\0${literal.text}`;
         if (!entries.has(key) && !wanted.has(key)) wanted.set(key, { moduleName: literal.text, containingDirectory: dir });
       }
@@ -431,11 +444,9 @@ class Compiler {
   }
 
   // The file `specifier` resolves to from `containingFile`, for a specifier the
-  // checker did not resolve (`require()` in a .ts file). Null when none. The
-  // server rejects an empty specifier as a client error, so neither this nor
-  // addEntries sends one: `require("")` resolves to nothing.
+  // checker did not resolve (`require()` in a .ts file). Null when none.
   async resolveFileName(specifier, containingFile) {
-    if (specifier === "") return null;
+    if (!isResolvable(specifier)) return null;
     const { resolvedModule } = await this.resolver.resolveModuleName(specifier, path.dirname(containingFile));
     return resolvedModule ? resolvedModule.resolvedFileName : null;
   }
@@ -511,12 +522,13 @@ const FS_CALLBACKS = [
 ];
 
 // The text of a file as the compiler decodes it when it reads the file itself:
-// UTF-16 by its byte order mark, otherwise UTF-8, without the mark.
+// UTF-16 by its byte order mark, otherwise UTF-8, without the mark. UTF-16 may
+// hold a lone surrogate, which no answer to Python can.
 function decodeText(bytes) {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString("utf16le");
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return wellFormed(bytes.subarray(2).toString("utf16le"));
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     const body = Buffer.from(bytes.subarray(2, 2 + ((bytes.length - 2) & ~1)));
-    return body.swap16().toString("utf16le");
+    return wellFormed(body.swap16().toString("utf16le"));
   }
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.subarray(3).toString("utf8");
   return bytes.toString("utf8");
@@ -804,9 +816,11 @@ module.exports = {
   LoadError,
   loadTypeScript,
   isCompilerWriteError,
+  isResolvable,
   killCompilers,
   openCompiler,
   openProjects,
   parseStandalone,
   requestFailure,
+  wellFormed,
 };

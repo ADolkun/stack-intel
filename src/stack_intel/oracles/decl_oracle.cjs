@@ -14,6 +14,9 @@
 const fs = require("fs");
 const path = require("path");
 
+// As the helper writes a name, so the two agree on one that holds a lone surrogate.
+const wellFormed = (s) => Buffer.from(s, "utf8").toString("utf8");
+
 const [tsDir, root, outPath, repoArg, visiblePath] = process.argv.slice(2);
 if (!tsDir || !root || !outPath) {
   process.stderr.write("usage: node decl_oracle.cjs <typescript_dir> <frontend_root> <out.json> [repo_root]\n");
@@ -442,13 +445,13 @@ async function main() {
       const [line, column] = pos(nameNode);
       rows.push({
         file: rel,
-        name,
+        name: wellFormed(name),
         kind,
         line,
         end_line: lineAt(owner.end) + 1,
         column,
         scope,
-        container,
+        container: container && wellFormed(container),
         exported,
         is_test: isTest,
         form,
