@@ -839,6 +839,13 @@ def _defined_names(patterns: tuple[re.Pattern[str], re.Pattern[str]], line: str)
     return [match.group(1) for pattern in patterns if (match := pattern.match(line)) is not None]
 
 
+def defines_at_head(repo_root: Path, name: str, pathspecs: Sequence[str]) -> bool:
+    """Whether a line of ``HEAD`` defines ``name``, by the rule that reads a removal from history."""
+    _, out = git_bytes(repo_root, "grep", "-h", "-I", "-w", "-F", "-e", name, "HEAD", "--", *pathspecs)
+    patterns = _definition_patterns(re.escape(name))
+    return any(_defined_names(patterns, line) for line in out.decode("utf-8", "replace").splitlines())
+
+
 def _mentions(names: Collection[str]) -> Callable[[bytes], set[str]]:
     """The reader of which ``names`` a changed line holds, by the rule of the ``-G`` pattern of ``_scan``
     for one name: the name with no ``[A-Za-z0-9_]`` on either side. Git reads bytes (every git here runs

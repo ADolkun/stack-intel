@@ -1297,9 +1297,8 @@ class _Run:
         asked only of a name the work tree neither defines nor uses.
         """
         root = self.repo.repo_root
-        declared = rf"(class|interface|enum|type|struct)[[:space:]]+{re.escape(name)}([^A-Za-z0-9_]|$)"
         pathspecs = [spec for group in CODE_PATHSPEC_GROUPS for spec in group]
-        if git_history.git_bytes(root, "grep", "-q", "-E", "-e", declared, "HEAD", "--", *pathspecs)[0] == 0:
+        if git_history.defines_at_head(root, name, pathspecs):
             return True
         if self._history_reader is None:
             self._history_reader = HistoryReader(root, cache_dir=git_history.history_cache_dir(root))

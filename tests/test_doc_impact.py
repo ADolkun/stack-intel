@@ -312,17 +312,40 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_a_removed_class_is_broken_although_the_platform_has_one_of_its_name(
-    repo: Path, run: Run, *, committed: bool
+@pytest.mark.parametrize(
+    ("file", "source", "name"),
+    [
+        pytest.param("backend/svc/groups.py", "class TaskGroup:\n    pass\n", "TaskGroup", id="class"),
+        pytest.param("backend/svc/groups.py", 'EventType = Literal["a", "b"]\n', "EventType", id="alias"),
+        pytest.param("backend/svc/groups.py", 'FileType = {"a": 1}\n', "FileType", id="constant"),
+    ],
+)
+def test_a_removed_definition_is_broken_although_the_platform_has_one_of_its_name(
+    repo: Path, run: Run, file: str, source: str, name: str, *, committed: bool
 ) -> None:
-    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
-    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs.\n")
+    _put(repo, file, source)
+    _put(repo, "docs/groups.md", f"`{name}` runs the jobs.\n")
     _commit(repo)
-    _put(repo, "backend/svc/groups.py", "")
+    _put(repo, file, "")
     if committed:
         _commit(repo)
     _, out, _ = run("--base", "HEAD~1") if committed else run()
     assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+
+
+def test_a_removed_typescript_constant_is_not_excused_by_the_platform_class_of_its_name(repo: Path) -> None:
+    _put(repo, "web/files.ts", "export const FileType = { a: 1 } as const\n")
+    _put(repo, "docs/files.md", "`FileType` lists the kinds.\n")
+    _commit(repo)
+    _put(repo, "web/files.ts", "")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
+def test_a_comment_naming_a_platform_class_declares_nothing(repo: Path) -> None:
+    _put(repo, "backend/svc/parse.py", "# We do not subclass HTMLParser here.\n")
+    _put(repo, "docs/parse.md", "Pages are read with `HTMLParser`.\n")
+    _commit(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
 
 
 def test_an_untracked_file_does_not_excuse_a_committed_removal_of_a_platform_named_class(repo: Path, run: Run) -> None:
