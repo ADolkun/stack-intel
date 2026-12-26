@@ -146,6 +146,9 @@ const ANY_PROPERTY = Symbol("any property name");
 // A computed property key the evaluator cannot read: it may be any name.
 const UNKNOWN_KEY = Symbol("unknown key");
 const WHITESPACE_RE = /\s/;
+// A text before a URL that names a server and leaves the URL's own path: a scheme or none, `//` and what follows, or the
+// port after a host nobody can read.
+const ORIGIN_RE = /^(?:(?:[a-z][a-z0-9+.-]*:)?\/\/|:\d*(?=\/|$))[^?#]*$/i;
 
 function requireString(request, key, { nullable = false } = {}) {
   const value = request[key];
@@ -4896,7 +4899,8 @@ class RoutesAnalyzer {
     }
   }
 
-  // Whether `expr` may be the URL the parameter `param` is given, after `basePath` at most and with a query at most.
+  // Whether `expr` may be the URL the parameter `param` is given, after an origin or `basePath` at most and with a query
+  // at most.
   async carriesUrl(expr, env, param, basePath) {
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
@@ -4906,7 +4910,7 @@ class RoutesAnalyzer {
       const at = parts.findIndex((part) => part.param === param);
       if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
       const before = parts.slice(0, at).map((part) => part.text || "").join("");
-      return before === "" || before === basePath;
+      return before === "" || before === basePath || ORIGIN_RE.test(before);
     });
   }
 
@@ -5169,7 +5173,8 @@ class RoutesAnalyzer {
   async sendsCallersUrl(call, known) {
     for (const { owner, params } of await this.clientsAround(call)) {
       const [param] = params;
-      if (param && (owner.kind === "call" || owner.kind === "method") && (await this.requestsOwnUrl(call, known, param, owner))) return true;
+      // Behind an origin the request is no row at all.
+      if (param && (owner.kind === "call" || owner.kind === "method") && (await this.requestsOwnUrl(call, known, param, owner, false))) return true;
     }
     return false;
   }
@@ -6537,8 +6542,8 @@ class RoutesAnalyzer {
   }
 
   // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives, with at
-  // most a query added.
-  async requestsOwnUrl(call, known, param, spec) {
+  // most a query added; `origins`: also after an origin written out.
+  async requestsOwnUrl(call, known, param, spec, origins = true) {
     const url = await this.requestUrl(call, known.spec, known.verb);
     if (!url) return false;
     const ctx = this.newContext({ propFlow: false, record: false });
@@ -6551,7 +6556,7 @@ class RoutesAnalyzer {
       const at = parts.findIndex((part) => part.param && part.param === param && (part.propPath || []).join(".") === this.urlPath(spec, param));
       if (at < 0 || (at < parts.length - 1 && !addsNoPath(parts[at + 1]))) return false;
       const text = parts.slice(0, at).map((part) => part.text || "").join("");
-      return text === "" || (known.spec.basePath || "") + text === spec.basePath;
+      return text === "" || (origins && ORIGIN_RE.test(text)) || (known.spec.basePath || "") + text === spec.basePath;
     };
     return variants.length > 0 && variants.every(own);
   }
@@ -7854,14 +7859,16 @@ class RoutesAnalyzer {
       if (each !== spec) continue;
       const fns = spec.kind === "instance" ? this.instanceMembers(decl).filter((m) => m.name === INSTANCE_REQUEST).map((m) => m.fn) : [this.clientFunction(decl)];
       const args = this.madeClients.get(decl)?.args || new Map();
+      const home = this.repoPath(decl.getSourceFile().fileName) === spec.module;
       for (const fn of fns) {
         if (!fn || !ts.bodyOf(fn)) continue;
-        if (fn.parameters[at]) out.push({ fn, k: fn.parameters[at], args });
-        else if ((spec.kind === "call" || spec.kind === "method") && fn.parameters[spec.urlArg]) out.push({ fn, k: this.noInit(fn), args, absent: true });
+        if (fn.parameters[at]) out.push({ fn, k: fn.parameters[at], args, home });
+        else if ((spec.kind === "call" || spec.kind === "method") && fn.parameters[spec.urlArg]) out.push({ fn, k: this.noInit(fn), args, absent: true, home });
       }
     }
-    // Where one function of a client takes an init, one with none is a namesake, as `api` of another script.
-    return out.some(({ absent }) => !absent) ? out.filter(({ absent }) => !absent) : out;
+    // Plain scripts share one scope, so a name gathers the functions of every script: the client is the one its `module`
+    // declares, where it declares one.
+    return out.some(({ home }) => home) ? out.filter(({ home }) => home) : out;
   }
 
   // What stands for the init of a client that has no parameter for one: no expression of the client is a copy of it,
