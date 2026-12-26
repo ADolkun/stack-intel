@@ -2554,27 +2554,49 @@ def test_the_fix_of_a_staged_change_says_only_what_git_shows(
 
 KEPT = "class Ref:\n    line: int = 0\n\n    def read(self):\n        return self.line\n"
 ADDED = "\n\nclass Row:\n    line: int = 0\n"
+FETCH = "def fetch(url):\n    return url\n"
+METHOD = "class {}:\n    def fetch(self, url, retries):\n        return url\n"
+STORE = "\n\nclass SessionStore:\n    pass\n"
 
 
 @pytest.mark.parametrize(
-    ("mention", "after", "listed"),
+    ("mention", "before", "after", "listed"),
     [
-        pytest.param("line", {"a.py": KEPT + ADDED}, [], id="new-field"),
-        pytest.param("line", {"b.py": ADDED}, [], id="new-file"),
-        pytest.param("Row.line", {"a.py": KEPT + ADDED}, ["3"], id="named-ahead"),
-        pytest.param("line", {"a.py": KEPT.replace("line: int = 0", 'line: str = ""')}, ["3"], id="changed"),
+        pytest.param("line", {}, {"a.py": KEPT + ADDED}, [], id="new-field"),
+        pytest.param("line", {}, {"b.py": ADDED}, [], id="new-file"),
+        pytest.param("Row.line", {}, {"a.py": KEPT + ADDED}, ["3"], id="named-ahead"),
+        pytest.param("line", {}, {"a.py": KEPT.replace("line: int = 0", 'line: str = ""')}, ["3"], id="changed"),
         pytest.param(
             "line",
+            {},
             {"a.py": "x = 1\n", "b.py": KEPT.replace("line: int = 0", 'line: str = ""')},
             ["3"],
             id="moved-and-changed",
         ),
+        pytest.param(
+            "fetch()",
+            {"a.py": FETCH, "o.py": METHOD.format("Other")},
+            {"a.py": METHOD.format("Client")},
+            ["3"],
+            id="replaced",
+        ),
+        pytest.param(
+            "SessionStore", {}, {"a.py": KEPT + STORE, "s.rs": "pub struct SessionStore;\n"}, ["3"], id="rust-too"
+        ),
+        pytest.param(
+            "fetch()",
+            {"test_a.py": "def test_it():\n    def fetch(url):\n        return url\n"},
+            {"a.py": KEPT + "\n\n" + FETCH},
+            ["3"],
+            id="only-a-local-before",
+        ),
     ],
 )
 def test_a_new_definition_of_a_name_that_already_resolved_is_not_listed(
-    repo: Path, run: Run, mention: str, after: dict[str, str], listed: list[str]
+    repo: Path, run: Run, mention: str, before: dict[str, str], after: dict[str, str], listed: list[str]
 ) -> None:
-    _put(repo, "backend/svc/a.py", KEPT)
+    for name, text in ({"a.py": KEPT} | before).items():
+        _put(repo, f"backend/svc/{name}", text)
     _put(repo, "docs/refs.md", f"# Refs\n\nEvery finding has a `{mention}`.\n")
     _commit(repo)
     for name, text in after.items():
