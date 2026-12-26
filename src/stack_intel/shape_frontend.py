@@ -90,6 +90,7 @@ _PROXY_NOTE = "a dev proxy or gateway may rewrite the path"
 # A backend gap (a library-built router) leaves every call with no route unconfirmed, so a wrong base_path would
 # pass as unconfirmed calls alone; most of a client's calls that fetch no public file must still match exactly.
 _EXACT_SHARE = 0.9
+NEEDS_BACKEND = "init proposes clients only beside a proven [backend]"
 _UI_PACKAGES = frozenset(
     {"react", "react-dom", "vue", "svelte", "solid-js", "preact", "next", "nuxt", "vite", "astro", "@angular/core"}
 )
@@ -1367,7 +1368,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
         return
     found = _found_clients(survey, frontend)
     if found:
-        reason = "init proposes clients only beside a proven [backend]"
+        reason = NEEDS_BACKEND
         toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
         lines = tuple(
             client.unmatched() for client in _placed_fetch(survey, frontend, found, toolchain) if client.where

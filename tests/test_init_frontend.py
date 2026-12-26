@@ -3765,6 +3765,21 @@ def test_beside_a_left_out_backend_no_client_is_written(isolated: Path) -> None:
     assert row.lines == ("Found fetch in web/src/api.ts:2, not proposed: its calls were not matched to routes",)
 
 
+def test_the_config_keeps_no_comment_that_a_chosen_backend_makes_false(with_toolchain: Path) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": BACKEND_FILES["app/main.py"],
+        "second/__init__.py": "",
+        "second/main.py": BACKEND_FILES["app/main.py"],
+        **frontend_files(**{"src/api.ts": FETCH}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert "# backend: " in text
+    assert "clients" not in text
+
+
 def test_without_a_javascript_runtime_no_client_is_written(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ts_bridge.NODE_ENV, str(isolated / "no-such-node"))
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
