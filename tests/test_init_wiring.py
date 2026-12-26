@@ -24,15 +24,16 @@ from stack_intel import (
     doc_sync,
     launcher,
     repo_init,
+    repo_shape,
     repo_wiring,
     template_snapshots,
     ts_bridge,
     wiring_json,
 )
-from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel.config import CONFIG_REL, AgentsConfig, parse_config
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
-from stack_intel.repo_files import list_repo_files
+from stack_intel.repo_files import RepoFiles, list_repo_files
 
 L = Launcher()
 NEW = Launcher("3.15")
@@ -1667,6 +1668,43 @@ def test_an_unclosed_block_still_stops_init(
     assert init(repo, "--yes") == 2
     assert "already says" not in capsys.readouterr().out
     assert read(repo, "AGENTS.md") == text
+
+
+# tracked file: the folder init takes for skills, or None
+SKILL_FILES: dict[str, str | None] = {
+    "skills/tidy/SKILL.md": "skills",
+    "plugins/notes/skills/tidy/SKILL.md": "plugins/notes/skills",
+    "my skills/tidy/SKILL.md": "my skills",
+    "skills/group/tidy/SKILL.md": "skills/group",
+    "SKILL.md": None,
+    "tidy/SKILL.md": None,
+    "skills/SKILL.md": None,
+    "skills/tidy/skill.md": None,
+    "skills/tidy/README.md": None,
+    ".claude/skills/tidy/SKILL.md": None,
+    ".agents/skills/tidy/SKILL.md": None,
+    "tool/.hidden/tidy/SKILL.md": None,
+    "tests/fixtures/skills/tidy/SKILL.md": None,
+    "examples/skills/tidy/SKILL.md": None,
+    "vendor/pack/skills/tidy/SKILL.md": None,
+    "node_modules/pack/skills/tidy/SKILL.md": None,
+    "templates/skills/tidy/SKILL.md": None,
+    "docs/skills/tidy/SKILL.md": None,
+    "lib/theirs/skills/tidy/SKILL.md": None,
+}
+
+
+@pytest.mark.parametrize(("rel", "folder"), SKILL_FILES.items(), ids=SKILL_FILES.keys())
+def test_which_folders_hold_skills(rel: str, folder: str | None) -> None:
+    files = RepoFiles(
+        repo_root=Path(),
+        files=frozenset({rel}),
+        tracked=frozenset({rel}),
+        dirs=frozenset(),
+        submodules=frozenset({"lib/theirs"}),
+    )
+    assert repo_shape.skill_folders(files, AgentsConfig()) == ((folder,) if folder else ())
+    assert repo_shape.skill_folders(files, AgentsConfig(skill_dirs=(folder,) if folder else ())) == ()
 
 
 def rule_shown(out: str) -> str:

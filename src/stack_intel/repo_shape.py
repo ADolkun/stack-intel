@@ -133,17 +133,21 @@ def _readmes(paths: Iterable[str]) -> list[str]:
     return sorted(rel for rel in paths if "/" not in rel and rel.lower() == "readme.md")
 
 
+_NOT_OUR_SKILLS = NOT_RUN_DIRS | {"template", "templates", "node_modules"}
+
+
 def skill_folders(survey_files: RepoFiles, agents: AgentsConfig) -> tuple[str, ...]:
     """The folders that hold ``<name>/SKILL.md`` and are not checked as skills yet: not an agent's own folder
-    (checked already or an installed copy), a test's or an example's.
+    (checked already or an installed copy), a test's, an example's, a template's or a submodule's.
     """
     found = set()
+    theirs = tuple(f"{path}/" for path in survey_files.submodules)
     for rel in survey_files.files:
         parts = rel.split("/")
-        if len(parts) < 3 or parts[-1] != "SKILL.md":
+        if len(parts) < 3 or parts[-1] != "SKILL.md" or rel.startswith(theirs):
             continue
         folder = parts[:-2]
-        if any(part.startswith(".") or part.lower() in NOT_RUN_DIRS for part in folder):
+        if any(part.startswith(".") or part.lower() in _NOT_OUR_SKILLS for part in folder):
             continue
         if not code_paths.is_test_path(rel):
             found.add("/".join(folder))
