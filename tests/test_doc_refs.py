@@ -665,6 +665,12 @@ def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, ma
         '```console\n$ echo {"method": "tools/list"}\n```',
         '```sh\ncat <<EOF\n{"id": $ID, "n": ${N}, "method": "tools/list"}\nEOF\n```',
         '```sh\ncat <<EOF\n{"id": "$(uuidgen)", "at": `date +%s`, "method": "tools/list"}\nEOF\n```',
+        '```sh\nRESPONSE=$(curl -s -d @- x <<EOF\n{"method": "tools/list"}\nEOF\n)\n```',
+        '`id=$(rpc {"method": "tools/list"})`',
+        '```sh\nid=`rpc {"method": "tools/list"}`\n```',
+        '```sh\ncat <<EOF\n{"n": ' + "9" * 4400 + ', "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"n": $(jq -n ' + "x" * 4400 + '), "method": "tools/list"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": {"b": {"c": {"d": {"e": [' + '{"method": "tools/list"}, ' * 3 + "...\nEOF\n```",
     ],
     ids=[
         "span",
@@ -676,6 +682,12 @@ def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, ma
         "console",
         "spliced-variable",
         "spliced-substitution",
+        "heredoc-in-substitution",
+        "substitution-span",
+        "backtick-command",
+        "long-number",
+        "long-substitution",
+        "cut-off-sample",
     ],
 )
 def test_a_value_in_json_without_shell_quotes_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:

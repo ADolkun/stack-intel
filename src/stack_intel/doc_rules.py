@@ -1088,6 +1088,8 @@ _OBJECT_START = re.compile(r'\{(?=\s*")')
 # A variable or a command substitution, as a heredoc splices one into the text.
 _SPLICE = re.compile(r"\$\{\w+\}|\$\w+|\$\([^()]*\)|`[^`\n]*`")
 _UNREAD_TIMES = 4
+# A sample cut off several levels deep reads its open levels over again, which a short text must have room for.
+_UNREAD_FLOOR = 100_000
 _SHELL_PIECE = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\$\{\w+\}|\$\([^()'"]*\)|\$\w+)""")
 _EXPANSION = re.compile(r"\$\{\w+\}|\$\([^()]*\)|\$\w+|\\(.)")
 
@@ -1115,7 +1117,8 @@ def _objects(text: str) -> Iterator[tuple[int, int]]:
     is the whole object of a substitution with parentheses of its own.
     """
     read = _SPLICE.sub(lambda found: "1" * len(found[0]), text)
-    decoder = json.JSONDecoder()
+    # A spliced value becomes digits, more of them than int() takes when it is long.
+    decoder = json.JSONDecoder(parse_int=str)
     end = unread = 0
     for match in _OBJECT_START.finditer(read):
         if match.start() < end:
@@ -1125,7 +1128,7 @@ def _objects(text: str) -> Iterator[tuple[int, int]]:
         except json.JSONDecodeError as exc:
             # Objects nested in one that never closes are each read up to where it fails: a bound keeps that linear.
             unread += exc.pos - match.start()
-            if unread > _UNREAD_TIMES * len(text):
+            if unread > max(_UNREAD_TIMES * len(text), _UNREAD_FLOOR):
                 return
             continue
         except RecursionError:
@@ -1139,6 +1142,11 @@ def _objects(text: str) -> Iterator[tuple[int, int]]:
                 yield start, run.start()
                 start = run.end()
         yield start, stop
+    # A substitution's command can hold an object of its own, as a heredoc inside `$(…)` does.
+    for run in _SPLICE.finditer(text):
+        if run[0].startswith(("$(", "`")) and _OBJECT_START.search(run[0]):
+            begin = run.start() + (2 if run[0].startswith("$(") else 1)
+            yield from ((begin + first, begin + last) for first, last in _objects(run[0][begin - run.start() : -1]))
 
 
 def _data_spans(word: str) -> Iterator[tuple[int, int]]:
