@@ -273,7 +273,8 @@ class _Watched:
 
     def start(self) -> None:
         def settrace(tracer: Any) -> None:
-            self.replaced = True
+            # threading calls this with the tracer it was given, in each new thread.
+            self.replaced = self.replaced or tracer is not self.tracer
             self.settrace(tracer)
 
         threading.settrace(self.tracer)
@@ -315,16 +316,27 @@ class _Watched:
         )
         return _Registration(at, tuple(stack), path)
 
-    def lost(self) -> list[_Registration]:
-        """The registrations through a watched line whose entry the app took out of its router again."""
-        present: dict[int, set[int]] = {}
-        out: list[_Registration] = []
+    def displaced(self) -> tuple[list[_Registration], list[_Registration]]:
+        """The registrations through a watched line whose entry the app took out of its router again,
+        and those whose entry is now behind one the router added later.
+        """
+        positions: dict[int, dict[int, int]] = {}
+        furthest: dict[int, int] = {}
+        lost: list[_Registration] = []
+        moved: list[_Registration] = []
         for router, entry, registrations in self.added:
-            if id(router) not in present:
-                present[id(router)] = {id(route) for route in router.routes}
-            if id(entry) not in present[id(router)]:
-                out.extend(found for found in registrations if found.at)
-        return list(dict.fromkeys(out))
+            if id(router) not in positions:
+                positions[id(router)] = {id(route): k for k, route in enumerate(router.routes)}
+            watched = [found for found in registrations if found.at]
+            position = positions[id(router)].get(id(entry))
+            if position is None:
+                lost.extend(watched)
+            elif watched:
+                if position < furthest.get(id(router), 0):
+                    moved.extend(watched)
+                else:
+                    furthest[id(router)] = position
+        return list(dict.fromkeys(lost)), list(dict.fromkeys(moved))
 
     def stop(self) -> list[_Site]:
         """The watched lines that did not run: none when the app touched the tracer, and none of a file
@@ -1681,9 +1693,12 @@ def main(argv: list[str] | None = None) -> int:
         app = load_app(args.app)
         watch: dict[str, object] = {}
         if watched is not None:
+            unran = watched.stop()
+            lost, moved = watched.displaced()
             watch = {
-                "unran": watched.stop(),
-                "lost": [made._asdict() for made in watched.lost()],
+                "unran": unran,
+                "lost": [made._asdict() for made in lost],
+                "moved": [made._asdict() for made in moved],
                 "registrations": [{**made._asdict(), "method": method} for made, method in watched.registered],
             }
         result = {

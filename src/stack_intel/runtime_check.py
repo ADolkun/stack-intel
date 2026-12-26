@@ -354,17 +354,19 @@ def _standing(runtime: Mapping[str, Any], listed: Sequence[Listed]) -> dict[int,
 
 def _methods_lost(runtime: Mapping[str, Any]) -> list[fastapi_oracle.Difference]:
     """A registering call whose route is served, but not by every method it was registered with."""
-    served: dict[tuple[Any, ...], set[str]] = defaultdict(set)
+    served: dict[tuple[Any, ...], dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for route in runtime["routes"]:
         if "registration" in route:
-            served[_call(route["registration"])].add(route["method"])
+            served[_call(route["registration"])][route["path"]].add(route["method"])
     out: list[fastapi_oracle.Difference] = []
     for made in runtime.get("registrations") or ():
-        methods = served.get(_call(made))
-        if made["at"] and methods is not None and made["method"] not in methods:
-            file, line = made["at"][0]
-            text = f"{made['path']}: {file}:{line} registers {made['method']}, which the route does not serve"
-            out.append(fastapi_oracle.Difference("route_missing", None, text))
+        if not made["at"]:
+            continue
+        file, line = made["at"][0]
+        for path, methods in served.get(_call(made), {}).items():
+            if made["method"] not in methods:
+                text = f"{path}: {file}:{line} registers {made['method']}, which the route does not serve"
+                out.append(fastapi_oracle.Difference("route_missing", None, text))
     return out
 
 
@@ -466,6 +468,10 @@ def classify(runtime: Mapping[str, Any], di: Mapping[str, Any], listed: Sequence
         file, line = made["at"][0]
         text = f"{made['path']}: registered at {file}:{line}, then taken out of its router"
         out.append(Classified(fastapi_oracle.Difference("route_missing", None, text), None))
+    for made in runtime.get("moved") or ():
+        file, line = made["at"][0]
+        text = f"{made['path']}: registered at {file}:{line}, then served in another order than its router added them"
+        out.append(Classified(fastapi_oracle.Difference("order_mismatch", None, text), None))
     for row, lines in did_not_run:
         where = ", ".join(f"{file}:{line}" for file, line in lines)
         difference = fastapi_oracle.Difference("route_extra", None, f"{row['method']} {row['path']}")

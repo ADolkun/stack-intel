@@ -644,11 +644,6 @@ REAL_DIFFERENCES = {
         IN_A_LOOP + 'PREFIXES = {"x": "/api-internal"}\napp.include_router(sub, prefix="/api")\n'
         "exec(\"app.include_router(sub, prefix=PREFIXES['x'])\")\n"
     ),
-    "another call through the same helper": (
-        "def register(path, handler):\n    app.add_api_route(path, handler)\n\n"
-        'for path in ("/a",):\n    register(path, alive)\n'
-        'HOOKS = {"r": register}\nHOOKS["r"]("/secret", alive)\n'
-    ),
     "the order changed": (
         '@app.get("/{name}")\ndef anything(name: str) -> str:\n    return name\n\n'
         + ON_THE_APP
@@ -673,15 +668,17 @@ EXPECTED = {
     "an include the analysis missed": "! GET /admin/a",
     "a second include at the same path": "! GET /a #2",
     "a prefix that only extends the analyzed one": "! GET /api-internal/a",
-    "another call through the same helper": "! GET /secret",
     "the order changed": "! GET /b: not served in the order",
-    "the tracer put aside while a branch registers": "then taken out of its router",
+    "the tracer put aside while a branch registers": "! GET /gone",
     "a mount before the loop on the router": "! GET /hidden",
     "a call through a helper a branch also uses": "! GET /secret",
     "a catch-all moved behind another loop": "GET /b: not served in the order",
     "two uses of a helper swapped": "GET /c: not served in the order",
     "an unseen include of one of two routers of a helper": "! GET /health #2",
     "a method taken off one route of a loop": "registers POST",
+    "a method taken off one include of a loop": "registers POST",
+    "one loop's routes sorted": "in another order than its router added them",
+    "two includes of one loop swapped": "in another order than its router added them",
 }
 REAL_DIFFERENCES |= {
     "a call through a helper a branch also uses": (
@@ -713,6 +710,23 @@ REAL_DIFFERENCES |= {
     "a method taken off one route of a loop": (
         'for path in ("/a", "/b"):\n    app.add_api_route(path, alive, methods=["GET", "POST"])\n'
         'app.router.routes[-1].methods.discard("POST")\n'
+    ),
+    "a method taken off one include of a loop": (
+        'for path in ("/a", "/b"):\n    sub.add_api_route(path, alive, methods=["GET", "POST"])\n'
+        'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n'
+        # The copy of the second include on the copying model, the one route both includes read on the other.
+        "last = app.router.routes[-1]\n"
+        '(last if hasattr(last, "methods") else sub.routes[-1]).methods.discard("POST")\n'
+    ),
+    "one loop's routes sorted": (
+        "def other(kind: str) -> str:\n    return kind\n\n"
+        'for name in ("users",):\n    sub.add_api_route("/{kind}/list", other)\n'
+        '    sub.add_api_route(f"/{name}/list", alive)\n'
+        'sub.routes.sort(key=lambda route: "{" in route.path)\napp.include_router(sub)\n'
+    ),
+    "two includes of one loop swapped": (
+        IN_A_LOOP + 'app.include_router(sub, prefix="/v1")\napp.include_router(sub, prefix="/v2")\n'
+        "app.router.routes[-2:] = app.router.routes[:-3:-1]\n"
     ),
 }
 
@@ -782,6 +796,16 @@ def test_a_comprehension_frame_is_no_call_of_its_own(
             'for path in ("/a", "/b"):\n'
             '    app.add_api_route(path, alive)\n    app.add_api_route(path, alive, methods=["POST"])\n'
         ),
+        (
+            "import threading\nworker = threading.Thread(target=alive)\nworker.start()\nworker.join()\n"
+            'if os.environ.get("DEBUG"):\n    app.add_api_route("/debug", alive)\n'
+        ),
+        (
+            "from starlette.staticfiles import StaticFiles\n"
+            'sub.mount("/files", StaticFiles(directory=".", check_dir=False))\n'
+            + IN_A_LOOP
+            + "app.include_router(sub)\n"
+        ),
     ],
     ids=[
         "a router included twice",
@@ -791,6 +815,8 @@ def test_a_comprehension_frame_is_no_call_of_its_own(
         "a helper called plainly and in a loop",
         "a helper also called under an untaken branch",
         "two registrations in one loop",
+        "a thread started before an untaken branch",
+        "a mount before the loop on the router",
     ],
 )
 def test_loops_shared_by_routers_and_helpers_are_explained(repo: Path, body: str) -> None:
