@@ -53,7 +53,8 @@ class Row[T]:
     ``lines``: the evidence shown under the row, ``blocks`` the evidence that has TOML or a command in it. ``notes``:
     facts shown under Worth a look. ``place(config, value)``:
     ``config`` with ``value`` in it. ``source``: what proves a proven value, in a few words, shown beside it where
-    ``detail``, which says it in full, is not shown.
+    ``detail``, which says it in full, is not shown. ``comment``: lines written above a proven table in a new
+    config.
     """
 
     label: str
@@ -64,6 +65,7 @@ class Row[T]:
     lines: tuple[str, ...] = ()
     blocks: tuple[Item, ...] = ()
     source: str = ""
+    comment: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

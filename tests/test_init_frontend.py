@@ -4146,3 +4146,203 @@ def test_fetch_is_placed_at_its_own_call(with_toolchain: Path, source: str) -> N
     assert clients(repo, backend).lines == (
         "Found fetch in web/src/a.ts:6, not proposed: its calls were not matched to routes",
     )
+
+
+def app_serving(*paths: str) -> str:
+    routes = "".join(f'\n\n@app.get("/{path}")\ndef route_{path}():\n    return []\n' for path in paths)
+    return f"from fastapi import FastAPI\n\napp = FastAPI()\n{routes}"
+
+
+SIX = ("items", "users", "orders", "teams", "files", "jobs")
+CALLS_SIX = "".join(f'export const {path} = () => fetch("/{path}");\n' for path in SIX)
+# case: (routes of the first app, routes of the second, frontend calls, the app written and its numbers)
+ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str] | None]] = {
+    "one-answers-all": (SIX, ("health",), CALLS_SIX, ("first", "answers 6 of 6 frontend calls, the others none")),
+    "the-second-answers": (("health",), SIX, CALLS_SIX, ("second", "answers 6 of 6 frontend calls, the others none")),
+    "both-answer": (SIX, SIX, CALLS_SIX, None),
+    "the-other-answers-some": (SIX, SIX[:1], CALLS_SIX, None),
+    "half": (SIX[:3], (), CALLS_SIX, None),
+    "too-few-calls": (SIX[:4], ("health",), "".join(CALLS_SIX.splitlines(keepends=True)[:4]), None),
+    "no-frontend": (SIX, ("health",), "", None),
+}
+
+
+@pytest.mark.parametrize(("first", "second", "calls", "written"), ANSWERING.values(), ids=ANSWERING.keys())
+def test_the_backend_that_answers_the_frontends_calls_is_written(
+    with_toolchain: Path,
+    first: tuple[str, ...],
+    second: tuple[str, ...],
+    calls: str,
+    written: tuple[str, str] | None,
+) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*first),
+        "second/__init__.py": "",
+        "second/main.py": app_serving(*second),
+        **(frontend_files(**{"src/api.ts": calls}) if calls else {}),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    if written is None:
+        assert isinstance(row.finding, LeftOut), row.finding
+    else:
+        assert isinstance(row.finding, Proven), row.finding
+        assert row.finding.value.app == f"{written[0]}.main:app"
+        assert row.source == written[1]
+
+
+def test_a_stale_doc_route_that_no_app_serves_does_not_stop_the_calls_deciding(with_toolchain: Path) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*SIX),
+        "second/__init__.py": "",
+        "second/main.py": app_serving("health"),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
+        "README.md": "# Shop\n\nOrders were read from `GET /gone`.\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value.app == "first.main:app"
+
+
+def test_a_backend_chosen_by_calls_names_what_else_runs(with_toolchain: Path) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*SIX),
+        "second/__init__.py": "",
+        "second/main.py": app_serving("health"),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert row.lines == (
+        "Other FastAPI apps here: second.main:app in ./",
+        "The repository also runs second.main:app (Procfile:2)",
+    )
+    assert row.comment == ("Chosen by the frontend's calls.", *row.lines)
+
+
+def test_a_command_with_a_name_two_folders_hold_is_named_beside_the_pick(with_toolchain: Path) -> None:
+    files = {
+        "backend/main.py": app_serving("health"),
+        "backend_old/main.py": app_serving(*SIX),
+        "docker-compose.yml": "services:\n  api:\n    build: ./backend\n    command: uvicorn main:app\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value.root == "backend_old"
+    assert row.lines == (
+        "Other FastAPI apps here: main:app in backend/",
+        "The repository also runs main:app (docker-compose.yml (services.api.command))",
+    )
+    assert row.comment == ("Chosen by the frontend's calls.", *row.lines)
+
+
+FACTORY = "from fastapi import FastAPI\n\n\ndef create_app():\n    return FastAPI()\n"
+OLD_ROUTES = "".join(f'    @app.get("/{path}")\n    def get_{path}():\n        return []\n\n' for path in SIX)
+REAL_FACTORY = FACTORY.replace("    return", OLD_ROUTES + "    return")
+
+
+def prefixed(path: str, router: str) -> str:
+    return (
+        f'from fastapi import APIRouter\n\n{router} = APIRouter(prefix="/{path}")\n\n\n'
+        f'@{router}.get("")\ndef list_{path}():\n    return []\n\n\n'
+    )
+
+
+NOT_DECIDING: dict[str, dict[str, str]] = {
+    "the-real-app-is-a-factory": {
+        "backend/__init__.py": "",
+        "backend/main.py": FACTORY,
+        "Procfile": "web: uvicorn --factory backend.main:create_app\n",
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+    },
+    "nothing-runs-the-answering-one": {
+        "backend/__init__.py": "",
+        "backend/main.py": app_serving("health"),
+        "Procfile": "web: uvicorn backend.main:app\n",
+        "old/__init__.py": "",
+        "old/main.py": app_serving(*SIX),
+    },
+    "a-mock-under-scripts": {"scripts/mock.py": app_serving(*SIX)},
+    "the-docs-name-another-apps-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/main.py": app_serving("ingest"),
+        "Procfile": "api: uvicorn api.main:app\nworker: uvicorn worker.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
+    },
+    "the-docs-name-a-factorys-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/main.py": FACTORY.replace(
+            "    return", '    @app.get("/ingest")\n    def take():\n        return []\n\n    return'
+        ),
+        "Procfile": "api: uvicorn api.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
+    },
+    "the-same-spec-runs-from-another-folder": {
+        "backend/main.py": REAL_FACTORY,
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+        "backend_v1/main.py": app_serving(*SIX),
+    },
+    "the-image-runs-no-fastapi-app": {
+        "Dockerfile": 'FROM python\nCOPY . .\nCMD ["gunicorn", "proj.wsgi:application"]\n',
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+    },
+    "only-the-makefile-runs-the-mock": {
+        "backend/__init__.py": "",
+        "backend/main.py": REAL_FACTORY,
+        "Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "backend.main:create_app"]\n',
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+        "Makefile": "mock:\n\tuvicorn mock.main:app\n",
+    },
+    "an-old-copy-with-its-own-image": {
+        "backend/main.py": REAL_FACTORY,
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "main:create_app"]\n',
+        "backend_old/main.py": app_serving(*SIX),
+        "backend_old/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+    },
+    "the-docs-name-a-prefixed-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/runs.py": 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/runs")\n\n\n@router.get("/latest")\ndef latest():\n    return []\n',
+        "Procfile": "api: uvicorn api.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /runs/latest`.\n",
+    },
+    "an-old-copy-of-prefixed-routers": {
+        "backend/main.py": REAL_FACTORY.replace("    return", "    app.include_router(router)\n    return"),
+        "backend/routers.py": "".join(prefixed(path, f"{path}_router") for path in SIX),
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "main:create_app"]\n',
+        "backend_old/main.py": app_serving(*SIX),
+        "backend_old/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+    },
+    "the-app-moved-and-the-old-folder-stayed": {
+        "app/__init__.py": "",
+        "app/main.py": app_serving(*SIX),
+        "Procfile": "web: uvicorn app.main:app\n",
+        "backend/app/__init__.py": "",
+        "backend/app/main.py": REAL_FACTORY,
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "app.main:create_app"]\n',
+    },
+}
+
+
+@pytest.mark.parametrize("files", NOT_DECIDING.values(), ids=NOT_DECIDING.keys())
+def test_the_calls_do_not_pick_an_app_that_may_not_be_the_backend(with_toolchain: Path, files: dict[str, str]) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**files, **frontend_files(**{"src/api.ts": CALLS_SIX})})
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, LeftOut), row.finding
