@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import hashlib
+import importlib.metadata
 import io
 import json
 import os
@@ -596,6 +597,7 @@ def test_plain_routes_websockets_and_mounts_keep_their_dispatch_order(repo: Path
     runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
     loaded = app_routes.load(repo, runtime.config().require_backend(), app_routes.WorkTree(repo, visible_files(repo)))
     assert {r.path: r.kind for r in loaded.routes if r.method == "WS"} == {"/ws/{room}": "websocket"}
+    assert loaded.starlette == (importlib.metadata.version("starlette"),)
     mounts = [lim for lim in runtime.get_doc_report().report.route_limitations if lim["kind"] == "asgi_mount"]
     assert [(lim["prefix"], lim["stage"]) for lim in mounts] == [("/legacy", app_routes.STAGE)]
 

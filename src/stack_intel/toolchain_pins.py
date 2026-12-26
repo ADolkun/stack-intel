@@ -52,12 +52,14 @@ def locked_versions(lock_path: Path, names: tuple[str, ...], root: Path | None =
     return pins
 
 
-def locked_starlette(lock_path: Path, root: Path) -> str | None:
-    """The one Starlette ``lock_path`` locks, None when it does not say which one runs."""
+def locked_starlettes(lock_path: Path, root: Path) -> tuple[str, ...]:
+    """Every Starlette version ``lock_path`` locks, several in a forked lock; empty when it cannot be read."""
     try:
-        return locked_versions(lock_path, ("starlette",), root)["starlette"]
-    except PinError:
-        return None
+        packages = lock_packages(read_regular_file(lock_path, root), str(lock_path))
+    except OSError, ValueError, PinError:
+        return ()
+    versions = (package.get("version") for package in packages.get("starlette", []))
+    return tuple(sorted({version for version in versions if isinstance(version, str)}))
 
 
 def normalized_name(name: str) -> str:

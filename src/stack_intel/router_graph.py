@@ -4093,7 +4093,7 @@ class BackendBuilder:
             locked=_locked_names(self.repo_root, self.lock) if sources.unread_files else frozenset(),
         )
         lock = self.repo_root / self.lock if self.lock else None
-        starlette = toolchain_pins.locked_starlette(lock, self.repo_root) if lock else None
+        starlette = toolchain_pins.locked_starlettes(lock, self.repo_root) if lock else ()
         return dataclasses.replace(built, starlette=starlette)
 
 

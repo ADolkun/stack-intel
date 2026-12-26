@@ -419,29 +419,65 @@ def test_a_path_matches_as_the_installed_starlette_matches_it(path: str) -> None
     assert [bool(ours.fullmatch(r)) for r in _REQUESTS] == [bool(theirs.match(r)) for r in _REQUESTS]
 
 
+# CI installs one Starlette, so the other way's answers are written out. Loose first, then from 1.11.2.
 @pytest.mark.parametrize(
-    ("version", "path", "reached"),
+    ("path", "request_path", "reaches"),
     [
-        ("1.11.1", "/files/a--", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
-        ("1.11.2", "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
+        ("/a/{x}-{y}", "/a/a-b", (True, True)),
+        ("/a/{x}-{y}", "/a/a--", (True, False)),
+        ("/a/{p:path}-{q}", "/a/x--", (True, False)),
+        ("/a/{x:int}-{y}-{z}", "/a/1-a--", (True, False)),
+    ],
+)
+def test_each_way_of_matching_reaches(path: str, request_path: str, reaches: tuple[bool, bool]) -> None:
+    both = (rmatch.compile_path(path), rmatch.compile_path(path, guarded=True))
+
+    assert tuple(bool(pattern.fullmatch(request_path)) for pattern in both) == reaches
+
+
+@pytest.mark.parametrize(
+    ("versions", "path", "reached"),
+    [
+        (("1.11.1",), "/files/a--", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        (("1.11.2",), "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
         (
-            None,
+            (),
             "/files/a--",
             [
                 ("/files/{name}-{ver}", "possible", "starlette_version"),
                 ("/files/{rest}", "possible", "starlette_version"),
             ],
         ),
-        ("2.0.0", "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
-        ("not a version", "/files/a-b", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
-        (None, "/files/a-b", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        (("0.49.3", "1.10.0"), "/files/a--", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        (("1.11.2", "1.12.0"), "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
+        (
+            ("1.10.0", "1.11.2"),
+            "/files/a--",
+            [
+                ("/files/{name}-{ver}", "possible", "starlette_version"),
+                ("/files/{rest}", "possible", "starlette_version"),
+            ],
+        ),
+        (("2.0.0",), "/files/a--", [("/files/{rest}", "exact", "literal_on_param")]),
+        (("not a version",), "/files/a-b", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
+        ((), "/files/a-b", [("/files/{name}-{ver}", "exact", "literal_on_param")]),
     ],
-    ids=["before", "from", "unknown-differs", "later", "unreadable-agrees", "unknown-agrees"],
+    ids=[
+        "before",
+        "from",
+        "unknown-differs",
+        "forked-before",
+        "forked-from",
+        "forked-across",
+        "later",
+        "unreadable-agrees",
+        "unknown-agrees",
+    ],
 )
 def test_the_starlette_version_decides_what_a_url_reaches(
-    version: str | None, path: str, reached: list[tuple[str, str, str]]
+    versions: tuple[str, ...], path: str, reached: list[tuple[str, str, str]]
 ) -> None:
     rs = routes(("GET", "/files/{name}-{ver}"), ("GET", "/files/{rest}"))
-    compiled = rmatch.compile_backend(rs, redirect_slashes=True, starlette=version)
+    compiled = rmatch.compile_backend(rs, redirect_slashes=True, starlette=versions)
 
     assert [m[1:] for m in found(compiled, lit(path))] == reached

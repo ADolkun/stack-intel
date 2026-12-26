@@ -277,17 +277,20 @@ def compile_path(path: str, *, guarded: bool = False) -> re.Pattern[str]:
     return re.compile(_pattern(path, guarded=guarded))
 
 
-def _guarded(starlette: str | None) -> bool | None:
-    """Whether the ``starlette`` version guards a path's later params; None when the version says nothing."""
-    numbers = re.match(r"(\d+)\.(\d+)\.(\d+)", starlette or "")
-    return None if numbers is None else tuple(int(n) for n in numbers.groups()) >= _GUARDED_FROM
+def _guarded(versions: Sequence[str]) -> bool | None:
+    """Whether the Starlette ``versions`` guard a path's later params; None unless all say the same."""
+    sides: set[bool | None] = set()
+    for version in versions:
+        numbers = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\.post\d+)?", version)
+        sides.add(None if numbers is None else tuple(int(n) for n in numbers.groups()) >= _GUARDED_FROM)
+    return sides.pop() if len(sides) == 1 else None
 
 
 def compile_backend(
-    routes: Iterable[LiveRoute], *, redirect_slashes: bool, starlette: str | None = None
+    routes: Iterable[LiveRoute], *, redirect_slashes: bool, starlette: Sequence[str] = ()
 ) -> CompiledRoutes:
-    """Compile live routes for matching, kept in dispatch order, as the ``starlette`` version matches them; with
-    none, as both ways of matching, where they differ.
+    """Compile live routes for matching, kept in dispatch order, as the ``starlette`` versions match them; where
+    they do not say one way, as both ways of matching, where those differ.
     """
     ordered = sorted(routes, key=lambda r: r.order)
     guarded = _guarded(starlette)
@@ -520,7 +523,9 @@ class CompiledRoutes:
         if self.other is None:
             return read
         other = self.other.read_one_way(url)
-        return _either(read[0], other[0]), _either(read[1], other[1])
+        found, earlier = _either(read[0], other[0]), _either(read[1], other[1])
+        taken = {m.route.order for m in found}
+        return found, [m for m in earlier if m.route.order not in taken]
 
     def read_one_way(self, url: FrontendUrl) -> tuple[list[Match], list[Match]]:
         found, earlier = self._match(url)

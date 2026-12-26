@@ -1033,7 +1033,7 @@ class CapturedApp:
     include_model: IncludeModel = NO_INCLUDE_MODEL
     unmounted_routes: tuple[LiveRoute, ...] = ()
     diagnostics: tuple[Problem, ...] = ()
-    starlette: str | None = None
+    starlette: tuple[str, ...] = ()
 
 
 def stale_limitation(reason: str, fix: str = FIX) -> Problem:
@@ -1169,7 +1169,7 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
         include_model=IncludeModel(
             "unknown", versions.get("fastapi"), capture.file, "the routes come from the captured table"
         ),
-        starlette=toolchain_pins.locked_starlette(repo_root / backend.lock, repo_root) if backend.lock else None,
+        starlette=toolchain_pins.locked_starlettes(repo_root / backend.lock, repo_root) if backend.lock else (),
     )
 
 
