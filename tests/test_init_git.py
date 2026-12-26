@@ -314,6 +314,8 @@ def test_each_pre_commit_hook_runs_its_line_through_sh() -> None:
         ["sh", "-c", line] for line in lines
     ]
     assert [hook["stages"] for hook in hooks] == [["pre-commit"], ["pre-push"], ["pre-push"]]
+    # pre-commit drops a passing hook's output, and doc-check says there when it read the work tree instead.
+    assert [hook.get("verbose", False) for hook in hooks] == [False, True, False]
     text = f"repos:\n{wiring_git.pre_commit_text(L)}"
     assert launcher.move(text, NEW) == f"repos:\n{wiring_git.pre_commit_text(NEW)}", "every launcher in it moves"
 

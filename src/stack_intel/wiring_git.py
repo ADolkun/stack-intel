@@ -408,6 +408,9 @@ def pre_commit_text(value: Launcher, language: str = "system", indent: str = "",
             "      pass_filenames: false",
             f"      stages: [{stage}]",
         ]
+        if name == "doc-check":
+            # A passing run says here that it read the work tree; pre-commit would drop it.
+            lines.append("      verbose: true")
     return "".join(f"{indent}{line}{newline}" for line in lines)
 
 

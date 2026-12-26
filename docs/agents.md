@@ -390,6 +390,7 @@ repos:
         always_run: true
         pass_filenames: false
         stages: [pre-push]
+        verbose: true
       - id: stack-intel-route-check
         name: stack-intel route-check
         entry: sh -c

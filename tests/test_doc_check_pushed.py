@@ -224,6 +224,7 @@ def test_a_lock_a_killed_run_left_in_the_copy_is_cleared(
     assert _check(repo, capsys, "--pushed")[0] == 0
     (copy,) = cache.glob("pushed/*/tree/*")
     (copy / ".git" / "index.lock").write_text("", encoding="utf-8")
+    (copy / ".git" / "config.lock").write_text("", encoding="utf-8")
     code, out = _check(repo, capsys, "--pushed")
     assert code == 0
     assert "checked commit" in out
@@ -238,3 +239,17 @@ def test_a_repo_root_below_the_top_level_gets_a_copy_too(repo: Path, capsys: pyt
     code, out = _check(repo / "service", capsys, "--pushed")
     assert code == 0, out
     assert "checked commit" in out
+
+
+def test_a_partial_clone_without_the_commits_files_is_not_cloned_from(
+    repo: Path, tmp_path: Path, cache: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(repo, "config", "uploadpack.allowFilter", "true")
+    partial = tmp_path / "partial"
+    _git(tmp_path, "clone", "-q", "--no-checkout", "--filter=blob:none", repo.resolve().as_uri(), str(partial))
+    _git(partial, "sparse-checkout", "set", "docs", ".stack-intel")
+    _git(partial, "checkout", "-q")
+    code, out = _check(partial, capsys, "--pushed")
+    assert "checked the work tree" in out, (code, out)
+    assert "does not hold" in out
+    assert not list(cache.glob("pushed/*/tree"))

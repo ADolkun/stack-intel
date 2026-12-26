@@ -95,6 +95,9 @@ def _directory(source: Path) -> Generator[Path]:
 
 def _check_out(source: Path, tree: Path, commit: str) -> list[str]:
     """``commit`` of ``source`` and of its checked out submodules; the directories with a ``package.json``."""
+    # The copy reaches no promisor remote: without this, each push would clone and then fail.
+    if git_history.partial_clone(source) and git_history.lacks_files(source, commit) is not False:
+        raise CopyFailed("this partial clone does not hold every file of the commit")
     # The tree of the last push is kept: a file git does not rewrite keeps its times, so the caches stay warm.
     if not _move(tree, commit):
         shutil.rmtree(tree, ignore_errors=True)
@@ -140,8 +143,9 @@ def _move(tree: Path, commit: str) -> bool:
     """Whether the checkout at ``tree`` now holds ``commit`` and nothing else."""
     if not (tree / ".git").is_dir():
         return False
-    # A killed run leaves it, and only the holder of the lock writes here.
-    (tree / ".git" / "index.lock").unlink(missing_ok=True)
+    # A killed run leaves these, and only the holder of the lock writes here.
+    for left in ("index.lock", "config.lock"):
+        (tree / ".git" / left).unlink(missing_ok=True)
     checkout = ("-c", "core.hooksPath=/dev/null", "checkout", "-q", "-f", "--detach", commit)
     return all(_on_copy(tree, *args)[0] == 0 for args in (checkout, ("clean", "-ffdxq")))
 
