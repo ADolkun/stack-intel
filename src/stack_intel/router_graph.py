@@ -30,6 +30,7 @@ expression; lost files are diagnostics (``complete: false``).
 from __future__ import annotations
 
 import ast
+import dataclasses
 import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -4057,7 +4058,7 @@ class BackendBuilder:
         failures = modules.failures
         try:
             model = self._build(visible, modules)
-        except Exception:
+        except PARSE_ERRORS:
             if modules.failures == failures:
                 raise
         else:
@@ -4079,7 +4080,7 @@ class BackendBuilder:
         )
         version_file = self.repo_root / self.python_version_file if self.python_version_file else None
         declared = declared_python_version(version_file, self.repo_root)
-        return _build(
+        built = _build(
             sources,
             self.app,
             self._analyze,
@@ -4091,6 +4092,9 @@ class BackendBuilder:
             lazy_modules=declared is None or declared >= _LAZY_IMPORTS_PYTHON,
             locked=_locked_names(self.repo_root, self.lock) if sources.unread_files else frozenset(),
         )
+        lock = self.repo_root / self.lock if self.lock else None
+        starlette = toolchain_pins.locked_starlettes(lock, self.repo_root) if lock else ()
+        return dataclasses.replace(built, starlette=starlette)
 
 
 def build_backend_model(
@@ -4186,6 +4190,7 @@ def _build(
     )
     edge_rows = tuple(_edge_row(e) for e in edges)
     problems = list(sources.problems)
+    problems.extend(router_facts.summary_problems(sources.modules.values()))
     problems.extend(library.problems if library is not None else ())
     for analysis in builder._analyses.values():
         problems.extend(analysis.facts.problems)

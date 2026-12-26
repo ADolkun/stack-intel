@@ -89,6 +89,7 @@ from stack_intel.doc_rules import (
     PARAM,
     RUST_EXTENSIONS,
     RUST_FILE_NAMES,
+    STAGE,
     VERSION_FILE_NAMES,
     WILD,
     DocRefsConfig,
@@ -162,7 +163,7 @@ from stack_intel.native_symbols import (
 from stack_intel.package_manifest import Workspaces
 from stack_intel.platform_classes import BROWSER_CLASSES, PYTHON_CLASSES, PYTHON_DOTTED
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
-from stack_intel.problems import gap_text, hidden_under
+from stack_intel.problems import Problem, diagnostic, gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
 from stack_intel.symbol_row import SymbolRow
 from stack_intel.task_tasks import TASK_LOWER_NAMES, TaskProject, TaskReader
@@ -174,6 +175,9 @@ _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 # A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
 # A bracket holds no `[`, so a run of `[` is scanned once, not once per bracket.
 _OTHER_USER_HOME_RE = re.compile(r"~[A-Za-z_][A-Za-z0-9_.-]*/")
+# The folders Claude Code fills into a path, written only this way.
+_AGENT_FOLDER = re.compile(r"\A\$\{(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\}(?=/|\Z)")
+_PLUGIN_PARTS = ("commands", "skills", "agents", "hooks")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
@@ -501,6 +505,14 @@ class ResolutionContext:
     untracked_unmounted: tuple[RouteRow, ...] = ()
     untracked_pages: tuple[FrontendPage, ...] = ()
     untracked_symbols: tuple[SymbolRow, ...] = ()
+    # What the resolvers could not do, for the report to say.
+    problems: list[Problem] = field(default_factory=list)
+
+    def unread_link(self, doc: str, exc: Exception) -> None:
+        """A diagnostic for a link of ``doc`` that the site's reading failed on, once per error."""
+        problem = diagnostic("analysis_failed", stage=STAGE, step="resolve link", file=doc, exc=exc)
+        if problem not in self.problems:
+            self.problems.append(problem)
 
     @classmethod
     def build(
@@ -805,6 +817,42 @@ def _repo_path(path: str) -> str | None:
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
 
 
+def link_target(doc: str, path_part: str, exists: Callable[[str], bool]) -> str | None:
+    """The repository path a link in ``doc`` reaches: ``""`` the root, None when it escapes it, or starts
+    with a folder the agent fills in that cannot be told. ``exists``: whether the tree holds a path.
+    """
+    if (variable := _AGENT_FOLDER.match(path_part)) is None:
+        base = "" if path_part.startswith("/") else posixpath.dirname(doc)
+    else:
+        # Claude Code fills them into skills, the plugin's folder into its commands and agents too.
+        skill = posixpath.basename(doc) == "SKILL.md"
+        if variable[1] == "CLAUDE_SKILL_DIR":
+            found = posixpath.dirname(doc) if skill else None
+        else:
+            found = _plugin_root(doc, exists)
+            if found is not None and not skill:
+                below = posixpath.relpath(doc, found or ".").split("/")[0]
+                found = found if below in ("commands", "agents") else None
+        if found is None:
+            return None
+        base, path_part = found, path_part[variable.end() :]
+    return _repo_path(posixpath.join(base, path_part.lstrip("/")))
+
+
+def _plugin_root(doc: str, exists: Callable[[str], bool]) -> str | None:
+    """The nearest folder above ``doc`` with a plugin manifest; None past a folder laid out as a plugin
+    without one, which may be the plugin's own, or a project's ``.claude``.
+    """
+    folder = posixpath.dirname(doc)
+    # A skill's own folder may hold `agents/` or `hooks/` without being laid out as a plugin.
+    own = folder if posixpath.basename(doc) == "SKILL.md" else None
+    while not exists(posixpath.join(folder, ".claude-plugin/plugin.json")):
+        if not folder or (folder != own and any(exists(posixpath.join(folder, part)) for part in _PLUGIN_PARTS)):
+            return None
+        folder = posixpath.dirname(folder)
+    return folder
+
+
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
 
 
@@ -835,8 +883,7 @@ class LinkResolver:
         """The repository path a link reaches; ``""`` is the repository root
         (``/``, or ``../`` from a top-level directory), None when it escapes.
         """
-        joined = posixpath.join("" if path_part.startswith("/") else posixpath.dirname(doc), path_part.lstrip("/"))
-        return _repo_path(joined)
+        return link_target(doc, path_part, lambda rel: rel in self.ctx.repo.files or self._is_dir(rel))
 
     def _is_dir(self, target: str) -> bool:
         return target == "" or target in self.ctx.repo.dirs
@@ -874,6 +921,9 @@ class LinkResolver:
             draft.target = doc
             return self.anchor(draft, doc, fragment, plain=_is_plain_view(raw_path)) if has_fragment else draft
         target = self._resolve_href(doc, path_part)
+        if target is None and _AGENT_FOLDER.match(path_part):
+            why = "a folder the agent fills in, which could not be told from the files here"
+            return draft.set("not_checked", why, checked=False)
         if target is None:
             # GitHub resolves a README's links against /<owner>/<repo>/blob/<branch>/, so a climb above
             # the root reaches the repository's own pages (`../../actions`, `../../issues`).
@@ -983,7 +1033,8 @@ class LinkResolver:
             return None
         try:
             hit = site.resolve(doc, path_part, self.ctx.repo.files)
-        except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no doc
+        except Exception as exc:  # noqa: BLE001 - a link the site's reading cannot follow reaches no doc
+            self.ctx.unread_link(doc, exc)
             return None
         return hit.path if hit is not None and hit.page and is_markdown(hit.path) else None
 
@@ -1097,7 +1148,7 @@ class PathResolver:
                         offset + start + max(word.find(token), 0) in r for r in payload
                     ):
                         draft.pending = ()
-                        draft.set("not_checked", "a value in a quoted JSON payload", checked=False)
+                        draft.set("not_checked", "a value in a JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
                     elif draft.status in BROKEN_STATUSES:
@@ -2033,8 +2084,12 @@ def _no_detail(_rows: Sequence[RouteRow]) -> None:
     return None
 
 
+# The detail of a mention that is only the start of routes, which `doc-impact` reads.
+START_OF_ROUTE = "the start of a live route"
+
+
 def _start_of_route(_rows: Sequence[RouteRow]) -> str:
-    return "the start of a live route"
+    return START_OF_ROUTE
 
 
 def _fits_by_word(rows: Sequence[RouteRow]) -> str:
@@ -3005,7 +3060,7 @@ class SymbolResolver:
                 return served
             found = self._scope_pages.get(_page_stem(path.strip("/")), ())
             return list(found) if len(found) == 1 else []
-        target = _repo_path(posixpath.join(posixpath.dirname(doc), path))
+        target = link_target(doc, path, lambda rel: rel in self.ctx.repo.files or rel in self.ctx.repo.dirs)
         if not target:
             return self._site_page(doc, path)
         files = self.ctx.repo.files
@@ -3022,7 +3077,8 @@ class SymbolResolver:
             return []
         try:
             hit = site.resolve(doc, path, self.ctx.repo.files)
-        except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no page
+        except Exception as exc:  # noqa: BLE001 - a link the site's reading cannot follow reaches no page
+            self.ctx.unread_link(doc, exc)
             return []
         return [hit.path] if hit is not None and hit.page else []
 

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 import scaling_check
 
+from stack_intel import router_bases
 from stack_intel.backend_model import (
     BackendModel,
     DepLayer,
@@ -881,3 +882,56 @@ def test_the_prefilter_keeps_modules_that_use_a_known_router_name(tmp_path: Path
     assert not module_may_touch_routers(mod)
     assert module_may_touch_routers(mod, frozenset({("pkg.routes", "router")}))
     assert prefilter_facts(mod).touches(frozenset({("pkg.routes", "router")}))
+
+
+NESTED = """\
+class C:
+    if X:
+        def f(self):
+            def f(): ...
+    else:
+        async def f(self): ...
+
+try:
+    def g(): ...
+except E:
+    def g(): ...
+    class D:
+        def h(self): ...
+else:
+    with a:
+        def g(): ...
+finally:
+    for _ in y:
+        def j(): ...
+
+match z:
+    case 1:
+        def k(): ...
+
+while w:
+    pass
+else:
+    def m(): ...
+"""
+
+
+def _qualnames_by_walking(node: ast.AST, prefix: str, out: dict[int, str]) -> None:
+    for child in ast.iter_child_nodes(node):
+        inner = prefix
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out[id(child)] = f"{prefix}{child.name}"
+            inner = f"{out[id(child)]}." if isinstance(child, ast.ClassDef) else f"{out[id(child)]}.<locals>."
+        _qualnames_by_walking(child, inner, out)
+
+
+@pytest.mark.parametrize("source", [NESTED, Path(router_bases.__file__).read_text(encoding="utf-8")])
+def test_module_defs_finds_what_a_walk_of_every_node_finds(source: str) -> None:
+    tree = ast.parse(source)
+    names: dict[int, str] = {}
+    _qualnames_by_walking(tree, "", names)
+    functions: dict[str, ast.AST] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.setdefault(names[id(node)], node)
+    assert router_bases.module_defs(tree) == (names, functions)

@@ -21,6 +21,7 @@ import mcp_fixtures
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, git_init, hermetic_git
 from mcp import Client
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
 from mcp_fixtures import (
     DOC_LOOKUP_ROUTE_FILE,
@@ -1654,6 +1655,33 @@ def test_an_unknown_argument_name_is_an_invalid_argument(server: SimpleNamespace
     payload = j(_text(both))
     assert payload["message"].startswith("Unknown arguments 'bogus_arg', 'verbose' for status. Allowed: ")
     assert (payload["argument"], payload["value"]) == ("bogus_arg", 1)
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "passed_on"),
+    [
+        ("symbol_refs", {"name": "x", "file_hint": "null"}, {"name": "x", "file_hint": None}),
+        ("symbol_refs", {"name": "x", "at": "null"}, {"name": "x", "at": None}),
+        ("doc_refs", {"file": "a.py", "route": "null"}, {"file": "a.py", "route": None}),
+        ("protocol_implementers", {"protocol": "null"}, {"protocol": None}),
+        ("symbol_refs", {"name": "null"}, {"name": "null"}),
+        ("symbol_refs", {"name": "x", "file_hint": "nullable.py"}, {"name": "x", "file_hint": "nullable.py"}),
+    ],
+    ids=["file-hint", "at", "route", "protocol", "required-stays", "another-word"],
+)
+def test_the_word_null_for_an_argument_that_may_be_left_out_leaves_it_out(
+    monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, Any], passed_on: dict[str, Any]
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def capture(_self: object, _name: str, given: dict[str, Any], _context: object = None) -> CallToolResult:
+        seen.append(given)
+        return CallToolResult(content=[])
+
+    monkeypatch.setattr(MCPServer, "call_tool", capture)
+    asyncio.run(mcp_server.mcp.call_tool(tool, arguments))
+
+    assert seen == [passed_on]
 
 
 def test_declared_arguments_still_pass(server: SimpleNamespace) -> None:
