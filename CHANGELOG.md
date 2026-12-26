@@ -16,6 +16,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
 - The MCP server's instructions now open with what the server is for: the definitions, references and callers line (`symbol_resolve`, `symbol_refs`), or, in a repository with docs and no Python or `[frontend]`, the docs that name a file, route or symbol (`doc_refs`). Codex lists a server whose tools are deferred by the first line of its instructions alone, and that line was `Call these by exact name:`. Nothing `init` writes changes.
 - A first route query builds the route graph faster: a module is walked for `del` and `global` statements only where its source has the keyword (#346).
+- `doc-check` names, in a note, each `[docs] scope` pattern that matches no file, so docs moved out of one pattern do not drop out of the check without a word. The exit code does not change ([#360](https://github.com/ADolkun/stack-intel/issues/360)).
 
 ### Fixed
 
@@ -93,6 +94,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A class dependency under a base written with type arguments (`class UserRepo(Repo[int])`) keeps the parameters of that base, and a `NamedTuple` dependency those of its fields. Both lost them and said the map was complete (#414).
 - A dependency or handler that another branch of an `if` defines with other parameters is reported as `unresolved_dependency`, as are a `__new__` behind a shared base and a metaclass `__call__ = …`. All three listed the wrong dependencies, or none, with no limitation (#428, #430).
 - `init` says that the pre-push hook refuses every push, and the CI job fails every pull request, until the findings already there are fixed, where the run leaves such a check, and shows the `[[docs.ignore]]` entry that accepts one on purpose ([#376](https://github.com/ADolkun/stack-intel/issues/376)).
+- **A check can now fail where it passed.** A route the change removes is `broken` in `doc-impact`, and in the hooks that run it, although a part of the app the analysis cannot read might have served it, such as a router sharing its prefix, unless the change handed it to that part ([#370](https://github.com/ADolkun/stack-intel/issues/370)).
+- `init` writes the frontend clients that match the backend's routes where only scripts or templates outside the frontend root stood in the way, and names those files; route answers and `dump routes` name them too, as possible callers, and no longer mark a backend-only list confirmed ([#415](https://github.com/ADolkun/stack-intel/issues/415)).
+- A `call` or `method` client that adds its `base_path` only where the URL lacks it (``path.startsWith("/api") ? path : `/api${path}` ``, or a function that gives the URL by an `if` with two returns) lists a caller that already passes the prefix with it once, not twice (`/api/api/report`), and no longer reports its own request where no base stands before it. In a private method client, such a request no longer adds a row without the prefix ([#333](https://github.com/ADolkun/stack-intel/issues/333)).
+- `init` no longer says it found no call of `fetch` where the calls are inside wrappers: the line names them ([#229](https://github.com/ADolkun/stack-intel/issues/229)).
 
 ## 0.3.0rc11 - 2026-12-25
 

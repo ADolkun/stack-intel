@@ -1334,6 +1334,7 @@ class AnalysisRuntime:
         # own stamps cover the text files the search reads, which the routes
         # fingerprints do not (`.json`, `.yml`, `.env`, files outside the roots).
         self._named: _NamedRoutes | None = None
+        self._unread: tuple[dict[str, Any], tuple[str, ...], _Fingerprint, dict[str, Any]] | None = None
         self._routes_key: tuple[object, ...] | None = None
         # The (backend, frontend) fingerprints the cached routes were built under.
         self._routes_built: tuple[_Fingerprint, _Fingerprint] | None = None
@@ -1759,11 +1760,11 @@ class AnalysisRuntime:
                     and self._routes_settled(backend, frontend)
                     and not self._routes_helper_crashed()
                 ):
-                    return self._named_routes(self._routes, config, visible)
+                    return self._with_unread(self._named_routes(self._routes, config, visible), config, visible)
                 model, scan, scanned = self._frontend_scan(config, backend, frontend, toolchain, visible)
                 with self._step("route_map", STEP_MATCH_ROUTES):
                     result = self.analyzers.build_routes(model, scan)
-                named = self._named_routes(result, config, visible)
+                named = self._with_unread(self._named_routes(result, config, visible), config, visible)
             except NotConfigured:
                 raise
             except Exception as exc:
@@ -1788,6 +1789,24 @@ class AnalysisRuntime:
                 self._helper_failures.pop(ROUTES_MODE, None)
             self._record_success("route_map", started, complete=bool(result.get("complete")))
             return named
+
+    def _with_unread(self, result: dict[str, Any], config: Config, visible: AbstractSet[str]) -> dict[str, Any]:
+        """``result`` with one limitation naming the files outside the frontend that may call the backend, reused
+        while the result and the files that may hold script are unchanged.
+        """
+        if any(d.get("kind") == "frontend_unavailable" for d in result["diagnostics"]):
+            return result
+        # shape_frontend imports this module.
+        from stack_intel.shape_frontend import SCRIPT_SUFFIXES, name_unread
+
+        rels = tuple(sorted(rel for rel in visible if rel.endswith(SCRIPT_SUFFIXES)))
+        stamps = self._stamps(rels)
+        memo = self._unread
+        if memo is not None and memo[0] is result and memo[1] == rels and _unchanged(memo[2], stamps):
+            return memo[3]
+        named = name_unread(result, self.repo_root, config, self._repo_files("route_map"))
+        self._unread = (result, rels, stamps, named)
+        return named
 
     def _named_routes(self, result: dict[str, Any], config: Config, visible: AbstractSet[str]) -> dict[str, Any]:
         """``result`` split by `route_strings.name_orphans`, reused while the
@@ -2721,7 +2740,7 @@ class AnalysisRuntime:
             self._di = self._di_model = self._di_digest = None
             self._routes = self._routes_key = None
             self._routes_built = None
-            self._named = None
+            self._named = self._unread = None
             self._scan = self._scan_key = None
             self._scan_built = None
             self._scan_configs = None

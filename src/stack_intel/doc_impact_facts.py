@@ -25,9 +25,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from stack_intel import git_history
+from stack_intel import git_history, route_judgement
 from stack_intel.code_paths import (
     PY_SUFFIXES,
     TS_SUFFIXES,
@@ -873,10 +873,21 @@ def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
     return file
 
 
+class BaseBuildError(Exception):
+    """The analysis of the base copy failed; its cause is what it raised."""
+
+
+class BaseRoutes(NamedTuple):
+    """``routes`` as ``(method, path, file, handler)``; ``gaps`` as ``route_judgement.gap_identity`` names them."""
+
+    routes: tuple[tuple[str, str, str, str], ...]
+    gaps: frozenset[tuple[object, ...]]
+
+
 def base_routes(
     repo_root: Path, backend: BackendConfig, base: str, build_at: BuildAt | None = None
-) -> tuple[tuple[str, str], ...] | None:
-    """The ``(method, path)`` of every route the app mounted at ``base``: the backend package, its
+) -> BaseRoutes | None:
+    """Every route the app mounted at ``base``, and what hid others from the analysis: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
     the fact store of ``repo_root``. None when the base cannot be read; an analysis that fails raises.
@@ -897,18 +908,25 @@ def base_routes(
         root = Path(scratch).resolve()
         if any(write_inside(root, path, data) is None for path, data in contents.items()):
             return None
-        if build_at is not None:
-            model = build_at(root, set(contents))
-        else:
-            model = router_graph.build_backend_model(
-                root / backend.root,
-                backend.package,
-                backend.app,
-                root,
-                lock=backend.lock,
-                library=capture,
-                visible=set(contents),
-                python_version_file=backend.python_version_file,
-                store=fact_store.shared(repo_root),
-            )
-    return tuple((route.method, route.path) for route in model.routes)
+        try:
+            if build_at is not None:
+                model = build_at(root, set(contents))
+            else:
+                model = router_graph.build_backend_model(
+                    root / backend.root,
+                    backend.package,
+                    backend.app,
+                    root,
+                    lock=backend.lock,
+                    library=capture,
+                    visible=set(contents),
+                    python_version_file=backend.python_version_file,
+                    store=fact_store.shared(repo_root),
+                )
+        except Exception as exc:
+            raise BaseBuildError from exc
+        gaps = frozenset(
+            route_judgement.gap_identity(root, problem.as_limitation())
+            for problem in (*model.diagnostics, *model.limitations)
+        )
+    return BaseRoutes(tuple((route.method, route.path, route.file, route.handler) for route in model.routes), gaps)

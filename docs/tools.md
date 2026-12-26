@@ -116,6 +116,7 @@ When nothing matches but the handler, function or path exists, the reply falls b
 | Routes missed | backend `list_failed`, `stat_failed`, `read_failed`, `decode_failed`, `parse_failed`, `analysis_failed`, `unresolved_app`, `routes_capture_stale`, `unresolved_include`, `unread_router_change`, `unresolved_route_router`, `opaque_router_call`, `asgi_mount`, `unsupported_route_registration`, `unsupported_router_argument`, `router_include_cycle` | routes, matched calls and backend-only up, frontend-only down; matched routes, match rows and coverage either way |
 | Calls unplaced | `unplaced_hole_call` (a frontend-only call whose hole may hold `/`) | matched routes, calls, rows and coverage up; backend-only and frontend-only down |
 | Strings unread | `string_search_unread` | backend-only down |
+| Callers unread | `unread_caller` | backend-only down; matched routes and coverage up |
 | Named apart | the routes listed under `backend_only_string_referenced` (some may be unused) | backend-only up |
 | Routes misplaced | `unresolved_route_path`, `unresolved_route_prefix`, `unresolved_include_prefix`, `unresolved_mount_path` (the route is kept under an `<unresolved: …>` path that matches no call) | matched calls up, frontend-only down; the rest either way |
 | Routes changed | `opaque_router_change`, `custom_router_class`, `recursive_router_call`, `router_call_limit`, `unimported_router_change`, `unresolved_lazy_modules`, `library_capture_stale` | every route-based figure, either way |
@@ -536,7 +537,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `read_failed` | content_lost | a file could not be read |
 | `decode_failed` | content_lost | a file's bytes could not be decoded as text |
 | `parse_failed` | content_lost | a file could not be parsed (`likely_cause` names an interpreter that is too old); for TypeScript, the parser itself failed (for example a stack overflow on very deep nesting), which is not the same as a syntax error |
-| `analysis_failed` | content_lost | an unexpected error stopped the analysis of one file; the `step` says which (`analyze module`, `extract facts`, `extract calls`, `index symbols`) |
+| `analysis_failed` | content_lost | an unexpected error stopped the analysis of one file; the `step` says which (`analyze module`, `resolve link`, `extract facts`, `extract calls`, `index symbols`) |
 | `unresolved_app` | resolver | the configured app (`module:attribute`) did not resolve to exactly one FastAPI app, so no route is live; also the result of an app written as `module:factory()`, which is not analysed yet; its fix names what works: bind the factory's app at module level (`app = create_app()`) and point `app` at that name, or set `source = "capture"` and `lock` |
 | `docs_scope_empty` | resolver | `[docs] scope` names files and matches none, so the full docs check checked no doc |
 | `routes_capture_absent` | resolver | with `[backend] source = "capture"`, the full docs check found no captured route table in the commit (the capture file is missing, has no table, or git does not track it), so no route mention was checked; it replaces that check's `routes_capture_stale` limitation and carries its fix. `doc-check --files`, the hooks and the tools keep the limitation |
@@ -561,6 +562,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `opaque_router_call` | a router or app is passed to code that may add routes or dependencies the analyzer cannot see |
 | `opaque_router_change` | a router's routes, prefix or dependencies are changed in place, or its route list is handed on, so routes the analysis counts may be moved or removed |
 | `asgi_mount` | `mount()` of a non-FastAPI ASGI app; its routes are not analyzed |
+| `unread_caller` | scripts, templates and components outside `frontend.root` are not read, so a route with no caller may be called from one of them; the message names the first ten |
 | `router_include_cycle` | routers include each other in a cycle; the edge closing the cycle is cut |
 | `unsupported_route_registration` | a Starlette-level registration (`route`, `add_route`, `websocket_route`, `add_websocket_route`) or `host` |
 | `unsupported_router_argument` | a router or app is built with `routes=` (directly or through a `**mapping`), whose routes the analyzer does not read |
