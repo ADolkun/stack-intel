@@ -724,6 +724,7 @@ def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[di
 # Session.api keeps the promise of the compiler it is starting, so that every
 # file of a window waits for the same one. MemberWrites keeps the promise of
 # each answer it is working out, so that every reader waits for the same one.
+# Compiler.resolveModule keeps the promise of each question for every import that asks it.
 # The last two answer at once: a snapshot holds its projects, a program its options.
 _PROMISES_KEPT_ON_PURPOSE = {
     "ts": [
@@ -737,6 +738,7 @@ _PROMISES_KEPT_ON_PURPOSE = {
         ("member_writes.cjs", "this.makeMark(base, keys)"),
         ("nav.cjs", "entry.project.program.getCompilerOptions()"),
         ("routes.cjs", "this.renameEdgesOf(node, src.sf, edges)"),
+        ("tsapi.cjs", "this.resolver.resolveModuleName(name, relative ? dir : scope)"),
         ("tsapi.cjs", "snapshot.getProjects()"),
     ]
 }
