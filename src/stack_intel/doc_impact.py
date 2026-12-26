@@ -1519,10 +1519,13 @@ class _Classifier:
 
     def _meant_an_older(self, ref: Reference, name: str) -> bool:
         """Whether the mention already meant a definition that is still there, so a new one of its name is
-        not what it was written about. A removed one of that name may be what it meant: then it did not.
+        not what it was written about. One of that name that left its file may be what it meant: then it did not.
         """
-        if any(d.name == name for d in self.delta.removed):
-            return False
+        # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
+        for file, definitions in self.delta.base.items():
+            kept = {d.key for d in self.delta.head.get(file, ())}
+            if any(d.name == name and d.key not in kept for d in definitions):
+                return False
         return any(self._defined_at_base(loc, name) for loc in ref.defined_in)
 
     def _defined_at_base(self, loc: str, name: str) -> bool:

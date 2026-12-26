@@ -2581,6 +2581,13 @@ STORE = "\n\nclass SessionStore:\n    pass\n"
             id="replaced",
         ),
         pytest.param(
+            "fetch()",
+            {"a.py": FETCH, "o.py": FETCH},
+            {"a.py": METHOD.format("Client"), "o.py": FETCH + "X = 1\n"},
+            ["3"],
+            id="replaced-beside-a-changed-twin",
+        ),
+        pytest.param(
             "SessionStore", {}, {"a.py": KEPT + STORE, "s.rs": "pub struct SessionStore;\n"}, ["3"], id="rust-too"
         ),
         pytest.param(
