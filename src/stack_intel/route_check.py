@@ -27,7 +27,8 @@ tree may have lost its route. Its files are written to a scratch repository;
 installed packages are the work tree's, and submodules are not in it.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
-``--base`` revision cannot be read, or the analysis failed.
+``--base`` revision cannot be read, the analysis failed, or the app or the frontend
+at the work tree was not analyzed (with ``--pushed``, a frontend not analyzed is 0).
 """
 
 from __future__ import annotations
@@ -86,6 +87,14 @@ _HOOK_REPOSITORY = (
 
 Key = tuple[str, str]  # method, path with its parameters unnamed
 Result = Mapping[str, Any]
+
+
+class _Blind(Exception):
+    """A side of the app at the work tree was not analyzed, so there is nothing to compare."""
+
+
+class _NoFrontend(_Blind):
+    """The frontend side, which a machine without its toolchain cannot analyze."""
 
 
 @dataclass(frozen=True)
@@ -179,7 +188,15 @@ def run(args: argparse.Namespace, context: Context) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
-    report = _compare(repo_root, config, bases, args.config)
+    try:
+        report = _compare(repo_root, config, bases, args.config)
+    except _Blind as exc:
+        # A push is not held up for a tool this machine lacks: CI compares with --base and fails there.
+        if args.pushed and isinstance(exc, _NoFrontend):
+            print(printable(f"{PROG}: not checked: {exc}"), file=sys.stderr)
+            return EXIT_OK
+        print(printable(f"{PROG}: could not run: {exc}"), file=sys.stderr)
+        return EXIT_USAGE
     if args.json:
         document = {
             "schema_version": SCHEMA_VERSION,
@@ -243,9 +260,12 @@ def analyze(repo_root: Path, config: Config, base: str, config_arg: Path | None)
 
     runtime = AnalysisRuntime(repo_root, ConfigFile.locate(repo_root, config_arg), [])
     head = runtime.get_routes()
-    unavailable = [d for d in head["diagnostics"] if d["kind"] == "frontend_unavailable"]
-    if unavailable:
-        return Report(base, notes=(f"not checked: the frontend was not analyzed: {unavailable[0]['message']}",))
+    if unresolved := problems.why_no_app(head["diagnostics"]):
+        raise _Blind(unresolved)
+    for row in head["diagnostics"]:
+        if row["kind"] == "frontend_unavailable":
+            message = problems.strip_fix(row["message"], row.get("fix"))
+            raise _NoFrontend(f"the frontend was not analyzed: {message}. Fix: {row.get('fix')}")
     accepted = {(entry.method, _shape(entry.path)) for entry in config.route_ignore}
     served = _served(head, config)
     rows = list(head["frontend_only"])
@@ -679,7 +699,7 @@ def _other(head: Result, key: Key) -> str:
 
 
 @contextmanager
-def _outside_the_hook() -> Generator[None]:
+def outside_the_hook() -> Generator[None]:
     held = {name: os.environ.pop(name) for name in _HOOK_REPOSITORY if name in os.environ}
     try:
         yield
@@ -716,7 +736,7 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
     contents = git_history.blob_contents(repo_root, base, [prefix + path for path in wanted])
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
-    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, _outside_the_hook():
+    with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
         root = Path(scratch).resolve()
         written = [
             path.removeprefix(prefix)
@@ -731,7 +751,7 @@ def _routes_at(runtime: AnalysisRuntime, config: Config, base: str, change: _Cha
             return "git could not set up a scratch copy"
         (root / ".git" / "info").mkdir(exist_ok=True)
         (root / ".git" / "info" / "exclude").write_text("node_modules\n.venv\nvenv\n", encoding="utf-8")
-        _link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
+        link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
         if captured and backend.capture is not None:
             _link_interpreter(repo_root, root, backend.capture.python)
         result = route_map.compute_routes(
@@ -759,7 +779,7 @@ def _link_interpreter(repo_root: Path, root: Path, python: str) -> None:
         link.symlink_to(installed, target_is_directory=True)
 
 
-def _link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> None:
+def link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> None:
     """The work tree's installed packages, for imports the scratch copy resolves through them."""
     for directory in {"", *directories}:
         installed = repo_root / directory / "node_modules"

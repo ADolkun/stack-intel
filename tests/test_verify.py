@@ -284,7 +284,6 @@ UNREAD = [
     "functools.partial(base, q=2)",
     "functools.partial(base, q=10000000000000000000000000000000000000)",
     "other.instance",
-    "Plain",
 ]
 # Endpoints it reads to a `def`, by the file and the line of it.
 READ = {
@@ -293,6 +292,7 @@ READ = {
     "k.__call__": ("main.py", "    def __call__(self):"),
     "other.imported": ("other.py", "def imported():"),
     "decorated": ("main.py", "def decorated():"),
+    "Plain": ("main.py", "class Plain:"),
 }
 WAYS = ['app.add_api_route("/add{n}", {e})', 'app.get("/get{n}")({e})']
 # Other ways to write a registration, by the endpoint the route map names.
@@ -401,6 +401,49 @@ def test_a_route_passes_only_where_its_endpoint_is_defined_or_registered(
         else:
             assert (name, texts[name][live.line - 1]) in READ.values(), live.path
             assert accepted == {live.line}, live.path
+
+
+def test_handler_locations_reads_a_module_once_however_many_routes_it_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    handlers = "".join(f"def h{n}():\n    return {n}\n\n\napp.add_api_route('/r{n}', h{n})\n" for n in range(20))
+    unread = "\n\nclass Held:\n    def __call__(self):\n        return 1\n\n\napp.add_api_route('/held', Held())\n"
+    source = "from fastapi import FastAPI\n\napp = FastAPI()\n" + handlers + unread
+    write(root / "backend" / "service_backend" / "main.py", source)
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+    assert len(subject.model.routes) == 21
+    assert any(found.handler_id.startswith("unresolved:") for found in subject.model.routes)
+    split: list[str] = []
+    read_lines = subject.read_lines
+    monkeypatch.setattr(subject, "read_lines", lambda rel: split.append(rel) or read_lines(rel))
+    parse = code_paths.parse_python
+    parsed: list[str] = []
+    monkeypatch.setattr(code_paths, "parse_python", lambda source: parsed.append(source) or parse(source))
+    assert verify.check_handler_locations(subject).rows == []
+    assert (len(parsed), len(split)) == (1, 1)
+
+
+def test_handler_locations_reads_a_module_in_the_encoding_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    source = "# -*- coding: latin-1 -*-\r\nfrom fastapi import FastAPI\r\n\r\napp = FastAPI()\r\n\r\n\r\n"
+    source += '@app.get("/a")\r\ndef a():\r\n    return "\u00e9"\r\n'
+    (root / "backend" / "service_backend" / "main.py").write_bytes(source.encode("latin-1"))
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+    assert verify.check_handler_locations(subject).rows == []
+
+    (root / "page.tsx").write_bytes('fetch("/a");\n'.encode("utf-16"))
+    assert subject.read_lines("page.tsx")[0] == 'fetch("/a");'
+    (root / "doc.py").write_bytes("# coding: nosuch\ncaf\u00e9\n".encode())
+    assert subject.read_doc_lines("doc.py")[1] == "caf\u00e9"
 
 
 TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"
@@ -882,6 +925,41 @@ def test_a_docs_check_is_skipped_without_a_docs_table(tmp_path: Path) -> None:
     assert verify.run_check(check, subject_for(tmp_path / "again", docs=True)).status == "pass"
 
 
+def test_the_docs_checks_cannot_run_on_a_scope_that_matches_no_file(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    write(repo / ".stack-intel" / "config.toml", '[docs]\nscope = ["handbook/**/*.md"]\n')
+    checks = [check for check in verify.CHECKS if check.name.startswith("docs-") and "backend" not in check.needs]
+    outcomes = verify.verify(make_runtime(repo, FakeAnalyzers()), checks)
+    assert {outcome.status for outcome in outcomes} == {"error"}
+    assert all("scope matches no file" in outcome.detail and "Fix: " in outcome.detail for outcome in outcomes)
+    assert verify.exit_code(outcomes) == 2
+
+
+def test_no_backend_check_passes_over_an_app_that_did_not_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    config = '[backend]\nroot = "backend"\npackage = "app"\napp = "app.main:create_app()"\n\n[backend.capture]\npython = "python"\n\n[docs]\nscope = ["*.md"]\n'
+    write(root / ".stack-intel" / "config.toml", config)
+    write(root / "backend" / "app" / "__init__.py", "")
+    write(root / "backend" / "app" / "main.py", "def create_app():\n    return 1\n")
+    runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
+    outcomes = verify.verify(runtime)
+    needs_backend = {check.name for check in verify.CHECKS if "backend" in check.needs}
+    needs_backend.add("library-capture")
+    ran = [outcome for outcome in outcomes if outcome.name in needs_backend and outcome.status != "skipped"]
+    assert {outcome.status for outcome in ran} == {"error"}
+    assert all("create_app()" in outcome.detail and "Fix: " in outcome.detail for outcome in ran)
+    assert {outcome.name for outcome in ran} >= {
+        "backend-content",
+        "handler-locations",
+        "docs-routes-are-live",
+        "library-capture",
+    }
+    assert verify.exit_code(outcomes) == 2
+
+
 def test_every_check_has_a_unique_name() -> None:
     names = [check.name for check in verify.CHECKS]
     assert len(names) == len(set(names))
@@ -1133,6 +1211,7 @@ NEEDS = {
 
 def test_a_check_whose_tables_are_missing_is_skipped_and_never_runs(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
+    write(repo / "docs" / "a.md", "# A\n")
     write_config(repo, DOCS_ONLY_CONFIG)
     write(repo / "backend" / "service_backend" / "api.py", "def handler():\n    pass\n")
     fakes = FakeAnalyzers()
@@ -1151,6 +1230,7 @@ def test_a_check_whose_tables_are_missing_is_skipped_and_never_runs(tmp_path: Pa
 
 def test_the_route_checks_need_both_sides(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
+    write(repo / "docs" / "a.md", "# A\n")
     write_config(repo, BACKEND_ONLY_CONFIG)
     checks = [c for c in verify.CHECKS if c.name in ("routes-content", "docs-routes-are-live")]
     outcomes = {o.name: o for o in verify.verify(make_runtime(repo, FakeAnalyzers()), checks)}

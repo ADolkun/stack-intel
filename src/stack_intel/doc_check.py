@@ -56,11 +56,14 @@ from typing import TYPE_CHECKING, TextIO, cast
 
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, problems, repo_files, timings
 from stack_intel.analysis_runtime import AnalysisRuntime
-from stack_intel.config import ConfigFile, NotConfigured
+from stack_intel.config import ConfigFile, NotConfigured, load_config
+from stack_intel.doc_rules import matches_any
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel.cli import Context
+    from stack_intel.config import Config
+    from stack_intel.doc_refs import DocReport
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -71,7 +74,13 @@ PROG = "doc-check"
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print the result as one JSON document")
-    parser.add_argument(
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--pushed",
+        action="store_true",
+        help="check what HEAD holds, not the uncommitted changes beside it (the pre-push hook)",
+    )
+    scope.add_argument(
         "--files",
         nargs="+",
         metavar="PATH",
@@ -211,6 +220,36 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
     )
 
 
+def empty_scope(runtime: AnalysisRuntime, config: Config, report: DocReport) -> tuple[str, str] | None:
+    """What is wrong and the fix, when ``[docs] scope`` names files and matches none."""
+    scope = () if config.docs is None else config.docs.scope
+    # The report also lists the agent files, which are checked whatever the scope says.
+    if not scope or any(matches_any(doc, scope) for doc in report.docs):
+        return None
+    fix = "correct [docs] scope"
+    if runtime.analyzers.list_repo_files(runtime.repo_root).uninitialized_submodules:
+        fix += ", or check the submodules out (git submodule update --init --recursive)"
+    # Without agent files there is nothing left to check once the scope is gone.
+    if report.docs:
+        fix += "; to check the agent files alone, remove scope, route_prefixes and [docs.reachability]"
+    return f"[docs] scope matches no file ({', '.join(scope)}), so no doc was checked", fix
+
+
+def _empty_scope_fails(
+    runtime: AnalysisRuntime, report: DocReport, result: doc_queries.DocCheck
+) -> doc_queries.DocCheck:
+    """``result``, incomplete when the scope matches no file; what the agent files were found to say stays."""
+    if (empty := empty_scope(runtime, runtime.config(PROG), report)) is None:
+        return result
+    message, fix = empty
+    diagnostic = problems.diagnostic(
+        "docs_scope_empty", stage="docs check", step="list docs", file=None, message=message, fix=fix
+    )
+    return dataclasses.replace(
+        result, complete=False, diagnostics=[*result.diagnostics, dict(diagnostic.as_diagnostic())]
+    )
+
+
 def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Checked | CannotRun:
     """Run the check and return its result as data, or why it could not run."""
     try:
@@ -251,6 +290,8 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
         result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
         if files is None:
             result = _absent_route_table_fails(runtime, result)
+            if report is not None:
+                result = _empty_scope_fails(runtime, report, result)
         return Checked(result, skipped)
     except analysis_runtime.AnalysisFailed as exc:
         return CannotRun(exc.message)
@@ -296,9 +337,40 @@ def check(
 
 
 def run(args: argparse.Namespace, context: Context) -> int:
-    config_file = ConfigFile.locate(context.repo_root, args.config)
-    runtime = AnalysisRuntime(context.repo_root, config_file, [])
-    files = None if args.files is None else repo_relative(args.files, context.repo_root, Path.cwd())
+    return _run_at(args, context.repo_root, args.config)
+
+
+def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
+    """``--pushed``: ``HEAD``'s config, docs and code. Raises ``ConfigError`` as a plain run does."""
+    from stack_intel import git_history, pushed_copy
+
+    config = args.config
+    needed = ConfigFile.locate(repo_root, config).display
+    if config is not None:
+        given, top = Path(os.path.realpath(config)), Path(os.path.realpath(repo_root))
+        if given.is_relative_to(top):
+            needed = given.relative_to(top).as_posix()
+            config = Path(needed)
+    try:
+        with pushed_copy.of_head(repo_root, needed) as copy:
+            if copy is not None:
+                at = None if config is None else copy / config
+                load_config(copy, at)
+                code = _run_at(args, copy, at)
+                head = git_history.head_commit(copy) or ""
+                sys.stderr.write(f"{PROG}: checked commit {head[:12]}, not the uncommitted changes\n")
+                return code
+    except pushed_copy.CopyFailed as exc:
+        why = printable(f"{PROG}: checked the work tree, uncommitted changes included: {exc}")
+        sys.stderr.write(f"{why}\n")
+    load_config(repo_root, args.config)
+    return _run_at(args, repo_root, args.config)
+
+
+def _run_at(args: argparse.Namespace, repo_root: Path, config: Path | None) -> int:
+    config_file = ConfigFile.locate(repo_root, config)
+    runtime = AnalysisRuntime(repo_root, config_file, [])
+    files = None if args.files is None else repo_relative(args.files, repo_root, Path.cwd())
     if not args.timings:
         return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files)
     timings.enable()

@@ -3,17 +3,20 @@ name: CI
 on:
   push:
     branches: [main]
+  # `labeled`, so that adding `full-ci` starts the whole matrix, once the run already going has ended.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run. Every other run has a group of its own, so a push to main starts
+# A newer push to a pull request cancels its older run. A label's run waits instead: it is on the same commit, where
+# a cancelled run would leave cancelled checks behind. Every other run has a group of its own, so a push to main starts
 # at once, and only the macOS jobs of the older run are cancelled, by the groups of those jobs; a release commit's never.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
 
 env:
   UV_LINK_MODE: copy
@@ -28,6 +31,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # The tree this run tests, for the push to main that brings it there (scripts/linux_proven.py).
+      - id: tree
+        if: github.event_name == 'pull_request'
+        run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
+        # Without the record the push to main runs the suites; no reason to fail lint.
+        continue-on-error: true
+        with:
+          name: tree-${{ steps.tree.outputs.sha }}
+          path: pyproject.toml
+          retention-days: 7
+          overwrite: true
 
       # No version: installs the newest uv that satisfies `required-version` in pyproject.toml.
       # Only main saves the cache: a pull request's cache would not be reused after it merges.
@@ -77,10 +95,46 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: uv run --no-sync stack-intel doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 
+  # A push to main of a tree whose Linux suites a pull request's run passed leaves them out, so that they keep no other
+  # run waiting. scripts/linux_proven.py says which that is; where it does not say so, they run.
+  linux-proof:
+    name: Linux already passed
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proven: ${{ steps.proof.outputs.proven }}
+    steps:
+      # A step that fails here proves nothing, so the suites run; it must not turn a passing run of main red, which
+      # would hold back a release. Full history: a push can end several commits above the one it started from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        continue-on-error: true
+        with:
+          enable-cache: false
+
+      - id: proof
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project scripts/linux_proven.py "$BEFORE"
+
   # The suite on Linux, split by measured time. Each variant's shards answer to a gate below, which bears the name the
   # main ruleset requires.
   suite:
     name: suite (Python 3.14) ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: [linux-proof]
+    if: ${{ !cancelled() && needs.linux-proof.outputs.proven != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -201,6 +255,16 @@ jobs:
 
   suite-python315:
     name: suite (Python 3.15) ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: [linux-proof]
+    # The owner's other pull requests run a short set: lint, the wheel and the Python 3.14 shards. Changes land from
+    # `land/` branches, which run everything, and a short run cannot merge: the gates below see to that.
+    if: &full >-
+      ${{ !cancelled() && needs.linux-proof.outputs.proven != 'true' && (github.event_name != 'pull_request'
+      || startsWith(github.head_ref, 'land/')
+      || startsWith(github.head_ref, 'chore/release-')
+      || contains(github.event.pull_request.labels.*.name, 'full-ci')
+      || github.event.pull_request.user.login != github.repository_owner
+      || github.event.pull_request.head.repo.full_name != github.repository) }}
     strategy:
       fail-fast: false
       matrix:
@@ -222,6 +286,8 @@ jobs:
 
   suite-fastapi-copy:
     name: suite (FastAPI copy model) ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: [linux-proof]
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -245,6 +311,8 @@ jobs:
   # from differs, so no new compiler can fail an unrelated pull request.
   suite-node24:
     name: suite (Node 24) ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: [linux-proof]
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -267,6 +335,8 @@ jobs:
   # No Node.js and no npm: Bun runs the helper and installs its TypeScript.
   suite-bun:
     name: suite (Bun 1.4.5 without Node) ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: [linux-proof]
+    if: *full
     strategy:
       fail-fast: false
       matrix:
@@ -429,12 +499,16 @@ jobs:
     steps: *wheel-steps
 
   # The checks the main ruleset requires of Linux, one for each variant's shards. They run whatever happened to the
-  # shards, since GitHub counts a skipped required check as passed, and pass only when every shard passed and, by the
-  # shards' own records, they ran between them every test an unsplit run collects.
+  # shards and pass only when every shard passed and, by the shards' own records, they ran between them every test an
+  # unsplit run collects.
+  #
+  # GitHub counts a skipped required check as passed, and lists a skipped job by its unfilled `name` expression. So
+  # every gate's name is one, and a gate that is skipped reports no required check: that of a suite the short set or
+  # linux-proof leaves out, and every gate of a cancelled run, which must hold no machine after a newer push or a close.
   test:
-    name: test (ubuntu-latest)
+    name: "${{ needs.suite.result != 'skipped' && 'test (ubuntu-latest)' || 'not run: Python 3.14' }}"
     needs: [suite]
-    if: &gate-if ${{ always() && (github.event_name != 'push' || !cancelled()) }}
+    if: ${{ !cancelled() && needs.suite.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -465,9 +539,9 @@ jobs:
         run: uv run --no-project scripts/check_shards.py "$RUNNER_TEMP/records" $WITHOUT
 
   test-python315:
-    name: test (ubuntu-latest, Python 3.15)
+    name: "${{ needs.suite-python315.result != 'skipped' && 'test (ubuntu-latest, Python 3.15)' || 'not in the short set: Python 3.15' }}"
     needs: [suite-python315]
-    if: *gate-if
+    if: ${{ !cancelled() && needs.suite-python315.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -477,9 +551,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-fastapi-copy:
-    name: test (ubuntu-latest, FastAPI copy model)
+    name: "${{ needs.suite-fastapi-copy.result != 'skipped' && 'test (ubuntu-latest, FastAPI copy model)' || 'not in the short set: FastAPI copy model' }}"
     needs: [suite-fastapi-copy]
-    if: *gate-if
+    if: ${{ !cancelled() && needs.suite-fastapi-copy.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -489,9 +563,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-node24:
-    name: test (ubuntu-latest, Node 24)
+    name: "${{ needs.suite-node24.result != 'skipped' && 'test (ubuntu-latest, Node 24)' || 'not in the short set: Node 24' }}"
     needs: [suite-node24]
-    if: *gate-if
+    if: ${{ !cancelled() && needs.suite-node24.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -501,9 +575,9 @@ jobs:
     steps: *suite-gate-steps
 
   test-bun:
-    name: test (ubuntu-latest, Bun 1.4.5 without Node)
+    name: "${{ needs.suite-bun.result != 'skipped' && 'test (ubuntu-latest, Bun 1.4.5 without Node)' || 'not in the short set: Bun 1.4.5 without Node' }}"
     needs: [suite-bun]
-    if: *gate-if
+    if: ${{ !cancelled() && needs.suite-bun.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -512,19 +586,17 @@ jobs:
       WITHOUT: "--without slow"
     steps: *suite-gate-steps
 
-  # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, since
-  # GitHub counts a skipped required check as passed. They pass when every one of those did, or when `mac` was skipped
-  # because no GitHub Mac was wanted (tests/test_ci_gate.py).
+  # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, and pass
+  # when every one of those did, or when `mac` was skipped because no GitHub Mac was wanted (tests/test_ci_gate.py).
   #
   # On a push to main a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
-  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs, and on a push it
-  # must stop when the run is cancelled: under `always()` alone it would go on and end red. A Linux shard that never
-  # got a runner fails its gate, so that run stays red.
+  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs. A Linux shard
+  # that never got a runner fails its gate, so that run stays red.
   test-macos-gate:
-    name: test (macos-latest)
-    needs: &gate-needs [lint, suite, suite-python315, suite-fastapi-copy, suite-node24, suite-bun, test, test-python315,
+    name: "${{ needs.mac.result && 'test (macos-latest)' || 'cancelled' }}"
+    needs: &gate-needs [lint, linux-proof, suite, suite-python315, suite-fastapi-copy, suite-node24, suite-bun, test, test-python315,
       test-fastapi-copy, test-node24, test-bun, macos-group, test-macos, wheel, mac]
-    if: *gate-if
+    if: &gate-if ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: &gate-permissions
@@ -570,7 +642,7 @@ jobs:
           test "$RESULT" = success
 
   wheel-macos-gate:
-    name: wheel (macos-latest)
+    name: "${{ needs.mac.result && 'wheel (macos-latest)' || 'cancelled' }}"
     needs: *gate-needs
     if: *gate-if
     runs-on: ubuntu-latest
@@ -583,12 +655,12 @@ jobs:
 
   # pr_land.py, outside this repository, asks for a job of this name on Dependabot's pull requests; no ruleset does.
   # It is skipped where no GitHub Mac is wanted, so it never says one ran. Its `if` repeats mac's condition after
-  # `always()`, which an anchor cannot do (tests/test_ci_gate.py holds the two equal).
+  # `!cancelled()`, which an anchor cannot do (tests/test_ci_gate.py holds the two equal).
   macos-tests:
-    name: macOS tests
+    name: "${{ needs.mac.result && 'macOS tests' || 'cancelled' }}"
     needs: *gate-needs
     if: >-
-      ${{ always() && (github.event_name != 'push' || !cancelled()) && (github.event_name != 'pull_request'
+      ${{ !cancelled() && (github.event_name != 'pull_request'
       || github.event.pull_request.user.login != github.repository_owner
       || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest

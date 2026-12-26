@@ -12,10 +12,10 @@ import textwrap
 import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel import config_text, repo_shape
-from stack_intel.config import CONFIG_REL, INIT_COMMAND, Config, DocsConfig
+from stack_intel.config import CONFIG_REL, INIT_COMMAND, ClientSpec, Config, DocsConfig
 from stack_intel.init_text import Item
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 from stack_intel.shape_backend import PREFIXES_LABEL
@@ -169,6 +169,9 @@ def tables_block(heading: str, tables: Sequence[Table]) -> list[str]:
 
 def table_toml(row: Row[Any], value: object, base: Config) -> str:
     """``value`` as the TOML table it would be."""
+    # A client goes into a [frontend] that ``base`` may not have yet.
+    if row.label == CLIENTS_LABEL:
+        return config_text.render_clients(cast("tuple[ClientSpec, ...]", value))
     return config_text.render(row.place(base, value))
 
 
@@ -266,7 +269,7 @@ def kept_tables(
             case Proven(value):
                 suggested = True
                 config = row.place(config, value)
-                toml = config_text.render_clients(value) if label == CLIENTS_LABEL else table_toml(row, value, base)
+                toml = table_toml(row, value, base)
                 clause = ", whose calls match the backend's routes" if label == CLIENTS_LABEL else ""
                 found = Item(
                     f"init found {_described(label, config)}{clause}. To use it, add:",

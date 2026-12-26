@@ -307,13 +307,15 @@ def test_each_pre_commit_hook_runs_its_line_through_sh() -> None:
     hooks = pre_commit_hooks(f"repos:\n{wiring_git.pre_commit_text(L)}")
     lines = [
         L.git_hook(wiring_git.IMPACT_ARGS),
-        L.git_hook(wiring_git.CHECK_ARGS, quiet=True),
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
         L.git_hook(wiring_git.ROUTE_PUSH_ARGS, quiet=True, added=True),
     ]
     assert [[*shlex.split(str(hook["entry"])), *hook["args"]] for hook in hooks] == [
         ["sh", "-c", line] for line in lines
     ]
     assert [hook["stages"] for hook in hooks] == [["pre-commit"], ["pre-push"], ["pre-push"]]
+    # pre-commit drops a passing hook's output, and doc-check says there when it read the work tree instead.
+    assert [hook.get("verbose", False) for hook in hooks] == [False, True, False]
     text = f"repos:\n{wiring_git.pre_commit_text(L)}"
     assert launcher.move(text, NEW) == f"repos:\n{wiring_git.pre_commit_text(NEW)}", "every launcher in it moves"
 
@@ -1043,6 +1045,34 @@ def test_the_pre_push_script_runs_both_checks_and_fails_with_either(uvx: Path, t
     ran = (tmp_path / "uvx.log").read_text(encoding="utf-8")
     assert " doc-check" in ran
     assert " route-check --pushed" in ran
+
+
+def test_the_pre_push_check_runs_plain_on_a_release_without_pushed(uvx: Path, tmp_path: Path) -> None:
+    out = run_line(
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSES_ARG="--pushed",
+        REFUSAL="stack-intel: error: unrecognized arguments: --pushed",
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    ran = (tmp_path / "uvx.log").read_text(encoding="utf-8")
+    assert " doc-check --pushed\n" in ran
+    assert " doc-check\n" in ran
+
+
+def test_a_push_checked_on_the_work_tree_alone_says_so_though_it_passes(uvx: Path, tmp_path: Path) -> None:
+    note = "doc-check: checked the work tree, uncommitted changes included: git checkout failed"
+    out = run_line(
+        L.git_hook(wiring_git.CHECK_PUSH_ARGS, quiet=True),
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSE_EXIT="0",
+        REFUSAL=note,
+    )
+    assert (out.returncode, out.stdout) == (0, note + "\n"), out.stdout + out.stderr
 
 
 def test_the_pre_push_script_skips_a_recorded_release_without_route_check(uvx: Path, tmp_path: Path) -> None:
@@ -1868,3 +1898,36 @@ def test_the_error_of_an_older_release_keeps_what_was_skipped(
     repo = repo_with(tmp_path, {".stack-intel/init.toml": 'version = "99.0.0"\n'})
     assert init(repo, "--skip", "git-hooks") == 2
     assert "Run uvx stack-intel@latest init --skip git-hooks instead." in capsys.readouterr().err
+
+
+_STALE = {"README.md": "# Shop\n\nSee [gone](docs/gone.md).\n"}
+_HOOK_SENTENCE = "The pre-push hook runs the whole docs check"
+
+
+@pytest.mark.parametrize(
+    ("files", "said"),
+    [
+        ({}, True),
+        (
+            {"lefthook.yml": "pre-commit:\n  commands:\n    docs:\n      run: stack-intel doc-impact --staged\n"},
+            False,
+        ),
+        (
+            {
+                PRE_COMMIT: "repos:\n  - repo: local\n    hooks:\n      - id: docs\n"
+                "        entry: stack-intel doc-impact --staged\n        language: system\n"
+            },
+            False,
+        ),
+    ],
+    ids=["inits-own-hooks", "lefthook-runs-doc-impact", "pre-commit-runs-doc-impact"],
+)
+def test_a_push_is_said_to_be_refused_only_where_a_hook_checks_it(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], said: bool
+) -> None:
+    repo = repo_with(tmp_path, {**files, **_STALE})
+    for _ in range(2):
+        assert init(repo, "--skip", "ci") == 0
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Fix each problem in its doc" in out
+        assert (_HOOK_SENTENCE in out) is said

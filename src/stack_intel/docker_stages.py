@@ -32,6 +32,10 @@ from stack_intel.shell_words import (
 )
 
 
+def _unread_uv(key: str) -> bool:
+    return key.startswith("UV_") and key not in _UV_ENV
+
+
 class Install(NamedTuple):
     """A ``RUN`` that installs the project WORKDIR holds (``project``, None when that cannot be told) into the
     venv at ``venv`` (None when that cannot be told).
@@ -54,7 +58,15 @@ _UV_SYNC_DEPENDENCIES = frozenset({"--no-install-project", "--only-dev", "--only
 _UV_ENV = frozenset(
     {"UV_PROJECT_ENVIRONMENT", "UV_NO_EDITABLE", "UV_COMPILE_BYTECODE", "UV_LINK_MODE", "UV_PYTHON_DOWNLOADS"}
     | {"UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "UV_NO_CACHE", "UV_FROZEN"}
-    | {"UV_LOCKED", "UV_NO_DEV", "UV_TOOL_BIN_DIR", "UV_SYSTEM_PYTHON", "UV_NO_PROGRESS", "UV_CONCURRENT_DOWNLOADS"}
+    | {
+        "UV_LOCKED",
+        "UV_NO_DEV",
+        "UV_VERSION",
+        "UV_TOOL_BIN_DIR",
+        "UV_SYSTEM_PYTHON",
+        "UV_NO_PROGRESS",
+        "UV_CONCURRENT_DOWNLOADS",
+    }
 )
 # The options of ``pip install`` that change neither what it installs from where nor where it installs.
 _PIP_INSTALL = option_table(
@@ -114,6 +126,7 @@ class Image:
         self.stage_copies: list[tuple[str, str, str]] = []  # COPY --from: (stage or image, source, destination)
         self.env: dict[str, str] = {}
         self.env_unread = False  # an ENV or ARG that may set what an install or an import reads
+        self.path_unread = False  # one of them may set what is installed, or what a command or an import finds
         self.installs: list[Install | None] = []  # None: a RUN that installs in a way init cannot read
         self.adds: list[tuple[list[str], str]] = []  # each local ADD: its sources and destination
         self._rules: dict[str, list[re.Pattern[str] | None]] = {}  # the ignore rules of each build context
@@ -176,7 +189,7 @@ class Image:
         try:
             words = shlex.split(argument)
         except ValueError:
-            self.env_unread = True
+            self.env_unread = self.path_unread = True
             return
         if not arg and words and "=" not in words[0]:
             words = [f"{words[0]}={' '.join(words[1:])}"]  # the legacy form, ENV KEY value
@@ -185,6 +198,7 @@ class Image:
             if arg:
                 # A build argument is in the environment of every RUN after it, with a value init cannot see.
                 self.env_unread = self.env_unread or key.startswith("UV_") or key in ("PATH", "PYTHONPATH")
+                self.path_unread = self.path_unread or key in ("PATH", "PYTHONPATH") or _unread_uv(key)
             else:
                 self.env[key] = word.partition("=")[2]
 
@@ -268,7 +282,7 @@ class Image:
                 return [None]
             flags.add(option)
             at += 1 + (values if not equals else 0)
-        if any(key.startswith("UV_") and key not in _UV_ENV for key in env) or "$" in self.workdir:
+        if any(map(_unread_uv, env)) or "$" in self.workdir:
             return [None]
         venv = env.get("UV_PROJECT_ENVIRONMENT", ".venv")
         editable = "--no-editable" not in flags and env.get("UV_NO_EDITABLE", "").lower() not in _TRUE
@@ -331,6 +345,8 @@ class Image:
             return replace(env, why=why)
         project = next(install.project for install in reversed(stage.installs) if install and install.venv == venv)
         root, why = installed_root(checkout, project or "", self._lands)
+        if why is None and (None in stage.installs or stage.env_unread or self.env_unread):
+            return replace(env, why=_UNREAD, unread_root=root)
         return replace(env, root=root, why=why)
 
     def _not_installed(self, stage: Image, venv: str) -> str | None:
@@ -340,8 +356,9 @@ class Image:
         placed = [at for _, at, _ in self._resolved() or ()]
         if (self.base or "").lower() in names or (stage.base or "").lower() in names:
             return "a stage it uses builds on another stage, whose files init does not follow"
-        if None in stage.installs or stage.env_unread or self.env_unread:
-            return "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
+        # Without an install init can read, or with a path it cannot, the other checks have nothing to check.
+        if not into or stage.path_unread or self.path_unread:
+            return _UNREAD
         if into[-1].editable:
             return f"{venv} holds the project installed editable, from a source the runtime stage does not hold"
         if len({install.project for install in into}) != 1 or into[-1].project is None:
@@ -642,6 +659,7 @@ def _remote(source: str) -> bool:
 
 
 _MAY_UNPACK = "an ADD may unpack an archive in its WORKDIR"
+_UNREAD = "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
 _UNRESOLVED_LINK = (
     "to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to"
 )

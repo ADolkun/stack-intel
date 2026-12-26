@@ -59,6 +59,7 @@ from stack_intel.shell_words import (
     repo_join,
     shell_tokens,
 )
+from stack_intel.yaml_failures import raised_by_pyyaml
 
 # command: a server or fastapi command naming ``module:attribute`` (``path``: a ``.py`` file); fastapi-default:
 # ``fastapi run`` with no path, which serves the ``[tool.fastapi] entrypoint`` of the directory it runs in;
@@ -160,6 +161,7 @@ class RunRef:
     installed: str | None = None
     not_installed: str | None = None
     unplaced: str | None = None
+    unread_root: str | None = None  # see `installed_project.Env`
     serves: str = ""  # fastapi-default run in an image: the module:attribute or file:app it serves, if known
 
 
@@ -421,11 +423,14 @@ def segment_refs(
                 env = refused(env, f"{option} sets its import path")
         if env is not None and env.project is not None and cwd != env.project:
             env = refused(env, f"it does not run from {env.project or '.'}")
-        installed = (env.root, env.why) if env is not None else (None, None)
+        installed = (env.root, env.why, env.unread_root) if env is not None else (None, None, None)
         specs = [word for word in words if _SPEC.fullmatch(word)]
         for word in specs:
             module, _, attribute = word.partition(":")
-            yield RunRef(where, file, base, module, attribute, installed=installed[0], not_installed=installed[1])
+            root, why, unread_root = installed
+            yield RunRef(
+                where, file, base, module, attribute, installed=root, not_installed=why, unread_root=unread_root
+            )
         if not specs:
             yield RunRef(where, file, None, "", "")
         return
@@ -750,10 +755,12 @@ def _compose_lines(text: str) -> dict[tuple[str, str], tuple[int, ...]]:
 def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     try:
         data = yaml.safe_load(text)
-        lines = _compose_lines(text)
-    except Exception:  # noqa: BLE001 - PyYAML raises YAMLError, ValueError, RecursionError
+    except Exception as exc:
+        if not raised_by_pyyaml(exc):
+            raise
         yield from _parse_failed(text)
         return
+    lines = _compose_lines(text)
     services = data.get("services") if isinstance(data, dict) else None
     here = posixpath.dirname(rel)
     merged = ("include" in data if isinstance(data, dict) else False) or _merged_compose(repo, rel)

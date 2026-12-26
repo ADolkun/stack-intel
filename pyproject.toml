@@ -307,8 +307,8 @@ source_modules = ["stack_intel.init_text"]
 forbidden_modules = ["stack_intel"]
 
 [tool.deptry]
-# `combinations` is the test helper that scripts/combine-wrappers.py puts on its path.
-known_first_party = ["stack_intel", "combinations"]
+# `combinations` and the two matrices are the test helpers that scripts/combine-wrappers.py puts on its path.
+known_first_party = ["stack_intel", "combinations", "caller_matrix", "held_matrix"]
 # The oracle runs in the analyzed app's interpreter and imports that app's FastAPI and Starlette, not the tool's.
 # readme-demo.py imports rich, a tool of the dev group.
 # tests/ stays out by deptry's default: it would report every test tool of the dev group as misplaced.

@@ -18,11 +18,22 @@ from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, earlier_release, flat, scratch_repo, snapshot
 from markdown_it import MarkdownIt
 
-from stack_intel import agent_json, launcher, repo_init, repo_wiring, template_snapshots, ts_bridge, wiring_json
-from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel import (
+    agent_json,
+    cli,
+    doc_sync,
+    launcher,
+    repo_init,
+    repo_shape,
+    repo_wiring,
+    template_snapshots,
+    ts_bridge,
+    wiring_json,
+)
+from stack_intel.config import CONFIG_REL, AgentsConfig, parse_config
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
-from stack_intel.repo_files import list_repo_files
+from stack_intel.repo_files import RepoFiles, list_repo_files
 
 L = Launcher()
 NEW = Launcher("3.15")
@@ -1568,3 +1579,187 @@ def test_the_mcp_piece_asks_for_the_approval_when_this_run_adds_the_server(tmp_p
     setup.added_servers.add(agent_json.CLAUDE_MCP)
     piece.finish(setup)
     assert setup.next_steps == [wiring_json.APPROVE]
+
+
+HAND_ROUTING = "# Agent instructions\n\n## Which tool answers what\n\n- Anything: `grep`.\n"
+
+
+BLOCK = "<!-- stack-intel:begin agents -->\n<!-- stack-intel:end agents -->\n"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"AGENTS.md": HAND_ROUTING},
+        {"AGENTS.md": HAND_ROUTING.replace("what\n", "what?\n")},
+        {"CLAUDE.md": HAND_ROUTING + "\n@AGENTS.md\n", "AGENTS.md": "# Notes\n"},
+        {"CLAUDE.md": "@docs/routing.md\n", "docs/routing.md": HAND_ROUTING},
+        {"CLAUDE.md": "# C\n", ".claude/rules/tools.md": HAND_ROUTING},
+    ],
+    ids=["agents", "question-mark", "claude-that-imports-agents", "imported-file", "rule"],
+)
+def test_a_hand_written_routing_section_gets_no_second_one(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
+) -> None:
+    servers_file = json.dumps({"mcpServers": {"other-docs": {"command": "x"}}})
+    repo = repo_with(tmp_path, {**files, ".mcp.json": servers_file})
+    out = set_up_twice(repo, capsys, "--yes")
+    assert {rel: read(repo, rel) for rel in files} == files
+    held = next(rel for rel, text in files.items() if "Which tool" in text)
+    assert f"{held}:3 already says which tool answers what" in " ".join(out.split())
+    assert ".mcp.json also serves other-docs, which the stack-intel block would not name." in " ".join(out.split())
+
+
+def test_a_block_already_beside_a_hand_written_section_is_said(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": HAND_ROUTING + "\n" + BLOCK})
+    said = " ".join(set_up_twice(repo, capsys, "--yes").split())
+    assert "AGENTS.md:3 says which tool answers what, and so does the stack-intel block in AGENTS.md" in said
+    assert "Keep one: delete your own section, or the block" in said
+    assert read(repo, "AGENTS.md").count("stack-intel:begin agents") == 1
+
+
+@pytest.mark.parametrize("held", ["AGENTS.md", "CLAUDE.md"])
+def test_a_handed_over_section_becomes_the_only_block(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    files = {"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "# Notes\n"}
+    files[held] = HAND_ROUTING + "\n" + files[held]
+    repo = repo_with(tmp_path, files)
+    set_up_twice(repo, capsys, "--yes")
+    (repo / held).write_text(files[held].replace(HAND_ROUTING, "# Agent instructions\n\n" + BLOCK), encoding="utf-8")
+    set_up_twice(repo, capsys, "--yes")
+    both = read(repo, "AGENTS.md") + read(repo, "CLAUDE.md")
+    assert both.count("stack-intel:begin agents") == 1
+    assert both.count("## Which tool answers what") == 1
+
+
+@pytest.mark.parametrize("kind", ["agents", "routes"])
+def test_a_broken_block_in_a_loaded_file_stops_init(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    broken = f"<!-- stack-intel:begin {kind} -->\n\n" + HAND_ROUTING + "\n@AGENTS.md\n"
+    repo = repo_with(tmp_path, {"CLAUDE.md": broken, "AGENTS.md": "# A\n"})
+    assert init(repo, "--yes") == 2
+    assert "CLAUDE.md" in "".join(capsys.readouterr())
+    assert read(repo, "AGENTS.md") == "# A\n"
+
+
+@pytest.mark.parametrize("held", [".claude/CLAUDE.md", ".claude/rules/tools.md"])
+def test_doc_sync_suggests_no_markers_beside_a_hand_written_section(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": "# A\n", held: HAND_ROUTING})
+    set_up_twice(repo, capsys, "--yes")
+    (repo / ".stack-intel/agent-card.md").write_text("stale\n", encoding="utf-8")
+    config = parse_config(read(repo, CONFIG_REL), CONFIG_REL, repo / CONFIG_REL)
+    doc_sync.sync(repo, config, [], check=False, out=sys.stdout, err=sys.stderr)
+    said = capsys.readouterr()
+    assert "agent-card.md" in said.out + said.err
+    assert "has no agents region" not in said.err
+
+
+def test_an_unclosed_block_still_stops_init(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "<!-- stack-intel:begin agents -->\n## Which tool answers what\n"
+    repo = repo_with(tmp_path, {"AGENTS.md": text})
+    assert init(repo, "--yes") == 2
+    assert "already says" not in capsys.readouterr().out
+    assert read(repo, "AGENTS.md") == text
+
+
+# tracked file: the folder init takes for skills, or None
+SKILL_FILES: dict[str, str | None] = {
+    "skills/tidy/SKILL.md": "skills",
+    "plugins/notes/skills/tidy/SKILL.md": "plugins/notes/skills",
+    "my skills/tidy/SKILL.md": "my skills",
+    "skills/group/tidy/SKILL.md": "skills/group",
+    "SKILL.md": None,
+    "tidy/SKILL.md": None,
+    "skills/SKILL.md": None,
+    "skills/tidy/skill.md": None,
+    "skills/tidy/README.md": None,
+    ".claude/skills/tidy/SKILL.md": None,
+    ".agents/skills/tidy/SKILL.md": None,
+    "tool/.hidden/tidy/SKILL.md": None,
+    "tests/fixtures/skills/tidy/SKILL.md": None,
+    "examples/skills/tidy/SKILL.md": None,
+    "vendor/pack/skills/tidy/SKILL.md": None,
+    "node_modules/pack/skills/tidy/SKILL.md": None,
+    "templates/skills/tidy/SKILL.md": None,
+    "docs/skills/tidy/SKILL.md": None,
+    "lib/theirs/skills/tidy/SKILL.md": None,
+}
+
+
+@pytest.mark.parametrize(("rel", "folder"), SKILL_FILES.items(), ids=SKILL_FILES.keys())
+def test_which_folders_hold_skills(rel: str, folder: str | None) -> None:
+    files = RepoFiles(
+        repo_root=Path(),
+        files=frozenset({rel}),
+        tracked=frozenset({rel}),
+        dirs=frozenset(),
+        submodules=frozenset({"lib/theirs"}),
+    )
+    assert repo_shape.skill_folders(files, AgentsConfig()) == ((folder,) if folder else ())
+    assert repo_shape.skill_folders(files, AgentsConfig(skill_dirs=(folder,) if folder else ())) == ()
+
+
+def shown(out: str, first: str, count: int) -> str:
+    lines = [line.strip() for line in out.splitlines()]
+    start = next(index for index, line in enumerate(lines) if line.startswith(first))
+    return "".join(f"{line}\n" for line in lines[start : start + count])
+
+
+def test_a_skill_folder_is_proposed_as_skills(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    skill = "---\nname: tidy\ndescription: Tidy up.\n---\n\nRun [it](../../src/missing.py).\n"
+    repo = repo_with(
+        tmp_path, {"skills/tidy/SKILL.md": skill, "examples/skills/demo/SKILL.md": skill, "scripts/real.py": ""}
+    )
+    out = set_up_twice(repo, capsys, "--yes")
+    config = read(repo, CONFIG_REL)
+    assert "skill_dirs" not in config
+    assert "Not checked as skills: skills/" in flat(out)
+    assert "outside the docs scope: examples/" in flat(out)
+    pasted = config.replace("[agents]\n", "[agents]\n" + shown(out, "skill_dirs", 1))
+    write(repo / CONFIG_REL, f"{pasted}\n{shown(out, '[[docs.rules]]', 4)}")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert "src/missing.py" in capsys.readouterr().out
+
+
+def test_skills_the_docs_scope_covers_are_not_proposed(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"skills/tidy/SKILL.md": "x\n", CONFIG_REL: '[docs]\nscope = ["skills/**/*.md"]\n'})
+    assert init(repo, "--yes") == 0
+    assert "Not checked as skills" not in flat(capsys.readouterr().out)
+
+
+def test_a_folder_the_docs_scope_covers_in_part_is_proposed(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = '[docs]\nscope = ["**/README.md", "skills/tidy/**"]\n'
+    files = {"skills/README.md": "x\n", "skills/tidy/SKILL.md": "x\n", "skills/other/SKILL.md": "x\n"}
+    repo = repo_with(tmp_path, {**files, CONFIG_REL: config})
+    assert init(repo, "--yes") == 0
+    assert "Not checked as skills: skills/" in flat(capsys.readouterr().out)
+
+
+def test_a_template_inside_a_skill_is_not_a_skill_folder() -> None:
+    rels = frozenset({"skills/maker/SKILL.md", "skills/maker/assets/start/SKILL.md"})
+    files = RepoFiles(repo_root=Path(), files=rels, tracked=rels, dirs=frozenset())
+    assert repo_shape.skill_folders(files, AgentsConfig()) == ("skills",)
+
+
+def test_a_kept_agents_table_is_told_of_a_skill_folder(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"skills/tidy/SKILL.md": "x\n", CONFIG_REL: "[agents]\n"})
+    assert init(repo, "--yes") == 0
+    out = capsys.readouterr().out
+    assert "Not checked as skills: skills/" in flat(out)
+    assert 'skill_dirs = ["skills"]' in out

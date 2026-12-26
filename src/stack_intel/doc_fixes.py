@@ -44,7 +44,7 @@ from stack_intel.doc_rules import (
     split_path_token,
     under_home_key,
 )
-from stack_intel.git_history import IDENTICAL, Change, Rename
+from stack_intel.git_history import IDENTICAL, RENAME_HOPS, Change, Rename
 from stack_intel.make_targets import strip_dot_slash
 from stack_intel.markdown_facts import DocFacts
 
@@ -65,7 +65,6 @@ _CLOSE_HEADING = 0.6
 _SHOWN_ROUTES = 3
 _SHOWN_HEADINGS = 5
 _SHOWN_CANDIDATES = 5
-_RENAME_HOPS = 5
 _NEEDS_ESCAPE_RE = re.compile(r"[ %#?<>\[\]()]")
 _REMOVE_OR_IGNORE = "remove the mention, or ignore it with a reason in [[docs.ignore]]"
 
@@ -267,6 +266,8 @@ class FixBuilder:
         path = draft.target
         if not path:
             return _REMOVE_OR_IGNORE
+        if draft.kind == "link" and draft.text.startswith("~/"):
+            return "write the path as a code span, or link a file of the repository by a relative path"
         if has_glob(path):
             return f"remove the mention, or add a file that matches {self._under_alias(draft, path)}"
         if draft.kind == "link" and (linked := self._linked(draft, path)) is not None:
@@ -326,7 +327,7 @@ class FixBuilder:
         similarity = IDENTICAL
         seen = {path}
         current = path
-        for _ in range(_RENAME_HOPS):
+        for _ in range(RENAME_HOPS):
             if current not in self._renames_asked:
                 self._renames_asked.add(current)
                 timings.count("renames", 1)

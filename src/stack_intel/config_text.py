@@ -69,61 +69,61 @@ def _value(value: object) -> str:
     raise TypeError(f"no TOML form for {type(value).__name__}")
 
 
-def _line(key: str, value: object) -> str:
+def line(key: str, value: object) -> str:
     return f"{key} = {_value(value)}"
 
 
 def _backend(backend: BackendConfig) -> Iterator[str]:
     yield "[backend]"
-    yield _line("root", backend.root)
+    yield line("root", backend.root)
     if backend.package:
-        yield _line("package", backend.package)
-    yield _line("app", backend.app)
+        yield line("package", backend.package)
+    yield line("app", backend.app)
     if backend.lock is not None:
-        yield _line("lock", backend.lock)
+        yield line("lock", backend.lock)
     if backend.python_version_file is not None:
-        yield _line("python_version_file", backend.python_version_file)
+        yield line("python_version_file", backend.python_version_file)
     if backend.source != "static":
-        yield _line("source", backend.source)
+        yield line("source", backend.source)
     if (capture := backend.capture) is not None:
         yield ""
         yield "[backend.capture]"
-        yield _line("python", capture.python)
+        yield line("python", capture.python)
         if capture.file != CAPTURE_FILE:
-            yield _line("file", capture.file)
+            yield line("file", capture.file)
         if capture.env:
             yield "env = { " + ", ".join(f"{name} = {_string(value)}" for name, value in capture.env) + " }"
 
 
 def _client(client: ClientSpec) -> Iterator[str]:
     yield "[[frontend.clients]]"
-    yield _line("kind", client.kind)
+    yield line("kind", client.kind)
     for key in _CLIENT_KEYS[client.kind]:
         value = getattr(client, key)
         if value is None or _CLIENT_DEFAULTS.get(key) == value:
             continue
         if key == "export" and client.package is not None and value == "default":
             continue
-        yield _line(key, value)
+        yield line(key, value)
 
 
 def _pages(pages: PagesConfig) -> Iterator[str]:
     yield "[frontend.pages]"
     if pages.kind != "none":
-        yield _line("kind", pages.kind)
+        yield line("kind", pages.kind)
     if pages.modules:
-        yield _line("modules", pages.modules)
+        yield line("modules", pages.modules)
     if pages.public_dir is not None:
-        yield _line("public_dir", pages.public_dir)
+        yield line("public_dir", pages.public_dir)
 
 
 def _frontend(frontend: FrontendConfig) -> Iterator[str]:
     yield "[frontend]"
-    yield _line("root", frontend.root)
+    yield line("root", frontend.root)
     if frontend.tsconfig is not None:
-        yield _line("tsconfig", frontend.tsconfig)
+        yield line("tsconfig", frontend.tsconfig)
     if frontend.lockfile is not None:
-        yield _line("lockfile", frontend.lockfile)
+        yield line("lockfile", frontend.lockfile)
     for client in frontend.clients:
         yield ""
         yield from _client(client)
@@ -134,36 +134,36 @@ def _frontend(frontend: FrontendConfig) -> Iterator[str]:
 
 def _symbols(symbols: SymbolsConfig) -> Iterator[str]:
     yield "[symbols]"
-    yield _line("primary_prefixes", symbols.primary_prefixes)
+    yield line("primary_prefixes", symbols.primary_prefixes)
 
 
 def _docs(docs: DocsConfig) -> Iterator[str]:
     yield "[docs]"
     if docs.scope:
-        yield _line("scope", docs.scope)
+        yield line("scope", docs.scope)
     if docs.route_prefixes:
-        yield _line("route_prefixes", docs.route_prefixes)
+        yield line("route_prefixes", docs.route_prefixes)
     if (reachability := docs.reachability) is not None:
         yield ""
         yield "[docs.reachability]"
-        yield _line("root", reachability.root)
+        yield line("root", reachability.root)
         if reachability.include:
-            yield _line("include", reachability.include)
+            yield line("include", reachability.include)
         if reachability.exclude:
-            yield _line("exclude", reachability.exclude)
+            yield line("exclude", reachability.exclude)
     for rule in docs.rules:
         yield ""
         yield "[[docs.rules]]"
-        yield _line("paths", rule.paths)
-        yield _line("checks", rule.checks)
-        yield _line("reason", rule.reason)
+        yield line("paths", rule.paths)
+        yield line("checks", rule.checks)
+        yield line("reason", rule.reason)
     for entry in docs.ignore:
         yield ""
         yield "[[docs.ignore]]"
-        yield _line("file", entry.file)
-        yield _line("kind", entry.kind)
-        yield _line("text", entry.text)
-        yield _line("reason", entry.reason)
+        yield line("file", entry.file)
+        yield line("kind", entry.kind)
+        yield line("text", entry.text)
+        yield line("reason", entry.reason)
     if docs.home_paths:
         yield ""
         yield "[docs.home_paths]"
@@ -174,25 +174,25 @@ def _docs(docs: DocsConfig) -> Iterator[str]:
 def _agents(agents: AgentsConfig) -> Iterator[str]:
     yield "[agents]"
     if agents.skill_dirs:
-        yield _line("skill_dirs", agents.skill_dirs)
+        yield line("skill_dirs", agents.skill_dirs)
     if agents.strict:
-        yield _line("strict", value=True)
+        yield line("strict", value=True)
     if agents.launcher != DEFAULT_LAUNCHER:
-        yield _line("launcher", agents.launcher)
+        yield line("launcher", agents.launcher)
     if agents.tools != "mcp":
-        yield _line("tools", agents.tools)
+        yield line("tools", agents.tools)
     if (instruction_map := agents.instruction_map) is not None:
         yield ""
         yield "[agents.instruction_map]"
-        yield _line("file", instruction_map.file)
-        yield _line("heading", instruction_map.heading)
+        yield line("file", instruction_map.file)
+        yield line("heading", instruction_map.heading)
 
 
 def _registry(registry: RegistryConfig) -> Iterator[str]:
     yield "[[registries]]"
-    yield _line("name", registry.name)
-    yield _line(registry.kind, registry.target)
-    yield _line("key", registry.key)
+    yield line("name", registry.name)
+    yield line(registry.kind, registry.target)
+    yield line("key", registry.key)
 
 
 def render_clients(clients: Sequence[ClientSpec]) -> str:

@@ -30,7 +30,7 @@ from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_direct
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.bun_declared import BUN_VERSION_FILES, BunDeclaration, era_of
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import TS_SUFFIXES, directories_of, in_dot_dir, is_under
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, directories_of, in_dot_dir, is_under
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     EMPTY,
@@ -160,6 +160,7 @@ from stack_intel.native_symbols import (
     tracks_rust,
 )
 from stack_intel.package_manifest import Workspaces
+from stack_intel.platform_classes import BROWSER_CLASSES, PYTHON_CLASSES, PYTHON_DOTTED
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
@@ -881,6 +882,10 @@ class LinkResolver:
         is_dir = self._is_dir(target)
         if not (is_dir or (target in self.ctx.repo.files and not path_part.endswith("/"))):
             missed = mark_missing(self.ctx, draft, [target], f"{target} does not exist")
+            if missed.status == "missing" and path_part.startswith("~/"):
+                missed.set("missing", f"a ~/ link points outside the repository; GitHub reads this one as {target}")
+                # ``~`` ends in ``~``, so the usual ``*~`` rule of a .gitignore would excuse every such link.
+                missed.pending = ()
             linked = through_directory_link(self.ctx.repo, target, directory=path_part.endswith("/"))
             if missed.status == "missing" and linked is not None:
                 symlink, found = linked
@@ -1023,11 +1028,17 @@ class PathResolver:
     """
 
     def __init__(
-        self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, history: RemovedReader = lambda: None
+        self,
+        ctx: ResolutionContext,
+        remotes: RemotesReader = frozenset,
+        history: RemovedReader = lambda: None,
+        moved: Callable[[str, int, str, str], bool] = lambda _doc, _line, _old, _new: False,
     ) -> None:
+        """``moved``: whether history moved the file ``old`` to ``new`` since a doc's line named it."""
         self.ctx = ctx
         self.remotes = remotes
         self.history = history
+        self.moved = moved
         self._ignores: TrackedIgnores | None = None
         self._parents: dict[str, tuple[str, ...]] = {}
         # `(doc, line, path)` of each token that reads as a Go name (`go_import_name`) but stays a
@@ -1524,8 +1535,8 @@ class PathResolver:
         groups = [[expansion] for expansion in literal] + ([patterns] if patterns else [])
         for group in groups:
             found, tries = self._find(cls, bases, group)
+            expansion = group[0] if len(group) == 1 else path
             if found is None:
-                expansion = group[0] if len(group) == 1 else path
                 missed = self._miss(draft, cls, bases, path, expansion, tries)
                 if (
                     missed.status == "missing"
@@ -1535,9 +1546,23 @@ class PathResolver:
                     missed.set("not_checked", why, checked=False)
                 # An earlier command may have made the file (a download, a build output).
                 return None if unchecked_before and missed.status == "missing" else missed
+            if self._moved_under(draft, bases, expansion, found):
+                draft.target = expansion
+                return mark_missing(self.ctx, draft, [expansion], f"moved to {found}")
             if draft.target == path:
                 draft.target = found
         return draft
+
+    def _moved_under(self, draft: Draft, bases: Sequence[str], path: str, found: str) -> bool:
+        """Whether ``found`` is only a tail match of ``path`` and is where ``path`` itself went, into a subfolder:
+        the path as written no longer names it, but for a doc inside the new parent folder, which may write it
+        from there. Another file with that tail may be the one the doc means.
+        """
+        if _is_pattern(path) or not found.endswith("/" + path) or self.resolve_in(bases, path)[0] is not None:
+            return False
+        ending = [p for p in self.ctx.by_basename.get(posixpath.basename(path), ()) if p.endswith("/" + path)]
+        inside = draft.doc.startswith(found[: -len(path)])
+        return ending == [found] and not inside and self.moved(draft.doc, draft.line, path, found)
 
     def _find(self, cls: str, bases: Sequence[str], alternatives: Sequence[str]) -> tuple[str | None, list[str]]:
         """The first of ``alternatives`` found by ``resolve_in``, else, for a
@@ -2197,6 +2222,8 @@ class RouteResolver:
         """
         draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
         ctx = self.ctx
+        if mention.gone and draft.status in BROKEN_STATUSES:
+            return draft.set("not_checked", "the sentence says the route is gone", checked=False)
         if draft.status not in BROKEN_STATUSES or not (
             ctx.untracked_routes or ctx.untracked_unmounted or ctx.untracked_pages
         ):
@@ -2715,8 +2742,10 @@ class SymbolResolver:
         remotes: RemotesReader = frozenset,
         sites: SiteReader = _no_site,
         untracked_words: UntrackedWordsReader = lambda: MappingProxyType({}),
+        once_defined: Callable[[str], bool] = lambda _name: False,
     ) -> None:
         self.ctx = ctx
+        self.once_defined = once_defined
         self.untracked_words = untracked_words
         self._with_untracked: SymbolResolver | None = None
         self.words = words
@@ -2782,6 +2811,7 @@ class SymbolResolver:
                 facts=self.facts,
                 remotes=self.remotes,
                 sites=self.sites,
+                once_defined=self.once_defined,
             )
         seen = self._with_untracked._symbol(doc, mention, line, context, lead, trail, span)
         if seen.status in BROKEN_STATUSES:
@@ -3000,6 +3030,33 @@ class SymbolResolver:
     def _javascript(self) -> bool:
         return bool(self.ctx.manifest_dirs) or any(rel.endswith(TS_SUFFIXES) for rel in self.ctx.repo.tracked)
 
+    @functools.cached_property
+    def _python(self) -> bool:
+        return any(rel.endswith(PY_SUFFIXES) for rel in self.ctx.repo.tracked)
+
+    def _platform_class(self, mention: SymbolMention) -> bool:
+        """A class Python's standard library or a browser has, bare or, for Python, under its module, that
+        is not this repository's own.
+        """
+        parts = mention.parts
+        if mention.jsx:
+            return False
+        if len(parts) == 1:
+            found = (self._python and parts[0] in PYTHON_CLASSES) or (self._javascript and parts[0] in BROWSER_CLASSES)
+            return found and not self.once_defined(parts[0])
+        if not (self._python and ".".join(parts) in PYTHON_DOTTED):
+            return False
+        # The full name means Python's class, unless the repository has a module of its own by that name.
+        return parts[0] not in self._python_names or not self.once_defined(parts[-1])
+
+    @functools.cached_property
+    def _python_names(self) -> set[str]:
+        """The names an import could find a module or package of this repository under."""
+        paths = (
+            rel.removesuffix(".py").removesuffix(".pyi") for rel in self.ctx.repo.tracked if rel.endswith(PY_SUFFIXES)
+        )
+        return {part for path in paths for part in path.split("/")}
+
     def _platform(self, mention: SymbolMention) -> bool:
         """A JavaScript global, or a member of a global or Node.js core module whose members the
         platform fixes (``URL.createObjectURL``, ``https.ServerOptions``); never a member of an open
@@ -3205,6 +3262,8 @@ class SymbolResolver:
             )
         if self._platform(mention):
             return draft.set("unresolved", _PLATFORM, checked=False)
+        if self._platform_class(mention):
+            return draft.set("unresolved", "a class of Python's standard library or of the browser", checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
         # No submodule exemption: backend code imports and names what it uses

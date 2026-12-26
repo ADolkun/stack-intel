@@ -311,6 +311,191 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize(
+    ("file", "source", "name"),
+    [
+        pytest.param("backend/svc/groups.py", "class TaskGroup:\n    pass\n", "TaskGroup", id="class"),
+        pytest.param("backend/svc/groups.py", 'EventType = Literal["a", "b"]\n', "EventType", id="alias"),
+        pytest.param("backend/svc/groups.py", 'FileType = {"a": 1}\n', "FileType", id="constant"),
+    ],
+)
+def test_a_removed_definition_is_broken_although_the_platform_has_one_of_its_name(
+    repo: Path, run: Run, file: str, source: str, name: str, *, committed: bool
+) -> None:
+    _put(repo, file, source)
+    _put(repo, "docs/groups.md", f"`{name}` runs the jobs.\n")
+    _commit(repo)
+    _put(repo, file, "")
+    if committed:
+        _commit(repo)
+    _, out, _ = run("--base", "HEAD~1") if committed else run()
+    assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+
+
+@pytest.mark.parametrize("setting", ["grep.lineNumber", "grep.column", "color.grep", "color.ui"])
+def test_a_git_setting_does_not_hide_the_definition_head_holds(repo: Path, run: Run, setting: str) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs, not `asyncio.TaskGroup`.\n")
+    _commit(repo)
+    _git(repo, "config", setting, "always" if setting.startswith("color.") else "true")
+    _put(repo, "backend/svc/groups.py", "")
+    broken = [line for line in _lines(run()[1]) if ": broken: " in line]
+    assert [line.split(": ")[2].split()[0] for line in broken] == ["`TaskGroup`"], broken
+
+
+def test_a_removed_typescript_constant_is_not_excused_by_the_platform_class_of_its_name(repo: Path) -> None:
+    _put(repo, "web/files.ts", "export const FileType = { a: 1 } as const\n")
+    _put(repo, "docs/files.md", "`FileType` lists the kinds.\n")
+    _commit(repo)
+    _put(repo, "web/files.ts", "")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
+def test_a_platform_class_by_its_full_name_is_not_the_repository_s_removed_one(repo: Path) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "The jobs run in `asyncio.TaskGroup`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _commit(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
+
+
+def test_a_comment_naming_a_platform_class_declares_nothing(repo: Path) -> None:
+    _put(repo, "backend/svc/parse.py", "# We do not subclass HTMLParser here.\n")
+    _put(repo, "docs/parse.md", "Pages are read with `HTMLParser`.\n")
+    _commit(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
+
+
+def test_an_untracked_file_does_not_excuse_a_committed_removal_of_a_platform_named_class(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _commit(repo)
+    _put(repo, "backend/svc/scratch.py", "def helper():\n    return 1\n")
+    _, out, _ = run("--base", "HEAD~1")
+    assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
+def test_a_changed_route_method_flags_no_doc_that_only_names_the_handler(repo: Path, run: Run) -> None:
+    _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
+    _put(repo, "docs/url.md", "`/api/printers/{id}/test`\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace("@app.post(", "@app.put("))
+    _, out, _ = run()
+    broken, changed = _lines(out)
+    assert broken.startswith("docs/api.md:3: broken: POST /api/printers/{id}/test (")
+    assert changed == (
+        "docs/url.md:1: changed: /api/printers/{id}/test (route method changed from POST to PUT in "
+        "backend/svc/main.py:7)"
+    )
+
+
+HANDLER = (
+    MAIN
+    + """\
+ITEM = "/items"
+
+
+def admin(handler):
+    return handler
+
+
+class Places:
+    @app.patch("/api/places")
+    @admin
+    def update_place(self):
+        return 1
+"""
+)
+PATCHED = '    @app.patch("/api/places")\n'
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "cause"),
+    [
+        (PATCHED, PATCHED.replace("patch", "put"), None),
+        ('patch("/api/places")', 'put("")', "route declaration changed"),
+        ('patch("/api/places")', 'patch("/api/places", dependencies=[])', "route declaration changed"),
+        (PATCHED + "    @admin\n", "    @admin\n" + PATCHED, "route declaration changed"),
+        (PATCHED, PATCHED + PATCHED.replace("patch", "put"), "route declaration changed"),
+        ("def update_place(self)", "def update_place(self, force: bool = False)", "signature changed"),
+    ],
+)
+def test_a_handlers_name_is_listed_unless_only_its_method_changed(
+    repo: Path, run: Run, base: str, head: str, cause: str | None
+) -> None:
+    _put(repo, "backend/svc/main.py", HANDLER)
+    _put(repo, "docs/plan.md", "`Places.update_place` needs an admin.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", HANDLER.replace(base, head))
+    _, out, _ = run()
+    listed = [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    assert [line.partition(" (")[2].partition(" in ")[0] for line in listed] == ([cause] if cause else [])
+
+
+@pytest.mark.parametrize("path", ['""', "ITEM", 'f"{ITEM}/all"'])
+def test_a_method_change_on_a_path_not_written_out_lists_no_name(repo: Path, run: Run, path: str) -> None:
+    text = HANDLER.replace('"/api/places"', path)
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "Extend `Places.update_place` next.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
+    _, out, _ = run()
+    assert not [line for line in _lines(out) if line.startswith("docs/plan.md")]
+
+
+def test_a_handler_with_two_routes_names_no_method(repo: Path, run: Run) -> None:
+    text = HANDLER.replace(PATCHED, '    @app.get("/api/spots")\n' + PATCHED)
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "Call `GET /api/spots`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("app.patch", "app.put"))
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/plan.md")]
+    assert line.startswith("docs/plan.md:1: changed: GET /api/spots (route declaration changed in ")
+
+
+# Not run as broken impacts alone, which picks no doc by a changed name (#362).
+@pytest.mark.parametrize("head_report", ["scoped"], indirect=True)
+def test_a_class_and_its_route_on_a_prefixed_router_still_break(repo: Path, run: Run) -> None:
+    text = MAIN.replace(
+        "app = FastAPI()\n",
+        'app = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\nclass Places:\n    @router.patch("/{id}")\n'
+        "    def update_place(self):\n        return 1\n\n\napp.include_router(router)\n",
+    ).replace("import FastAPI", "import APIRouter, FastAPI")
+    _put(repo, "backend/svc/main.py", text)
+    _put(repo, "docs/plan.md", "`Places` serves `PATCH /places/{id}`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.replace("router.patch", "router.put"))
+    code, out, _ = run("--fail-on-broken")
+    assert any(line.startswith("docs/plan.md:1: broken: PATCH /places/{id} (") for line in _lines(out))
+    assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("doc", "text"),
+    [
+        (".claude/skills/jobs/SKILL.md", "Use `TaskGroup` for jobs.\n"),
+        ("docs/groups.md", "[`TaskGroup`](https://docs.python.org/3/library/asyncio-task.html)\n"),
+        ("docs/groups.md", "```python\nclass TaskGroup: ...\n```\n\n`TaskGroup` runs.\n"),
+    ],
+    ids=["skill", "linked", "declared"],
+)
+def test_a_platform_named_mention_the_docs_check_excuses_is_not_broken(
+    repo: Path, run: Run, doc: str, text: str
+) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, doc, text)
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _, out, _ = run()
+    assert not any(line.startswith(f"{doc}:") and ": broken: " in line for line in _lines(out)), out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")
@@ -1507,3 +1692,16 @@ def test_a_removed_typescript_definition_is_said_unmatched_when_the_frontend_is_
         "doc-impact: frontend_unavailable: frontend definitions were not indexed, so removed TypeScript "
         "definitions were not matched to docs"
     ) in err
+
+
+def test_a_route_change_under_an_app_that_does_not_resolve_is_not_silent(repo: Path, run: Run) -> None:
+    _put(repo, ".stack-intel/config.toml", CONFIG.replace('"svc.main:app"', '"svc.main:create_app()"'))
+    _commit(repo, "factory")
+    _put(repo, "backend/svc/main.py", MAIN.replace("/api/printers/{id}/test", "/api/printers/{id}/check"))
+    code, _, err = run("--base", "HEAD")
+    assert code == 0
+    assert "unresolved_app" in err
+    assert err.count("Fix: ") == 1
+    assert err.count("backend/svc/main.py") == 1
+    note = json.loads(run("--base", "HEAD", "--json")[1])["limitations"][0]
+    assert (note["file"], "backend/svc/main.py" in note["message"]) == ("backend/svc/main.py", False)

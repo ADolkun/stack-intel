@@ -105,10 +105,10 @@ def note_texts(row: Row[Any]) -> tuple[str, ...]:
     return tuple(note.text for note in row.notes)
 
 
-def left_out_clients(repo: Path) -> tuple[str, tuple[str, ...]]:
+def left_out_clients(repo: Path, *, offered: bool = False) -> tuple[str, tuple[str, ...]]:
     row = clients(repo)
     assert isinstance(row.finding, LeftOut), row.finding
-    assert row.finding.candidates == ()
+    assert bool(row.finding.candidates) is offered
     return row.finding.reason, row.lines
 
 
@@ -468,7 +468,33 @@ def test_a_bun_project_without_a_ui_framework_is_left_out_with_its_reading(isola
     assert finding == LeftOut(
         "web/package.json names no UI framework, so it is not shown to be a frontend",
         (FrontendConfig("web", "web/tsconfig.json", "web/bun.lock", (), PagesConfig()),),
+        unasked=True,
     )
+
+
+def test_no_next_step_asks_for_a_frontend_that_names_no_ui_framework(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = write_bun_shape(isolated / "repo")
+    (repo / ".stack-intel/config.toml").unlink()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    out = capsys.readouterr().out
+    assert "web/package.json names no UI framework" in out
+    assert "Choose the frontend" not in out
+    assert (repo / ".stack-intel/config.toml").is_file()
+
+
+@pytest.mark.parametrize(("dependency", "asked"), [("left-pad", False), ("lit", True)])
+def test_several_frontends_are_asked_about_only_when_one_has_a_ui(isolated: Path, dependency: str, asked: bool) -> None:
+    package = json.dumps({"dependencies": {dependency: "1"}})
+    files: dict[str, str] = {}
+    for name in ("infra", "worker"):
+        files |= frontend_files(name) | {f"{name}/package.json": package}
+    finding = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL].finding
+    assert isinstance(finding, LeftOut)
+    assert len(finding.candidates) == 2
+    assert finding.unasked is not asked
 
 
 def test_a_bun_project_with_react(isolated: Path) -> None:
@@ -809,6 +835,50 @@ def test_calls_on_a_catch_all_alone_are_counted_apart(with_toolchain: Path) -> N
 
 
 @pytest.mark.parametrize(
+    "outside",
+    [
+        {".github/ci/test_gate.mjs": "const spec = require('node:fs');\n"},
+        {"extras/report/index.html": "<html>\n<script>fetch('/totals')</script>\n"},
+        {"app/static/admin.js": "fetch('/totals');\n"},
+    ],
+    ids=["ci-script", "another-page", "the-apps-own-script"],
+)
+def test_the_clients_are_offered_and_not_written_beside_a_file_outside_the_frontend(
+    with_toolchain: Path, outside: dict[str, str]
+) -> None:
+    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **outside}
+    row = clients(committed_repo(with_toolchain / "repo", tree))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert row.finding.candidates == ((FETCH_CLIENT,),)
+    assert next(iter(outside)) in row.finding.reason, row.finding.reason
+    assert any(line.startswith("These clients match") for line in row.lines), row.lines
+    assert not any("not proposed" in line for line in row.lines), row.lines
+
+
+def test_every_outside_file_is_named_beside_the_offer(with_toolchain: Path) -> None:
+    pages = {f"site/page{n:02}.js": "fetch('/x');\n" for n in range(12)}
+    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **pages}
+    row = clients(committed_repo(with_toolchain / "repo", tree))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert "site/page00.js, site/page01.js, " in row.finding.reason
+    assert "site/page09.js and 2 more, outside the frontend root" in row.finding.reason
+
+
+def test_the_offered_clients_are_a_commented_table_that_reads_back(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = {**BACKEND_FILES, "Procfile": "web: uvicorn app.main:app\n", **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**tree, "site/index.html": "<script>fetch('/x')</script>\n"})
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    offered = "".join(line.removeprefix("# ") + "\n" for line in text.splitlines() if line.startswith("# "))
+    table = offered[offered.index("[[frontend.clients]]") :]
+    (repo / CONFIG_REL).write_text(text + "\n" + table.split("\n\n")[0] + "\n", encoding="utf-8")
+    assert (frontend := load_config(repo).frontend) is not None
+    assert frontend.clients == (FETCH_CLIENT,)
+
+
+@pytest.mark.parametrize(
     ("files", "what"),
     [
         (
@@ -1101,11 +1171,9 @@ def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_al
 def test_a_build_output_that_is_not_proven_leaves_the_outside_files_candidates(
     with_toolchain: Path, config: str
 ) -> None:
-    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", chat_files(config)))
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
-    )
+    row = clients(committed_repo(with_toolchain / "repo", chat_files(config)))
+    assert isinstance(row.finding, LeftOut), row.finding
+    notes = row.lines
     assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
     assert any(note.startswith("Found <script> in a template outside the frontend root") for note in notes)
 
@@ -1166,23 +1234,20 @@ def test_a_helper_answer_with_another_schema_leaves_the_outside_files_candidates
 ) -> None:
     answer = {"vite_schema": 2, "out_dir": "../../app/static/chat", "reason": ""}
     monkeypatch.setattr(shape_frontend.ts_bridge, "run_helper", lambda *_a, **_k: answer)
-    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", chat_files(out_dir(f'"{OUT}"'))))
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", chat_files(out_dir(f'"{OUT}"'))), offered=True)
     assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
 
 
 def test_two_vite_configs_leave_the_outside_files_candidates(with_toolchain: Path) -> None:
     files = chat_files(out_dir(f'"{OUT}"'), **{"web/chat/vite.config.js": out_dir(f'"{OUT}"')})
-    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files), offered=True)
     assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
 
 
 def test_output_outside_the_build_directory_is_still_a_candidate(with_toolchain: Path) -> None:
     files = chat_files(out_dir(f'"{OUT}"'), **{"app/static/other/app.js": "fetch('/x');\n"})
-    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
-    )
+    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files), offered=True)
+    assert "outside the frontend root" in reason
     assert [note for note in notes if "outside the frontend root" in note] == [
         (
             "Found JavaScript outside the frontend root in app/static/other/app.js, "
@@ -1455,7 +1520,8 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     reason, notes = left_out_clients(repo)
     assert reason.startswith("a function passes its parameter to a client in a way no client config expresses")
     assert notes == (
-        "Found fetch in web/src/api.ts:2, 1 call of its own; add it too",
+        # `fetch(url)` in `apiPost` counts too, now that `add`'s `/items` is followed to it.
+        "Found fetch in web/src/api.ts:2, 2 calls of its own; add it too",
         (
             "Found apiPost in web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "
             "config would read its next argument as the init object"
@@ -2239,6 +2305,7 @@ def test_what_a_replaced_fetch_requests_does_not_hide_a_call_that_is_not_read(wi
 
 
 _EXPORTING = "(url, init) => fetch(url, init);\n"
+_UMD = "(function (root, factory) {\n  factory(exports);\n})(this, function (exports) {\n"
 
 
 def _exporting_clients(repo: Path, api: str) -> Row[tuple[ClientSpec, ...]]:
@@ -2306,6 +2373,36 @@ _INSIDE = f"is a CommonJS export written inside a function or a block, {_HAND}"
         ),
         pytest.param(f"(() => {{\n  exports.api = {_EXPORTING}}})();\n", _INSIDE, id="in a function called at once"),
         pytest.param(f"try {{\n  exports.api = {_EXPORTING}}} catch {{}}\n", _INSIDE, id="in a block"),
+        pytest.param(
+            _UMD + f"  var x;\n  x = 1;\n  exports.api = void 0;\n  exports.api = {_EXPORTING}}});\n",
+            f"is an export that a UMD factory writes, {_HAND}",
+            id="in a UMD factory",
+        ),
+        pytest.param(
+            f"register(function (exports) {{\n  exports.api = {_EXPORTING}}});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="on a parameter of a callback",
+        ),
+        pytest.param(
+            _UMD + f"  exports.default = {_EXPORTING}" + "});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="the default export in a UMD factory",
+        ),
+        pytest.param(
+            _UMD + f"  exports.api = {_EXPORTING}" + "});\nmodule.exports = { other: 1 };\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="in a UMD factory beside a whole module.exports",
+        ),
+        pytest.param(
+            _UMD + f"  exports.api = {_EXPORTING}" + "  exports.api = () => null;\n});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="written twice in a UMD factory",
+        ),
+        pytest.param(
+            _UMD + f"  var send = exports.api || ({_EXPORTING[:-2]});\n" + "});\n",
+            f"is a nested function or a returned closure, {_UNNAMED}",
+            id="beside an operator in a UMD factory",
+        ),
     ],
 )
 def test_a_commonjs_export_no_wrapper_is_made_of_says_what_it_is(with_toolchain: Path, api: str, why: str) -> None:
@@ -3765,6 +3862,21 @@ def test_beside_a_left_out_backend_no_client_is_written(isolated: Path) -> None:
     assert row.lines == ("Found fetch in web/src/api.ts:2, not proposed: its calls were not matched to routes",)
 
 
+def test_the_config_keeps_no_comment_that_a_chosen_backend_makes_false(with_toolchain: Path) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": BACKEND_FILES["app/main.py"],
+        "second/__init__.py": "",
+        "second/main.py": BACKEND_FILES["app/main.py"],
+        **frontend_files(**{"src/api.ts": FETCH}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert "# backend: " in text
+    assert "clients" not in text
+
+
 def test_without_a_javascript_runtime_no_client_is_written(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ts_bridge.NODE_ENV, str(isolated / "no-such-node"))
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
@@ -4106,3 +4218,203 @@ def test_fetch_is_placed_at_its_own_call(with_toolchain: Path, source: str) -> N
     assert clients(repo, backend).lines == (
         "Found fetch in web/src/a.ts:6, not proposed: its calls were not matched to routes",
     )
+
+
+def app_serving(*paths: str) -> str:
+    routes = "".join(f'\n\n@app.get("/{path}")\ndef route_{path}():\n    return []\n' for path in paths)
+    return f"from fastapi import FastAPI\n\napp = FastAPI()\n{routes}"
+
+
+SIX = ("items", "users", "orders", "teams", "files", "jobs")
+CALLS_SIX = "".join(f'export const {path} = () => fetch("/{path}");\n' for path in SIX)
+# case: (routes of the first app, routes of the second, frontend calls, the app written and its numbers)
+ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str] | None]] = {
+    "one-answers-all": (SIX, ("health",), CALLS_SIX, ("first", "answers 6 of 6 frontend calls, the others none")),
+    "the-second-answers": (("health",), SIX, CALLS_SIX, ("second", "answers 6 of 6 frontend calls, the others none")),
+    "both-answer": (SIX, SIX, CALLS_SIX, None),
+    "the-other-answers-some": (SIX, SIX[:1], CALLS_SIX, None),
+    "half": (SIX[:3], (), CALLS_SIX, None),
+    "too-few-calls": (SIX[:4], ("health",), "".join(CALLS_SIX.splitlines(keepends=True)[:4]), None),
+    "no-frontend": (SIX, ("health",), "", None),
+}
+
+
+@pytest.mark.parametrize(("first", "second", "calls", "written"), ANSWERING.values(), ids=ANSWERING.keys())
+def test_the_backend_that_answers_the_frontends_calls_is_written(
+    with_toolchain: Path,
+    first: tuple[str, ...],
+    second: tuple[str, ...],
+    calls: str,
+    written: tuple[str, str] | None,
+) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*first),
+        "second/__init__.py": "",
+        "second/main.py": app_serving(*second),
+        **(frontend_files(**{"src/api.ts": calls}) if calls else {}),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    if written is None:
+        assert isinstance(row.finding, LeftOut), row.finding
+    else:
+        assert isinstance(row.finding, Proven), row.finding
+        assert row.finding.value.app == f"{written[0]}.main:app"
+        assert row.source == written[1]
+
+
+def test_a_stale_doc_route_that_no_app_serves_does_not_stop_the_calls_deciding(with_toolchain: Path) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*SIX),
+        "second/__init__.py": "",
+        "second/main.py": app_serving("health"),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
+        "README.md": "# Shop\n\nOrders were read from `GET /gone`.\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value.app == "first.main:app"
+
+
+def test_a_backend_chosen_by_calls_names_what_else_runs(with_toolchain: Path) -> None:
+    files = {
+        "first/__init__.py": "",
+        "first/main.py": app_serving(*SIX),
+        "second/__init__.py": "",
+        "second/main.py": app_serving("health"),
+        "Procfile": "first: uvicorn first.main:app\nsecond: uvicorn second.main:app\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert row.lines == (
+        "Other FastAPI apps here: second.main:app in ./",
+        "The repository also runs second.main:app (Procfile:2)",
+    )
+    assert row.comment == ("Chosen by the frontend's calls.", *row.lines)
+
+
+def test_a_command_with_a_name_two_folders_hold_is_named_beside_the_pick(with_toolchain: Path) -> None:
+    files = {
+        "backend/main.py": app_serving("health"),
+        "backend_old/main.py": app_serving(*SIX),
+        "docker-compose.yml": "services:\n  api:\n    build: ./backend\n    command: uvicorn main:app\n",
+        **frontend_files(**{"src/api.ts": CALLS_SIX}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value.root == "backend_old"
+    assert row.lines == (
+        "Other FastAPI apps here: main:app in backend/",
+        "The repository also runs main:app (docker-compose.yml (services.api.command))",
+    )
+    assert row.comment == ("Chosen by the frontend's calls.", *row.lines)
+
+
+FACTORY = "from fastapi import FastAPI\n\n\ndef create_app():\n    return FastAPI()\n"
+OLD_ROUTES = "".join(f'    @app.get("/{path}")\n    def get_{path}():\n        return []\n\n' for path in SIX)
+REAL_FACTORY = FACTORY.replace("    return", OLD_ROUTES + "    return")
+
+
+def prefixed(path: str, router: str) -> str:
+    return (
+        f'from fastapi import APIRouter\n\n{router} = APIRouter(prefix="/{path}")\n\n\n'
+        f'@{router}.get("")\ndef list_{path}():\n    return []\n\n\n'
+    )
+
+
+NOT_DECIDING: dict[str, dict[str, str]] = {
+    "the-real-app-is-a-factory": {
+        "backend/__init__.py": "",
+        "backend/main.py": FACTORY,
+        "Procfile": "web: uvicorn --factory backend.main:create_app\n",
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+    },
+    "nothing-runs-the-answering-one": {
+        "backend/__init__.py": "",
+        "backend/main.py": app_serving("health"),
+        "Procfile": "web: uvicorn backend.main:app\n",
+        "old/__init__.py": "",
+        "old/main.py": app_serving(*SIX),
+    },
+    "a-mock-under-scripts": {"scripts/mock.py": app_serving(*SIX)},
+    "the-docs-name-another-apps-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/main.py": app_serving("ingest"),
+        "Procfile": "api: uvicorn api.main:app\nworker: uvicorn worker.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
+    },
+    "the-docs-name-a-factorys-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/main.py": FACTORY.replace(
+            "    return", '    @app.get("/ingest")\n    def take():\n        return []\n\n    return'
+        ),
+        "Procfile": "api: uvicorn api.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /ingest`.\n",
+    },
+    "the-same-spec-runs-from-another-folder": {
+        "backend/main.py": REAL_FACTORY,
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+        "backend_v1/main.py": app_serving(*SIX),
+    },
+    "the-image-runs-no-fastapi-app": {
+        "Dockerfile": 'FROM python\nCOPY . .\nCMD ["gunicorn", "proj.wsgi:application"]\n',
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+    },
+    "only-the-makefile-runs-the-mock": {
+        "backend/__init__.py": "",
+        "backend/main.py": REAL_FACTORY,
+        "Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "backend.main:create_app"]\n',
+        "mock/__init__.py": "",
+        "mock/main.py": app_serving(*SIX),
+        "Makefile": "mock:\n\tuvicorn mock.main:app\n",
+    },
+    "an-old-copy-with-its-own-image": {
+        "backend/main.py": REAL_FACTORY,
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "main:create_app"]\n',
+        "backend_old/main.py": app_serving(*SIX),
+        "backend_old/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+    },
+    "the-docs-name-a-prefixed-route": {
+        "api/__init__.py": "",
+        "api/main.py": app_serving(*SIX),
+        "worker/__init__.py": "",
+        "worker/runs.py": 'from fastapi import APIRouter\n\nrouter = APIRouter(prefix="/runs")\n\n\n@router.get("/latest")\ndef latest():\n    return []\n',
+        "Procfile": "api: uvicorn api.main:app\n",
+        "README.md": "# Shop\n\nThe worker serves `GET /runs/latest`.\n",
+    },
+    "an-old-copy-of-prefixed-routers": {
+        "backend/main.py": REAL_FACTORY.replace("    return", "    app.include_router(router)\n    return"),
+        "backend/routers.py": "".join(prefixed(path, f"{path}_router") for path in SIX),
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "main:create_app"]\n',
+        "backend_old/main.py": app_serving(*SIX),
+        "backend_old/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "main:app"]\n',
+    },
+    "the-app-moved-and-the-old-folder-stayed": {
+        "app/__init__.py": "",
+        "app/main.py": app_serving(*SIX),
+        "Procfile": "web: uvicorn app.main:app\n",
+        "backend/app/__init__.py": "",
+        "backend/app/main.py": REAL_FACTORY,
+        "backend/Dockerfile": 'FROM python\nCOPY . .\nCMD ["uvicorn", "--factory", "app.main:create_app"]\n',
+    },
+}
+
+
+@pytest.mark.parametrize("files", NOT_DECIDING.values(), ids=NOT_DECIDING.keys())
+def test_the_calls_do_not_pick_an_app_that_may_not_be_the_backend(with_toolchain: Path, files: dict[str, str]) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**files, **frontend_files(**{"src/api.ts": CALLS_SIX})})
+    row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
+    assert isinstance(row.finding, LeftOut), row.finding
