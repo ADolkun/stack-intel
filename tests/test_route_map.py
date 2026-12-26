@@ -11514,6 +11514,8 @@ def test_a_literal_default_of_the_files_own_function_is_quiet_where_it_shares_a_
         'Object.defineProperty(exports, "__esModule", { value: true });\nexports.send = send;',
         'if (typeof module !== "undefined") module.exports.send = send;',
         "exports.__esModule = true;\nexports.send = send;",
+        "module.exports = { a: 1 };\nmodule.exports.send = send;",
+        "exports.send = void 0;\nexports.send = send;",
     ],
 )
 def test_a_file_that_only_writes_its_exports_is_quiet(scan_tree: Callable[..., Scan], api: str) -> None:
@@ -11571,6 +11573,11 @@ def test_a_client_modules_own_export_of_the_client_is_no_diagnostic(
         "exports.send = send;\nwindow.API = this;",
         "exports.send = send;\nexports.other = () => exports.send('/api/y');",
         "window.x && (exports.send = send);",
+        'module.exports = require("./core.js");\nmodule.exports.send = send;',
+        "const o = {};\nmodule.exports = o;\nmodule.exports.send = send;\nwindow.API = o;",
+        "module.exports = window.API = {};\nmodule.exports.send = send;",
+        "function app() {}\nexports = module.exports = app;\nexports.send = send;\nwindow.API = app;",
+        'const api = Object.defineProperty(exports, "__esModule", { value: true });\nexports.send = send;\nwindow.API = api;',
     ],
 )
 def test_a_client_handed_on_where_it_is_not_the_export_is_reported(scan_tree: Callable[..., Scan], api: str) -> None:
