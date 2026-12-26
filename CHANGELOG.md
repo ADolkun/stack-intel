@@ -77,6 +77,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `verify handler-locations` is much faster on a file with many routes: it reads and parses each file once rather than once per route (#230).
 - `runtime-check` and `capture` with an app interpreter older than Python 3.13 locate a class that a module defines again under the same name, and registers as a route after each definition, at its own `class` line rather than the first one's (#230).
 - A template that starts with `/`, passed for a URL to such a function, a component or a hook (`` save(`/places/${id}`) ``), is followed as a string is, its holes as parameters.
+- A method or property read from a value that may be one of several classes or objects (`x: A | B`) was taken from the first of them alone, so the URL or method the others give had no row and no diagnostic. Where more than one of them declares it, it is now read only where every declaration gives the same, such as a table whose entries hold one method, and is unknown otherwise: the URL is listed as not static, the method as `UNKNOWN`, naming the line. So is `c ? new A() : new Sub()`, read directly or through a `const`. Kept in a field, returned by a function, taken as a parameter's default, destructured or awaited, it is still read from the base class. A member that only one of them declares, beside an index signature or a mapped type that declares none (`A | { [key: string]: () => string }`), is still read from that one ([#383](https://github.com/ADolkun/stack-intel/issues/383)).
 
 ## 0.3.0rc11 - 2026-12-25
 
