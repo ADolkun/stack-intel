@@ -1080,8 +1080,8 @@ class DependencyResolver:
 
     def _check_branches(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
         """Report a definition that another branch of an ``if`` gives other dependencies: which one the app
-        reads depends on the condition. A route's decorator registers the function under it, and a name read
-        only inside the ``if`` is read beside its definition, so neither is in doubt.
+        reads depends on the condition. A route's decorator registers the function under it, so that is not in
+        doubt.
         """
         index = self._module_index(module)
         if index is None or not self._checks_branches or node in self._twice_defined:
@@ -1093,11 +1093,7 @@ class DependencyResolver:
             other = parent.orelse if child in parent.body else parent.body
             # What a type checker alone sees is not a second definition.
             found = None if "TYPE_CHECKING" in _text(parent.test) else _defined_in(other, node.name)
-            if (
-                found is not None
-                and not _read_only_inside(index.module.tree, parent, node.name)
-                and self._lists(module, found) != self._lists(module, node)
-            ):
+            if found is not None and self._lists(module, found) != self._lists(module, node):
                 self._twice_defined.add(node)
                 self._limit(
                     "unresolved_dependency",
@@ -1109,14 +1105,12 @@ class DependencyResolver:
                 return
             child = parent
 
-    def _lists(
-        self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
-    ) -> list[tuple[str | None, str]]:
+    def _lists(self, module: str, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> list[str]:
         """What a definition would list, read apart so that nothing it reports or registers is kept."""
         probe = DependencyResolver(self._resolver, self._sources, stage=self._stage, library=self._library)
         probe.route_decorators = self.route_decorators
         probe._checks_branches = False
-        return [(use.param, use.target.id) for use in probe.endpoint_deps(Located(module, node, None))]
+        return [use.target.id for use in probe.endpoint_deps(Located(module, node, None))]
 
     def _class_params(self, cls: Def) -> tuple[_Params, ...]:
         """What FastAPI reads from a class: its ``__init__``, or the one a
@@ -1893,15 +1887,6 @@ def _defined_in(body: list[ast.stmt], name: str) -> ast.FunctionDef | ast.AsyncF
         elif isinstance(stmt, ast.If):
             found = _defined_in([*stmt.body, *stmt.orelse], name) or found
     return found
-
-
-def _read_only_inside(tree: ast.Module, block: ast.stmt, name: str) -> bool:
-    """Whether the module reads ``name``, and only inside ``block``."""
-    inside, everywhere = (
-        sum(isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load) for n in ast.walk(root))
-        for root in (block, tree)
-    )
-    return 0 < inside == everywhere
 
 
 def _key(target: DepTarget) -> _Key:
