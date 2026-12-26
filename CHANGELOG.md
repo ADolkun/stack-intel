@@ -40,6 +40,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   (`f"size-{self.limit}"`) is a pattern, not "a parameter of" the method. Only `registry-lookup` answers move; no check
   can fail where it passed before.
 - An uncalled route named only in prose, a test, an API schema, a comment or a docstring is listed as backend-only again, with those places shown beside it as `mentioned at` (`mentions` in JSON). Such a mention moved it to "named by a string", so a documented app could show no uncalled route at all ([#322](https://github.com/ADolkun/stack-intel/issues/322)).
+- A call of a configured client is listed with its caller's method in fewer of the cases where the client sends another: it is `UNKNOWN` for a client with no parameter for an init that names a method (#281), a helper that also sends the URL through another helper, `axios` or `ky`, and a client whose request is not found, such as one on an instance held by a `let`, with a path before the URL it hands a helper, or with an object a function builds (#280). The forms still read with the caller's method are named in `docs/configuration.md`. The method is `UNKNOWN`, with a limitation naming the line, so such a call now matches every method of its path. A client with no parameter for an init that always sends one method keeps its row with `default_method` set to it, save a `GET` whose request cannot be read.
+- The limitation for an init handed to a helper inside an object no longer says the client does not pass its method on.
 
 ## 0.3.0rc11 - 2026-12-25
 
