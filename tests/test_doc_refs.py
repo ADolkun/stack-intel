@@ -4992,3 +4992,44 @@ def test_a_broken_home_link_is_said_to_point_outside_the_repository(tmp_path: Pa
         "a ~/ link points outside the repository; GitHub reads this one as docs/~/plans/tidy.md",
     )
     assert found.fix == "write the path as a code span, or link a file of the repository by a relative path"
+
+
+@pytest.mark.parametrize(
+    ("doc", "href", "status"),
+    [
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "ok", id="skill"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md#steps", "ok", id="anchor"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin"),
+        pytest.param("plug/commands/c.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin-command"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/gone.md", "missing", id="skill-gone"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/gone.sh", "missing", id="plugin-gone"),
+        pytest.param(
+            "plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}/pipeline.md#gone", "anchor_missing", id="anchor-gone"
+        ),
+        pytest.param("plug/skills/s/SKILL.md", "$CLAUDE_SKILL_DIR/pipeline.md", "missing", id="unbraced"),
+        pytest.param("plug/skills/s/SKILL.md", "${CLAUDE_SKILL_DIR}pipeline.md", "missing", id="no-slash"),
+        pytest.param("plug/skills/s/r.md", "${CLAUDE_SKILL_DIR}/pipeline.md", "not_checked", id="other-file"),
+        pytest.param("plug/commands/c.md", "${CLAUDE_SKILL_DIR}/x.md", "not_checked", id="command"),
+        pytest.param("docs/a.md", "${CLAUDE_PLUGIN_ROOT}/x.sh", "not_checked", id="no-plugin-above"),
+        pytest.param("plug/.claude/skills/p/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/x", "not_checked", id="project-skill"),
+        pytest.param("plug/more/n/commands/c.md", "${CLAUDE_PLUGIN_ROOT}/x", "not_checked", id="no-manifest"),
+        pytest.param("plug/README.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="readme"),
+        pytest.param("plug/docs/a.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="docs"),
+        pytest.param("plug/CLAUDE.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="claude-md"),
+        pytest.param("plug/skills/s/r.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "not_checked", id="reference"),
+        pytest.param("plug/agents/a.md", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh", "ok", id="plugin-agent"),
+        pytest.param("plug/skills/o/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/gone.sh", "missing", id="skill-with-agents"),
+    ],
+)
+def test_a_link_through_a_folder_the_agent_fills_in(tmp_path: Path, doc: str, href: str, status: str) -> None:
+    files = {
+        "plug/.claude-plugin/plugin.json": '{"name": "plug"}\n',
+        "plug/scripts/x.sh": "true\n",
+        "plug/skills/s/SKILL.md": "# S\n",
+        "plug/skills/s/pipeline.md": "# Steps\n",
+        "plug/skills/o/agents/openai.yaml": "a: 1\n",
+        "docs/a.md": "# A\n",
+    }
+    config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
+    report = build(tmp_path, files | {doc: f"[x]({href})\n"}, cfg=config)
+    assert [r.status for r in report.references() if r.kind == "link"] == [status]

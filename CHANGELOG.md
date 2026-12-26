@@ -99,6 +99,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A `call` or `method` client that adds its `base_path` only where the URL lacks it (``path.startsWith("/api") ? path : `/api${path}` ``, or a function that gives the URL by an `if` with two returns) lists a caller that already passes the prefix with it once, not twice (`/api/api/report`), and no longer reports its own request where no base stands before it. In a private method client, such a request no longer adds a row without the prefix ([#333](https://github.com/ADolkun/stack-intel/issues/333)).
 - `init` no longer says it found no call of `fetch` where the calls are inside wrappers: the line names them ([#229](https://github.com/ADolkun/stack-intel/issues/229)).
 - A session whose start hook ended at its limit was never checked, and nothing said so. SessionStart records `HEAD` before the changed files, and Stop says once when a session has no start (#447).
+- A link through `${CLAUDE_SKILL_DIR}/` in a `SKILL.md`, or `${CLAUDE_PLUGIN_ROOT}/` in a `SKILL.md` or a plugin's `commands/` or `agents/` file, is no longer a broken link when the file is there ([#412](https://github.com/ADolkun/stack-intel/issues/412)). A check can now fail where it passed: a `[[docs.ignore]]` entry that silenced such a link is now unused (delete it), a `..` after the variable is followed, which may reach nothing, and `doc-impact --fail-on-broken` now fails when a change deletes, renames or moves what such a link reaches, or removes its heading.
 
 ## 0.3.0rc11 - 2026-12-25
 
