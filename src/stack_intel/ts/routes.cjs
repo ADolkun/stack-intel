@@ -12112,7 +12112,8 @@ class RoutesAnalyzer {
     let target = this.propFlowTarget(fn);
     const helper = target === null;
     if (helper) {
-      const decl = whole && asked && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
+      // A configured client's own request is listed at its callers already.
+      const decl = whole && asked && !(await this.isInReadClient(asked.at, asked.url)) && (await this.requestsAsHanded(fn, asked.at, asked.url)) && (await this.helperDeclaration(fn));
       if (!decl) return null;
       target = { name: decl.name.text, key: decl.name.text };
     }

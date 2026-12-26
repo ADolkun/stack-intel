@@ -7040,6 +7040,31 @@ def test_the_url_handed_to_a_helper_is_followed_to_its_calls(
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [2]
 
 
+@pytest.mark.parametrize(
+    "client_function",
+    [
+        "export function apiFetch(path: string, init?: RequestInit) { return fetch(path, init); }",
+        "export function apiFetch(path: string) { return fetch(path); }",
+        "export const apiFetch = (path: string, init?: RequestInit) => fetch(path, init);",
+    ],
+    ids=["declared", "with-no-init", "an-arrow"],
+)
+def test_a_configured_clients_own_request_is_not_listed_again_at_its_callers(
+    scan_tree: Callable[..., Scan], client_function: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/api.ts": client_function + "\n",
+        "lib/use.ts": 'import { apiFetch } from "./api";\napiFetch("/export");\n',
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [(c["callee"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/lib/use.ts"] == [
+        ("apiFetch", "/export")
+    ]
+    assert [c["callee"] for c in scan.calls] == ["apiFetch"]
+
+
 _DECLARED = "export function get(url: string) { return apiFetch(url); }"
 _DEFAULT = "export default function get(url: string) { return apiFetch(url); }"
 _ARROW = "export const get = (url: string) => apiFetch(url);"
