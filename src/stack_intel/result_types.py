@@ -673,11 +673,11 @@ class RoutesResponse(TypedDict):
     module exists but does not declare that client (``"lib/api.ts#apiJson"``).
     Calls in files sent with ``is_test: true`` are returned with ``is_test``
     set; the consumer leaves them out of matching. ``config_reads`` records what
-    the compiler read to build the options (the tsconfig, its ``extends``
-    chain, a package's ``package.json`` and node_modules lookups), or is null
-    when the TypeScript package has no host filesystem API. ``program_reads`` is
-    the same for what the program holds beside the request's ``files``, and for
-    the files that would be a module it did not find.
+    the compiler read to build the options and resolve the modules (the
+    tsconfig, its ``extends`` chain, ``package.json`` files and every file or
+    directory lookup on the way), or is null
+    when the TypeScript package has no host filesystem API. ``program_reads`` holds
+    the digests of the files the program holds beside the request's ``files``.
     """
 
     protocol: Literal[1]

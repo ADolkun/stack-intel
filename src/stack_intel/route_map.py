@@ -211,7 +211,7 @@ class FrontendScan:
     client_names: tuple[str, ...] = ()
     # None when the helper could not record them (no host filesystem API).
     config_reads: ConfigReads | None = None
-    # The files the scan read that it was not given, and those of a module it did not find.
+    # The files the scan read that it was not given.
     program_reads: ConfigReads | None = None
     # Asked for by ``init`` alone (``propose_wrappers``).
     wrappers: tuple[Wrapper, ...] = ()
@@ -255,8 +255,9 @@ class ScanReads:
     config: ConfigReads | None
     program: ConfigReads | None = None
     # When the scan began. The program's files are hashed after the compiler
-    # read them, so one that changed since then proves nothing.
-    since: int = 0
+    # read them, so one that changed since then proves nothing. None for a
+    # record that was confirmed when it was stored: its content then decides.
+    since: int | None = 0
     # The stamps of the read files when their content last matched, once
     # they are past the racy window: equal stamps then confirm without a read.
     confirmed: str | None = None
@@ -273,10 +274,14 @@ class ScanReads:
         key = digest.hexdigest()
         if key == self.confirmed:
             return True
-        for path, _ in () if self.program is None else self.program.files:
-            stamp = code_paths.path_stamp(path)
-            if stamp is not None and code_paths.is_racy(stamp, self.since):
+        for path, sha256 in () if self.program is None else self.program.files:
+            # The compiler read it, so one that was gone when it was hashed proves nothing.
+            if sha256 is None:
                 return False
+            if self.since is not None:
+                stamp = code_paths.path_stamp(path)
+                if stamp is not None and code_paths.is_racy(stamp, self.since):
+                    return False
         # Stamps first, then content: an edit after the stamps changes them.
         if any(code_paths.file_digest(path) != sha256 for path, sha256 in files):
             return False

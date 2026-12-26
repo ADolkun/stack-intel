@@ -1541,6 +1541,70 @@ def test_a_module_the_scan_was_not_given_shows_up_on_the_next_routes_call(
     assert _items_callers(rt.get_routes()) == ["frontend/lib/a.ts", "frontend/lib/b.ts", "frontend/lib/c.ts"]
 
 
+_LINKED = {"name": "@org/client", "types": "dist/consts.d.ts"}
+_BUILT = "export declare const BASE: string;\n"
+
+
+@pytest.mark.usefixtures("module_git")
+@pytest.mark.parametrize(
+    ("specifier", "tsconfig", "files", "later"),
+    [
+        (
+            "@g/consts",
+            {"paths": {"@g/*": ["./gen/*", "./stub/*"]}},
+            {"stub/consts.ts": _ELSEWHERE, ".gitignore": "gen/\n"},
+            "gen/consts.ts",
+        ),
+        ("./consts", {}, {"lib/consts.js": _ELSEWHERE, ".gitignore": "lib/consts.ts\n"}, "lib/consts.ts"),
+        (
+            "#gen/consts",
+            {"module": "esnext", "moduleResolution": "bundler"},
+            {"package.json": '{"imports": {"#gen/*": "./gen/*.ts"}}\n', ".gitignore": "gen/\n"},
+            "gen/consts.ts",
+        ),
+        (
+            "@org/client",
+            {"module": "esnext", "moduleResolution": "bundler"},
+            {"packages/client/package.json": json.dumps(_LINKED), ".gitignore": "packages/client/dist/\n"},
+            "packages/client/dist/consts.d.ts",
+        ),
+    ],
+    ids=["a-nearer-paths-target", "a-ts-beside-the-js", "package-imports", "a-linked-package-built-later"],
+)
+def test_a_module_that_resolves_elsewhere_once_it_is_there_shows_up(
+    tmp_path: Path,
+    typescript_toolchain: ts_bridge.Toolchain,
+    specifier: str,
+    tsconfig: dict[str, object],
+    files: dict[str, str],
+    later: str,
+) -> None:
+    repo = _e2e_repo(tmp_path / "repo")
+    frontend = repo / "frontend"
+    write(frontend / "tsconfig.json", json.dumps({"compilerOptions": tsconfig}), 1000)
+    for rel, content in files.items():
+        write(frontend / rel, content, 1000)
+    if specifier.startswith("@org/"):
+        (frontend / "node_modules" / "@org").mkdir(parents=True)
+        (frontend / "node_modules" / "@org" / "client").symlink_to(frontend / "packages" / "client")
+        specifier = "@org/client"
+    write(
+        frontend / "lib" / "c.ts",
+        f'import {{ apiJson }} from "./api";\nimport {{ BASE }} from "{specifier}";\n'
+        "export const c = () => apiJson(BASE);\n",
+        1000,
+    )
+    rt, scans = _counting_runtime(repo, typescript_toolchain, Clock(LATE_NS))
+    routes = rt.get_routes()
+    assert "frontend/lib/c.ts" not in _items_callers(routes)
+    assert rt.get_routes() is routes
+    assert scans == [1], "nothing changed"
+
+    write(frontend / later, _AT_ITEMS, 2000)
+    rt.get_routes()
+    assert scans == [2]
+
+
 def test_an_unlisted_file_changed_since_the_scan_began_confirms_nothing(tmp_path: Path) -> None:
     """It was hashed after the compiler read it, so the two may differ."""
     module = write(tmp_path / "gen.ts", _AT_ITEMS, 1000)
@@ -1548,6 +1612,9 @@ def test_an_unlisted_file_changed_since_the_scan_began_confirms_nothing(tmp_path
     changed = module.stat().st_mtime_ns
     assert not route_map.ScanReads(None, read, since=changed).confirm(LATE_NS)
     assert route_map.ScanReads(None, read, since=LATE_NS).confirm(LATE_NS)
+    assert route_map.ScanReads(None, read, since=None).confirm(LATE_NS)
+    gone = route_map.ConfigReads(files=((tmp_path / "gone.ts", None),), probes=())
+    assert not route_map.ScanReads(None, gone, since=None).confirm(LATE_NS)
 
 
 @pytest.mark.usefixtures("module_git")

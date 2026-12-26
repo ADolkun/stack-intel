@@ -333,18 +333,23 @@ class Compiler {
     this.program = null;
     this.project = null;
     this.checker = null;
-    this.unresolved = new Map();
+    // The API whose lookups are recorded, closed with this one.
+    this.lookups = null;
   }
 
   // A compiler over `files` with its program built. A failure closes the API:
   // nothing else would, and the caller never sees the compiler.
-  static async open(ts, options, frontendRoot, files, fs) {
+  // With `lookups`, an API that records what it looks up, modules are resolved through it: what each resolution saw
+  // is then what another run has to see again to resolve the same.
+  static async open(ts, options, frontendRoot, files, fs, lookups = null) {
     const api = await ts.openApi(fs ? { cwd: frontendRoot, fs } : { cwd: frontendRoot });
     const compiler = new Compiler(ts, api, options, files);
+    compiler.lookups = lookups;
     try {
       // Unrestricted: resolves what the program leaves unresolved. Creating it is
       // also the first request, which the file-name methods need to have been made.
       compiler.resolver = await compiler.api.createModuleResolver(options);
+      if (lookups) compiler.resolver = await lookups.createModuleResolver(options);
       compiler.rootPrefix = compiler.canonical(frontendRoot) + path.sep;
       await compiler.build();
     } catch (err) {
@@ -416,7 +421,6 @@ class Compiler {
     let added = false;
     names.forEach(([key, name], i) => {
       const resolved = resolutions[i].resolvedModule;
-      if (!resolved) this.unresolved.set(key, name);
       if (!resolved || !this.isInternal(resolved.resolvedFileName)) return;
       entries.set(key, { ...name, result: { resolvedFileName: resolved.resolvedFileName } });
       added = true;
@@ -438,16 +442,13 @@ class Compiler {
   // addEntries sends one: `require("")` resolves to nothing.
   async resolveFileName(specifier, containingFile) {
     if (specifier === "") return null;
-    const containingDirectory = path.dirname(containingFile);
-    const { resolvedModule } = await this.resolver.resolveModuleName(specifier, containingDirectory);
-    if (!resolvedModule) this.unresolved.set(`${containingDirectory}\0${specifier}`, { moduleName: specifier, containingDirectory });
+    const { resolvedModule } = await this.resolver.resolveModuleName(specifier, path.dirname(containingFile));
     return resolvedModule ? resolvedModule.resolvedFileName : null;
   }
 
-  // What the program holds beside `files`, and the files that would be a module it did not find: from its own files
-  // the caller cannot tell when another run would read other text. The digests are of what is on disk now, after the
-  // compiler read it, so the caller has to distrust a file changed since the run began.
-  async unlistedReads(tsconfig) {
+  // What the program holds beside `files`. The digests are of what is on disk now, after the compiler read it, so the
+  // caller has to distrust a file changed since the run began.
+  async unlistedReads() {
     const listed = new Set(this.files.map((f) => this.canonical(f.path)));
     const files = [];
     for (const name of await this.program.getSourceFileNames()) {
@@ -460,50 +461,18 @@ class Compiler {
       }
       files.push({ path: path.resolve(name), sha256 });
     }
-    const configDir = tsconfig ? path.dirname(tsconfig) : null;
-    const probes = new Map();
-    for (const { moduleName, containingDirectory } of this.unresolved.values()) {
-      for (const base of moduleBases(this.options, configDir, moduleName, containingDirectory)) {
-        for (const file of moduleFiles(base)) {
-          if (!probes.has(file)) probes.set(file, { path: file, kind: "file", exists: statKind(file) === "file" });
-        }
-      }
-    }
-    return { files, probes: [...probes.values()] };
+    return { files, probes: [] };
   }
 
   async close() {
-    try {
-      await this.api.close();
-    } catch {
-      // the server may already be gone
+    for (const api of [this.api, this.lookups]) {
+      try {
+        await api?.close();
+      } catch {
+        // the server may already be gone
+      }
     }
   }
-}
-
-// Where a relative specifier, or one the `paths` map, would be looked up. A package's name is left to the lockfile.
-function moduleBases(options, configDir, specifier, fromDir) {
-  if (/^\.\.?(\/|$)/.test(specifier)) return [path.resolve(fromDir, specifier)];
-  const root = options.baseUrl || options.pathsBasePath || configDir;
-  if (!root) return [];
-  return Object.entries(options.paths || {}).flatMap(([pattern, targets]) => {
-    const [head, tail] = pattern.split("*");
-    if (tail === undefined ? specifier !== pattern : !(specifier.startsWith(head) && specifier.endsWith(tail))) return [];
-    const star = tail === undefined ? "" : specifier.slice(head.length, specifier.length - tail.length);
-    return targets.map((target) => path.resolve(root, target.replace("*", star)));
-  });
-}
-
-const MODULE_EXTENSIONS = [".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
-
-// The files that would make `base` resolve. An asset that is there, as a stylesheet, is no module to come.
-function moduleFiles(base) {
-  if (hasNodeModulesSegment(base) || (path.extname(base) !== "" && statKind(base) === "file")) return [];
-  const stem = base.replace(/\.[cm]?jsx?$/, "");
-  const named = MODULE_EXTENSIONS.map((extension) => stem + extension);
-  if (stem !== base) return [base, ...named];
-  const index = MODULE_EXTENSIONS.map((extension) => path.join(base, `index${extension}`));
-  return [base, ...named, ...index, path.join(base, "package.json")];
 }
 
 // Compiler options for the hermetic program: the config's own, minus what
@@ -625,35 +594,36 @@ function decodingFS(serverFS, readSource) {
   return callbacks;
 }
 
-// The compiler and `configReads`: every file the config reader read (the
-// tsconfig, its `extends` chain, the package.json files a package-name
-// `extends` resolves through) with the digest of what it got, and every
-// existence probe it made (the node_modules lookups of such an `extends`), so
-// the caller can tell when another read would give other options. Null when
-// the TypeScript package has no host filesystem API.
+// The compiler and `configReads()`: every file the config reader and the module resolution read (the tsconfig, its
+// `extends` chain, the package.json files on the way to a module) with the digest of what they got, and every
+// existence probe they made (the files an import may be, the node_modules lookups), so the caller can tell when
+// another run would see other options or resolve another module. Asked once the last resolution is done. It gives
+// null when the TypeScript package has no host filesystem API.
 async function openCompiler(ts, req, failures, readSource) {
-  // The config is read with a throwaway API: the options it yields go into the
-  // one the compiler owns. Only this API records reads, so source files never
-  // pay for a callback.
+  // The config is read and modules are resolved by an API of their own: the options go into the one the compiler
+  // owns, which reads the sources. Only this API records, so sources never pay for a callback.
   const record = { files: new Map(), probes: new Map() };
   const reader = await ts.openApi(
     ts.serverFS ? { cwd: req.frontendRoot, fs: recordingFS(ts.serverFS, record) } : { cwd: req.frontendRoot },
   );
-  let options;
+  let compiler;
   try {
-    options = await programOptions(ts, reader, req.tsconfig, failures);
-  } finally {
-    await reader.close();
+    const options = await programOptions(ts, reader, req.tsconfig, failures);
+    // Only then: a callback costs a round trip for every file the compiler reads.
+    const decode = ts.serverFS && req.files.some((f) => readSource(f.path).decodeError !== null);
+    const fs = decode ? decodingFS(ts.serverFS, readSource) : null;
+    compiler = await Compiler.open(ts, options, req.frontendRoot, req.files, fs, reader);
+  } catch (err) {
+    await reader.close().catch(() => {});
+    throw err;
   }
-  // Only then: a callback costs a round trip for every file the compiler reads.
-  const decode = ts.serverFS && req.files.some((f) => readSource(f.path).decodeError !== null);
-  const compiler = await Compiler.open(ts, options, req.frontendRoot, req.files, decode ? decodingFS(ts.serverFS, readSource) : null);
-  const configReads = ts.serverFS
-    ? {
-        files: [...record.files].map(([file, sha256]) => ({ path: file, sha256 })),
-        probes: [...record.probes.values()],
-      }
-    : null;
+  const configReads = () =>
+    ts.serverFS
+      ? {
+          files: [...record.files].map(([file, sha256]) => ({ path: file, sha256 })),
+          probes: [...record.probes.values()],
+        }
+      : null;
   return { compiler, configReads };
 }
 
