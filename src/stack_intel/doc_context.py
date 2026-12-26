@@ -278,25 +278,26 @@ def relatively_imported(path: str, sentence: str) -> bool:
     return False
 
 
-# A route is more often the subject of what it does ("`DELETE /x` removed members are kept", "is not
-# available to guests"), so its cue must end the clause: it has no history to confirm it.
-_ROUTE_NOUN = r"(?:\s+(?:endpoint|route|call|method|API)s?\b)?"
-_CLAUSE_END = r"(?=\s*(?:[.;:,)|]|$)|\s+(?:in\s+(?:v?\d|version\b)|since\s|as\s+of\s|any\s?more\b|and\s|because\s))"
-_ROUTE_GONE_AFTER_RE = re.compile(
-    rf"^{_ROUTE_NOUN}(?:\s*(?:,|and|or)\s*`[^`]*`{_ROUTE_NOUN})*\s+"
-    r"(?:(?:(?:was|were|is|are|has\s+been|have\s+been|had\s+been|got)\s+(?:(?:now|already)\s+)?)?"
-    r"(?:removed|deleted|dropped|gone)"
-    r"|has\s+gone"
-    r"|(?:was|is|has\s+been)\s+renamed(?=\s+to\b|\s*[.;,)]|\s*$)"
-    r"|(?:(?:is|are)\s+)?(?:no\s+longer|not)\s+(?:served|available)"
-    r"|(?:no\s+longer|does\s+not|doesn['’]t|do\s+not|don['’]t)\s+exists?"
-    r"|(?:isn['’]t|aren['’]t)\s+served)"
-    rf"(?:{_CLAUSE_END}|(?<=renamed))",
+# A route is more often what a sentence says something about ("the limit on `POST /x` was removed",
+# "if `GET /x` does not exist") than what is gone, so the cue needs the route as the clause's first words
+# and a singular verb that ends it: there is no history to confirm it.
+_CLAUSE_START = r"(?:^|[.;]\s)\s*(?:(?:[-*+]|\d+[.)]|#+)\s+)?"
+_ROUTE_LEAD = r"(?:(?:the|an?)\s+)?(?:(?:old|former|previous)\s+)?(?:(?:GET|POST|PUT|PATCH|DELETE)\s+)?$"
+_ROUTE_SUBJECT_RE = re.compile(_CLAUSE_START + _ROUTE_LEAD, re.IGNORECASE)
+_ROUTE_DENIED_RE = re.compile(
+    _CLAUSE_START
+    + r"(?:(?:we\s+)?(?:have\s+)?(?:removed|deleted|dropped)|there(?:\s+is|['’]s)\s+no(?:\s+longer\s+an?)?)\s+"
+    + _ROUTE_LEAD,
     re.IGNORECASE,
 )
-_ROUTE_GONE_BEFORE_RE = re.compile(
-    r"\b(?:removed|deleted|dropped|there(?:\s+is|['’]s)\s+no(?:\s+longer(?:\s+(?:a|an|any))?)?):?\s+"
-    r"(?:(?:the|a|an|old)\s+)*(?:(?:GET|POST|PUT|PATCH|DELETE)\s+)?$",
+_ROUTE_NOUN = r"(?:\s+(?:endpoint|route)\b)?"
+_CLAUSE_END = r"(?=\s*(?:[.;)|]|$)|\s+(?:in\s+v\d|since\s|any\s?more\b))"
+_ROUTE_GONE_RE = re.compile(
+    rf"^{_ROUTE_NOUN}\s+"
+    r"(?:(?:(?:(?:was|is|has\s+been|had\s+been|got)\s+(?:(?:now|already)\s+)?)?(?:removed|deleted|dropped|gone)"
+    r"|no\s+longer\s+exists|does\s+not\s+exist|doesn['’]t\s+exist"
+    r"|(?:is\s+(?:no\s+longer|not)|isn['’]t)\s+(?:served|available))"
+    rf"{_CLAUSE_END}|(?:was|is|has\s+been)\s+renamed\s+to\b)",
     re.IGNORECASE,
 )
 _ROUTE_END_RE = re.compile(rf"^{_ROUTE_NOUN}{_CLAUSE_END}", re.IGNORECASE)
@@ -308,13 +309,10 @@ def route_gone_cue(sentence: str, written: str) -> bool:
     """
     said = []
     for match in re.finditer(rf"{re.escape(written)}(?![\w/{{-])", sentence):
-        rest = sentence[match.end() :]
+        before, rest = sentence[: match.start()], sentence[match.end() :]
         said.append(
-            _ROUTE_GONE_AFTER_RE.match(rest) is not None
-            or (
-                _ROUTE_GONE_BEFORE_RE.search(sentence[: match.start()]) is not None
-                and _ROUTE_END_RE.match(rest) is not None
-            )
+            (_ROUTE_SUBJECT_RE.search(before) is not None and _ROUTE_GONE_RE.match(rest) is not None)
+            or (_ROUTE_DENIED_RE.search(before) is not None and _ROUTE_END_RE.match(rest) is not None)
         )
     return bool(said) and all(said)
 
