@@ -426,6 +426,51 @@ def test_the_docs_check_names_a_rename_not_committed_yet(
     )
 
 
+def test_a_staged_move_of_files_with_the_same_content_names_no_new_path(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for package in ("p", "q"):
+        _put(repo, f"app/{package}/__init__.py", '"""Package."""\n')
+        _put(repo, f"app/{package}/{package}.py", f"def {package}():\n    return 1\n")
+    _put(repo, "docs/packages.md", "See `app/p/__init__.py` and `app/q/__init__.py`.\n")
+    _commit(repo)
+    _git(repo, "mv", "app/p", "app/z")
+    _git(repo, "mv", "app/q", "app/y")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "not committed yet" not in out, out
+    assert "restore app/p/__init__.py" in out, out
+
+
+@pytest.mark.parametrize(
+    ("edited", "fix"),
+    [
+        pytest.param(
+            "".join(f"LINE_{i} = {i}\n" for i in range(9)) + "LINE_9 = 0\n",
+            "possibly renamed to app/limits.py, not committed yet (",
+            id="edited",
+        ),
+        pytest.param(None, "remove the mention, or restore app/rules.py", id="deleted"),
+    ],
+)
+def test_the_fix_of_a_staged_change_says_only_what_git_shows(
+    repo: Path, capsys: pytest.CaptureFixture[str], edited: str | None, fix: str
+) -> None:
+    _put(repo, "app/rules.py", "".join(f"LINE_{i} = {i}\n" for i in range(10)))
+    _put(repo, "app/other.py", "OTHER = 1\n")
+    _put(repo, "docs/billing.md", "Rules live in `app/rules.py`.\n")
+    _commit(repo)
+    if edited is None:
+        _git(repo, "rm", "-q", "app/rules.py")
+    else:
+        _git(repo, "mv", "app/rules.py", "app/limits.py")
+        _put(repo, "app/limits.py", edited)
+        _git(repo, "add", "app/limits.py")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert fix in out, out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")

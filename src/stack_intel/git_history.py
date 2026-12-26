@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -298,15 +299,18 @@ def uncommitted_deletions(repo_root: Path) -> RemovedPaths:
 
 
 def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
-    """Where the index moved a file ``HEAD`` holds, by its old path; ``sha`` is empty, no commit has it yet.
-    Empty where git did not answer.
+    """The renames staged against ``HEAD``, by old path; ``sha`` is empty, no commit has them yet. A pair of
+    identical files is left out when another removed or added file has the same content, since git then
+    pairs them by chance. Empty where git did not answer.
     """
     code, out = git_bytes(
         repo_root,
         "diff-index",
-        "--name-status",
+        "--cached",
+        "--raw",
         "-M",
-        "--diff-filter=R",
+        "--no-rename-empty",
+        "--diff-filter=ADR",
         "--relative",
         "--ignore-submodules=dirty",
         "-z",
@@ -314,10 +318,23 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
         "--",
         timeout=REMOVED_PATHS_TIMEOUT_S,
     )
-    fields = out.decode("utf-8", "replace").split("\0") if code == 0 else []
+    fields = iter(out.decode("utf-8", "replace").split("\0") if code == 0 else [])
+    pairs: list[tuple[str, str, str, int]] = []
+    removed: Counter[str] = Counter()
+    added: Counter[str] = Counter()
+    for header in filter(None, fields):
+        *_, before, after, status = header.split()
+        path = next(fields)
+        if status != "A":
+            removed[before] += 1
+        if status != "D":
+            added[after] += 1
+        if status.startswith("R"):
+            pairs.append((path, next(fields), before, int(status[1:])))
     return {
-        old: Rename(old, new, "", int(status.removeprefix("R")))
-        for status, old, new in zip(fields[0::3], fields[1::3], fields[2::3], strict=False)
+        old: Rename(old, new, "", similarity)
+        for old, new, blob, similarity in pairs
+        if similarity < IDENTICAL or (removed[blob] == 1 and added[blob] == 1)
     }
 
 
@@ -459,7 +476,7 @@ RENAME_HOPS = 5
 
 @dataclass(frozen=True)
 class Rename:
-    """``old`` became ``new`` in commit ``sha``; ``similarity`` is git's percentage
+    """``old`` became ``new`` in commit ``sha``, empty for a staged rename; ``similarity`` is git's percentage
     (100: identical content, else the file may be an unrelated one that took its place).
     """
 
