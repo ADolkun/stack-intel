@@ -155,6 +155,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - **A check can now fail where it passed.** `doc-impact` and its hooks list a tracked doc that `.gitignore` also matches; they never opened one ([#538](https://github.com/ADolkun/stack-intel/issues/538)).
 - A function's local alias (`items = COMMON`) that the function only reads no longer joins the module name spelled alike, so a change to the module's `items` does not count as one to `COMMON` ([#470](https://github.com/ADolkun/stack-intel/issues/470)).
 - `doc-impact` no longer drops a removed route's mention because a Python file outside the backend could not be read; only what the backend route analysis could not read can hide a route (#498).
+- `doc-impact` no longer lists a bare dunder name such as `__init__` as changed when one class's method of that name changes; `Run.__init__` still is ([#492](https://github.com/ADolkun/stack-intel/issues/492)).
 
 ## 0.3.0rc11 - 2026-12-25
 
