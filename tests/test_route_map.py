@@ -6562,13 +6562,15 @@ _OVERRIDDEN: dict[str, tuple[str, list[tuple[str, str]]]] = {
         ),
         [],
     ),
-    "mixin": (
+    "beside-an-unrelated-mixin-class": (
         _resource(
             _SENDS_PATH,
-            after='const Mixed = <T extends new (...a: any[]) => {}>(B: T) => class extends B { path() { return "/api/sub"; } };\n'
-            "export const Both = Mixed(Resource);",
+            after="type Ctor<T> = new (...a: any[]) => T;\n"
+            "function Sized<T extends Ctor<{}>>(B: T) { return class extends B { size() { return 1; } }; }\n"
+            'class Panel {}\nexport class Form extends Sized(Panel) { path() { return "/api/sub"; } }\n'
+            "export const providers = [Resource];",
         ),
-        [],
+        [("GET", "/api/base")],
     ),
     "super": (
         _resource(_BASE_PATH, 'go() { return requestJson(super.path()); } path() { return "/api/sub"; }'),

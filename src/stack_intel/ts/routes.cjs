@@ -6959,8 +6959,8 @@ class RoutesAnalyzer {
     const family = new Set([from]);
     for (const cls of family) for (const sub of subclasses.get(cls) || []) family.add(sub);
     const members = [...family].flatMap((cls) => (cls === from ? [] : [...cls.members]));
-    const writes = await this.writesNamed(name);
-    const mixedIn = unnamed.size > 0 ? await this.mixedMembers(unnamed, name) : [];
+    const writes = declared ? [] : await this.writesNamed(name);
+    const mixedIn = !declared && unnamed.size > 0 ? await this.mixedMembers(unnamed, name) : [];
     // A class that extends what a mixin is handed extends each class of the family that is handed on.
     const mixed = (mixedIn.length > 0 || writes.some((write) => unnamed.has(write.within))) && (await this.isHandedOn(family));
     if (mixed) members.push(...mixedIn);
@@ -6974,7 +6974,7 @@ class RoutesAnalyzer {
       }
     }
     let classes = null;
-    for (const { value, fn, on } of declared ? [] : writes) {
+    for (const { value, fn, on } of writes) {
       // `this.m = this.m.bind(this)` gives the member itself.
       if (fn === decl) continue;
       if (on === true || (await on((classes ||= mixed ? new Set([...family, ...unnamed]) : family)))) out.push(value);
