@@ -48,6 +48,9 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from stack_intel import fact_store
 from stack_intel.cli import Context
 from stack_intel.code_paths import (
+    FRAMEWORK_SUFFIXES,
+    FRONTEND_GENERATED_DIRS,
+    JSX_SUFFIXES,
     PARSE_ERRORS,
     PY_SUFFIXES,
     TS_SUFFIXES,
@@ -56,14 +59,17 @@ from stack_intel.code_paths import (
     SourceTooLarge,
     cache_key,
     content_digest,
+    in_dot_dir,
     is_racy,
     is_test_path,
+    is_under,
     iter_source_files,
     parse_python,
     read_bytes_with_digest,
     read_python_source,
     read_python_source_with_digest,
     split_source_lines,
+    under_skip_dir,
 )
 from stack_intel.code_words import PARALLEL_WORKERS, PYTHON_WORDS, CodeWords, oversized, python_tree_facts
 from stack_intel.config import Config, NotConfigured
@@ -571,6 +577,38 @@ class SymbolIndex:
         """The files git sees, so ignored build output never ranks. Raises ``RepoFilesError``."""
         return list_repo_files(self.repo_root).files
 
+    def unread_files(self, name: str, side: str, *, jsx_root: str | None = None) -> Problem | None:
+        """What an answer that found nothing did not look at: the files git lists that no walk reads.
+        ``jsx_root`` is the directory a JSX scan read, which can hold no tag in a ``.ts`` file.
+        """
+        visible = self._visible_files()
+        left: list[tuple[str, list[str]]] = []
+        if side != "frontend":
+            python = [rel for rel in visible if rel.endswith(PY_SUFFIXES) and under_skip_dir(rel)]
+            left.append(("Python files under skipped directories", python))
+            left.append(("`.pyi` stub files", [rel for rel in visible if rel.endswith(".pyi")]))
+        root = self.layout.frontend_root if jsx_root is None else jsx_root
+        if side != "backend" and root is not None:
+            left.append(("Vue, Svelte, Astro or MDX files", [r for r in visible if r.endswith(FRAMEWORK_SUFFIXES)]))
+            suffixes = TS_SUFFIXES if jsx_root is None else JSX_SUFFIXES
+            scripts = [rel for rel in visible if rel.endswith(suffixes)]
+            inside = [rel for rel in scripts if root == "." or is_under(rel, root)]
+            outside = sorted(set(scripts) - set(inside))
+            left.append((f"TypeScript or JavaScript files outside `{root}`", outside))
+            prefix = "" if root == "." else f"{root}/"
+            skipped = [
+                rel
+                for rel in inside
+                if under_skip_dir(rel)
+                or ("/" in rel[len(prefix) :] and rel[len(prefix) :].split("/")[0] in FRONTEND_GENERATED_DIRS)
+            ]
+            left.append(("TypeScript or JavaScript files under skipped or build output directories", skipped))
+        parts = [f"{what}: {len(rels)} (e.g. {min(rels)})" for what, rels in left if rels]
+        if not parts:
+            return None
+        message = f"`{name}` was not looked for in: {'; '.join(parts)}"
+        return limitation("files_not_read", stage=STAGE, file=None, line=None, message=message)
+
     def clear(self) -> None:
         with self._lock:
             self._py.clear()
@@ -675,14 +713,18 @@ class SymbolIndex:
         files = self._python_sources(problems)
         package_dirs = {posixpath.dirname(f.rel) for f in files if f.path.name == "__init__.py"}
         built = self._build(files, words=words)
+        names = [self._module_name(source, package_dirs) for source in files]
+        # A script in a dot directory is no module the application imports, so it takes no module's name
+        # from a file that is one: it goes by its path.
+        own = {name for source, name in zip(files, names, strict=True) if not in_dot_dir(source.rel)}
         entries = []
-        for source, entry in zip(files, built, strict=True):
+        for source, entry, name in zip(files, built, names, strict=True):
             if isinstance(entry, Problem):
                 problems.append(entry)
                 continue
             if entry.problem is not None:
                 problems.append(entry.problem)
-            module = self._module_name(source, package_dirs)
+            module = source.rel if in_dot_dir(source.rel) and name in own else name
             if entry.module != module:
                 entry.module, entry.classes, entry.names = module, None, None
                 self._generation += 1
@@ -1249,6 +1291,8 @@ class SymbolIndex:
                 candidates.extend(self.typescript_candidates(name, kind, problems))
             else:
                 frontend_problem = self._resolve_both(name, kind, candidates, problems)
+            if not candidates and (unread := self.unread_files(name, side)) is not None:
+                problems.append(unread)
         diagnostics, _ = partition(problems)
         return SymbolResult(
             candidates=rank(candidates, file_hint, self.layout),

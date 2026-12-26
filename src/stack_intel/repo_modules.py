@@ -29,8 +29,9 @@ from __future__ import annotations
 import ast
 import heapq
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from collections.abc import Set as AbstractSet
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -296,6 +297,15 @@ class RepoModules:
         None when none does.
         """
         return self._elsewhere.changed_elsewhere(module, name)
+
+    @contextmanager
+    def apart_from_tests(self, apart: bool) -> Generator[None]:  # noqa: FBT001 -- the one thing it is told
+        """Within it, with ``apart``, what a test does to a module does not count (``module_changes``)."""
+        self._elsewhere.apart_from_tests = apart
+        try:
+            yield
+        finally:
+            self._elsewhere.apart_from_tests = False
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
