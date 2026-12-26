@@ -976,6 +976,15 @@ _THROUGH_A_LOCAL = {
         "def f():\n    _active = settings\n    def move():\n        nonlocal _active\n"
         "        return lambda: setattr(_active, 'PREFIX', '/v2')\n"
     ),
+    "returned": "def get():\n    s = settings\n    return s\ns = get()\ns.PREFIX = '/v2'\n",
+    "yielded": "def get():\n    s = settings\n    yield s\nfor s in get():\n    s.PREFIX = '/v2'\n",
+    "returned in a tuple": "def get():\n    s = settings\n    return s, 1\ns, n = get()\ns.PREFIX = '/v2'\n",
+    "an attribute returned": "def get():\n    s = settings\n    return s.db\ns = get()\ns.PREFIX = '/v2'\n",
+    "an argument": (
+        "def put(x):\n    global _active\n    _active = x\n"
+        "def f():\n    s = settings\n    put(s)\ns = _active\ns.PREFIX = '/v2'\n"
+    ),
+    "a choice": "def f():\n    global t\n    s = settings\n    t = s or None\ns = t\ns.PREFIX = '/v2'\n",
 }
 
 
@@ -985,6 +994,13 @@ def test_a_change_that_reaches_the_module_through_a_local_is_found(tmp_path: Pat
     scope = scope_of(tmp_path, f"settings = object()\n_active = None\n{body}{change}")
 
     assert scope.mutated("settings", None)
+
+
+def test_a_change_through_a_returned_local_is_a_change_of_the_imported_name(tmp_path: Path) -> None:
+    getter = "def get():\n    config = settings\n    return config\n"
+    scope = scope_of(tmp_path, f"from pkg.conf import settings\n{getter}config = get()\nconfig.PREFIX = '/v2'\n")
+
+    assert ("settings", ("PREFIX",)) in scope.mutation_receivers()
 
 
 # A walk that does not end takes the machine's memory, so each runs where it can be ended.

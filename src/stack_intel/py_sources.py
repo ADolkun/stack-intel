@@ -1449,17 +1449,18 @@ def _set_attribute(node: ast.AST, shadowed: frozenset[str]) -> tuple[str, tuple[
 def _module_aliases(tree: ast.Module) -> list[tuple[str, tuple[str, tuple[str, ...]]]]:
     """``(name, (root, attributes))`` for each ``name = root.attr`` (or
     ``name = root``): both then hold the same object, so a change in place
-    through one is a change through the other. A function's local name that
-    nothing passes on (``_passed_on``) is left out: no change under it reaches
-    the module, and it would join the module's name spelled alike.
+    through one is a change through the other. A function's local name that the
+    function only reads (``_passed_on``) is left out: the object cannot leave
+    under it, and it would join the module's name spelled alike.
     """
     out: list[tuple[str, tuple[str, tuple[str, ...]]]] = []
+    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     # (node, the names whose aliases count there; None for every name)
     todo: deque[tuple[ast.AST, set[str] | None]] = deque([(tree, None)])
     while todo:
         node, declared = todo.popleft()
         if isinstance(node, FunctionNode):
-            declared = _function_locals(node)[1] | _passed_on(node)
+            declared = _function_locals(node)[1] | _passed_on(node, parents)
         elif isinstance(node, ast.ClassDef):
             declared = None
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
@@ -1475,18 +1476,16 @@ def _module_aliases(tree: ast.Module) -> list[tuple[str, tuple[str, tuple[str, .
     return out
 
 
-def _passed_on(fn: FunctionNode) -> set[str]:
-    """Names that, within ``fn``, a further alias reads (``x = name``), or a ``nonlocal``
-    declares, through which a change of a local counts.
+def _passed_on(fn: FunctionNode, parents: dict[int, ast.AST]) -> set[str]:
+    """Names that ``fn`` uses as more than a read (``py_escapes.reads_only``), so
+    the object may leave under another name, or that a ``nonlocal`` declares.
     """
     names: set[str] = set()
     for node in ast.walk(fn):
         if isinstance(node, ast.Nonlocal):
             names.update(node.names)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
-            source = _receiver(node.value)
-            if source is not None:
-                names.add(source[0])
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and not py_escapes.reads_only(node, parents):
+            names.add(node.id)
     return names
 
 
