@@ -17,8 +17,8 @@ import tempfile
 from pathlib import Path
 
 TIMES = Path(__file__).resolve().parent.parent / "tests" / "shard_times.json"
-# Shorter tests even out by their number.
-LONG_SECONDS = 1.0
+# Shorter tests even out by their number. At 1.0 the longest shard ran 13% past the mean, at 0.1 it runs 4% past.
+LONG_SECONDS = 0.1
 
 
 def main() -> int:

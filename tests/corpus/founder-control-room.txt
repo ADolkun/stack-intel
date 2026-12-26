@@ -1,6 +1,6 @@
 # https://github.com/jussray/founder-control-room at f4d98439ce7146d42699ffd4f19ec0593041c3f1
 
-[route rows: 138]
+[route rows: 140]
 e2e/friend-intake.spec.ts:202 POST /friend-intake/run (fetch)
 e2e/friend-intake.spec.ts:237 POST /friend-intake/run (fetch)
 e2e/friend-intake.spec.ts:272 POST /friend-intake/run (fetch)
@@ -71,6 +71,7 @@ public/control-room/content-manager-lifecycle.js:100 UNKNOWN /automation/conveyo
 public/control-room/content-manager-lifecycle.js:127 POST /automation/conveyor/founder-content/approvals (fetch)
 public/control-room/content-manager-lifecycle.js:146 POST /automation/conveyor/founder-content/youtube-growth/evaluate (fetch)
 public/control-room/exact-head/app.js:12 GET /auth/me (fetch)
+public/control-room/exact-head/app.js:12 GET /integration-cockpit/inspect/{encodeURIComponent(id)}/{Number(el('pr').value)} (fetch)
 public/control-room/exact-head/app.js:12 GET /integration-cockpit/projects (fetch)
 public/control-room/five-screen-shell.js:365 GET /dashboard/operations (apiJson)
 public/control-room/five-screen-shell.js:421 GET /dashboard/signalloop-review-inbox (apiJson)
@@ -107,6 +108,7 @@ public/control-room/security.js:287 GET /security-posture (api (public/control-r
 public/control-room/seo-evidence.js:22 UNKNOWN /dashboard/truth/claims (fetch)
 public/control-room/seo-evidence.js:22 UNKNOWN /dashboard/truth/intelligence/legal-research (fetch)
 public/control-room/seo-evidence.js:22 UNKNOWN /dashboard/truth/intelligence/review (fetch)
+public/control-room/seo-evidence.js:22 UNKNOWN /dashboard/truth/intelligence/seo?site={encodeURIComponent(selected)} (fetch)
 public/control-room/seo-evidence.js:22 UNKNOWN /dashboard/truth/projects (fetch)
 public/control-room/stack-router.js:125 GET /friend-intake/status (fetch)
 public/control-room/stack-router.js:63 GET /automation/conveyor/ (fetch)

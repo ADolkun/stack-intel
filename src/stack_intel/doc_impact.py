@@ -564,7 +564,7 @@ class _Analysis:
     def _grep(self, terms: Sequence[str], docs: Sequence[str], *, whole_words: bool) -> set[str] | None:
         if not terms or not docs:
             return set()
-        argv = ["--literal-pathspecs", "grep", "-l", "-z", "-F", "-I", "--untracked"]
+        argv = ["--literal-pathspecs", "grep", "--no-color", "-l", "-z", "-F", "-I", "--untracked"]
         if whole_words:
             argv.append("-w")
         for term in terms:

@@ -404,6 +404,8 @@ class RoutesAnalyzer {
     this.memberWrites = new MemberWrites(this);
     this.overrides = new Map(); // a class member -> readOverrides of it
     this.redeclared = new Map(); // a class member -> the class that calls it -> redeclaredAt
+    this.comparing = new Set(); // the declarations agreedValue is comparing
+    this.aroundWrites = new Map(); // a literal's property -> writtenAround of it
     this.writesByName = new Map(); // a member name -> writesNamed of it
     this.mixedByName = null; // the members of the classes of an opaque base, by name
     this.handedNames = null; // readHandedNames
@@ -2575,8 +2577,20 @@ class RoutesAnalyzer {
     return decl?.parent && this.ts.isObjectLiteralExpression(decl.parent) ? this.writtenAround(decl) : null;
   }
 
-  // writtenRead for the member `prop` declares: of it, and of each literal around it.
+  // writtenRead for the member `prop` declares: of it, and of each literal around it. Kept, since every read of a
+  // member asks for every literal that may declare it.
   async writtenAround(prop) {
+    let found = this.aroundWrites.get(prop);
+    if (found === undefined) {
+      const { cuts } = this.memberWrites;
+      found = await this.readWrittenAround(prop);
+      // An answer a circle cut short holds only for who asked.
+      if (this.memberWrites.cuts === cuts && this.memberWrites.depth === 0 && this.openKeys.size === 0) this.aroundWrites.set(prop, found);
+    }
+    return found;
+  }
+
+  async readWrittenAround(prop) {
     const ts = this.ts;
     for (let p = prop; p && p.name && ts.isObjectLiteralExpression(p.parent); ) {
       const name = nameText(ts, p.name);
@@ -7172,7 +7186,63 @@ class RoutesAnalyzer {
     const decl = name && (await this.declsOf(name))[0];
     const fn = this.functionOfDecl(decl);
     if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile) return null;
-    return (await this.overridesAt(callee, decl)).length > 0 ? null : fn;
+    return (await this.overridesAt(callee, decl)).length > 0 || (await this.severalDeclarations(callee)) ? null : fn;
+  }
+
+  // The declarations of the member `access` reads where more than one class, interface or literal may declare it, as
+  // on `x: A | B`, so that taking one of them would drop the others; else null.
+  async severalDeclarations(access) {
+    const ts = this.ts;
+    const e = unwrap(ts, access);
+    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return null;
+    const nameNode = this.memberNameNode(e);
+    const declared = nameNode ? await this.declsOf(nameNode) : [];
+    if (declared.length === 0) return null;
+    const decls = [...declared];
+    // The checker types `c ? new A() : new Sub()` as `A` alone, so each value is asked too.
+    if ((await this.wayTo(e.expression)).several) {
+      const checker = this.checker.checker;
+      for (const object of await this.objectChoices(e.expression, new Map())) {
+        if (!object?.expr) continue;
+        const type = await checker.getNonNullableType(await checker.getTypeAtLocation(object.expr));
+        const property = await this.checker.getPropertyOfType(type, nameNode.text);
+        if (property) decls.push(...(await property.declarationNodes()));
+      }
+    }
+    const owners = new Set();
+    for (const decl of decls) {
+      // `export * as ns` declares `ns` as the module itself, which has no parent.
+      let owner = decl.parent ?? decl;
+      while (!ownsMembers(ts, owner)) owner = owner.parent;
+      // By symbol, under which a class and an interface of one name are one.
+      owners.add((owner.name && (await this.checker.getSymbolAtLocation(owner.name))) || owner);
+    }
+    return owners.size > 1 ? decls : null;
+  }
+
+  // What `read` gives for every one of `decls`, which `access` may read; null where they differ, or where it gives null
+  // for one. The hole `node` where one is written, and where one is already being compared: entries that call back into
+  // their table would be read in every order.
+  async agreedValue(node, access, decls, read) {
+    if (decls.some((decl) => this.comparing.has(decl))) return this.hole(node);
+    for (const decl of decls) this.comparing.add(decl);
+    try {
+      let agreed = null;
+      let key = null;
+      for (const decl of decls) {
+        const written = await this.writtenRead(access, decl);
+        if (written) return this.hole(node, written);
+        const variants = await read(decl);
+        if (!variants) return null;
+        const each = JSON.stringify([...new Set(variants.map((v) => JSON.stringify(compress(v.parts).map(valueKey))))].sort());
+        if (agreed && each !== key) return null;
+        agreed = variants;
+        key = each;
+      }
+      return agreed;
+    } finally {
+      for (const decl of decls) this.comparing.delete(decl);
+    }
   }
 
   // The values that may run where `callee` calls the class member `decl`: what a subclass declares by its name, and
@@ -9671,7 +9741,41 @@ class RoutesAnalyzer {
     const property = ts.isMethodDeclaration(fn) ? fn : c && ts.isPropertyAssignment(c.parent) ? c.parent : null;
     if (property && property.parent === this.fileFacts(fn.getSourceFile()).wholeExports.at(-1)) return "a member of `module.exports`";
     const exported = this.commonJsExport(fn);
-    return exported && !exported.why ? "a CommonJS export written inside a function or a block" : null;
+    if (exported && !exported.why) return "a CommonJS export written inside a function or a block";
+    return this.isFactoryExport(fn) ? "an export that a UMD factory writes" : null;
+  }
+
+  // Whether `fn` is written to a member of the `exports` parameter of a factory passed to a function called in place,
+  // where a hand-written entry reads it: one plain write in a JavaScript file that assigns no whole `module.exports`.
+  isFactoryExport(fn) {
+    const ts = this.ts;
+    const c = parentThroughTransparent(ts, fn);
+    const assignment = c?.parent;
+    const writes = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    if (!assignment || !writes(assignment) || assignment.right !== c.node) return false;
+    const member = (node) => {
+      const at = this.accessPath(node);
+      return at?.root.text === "exports" && at.path.length === 1 ? at.path[0] : null;
+    };
+    const read = this.accessPath(assignment.left);
+    const name = member(assignment.left);
+    const sf = fn.getSourceFile();
+    const { isModule, wholeExports } = this.fileFacts(sf);
+    if (name === null || name === "default" || isModule || wholeExports.length > 0 || !/\.[cm]?jsx?$/.test(sf.fileName)) return false;
+    const factory = this.bindingScope(read.root.parent, "exports");
+    if (!factory || !factory.parameters?.some((p) => ts.isIdentifier(p.name) && p.name.text === "exports")) return false;
+    const passed = parentThroughTransparent(ts, factory);
+    const call = passed?.parent;
+    if (!call || !ts.isCallExpression(call) || !call.arguments.includes(passed.node)) return false;
+    if (!ts.isFunctionExpression(unwrap(ts, call.expression))) return false;
+    let written = 0;
+    const count = (node) => {
+      // `exports.f = void 0` is the placeholder tsc and Babel write, no value of its own.
+      if (writes(node) && member(node.left) === name && !isUndefinedValue(ts, assignedValue(ts, node.right))) written += 1;
+      ts.forEachChild(node, count);
+    };
+    count(factory);
+    return written === 1;
   }
 
   unnamedKind(fn) {
@@ -11381,6 +11485,11 @@ class RoutesAnalyzer {
     if (!nameNode) return this.hole(e);
     const followed = await this.followedMember(e, env, depth);
     if (followed) return await this.evalFollowed(e, followed, ctx, depth);
+    const several = await this.severalDeclarations(e);
+    if (several) {
+      const agreed = await this.agreedValue(e, e, several, (each) => this.evalMemberDecl(each, e, env, ctx, depth));
+      return agreed || await this.evalParamMember(e, env, ctx, depth);
+    }
     const decl = (await this.declsOf(nameNode))[0];
     const written = await this.writtenRead(e, decl);
     if (written) return this.hole(e, written);
@@ -12025,6 +12134,8 @@ class RoutesAnalyzer {
       }
       return this.union(lists, ctx, followed.length > 1 ? "conditional" : null);
     }
+    const several = this.ts.isIdentifier(callee) ? null : await this.severalDeclarations(callee);
+    if (several) return await this.evalSeveralCalls(call, several, env, ctx, depth);
     const decl = (await this.declsOf(nameNode)).find((d) => {
       const f = this.functionOfDecl(d);
       return f && this.ts.bodyOf(f);
@@ -12039,6 +12150,13 @@ class RoutesAnalyzer {
     // A subclass's method may run in this one's place, so what this one returns is not what the call gives.
     if (!this.ts.isIdentifier(callee) && (await this.redeclaredAt(callee, decl))) return this.hole(call);
     return await this.evalFunctionCall(call, decl, env, ctx, depth);
+  }
+
+  // evalCall of a method that each of `decls` may be.
+  async evalSeveralCalls(call, decls, env, ctx, depth) {
+    const callee = unwrap(this.ts, call.expression);
+    const read = async (decl) => ((await this.redeclaredAt(callee, decl)) ? null : this.evalFunctionCall(call, decl, env, ctx, depth));
+    return (await this.agreedValue(call, callee, decls, read)) || this.hole(call);
   }
 
   // evalCall of the function `decl` declares or is.
@@ -12088,8 +12206,14 @@ class RoutesAnalyzer {
     const values = await this.propValues(part.param, part.propPath, src, part.read, v.parts.length === 1, asked);
     const flagged = replacePart(v, idx, { ...part, propFlowDone: true });
     if (values === null || (values.literals.length === 0 && !values.nonLiteral)) return [flagged];
+    // A value may be built from a parameter in turn, which is expanded once: a component may pass itself its own.
+    const within = [...(part.within || []), { param: part.param, path: String(part.propPath) }];
+    const inside = (hole) =>
+      hole.hole === undefined || !hole.param
+        ? hole
+        : { ...hole, within, propFlowDone: hole.propFlowDone || within.some((w) => w.param === hole.param && w.path === String(hole.propPath)) };
     const out = values.literals.map((parts) =>
-      withConfidence(withOrigin({ ...v, parts: [...v.parts.slice(0, idx), ...parts, ...v.parts.slice(idx + 1)] }, "prop_flow"), "possible"),
+      withConfidence(withOrigin({ ...v, parts: [...v.parts.slice(0, idx), ...parts.map(inside), ...v.parts.slice(idx + 1)] }, "prop_flow"), "possible"),
     );
     // Some site passes a value the evaluator cannot read: the hole stays, unproven.
     if (values.nonLiteral) {
@@ -12120,7 +12244,7 @@ class RoutesAnalyzer {
     const index = fn.parameters.indexOf(param);
     if (index < 0) return null;
     const label = ts.isIdentifier(param.name) ? [param.name.text, ...propPath].join(".") : propPath.join(".");
-    const acc = { literals: new Set(), nonLiteral: false };
+    const acc = { literals: new Map(), nonLiteral: false };
     const unreadable = (where, node, why) => {
       acc.nonLiteral = true;
       this.addLimitation("unresolved_prop_value", where, node, `${name}: \`${label}\` feeds a URL but ${why}`);
@@ -12144,14 +12268,15 @@ class RoutesAnalyzer {
     const literals = [];
     let assigned = null;
     // Only max_url_variants of them are kept: sorted, the same ones whatever order the sites are read in.
-    for (const text of [...acc.literals].sort()) {
+    for (const key of [...acc.literals.keys()].sort()) {
+      const parts = acc.literals.get(key);
       if (reaching.length === 0) {
-        literals.push([{ text }]);
+        literals.push(parts);
         continue;
       }
       // What the function adds to a literal, or replaces it with, is what the URL holds.
       const ctx = this.newContext({ propFlow: false, record: false });
-      const after = await this.afterWrites(binding, reaching, [makeVariant([{ text }], "literal")], new Map(), ctx, 0);
+      const after = await this.afterWrites(binding, reaching, [makeVariant(parts, "literal")], new Map(), ctx, 0);
       if (after.write) {
         acc.nonLiteral = true;
         assigned = after.write;
@@ -12253,9 +12378,9 @@ class RoutesAnalyzer {
     }
     const value = await this.siteValue(site, index, propPath);
     if (value === undefined) return "omitted";
-    const texts = value === null ? null : await this.literalTexts(value);
-    if (texts === null) unreadable(site.src, site.node, "this site passes a value that is not a string literal");
-    else for (const t of texts) acc.literals.add(t);
+    const values = value === null ? null : await this.siteParts(value);
+    if (values === null) unreadable(site.src, site.node, "this site passes a value that is not a string literal");
+    else for (const parts of values) acc.literals.set(parts.map(valueKey).join(""), parts);
     return "read";
   }
 
@@ -12264,7 +12389,7 @@ class RoutesAnalyzer {
     if (!fallback) return;
     const texts = await this.literalTexts(fallback);
     if (texts !== null) {
-      for (const t of texts) acc.literals.add(t);
+      for (const t of texts) acc.literals.set(t, [{ text: t }]);
       return;
     }
     const owner = this.sourceOf(fallback.expr);
@@ -12295,6 +12420,22 @@ class RoutesAnalyzer {
   sourceOf(node) {
     const sf = node.getSourceFile();
     return this.sources.find((s) => s.sf === sf) || null;
+  }
+
+  // The URL parts of each value a site may pass: a string, or a template that starts as a path, whose other parts
+  // stay holes of the site. Null where one of them is neither.
+  async siteParts(value) {
+    const ctx = this.newContext({ propFlow: false, record: false });
+    const values = [];
+    const variants = await this.evalExpr(value.expr, value.env, ctx, 0);
+    if (ctx.truncated) return null;
+    for (const v of variants) {
+      const parts = compress(v.parts);
+      const path = parts.length > 0 && parts[0].hole === undefined && parts[0].text.startsWith("/");
+      if (!path && parts.some((part) => part.hole !== undefined)) return null;
+      values.push(parts.length ? parts : [{ text: "" }]);
+    }
+    return values;
   }
 
   async literalTexts(value) {
@@ -12521,6 +12662,12 @@ function isInside(node, scopes) {
   return false;
 }
 
+// Whether `node` holds members by name, so that two of them may each declare one of the same name.
+function ownsMembers(ts, node) {
+  return ts.isClassLike(node) || ts.isInterfaceDeclaration(node) || ts.isTypeLiteralNode(node) || ts.isObjectLiteralExpression(node) ||
+    ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node) || ts.isSourceFile(node);
+}
+
 // The calls written in the function `fn`.
 function callsInside(ts, fn) {
   const calls = [];
@@ -12646,6 +12793,13 @@ function withVia(v, name) {
 
 function withConfidence(v, confidence) {
   return { ...v, confidence };
+}
+
+// Tells apart values that read alike: a hole by what it stands for, behind a mark no URL holds.
+function valueKey(part) {
+  if (part.hole === undefined) return part.text;
+  // Where it is read says which of the writes on a parameter it has seen.
+  return `\0${part.param ? `${part.param.getSourceFile().fileName}:${part.param.pos}.${part.propPath}@${part.read?.pos}` : part.expr}`;
 }
 
 function replacePart(v, index, part) {

@@ -311,6 +311,75 @@ def test_a_signature_change_is_changed_and_a_body_change_is_not(repo: Path, run:
     assert _lines(out) == ["docs/api.md:4: changed: `Printer.save` (signature changed in backend/svc/models.py:2)"]
 
 
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize(
+    ("file", "source", "name"),
+    [
+        pytest.param("backend/svc/groups.py", "class TaskGroup:\n    pass\n", "TaskGroup", id="class"),
+        pytest.param("backend/svc/groups.py", 'EventType = Literal["a", "b"]\n', "EventType", id="alias"),
+        pytest.param("backend/svc/groups.py", 'FileType = {"a": 1}\n', "FileType", id="constant"),
+    ],
+)
+def test_a_removed_definition_is_broken_although_the_platform_has_one_of_its_name(
+    repo: Path, run: Run, file: str, source: str, name: str, *, committed: bool
+) -> None:
+    _put(repo, file, source)
+    _put(repo, "docs/groups.md", f"`{name}` runs the jobs.\n")
+    _commit(repo)
+    _put(repo, file, "")
+    if committed:
+        _commit(repo)
+    _, out, _ = run("--base", "HEAD~1") if committed else run()
+    assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+
+
+@pytest.mark.parametrize("setting", ["grep.lineNumber", "grep.column", "color.grep", "color.ui"])
+def test_a_git_setting_does_not_hide_the_definition_head_holds(repo: Path, run: Run, setting: str) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs, not `asyncio.TaskGroup`.\n")
+    _commit(repo)
+    _git(repo, "config", setting, "always" if setting.startswith("color.") else "true")
+    _put(repo, "backend/svc/groups.py", "")
+    broken = [line for line in _lines(run()[1]) if ": broken: " in line]
+    assert [line.split(": ")[2].split()[0] for line in broken] == ["`TaskGroup`"], broken
+
+
+def test_a_removed_typescript_constant_is_not_excused_by_the_platform_class_of_its_name(repo: Path) -> None:
+    _put(repo, "web/files.ts", "export const FileType = { a: 1 } as const\n")
+    _put(repo, "docs/files.md", "`FileType` lists the kinds.\n")
+    _commit(repo)
+    _put(repo, "web/files.ts", "")
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
+def test_a_platform_class_by_its_full_name_is_not_the_repository_s_removed_one(repo: Path) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "The jobs run in `asyncio.TaskGroup`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _commit(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
+
+
+def test_a_comment_naming_a_platform_class_declares_nothing(repo: Path) -> None:
+    _put(repo, "backend/svc/parse.py", "# We do not subclass HTMLParser here.\n")
+    _put(repo, "docs/parse.md", "Pages are read with `HTMLParser`.\n")
+    _commit(repo)
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0
+
+
+def test_an_untracked_file_does_not_excuse_a_committed_removal_of_a_platform_named_class(repo: Path, run: Run) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, "docs/groups.md", "`TaskGroup` runs the jobs.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _commit(repo)
+    _put(repo, "backend/svc/scratch.py", "def helper():\n    return 1\n")
+    _, out, _ = run("--base", "HEAD~1")
+    assert any(line.startswith("docs/groups.md:1: broken: ") for line in _lines(out)), out
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+
+
 def test_a_changed_route_method_flags_no_doc_that_only_names_the_handler(repo: Path, run: Run) -> None:
     _put(repo, "docs/plan.md", "Extend `test_printer` next.\n")
     _put(repo, "docs/url.md", "`/api/printers/{id}/test`\n")
@@ -662,6 +731,26 @@ def test_a_page_mention_is_not_broken_because_the_pages_could_not_be_read(repo: 
     _put(repo, "backend/svc/auth.py", GONE)
     broken = [line for line in _lines(run()[1]) if ": broken: " in line]
     assert [line.split(":")[1] for line in broken] == ["1"], broken
+
+
+@pytest.mark.parametrize(
+    ("doc", "text"),
+    [
+        (".claude/skills/jobs/SKILL.md", "Use `TaskGroup` for jobs.\n"),
+        ("docs/groups.md", "[`TaskGroup`](https://docs.python.org/3/library/asyncio-task.html)\n"),
+        ("docs/groups.md", "```python\nclass TaskGroup: ...\n```\n\n`TaskGroup` runs.\n"),
+    ],
+    ids=["skill", "linked", "declared"],
+)
+def test_a_platform_named_mention_the_docs_check_excuses_is_not_broken(
+    repo: Path, run: Run, doc: str, text: str
+) -> None:
+    _put(repo, "backend/svc/groups.py", "class TaskGroup:\n    pass\n")
+    _put(repo, doc, text)
+    _commit(repo)
+    _put(repo, "backend/svc/groups.py", "")
+    _, out, _ = run()
+    assert not any(line.startswith(f"{doc}:") and ": broken: " in line for line in _lines(out)), out
 
 
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:

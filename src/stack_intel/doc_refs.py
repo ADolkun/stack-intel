@@ -94,7 +94,8 @@ from stack_intel.doc_commands import (
     command_mentions,
     fence_command_mentions,
 )
-from stack_intel.doc_fixes import FixBuilder
+from stack_intel.doc_context import route_gone_cue
+from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder
 from stack_intel.doc_history import history_context
 from stack_intel.doc_report import (
     ConfigFinding,
@@ -1078,13 +1079,10 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
     """
     for span in facts.code_spans:
         mentions = method_route_mentions(span.text, code=True)
-        if mentions:
-            for mention in mentions:
-                yield mention, span.line, span.context, False
-        else:
-            bare = bare_route_mention(span.text)
-            if bare is not None:
-                yield bare, span.line, span.context, True
+        bare = None if mentions else bare_route_mention(span.text)
+        gone = route_gone_cue(span.sentence, f"`{span.text}`")
+        for mention in mentions or ([] if bare is None else [bare]):
+            yield replace(mention, gone=gone), span.line, span.context, bare is not None
     for fence in facts.fences:
         for offset, text in enumerate(fence.lines):
             for mention in method_route_mentions(text, code=True):
@@ -1225,6 +1223,7 @@ class _Run:
             self.remotes,
             self.site_of,
             self.untracked_words,
+            once_defined=self.once_defined,
         )
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text, index.store)
@@ -1290,6 +1289,19 @@ class _Run:
             text = git_history.show(root, before, f"./{doc}")
             self._docs_before[before, doc] = (text or b"").decode("utf-8", "replace").splitlines()
         return lines == self._docs_before[before, doc]
+
+    def once_defined(self, name: str) -> bool:
+        """Whether this repository defines ``name`` at ``HEAD`` or its history removed a definition of it:
+        asked only of a name the work tree neither defines nor uses.
+        """
+        root = self.repo.repo_root
+        pathspecs = [spec for group in CODE_PATHSPEC_GROUPS for spec in group]
+        if git_history.defines_at_head(root, name, pathspecs):
+            return True
+        if self._history_reader is None:
+            self._history_reader = HistoryReader(root, cache_dir=git_history.history_cache_dir(root))
+        self._history_reader.find_removed([name], CODE_PATHSPEC_GROUPS)
+        return self._history_reader.removed(name) is not None
 
     def removed_paths(self) -> PathHistory | None:
         """The paths this repository's history deleted, and those the work tree or index deleted since ``HEAD``,

@@ -748,7 +748,7 @@ def untracked_backend_repo(root: Path) -> Path:
         CONFIG_FILE: (
             '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
         ),
-        "docs/api.md": "# API\n\nList with `GET /items`, as `ItemModel`; `DELETE /orders` is not served.\n",
+        "docs/api.md": "# API\n\nList with `GET /items`, as `ItemModel`; `DELETE /orders` cancels one.\n",
     }
     for rel, text in files.items():
         path = root / rel
