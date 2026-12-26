@@ -233,7 +233,7 @@ def test_scans_of_one_state_at_once_start_one_helper(repo: Path, typescript_tool
 def test_a_cache_that_cannot_be_locked_still_answers(
     repo: Path, typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def refused(*_: object) -> None:
+    def refused(*_: object, **__: object) -> None:
         raise PermissionError
 
     monkeypatch.setattr(setup, "exclusive", refused)

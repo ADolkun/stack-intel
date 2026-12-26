@@ -354,7 +354,7 @@ def analyze(
     found_calls = {call for call in calls if call is not None}
     if shared is not None:
         candidates = (*rows, *caught, *doubtful)
-        found_calls = _proven(runtime, config, base, change, shared, judge.files, candidates, found_calls)
+        found_calls = _proven(runtime, config, base, change, shared, judge, candidates, found_calls)
     ordered = sorted(found_calls, key=lambda call: (call.cls, call.file, call.line, call.path))
     return Report(base, tuple(ordered), tuple(notes), unrouted, compared=compared, set_aside=set_aside)
 
@@ -365,36 +365,41 @@ def _proven(
     base: str,
     change: _Change,
     scan: FrontendScan,
-    visible: Sequence[str],
+    judge: _Judge,
     candidates: Sequence[Mapping[str, Any]],
     calls: set[Call],
 ) -> set[Call]:
     """``calls``, judged with the work tree's reading standing for the base's. A file git does not show is as
     the work tree has it there, such as a client generated from the API, which a change to the routes leaves
-    out of date until it is generated again. So where the program holds one and a call reads as lost, the base
-    is read without it: what that reading has is lost; of the rest, a call whose path may be written in such a
-    file is not proven, and one it only passes on is lost.
+    out of date until it is generated again. So where such a file may hold what a call without a route requests,
+    the base is read without it: a call that reading has keeps its verdict, the rest is not proven. A call the
+    file only passes on is lost.
     """
-    lost = {call for call in calls if call.cls == "lost"}
-    if not lost or not (unlisted := _unlisted_program(runtime.repo_root, scan, visible)):
+    if not (unlisted := _unlisted_program(runtime.repo_root, scan, judge.files)):
+        return calls
+    lost = {(call.file, call.line, call.method, call.path) for call in calls if call.cls == "lost"}
+    doubted = []
+    for row in candidates:
+        place = (row["file"], row["line"], row["method"], row["path"])
+        # A call with no route then and now is said nowhere, unless the then is not known.
+        silent = not judge.served.get(_key(row)) and _key(row) in judge.seen
+        if (place in lost or silent) and (file := _may_be_written_in(row, unlisted)):
+            doubted.append((place, row, file))
+    # A second base read starts the compiler, which a Stop has no time for.
+    if not doubted:
         return calls
     without = _base_of(runtime, config, base, change, None)
     if isinstance(without, str):
         read = frozenset()
     else:
         read = frozenset((row["file"], row["line"], _key(row)) for row in without.routes["frontend_calls"])
-    written = {(row["file"], row["line"], row["method"], row["path"]): row["raw_path"] for row in candidates}
-    judged = set(calls - lost)
-    for call in lost:
-        row = {"method": call.method, "path": call.path}
-        raw = written[call.file, call.line, call.method, call.path]
-        if (call.file, call.line, _key(row)) not in read and (file := _may_be_written_in(call.path, raw, unlisted)):
-            why = (
-                f"its path may be written in {file}, which git does not track and may be out of date: generate it again"
-            )
-            judged.add(replace(call, cls="unproven", detail=why))
-        else:
-            judged.add(call)
+    unread = {place: (row, file) for place, row, file in doubted if (place[0], place[1], _key(row)) not in read}
+    judged = {
+        call for call in calls if call.cls != "lost" or (call.file, call.line, call.method, call.path) not in unread
+    }
+    for row, file in unread.values():
+        why = f"what it requests may be written in {file}, which git does not track and may be out of date: generate it again"
+        judged.add(_call("unproven", row, why))
     return judged
 
 
@@ -406,15 +411,29 @@ def _unlisted_program(repo_root: Path, scan: FrontendScan, visible: Sequence[str
     found = []
     for path, _ in scan.program_reads.files:
         real = path.resolve()
-        if real.is_relative_to(root) and (rel := real.relative_to(root).as_posix()) not in shown:
-            found.append((rel, route_judgement.text(real)))
+        if not real.is_relative_to(root):
+            continue
+        rel = real.relative_to(root)
+        # Next's build output, which every build writes and nothing imports a value from.
+        if rel.as_posix() not in shown and ".next" not in rel.parts:
+            found.append((rel.as_posix(), route_judgement.text(real)))
     return found
 
 
-def _may_be_written_in(path: str, raw: str, unlisted: Sequence[tuple[str, str]]) -> str | None:
-    """The file of ``unlisted`` that holds a part of ``path`` which the call, ``raw``, does not write itself."""
-    pieces = [f"/{part}" for part in route_judgement.shape(path).split("/") if part and part != "{}"]
-    return next((file for piece in pieces if piece not in raw for file, text in unlisted if piece in text), None)
+def _may_be_written_in(row: Mapping[str, Any], unlisted: Sequence[tuple[str, str]]) -> str | None:
+    """The file of ``unlisted`` that holds the call's method, or a part of its path which the call does not
+    write itself. It may hold either for another reason: the base read without it decides.
+    """
+    parts = route_judgement.shape(row["path"]).split("/")
+    held = [
+        rf"""[/"'`]{re.escape(part)}(?![\w.-])"""
+        for part in parts
+        if part and part != "{}" and f"/{part}" not in row["raw_path"]
+    ]
+    # `post` is as much a method as `POST`.
+    held.append(rf"""(?i:["'`]{re.escape(row["method"])}["'`])""")
+    pattern = re.compile("|".join(held))
+    return next((file for file, text in unlisted if pattern.search(text)), None)
 
 
 def _overlapping(paths: Iterable[str], roots: Sequence[str]) -> tuple[str, ...]:

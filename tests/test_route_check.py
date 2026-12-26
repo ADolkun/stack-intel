@@ -650,8 +650,7 @@ def test_a_call_the_base_could_not_read_is_not_new(repo: Path, capsys: pytest.Ca
     _commit(repo, "reads a generated constant")
     _put(repo, "frontend/src/generated.ts", 'export const OLD = "/api/legacy";\n')
     _edit(repo, ITEMS_FILE, "return 1", "return 2")
-    # No route serves it, and none did before this change.
-    assert _calls(repo, capsys) == (0, [])
+    assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/legacy")])
     _put(repo, "frontend/src/other.ts", "export const other = 1;\n")
     assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/legacy")])
 
@@ -951,6 +950,58 @@ def test_a_call_through_a_file_git_does_not_show_is_lost_only_when_the_path_is_t
         expected = "unproven"
 
     assert ("frontend/src/one.ts", expected) in found
+
+
+def test_an_ignored_file_without_the_path_costs_no_second_reading(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "frontend/.gitignore", "env.d.ts\n")
+    _put(repo, "frontend/src/env.d.ts", "declare const BUILD: string;\n")
+    _commit(repo, "an ignored declaration")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    scans = _scans(monkeypatch)
+
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [(True, "read")]
+
+
+@pytest.mark.parametrize(
+    ("generated", "one"),
+    [
+        pytest.param(
+            'export const RES = "items";\n',
+            _one('import { RES } from "./generated";', "`/api/${RES}/1`"),
+            id="a-name",
+        ),
+        pytest.param(
+            'export const M = "get";\n',
+            _one('import { M } from "./generated";', '"/api/items/1", { method: M }'),
+            id="the-method",
+        ),
+    ],
+)
+def test_a_part_of_a_call_that_is_generated_is_not_proven_lost(
+    repo: Path, capsys: pytest.CaptureFixture[str], generated: str, one: str
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", one)
+    _put(repo, "frontend/src/generated.ts", generated)
+    _commit(repo, "a part of a call is generated")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    _, out = _check(repo, capsys, "--json")
+
+    assert ("frontend/src/one.ts", "unproven") in {(call["file"], call["cls"]) for call in json.loads(out)["calls"]}
+
+
+def test_a_client_generated_between_two_renames_is_not_silent(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", _one(FROM_GENERATED, "ITEM"))
+    _put(repo, "frontend/src/generated.ts", ITEM_URL)
+    _commit(repo, "a generated client")
+    _put(repo, "frontend/src/generated.ts", 'export const ITEM = "/api/thing/1";\n')
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+
+    assert ("unproven", "GET", "/api/thing/1") in _calls(repo, capsys)[1]
 
 
 @pytest.mark.os_dependent
