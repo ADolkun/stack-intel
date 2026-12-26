@@ -28,7 +28,7 @@ import shlex
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 
-from stack_intel import agent_json, json_splice, launcher, template_snapshots
+from stack_intel import agent_json, json_splice, launcher, template_snapshots, wiring_git
 from stack_intel.agent_card import CARD_SUBAGENT
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
@@ -54,8 +54,42 @@ _HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|rou
 _COMMAND = re.compile(r"(?<![\w./-])stack-intel(?![\w/-])")
 
 
-def mcp_entry(at: Launcher) -> dict[str, object]:
-    return {"command": "sh", "args": at.mcp()}
+MCP_SCRIPT_REL = ".stack-intel/mcp.sh"
+_TOPLEVEL = '"$(git rev-parse --show-toplevel)/'
+# A root below the work tree's top has its path between the two.
+_BELOW_TOP = re.compile(rf'(?<={re.escape(_TOPLEVEL[1:])})[^"\n]*/(?={re.escape(MCP_SCRIPT_REL)}")')
+
+
+def mcp_entry(at: Launcher) -> dict[str, object]:  # noqa: ARG001 -- a template takes the launcher
+    """A line short enough to review; what it starts is ``mcp_script_text``."""
+    return {"command": "sh", "args": ["-c", f'exec sh {_TOPLEVEL}{MCP_SCRIPT_REL}"']}
+
+
+def mcp_script_text(at: Launcher) -> str:
+    return (
+        "#!/bin/sh\n"
+        f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
+        "Once edited, init keeps your edits and updates only its stack-intel commands.\n"
+        f"{at.mcp_script()}\n"
+    )
+
+
+def _at_root(setup: Setup, entry: object) -> object:
+    """``entry`` naming the script where this root has it."""
+    below = wiring_git.git_output(setup.root, "rev-parse", "--show-prefix")
+    if below is None or not isinstance(entry, dict) or not isinstance(args := entry.get("args"), list):
+        return entry
+    quoted = re.sub(r'([\\"$`])', r"\\\1", below)
+    return {**entry, "args": [args[0], str(args[1]).replace(_TOPLEVEL, _TOPLEVEL + quoted)]}
+
+
+def _starts_script(value: object) -> bool:
+    return any(MCP_SCRIPT_REL in text for text in _strings(value))
+
+
+def _inits_server(value: object) -> bool:
+    """Whether a server entry is one ``init`` wrote: it starts the script, or holds a launcher of its own."""
+    return _starts_script(value) or _holds_launcher(value)
 
 
 def vscode_entry(at: Launcher) -> dict[str, object]:
@@ -131,12 +165,18 @@ def _holds_launcher(value: object) -> bool:
 
 def _normalised(value: object) -> object:
     if isinstance(value, str):
-        return launcher.move(value, _REFERENCE)
+        return launcher.move(_BELOW_TOP.sub("", value), _REFERENCE)
     if isinstance(value, dict):
         return {key: _normalised(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_normalised(item) for item in value]
     return value
+
+
+_INLINE_MCP: dict[str, dict[str, object]] = {
+    "mcp": {"command": "sh"},
+    "mcp-vscode": {"type": "stdio", "command": "sh"},
+}
 
 
 def template_state(kind: str, value: object) -> str | None:
@@ -146,7 +186,11 @@ def template_state(kind: str, value: object) -> str | None:
     seen = _normalised(value)
     if seen == TEMPLATES[kind](_REFERENCE):
         return "current"
-    if any(seen == _normalised(form) for form in template_snapshots.entries(kind)):
+    forms = template_snapshots.entries(kind)
+    if kind in _INLINE_MCP:
+        # Builds before the script held the whole program in the entry.
+        forms.append({**_INLINE_MCP[kind], "args": _REFERENCE.mcp()})
+    if any(seen == _normalised(form) for form in forms):
         return "earlier"
     return None
 
@@ -220,7 +264,7 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
     state = template_state(kind, value)
     if state == "earlier":
         try:
-            edit.text = json_splice.replace(edit.text, path, TEMPLATES[kind](at))
+            edit.text = json_splice.replace(edit.text, path, _at_root(setup, TEMPLATES[kind](at)))
             edit.what.append(CURRENT_TEMPLATE)
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{edit.rel}: {label} not updated: {exc}"))
@@ -280,7 +324,7 @@ class _McpFile:
 def _claude_loads(text: str | None) -> bool:
     """Whether Claude Code loads ``init``'s server from a ``.mcp.json``: under its ``mcpServers`` object."""
     servers = json_splice.lookup(_parsed(text), ("mcpServers",))
-    return isinstance(servers, dict) and _holds_launcher(servers.get(SERVER))
+    return isinstance(servers, dict) and _inits_server(servers.get(SERVER))
 
 
 def _bare(data: object) -> bool:
@@ -323,7 +367,7 @@ def foreign_entry(rel: str, text: str) -> str | None:
     file = next((file for file in MCP_FILES if file.rel == rel), None)
     if file is not None:
         for name, server in _servers(text, file).items():
-            if not _holds_launcher(server) and _runs_stack_intel(name, server):
+            if not _inits_server(server) and _runs_stack_intel(name, server):
                 return f"the MCP server {name!r} runs stack-intel without init's launcher"
     elif rel == SETTINGS:
         hooks = json_splice.at(text, ("hooks",))
@@ -362,7 +406,7 @@ def _team_servers(text: str | None) -> bool:
     maps = [data[key] for key in ("mcpServers", "servers") if isinstance(data.get(key), dict)]
     if agent_json.bare_map(data):
         maps.append({name: value for name, value in data.items() if agent_json.bare_map({name: value})})
-    return any(not _holds_launcher(server) for servers in maps for server in servers.values())
+    return any(not _inits_server(server) for servers in maps for server in servers.values())
 
 
 def _hides_copilot(setup: Setup) -> bool:
@@ -545,7 +589,7 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
     data = _parsed(edit.text)
     if not isinstance(data, dict) or not isinstance(data.get("mcpServers"), dict):
         return
-    if not _holds_launcher(data.get(SERVER)):
+    if not _inits_server(data.get(SERVER)):
         return
     try:
         edit.text = json_splice.remove(edit.text, (), SERVER)
@@ -583,7 +627,7 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
         _misplaced(setup, edit)
     path = file.servers_path(_parsed(edit.text))
     servers = _servers(edit.text, file)
-    own = [name for name, server in servers.items() if _holds_launcher(server)]
+    own = [name for name, server in servers.items() if _inits_server(server)]
     for name in own:
         _update(setup, edit, at, (*path, name), file.kind, f"server {name!r}")
     foreign = [name for name, server in servers.items() if name not in own and _runs_stack_intel(name, server)]
@@ -592,7 +636,7 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
             Item(f"{file.rel}: the {name!r} server runs stack-intel its own way, so init kept it as it is.")
         )
     if not own and not foreign and adding:
-        entry = TEMPLATES[file.kind](at)
+        entry = _at_root(setup, TEMPLATES[file.kind](at))
         try:
             edit.text = json_splice.add(edit.text, path, SERVER, entry)
             edit.added.append(_ADDED)
@@ -600,6 +644,15 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{file.rel} was not changed: {exc}"))
     return edit.change()
+
+
+def _script_change(setup: Setup, at: Launcher) -> Change:
+    if setup.files.ignored([MCP_SCRIPT_REL]):
+        setup.notes.append(
+            Item(f"git ignores {MCP_SCRIPT_REL}: stop ignoring it and commit it, or a teammate's server cannot start.")
+        )
+    released = template_snapshots.released(template_snapshots.MCP_SCRIPT)
+    return wiring_git.own_file(setup, MCP_SCRIPT_REL, mcp_script_text(at), released, executable=True)
 
 
 @dataclass
@@ -613,7 +666,7 @@ class McpPiece:
         """A ``.mcp.json`` that leads nowhere is skipped beside a ``.github/mcp.json``, which Copilot CLI then
         reads: ``init`` writes no ``.mcp.json`` there.
         """
-        rels = [file.rel for file in MCP_FILES]
+        rels = [*(file.rel for file in MCP_FILES), MCP_SCRIPT_REL]
         if _dangling(setup) and setup.text(_COPILOT.rel) is not None:
             rels.remove(agent_json.CLAUDE_MCP)
         return _unwritable(setup, rels)
@@ -637,6 +690,12 @@ class McpPiece:
             servers = _servers(planned.get(file.rel, setup.text(file.rel)), file)
             return any(_runs_stack_intel(name, server) for name, server in servers.items())
 
+        if any(
+            _starts_script(server)
+            for file in MCP_FILES
+            for server in _servers(planned.get(file.rel, setup.text(file.rel)), file).values()
+        ):
+            changes.append(_script_change(setup, at))
         claude = planned.get(agent_json.CLAUDE_MCP, setup.text(agent_json.CLAUDE_MCP))
         if _bare(_parsed(claude)):
             _bare_claude(setup, at, claude)

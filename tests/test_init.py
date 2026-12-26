@@ -333,7 +333,7 @@ def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
     assert snapshot(repo) == before
     assert "  .mcp.json              new, with the stack-intel MCP server\n" in out
     assert "  .claude/settings.json  new, with 4 agent hooks\n" in out
-    assert "generated.toml, lefthook.yml\n" in out
+    assert "generated.toml, mcp.sh, lefthook.yml\n" in out
     assert "  lefthook.yml           new\n" in out
     assert "  CI workflow  not a GitHub repository" in out
     assert "Copilot" not in out

@@ -88,7 +88,7 @@ _FILTER_CHARS = frozenset("*?+[]!")
 _WRITTEN_PUSH = re.compile(r'on:\n  push:\n    branches: \[(?P<shown>[\w./-]+|"(?:[^"\\\n]|\\.)*")\]\n')
 
 
-def _git(root: Path, *args: str) -> str | None:
+def git_output(root: Path, *args: str) -> str | None:
     out = git_history.run_git(root, *args)
     return out.strip() if out is not None and out.strip() else None
 
@@ -261,7 +261,7 @@ def _hook_managers(root: Path) -> str | None:
     """
     if (root / ".husky").is_dir():
         return "husky (.husky/)"
-    if (hooks_path := _git(root, "config", "--local", "--get", "core.hooksPath")) is not None:
+    if (hooks_path := git_output(root, "config", "--local", "--get", "core.hooksPath")) is not None:
         return f"core.hooksPath ({hooks_path}) in the repository's git config"
     return None
 
@@ -294,7 +294,7 @@ def _configured_hooks(binary: str, root: Path, planned: frozenset[str] | None = 
 
 
 def _hooks_dir(root: Path) -> str:
-    return _git(root, "rev-parse", "--git-path", "hooks") or ".git/hooks"
+    return git_output(root, "rev-parse", "--git-path", "hooks") or ".git/hooks"
 
 
 def _turn_on(hooks: Sequence[str], facts: Sequence[str]) -> Item:
@@ -340,7 +340,7 @@ def _hook_conflicts(root: Path, binary: str, planned: frozenset[str] | None = No
 
 def _install_blocker(root: Path, binary: str, planned: frozenset[str] | None = None) -> Item | None:
     """Why ``lefthook install`` must not run in this clone, and what to do first; None when it may."""
-    if (found := _git(root, "config", "--show-scope", "--get", "core.hooksPath")) is not None:
+    if (found := git_output(root, "config", "--show-scope", "--get", "core.hooksPath")) is not None:
         scope, _, hooks_path = found.partition("\t")
         return Item(
             "Turn on the git hooks in this clone once core.hooksPath is unset:",
@@ -352,7 +352,7 @@ def _install_blocker(root: Path, binary: str, planned: frozenset[str] | None = N
         )
     if (conflict := _hook_conflicts(root, binary, planned)) is not None:
         return conflict
-    listing = _git(root, "worktree", "list", "--porcelain") or ""
+    listing = git_output(root, "worktree", "list", "--porcelain") or ""
     if (trees := sum(line.startswith("worktree ") for line in listing.splitlines())) > 1:
         return Item(
             "Turn on the git hooks in this clone:",
@@ -792,7 +792,7 @@ def _lefthook_install(setup: Setup) -> str | Item | None:
     return _install_blocker(setup.root, binary, planned) or binary
 
 
-def _own_file(setup: Setup, rel: str, expected: str, released: Sequence[str], *, executable: bool = False) -> Change:
+def own_file(setup: Setup, rel: str, expected: str, released: Sequence[str], *, executable: bool = False) -> Change:
     """``rel`` as ``init`` writes it now, when it is missing or as a release wrote it; an edited one keeps its
     text and only its launchers move.
     """
@@ -859,7 +859,7 @@ def _own_files(setup: Setup) -> list[Change]:
         setup.notes.append(
             Item(f"git ignores {script}: stop ignoring it and commit it, or a teammate's push runs no check or fails.")
         )
-    hooks = _own_file(setup, LEFTHOOK_REL, hooks_text(at), template_snapshots.released(template_snapshots.LEFTHOOK))
+    hooks = own_file(setup, LEFTHOOK_REL, hooks_text(at), template_snapshots.released(template_snapshots.LEFTHOOK))
     # A kept file that still runs the check as a command is where settings by that name belong.
     _impact_settings_note(setup)
     if (found := _command_by_name(setup, "pre-push", SCRIPT_NAME)) is not None and not _skipped_check(
@@ -874,7 +874,7 @@ def _own_files(setup: Setup) -> list[Change]:
         )
     return [
         hooks,
-        _own_file(
+        own_file(
             setup, script, script_text(at), template_snapshots.released(template_snapshots.SCRIPT), executable=True
         ),
     ]
@@ -1156,7 +1156,7 @@ def _stale_runs(text: str, at: Launcher) -> str:
 
 def default_branch(root: Path) -> str | None:
     """The branch ``refs/remotes/origin/HEAD`` names; None when it is not set."""
-    ref = _git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    ref = git_output(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
     return ref.removeprefix("refs/remotes/origin/") if ref is not None else None
 
 
