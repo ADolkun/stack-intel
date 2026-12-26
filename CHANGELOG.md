@@ -44,6 +44,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The limitation for an init handed to a helper inside an object no longer says the client does not pass its method on.
 - **A check can now fail where it passed.** A route mention whose path, as written, a route serves with another method (`PATCH` in the doc, `PUT` in the code) is a `method_differs` finding even where a router it could not read, such as a plugin mounted by a name from the environment, could serve the path. One such call used to make it `not_checked`. A mount the analysis sees (`app.mount("/", legacy)`, or in a helper the app is passed to) still does.
 - `doc-check` no longer looks complete when it left route mentions or `routes` tables unchecked because routes were not read: it says how many and why before the findings and in its summary (`init` says it too), and `--json` reports `complete: false` with `routes_not_checked`. The exit code does not change.
+- The own `fetch` of a configured client that has a `base_path`, behind a base that cannot be read or with the prefix added only where the path lacks it, is no longer listed as a call that matches every route under the prefix, which hid every uncalled route there; it stays an `unresolved_frontend_path` at the client (#320).
 
 ## 0.3.0rc11 - 2026-12-25
 
