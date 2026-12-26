@@ -274,6 +274,29 @@ def removed_paths(
     return found
 
 
+def uncommitted_deletions(repo_root: Path) -> RemovedPaths:
+    """The paths under ``repo_root`` that ``HEAD`` holds and the index or the work tree no longer does, a rename's
+    old path among them. Never cached: an edit of the work tree changes it.
+    """
+    # Plumbing: ``git diff`` refreshes the index under ``index.lock``, which fails a concurrent ``git add``.
+    code, out = git_bytes(
+        repo_root,
+        "diff-index",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=D",
+        "--relative",
+        "--ignore-submodules=dirty",
+        "-z",
+        "HEAD",
+        "--",
+        timeout=REMOVED_PATHS_TIMEOUT_S,
+    )
+    if code != 0:
+        return RemovedPaths(None, _failure(code))
+    return RemovedPaths(frozenset(name.decode("utf-8", "replace") for name in out.split(b"\0") if name))
+
+
 def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedPaths:
     code, out = git_bytes(repo_root, "rev-list", "--count", f"--max-count={limit + 1}", "HEAD", timeout=timeout)
     if code != 0 or not out.strip().isdigit():
@@ -288,6 +311,7 @@ def _scan_removed_paths(repo_root: Path, limit: int, timeout: float) -> RemovedP
         "--no-renames",
         "--diff-filter=D",
         "--diff-merges=first-parent",
+        "--relative",
         # The user's settings would hide an ignored submodule's deletion, print signatures or
         # colour the names; with these the listing depends on the commits alone (``_deleted_key``).
         "--ignore-submodules=none",

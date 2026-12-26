@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Added
+
+- `route-check` fails a change that leaves a frontend call with no backend route, compared with a base revision: a call that had a route and has none, or a new call with no route while the backend analysis is complete. What the analysis could not read is named and never fails. `[[route_check.ignore]]` accepts one call, with a reason. The pre-push script and the pull request workflow `init` writes run it ([#305](https://github.com/ADolkun/stack-intel/issues/305)).
+
 ### Changed
 
 - ty, which answers Python `symbol_resolve` and `symbol_refs`, moves from 1.2.0 to 1.5.0 (#227).
@@ -36,6 +40,22 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
   a name of it, unless a file outside those imports that test. A method's f-string of its instance's attributes
   (`f"size-{self.limit}"`) is a pattern, not "a parameter of" the method. Only `registry-lookup` answers move; no check
   can fail where it passed before.
+- An uncalled route named only in prose, a test, an API schema, a comment or a docstring is listed as backend-only again, with those places shown beside it as `mentioned at` (`mentions` in JSON). Such a mention moved it to "named by a string", so a documented app could show no uncalled route at all ([#322](https://github.com/ADolkun/stack-intel/issues/322)).
+- A call of a configured client is listed with its caller's method in fewer of the cases where the client sends another: it is `UNKNOWN` for a client with no parameter for an init that names a method (#281), a helper that also sends the URL through another helper, `axios` or `ky`, and a client whose request is not found, such as one on an instance held by a `let`, with a path before the URL it hands a helper, or with an object a function builds (#280). The forms still read with the caller's method are named in `docs/configuration.md`. The method is `UNKNOWN`, with a limitation naming the line, so such a call now matches every method of its path. A client with no parameter for an init that always sends one method keeps its row with `default_method` set to it, save a `GET` whose request cannot be read.
+- The limitation for an init handed to a helper inside an object no longer says the client does not pass its method on.
+- **A check can now fail where it passed.** A route mention whose path, as written, a route serves with another method (`PATCH` in the doc, `PUT` in the code) is a `method_differs` finding even where a router it could not read, such as a plugin mounted by a name from the environment, could serve the path. One such call used to make it `not_checked`. A mount the analysis sees (`app.mount("/", legacy)`, or in a helper the app is passed to) still does.
+- `doc-check` no longer looks complete when it left route mentions or `routes` tables unchecked because routes were not read: it says how many and why before the findings and in its summary (`init` says it too), and `--json` reports `complete: false` with `routes_not_checked`. The exit code does not change.
+- The own `fetch` of a configured client that has a `base_path`, behind a base that cannot be read or with the prefix added only where the path lacks it, is no longer listed as a call that matches every route under the prefix, which hid every uncalled route there; it stays an `unresolved_frontend_path` at the client (#320).
+- The routing block, both agent cards and the MCP server's instructions name `protocol_implementers` only in a
+  repository where a class names `Protocol` as a base. In one without, `doc-check` prints a note until `doc-sync`
+  writes the texts again; nothing fails.
+- `init` places the global `fetch` in the file that calls it most, as the route helper reads the calls, not at the first
+  word like it: a comment, a string, a method or a local `fetch` could be named as the client's line. A `fetch` with no
+  call read is not named (#334).
+- The Claude Code Stop hook no longer ends a turn with a line about `changed` references: it was shown only to the person, after the agent had stopped, and named docs that were often still right. `doc-impact` still lists them. A `broken` reference is sent back to the agent once; one already sent back is not repeated when a later one joins it ([#340](https://github.com/ADolkun/stack-intel/issues/340)).
+- **A check can now fail where it passed.** A rename or deletion that is not committed yet counts as history, so a sentence cue no longer hides the old path from `doc-check` and `doc-impact` until the commit ([#328](https://github.com/ADolkun/stack-intel/issues/328)).
+- **A check can now fail where it passed.** Where the checked root is a subfolder of the git repository, deleted paths are now read relative to that folder, so its own committed renames count as history, and a file the parent folder deleted no longer does.
+- **A check can now fail where it passed.** In a skill file, a `~/` path that `[docs.home_paths]` maps to a file the repository no longer has, but once had, is reported instead of being `not_checked` as another project's ([#327](https://github.com/ADolkun/stack-intel/issues/327)).
 
 ## 0.3.0rc11 - 2026-12-25
 

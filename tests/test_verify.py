@@ -1236,3 +1236,22 @@ def test_the_oracles_leave_a_dot_directory_git_shows_nothing_in(repo: Path) -> N
     write(repo / ".gitignore", ".vercel/\n")
     write(repo / "frontend/.vercel/output/bundle.js", f"var x = {'0, ' * 4000}0;\n")
     assert cli.main(["verify", "jsx-oracle", "declaration-oracle", "--repo-root", str(repo)]) == 0
+
+
+def test_a_hooks_function_does_not_stop_refs_looking_in_typescript(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(repo / ".claude/hooks/h.py", "def loadItems():\n    pass\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    monkeypatch.setattr(tool_answers, "runtime", AnalysisRuntime(repo, ConfigFile.locate(repo), []))
+    answer = tool_answers.symbol_refs("loadItems")
+    assert "frontend/components/Items.tsx" in answer
+    assert ".claude/hooks/h.py" in answer
+    sides: list[str] = []
+    real = symbol_resolve.SymbolIndex.resolve
+
+    def resolve(self: symbol_resolve.SymbolIndex, name: str, *, side: str = "both") -> symbol_resolve.SymbolResult:
+        sides.append(side)
+        return real(self, name, side=side)
+
+    monkeypatch.setattr(symbol_resolve.SymbolIndex, "resolve", resolve)
+    assert ".claude/hooks/h.py" in tool_answers.symbol_refs("loadItems", file_hint=".claude")
+    assert sides == ["backend"]

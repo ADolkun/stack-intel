@@ -1255,13 +1255,31 @@ class _Run:
         return history is not None and history.had(path)
 
     def removed_paths(self) -> PathHistory | None:
-        """The paths this repository's history deleted, read in one git call on first use. Where the history may
-        be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known.
+        """The paths this repository's history deleted, and those the work tree or index deleted since ``HEAD``,
+        read on first use. Where the history may be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known.
         """
         if not self._removed_read:
             root = self.repo.repo_root
             removed = git_history.removed_paths(root, cache_dir=git_history.history_cache_dir(root))
-            self._removed = PathHistory(removed.paths) if removed.paths is not None else None
+            paths = removed.paths
+            if paths is not None:
+                uncommitted = git_history.uncommitted_deletions(root)
+                if uncommitted.unknown is None:
+                    paths |= uncommitted.paths or frozenset()
+                else:
+                    self.problems.append(
+                        limitation(
+                            uncommitted.unknown,
+                            stage=STAGE,
+                            file=None,
+                            line=None,
+                            message=(
+                                "git did not list what the work tree deleted: a rename or deletion not yet "
+                                "committed does not count"
+                            ),
+                        )
+                    )
+            self._removed = None if paths is None else PathHistory(paths)
             self._removed_read = True
             if removed.unknown is not None:
                 why = {
@@ -1742,6 +1760,7 @@ class _Run:
                             status="not_checked",
                             detail=f"not generated: {body.reason}",
                             checked=False,
+                            unread=body.unread,
                         )
                     )
                     continue
@@ -2120,11 +2139,11 @@ class _Run:
 
     def _unproven_in_skill(self, doc: str, drafts: Sequence[Draft]) -> None:
         """A skill may describe another project: of its references only a link into the
-        skill's own directory can fail.
+        skill's own directory and a mapped home path this repository has or had can fail.
         """
         skill = self.config.skill_dir(doc) or ""
         for draft in drafts:
-            if draft.status not in BROKEN_STATUSES or draft.kind == "region":
+            if draft.status not in BROKEN_STATUSES or draft.kind == "region" or self.paths.mapped_here(draft):
                 continue
             if draft.kind == "link" and draft.target is not None and is_under(draft.target, skill):
                 continue
@@ -2310,8 +2329,8 @@ class _Run:
                     used = True
                 elif draft.status == "not_checked":
                     used = True
-                    # An ignored reference names no untracked file to add (`_untracked`).
-                    draft.untracked = ()
+                    # An ignored reference names no untracked file to add (`_untracked`), and needs no route read.
+                    draft.untracked = draft.unread = ()
             # Nor is it known of a doc a focused report resolved in part, or of a route one left out.
             if not used and self.lines is None and (self.route_refs or entry.kind != "route"):
                 findings.append(
