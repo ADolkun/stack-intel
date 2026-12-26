@@ -249,7 +249,10 @@ def python_file(rel: str, data: bytes) -> PythonFile:
         node = nodes.get(symbol.node)
         if node is not None:
             start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
-            end = max(node.lineno, node.body[0].lineno - 1)
+            first = node.body[0]
+            # A first member's decorators are its own declaration, not this one's header.
+            begins = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", ()))])
+            end = max(node.lineno, begins - 1)
         else:
             start, end = symbol.line, symbol.end_line or symbol.line
         header = range(start, end + 1)

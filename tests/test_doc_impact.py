@@ -735,6 +735,25 @@ def test_a_tail_mention_is_not_the_route_of_an_edited_parameter_only_handler(rep
     assert not any(": broken: " in line for line in _lines(run()[1]))
 
 
+@pytest.mark.parametrize(
+    ("outer", "listed"),
+    [pytest.param("class Places:\n", ["3"], id="class"), pytest.param("def Places():\n", [], id="factory")],
+)
+def test_a_first_member_s_route_change_leaves_the_outer_name_unlisted(
+    repo: Path, run: Run, outer: str, listed: list[str]
+) -> None:
+    head = 'from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix="/places")\n\n\n'
+    member = '    @router.patch("/{id}")\n    def update_place(id: int):\n        return id\n\n\n'
+    member += ("Places()\n" if outer.startswith("def") else "") + "app.include_router(router)\n"
+    _put(repo, "backend/svc/main.py", head + outer + member)
+    _put(repo, "docs/places.md", "`Places` holds the handlers.\n\n`PATCH /places/{id}` updates a place.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", head + outer + member.replace("patch", "put"))
+    _, out, _ = run()
+    found = [line.partition("docs/places.md:")[2].split(": ")[0] for line in _lines(out) if "places.md" in line]
+    assert found == listed, out
+
+
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n', ""))
     _git(repo, "add", "backend/svc/models.py")

@@ -17,6 +17,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
+- `doc-impact` no longer lists a class or a factory function as changed when only the decorator of its first member changed ([#368](https://github.com/ADolkun/stack-intel/issues/368)). No check can now fail where it passed.
 - **A check can now fail where it passed.** A route whose own path is only a parameter (`@router.patch("/{id}")` under a prefixed router) that changes method or is removed is connected to the doc naming it, so `doc-impact` and the hooks list it ([#362](https://github.com/ADolkun/stack-intel/issues/362)).
 - **A check can now fail where it passed.** A route the change removes is `broken` in `doc-impact`, and in the hooks that run it, although a part of the app the analysis cannot read might have served it, such as a router sharing its prefix, unless the change handed it to that part ([#370](https://github.com/ADolkun/stack-intel/issues/370)).
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
