@@ -196,19 +196,17 @@ def _doc_refs_file(
     """The mentions of the file and its routes as rows, those of its symbols as a count per doc."""
     total = rows.total - result.symbol_count
     own = [row for row in rows.items if row["kind"] != "symbol"]
+    entries = [f"  {row['file']}  {row['count']}, first at line {row['line']}" for row in symbols.items]
+    # The counts keep their room, a quarter of the reply at most; the file's rows have the rest.
+    held = 0 if budget is None else min(budget // 4, sum(len(entry) + 1 for entry in entries))
     lines = [f"No doc names {result.query_text} or a route in it."]
-    used = 0
     if total:
-        shown = fit_rows([_doc_ref_line(row) for row in own], budget)
-        used = sum(len(line) + 1 for line in shown)
-        docs = f"{total} mention(s) of {result.query_text} or a route in it:"
-        lines = [docs, *shown]
+        shown = fit_rows([_doc_ref_line(row) for row in own], budget, held)
+        lines = [f"{total} mention(s) of {result.query_text} or a route in it:", *shown]
         if len(shown) < total:
             lines.append(omitted_note(len(shown), total, "mentions", "  ", narrow_with=_NARROW))
     lines += ["", "Mentions of its symbols, by doc (kind='symbol' lists them):"]
-    # The counts have what the rows left, and a quarter of the reply at least.
-    room = None if budget is None else max(budget - used, budget // 4)
-    counts = fit_rows([f"  {row['file']}  {row['count']}, first at line {row['line']}" for row in symbols.items], room)
+    counts = fit_rows(entries, budget, sum(len(line) + 1 for line in lines))
     lines += counts
     if len(counts) < symbols.total:
         lines.append(omitted_note(len(counts), symbols.total, "docs", "  ", narrow_with=_NARROW))
