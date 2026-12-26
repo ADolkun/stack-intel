@@ -601,14 +601,63 @@ def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_
     assert doc_impact.analyze(repo, config, "base", "HEAD", head, changes=asked).silent
 
 
-def test_a_removed_route_an_untracked_file_declares_again_is_not_broken(repo: Path, run: Run) -> None:
+@pytest.mark.parametrize(
+    ("new_file", "reported"),
+    [
+        pytest.param(FULL.replace("def reset", "def request_reset"), False, id="literal-path"),
+        pytest.param('@router.post("")\ndef create():\n    return 1\n', False, id="empty-path"),
+        pytest.param("@router.post(PATH)\ndef create():\n    return 1\n", False, id="constant-path"),
+        pytest.param('api.add_api_route("", create)\n', False, id="add-api-route"),
+        pytest.param("def half_typed(:\n", False, id="syntax-error"),
+        pytest.param("def helper():\n    return 1\n", True, id="no-route"),
+    ],
+)
+def test_a_removed_route_an_untracked_file_may_declare_is_not_broken(
+    repo: Path, run: Run, new_file: str, *, reported: bool
+) -> None:
     for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
         _put(repo, f"backend/svc/{name}.py", text)
     _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
     _commit(repo)
     _put(repo, "backend/svc/auth.py", GONE)
-    _put(repo, "backend/svc/moved.py", FULL.replace("def reset", "def request_reset"))
-    assert not any(": broken: " in line for line in _lines(run()[1]))
+    _put(repo, "backend/svc/moved.py", new_file)
+    assert any(": broken: " in line for line in _lines(run()[1])) is reported
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("locked", "reported"),
+    [pytest.param(True, False, id="unreadable"), pytest.param(False, True, id="editor-lock-link")],
+)
+def test_an_untracked_path_that_cannot_be_read_does_not_end_the_report(
+    repo: Path, run: Run, *, locked: bool, reported: bool
+) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    if locked:
+        _put(repo, "backend/svc/moved.py", "def helper():\n    return 1\n")
+        (repo / "backend/svc/moved.py").chmod(0)
+    else:
+        (repo / "backend/svc/.#auth.py").symlink_to("someone@host.1234")
+    assert any(": broken: " in line for line in _lines(run()[1])) is reported
+
+
+@pytest.mark.os_dependent
+def test_a_page_mention_is_not_broken_because_the_pages_could_not_be_read(repo: Path, run: Run) -> None:
+    for name, text in {"auth": AUTH, "tokens": BOTH, "main": CALLED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, ".stack-intel/config.toml", FRONTEND_CONFIG + '\n[frontend.pages]\nkind = "next-app"\n')
+    _put(repo, "web/tsconfig.json", "{}\n")
+    _put(repo, "web/routes/settings/page.tsx", "export default function Settings() { return null }\n")
+    (repo / "web/app").symlink_to("routes")
+    _put(repo, "docs/auth.md", "The call is `POST /api/auth/reset`.\n\nThe page is `/api/auth/reset`.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    broken = [line for line in _lines(run()[1]) if ": broken: " in line]
+    assert [line.split(":")[1] for line in broken] == ["1"], broken
 
 
 def test_a_staged_only_scope_ignores_unstaged_edits(repo: Path, run: Run) -> None:

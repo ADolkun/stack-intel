@@ -33,9 +33,11 @@ a name, path or route path the change touched (one ``git grep``).
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import json
 import posixpath
+import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -424,11 +426,27 @@ def _route_terms(fragments: Iterable[str]) -> set[str]:
     return out
 
 
+def _may_declare_route(path: Path) -> bool:
+    """A file that cannot be read or parsed may declare one. A dangling symlink, an editor's lock, holds nothing."""
+    if not path.is_file():
+        return False
+    try:
+        source = path.read_bytes()
+        ast.parse(source)
+    except OSError, SyntaxError, ValueError:
+        return True
+    return _DECLARES_ROUTE.search(source) is not None
+
+
 def _intersects(header: range, lines: Iterable[range]) -> bool:
     return any(line.start < header.stop and header.start < line.stop for line in lines)
 
 
 _BaseRow = tuple[str, tuple[str, ...], str, str, str]  # method, segments, path, file, handler
+_DECLARES_ROUTE = re.compile(
+    rb"@[\w.]+\.(?:get|post|put|patch|delete|head|options|trace|websocket|api_route|route)\("
+    rb"|\.add_(?:api_)?(?:websocket_)?route\(|\b(?:APIRouter|FastAPI)\("
+)
 _ROUTER_REGISTRATIONS = frozenset({"opaque_router_call", "unresolved_include"})
 
 
@@ -1029,14 +1047,12 @@ class _Classifier:
 
     @functools.cached_property
     def _untracked_route(self) -> bool:
-        """Whether a Python file git does not track yet declares a route: the analysis has not read it."""
-        from stack_intel.doc_impact_facts import python_file
-
+        """Whether a Python file git does not track yet may declare a route: the analysis has not read it."""
         return any(
             change.untracked
             and change.path.endswith(PY_SUFFIXES)
             and not is_test_path(change.path)
-            and python_file(change.path, (self.analysis.repo_root / change.path).read_bytes()).routes
+            and _may_declare_route(self.analysis.repo_root / change.path)
             for change in self._since_base
         )
 
