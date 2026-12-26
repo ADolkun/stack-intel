@@ -17009,8 +17009,12 @@ def test_a_helper_that_may_send_more_stays_an_unread_path(
 
 @pytest.mark.parametrize(
     "reference",
-    ['types="vite/client"', 'path="../node_modules/vite/client.d.ts"'],
-    ids=["types", "path"],
+    [
+        'types="vite/client"',
+        'path="../node_modules/vite/client.d.ts"',
+        'path="../vendor/node_modules/vite/client.d.ts"',
+    ],
+    ids=["types", "path", "path-into-another-folder"],
 )
 def test_an_installed_package_changes_no_answer(scan_tree: Callable[..., Scan], reference: str) -> None:
     tree = base_tree(
@@ -17022,6 +17026,7 @@ def test_an_installed_package_changes_no_answer(scan_tree: Callable[..., Scan], 
     installed = tree | {
         "node_modules/vite/package.json": '{"name":"vite","version":"1.0.0"}\n',
         "node_modules/vite/client.d.ts": 'declare const VITE_BASE = "/items";\n',
+        "vendor/node_modules/vite/client.d.ts": 'declare const VITE_BASE = "/items";\n',
     }
     without, with_it = scan_tree(tree), scan_tree(installed)
     assert with_it.calls == without.calls
