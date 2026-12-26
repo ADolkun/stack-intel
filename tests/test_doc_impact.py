@@ -351,32 +351,55 @@ def reports():
 
 DECLARED = '@app.get("/api/reports")\ndef reports():'
 POSTED = '\n\n@app.post("/api/reports")\ndef add_report():\n    return 1\n'
+TWO_HANDLERS = LIST_ROUTE + POSTED
+GET_RENAMED = LIST_ROUTE.replace("def reports():", "def list_reports():")
+POST_CHANGED = POSTED.replace("def add_report():", "def add_report(day: str):")
+BARE = "The list is at `/api/reports`."
+SENT = "Send `POST /api/reports`."
 
 
 @pytest.mark.parametrize(
-    ("after", "cause"),
+    ("before", "after", "mention", "cause"),
     [
-        (LIST_ROUTE.replace('"/api/reports"', '"/api/reports/all"'), "route declaration changed"),
-        (LIST_ROUTE.replace('"/api/reports"', '"/api/reports/{day}"'), "route declaration changed"),
-        (LIST_ROUTE.replace("def reports():", "def list_reports():"), None),
-        (LIST_ROUTE.replace("def reports():", "def list_reports(day: str):"), "signature changed"),
+        (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/all"'), BARE, "route declaration changed"),
+        (LIST_ROUTE, LIST_ROUTE.replace('"/api/reports"', '"/api/reports/{day}"'), BARE, "route declaration changed"),
+        (LIST_ROUTE, GET_RENAMED, BARE, None),
+        (LIST_ROUTE, LIST_ROUTE.replace("def reports():", "def list_reports(day: str):"), BARE, "signature changed"),
         (
+            LIST_ROUTE,
             LIST_ROUTE.replace(DECLARED, '@app.post("/api/reports")\ndef send_reports():'),
+            BARE,
             "route method changed from GET to POST",
         ),
-        (LIST_ROUTE + POSTED, "added"),
+        (LIST_ROUTE, TWO_HANDLERS, BARE, "added"),
+        (LIST_ROUTE, GET_RENAMED + POSTED, BARE, "added"),
+        (LIST_ROUTE, GET_RENAMED + POSTED, SENT, "added"),
+        (TWO_HANDLERS, GET_RENAMED + POST_CHANGED, BARE, "signature changed"),
+        (TWO_HANDLERS, GET_RENAMED + POST_CHANGED.replace("add_report", "send"), SENT, "signature changed"),
     ],
-    ids=["moved deeper", "given a parameter", "renamed", "renamed with a parameter", "renamed to post", "post beside"],
+    ids=[
+        "moved deeper",
+        "given a parameter",
+        "renamed",
+        "renamed with a parameter",
+        "renamed to post",
+        "post beside",
+        "renamed, post beside, bare",
+        "renamed, post beside, post",
+        "renamed beside a changed post",
+        "both renamed, post changed",
+    ],
 )
 def test_a_route_mention_is_listed_when_the_route_it_named_changed(
-    repo: Path, run: Run, after: str, cause: str | None
+    repo: Path, run: Run, before: str, after: str, mention: str, cause: str | None
 ) -> None:
-    _put(repo, "backend/svc/main.py", MAIN + LIST_ROUTE)
-    _put(repo, "docs/api.md", "# API\n\nThe list is at `/api/reports`.\n")
+    _put(repo, "backend/svc/main.py", MAIN + before)
+    _put(repo, "docs/api.md", f"# API\n\n{mention}\n")
     _commit(repo, "a list")
     _put(repo, "backend/svc/main.py", MAIN + after)
     _, out, _ = run()
-    listed = [f"docs/api.md:3: changed: /api/reports ({cause} in backend/svc/main.py)"]
+    named = mention.split("`")[1]
+    listed = [f"docs/api.md:3: changed: {named} ({cause} in backend/svc/main.py)"]
     assert [re.sub(r"(main\.py):\d+", r"\1", line) for line in _lines(out)] == (listed if cause else [])
 
 

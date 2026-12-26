@@ -1432,7 +1432,10 @@ class _Classifier:
                 if before is None and not any(d.key == definition.key for ds in self.delta.base.values() for d in ds):
                     if ref.kind == "symbol":
                         return f"added in {where}"
-                    return self._new_handler(definition, where)
+                    # A handler that was only renamed says nothing of the others the mention points at.
+                    if (cause := self._new_handler(definition, where)) is not None:
+                        return cause
+                    continue
                 if before is None:
                     word = "signature" if definition.kind in ("function", "method") else "definition"
                     return f"{word} changed in {where}"
@@ -1443,8 +1446,8 @@ class _Classifier:
         return None
 
     def _new_handler(self, definition: Definition, where: str) -> str | None:
-        """What a handler of a name its file did not have means for a route it serves. Only a handler
-        that is gone can be the one it replaces: one still there serves its route as before.
+        """What a handler of a name its file did not have means for a route it serves. It can replace only
+        a handler that is gone, and changes a method only of routes nothing in the file serves now.
         """
         paths = {path for _, path in definition.routes}
         kept = {d.key for d in self.delta.head.get(definition.file, ())}
@@ -1453,14 +1456,17 @@ class _Classifier:
             for d in self.delta.base.get(definition.file, ())
             if d.key not in kept and paths & {path for _, path in d.routes}
         ]
-        if not gone:
-            return f"added in {where}"
-        # Another name alone changes nothing a route mention says.
-        if any(d.routes == definition.routes and _unnamed(d) == _unnamed(definition) for d in gone):
-            return None
-        if gone[0].routes == definition.routes:
+        same = [d for d in gone if d.routes == definition.routes]
+        if same:
+            # Another name alone changes nothing a route mention says.
+            if any(_unnamed(d) == _unnamed(definition) for d in same):
+                return None
             return f"signature changed in {where}"
-        return f"{_route_change(gone[0], definition)} in {where}"
+        served = {route for d in self.delta.head.get(definition.file, ()) for route in d.routes}
+        replaced = [d for d in gone if not served.intersection(d.routes)]
+        if not replaced:
+            return f"added in {where}"
+        return f"{_route_change(replaced[0], definition)} in {where}"
 
     def _before_route_change(self, definition: Definition) -> Definition | None:
         """The base definition, when only route decorators differ from it."""
