@@ -453,6 +453,7 @@ def test_a_moved_submodule_leaves_the_base_unread(
     assert _calls(repo, capsys) == (0, [("unproven", "GET", "/api/items/{id}"), ("unproven", "GET", "/api/never")])
 
 
+@pytest.mark.os_dependent
 def test_a_workspace_package_is_read_from_the_base(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     shared = "frontend/packages/shared/index.ts"
     _put(repo, shared, 'export const LEGACY = "/api/never";\n')
