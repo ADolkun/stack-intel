@@ -179,9 +179,12 @@ def rewritten_handlers(before: bytes, after: bytes) -> list[range] | None:
     changed more of its decorators, or a version does not parse.
     """
     try:
-        trees = ast.parse(before), ast.parse(after)
+        return _rewritten(ast.parse(before), ast.parse(after))
     except SyntaxError, ValueError, RecursionError:
         return None
+
+
+def _rewritten(*trees: ast.Module) -> list[range] | None:
     handlers = {
         node.name for tree in trees for node in _functions(tree) if any(map(_is_route_decorator, node.decorator_list))
     }
