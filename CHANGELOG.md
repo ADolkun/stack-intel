@@ -6,6 +6,14 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Fixed
+
+- A script under `.github/`, or a file of another Python project, no longer makes `init` leave the backend's frontend clients out; it is named beside them as unread ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
+
+### Fixed
+
+- A script or a template outside the frontend root no longer makes `init` leave every client out: the clients are proposed, and those files are named beside them as unread ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
+
 ### Added
 
 - `route-check` fails a change that leaves a frontend call with no backend route, compared with a base revision: a call that had a route and has none, or a new call with no route while the backend analysis is complete. What the analysis could not read is named and never fails. `[[route_check.ignore]]` accepts one call, with a reason. The pre-push script and the pull request workflow `init` writes run it ([#305](https://github.com/ADolkun/stack-intel/issues/305)).

@@ -809,6 +809,24 @@ def test_calls_on_a_catch_all_alone_are_counted_apart(with_toolchain: Path) -> N
 
 
 @pytest.mark.parametrize(
+    "files",
+    [
+        {".github/ci/test_gate.mjs": "const spec = require('node:fs');\n"},
+        {
+            "extras/report/pyproject.toml": '[project]\nname = "report"\nversion = "0"\n',
+            "extras/report/index.html": "<html>\n<script>fetch('/totals')</script>\n",
+        },
+    ],
+    ids=["ci-script", "another-project's-page"],
+)
+def test_a_script_that_is_not_the_apps_is_named_beside_the_client(with_toolchain: Path, files: dict[str, str]) -> None:
+    tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **files}
+    row = clients(committed_repo(with_toolchain / "repo", tree))
+    assert isinstance(row.finding, Proven), row.finding
+    assert any("outside the frontend root" in line for line in row.lines), row.lines
+
+
+@pytest.mark.parametrize(
     ("files", "what"),
     [
         (

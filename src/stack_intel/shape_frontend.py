@@ -601,6 +601,7 @@ class _Client:
     where: str
     spec: ClientSpec | None
     why: str = ""
+    outside: str = ""  # the file, when it is outside the frontend root
 
     def text(self) -> str:
         return f"Found {self.what} in {self.where}{', ' + self.why if self.why else ''}"
@@ -805,15 +806,29 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
         return None
     why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
-        return _Client("JavaScript outside the frontend root", rel, None, why)
+        return _Client("JavaScript outside the frontend root", rel, None, why, outside=rel)
     if rel.endswith(_TEMPLATES):
         try:
             text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
         except OSError:
             return None
         if (pos := text.lower().find("<script")) >= 0:
-            return _Client("<script> in a template outside the frontend root", f"{rel}:{_line(text, pos)}", None, why)
+            what = "<script> in a template outside the frontend root"
+            return _Client(what, f"{rel}:{_line(text, pos)}", None, why, outside=rel)
     return None
+
+
+def _not_of_the_app(survey: Survey, rel: str, backend: BackendConfig) -> bool:
+    """Whether ``rel``, outside the frontend, is not the backend's either: a CI script under ``.github/``, or a file
+    of another Python project, such as the page a second app serves.
+    """
+    if rel.startswith(".github/"):
+        return True
+    root = "" if backend.root == "." else backend.root
+    directory = _dir(rel)
+    while directory and _join(directory, "pyproject.toml") not in survey.files.files:
+        directory = _dir(directory)
+    return bool(directory) and not (root and (_under(root, directory) or root == directory))
 
 
 def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
@@ -1154,9 +1169,26 @@ def _placed_fetch(
 def _clients_row(
     survey: Survey, frontend: FrontendConfig, backend: BackendConfig, toolchain: ts_bridge.Toolchain
 ) -> Row[tuple[ClientSpec, ...]]:
+    found = _found_clients(survey, frontend)
+    aside = [client for client in found if client.outside and _not_of_the_app(survey, client.outside, backend)]
+    rest = [client for client in found if client not in aside]
+    if not aside or not rest:
+        return _matched_row(survey, frontend, backend, toolchain, found)
+    # Named beside the proposal, not blocking it.
+    row = _matched_row(survey, frontend, backend, toolchain, rest)
+    return replace(row, lines=(*row.lines, *(client.text() for client in aside)))
+
+
+def _matched_row(
+    survey: Survey,
+    frontend: FrontendConfig,
+    backend: BackendConfig,
+    toolchain: ts_bridge.Toolchain,
+    found: list[_Client],
+) -> Row[tuple[ClientSpec, ...]]:
+    """The clients among ``found`` whose calls match the backend's routes."""
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
-    found = _found_clients(survey, frontend)
     line = _Client.unmatched
 
     def placed() -> list[_Client]:
