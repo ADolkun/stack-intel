@@ -18,7 +18,7 @@ from typing import Any, override
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 
-from stack_intel import cli, doc_impact, doc_impact_facts, git_history, hooks, ts_bridge
+from stack_intel import cli, doc_impact, doc_impact_facts, doc_sites, git_history, hooks, ts_bridge
 from stack_intel.analysis_runtime import DocReportResult
 from stack_intel.config import load_config
 
@@ -674,6 +674,22 @@ def test_a_removed_route_under_an_unread_router(
         _put(repo, f"backend/{name[3:]}" if name[0] == "." else f"backend/svc/{name}.py", text)
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) is broken
+
+
+def test_a_doc_that_could_not_be_read_hides_no_route(repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*_: object) -> None:
+        raise TypeError("planted")
+
+    monkeypatch.setattr(doc_sites.Site, "resolve", failing)
+    for name, text in {"auth": AUTH, "main": WIRED}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/.vitepress/config.ts", "export default { cleanUrls: true };\n")
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n\nSee [`gone()`](missing-page).\n")
+    _commit(repo)
+    _put(repo, "backend/svc/auth.py", GONE)
+    _, out, _ = run()
+
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)), out
 
 
 def test_a_removed_route_is_judged_against_every_change_not_only_the_ones_asked_about(repo: Path) -> None:
