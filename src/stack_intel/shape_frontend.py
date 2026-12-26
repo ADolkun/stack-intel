@@ -1128,27 +1128,36 @@ def _refusal_row(
     )
 
 
+def _own_fetches(survey: Survey, scan: route_map.FrontendScan) -> list[route_map.FetchSite]:
+    """The calls of the global ``fetch`` that are no client's own request, outside tests."""
+    return [
+        site
+        for site in scan.fetch_sites
+        if not site.in_client and site.file in survey.files.files and not code_paths.is_test_path(site.file)
+    ]
+
+
 def _placed_fetch(
     survey: Survey, frontend: FrontendConfig, found: list[_Client], toolchain: ts_bridge.Toolchain
-) -> list[_Client]:
-    """``found`` with ``fetch`` placed in the file that calls it most, as the route helper reads the calls: the first
-    text match may be a comment, a string or another function of that name. With no call read, ``fetch`` has no place
-    and is not named.
+) -> tuple[list[_Client], tuple[route_map.Wrapper, ...]]:
+    """``found`` with ``fetch`` placed in the file that calls it most, as the route helper reads the calls, and the
+    wrappers the helper proves: the first text match may be a comment, a string or another function of that name, and
+    a wrapper's own request is the wrapper's. With no other call read, ``fetch`` has no place and is not named.
     """
     fetch = next((c for c in found if c.spec is not None and c.spec.kind == "global"), None)
     if fetch is None or fetch.spec is None or not toolchain.available:
-        return found
-    scan = _scan(survey, frontend, [fetch.spec], toolchain)
+        return found, ()
+    scan = _scan(survey, frontend, [fetch.spec], toolchain, propose_wrappers=True)
     if isinstance(scan, str):
-        return found
-    read = [site for site in scan.fetch_sites if site[0] in survey.files.files and not code_paths.is_test_path(site[0])]
-    certain = [site for site in read if not site[2]]
+        return found, ()
+    read = _own_fetches(survey, scan)
+    certain = [site for site in read if not site.unsure]
     lines: dict[str, set[int]] = {}
-    for rel, line, _unsure in certain or read:
-        lines.setdefault(rel, set()).add(line)
+    for site in certain or read:
+        lines.setdefault(site.file, set()).add(site.line)
     most = min(lines, key=lambda rel: (-len(lines[rel]), rel), default=None)
     where = "" if most is None else f"{most}:{min(lines[most])}"
-    return [replace(client, where=where) if client is fetch else client for client in found]
+    return [replace(client, where=where) if client is fetch else client for client in found], scan.wrappers
 
 
 def _clients_row(
@@ -1157,10 +1166,11 @@ def _clients_row(
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     found = _found_clients(survey, frontend)
-    line = _Client.unmatched
+    # What a left-out row lists: the clients the text names, with the proven wrappers once their calls are counted.
+    listed, line = found, _Client.unmatched
 
     def placed() -> list[_Client]:
-        return [client for client in _placed_fetch(survey, frontend, found, toolchain) if client.where]
+        return [client for client in _placed_fetch(survey, frontend, listed, toolchain)[0] if client.where]
 
     def left_out(reason: str, *more: str) -> Row[tuple[ClientSpec, ...]]:
         return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*map(line, placed()), *more))
@@ -1205,7 +1215,7 @@ def _clients_row(
     if scan.refused_wrappers:
         # Unfiltered: the row pairs every client with its name in the scan.
         return _refusal_row(
-            _placed_fetch(survey, frontend, found, toolchain), scan, _tallies(survey, frontend, model, scan)
+            _placed_fetch(survey, frontend, found, toolchain)[0], scan, _tallies(survey, frontend, model, scan)
         )
     patched = tuple(
         Item(f"{file}:{line} replaces `fetch` and may change what is sent; calls are read as their callers write them.")
@@ -1257,7 +1267,9 @@ def _clients_row(
                 f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
             )
         if not tally.calls:
-            dropped.append(f"{what}: no call of it found in tracked files, so init does not propose it")
+            # A `fetch` that only clients call, or that nothing calls, is nothing to add.
+            if spec.kind != "global" or _own_fetches(survey, scan):
+                dropped.append(f"{what}: no call of it found in tracked files, so init does not propose it")
         elif not tally.exact:
             unmatched = f"none of its {_calls(tally.calls)} matches a route"
             if reached := _reached(tally):
@@ -1369,9 +1381,11 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     if found:
         reason = "init proposes clients only beside a proven [backend]"
         toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
-        lines = tuple(
-            client.unmatched() for client in _placed_fetch(survey, frontend, found, toolchain) if client.where
-        )
+        found, wrappers = _placed_fetch(survey, frontend, found, toolchain)
+        if any(client.spec is not None and client.spec.kind == "global" and not client.where for client in found):
+            # Its calls are all inside these, so they are the clients to name.
+            found += [_wrapper_client(wrapper) for wrapper in wrappers if wrapper.endpoint_calls]
+        lines = tuple(client.unmatched() for client in found if client.where)
         yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=lines)
 
 
