@@ -28,7 +28,7 @@ _TIMEOUT_S = 600.0
 
 
 class CopyFailed(Exception):
-    """``HEAD`` differs from the work tree and could not be checked out."""
+    """What ``HEAD`` holds could not be told apart from the work tree, or could not be checked out."""
 
 
 def run_on_head(repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None], int]) -> int:
@@ -88,9 +88,18 @@ def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
     """``repo_root`` as ``HEAD`` holds it, while the block runs, or None where the work tree is that already.
     ``needed``: a file, from ``repo_root``, the copy has to hold to be checked at all.
     """
+    # As git read it for the hook, whose variables may be all that names its repository.
+    named = git_history.head_commit(repo_root)
     with route_check.outside_the_hook():
         head = git_history.head_commit(repo_root)
-        if head is None or _work_tree_is_head(repo_root):
+        if head is None:
+            raise CopyFailed("git reads no HEAD commit from this folder")
+        # A superproject's variables name its own HEAD, which says nothing of a submodule's.
+        if named not in (None, head) and not git_history.run_git(
+            repo_root, "rev-parse", "--show-superproject-working-tree"
+        ):
+            raise CopyFailed("git reads another repository's HEAD from this folder")
+        if _work_tree_is_head(repo_root):
             yield None
             return
         top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")
