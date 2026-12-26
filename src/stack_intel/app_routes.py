@@ -499,11 +499,8 @@ def blob_ids(repo_root: Path, rels: Sequence[str]) -> dict[str, str]:
         return {}
     if odd := [rel for rel in present if "\n" in rel]:
         raise InputsUnknown(f"{odd[0]!r} holds a newline, which git hash-object cannot be given")
-    # git C-unquotes a line that starts with a double quote; `./` keeps each path literal.
-    paths = "".join(f"./{rel}\n" for rel in present).encode("utf-8", "surrogateescape")
-    code, out = git_history.git_bytes(repo_root, "hash-object", "--stdin-paths", stdin=paths)
-    ids = out.decode("ascii", "replace").split()
-    if code != 0 or len(ids) != len(present):
+    ids = git_history.hash_files(repo_root, present)
+    if ids is None or len(ids) != len(present):
         raise InputsUnknown("git hash-object could not hash the work tree's inputs")
     return dict(zip(present, ids, strict=True))
 

@@ -80,6 +80,8 @@ class DocCheck:
     docs_configured: bool = True
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
     agent_files: AgentFiles = AgentFiles()
+    # Instruction files, those another one imports among them: what `agent_files.files` counts.
+    agent_paths: frozenset[str] = frozenset()
     notes: list[str] = field(default_factory=list)
     unchecked: dict[str, int] = field(default_factory=dict)
     home_outside: int = 0
@@ -170,6 +172,7 @@ def doc_check(
             limitations=[_docs_not_configured(config_path)],
             docs_configured=False,
             agent_files=agents,
+            agent_paths=frozenset(agent_files),
         )
     diagnostics, limitations = _report_problems(report)
     docs_configured = report.config.docs_configured
@@ -190,6 +193,7 @@ def doc_check(
         reference_count=len(references),
         checked_count=sum(1 for ref in references if ref.checked),
         complete=not diagnostics,
+        agent_paths=frozenset(agent_paths),
         diagnostics=diagnostics,
         limitations=limitations,
         docs_configured=docs_configured,

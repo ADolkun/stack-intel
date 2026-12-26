@@ -327,6 +327,10 @@ _R1_RE = re.compile(rf"(?<![\w/.-])({_METHOD_ALT})[ \t]+((?:\.\.\.|…)?/[^\s`'\
 # (`get /appointments`, an HTTP client call); prose does not, and English
 # words there ("Cloud Trace / Logging") would read as routes.
 _R1_CODE_RE = re.compile(_R1_RE.pattern, re.IGNORECASE)
+# Not before a path of its own: `GET / POST /items` lists two routes.
+_NO_PATH_NEXT = r"(?![\w/]|[ \t]+(?:\.\.\.|…)?/(?:\S|\s*\Z))"
+_NEXT_METHOD_RE = re.compile(rf"[ \t]+({_METHOD_ALT}){_NO_PATH_NEXT}")
+_NEXT_ACRONYM_RE = re.compile(rf"[ \t]+[A-Z]{{2,}}{_NO_PATH_NEXT}")
 _ROUTE_TEXT_RE = re.compile(r"(?:([A-Za-z]+)\s+)?(/\S*)")
 _CLOSERS = {")": "(", "]": "[", ">": "<", "}": "{"}
 _SENTENCE_END = ".:!?"
@@ -394,6 +398,12 @@ class RouteMention:
     gone: bool = False
 
 
+def _between_names(method: str, text: str, end: int) -> bool:
+    return bool(
+        _NEXT_METHOD_RE.match(text, end) or (canonical_method(method) == "WS" and _NEXT_ACRONYM_RE.match(text, end))
+    )
+
+
 def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention]:
     """Every ``METHOD /path`` or ``METHOD .../tail`` (R1) in one span, fence line (``code``) or prose
     run. In code the method word is case-insensitive; in prose it must be upper
@@ -407,6 +417,9 @@ def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention
         if (route_tail(path) or path).startswith("//"):
             continue
         word = match.group(1)
+        # `GET / POST` and `WS / SS` in prose are two names either side of a slash, not the root route.
+        if not code and match.group(2) == "/" and _between_names(word, text, match.end()):
+            continue
         gated = word not in ROUTE_METHODS and not word.isupper()
         out.append(RouteMention(f"{word} {path}", canonical_method(word), path, gated))
     return out
@@ -784,6 +797,17 @@ def is_root_catch_all(segments: Sequence[str], prefixes: Iterable[str] = ()) -> 
     if not rest:
         return False
     return rest[0] in _CATCHES or (rest[0] == PARAM and len(rest) > 1 and all(seg in _CATCHES for seg in rest[1:]))
+
+
+def serves_whole(mentions: Iterable[Sequence[str]], route: Sequence[str], prefixes: Sequence[str]) -> bool:
+    """Whether a second app's route serves one of ``mentions`` (segments of one written path) as a whole.
+    Its catch-all at the root takes any path, so only a doc that writes it as declared names it.
+    """
+    catches_all = is_root_catch_all(route, prefixes)
+    return any(
+        tuple(mention) == tuple(route) or (not catches_all and match_segments(mention, route) == "exact")
+        for mention in mentions
+    )
 
 
 def strict_prefix(mention: Sequence[str], route: Sequence[str]) -> bool:

@@ -40,6 +40,7 @@ from stack_intel.code_paths import (
     GIT_ERRORS,
     GIT_TIMEOUT_S,
     git_environment,
+    hook_git_variables,
     keep_descriptors_from_children,
 )
 from stack_intel.config import CONFIG_REL, INIT_COMMAND, Config, ConfigError, ConfigFile, load_config
@@ -317,6 +318,11 @@ def _no_default_config(repo_root: Path, config_path: Path | None) -> bool:
 
 
 def _run(args: argparse.Namespace) -> int:
+    with hook_git_variables((getattr(args, "repo_root", None) or Path()).expanduser()):
+        return _dispatch(args)
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     handler = None if args.command == "config-check" else importlib.import_module(f"stack_intel.{args.handler}")
     if handler is not None and not getattr(handler, "NEEDS_CONFIG", True):
         return handler.run(args, None)

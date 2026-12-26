@@ -16,9 +16,9 @@ import re
 import shutil
 import subprocess
 import tokenize
-from collections.abc import Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -110,6 +110,37 @@ def spawn_git(
     return run("git")
 
 
+@contextmanager
+def hook_git_variables(directory: Path) -> Generator[None]:
+    """While the block runs, what a git hook exports holds for a git command started in any folder.
+
+    A hook of a linked worktree gets ``GIT_DIR`` with no ``GIT_WORK_TREE``, and a git command started below the
+    top of the work tree then takes its own folder for the top: ``GIT_DIR`` is taken out where git finds the
+    same repository from ``directory``. Under ``git --work-tree`` both may be relative to the hook's folder.
+    """
+    exported = {name: os.environ[name] for name in ("GIT_DIR", "GIT_WORK_TREE") if name in os.environ}
+    try:
+        if "GIT_WORK_TREE" in exported:
+            os.environ.update({name: str(Path(value).absolute()) for name, value in exported.items() if value})
+        elif "GIT_DIR" in exported:
+            del os.environ["GIT_DIR"]
+            if not _is_found_from(directory, exported["GIT_DIR"]):
+                os.environ["GIT_DIR"] = exported["GIT_DIR"]
+        yield
+    finally:
+        os.environ.update(exported)
+
+
+def _is_found_from(directory: Path, git_dir: str) -> bool:
+    try:
+        found = spawn_git(directory, "rev-parse", "--absolute-git-dir", timeout=GIT_TIMEOUT_S)
+    except GIT_ERRORS:
+        return False
+    if found.returncode != 0:
+        return False
+    return Path(os.fsdecode(found.stdout.rstrip(b"\r\n"))).resolve() == Path(git_dir).resolve()
+
+
 def keep_descriptors_from_children() -> None:
     """Mark what this process was started with above standard error as not for its children: a daemon
     git starts would hold a caller's pipe open.
@@ -124,9 +155,11 @@ def keep_descriptors_from_children() -> None:
                 os.set_inheritable(int(name), False)  # noqa: FBT003 -- os takes it by position only
 
 
-_TEST_DIR_SEGMENTS = frozenset({"__tests__", "__mocks__", "test", "tests", "e2e"})
+TEST_DIR_SEGMENTS = frozenset({"__tests__", "__mocks__", "test", "tests", "e2e"})
+# Also read by the route scan helper, so it stays a pattern JavaScript reads alike.
+TS_TEST_FILE_RE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
 _TEST_FILE_RES = (
-    re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$"),
+    TS_TEST_FILE_RE,
     re.compile(r"^test_.*\.py$"),
     re.compile(r"_test\.py$"),
 )
@@ -364,7 +397,7 @@ def is_test_path(rel: str) -> bool:
     ``test_*.py``, ``*_test.py`` or ``conftest.py``.
     """
     parts = rel.replace("\\", "/").split("/")
-    if any(part in _TEST_DIR_SEGMENTS for part in parts[:-1]):
+    if any(part in TEST_DIR_SEGMENTS for part in parts[:-1]):
         return True
     name = parts[-1]
     return name == "conftest.py" or any(rx.search(name) for rx in _TEST_FILE_RES)

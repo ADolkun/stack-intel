@@ -991,6 +991,13 @@ def test_a_file_whose_name_starts_with_a_quote_is_hashed_as_itself(repo: Path) -
     assert_stale(repo)
 
 
+def test_a_file_below_the_top_of_the_git_repository_is_hashed(repo: Path) -> None:
+    write(repo, "backend/pkg/x.txt", "a\n")
+    write(repo, 'backend/pkg/"x.txt', "b\n")
+    ids = app_routes.blob_ids(repo / "backend", ["pkg/x.txt", 'pkg/"x.txt'])
+    assert list(ids.values()) == list(app_routes.blob_ids(repo, ["backend/pkg/x.txt", 'backend/pkg/"x.txt']).values())
+
+
 def test_a_table_captured_with_crlf_checkouts_is_fresh_in_a_clone(repo: Path, tmp_path: Path) -> None:
     write(repo, ".gitattributes", "*.py text eol=crlf\n")
     test_verify.git(repo, "add", "--renormalize", ".")

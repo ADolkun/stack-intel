@@ -115,7 +115,8 @@ async function loadTypeScript(dir) {
       const blank = (text) => text.replace(/^\uFEFF+/, (marks) => " ".repeat(marks.length));
       if (!big && !(bytes[0] === 0xff && bytes[1] === 0xfe)) return blank(bytes.toString("utf8").replace(/^\uFEFF/, ""));
       const body = Buffer.from(bytes.subarray(2, bytes.length - ((bytes.length - 2) % 2)));
-      return blank((big ? body.swap16() : body).toString("utf16le"));
+      // Through UTF-8 and back: a lone surrogate becomes U+FFFD, and the client dies on one.
+      return blank(Buffer.from((big ? body.swap16() : body).toString("utf16le")).toString());
     },
     // [source file, number of syntax errors]
     parse: async (file, text, scriptKind) => {

@@ -24,6 +24,7 @@ import contextvars
 import dataclasses
 import hashlib
 import json
+import os
 import posixpath
 import re
 import stat
@@ -73,6 +74,7 @@ from stack_intel.config import (
 from stack_intel.file_reads import RefusedFile, read_regular_file
 from stack_intel.go_modules import GoProject
 from stack_intel.repo_files import ProbeLog, RepoFiles, RepoFilesError, one_listing
+from stack_intel.route_judgement import other_apps
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem, ToolchainUnavailable
 
 if TYPE_CHECKING:
@@ -777,6 +779,15 @@ class StatusSnapshot:
         return {"complete": self.complete, "diagnostics": self.diagnostics, "analysis_limitations": self.limitations}
 
 
+def _path_in(root: Path, path: str) -> str:
+    normalized = Path(os.path.normpath(path))
+    if normalized.is_absolute():
+        for base in (root, root.resolve()):
+            if normalized.is_relative_to(base):
+                return normalized.relative_to(base).as_posix()
+    return normalized.as_posix()
+
+
 @dataclass(frozen=True)
 class _Fingerprint:
     digest: str
@@ -1122,9 +1133,14 @@ def route_inputs(repo_root: Path, backend: BackendConfig, visible: AbstractSet[s
 def doc_di_rows(repo_root: Path, di: Mapping[str, Any]) -> tuple[Mapping[str, list[Any]], bool]:
     """The four lists of ``di`` the docs check reads, as JSON gives them back, and
     whether they may be stored: they have no diagnostic (one may be a failure that
-    clears) and do not name this checkout's absolute path.
+    clears) and do not name this checkout's absolute path. An unmounted route of a
+    second FastAPI app is marked ``other_app``.
     """
-    rows: Mapping[str, list[Any]] = {name: di[name] for name in _NO_DI}
+    rows: dict[str, list[Any]] = {name: di[name] for name in _NO_DI}
+    apps = other_apps((node["id"], node["kind"], node["mounted"]) for node in di["routers"])
+    rows["unmounted_routes"] = [
+        {**row, "other_app": True} if row["chain"][0] in apps else row for row in rows["unmounted_routes"]
+    ]
     try:
         text = json.dumps(rows, allow_nan=False)
     except TypeError, ValueError:
@@ -2101,6 +2117,10 @@ class AnalysisRuntime:
                 )
         owner, leaf = nav.split_name(name)
         place = nav.parse_at(at) if at is not None else None
+        if place is not None:
+            # Every side reads a place by its path in the repository, however it was typed.
+            place = (_path_in(self.repo_root, place[0]), place[1])
+            at = f"{place[0]}:{place[1]}"
         problems: list[Any] = []
         python: list[nav.Candidate] = []
         in_python: list[nav.Candidate] = []
@@ -2130,6 +2150,10 @@ class AnalysisRuntime:
                 searched, _ = symbol_resolve.configured_side(config, side)
                 index = self._symbol_index(config)
                 visible = self._repo_files("symbol_refs").files
+                if place is not None and (
+                    outside := nav_python.unsearched(self.repo_root, visible, name, view, place, searched)
+                ):
+                    return outside
                 frontend = config.frontend
                 at_typescript = place is not None and place[0].endswith(code_paths.TS_SUFFIXES)
                 wants_typescript = searched == "frontend" or at_typescript

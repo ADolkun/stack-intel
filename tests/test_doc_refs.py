@@ -51,11 +51,13 @@ from stack_intel.doc_rules import (
     route_path_variants,
     route_root,
     run_on_literal,
+    serves_whole,
     split_path_token,
 )
 from stack_intel.markdown_facts import DocFacts
 from stack_intel.problems import Problem, limitation
 from stack_intel.repo_files import list_repo_files
+from stack_intel.route_judgement import other_apps
 
 PAGES = NextAppPages("frontend", "frontend/public")
 
@@ -188,6 +190,7 @@ def build(
     docs: Mapping[str, str],
     *,
     routes: list[dict[str, Any]] | None = None,
+    unmounted: list[dict[str, Any]] | None = None,
     symbols: list[Any] | None = None,
     frontend_available: bool = True,
     cfg: doc_refs.DocRefsConfig | None = None,
@@ -200,7 +203,7 @@ def build(
     return DocIndex(repo.repo_root).report(
         repo,
         ROUTES if routes is None else routes,
-        UNMOUNTED,
+        UNMOUNTED if unmounted is None else unmounted,
         route_limitations or [],
         [*SYMBOLS, *TS_SYMBOLS] if symbols is None else symbols,
         frontend_available=frontend_available,
@@ -1197,6 +1200,19 @@ def test_route_in_fence_line(tmp_path: Path) -> None:
         ("`get /api/appointments/{id}`", [("get /api/appointments/{id}", "GET", "ok")]),
         ("`HEAD /health`", [("HEAD /health", "HEAD", "ok")]),
         ("You get /health in prose, and post /x too.", []),
+        ("The WS / SS teams agreed, and WebSocket / REST too.", []),
+        ("Both roots: GET / POST /", [("GET /", "GET", "missing"), ("POST /", "POST", "missing")]),
+        ("Routes: GET / POST /items", [("GET /", "GET", "missing"), ("POST /items", "POST", "missing")]),
+        ("**WS /** **GET /health**", [("GET /health", "GET", "ok"), ("WS /", "WS", "missing")]),
+        ("A GET / POST pair, or HEAD / OPTIONS.", []),
+        ("Then GET / returns the page.", [("GET /", "GET", "missing")]),
+        ("Call GET /. It must answer.", [("GET /", "GET", "missing")]),
+        ("Public (GET /) Need no login.", [("GET /", "GET", "missing")]),
+        ("GET /: Returns the page.", [("GET /", "GET", "missing")]),
+        ("Send GET / HTTP/1.1 to it.", [("GET /", "GET", "missing")]),
+        ("### GET / Home page", [("GET /", "GET", "missing")]),
+        ("- GET / API index", [("GET /", "GET", "missing")]),
+        ("`GET / POST`", [("GET /", "GET", "missing")]),
     ],
 )
 def test_lowercase_methods_count_in_code_only(tmp_path: Path, markdown: str, found: list[tuple[str, str, str]]) -> None:
@@ -5172,3 +5188,93 @@ def test_a_plugin_only_a_marketplace_declares_is_read_from_its_source(
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
     report = build(tmp_path, files, cfg=config)
     assert [r.status for r in report.references() if r.kind == "link"] == [status]
+
+
+def _app_row(method: str, path: str, file: str = "backend/admin.py") -> dict[str, Any]:
+    return {"method": method, "path": path, "kind": "http", "handler": "h", "file": file, "line": 1, "other_app": True}
+
+
+SECOND_APP_ROUTES = [
+    _app_row("GET", "/admin/users"),
+    _app_row("GET", "/{full_path:path}"),
+    _app_row("GET", "/files/{name:path}"),
+    _app_row("POST", "/shop/checkout"),
+    _app_row("POST", "/health"),
+    _app_row("POST", "/auth/me"),
+    _app_row("GET", "/articles/camo-types"),
+    _app_row("GET", "/fresh", "backend/new_admin.py"),
+]
+
+
+@pytest.mark.parametrize(
+    ("mention", "alone", "beside"),
+    [
+        ("`GET /admin/users`", "missing", "ok"),
+        ("`/admin/users`", "skipped", "ok"),
+        ("`PUT /admin/users`", "missing", "missing"),
+        ("`GET /files/a.txt`", "missing", "ok"),
+        ("`POST /auth/me`", "method_differs", "ok"),
+        ("`GET /articles/camo-types`", "weak_param", "ok"),
+        ("`GET /fresh`", "missing", "not_checked"),
+        ("`GET /admin/gone`", "missing", "missing"),
+        ("`GET /nowhere`", "missing", "missing"),
+        ("`GET /legacy/thing`", "unmounted", "unmounted"),
+        ("`GET /health`", "ok", "ok"),
+        ("`POST .../checkout`", "suffix", "suffix"),
+        ("`GET .../admin/users`", "missing", "ok"),
+        # The end of a second app's path is not the path the doc writes.
+        ("`GET /users`", "missing", "missing"),
+        ("`GET /appointments/{id}`", "ok", "ok"),
+    ],
+)
+def test_a_second_apps_routes_only_excuse_a_mention_or_name_its_method(
+    tmp_path: Path, mention: str, alone: str, beside: str
+) -> None:
+    files = {"docs/a.md": mention + "\n", "backend/admin.py": "", "backend/new_admin.py": ""}
+    for name, others, status in (("alone", UNMOUNTED[:0], alone), ("beside", SECOND_APP_ROUTES, beside)):
+        report = build(tmp_path / name, files, unmounted=UNMOUNTED + others, untracked=["backend/new_admin.py"])
+        assert one(report, "route").status == status, name
+        # A `routes` region and every other reader of the report's table see the configured app alone.
+        assert not [row for row in report.routes if row.other_app or row.path.startswith("/admin")], name
+
+
+@pytest.mark.parametrize(
+    ("written", "route", "serves"),
+    [
+        ("/admin/users", "/admin/users", True),
+        ("/admin/users/7", "/admin/users/{user_id}", True),
+        ("/files/a.txt", "/files/{name:path}", True),
+        ("/users", "/admin/users", False),
+        ("/admin", "/admin/users", False),
+        ("/admin/me", "/admin/{user_id}", False),
+        ("/admin/*", "/admin/users", False),
+        # A catch-all at the root serves any path: only its declaration names it.
+        ("/anything", "/{full_path:path}", False),
+        ("/{full_path:path}", "/{full_path:path}", True),
+        ("/{tenant}/{path:path}", "/{tenant}/{path:path}", True),
+        ("/acme/x", "/{tenant}/{path:path}", False),
+        ("/api/anything", "/api/{full_path:path}", False),
+    ],
+)
+def test_what_a_second_apps_route_serves(written: str, route: str, *, serves: bool) -> None:
+    mentions = [mention_segments(written)]
+    assert serves_whole(mentions, backend_route_segments(route), ("/api",)) is serves
+
+
+@pytest.mark.parametrize(
+    ("routers", "expected"),
+    [
+        ([], set()),
+        ([("main:app", "FastAPI", True)], set()),
+        ([("main:app", "FastAPI", True), ("admin:admin", "FastAPI", False)], {"admin:admin"}),
+        ([("main:app", "FastAPI", True), ("main:sub", "FastAPI", True)], set()),
+        ([("main:app", "FastAPI", True), ("util:router", "APIRouter", False)], set()),
+        # The configured app is not known, so none is a second one.
+        ([("a:app", "FastAPI", False), ("b:app", "FastAPI", False)], set()),
+        ([("main:router", "APIRouter", True), ("b:app", "FastAPI", False)], set()),
+        # `admin = GZipMiddleware(admin)` leaves no name on the app, which is still run.
+        ([("main:app", "FastAPI", True), ("admin:L3", "FastAPI", False)], {"admin:L3"}),
+    ],
+)
+def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expected: set[str]) -> None:
+    assert other_apps(routers) == expected

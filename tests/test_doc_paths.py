@@ -9,6 +9,7 @@ the history.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -1207,6 +1208,66 @@ def test_control_a_moved_folder_leaves_what_may_still_be_right(
 
 def test_a_line_suffix_on_a_moved_path_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert after_move(tmp_path, monkeypatch, "Read `rules/style.md:1`.\n") == ["missing"]
+
+
+@pytest.mark.parametrize("held", ["x\n", ""], ids=["same line", "empty"])
+def test_files_of_one_content_moved_with_their_folders_are_still_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """git pairs these by chance, and may cross them: the new path is told by the names."""
+    names = ["rules/x.md", "notes/x.md"]
+    markdown = "".join(f"Read `{name}`.\n" for name in names)
+    root = checkout(tmp_path, monkeypatch, {**dict.fromkeys(names, held), "docs/a.md": markdown})
+    (root / "agent").mkdir()
+    for folder in ("rules", "notes"):
+        (root / folder).rename(root / "agent" / folder)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "move")
+
+    assert [status for _, status in statuses(root)[0]] == ["missing", "missing"]
+
+
+@pytest.mark.parametrize(
+    ("twins", "steps"),
+    [
+        pytest.param(
+            ["notes/x.md"],
+            [{"rules": "conv", "notes": "other"}, {"conv": "agent/rules", "other": "more/notes"}],
+            id="two-moves",
+        ),
+        pytest.param([], [{"rules": "a/rules", "+b/rules": "a/rules"}, {"-b/rules": ""}], id="copied-twice"),
+    ],
+)
+def test_a_move_git_may_have_paired_by_chance_still_leaves_the_path_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, twins: list[str], steps: list[dict[str, str]]
+) -> None:
+    files = dict.fromkeys(["rules/x.md", *twins], "x\n")
+    root = checkout(tmp_path, monkeypatch, {**files, "docs/a.md": "Read `rules/x.md`.\n"})
+    for moves in steps:
+        for old, new in moves.items():
+            if old.startswith("+"):
+                shutil.copytree(root / new, root / old[1:])
+            elif old.startswith("-"):
+                shutil.rmtree(root / old[1:])
+            else:
+                (root / new).parent.mkdir(parents=True, exist_ok=True)
+                (root / old).rename(root / new)
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "move")
+
+    assert statuses(root)[0] == [("rules/x.md", "missing")]
+
+
+def test_a_twin_moved_elsewhere_does_not_blame_a_file_that_was_there_already(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"rules/x.md": "x\n", "notes/y.md": "x\n", "lib/rules/x.md": "other\n"}
+    root = checkout(tmp_path, monkeypatch, {**files, "docs/a.md": "Read `rules/x.md`.\n"})
+    _git(root, "mv", "rules", "frontend")
+    _git(root, "mv", "notes", "memo")
+    _git(root, "commit", "-qm", "move")
+
+    assert statuses(root)[0] == [("rules/x.md", "ok")]
 
 
 def test_many_moved_paths_read_the_old_doc_and_the_work_tree_once(

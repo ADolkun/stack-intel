@@ -15,6 +15,7 @@ container name with one as unknown.
 from __future__ import annotations
 
 import ast
+import functools
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -106,15 +107,14 @@ class Escapes:
 
 def collect_escapes(tree: ast.Module) -> Escapes:
     """Every use of a module-level name that is not known to only read it."""
-    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    ctx = _Context(parents, Names.of(tree, parents))
+    ctx = tree_context(tree)
     at_import: dict[str, list[tuple[int, int]]] = {}
     anytime: set[str] = set()
     refs: list[tuple[str, tuple[str, ...]]] = []
     for name, deferred in _module_name_uses(tree):
         if _reads_only(name, ctx):
             continue
-        refs.append((name.id, _attribute_chain(name, parents)))
+        refs.append((name.id, _attribute_chain(name, ctx.parents)))
         if deferred:
             anytime.add(name.id)
         else:
@@ -343,13 +343,26 @@ def _attribute_chain(name: ast.Name, parents: dict[int, ast.AST]) -> tuple[str, 
 
 
 @dataclass(frozen=True)
-class _Context:
+class Context:
+    """What judging a use in one tree needs: each node's parent, and every binding."""
+
     parents: dict[int, ast.AST]
     names: Names
 
+    def reads_only(self, node: ast.AST) -> bool:
+        """``reads_only`` of a node of this tree."""
+        return _reads_only(node, self)
+
+
+# One entry: a module's mutations and escapes are asked for one after the other, and each tree kept is memory.
+@functools.lru_cache(maxsize=1)
+def tree_context(tree: ast.Module) -> Context:
+    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    return Context(parents, Names.of(tree, parents))
+
 
 # Names of the trees ``reads_only`` was last asked about, keyed by the parents map.
-_CONTEXTS: dict[int, tuple[dict[int, ast.AST], _Context]] = {}
+_CONTEXTS: dict[int, tuple[dict[int, ast.AST], Context]] = {}
 _MAX_CONTEXTS = 64
 
 
@@ -366,11 +379,11 @@ def reads_only(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
             root = parents[id(root)]
         if len(_CONTEXTS) >= _MAX_CONTEXTS:
             _CONTEXTS.clear()
-        cached = _CONTEXTS[id(parents)] = (parents, _Context(parents, Names.of(root, parents)))
+        cached = _CONTEXTS[id(parents)] = (parents, Context(parents, Names.of(root, parents)))
     return _reads_only(node, cached[1])
 
 
-def _reads_only(node: ast.AST, ctx: _Context) -> bool:
+def _reads_only(node: ast.AST, ctx: Context) -> bool:
     for _ in range(_MAX_FOLLOW):
         parent = ctx.parents.get(id(node))
         step = _use(node, parent, ctx)
@@ -380,7 +393,7 @@ def _reads_only(node: ast.AST, ctx: _Context) -> bool:
     return False
 
 
-def _use(node: ast.AST, parent: ast.AST | None, ctx: _Context) -> bool | ast.AST:
+def _use(node: ast.AST, parent: ast.AST | None, ctx: Context) -> bool | ast.AST:
     """True when ``parent`` only reads ``node``, False when it may change it or
     hand it on, or the node whose use decides it.
     """
@@ -390,32 +403,32 @@ def _use(node: ast.AST, parent: ast.AST | None, ctx: _Context) -> bool | ast.AST
     return rule(node, parent, ctx) if rule is not None else False
 
 
-def _subscript_use(node: ast.AST, parent: ast.Subscript, _ctx: _Context) -> bool | ast.AST:
+def _subscript_use(node: ast.AST, parent: ast.Subscript, _ctx: Context) -> bool | ast.AST:
     if parent.value is not node:
         return True  # an index or key
     return parent if isinstance(parent.ctx, ast.Load) else False
 
 
-def _choice_use(node: ast.AST, parent: ast.BoolOp | ast.IfExp, _ctx: _Context) -> bool | ast.AST:
+def _choice_use(node: ast.AST, parent: ast.BoolOp | ast.IfExp, _ctx: Context) -> bool | ast.AST:
     """``a or b`` and ``a if t else b`` evaluate to an operand, followed; the test is only read."""
     return True if isinstance(parent, ast.IfExp) and parent.test is node else parent
 
 
-def _loop_use(node: ast.AST, parent: ast.For | ast.AsyncFor | ast.comprehension, _ctx: _Context) -> bool:
+def _loop_use(node: ast.AST, parent: ast.For | ast.AsyncFor | ast.comprehension, _ctx: Context) -> bool:
     return parent.iter is node
 
 
-def _keyword_use(_node: ast.AST, parent: ast.keyword, ctx: _Context) -> bool:
+def _keyword_use(_node: ast.AST, parent: ast.keyword, ctx: Context) -> bool:
     call = ctx.parents.get(id(parent))
     reads = parent.arg is None or parent.arg in FASTAPI_READ_KEYWORDS
     return reads and isinstance(call, ast.Call) and is_fastapi_call(call, ctx.names)
 
 
-def _dict_use(node: ast.AST, parent: ast.Dict, _ctx: _Context) -> bool:
+def _dict_use(node: ast.AST, parent: ast.Dict, _ctx: Context) -> bool:
     return any(key is node for key in parent.keys)  # a key is hashed, a value is stored
 
 
-def _attribute_use(_node: ast.AST, attribute: ast.Attribute, ctx: _Context) -> bool | ast.AST:
+def _attribute_use(_node: ast.AST, attribute: ast.Attribute, ctx: Context) -> bool | ast.AST:
     if not isinstance(attribute.ctx, ast.Load):
         return False  # `value.attr = v` changes the value
     call = ctx.parents.get(id(attribute))
@@ -426,7 +439,7 @@ def _attribute_use(_node: ast.AST, attribute: ast.Attribute, ctx: _Context) -> b
     return call if attribute.attr in ELEMENT_METHODS else False
 
 
-def _starred_use(_node: ast.AST, starred: ast.Starred, ctx: _Context) -> bool:
+def _starred_use(_node: ast.AST, starred: ast.Starred, ctx: Context) -> bool:
     """``[*value]`` copies the elements; ``f(*value)`` hands them on."""
     holder = ctx.parents.get(id(starred))
     if isinstance(holder, (ast.List, ast.Tuple, ast.Set)):
@@ -434,7 +447,7 @@ def _starred_use(_node: ast.AST, starred: ast.Starred, ctx: _Context) -> bool:
     return isinstance(holder, ast.Call) and is_fastapi_call(holder, ctx.names)
 
 
-def _argument_use(node: ast.AST, call: ast.Call, ctx: _Context) -> bool | ast.AST:
+def _argument_use(node: ast.AST, call: ast.Call, ctx: Context) -> bool | ast.AST:
     names = ctx.names
     if call.func is node:
         # Calling a function or a builtin only reads it; calling a class makes an
@@ -453,7 +466,7 @@ def _is_def(binding: _Binding) -> bool:
 
 
 # How each kind of parent node uses its child; a parent not listed may change it.
-_USE_RULES: dict[type, Callable[[Any, Any, _Context], bool | ast.AST]] = {
+_USE_RULES: dict[type, Callable[[Any, Any, Context], bool | ast.AST]] = {
     ast.Attribute: _attribute_use,
     ast.Subscript: _subscript_use,
     ast.BoolOp: _choice_use,
