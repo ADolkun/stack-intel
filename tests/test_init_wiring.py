@@ -1094,6 +1094,7 @@ def script_named(root: Path, rel: str) -> Path:
     return Path(top.stdout.strip()) / named[1]
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("place", ["top", "below", "moved"])
 @pytest.mark.parametrize("form", ["release", "edited"])
 @pytest.mark.parametrize("rel", list(MCP_AT))
