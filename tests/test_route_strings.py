@@ -212,6 +212,7 @@ def test_another_decorator_s_string_counts(tmp_path: Path) -> None:
         ("web/x.html", '<!-- <a href="/api/auth/login">x</a> -->\n', True),
         ("firmware/main.ino", '#define LOGIN_URL "http://10.0.0.2:8000/api/auth/login"\n', False),
         ("api/app/templates/verify.txt", "Confirm: {{ base_url }}/api/auth/login\n", False),
+        ("firmware/main.h", '#  define LOGIN_URL "http://10.0.0.2/api/auth/login"\n', False),
         ("docs/api.rst", "``GET /api/auth/login``\n", True),
         ("requests.http", "GET http://localhost:8000/api/auth/login\n", True),
         ("api/app/x.py", 'URL = "/api/auth/login"  # the sign-in page\n', False),

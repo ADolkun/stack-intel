@@ -134,7 +134,7 @@ _BLOCK_COMMENTS = (("/*", "*/"), ("{/*", "*/"), ("<!--", "-->"))
 # A body line of a block comment; not `*ngIf`, `*login()` or bold text.
 _STAR_LINE_RE = re.compile(r"\*(?:[\s/]|$)")
 # Not `#define`, a `#id` selector or a Pug `#tag(...)`.
-_HASH_LINE_RE = re.compile(r"#(?:[\s#!]|$)")
+_HASH_LINE_RE = re.compile(r"#(?!\s*define\b)(?:[\s#!]|$)")
 
 # Test data outside `is_test_path`'s conventions: pytest-split's durations, keyed by test id.
 _TEST_DATA_NAMES = frozenset({".test_durations"})
@@ -744,7 +744,7 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
         if sent:
             named.append({**r, "strings": _shown(sent)})
         else:
-            unnamed.append({**r, "mentions": _shown(sites)[:MENTIONS_KEPT]} if sites else dict(r))
+            unnamed.append({**r, "mentions": _shown(sites)} if sites else dict(r))
     limitations = list(found.limitations)
     for call in result["frontend_only"]:
         if "{" in call["path"]:
@@ -811,8 +811,6 @@ def _method_fits(call: str, route: str) -> bool:
     return call == route or "UNKNOWN" in (call, route) or route == "ANY" or (call, route) == ("HEAD", "GET")
 
 
-# A well-tested route is mentioned on every line of its tests.
-MENTIONS_KEPT = 5
 # String sites a text row names before summarizing the rest; the JSON lists all.
 _SITES_SHOWN = 3
 
