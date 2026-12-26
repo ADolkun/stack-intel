@@ -650,7 +650,42 @@ def test_quoted_data_and_call_arguments_are_no_stale_paths(tmp_path: Path, markd
 def test_a_value_in_a_quoted_json_payload_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
     files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
     found = refs(build(tmp_path, files), kind="path")
-    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a quoted JSON payload")}
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        'Send `{"method": "tools/list"}` now.',
+        'Send `POST /rpc {"params": {"method": "tools/list"}}` now.',
+        '```sh\ncurl -d @- x <<EOF\n{"method": "tools/list"}\nEOF\n```',
+        '```sh\ncurl -d @- x <<EOF\n{\n  "id": 1,\n  "method": "tools/list"\n}\nEOF\n```',
+        '```bash\necho {"method": "tools/list"}\n```',
+    ],
+    ids=["span", "span-nested", "heredoc", "heredoc-lines", "unquoted-word"],
+)
+def test_a_value_in_json_without_shell_quotes_is_not_a_stale_path(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert {(r.status, r.detail) for r in found} == {("not_checked", "a value in a JSON payload")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        'Run `{"a": 1} tools/gone.py`.',
+        'Run `{"a": tools/gone.py}`.',
+        '```sh\ncat <<EOF\n{"a": "$(cat tools/gone.py)"}\nEOF\n```',
+        '```sh\ncat <<EOF\n{"a": "`cat tools/gone.py`"}\nEOF\n```',
+        '```js\n{"main": "tools/gone.py"}\n```',
+        '```sh\ncat <<EOF\n["tools/gone.py"]\nEOF\n```',
+    ],
+    ids=["beside", "not-json", "substitution", "backticks", "code-fence", "list"],
+)
+def test_a_path_that_unquoted_json_does_not_hold_stays_stale(tmp_path: Path, markdown: str) -> None:
+    files = {"docs/a.md": markdown + "\n", "tools/real.py": ""}
+    found = refs(build(tmp_path, files), kind="path")
+    assert [(r.status, r.target) for r in found if r.status == "missing"] == [("missing", "tools/gone.py")]
 
 
 @pytest.mark.parametrize(

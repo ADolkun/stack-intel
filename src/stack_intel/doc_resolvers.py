@@ -1092,7 +1092,7 @@ class PathResolver:
                         offset + start + max(word.find(token), 0) in r for r in payload
                     ):
                         draft.pending = ()
-                        draft.set("not_checked", "a value in a quoted JSON payload", checked=False)
+                        draft.set("not_checked", "a value in a JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
                     elif draft.status in BROKEN_STATUSES:

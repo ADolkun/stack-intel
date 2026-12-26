@@ -1084,24 +1084,47 @@ _JSON_WORD = re.compile(
     r"""(?:(?<![^\s=(\[,])|(?<=\s-[A-Za-z]))\$?(?='\s*[\[{])"""
     r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\$\{\w+\}|\$\([^()'"]*\)|\$\w+)+"""
 )
+_OBJECT_START = re.compile(r'\{(?=\s*")')
 _SHELL_PIECE = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\$\{\w+\}|\$\([^()'"]*\)|\$\w+)""")
 _EXPANSION = re.compile(r"\$\{\w+\}|\$\([^()]*\)|\$\w+|\\(.)")
 
 
-def json_payloads(lines: Sequence[str]) -> list[list[range]]:
+def json_payloads(lines: Sequence[str], *, unquoted: bool) -> list[list[range]]:
     """For each of ``lines``, the columns that a quoted JSON object or list covers, over several lines as
-    ``curl -d '{`` writes one.
+    ``curl -d '{`` writes one, and with ``unquoted`` those of an object no quotes wrap.
     """
     covered: list[list[range]] = [[] for _ in lines]
     starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
-    for match in _JSON_WORD.finditer("\n".join(lines)):
-        if not _is_json("".join(_piece_value(piece) for piece in _SHELL_PIECE.finditer(match[0]))):
-            continue
-        for begin, end in _data_spans(match[0]):
-            first, last = match.start() + begin, match.start() + end
-            for index in range(bisect_right(starts, first) - 1, bisect_right(starts, last - 1)):
-                covered[index].append(range(first - starts[index], last - starts[index]))
+    text = "\n".join(lines)
+    spans = list(_objects(text)) if unquoted else []
+    for match in _JSON_WORD.finditer(text):
+        if _is_json("".join(_piece_value(piece) for piece in _SHELL_PIECE.finditer(match[0]))):
+            spans += [(match.start() + begin, match.start() + end) for begin, end in _data_spans(match[0])]
+    for first, last in spans:
+        for index in range(bisect_right(starts, first) - 1, bisect_right(starts, last - 1)):
+            covered[index].append(range(first - starts[index], last - starts[index]))
     return covered
+
+
+def _objects(text: str) -> Iterator[tuple[int, int]]:
+    """Where ``text`` writes a JSON object with a member, outside any other. One that holds a command substitution is
+    left out: the shell runs what it names.
+    """
+    decoder = json.JSONDecoder()
+    end = 0
+    for match in _OBJECT_START.finditer(text):
+        if match.start() < end:
+            continue
+        try:
+            _, stop = decoder.raw_decode(text, match.start())
+        except ValueError:
+            continue
+        except RecursionError:
+            return
+        end = stop
+        held = text[match.start() : stop]
+        if "$(" not in held and "`" not in held:
+            yield match.start(), stop
 
 
 def _data_spans(word: str) -> Iterator[tuple[int, int]]:
