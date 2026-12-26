@@ -10,15 +10,10 @@ spent budget or a missing file only make the text less exact.
 from __future__ import annotations
 
 import difflib
-import hashlib
-import json
-import os
 import posixpath
 import re
-import threading
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import replace
-from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote, unquote
 
@@ -52,7 +47,6 @@ from stack_intel.doc_rules import (
 from stack_intel.git_history import IDENTICAL, Change, Rename
 from stack_intel.make_targets import strip_dot_slash
 from stack_intel.markdown_facts import DocFacts
-from stack_intel.ts_bridge import repo_cache_dir
 
 # Source files only: a key in a TOML or JSON file is not a definition. The
 # JavaScript group goes last because a repository may commit its bundles.
@@ -66,7 +60,6 @@ CODE_PATHSPEC_GROUPS: tuple[tuple[str, ...], ...] = (
 # Hints cover every unresolved single name, far more names than the failures a fix covers. On a long
 # history that search does not finish and starts over at each new HEAD, so it gets a small share.
 _HINT_SECONDS = 2.0
-_CLOSE_NAME = 0.75
 _CLOSE_ADDED_NAME = 0.6
 _CLOSE_HEADING = 0.6
 _SHOWN_ROUTES = 3
@@ -104,80 +97,48 @@ def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list
     return difflib.get_close_matches(word, near, n=count, cutoff=cutoff)
 
 
-_CLOSE_CACHE_VERSION = 1
+_SEPARATORS = str.maketrans("", "", "_-.:")
+_SHORTEST_EDIT = 4
 
 
-def hints_cache_dir(repo_root: Path) -> Path | None:
-    """Where the close names are kept: the user's cache, never the audited repository (None there)."""
-    return repo_cache_dir(repo_root, "hints")
+def _folded(name: str) -> str:
+    return name.translate(_SEPARATORS).casefold()
 
 
-class ClosePool:
-    """``_close`` over one pool, for many names: the pool is indexed by length once, so a name compares
-    only the names within its window, and the answers are kept in ``cache_file`` under the digest of the
-    pool, so a later run over the same pool compares nothing. A changed pool starts an empty file.
-
-    ``get_close_matches`` ranks by score, then by name, so reading the window by length instead of in the
-    pool's order gives the same answer.
+class Typos:
+    """The names of a pool that a word is a typo of: the same but for case and separators, or one letter
+    added, left out or swapped with its neighbour. A changed letter (``getName``, ``setName``) or digit
+    (``v1``, ``v2``) makes another name, however close the spelling. The candidates are built from the
+    word, so a large pool costs no more than a small one.
     """
 
-    def __init__(self, names: Iterable[str], cache_file: Path | None, *, count: int, cutoff: float) -> None:
-        self._by_length: dict[int, list[str]] = {}
-        for name in names:
-            self._by_length.setdefault(len(name), []).append(name)
-        self._count = count
-        self._cutoff = cutoff
-        self._file = cache_file
-        self._digest = self._pool_digest() if cache_file is not None else ""
-        self._answers = self._load()
-        self._changed = False
+    def __init__(self, names: Iterable[str]) -> None:
+        self._names = set(names)
+        self._folded: dict[str, list[str]] = {}
+        for name in self._names:
+            self._folded.setdefault(_folded(name), []).append(name)
+        self._letters = {letter for name in self._names for letter in name if not letter.isdigit()}
 
-    def _pool_digest(self) -> str:
-        every = sorted(name for names in self._by_length.values() for name in names)
-        head = f"{_CLOSE_CACHE_VERSION}\0{self._count}\0{self._cutoff!r}\0"
-        return hashlib.sha256((head + "\0".join(every)).encode("utf-8", "surrogatepass")).hexdigest()
+    def of(self, word: str) -> list[str]:
+        """At most two, in name order."""
+        found = set(self._folded.get(_folded(word), ()))
+        found.update(name for name in self._one_edit(word) if name in self._names)
+        found.discard(word)
+        return sorted(found)[:2]
 
-    def _load(self) -> dict[str, list[str]]:
-        if self._file is None:
-            return {}
-        try:
-            data = json.loads(self._file.read_text(encoding="utf-8"))
-            if data["digest"] != self._digest:
-                return {}
-            answers = data["answers"]
-            if all(isinstance(names, list) and all(isinstance(n, str) for n in names) for names in answers.values()):
-                return dict(answers)
-        except OSError, ValueError, KeyError, TypeError, AttributeError:
-            pass
-        return {}
-
-    def close(self, word: str) -> list[str]:
-        kept = self._answers.get(word)
-        if kept is not None:
-            return list(kept)
-        window = max(2, len(word) // 3)
-        near = [
-            name
-            for length in range(len(word) - window, len(word) + window + 1)
-            for name in self._by_length.get(length, ())
-            if name != word
-        ]
-        found = difflib.get_close_matches(word, near, n=self._count, cutoff=self._cutoff)
-        self._answers[word] = found
-        self._changed = True
-        return list(found)
-
-    def save(self) -> None:
-        if self._file is None or not self._changed:
-            return
-        try:
-            self._file.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self._file.with_name(f"{self._file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            temporary.write_text(json.dumps({"digest": self._digest, "answers": self._answers}), encoding="utf-8")
-            temporary.replace(self._file)
-        except OSError:
-            return
-        self._changed = False
+    def _one_edit(self, word: str) -> Iterator[str]:
+        if len(word) >= _SHORTEST_EDIT:
+            for at, letter in enumerate(word):
+                if not letter.isdigit():
+                    yield word[:at] + word[at + 1 :]
+            for at in range(len(word) - 1):
+                first, second = word[at], word[at + 1]
+                if not (first.isdigit() or second.isdigit()):
+                    yield f"{word[:at]}{second}{first}{word[at + 2 :]}"
+        if len(word) >= _SHORTEST_EDIT - 1:
+            for at in range(len(word) + 1):
+                for letter in self._letters:
+                    yield word[:at] + letter + word[at:]
 
 
 class FixBuilder:
@@ -204,7 +165,7 @@ class FixBuilder:
         self.history = history
         self._moved: dict[str, Rename | None] = {}
         self._renames_asked: set[str] = set()
-        self._pools: dict[str, ClosePool] = {}
+        self._pools: dict[str, Typos] = {}
         self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
             ("path", "missing"): self._gone,
             ("link", "missing"): self._gone,
@@ -262,19 +223,13 @@ class FixBuilder:
                 self.history.find_removed(names, CODE_PATHSPEC_GROUPS, seconds=_HINT_SECONDS)
             for draft in hinted:
                 self._hint(draft)
-        for pool in self._pools.values():
-            pool.save()
 
-    def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> ClosePool:
-        """The close-name pool of ``kind``, built on first use: the vocabulary is read only when the
-        symbol index has no close name.
+    def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> Typos:
+        """The typo pool of ``kind``, built on first use: the vocabulary is read only when the symbol index
+        has no name the word is a typo of.
         """
         if kind not in self._pools:
-            root = self.ctx.repo.repo_root
-            cache = hints_cache_dir(root)
-            key = hashlib.sha256(str(root.resolve()).encode("utf-8", "surrogateescape")).hexdigest()[:24]
-            cache_file = None if cache is None else cache / f"close-{kind}-{key}.json"
-            self._pools[kind] = ClosePool(names(), cache_file, count=2, cutoff=_CLOSE_NAME)
+            self._pools[kind] = Typos(names())
         return self._pools[kind]
 
     @staticmethod
@@ -537,9 +492,9 @@ class FixBuilder:
             return f"removed in {change.sha} ({change.date}); remove the mention"
         timings.count("close names", 1)
         with timings.span("close names"):
-            names = self._pool("names", lambda: self.ctx.by_name).close(name) or self._pool(
+            names = self._pool("names", lambda: self.ctx.by_name).of(name) or self._pool(
                 "words", lambda: self.words().words
-            ).close(name)
+            ).of(name)
         if names:
             return f"did you mean {' or '.join(names)}?"
         return _REMOVE_OR_IGNORE
@@ -563,7 +518,7 @@ class FixBuilder:
             return f"fix the alias {mention.name} or the arguments after it, or remove the mention"
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
         names, place = self.commands.definitions(draft.doc, mention)
-        close = _close(name, names, count=1, cutoff=_CLOSE_NAME)
+        close = Typos(names).of(name)
         if close and mention.runner in ("cargo", "go"):
             return f"did you mean {draft.text.replace(mention.name, close[0], 1)}?"
         if close:

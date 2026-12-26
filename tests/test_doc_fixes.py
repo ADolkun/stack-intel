@@ -5,7 +5,6 @@ git repository for the renames.
 
 from __future__ import annotations
 
-import random
 import re
 import subprocess
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -17,8 +16,8 @@ from doc_config import doc_config
 from fixture_repo import hermetic_git, partial_clone
 from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
 
-from stack_intel import doc_fixes, doc_queries, doc_refs, git_history, ts_bridge
-from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, ClosePool, FixBuilder, _close
+from stack_intel import doc_queries, doc_refs, git_history, ts_bridge
+from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder, Typos
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_rules import BROKEN_STATUSES
 from stack_intel.git_history import Change, Rename
@@ -341,45 +340,27 @@ def test_a_symbol_git_knows_nothing_about_gets_a_close_name_or_the_ignore_hint(
     }
 
 
-def test_the_indexed_close_names_are_the_close_names_of_the_whole_pool() -> None:
-    rng = random.Random(18)
-    for _ in range(40):
-        pool = ["".join(rng.choice("abcde_") for _ in range(rng.randint(1, 14))) for _ in range(rng.randint(0, 400))]
-        indexed = ClosePool(pool, None, count=2, cutoff=0.75)
-        for word in [
-            *rng.sample(pool, min(5, len(pool))),
-            *("".join(rng.choice("abcde") for _ in range(rng.randint(1, 14))) for _ in range(20)),
-        ]:
-            assert indexed.close(word) == _close(word, pool, count=2, cutoff=0.75), (word, pool)
-
-
-def test_a_second_pool_of_the_same_names_answers_from_the_cache_and_a_changed_one_compares_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cache_file = tmp_path / "hints" / "close-names.json"
-    names = ["fetch_user", "fetch_users", "load_account", "save_account"]
-    first = ClosePool(names, cache_file, count=2, cutoff=0.75)
-    assert first.close("fetch_usr") == ["fetch_user", "fetch_users"]
-    first.save()
-
-    def compares(*args: object, **kwargs: object) -> list[str]:
-        raise AssertionError("compared again")
-
-    monkeypatch.setattr(doc_fixes.difflib, "get_close_matches", compares)
-    assert ClosePool(reversed(names), cache_file, count=2, cutoff=0.75).close("fetch_usr") == [
-        "fetch_user",
-        "fetch_users",
-    ]
-    with pytest.raises(AssertionError, match="compared again"):
-        ClosePool([*names, "fetch_usrs"], cache_file, count=2, cutoff=0.75).close("fetch_usr")
-
-
-def test_a_symbols_close_name_is_kept_for_the_next_report(
-    tmp_path: Path, history: Callable[..., FakeHistory], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert fixes(tmp_path, "`_helpr()`\n") == {"_helpr()": "did you mean _helper?"}
-    monkeypatch.setattr(doc_fixes.difflib, "get_close_matches", lambda *args, **kwargs: [])
-    assert fixes(tmp_path, "`_helpr()`\n") == {"_helpr()": "did you mean _helper?"}
+@pytest.mark.parametrize(
+    ("word", "name", "typo"),
+    [
+        ("_helpr", "_helper", True),
+        ("fetch_userr", "fetch_user", True),
+        ("biuld", "build", True),
+        ("lnt", "lint", True),
+        ("get_user", "getUser", True),
+        ("test-unit", "test:unit", True),
+        ("lint", "list", False),
+        ("getName", "setName", False),
+        ("fetch_usr", "fetch_users", False),
+        ("parse_config", "parse_conflict", False),
+        ("load_v1", "load_v2", False),
+        ("step", "step2", False),
+        ("v12", "v21", False),
+        ("add", "ad", False),
+    ],
+)
+def test_only_a_typo_of_a_name_is_suggested(word: str, name: str, typo: bool) -> None:
+    assert Typos([name, "unrelated_name"]).of(word) == ([name] if typo else [])
 
 
 def test_a_dotted_symbol_is_searched_by_its_last_part(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:
