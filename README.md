@@ -146,7 +146,7 @@ They are built to stay out of the way:
 
 - **Silent when clean.** Nothing printed means nothing broke.
 - **Only the session's own changes count.** Breakage that was already in your work tree is never blamed on the agent.
-- **They never fail a session.** A hook that errors, runs out of time, or finds no uv prints nothing and exits 0. Each gives up after 8 seconds or less, and the typical run is [far under it](#fast-enough-to-run-on-every-edit).
+- **They never fail a session.** A hook that errors or runs out of time exits 0; a check of an edit or of a Stop says once a session that it did not finish, with the command that does it, and with no uv a hook prints nothing. Each gives up after 8 seconds or less, and the typical run is [far under it](#fast-enough-to-run-on-every-edit).
 - **Easy to remove.** Delete a hook's entry from `.claude/settings.json`.
 
 ### GitHub Copilot
