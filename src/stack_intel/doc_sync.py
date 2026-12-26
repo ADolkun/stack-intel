@@ -71,7 +71,14 @@ from stack_intel.doc_regions import (
 )
 from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import RefusedFile, read_regular_file
-from stack_intel.repo_files import RepoFiles, RepoFilesError, has_python, list_repo_files, one_listing
+from stack_intel.repo_files import (
+    RepoFiles,
+    RepoFilesError,
+    has_protocols,
+    has_python,
+    list_repo_files,
+    one_listing,
+)
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -540,15 +547,15 @@ def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
     return out
 
 
-def budget_warnings(config: Config, *, python: bool | None) -> list[str]:
-    cards = agent_card.generated(config, python=python).files
+def budget_warnings(config: Config, *, python: bool | None, protocols: bool | None) -> list[str]:
+    cards = agent_card.generated(config, python=python, protocols=protocols).files
     out: list[str] = []
     for rel, text in cards:
         limit = agent_card.CARD_BUDGETS[rel]
         size = len(json.loads(text)["hookSpecificOutput"]["additionalContext"]) if rel.endswith(".json") else len(text)
         if size > limit:
             out.append(f"{rel} is {size} characters, over its {limit} budget; shorten [agents] launcher")
-    block = agent_card.render_routing(config, python=python)
+    block = agent_card.render_routing(config, python=python, protocols=protocols)
     if len(block) > agent_card.ROUTING_MAX_CHARS or agent_card.content_lines(block) > agent_card.ROUTING_MAX_LINES:
         out.append(
             f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; "
@@ -573,7 +580,8 @@ def sync(
     """
     with one_listing():
         python = has_python(root)
-        generated = agent_card.generated(config, python=python)
+        protocols = has_protocols(root)
+        generated = agent_card.generated(config, python=python, protocols=protocols)
         try:
             planned = _plans(root, config, generated, _normalize_docs(root, docs), config_path, check=check)
         except RepoFilesError as exc:
@@ -607,7 +615,7 @@ def sync(
             print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
         if planned.ignored is not None:
             print(planned.ignored, file=err)
-        for warning in budget_warnings(config, python=python):
+        for warning in budget_warnings(config, python=python, protocols=protocols):
             print(f"{PROG}: {warning}", file=err)
         if plans and not docs and not check and not planned.has_agents_region and not refused:
             root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)

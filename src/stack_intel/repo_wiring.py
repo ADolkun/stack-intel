@@ -338,8 +338,8 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
     except ConfigError as exc:
         setup.notes.append(Item(f"The routing block and the cards are not written: {exc}"))
         return list(marked)
-    python = setup.files.has_python
-    generated = agent_card.generated(config, python=python)
+    python, protocols = setup.files.has_python, setup.files.has_protocols
+    generated = agent_card.generated(config, python=python, protocols=protocols)
     entry = generated_record.region_entry(generated.inputs, generated.body(agent_card.ROUTING_KIND) or "")
     # A symlink (CLAUDE.md to AGENTS.md) is one file: written once, recorded under each name, as doc-sync does.
     planned = {os.path.realpath(setup.root / change.rel): change for change in marked}
@@ -389,7 +389,9 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
     if record not in setup.files.files and setup.files.ignored([record]):
         setup.notes.append(Item(generated_record.ignored_note(generated.record_fix)))
     if config is not None:
-        setup.notes.extend(Item(warning) for warning in doc_sync.budget_warnings(config, python=python))
+        setup.notes.extend(
+            Item(warning) for warning in doc_sync.budget_warnings(config, python=python, protocols=protocols)
+        )
     return [
         *filled,
         *(Change(rel, card) for rel, card in generated.files),
