@@ -1071,6 +1071,66 @@ def test_a_root_below_the_top_names_the_script_where_it_is(
     assert data(root, ".mcp.json") == mcp
 
 
+MCP_AT = {
+    ".mcp.json": ("mcpServers", "command"),
+    ".github/mcp.json": ("mcpServers", "command"),
+    ".vscode/mcp.json": ("servers", "type"),
+}
+
+
+def held_entry(rel: str, form: str) -> dict[str, object]:
+    entry: dict[str, object] = {"command": "sh", "args": NEW.mcp()}
+    if rel == ".vscode/mcp.json":
+        entry = {"type": "stdio", **entry}
+    return {**entry, "env": {"A": "1"}} if form == "edited" else entry
+
+
+def script_named(root: Path, rel: str) -> Path:
+    servers = json.loads(read(root, rel))[MCP_AT[rel][0]]
+    command = servers["stack-intel"]["args"][1]
+    named = re.fullmatch(r'exec sh "\$\(git rev-parse --show-toplevel\)/(.+)"', command)
+    assert named, command
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True, check=True)
+    return Path(top.stdout.strip()) / named[1]
+
+
+@pytest.mark.parametrize("place", ["top", "below", "moved"])
+@pytest.mark.parametrize("form", ["release", "edited"])
+@pytest.mark.parametrize("rel", list(MCP_AT))
+def test_every_upgraded_entry_names_the_script_init_wrote(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str, form: str, place: str
+) -> None:
+    held = {MCP_AT[rel][0]: {"stack-intel": held_entry(rel, form)}}
+    folder = "" if place == "top" else "ren/"
+    top = repo_with(tmp_path, {f"{folder}{rel}": json.dumps(held, indent=2) + "\n"})
+    root = top / folder
+    assert init(root, "--add", "mcp") == 0
+    if place == "moved":
+        root = root.rename(top / "ren2")
+        assert init(root) == 0
+    assert script_named(root, rel).is_file()
+    assert script_named(root, rel).parent.parent == root.resolve()
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {".github/mcp.json": '{"servers": {}}\n'},
+        {".github/mcp.json": '{"mcpServers": {},}\n'},
+        {".mcp.json": '// ours\n{"mcpServers": {}}\n'},
+    ],
+    ids=["servers-key", "copilot-trailing-comma", "claude-comment"],
+)
+def test_a_run_that_only_prints_the_entry_writes_the_script_it_starts(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
+) -> None:
+    top = repo_with(tmp_path, {f"sub/{rel}": text for rel, text in files.items()})
+    assert init(top / "sub") == 0
+    out = capsys.readouterr().out
+    assert "sub/.stack-intel/mcp.sh" in out
+    assert (top / "sub" / wiring_json.MCP_SCRIPT_REL).is_file()
+
+
 @pytest.fixture
 def fake_uvx(tmp_path: Path) -> Path:
     return fake_uvx_script.install(tmp_path / "bin")

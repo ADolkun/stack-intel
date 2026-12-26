@@ -9,7 +9,7 @@ four hooks in ``.claude/settings.json``.
 
 The files are edited as text (``json_splice``), so nothing around the addition changes; a file that is not plain
 JSON is left as it is and the entry to add is printed. An entry is ``init``'s own when it holds ``init``'s
-launcher (the subagent hook: when it prints the card); any other entry that runs stack-intel is the
+launcher, or starts its MCP script (the subagent hook: when it prints the card); any other entry that runs stack-intel is the
 repository's, kept as it is and reported. On a later run ``init``'s own entries are brought up to date: every
 launcher moves to the current spelling, whatever shape the entry has, and an entry equal to a template an
 earlier release wrote (compared as parsed data, launchers aside, so reformatting does not count as an edit) is
@@ -165,7 +165,7 @@ def _holds_launcher(value: object) -> bool:
 
 def _normalised(value: object) -> object:
     if isinstance(value, str):
-        return launcher.move(_BELOW_TOP.sub("", value), _REFERENCE)
+        return launcher.move(value, _REFERENCE)
     if isinstance(value, dict):
         return {key: _normalised(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -173,24 +173,28 @@ def _normalised(value: object) -> object:
     return value
 
 
-_INLINE_MCP: dict[str, dict[str, object]] = {
-    "mcp": {"command": "sh"},
-    "mcp-vscode": {"type": "stdio", "command": "sh"},
-}
+def _unplaced(value: object) -> object:
+    """``value`` with the folder a root below the top puts before the script taken out."""
+    if isinstance(value, str):
+        return _BELOW_TOP.sub("", value)
+    if isinstance(value, dict):
+        return {key: _unplaced(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_unplaced(item) for item in value]
+    return value
 
 
-def template_state(kind: str, value: object) -> str | None:
+def template_state(kind: str, value: object, here: object = None) -> str | None:
     """``"current"`` when ``value`` is the current template of ``kind``, ``"earlier"`` when it is a form an
-    earlier release wrote, None when it is neither (someone edited it).
+    earlier release wrote, or the current one naming another folder, None when it is neither (someone edited
+    it). ``here``: the current template as this root has it, where that differs from the template itself.
     """
     seen = _normalised(value)
-    if seen == TEMPLATES[kind](_REFERENCE):
+    if seen == _normalised(TEMPLATES[kind](_REFERENCE) if here is None else here):
         return "current"
-    forms = template_snapshots.entries(kind)
-    if kind in _INLINE_MCP:
-        # Builds before the script held the whole program in the entry.
-        forms.append({**_INLINE_MCP[kind], "args": _REFERENCE.mcp()})
-    if any(seen == _normalised(form) for form in forms):
+    if _unplaced(seen) == TEMPLATES[kind](_REFERENCE):
+        return "earlier"
+    if any(seen == _normalised(form) for form in template_snapshots.entries(kind)):
         return "earlier"
     return None
 
@@ -206,16 +210,20 @@ def _leaves(value: object, path: json_splice.Path = ()) -> Iterator[tuple[json_s
             yield from _leaves(item, (*path, index))
 
 
-def _stale_commands(kind: str, value: object, at: Launcher) -> list[tuple[json_splice.Path, str]]:
+def _stale_commands(kind: str, value: object, current: object) -> list[tuple[json_splice.Path, str]]:
     """Each string of an edited entry that holds a launcher and equals, launchers aside, the string an earlier
-    template has at the same place (its command, or its ``sh`` script), with the current template's string
-    there: the line an earlier release wrote, which the edit (a timeout, say) did not touch.
+    template has at the same place (its command, or its ``sh`` script), with the string ``current`` has
+    there: the line an earlier release wrote, which the edit (a timeout, say) did not touch. So too a line
+    that starts the script in another folder.
     """
-    current = TEMPLATES[kind](at)
     stale = []
     for path, text in _leaves(value):
         new = json_splice.lookup(current, path)
-        if not isinstance(new, str) or new == text or not _holds_launcher(text):
+        if not isinstance(new, str) or new == text:
+            continue
+        if _starts_script(text) and _unplaced(text) == _unplaced(new):
+            stale.append((path, new))
+        if not _holds_launcher(text):
             continue
         seen = _normalised(text)
         if any(seen == _normalised(json_splice.lookup(form, path)) for form in template_snapshots.entries(kind)):
@@ -261,17 +269,18 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
     rest stays, and a note says so.
     """
     value = json_splice.at(edit.text, path)
-    state = template_state(kind, value)
+    current = _at_root(setup, TEMPLATES[kind](at))
+    state = template_state(kind, value, current if kind in ("mcp", "mcp-vscode") else None)
     if state == "earlier":
         try:
-            edit.text = json_splice.replace(edit.text, path, _at_root(setup, TEMPLATES[kind](at)))
+            edit.text = json_splice.replace(edit.text, path, current)
             edit.what.append(CURRENT_TEMPLATE)
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{edit.rel}: {label} not updated: {exc}"))
     elif state is None:
         replaced = False
         try:
-            for inner, command in _stale_commands(kind, value, at):
+            for inner, command in _stale_commands(kind, value, current):
                 edit.text = json_splice.replace(edit.text, (*path, *inner), command)
                 edit.what.append(_COMMAND_UPDATED)
                 replaced = True
@@ -417,7 +426,7 @@ def _hides_copilot(setup: Setup) -> bool:
     return setup.text(agent_json.COPILOT_MCP) is not None
 
 
-def _add_line(at: Launcher, file: _McpFile, text: str | None) -> str:
+def _add_line(setup: Setup, at: Launcher, file: _McpFile, text: str | None) -> str:
     """The line each person runs from the repository root to give Claude Code the server. Where ``file`` holds
     the entry as plain JSON, the line reads it from there, so a teammate who runs it later gets the launcher
     committed then; else the entry is inline. The entry is read before anything is removed, so a read that fails
@@ -431,7 +440,7 @@ def _add_line(at: Launcher, file: _McpFile, text: str | None) -> str:
         read = f"import json; print(json.dumps(json.load(open({json.dumps(file.rel)})){path}))"
         entry = f'"$(uv run --no-project python -c {shlex.quote(read)})"'
     else:
-        entry = shlex.quote(json.dumps(TEMPLATES["mcp"](at), ensure_ascii=False))
+        entry = shlex.quote(json.dumps(_at_root(setup, TEMPLATES["mcp"](at)), ensure_ascii=False))
     return (
         f"e={entry} && {{ claude mcp remove -s local {SERVER} 2>/dev/null; "
         f'claude mcp add-json -s local {SERVER} "$e"; }}'
@@ -444,7 +453,7 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, *, in_copilot:
     ``.mcp.json`` both read. ``in_copilot``: Copilot CLI reads a stack-intel server in ``.github/mcp.json``;
     ``unread``: it loads nothing there, the file being keyed by ``servers``.
     """
-    command = _add_line(at, _COPILOT, copilot)
+    command = _add_line(setup, at, _COPILOT, copilot)
     again = f"{launcher.UPGRADE} --add mcp"
     claude = setup.text(agent_json.CLAUDE_MCP)
     if claude is not None:
@@ -487,7 +496,7 @@ def _bare_claude(setup: Setup, at: Launcher, text: str | None) -> None:
         Item(
             f"Claude Code loads no server from {agent_json.CLAUDE_MCP} while its servers are at the top level, "
             "which only Copilot CLI reads. Each person adds stack-intel once per clone, from the repository root:",
-            block=(_add_line(at, MCP_FILES[0], text),),
+            block=(_add_line(setup, at, MCP_FILES[0], text),),
             after=f"Or put the servers in an mcpServers object, which both read, and run {launcher.UPGRADE} --add mcp.",
         )
     )
@@ -630,6 +639,14 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
     own = [name for name, server in servers.items() if _inits_server(server)]
     for name in own:
         _update(setup, edit, at, (*path, name), file.kind, f"server {name!r}")
+        if json_splice.at(edit.text, (*path, name)) is None and not _starts_script(servers[name]):
+            setup.notes.append(
+                Item(
+                    f"{file.rel}: server {name!r} holds its whole program in the entry, and init does not edit a "
+                    "file with comments or trailing commas. Replace the entry with:",
+                    block=(json.dumps(_at_root(setup, TEMPLATES[file.kind](at))),),
+                )
+            )
     foreign = [name for name, server in servers.items() if name not in own and _runs_stack_intel(name, server)]
     for name in foreign:
         setup.notes.append(
@@ -690,13 +707,18 @@ class McpPiece:
             servers = _servers(planned.get(file.rel, setup.text(file.rel)), file)
             return any(_runs_stack_intel(name, server) for name, server in servers.items())
 
-        if any(
-            _starts_script(server)
-            for file in MCP_FILES
-            for server in _servers(planned.get(file.rel, setup.text(file.rel)), file).values()
+        claude = planned.get(agent_json.CLAUDE_MCP, setup.text(agent_json.CLAUDE_MCP))
+        # A run that prints the entry, for a person to add, needs the script it starts as much as one that writes it.
+        if (
+            adding
+            or _bare(_parsed(claude))
+            or any(
+                _starts_script(server)
+                for file in MCP_FILES
+                for server in _servers(planned.get(file.rel, setup.text(file.rel)), file).values()
+            )
         ):
             changes.append(_script_change(setup, at))
-        claude = planned.get(agent_json.CLAUDE_MCP, setup.text(agent_json.CLAUDE_MCP))
         if _bare(_parsed(claude)):
             _bare_claude(setup, at, claude)
             return changes
