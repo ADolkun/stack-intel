@@ -1286,6 +1286,15 @@ def test_bytes_that_are_not_utf8_are_a_decode_failed_diagnostic(scan_tree: Calla
     assert scan.paths("app/latin1.ts", 3) == ["/x"]
 
 
+def test_a_call_after_bytes_that_are_not_utf8_is_where_python_reads_it(scan_tree: Callable[..., Scan]) -> None:
+    # A cut-off sequence and a surrogate are the two the compiler counts its own way.
+    line = b'const s = "\xc3\x28 \xe2\x82 \xff \xed\xa0\x80"; apiJson("/x");'
+    scan = scan_tree(base_tree(EXPORTED_CLIENTS, **{"app/bad.ts": b'import { apiJson } from "@/lib/api";\n' + line}))
+    [call] = scan.at("app/bad.ts", 2)
+    read = line.decode(errors="replace")
+    assert (call["column"], call["callee"]) == (read.index("apiJson") + 1, "apiJson")
+
+
 _ENDPOINT = Located("case", ast.Pass())
 # The include model of the FastAPI version the backend locks.
 _COPY = include_model.for_version("0.135.2", source=None)

@@ -135,6 +135,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A segment with a `path` param and more, such as `{p:path}-{q}`, is no longer matched `exact` by any hole, which hid the routes after it ([#483](https://github.com/ADolkun/stack-intel/issues/483)). A hole that must hold the segment's own separator, as in `/f/${h}.json` on `/f/{a}-{b}`, now reaches it as `possible`.
 - `doc-impact` listed a mention the change itself wrote as `signature changed`, a new definition as a changed one, and a bare route prefix as changed on every change under it, which it now does only where the routes at the base cannot be read, as with a captured table (#445, #444).
 - `route-check` printed nothing when it lost no call, which could not be told from doing nothing. It says what it compared (#446).
+- A call after bytes that are not valid UTF-8 is reported at the column an editor shows and with its own callee, where both could be a few characters off and `verify call-sites` flagged the row ([#433](https://github.com/ADolkun/stack-intel/issues/433)).
 
 ## 0.3.0rc11 - 2026-12-25
 
