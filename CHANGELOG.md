@@ -86,6 +86,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` no longer asks, as a next step, to choose a frontend it has just said it cannot show is one: a package that names no UI framework ([#375](https://github.com/ADolkun/stack-intel/issues/375)).
 - The config `init` writes no longer keeps a comment saying clients wait for a proven `[backend]`, which stayed false after a candidate was uncommented ([#378](https://github.com/ADolkun/stack-intel/issues/378)).
 - A route in a code span whose sentence says the route is gone ("the old `POST /x` is gone") is no longer a finding, whose fix made the doc false ([#371](https://github.com/ADolkun/stack-intel/issues/371)). No check can now fail where it passed.
+- With git's `color.ui` or `color.grep` set to `always`, `doc-impact` no longer misses every doc that a change touches. A check can now fail where it passed on such a machine.
+- A class of Python's standard library or of the browser (`HTMLParser`, `IntersectionObserver`) that no code of the repository uses is `unresolved`, not `symbol not found` ([#373](https://github.com/ADolkun/stack-intel/issues/373)). No check can now fail where it passed.
 
 ## 0.3.0rc11 - 2026-12-25
 

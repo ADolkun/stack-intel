@@ -854,6 +854,15 @@ def _defined_names(patterns: tuple[re.Pattern[str], re.Pattern[str]], line: str)
     return [match.group(1) for pattern in patterns if (match := pattern.match(line)) is not None]
 
 
+def defines_at_head(repo_root: Path, name: str, pathspecs: Sequence[str]) -> bool:
+    """Whether a line of ``HEAD`` defines ``name``, by the rule that reads a removal from history."""
+    # The user's `grep.lineNumber`, `grep.column` or `color.grep` would put text before the line.
+    shape = ("--no-color", "--no-line-number", "--no-column", "-h", "-I")
+    _, out = git_bytes(repo_root, "grep", *shape, "-w", "-F", "-e", name, "HEAD", "--", *pathspecs)
+    patterns = _definition_patterns(re.escape(name))
+    return any(_defined_names(patterns, line) for line in out.decode("utf-8", "replace").splitlines())
+
+
 def _mentions(names: Collection[str]) -> Callable[[bytes], set[str]]:
     """The reader of which ``names`` a changed line holds, by the rule of the ``-G`` pattern of ``_scan``
     for one name: the name with no ``[A-Za-z0-9_]`` on either side. Git reads bytes (every git here runs
@@ -1872,7 +1881,7 @@ def files_holding(
     found: set[str] = set()
     prefix = f"{rev}:" if rev is not None else ""
     for start in range(0, len(needles), _GREP_NEEDLES):
-        argv = ["grep", "-l", "-z", "-F", "-I"]
+        argv = ["grep", "--no-color", "-l", "-z", "-F", "-I"]
         for needle in needles[start : start + _GREP_NEEDLES]:
             argv += ["-e", needle]
         code, out = git_bytes(repo_root, *argv, *([rev] if rev is not None else []), budget=budget)
