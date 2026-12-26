@@ -15423,3 +15423,28 @@ def test_a_test_of_whether_there_is_an_init_is_decided_for_a_caller_that_gives_o
     scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
     methods = [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
     assert methods == ["GET", "DELETE", "GET"], scan.problems
+
+
+@pytest.mark.parametrize(
+    "client_body",
+    [
+        (
+            "function norm(x) { x = x && x.body ? x : null; return x; }\n"
+            "export async function api(path, init) { if (!norm(init) || init.method === 'GET') "
+            "return fetch(path, { cache: 'no-store' }); return fetch(path, init); }\n"
+        ),
+        (
+            "const isPublic = (p) => p.length > 1;\n"
+            "export async function api(path, init) { init = isPublic(path) ? undefined : init; "
+            "if (!init || init.method === 'GET') return fetch(path, { method: 'PUT' }); return fetch(path, init); }\n"
+        ),
+    ],
+    ids=["a-helper-that-may-give-null", "an-init-the-client-drops"],
+)
+def test_an_init_that_may_have_been_replaced_is_not_taken_as_given(
+    scan_tree: Callable[..., Scan], client_body: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/b', { method: 'DELETE' });\n"
+    scan = scan_tree({"lib/api.js": client_body, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["UNKNOWN"], scan.problems
