@@ -37,7 +37,7 @@
 // (`scanWord`), and `nav_ts.py` refuses an answer where the two differ.
 
 const path = require("path");
-const { ProtocolError, callerName, lineColumn, lineStarts, wellFormed } = require("./common.cjs");
+const { ProtocolError, callerName, lineColumn, lineStarts, readSourceText, wellFormed } = require("./common.cjs");
 const progress = require("./progress.cjs");
 const { openProjects, requestFailure } = require("./tsapi.cjs");
 
@@ -340,6 +340,7 @@ function readRequest(request) {
     owners: places(request, "owners", ["name"]),
     use: request.use === undefined || request.use === null ? null : places({ use: [request.use] }, "use")[0],
     files: strings("files"),
+    undecoded: "undecoded" in request ? strings("undecoded") : [],
     callers: request.view === "callers",
     maxSites: whole("max_sites", 5000),
     stopAt: whole("deadline_at_ms", null),
@@ -1552,7 +1553,8 @@ async function run(ts, request) {
   const response = { protocol: request.protocol, mode: "nav", schema: NAV_SCHEMA };
   if (ts.navigationProblem) return { ...response, status: "unsupported", detail: ts.navigationProblem };
   const clock = new Clock(read.stopAt);
-  const opened = await openProjects(ts, read.frontendRoot, read.configs);
+  const listed = [...new Set((batch ?? [read]).flatMap((item) => [...item.files, ...item.undecoded]))];
+  const opened = await openProjects(ts, read.frontendRoot, read.configs, listed, readSourceText);
   const answers = [];
   try {
     if (batch !== null) {

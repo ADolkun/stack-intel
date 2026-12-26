@@ -113,6 +113,7 @@ Position = tuple[int, int]  # 1-based line, 0-based code point column
 _UNPROVABLE: Mapping[nav.Reason, tuple[str, str]] = {
     "encoding": ("is not in UTF-8", "save it as UTF-8"),
     "symlink": ("is a symbolic link", "check the sites below by hand"),
+    "syntax_error": ("has a syntax error", "fix the syntax error"),
 }
 _VERDICTS: Mapping[str, tuple[nav.ResidualStatus, nav.Reason]] = {
     "several": ("not_proven", "several_definitions"),
@@ -239,6 +240,11 @@ def _positions(lines: Sequence[str], word: str, expired: Callable[[], bool] = la
         if word in text or "\\u" in text:
             found.extend((number, column) for column in _line_words(text, word))
     return found
+
+
+def _unprovable(rel: str, reason: nav.Reason) -> EngineProblem:
+    is_, fix = _UNPROVABLE[reason]
+    return EngineProblem("engine_failed", f"{rel} {is_}, so nothing in it is proven", fix)
 
 
 def _decode(data: bytes) -> tuple[str, bool]:
@@ -659,6 +665,8 @@ def navigate(
         "name": leaf,
         "owner": owner.rpartition(".")[2] if owner else None,
         "files": [absolute(rel) for rel, found in scanned.files.items() if found.unchecked is None],
+        # Not proven in, but the compiler has to read them as `_decode` does for its places in them to fit.
+        "undecoded": [absolute(rel) for rel, found in scanned.files.items() if found.unchecked == "encoding"],
         "view": view,
         "max_sites": MAX_RESIDUAL,
     }
@@ -675,7 +683,10 @@ def navigate(
         owners = [] if options else [c for c in owner_candidates if (c.file, c.line) == (rel, line)]
         if not options and not owners:
             in_file = scanned.files.get(rel)
-            if in_file is None or in_file.unchecked is not None or all(p[0] != line for p in words(in_file, leaf)):
+            written = in_file is not None and any(p[0] == line for p in words(in_file, leaf))
+            if in_file is not None and written and in_file.unchecked in _UNPROVABLE:
+                return failed(_unprovable(rel, in_file.unchecked))
+            if in_file is None or not written or in_file.unchecked is not None:
                 return answer("not_found", detail=f"`{leaf}` is not written on {rel}:{line}")
             request["use"] = {"file": absolute(rel), "line": line}
     else:
@@ -823,6 +834,9 @@ def navigate_many(
                 "name": started.leaf,
                 "targets": [{"file": absolute(wanted.file), "line": wanted.line}],
                 "files": [absolute(rel) for rel, found in started.scanned.files.items() if found.unchecked is None],
+                "undecoded": [
+                    absolute(rel) for rel, found in started.scanned.files.items() if found.unchecked == "encoding"
+                ],
                 "view": view,
                 "max_sites": MAX_RESIDUAL,
             }
@@ -1054,8 +1068,7 @@ def _prove(
         held = scanned.files.get(target.file)
         # A definition in a file nothing is proven in is not a failure of the helper's to check by hand.
         if held is not None and held.unchecked in _UNPROVABLE:
-            is_, fix = _UNPROVABLE[held.unchecked]
-            raise EngineProblem("engine_failed", f"{target.file} {is_}, so nothing in it is proven", fix)
+            raise _unprovable(target.file, held.unchecked)
         detail = f"the helper does not prove the definition of `{leaf}` at {target.file}:{target.line} itself"
         raise EngineProblem("engine_failed", detail, FIX_NONE)
 

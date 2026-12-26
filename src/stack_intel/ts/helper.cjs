@@ -93,7 +93,7 @@ async function handle(raw) {
     throw new ProtocolError(`unknown mode ${JSON.stringify(request.mode)}, expected "facts", "routes", "nav" or "vite"`);
   }
   if (request.progress === true) progress.start();
-  const ts = await loadTypeScript(request.typescript_dir, { withFS: request.mode === "routes" });
+  const ts = await loadTypeScript(request.typescript_dir, { withFS: request.mode === "routes" || request.mode === "nav" });
   progress.doing(`answering the ${request.mode} request`);
   const response = await loadMode(request.mode).run(ts, request);
   progress.doing("writing the answer");

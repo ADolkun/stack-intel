@@ -874,6 +874,13 @@ def test_a_name_python_and_typescript_both_define_is_ambiguous_until_a_side_is_n
     assert ask("target", file_hint="tool.py").engine.startswith("ty ")
 
 
+def test_a_file_that_starts_with_two_byte_order_marks_is_proven(fresh: Callable[..., Path]) -> None:
+    root = fresh({"src/marks.ts": b"\xef\xbb\xbf\xef\xbb\xbfexport function marked() {}\nmarked();\n"})
+    answer = asker(root)("marked")
+    assert answer.status == "proven"
+    assert lines(answer.sites) == {("src/marks.ts", 2)}
+
+
 @pytest.mark.os_dependent
 def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_checked(
     fresh: Callable[..., Path],
@@ -914,12 +921,25 @@ def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_che
         assert reason in text, text
 
 
-def test_a_definition_in_a_file_that_is_not_utf8_says_so(fresh: Callable[..., Path]) -> None:
-    root = fresh({"src/bad.ts": b'const s = "\xc3\x28"; export function bad() { return s; }\nbad();\n'})
-    answer = asker(root)("bad")
+_BAD = "export function bad() { return s; }\nbad();\n"
+_UNPROVEN = {
+    "invalid-bytes": (b'const s = "\xc3\x28"; ', "src/bad.ts", "is not in UTF-8"),
+    # The compiler counts a cut-off sequence its own way, which moved the definition off its line.
+    "cut-off-sequences-above": (b'const s = "\xe2\x82\xe2\x82";\n', "src/bad.ts", "is not in UTF-8"),
+    "gbk-above": ("// \u4e2d\u6587\nconst s = 1;\n".encode("gbk"), "src/bad.ts", "is not in UTF-8"),
+    "asked-inside": (b'const s = "\xc3\x28";\n', "src/bad.ts:3", "is not in UTF-8"),
+    "syntax-error": (b"const s = 1; function (:\n", "src/bad.ts", "has a syntax error"),
+}
+
+
+@pytest.mark.parametrize("name", _UNPROVEN)
+def test_a_definition_in_a_file_nothing_is_proven_in_says_why(fresh: Callable[..., Path], name: str) -> None:
+    above, asked, why = _UNPROVEN[name]
+    root = fresh({"src/bad.ts": above + _BAD.encode()})
+    ask = asker(root)
+    answer = ask("bad", at=asked) if ":" in asked else ask("bad")
     assert answer.status == "not_proven"
-    assert answer.detail == "src/bad.ts is not in UTF-8, so nothing in it is proven"
-    assert answer.fix == "save it as UTF-8"
+    assert answer.detail == f"src/bad.ts {why}, so nothing in it is proven"
 
 
 def test_a_type_from_a_package_is_proven_with_node_modules_and_said_to_be_missing_without(

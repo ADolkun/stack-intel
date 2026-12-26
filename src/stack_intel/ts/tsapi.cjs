@@ -337,8 +337,9 @@ class Compiler {
 
   // A compiler over `files` with its program built. A failure closes the API:
   // nothing else would, and the caller never sees the compiler.
-  static async open(ts, options, frontendRoot, files) {
-    const compiler = new Compiler(ts, await ts.openApi({ cwd: frontendRoot }), options, files);
+  static async open(ts, options, apiOptions, files) {
+    const frontendRoot = apiOptions.cwd;
+    const compiler = new Compiler(ts, await ts.openApi(apiOptions), options, files);
     try {
       // Unrestricted: resolves what the program leaves unresolved. Creating it is
       // also the first request, which the file-name methods need to have been made.
@@ -555,13 +556,32 @@ function recordingFS(serverFS, record) {
   return callbacks;
 }
 
+// Host callbacks that give the compiler the text the helper and Python read
+// from a file it would hold otherwise: it counts bytes that are not UTF-8 its
+// own way, and its positions would not fit that text.
+function decodingFS(serverFS, readSource) {
+  const callbacks = Object.fromEntries(FS_CALLBACKS.map((name) => [name, serverFS.useOS]));
+  callbacks.readFile = (fileName) => {
+    const { text, rewritten } = readSource(fileName);
+    return rewritten ? text : serverFS.useOS;
+  };
+  return callbacks;
+}
+
+// The options of a compiler that reads `files` among others. The callbacks only where it would hold one of those
+// otherwise: they cost a round trip for every file the compiler reads.
+function sourceOptions(ts, cwd, files, readSource) {
+  const rewrite = ts.serverFS && files.some((file) => readSource(file).rewritten);
+  return rewrite ? { cwd, fs: decodingFS(ts.serverFS, readSource) } : { cwd };
+}
+
 // The compiler and `configReads`: every file the config reader read (the
 // tsconfig, its `extends` chain, the package.json files a package-name
 // `extends` resolves through) with the digest of what it got, and every
 // existence probe it made (the node_modules lookups of such an `extends`), so
 // the caller can tell when another read would give other options. Null when
 // the TypeScript package has no host filesystem API.
-async function openCompiler(ts, req, failures) {
+async function openCompiler(ts, req, failures, readSource) {
   // The config is read with a throwaway API: the options it yields go into the
   // one the compiler owns. Only this API records reads, so source files never
   // pay for a callback.
@@ -575,7 +595,8 @@ async function openCompiler(ts, req, failures) {
   } finally {
     await reader.close();
   }
-  const compiler = await Compiler.open(ts, options, req.frontendRoot, req.files);
+  const api = sourceOptions(ts, req.frontendRoot, req.files.map((f) => f.path), readSource);
+  const compiler = await Compiler.open(ts, options, api, req.files);
   const configReads = ts.serverFS
     ? {
         files: [...record.files].map(([file, sha256]) => ({ path: file, sha256 })),
@@ -619,8 +640,8 @@ async function withReferencedConfigs(api, configs) {
 //
 // Every referenced config is opened by name, because opening a solution file
 // (`files: []` and `references`) alone yields one project with no files.
-async function openProjects(ts, frontendRoot, configs) {
-  const api = await ts.openApi({ cwd: frontendRoot });
+async function openProjects(ts, frontendRoot, configs, files, readSource) {
+  const api = await ts.openApi(sourceOptions(ts, frontendRoot, files, readSource));
   try {
     const wanted = (await withReferencedConfigs(api, configs)).filter((file) => fs.existsSync(file));
     const snapshot = await api.createSnapshot({ openProjects: wanted });
