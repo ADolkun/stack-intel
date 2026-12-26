@@ -429,17 +429,6 @@ def _route_terms(fragments: Iterable[str]) -> set[str]:
     return out
 
 
-def _literal_terms(paths: Iterable[str]) -> set[str]:
-    """``_route_terms``, and for a path whose static segments are all short (``/v1/me``) its last one with
-    its slash, so that a doc writing the path is still opened.
-    """
-    out: set[str] = set()
-    for path in paths:
-        static = [s for s in path.split("/") if s and not s.startswith(("{", ":", "<", "["))]
-        out |= _route_terms((path,)) or {f"/{segment}" for segment in static[-1:]}
-    return out
-
-
 def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
     """The base definitions the change redeclared or removed that serve a route whose path gives no segment
     to tell it by (a parameter alone, short words, a constant): the mounted path holds what a doc writes.
@@ -453,6 +442,19 @@ def _unnamed_routes(delta: CodeDelta) -> list[Definition]:
         for d in (*before, *delta.removed)
         if _route_count(d) > len(d.routes) or any(not _route_terms((path,)) for _, path in d.routes)
     ]
+
+
+def _may_change_routes(delta: CodeDelta) -> bool:
+    """Whether a route path was removed, or the decorators of a definition changed."""
+    if delta.fragments or _unnamed_routes(delta):
+        return True
+    for file, definitions in delta.head.items():
+        before: dict[tuple[str | None, str], str] = {}
+        for definition in delta.base.get(file, ()):
+            before.setdefault(definition.key, definition.decorators)
+        if any(d.key in before and before[d.key] != d.decorators for d in definitions):
+            return True
+    return False
 
 
 def _may_declare_route(path: Path) -> bool:
@@ -589,11 +591,13 @@ class _Analysis:
         """``(identifiers, literals)`` a doc that is touched by the change would hold. A changed
         definition's name only makes a reference ``changed``; its route paths can make one ``broken``.
         """
-        words = _identifier_words(delta, () if self.broken_only else changed)
-        literals = _literal_terms(delta.fragments)
-        literals |= _literal_terms(path for _, path in self.unnamed_served(delta))
+        # A changed route can break a mention in a doc told only by a name, so open what the full report opens.
+        named = not self.broken_only or _may_change_routes(delta)
+        words = _identifier_words(delta, changed if named else ())
+        literals = _route_terms(delta.fragments)
+        literals |= _route_terms(path for _, path in self.unnamed_served(delta))
         for definition in changed:
-            literals |= _literal_terms(definition.paths)
+            literals |= _route_terms(definition.paths)
         for change in changes:
             if change.status in ("D", "R"):
                 old = change.old_path or change.path
@@ -683,15 +687,7 @@ class _Analysis:
         (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
         When none can hold, leaving the route references out of the head report lists the same impacts.
         """
-        if delta.fragments or _unnamed_routes(delta) or any(lines.get(doc) for doc in candidates):
-            return True
-        for file, definitions in delta.head.items():
-            before: dict[tuple[str | None, str], str] = {}
-            for definition in delta.base.get(file, ()):
-                before.setdefault(definition.key, definition.decorators)
-            if any(d.key in before and before[d.key] != d.decorators for d in definitions):
-                return True
-        return False
+        return any(lines.get(doc) for doc in candidates) or _may_change_routes(delta)
 
     def _captured_stale(self) -> str | None:
         """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:

@@ -2364,6 +2364,21 @@ def test_a_first_member_s_route_change_still_opens_the_docs_of_its_path(
     assert found == listed, out
 
 
+@pytest.mark.parametrize(
+    ("path", "written"),
+    [('"/"', "/"), ('"/{id}"', "/{id}"), ('"/api/me"', "/me"), ('"/a{id}"', "/a1")],
+)
+def test_a_redeclared_route_opens_a_doc_by_its_handler(repo: Path, run: Run, path: str, written: str) -> None:
+    text = "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.{}({})\ndef me():\n    return 1\n"
+    _put(repo, "backend/svc/main.py", text.format("get", path))
+    _put(repo, "docs/me.md", f"`me` serves the caller.\n\n`GET {written}` reads it.\n")
+    _commit(repo)
+    _put(repo, "backend/svc/main.py", text.format("put", path))
+    _, out, _ = run()
+    found = [line.partition("docs/me.md:")[2].split(": ")[0] for line in _lines(out) if "docs/me.md:" in line]
+    assert found == ["3"], out
+
+
 def test_an_inner_decorator_does_not_turn_a_method_change_into_a_signature_change(repo: Path, run: Run) -> None:
     text = (
         "from fastapi import FastAPI\nfrom svc.tools import retry, twice\n\napp = FastAPI()\n\n\n"

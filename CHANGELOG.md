@@ -29,7 +29,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- **A check can now fail where it passed.** The hooks, and `doc-impact --fail-on-broken`, open the docs naming a route that changed when its path holds only short segments (`/v1/me`) or comes from a constant, so they list the `broken` mentions the full report lists ([#458](https://github.com/ADolkun/stack-intel/issues/458)).
+- **A check can now fail where it passed.** When a change removes a route path or changes a decorator, the hooks and `doc-impact --fail-on-broken` open docs by the same names as the full report, so a short path (`/v1/me`), a path from a constant, or a path a doc writes without its prefix no longer hides a `broken` mention from them ([#458](https://github.com/ADolkun/stack-intel/issues/458)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
