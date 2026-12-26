@@ -2139,11 +2139,11 @@ class _Run:
 
     def _unproven_in_skill(self, doc: str, drafts: Sequence[Draft]) -> None:
         """A skill may describe another project: of its references only a link into the
-        skill's own directory can fail.
+        skill's own directory and a mapped home path this repository has or had can fail.
         """
         skill = self.config.skill_dir(doc) or ""
         for draft in drafts:
-            if draft.status not in BROKEN_STATUSES or draft.kind == "region":
+            if draft.status not in BROKEN_STATUSES or draft.kind == "region" or self.paths.mapped_here(draft):
                 continue
             if draft.kind == "link" and draft.target is not None and is_under(draft.target, skill):
                 continue
