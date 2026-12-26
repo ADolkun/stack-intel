@@ -883,6 +883,8 @@ class LinkResolver:
             missed = mark_missing(self.ctx, draft, [target], f"{target} does not exist")
             if missed.status == "missing" and path_part.startswith("~/"):
                 missed.set("missing", f"a ~/ link points outside the repository; GitHub reads this one as {target}")
+                # ``~`` ends in ``~``, so the usual ``*~`` rule of a .gitignore would excuse every such link.
+                missed.pending = ()
             linked = through_directory_link(self.ctx.repo, target, directory=path_part.endswith("/"))
             if missed.status == "missing" and linked is not None:
                 symlink, found = linked
