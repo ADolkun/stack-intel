@@ -7348,6 +7348,27 @@ def test_a_clients_own_request_never_matches_every_route_under_its_prefix(
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == reported
 
 
+def test_a_function_of_another_classic_script_is_not_the_configured_client(scan_tree: Callable[..., Scan]) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/one.js", export="api", url_arg=0, init_arg=1)
+    tree = {
+        "lib/one.js": 'async function api(path) {\n  return fetch(path);\n}\napi("/a/items");\n',
+        "lib/two.js": 'async function api(path) {\n  return fetch("/kiln/" + path);\n}\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert ("frontend/lib/two.js", "/kiln/{param:path}") in [(c["file"], render(c["urls"][0])) for c in scan.calls]
+
+
+def test_each_of_two_scripts_clients_of_one_name_keeps_its_own_send_to_itself(scan_tree: Callable[..., Scan]) -> None:
+    clients = tuple(
+        ClientSpec(kind="call", module=f"frontend/lib/{name}.js", export="api", url_arg=0, init_arg=1, base_path="")
+        for name in ("one", "two")
+    )
+    script = 'async function api(path, init) {{\n  return fetch("/v1" + path, init);\n}}\napi("/{}/items");\n'
+    tree = {f"lib/{name}.js": script.format(name) for name in ("one", "two")}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients)))
+    assert [c for c in scan.calls if c["line"] == 2] == []
+
+
 # A client's own `fetch` of its URL behind a path: what stands before its function, and the function's body.
 _OWN_URL_BEHIND_A_PATH = {
     "behind-the-environment": ("", "return fetch(`${process.env.API_URL}${path}`, init);"),
