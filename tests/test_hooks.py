@@ -22,7 +22,7 @@ import pytest
 from fixture_repo import git_init, hermetic_git
 from hook_runs import BUDGET_S, UNHURRIED
 
-from stack_intel import cli, hooks, ts_bridge
+from stack_intel import cli, hooks, repo_files, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
 
 pytestmark = pytest.mark.os_dependent
@@ -1907,3 +1907,58 @@ def test_an_edit_of_the_file_a_linked_doc_points_at_is_checked(repo: Path, event
         out = edit(repo, "docs/link.md" if event == "post-edit through the link" else "notes/real.md")
 
     assert "docs/link.md:1" in json.dumps(out), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("made", ["before the session", "in the session"])
+def test_a_link_git_does_not_track_yet_leads_to_its_target(repo: Path, made: str) -> None:
+    _put(repo, "notes/real.md", "Nothing yet.\n")
+    _commit(repo, "notes")
+
+    def link() -> None:
+        (repo / "docs/link.md").symlink_to("../notes/real.md")
+
+    if made == "before the session":
+        link()
+    start(repo)
+    if made == "in the session":
+        link()
+    _put(repo, "notes/real.md", "See [the guide](gone.md).\n")
+
+    out = edit(repo, "notes/real.md")
+
+    assert "docs/link.md:1" in json.dumps(out), out
+
+
+def test_a_start_that_could_not_list_the_repository_still_keeps_what_a_doc_may_be_read_from(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "CLAUDE.md", "@notes/real.md\n")
+    _put(repo, "notes/real.md", "Nothing yet.\n")
+    _commit(repo, "notes")
+    _put(repo, "notes/real.md", "Changed before the session.\n")
+
+    def unlisted(*args: Any, **kwargs: Any) -> Any:
+        raise repo_files.RepoFilesError(("ls-files",), "git could not list the files")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo_files, "list_repo_files", unlisted)
+        start(repo)
+    _put(repo, "notes/real.md", "See [the guide](gone.md).\n")
+
+    out = edit(repo, "notes/real.md")
+
+    assert "notes/real.md:1" in json.dumps(out), out
+
+
+def test_an_unrelated_edit_ends_early_beside_an_imported_file(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(repo, "CLAUDE.md", "@notes/real.md\n")
+    _put(repo, "notes/real.md", "Nothing yet.\n")
+    _commit(repo, "notes")
+    start(repo)
+    _put(repo, "LICENSE", "Terms.\n")
+    checked: list[str] = []
+    monkeypatch.setattr(hooks, "session_changes", lambda *args: checked.append("compared") or [])
+
+    assert edit(repo, "LICENSE") is None
+    assert not checked

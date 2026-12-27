@@ -778,12 +778,13 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
     ones past that, and the other files, which a comparison sees by name only.
     """
     from stack_intel.definition_files import is_definition_file
-    from stack_intel.doc_impact import Relevance, read_through
+    from stack_intel.doc_impact import Relevance, may_be_read, read_through
 
     relevance = Relevance(config)
     paths = sorted(paths)
-    # Files that cannot be listed are reported by the comparison itself.
-    read, _ = read_through(root, config, relevance, paths)
+    linked, unlisted = read_through(root, config, relevance, paths)
+    # Unlisted, any of them may be one a doc is read from: kept, so that a later check still compares it.
+    read = set(linked) if unlisted is None else set(filter(may_be_read, paths))
     staged: list[str] = []
     past: set[str] = set()
     other: set[str] = set()
@@ -1044,7 +1045,7 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, comman
 
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
     from stack_intel.definition_files import is_definition_file
-    from stack_intel.doc_impact import Relevance, read_through
+    from stack_intel.doc_impact import Relevance, may_be_read, read_through
     from stack_intel.terminal import printable
 
     tool_input = payload.get("tool_input")
@@ -1064,12 +1065,13 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     if rel is None:
         return None
     relevance = Relevance(config)
-    if not (
-        relevance.is_doc(rel)
-        or relevance.is_code(rel)
-        or is_definition_file(rel)
-        or read_through(session.root, config, relevance, (rel,))[0]
-    ):
+    # An edit through a link changes the file it points at.
+    written = {rel, _relative(session.root, session.root, os.path.realpath(session.root / rel)) or rel}
+    checked = relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)
+    if not checked:
+        read, unlisted = read_through(session.root, config, relevance, written)
+        checked = not written.isdisjoint(read) or (unlisted is not None and any(map(may_be_read, written)))
+    if not checked:
         if session.read_start() is None:
             session.never_started()
             session.record_start(config, replace=False)
@@ -1082,8 +1084,6 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         return None
     with view(session):
         changes = session_changes(session, config, start)
-        # An edit through a link changes the file it points at.
-        written = {rel, _relative(session.root, session.root, os.path.realpath(session.root / rel)) or rel}
         edited = [change for change in changes if written.intersection(change.paths)]
         if not edited:
             return None

@@ -3889,3 +3889,88 @@ def test_an_edit_of_an_imported_file_is_an_edit_of_a_doc(
     _put(repo, "notes/real.md", "See [the guide](gone.md).\n")
     lines = _lines(run()[1])
     assert any(line.startswith("notes/real.md:1: broken: ") for line in lines) is reported, lines
+
+
+_STALE = "intro one\ntwo three\nfour five\nSee [x](gone.md) here.\nsix seven\neight nine\n"
+
+
+def _moved_import(repo: Path) -> None:
+    _git(repo, "mv", "notes/a.md", "notes/b.md")
+    _put(repo, "CLAUDE.md", "@notes/b.md\n")
+    _put(repo, "notes/b.md", _STALE.replace("here.", "right here."))
+
+
+def _split_import(repo: Path) -> None:
+    (repo / "notes/a.md").unlink()
+    _put(repo, "CLAUDE.md", "@notes/b.md\n")
+    _put(repo, "notes/b.md", "Another file.\nSee [x](gone.md) here.\n")
+
+
+def _moved_link_target(repo: Path) -> None:
+    _git(repo, "mv", "notes/a.md", "notes/b.md")
+    (repo / "docs/link.md").unlink()
+    (repo / "docs/link.md").symlink_to("../notes/b.md")
+    _put(repo, "notes/b.md", _STALE.replace("here.", "right here."))
+
+
+@pytest.mark.parametrize(
+    ("linked", "change"),
+    [
+        pytest.param(False, _moved_import, id="an imported file renamed"),
+        pytest.param(False, _split_import, id="an imported file split"),
+        pytest.param(True, _moved_link_target, id="a link target renamed", marks=pytest.mark.os_dependent),
+    ],
+)
+def test_a_failure_older_than_the_move_of_a_read_file_is_not_new(
+    repo: Path, run: Run, *, linked: bool, change: Callable[[Path], None]
+) -> None:
+    _put(repo, "notes/a.md", _STALE)
+    if linked:
+        (repo / "docs/link.md").symlink_to("../notes/a.md")
+    else:
+        _put(repo, "CLAUDE.md", "@notes/a.md\n")
+    _commit(repo)
+    change(repo)
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert not any(": broken: " in line for line in lines), lines
+
+
+def test_a_failing_line_from_a_file_no_doc_read_is_new_in_an_imported_one(repo: Path, run: Run) -> None:
+    _put(repo, "notes/a.md", _STALE)
+    _commit(repo)
+    _split_import(repo)
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert any(line.startswith("notes/b.md:2: broken: ") for line in lines), lines
+
+
+def test_moving_an_imported_file_breaks_its_relative_link(repo: Path, run: Run) -> None:
+    _put(repo, "notes/a.md", "intro one\ntwo three\nfour five\nSee [the guide](sib.md).\n")
+    _put(repo, "notes/sib.md", "A guide.\n")
+    _put(repo, "CLAUDE.md", "@notes/a.md\n")
+    _commit(repo)
+    (repo / "other").mkdir()
+    _git(repo, "mv", "notes/a.md", "other/a.md")
+    _put(repo, "CLAUDE.md", "@other/a.md\n")
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert any(line.startswith("other/a.md:4: broken: ") for line in lines), lines
+
+
+def test_a_heading_removed_from_an_imported_file_breaks_a_link_to_it(repo: Path, run: Run) -> None:
+    _put(repo, "notes/a.md", "# Setup\n\nText.\n")
+    _put(repo, "CLAUDE.md", "@notes/a.md\n")
+    _put(repo, "docs/api.md", "See [setup](../notes/a.md#setup).\n")
+    _commit(repo)
+    _put(repo, "notes/a.md", "# Install\n\nText.\n")
+
+    lines = _lines(run()[1])
+
+    assert any(line.startswith("docs/api.md:1: broken: ") for line in lines), lines
