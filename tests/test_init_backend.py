@@ -331,6 +331,16 @@ def test_of_two_apps_the_one_a_command_or_a_readme_starts_is_proposed(
     assert any("billing" in line for line in row.comment), row.comment
 
 
+def test_where_every_app_is_an_example_the_one_the_readme_starts_is_proposed(isolated: Path) -> None:
+    files = {
+        "examples/kiosk/src/kiosk/__init__.py": "",
+        "examples/kiosk/src/kiosk/main.py": SERVED_APP,
+        "examples/kiosk/src/kiosk/helpdesk.py": SERVED_APP,
+        "README.md": "Run `uvicorn kiosk.main:app --app-dir examples/kiosk/src`.\n",
+    }
+    assert proven(scratch_repo(isolated / "repo", files)) == config("examples/kiosk/src", "kiosk.main:app", "kiosk")
+
+
 SHOWN_IN_PYTHON = 'FROM python\nCOPY . .\nCMD ["python", "main.py"]\n'
 UVICORN_HERE = 'FROM python\nCOPY . .\nCMD ["uvicorn", "{}"]\n'
 # Each names an app init must not take for the repository's backend.

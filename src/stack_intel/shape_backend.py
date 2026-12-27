@@ -1309,10 +1309,10 @@ def _started(
     registrations: Sequence[_Registration],
 ) -> tuple[_Reading, str] | None:
     """Of several apps, the one the repository starts, with where: by a server command, else by a README naming
-    the only module of its name. Examples and demos are never it, and only what speaks for them is passed
-    over. None where anything else speaks for another app, or the frontend's calls favour one.
+    the only module of its name. Examples and demos are it only where every app is one, and only what speaks
+    for them is passed over. None where anything else speaks for another app, or the frontend's calls favour one.
     """
-    real = [r for r in apps if _not_the_backend(survey, r.file) is None]
+    real = [r for r in apps if _not_the_backend(survey, r.file) is None] or list(apps)
     refs = _run_refs(survey)
     started = [(r, ref) for r in real for ref in _starting(files, r, refs)]
     by_readme = not started
