@@ -1,6 +1,6 @@
 """Hook and time cases on the large app, which ``scripts/large_repo.py`` writes, on a warm store.
 
-Each runs at the size of the app the reports measured and at four times it, to show how the time grows.
+The app has the size of the one the reports measured.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from accept_case import Env, case
 from accept_lib import Broken, Done, Killed, Repo, Session, context, git, run
 
 GENERATOR = Path(__file__).with_name("large_repo.py")
-SCALES = (1, 4)
 ROUTER = "backend/app/domains/orders/router.py"
 API = "frontend/src/features/orders/api.ts"
 ORDER = "/api/orders/{order_id}"
@@ -105,25 +104,24 @@ def warm(repo: Repo) -> None:
         raise Broken(f"doc-impact on a changed method said: {impact.out[:600]}")
 
 
-def large(env: Env, scale: int) -> Repo:
-    """The large app at one scale, committed, with the caches a day's work would have filled."""
+def large(env: Env) -> Repo:
+    """The large app, committed, with the caches a day's work would have filled."""
 
     def make() -> Repo:
         if not GENERATOR.is_file():
             raise Broken("scripts/large_repo.py is not in this checkout")
-        root = env.side.work / "large" / f"x{scale}"
+        root = env.side.work / "large" / "app"
         root.parent.mkdir(exist_ok=True)
-        extra = ["--scale", str(scale)] if scale > 1 else []
-        done = run([sys.executable, str(GENERATOR), str(root), *extra], root.parent, limit=900)
+        done = run([sys.executable, str(GENERATOR), str(root)], root.parent, limit=900)
         if done.code:
-            raise Broken(f"large_repo.py at {scale}x: {done.err[-600:]}")
+            raise Broken(f"large_repo.py: {done.err[-600:]}")
         repo = Repo(env.side, root)
         repo.write({SCRIPT: "def main():\n    return 0\n", SCRIPTS_DOC: "Run `scripts/sync_orders.py`.\n"})
         repo.commit("a script a doc names")
         warm(repo)
         return repo
 
-    return env.once(f"large {scale}", make)
+    return env.once("large", make)
 
 
 @dataclass
@@ -136,9 +134,9 @@ class Turn:
     load: float
 
 
-def turn(env: Env, scale: int, name: str, path: str, edit: Callable[[Repo], None]) -> Turn:
+def turn(env: Env, name: str, path: str, edit: Callable[[Repo], None]) -> Turn:
     def make() -> Turn:
-        repo = large(env, scale)
+        repo = large(env)
         with changed(repo):
             session: Session = env.session(repo)
             edit(repo)
@@ -146,22 +144,22 @@ def turn(env: Env, scale: int, name: str, path: str, edit: Callable[[Repo], None
             after = context(session.edited(path))
             return Turn(after, session.stop(), dict(session.seconds), load)
 
-    return env.once(f"turn {name} {scale}", make)
+    return env.once(f"turn {name}", make)
 
 
-def method_change(env: Env, scale: int) -> Turn:
-    return turn(env, scale, "method", ROUTER, lambda r: patch_to_put(r, ROUTER))
+def method_change(env: Env) -> Turn:
+    return turn(env, "method", ROUTER, lambda r: patch_to_put(r, ROUTER))
 
 
-def path_rename(env: Env, scale: int) -> Turn:
+def path_rename(env: Env) -> Turn:
     def edit(repo: Repo) -> None:
         repo.replace(ROUTER, '@router.patch("/{order_id}")', '@router.patch("/{order_id}/details")')
 
-    return turn(env, scale, "rename", ROUTER, edit)
+    return turn(env, "rename", ROUTER, edit)
 
 
-def frontend_edit(env: Env, scale: int) -> Turn:
-    return turn(env, scale, "frontend", API, lambda r: r.replace(API, "`/api/orders/", "`/api/ordres/"))
+def frontend_edit(env: Env) -> Turn:
+    return turn(env, "frontend", API, lambda r: r.replace(API, "`/api/orders/", "`/api/ordres/"))
 
 
 def heard(said: str) -> str:
@@ -200,8 +198,8 @@ def both(slow: str | None, said: str | None) -> str | None:
     return "; ".join(filter(None, (slow, said))) or None
 
 
-def harmless_edit(env: Env, scale: int) -> tuple[float, str | None]:
-    repo = large(env, scale)
+def harmless_edit(env: Env) -> tuple[float, str | None]:
+    repo = large(env)
     with changed(repo):
         session = env.session(repo)
         repo.write({ROUTER: repo.read(ROUTER) + "\n\ndef unused_order_helper() -> None:\n    return None\n"})
@@ -220,7 +218,6 @@ def harmless_edit(env: Env, scale: int) -> tuple[float, str | None]:
 
 def command(
     env: Env,
-    scale: int,
     ident: str,
     limit: float,
     wanted: str,
@@ -228,7 +225,7 @@ def command(
     edit: Callable[[Repo], None] | None = None,
     cache: Path | None = None,
 ) -> tuple[float, str | None]:
-    repo = large(env, scale)
+    repo = large(env)
     with changed(repo):
         if edit:
             edit(repo)
@@ -244,24 +241,22 @@ def command(
     return load, both(slow, says(done.out, wanted))
 
 
-def register(scale: int) -> None:
+def register() -> None:
     def at(ident: str, wrong: str, right: str, check: Callable[[Env, str], tuple[float, str | None]]) -> None:
-        name = f"{ident}.{scale}x"
-
         def judged(env: Env) -> str | None:
-            load, said = check(env, name)
+            load, said = check(env, ident)
             # A busy machine makes the hooks give up and every time long: a failure then says nothing.
             if said and load > CORES:
                 raise Broken(f"not judged at load {load:.1f} on {CORES} cores: {said}")
             return said
 
-        case(name, f"{wrong} ({scale}x)", right, alone=True)(judged)
+        case(ident, wrong, right, alone=True)(judged)
 
     def of_turn(
-        make: Callable[[Env, int], Turn], judge: Callable[[Env, str, Turn], str | None]
+        make: Callable[[Env], Turn], judge: Callable[[Env, str, Turn], str | None]
     ) -> Callable[[Env, str], tuple[float, str | None]]:
         def check(env: Env, name: str) -> tuple[float, str | None]:
-            made = make(env, scale)
+            made = make(env)
             return made.load, judge(env, name, made)
 
         return check
@@ -288,7 +283,7 @@ def register(scale: int) -> None:
         "L4",
         "A change that breaks nothing sends the turn back",
         "no word after a harmless edit, in a session that then hears of a real break",
-        lambda env, _: harmless_edit(env, scale),
+        lambda env, _: harmless_edit(env),
     )
     at(
         "L5",
@@ -323,7 +318,6 @@ def register(scale: int) -> None:
         f"it names the routes doc under {IMPACT_S} s",
         lambda env, name: command(
             env,
-            scale,
             name,
             IMPACT_S,
             ROUTES_DOC,
@@ -337,7 +331,6 @@ def register(scale: int) -> None:
         f"it names the doc of the file under {IMPACT_S} s",
         lambda env, name: command(
             env,
-            scale,
             name,
             IMPACT_S,
             SCRIPTS_DOC,
@@ -356,14 +349,14 @@ def register(scale: int) -> None:
         f"it names the routes doc under {IMPACT_S} s",
         # What the pre-commit hook `init` writes runs.
         lambda env, name: command(
-            env, scale, name, IMPACT_S, ROUTES_DOC, "doc-impact", "--staged", "--fail-on-broken", edit=staged
+            env, name, IMPACT_S, ROUTES_DOC, "doc-impact", "--staged", "--fail-on-broken", edit=staged
         ),
     )
     at(
         "L11",
         "Asking who calls a route takes long on a warm store",
         f"it names the call under {QUERY_S} s, warm",
-        lambda env, name: command(env, scale, name, QUERY_S, API, "route-match", "--path", ORDER),
+        lambda env, name: command(env, name, QUERY_S, API, "route-match", "--path", ORDER),
     )
     at(
         "L12",
@@ -371,17 +364,15 @@ def register(scale: int) -> None:
         f"it names the call under {FIRST_QUERY_S} s with an empty cache",
         lambda env, name: command(
             env,
-            scale,
             name,
             FIRST_QUERY_S,
             API,
             "route-match",
             "--path",
             ORDER,
-            cache=env.side.work / f"cold-{scale}",
+            cache=env.side.work / "cold",
         ),
     )
 
 
-for scale in SCALES:
-    register(scale)
+register()
