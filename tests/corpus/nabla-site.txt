@@ -98,7 +98,7 @@ docs/zero-trust-kubernetes-security.md:40 symbol missing NetworkPolicy symbol no
 
 [docs diagnostics: 0]
 
-[docs references: 26]
+[docs references: 27]
 agent files files 118
 agent files findings 4
 agent files references 1123
@@ -120,8 +120,9 @@ path unresolved 17
 route not_checked 175
 route skipped 132
 rule_docs []
+symbol historical 18
 symbol missing 6
 symbol not_checked 4
 symbol ok 1167
 symbol skipped 12
-symbol unresolved 295
+symbol unresolved 277

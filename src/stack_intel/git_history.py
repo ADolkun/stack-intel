@@ -92,6 +92,10 @@ def no_environment() -> Generator[None]:
         _OVERRIDES.update(previous)
 
 
+class GitError(RuntimeError):
+    """git failed where its silence would read as "nothing there"."""
+
+
 def git_bytes(
     repo_root: Path,
     *args: str,
@@ -2001,7 +2005,7 @@ def changed_lines(
     head side), by path, in one git call; an untracked file is written whole unless it
     is a move (see ``_pair_moves``), which wrote only what differs from its old content,
     and a pure deletion or a rename with no edit writes none. A path git cannot
-    diff is absent.
+    diff is absent; ``GitError`` where the diff itself fails.
     """
     listed = list(changes)
     tracked = [change for change in listed if change.status != "D" and not change.untracked]
@@ -2032,7 +2036,7 @@ def changed_lines(
     argv += ["--", *dict.fromkeys(path for change in tracked for path in change.paths)]
     code, text = git(repo_root, *argv, budget=budget)
     if code != 0:
-        return out
+        raise GitError("git could not say which lines changed")
     ranges: dict[str, list[range]] = {}
     current: str | None = None
     for line in text.splitlines():
