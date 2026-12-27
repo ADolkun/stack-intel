@@ -1286,8 +1286,8 @@ def test_session_start_runs_the_hook_from_the_cache_and_refreshes_on_every_start
     out = sh(lines["SessionStart"], tmp_path, fake_uvx)
     ran = WARMTH[warmth]
     assert (out.returncode, out.stdout) == (0, f"ran locked 1.0.1: {OFFLINE} hook session-start\n" if ran else "")
-    hook = [f"{OFFLINE} hook session-start"] if ran else []
-    assert calls(tmp_path, len(hook) + 2) == [*hook, LEARN, PROBE]
+    hook = f"{OFFLINE} hook session-start"
+    assert calls(tmp_path, 3) == ([hook, LEARN, PROBE] if ran else [LEARN, PROBE, hook])
 
 
 def test_the_subagent_hook_prints_the_card(lines: dict[str, str], tmp_path: Path) -> None:

@@ -11,7 +11,8 @@ the latest release online. ``init`` writes a launcher only when it can stand beh
   first edit).
 
 The line builders give each caller's behaviour when uv is missing, or when the release to run is neither
-recorded and in uv's cache nor fetchable: hooks stay silent, git hooks pass with a note, the MCP server exits
+recorded and in uv's cache nor fetchable: the agent's Stop says that it did not check and the other hooks stay
+silent, git hooks pass with a note, the MCP server exits
 with one, CI fails. None of them then runs a release it merely finds in uv's cache, which may be older. When the newest
 release's locked set cannot be installed (a yanked pin, a pin with no wheel for the Python, or the user's own
 ``UV_CONSTRAINT``), every line runs that release unlocked, with a note. ``.stack-intel/init.toml`` records the release
@@ -339,20 +340,35 @@ class Launcher:
 
     def hook(self, args: str) -> str:
         """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first record;
-        it never goes online.
+        it never goes online. A Stop that fails says so, whatever stopped it: silence there would read as a
+        session checked and clean.
         """
+        failed = (
+            ' || printf \'{"systemMessage":"stack-intel %s could not run, so what changed since the last check '
+            'was not checked"}\\n\' "$_si_v"'
+        )
         return (
-            f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {args}; '
-            "exit 0"
+            f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {args}'
+            f"{failed if args == 'hook stop' else ''}; exit 0"
         )
 
     def session_start(self, args: str) -> str:
-        """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, also before the first record,
-        so the session's later hooks and the next session run the latest release.
+        """The SessionStart hook: as ``hook``, then ``FETCH`` detached on every start, also before the first
+        record, so the session's later hooks and the next session run the latest release. When none could run
+        the start, it is taken after the fetch, as a late one: the session may have changed files by then.
         """
+        payload = "printf '%s\\n' \"$_si_in\""
+        # Appended: a JSON object's last key of one name is the one read.
+        late = 'sed \'$s/}[[:space:]]*$/,"source":"resume"}/\''
+        said = (
+            '[ -z "$_si_v" ] || echo "stack-intel $_si_v could not run; the start of this session, where not yet '
+            'recorded, is taken once a release has been fetched"'
+        )
+        retry = f'[ -z "$_si_late" ] || {{ {self.pick} && {payload} | {late} | "$@" {args}; }}'
         return (
-            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} && {{ {_NOTE}; "
-            f'"$@" {args}; }}; {self.refresh}; exit 0'
+            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; _si_in=$(cat); _si_late=; "
+            f'{self.pick} && {{ {_NOTE}; {payload} | "$@" {args}; }} || {{ _si_late=1; {said}; }}; '
+            f"({{ {self.fetch}; {retry}; }} </dev/null >/dev/null 2>&1 &); exit 0"
         )
 
     def mcp(self, args: str = "mcp") -> list[str]:
