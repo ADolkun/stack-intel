@@ -408,6 +408,7 @@ No absolute path is in the key or in the value: the same bytes at two paths, in 
 | Kept | Reader |
 | --- | --- |
 | Identifier words of every tracked file | Python tokens and `ast`, or the text scan |
+| Those words again by group of files, for files that are not Python, Rust or Go, under the group's file stamps: a docs check of a large repository then reads none of the files that are as they were | the same |
 | Python definitions and imports of each file | `ast` |
 | Each doc's Markdown facts | markdown-it-py |
 | JSX elements and declarations of each frontend file | the TypeScript helper's `facts` mode, only with the pinned TypeScript of the cache install |

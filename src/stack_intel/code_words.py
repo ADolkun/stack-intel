@@ -795,6 +795,8 @@ def top_level(tree: ast.Module) -> TopLevel:
 PYTHON_WORDS = Fact("code_words.python_words", CodeWords)
 PLAIN_WORDS = Fact("code_words.plain_words", CodeWords)
 C_WORDS = Fact("code_words.c_words", CodeWords)
+# The words of a group of files that are not Python, Rust or Go (``doc_refs.DocIndex.word_groups``).
+GROUP_WORDS = Fact("code_words.group_words", CodeWords)
 # Rust and Go keep words and definitions in one row, read by one pass of the lexer.
 RUST_READ = Fact("code_words.native_read.rust", NativeRead)
 GO_READ = Fact("code_words.native_read.go", NativeRead)

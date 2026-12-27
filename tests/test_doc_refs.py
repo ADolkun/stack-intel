@@ -10,7 +10,8 @@ import posixpath
 import subprocess
 import textwrap
 import time
-from collections.abc import Iterable, Mapping, Sequence
+import zlib
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from doc_config import FAKE_ROOT, LAYOUT, config_text, doc_config
 from fake_repo_files import FakeRepoFiles
 from fixture_repo import hermetic_git
 
-from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, problems
+from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, fact_store, problems
 from stack_intel.code_paths import FileStamp
 from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
@@ -4241,6 +4242,69 @@ def test_racy_entries_are_checked_by_content(tmp_path: Path) -> None:
     now[0] = stamp.changed_ns + code_paths.RACY_WINDOW_NS + 1
     assert index._still_valid(entry, path, stamp)
     assert (entry.racy, entry.digest) == (False, None)
+
+
+class _Grouped:
+    """A repository whose words are read through a fact store, with the code files each report read."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        files = {**BASE_FILES, "src/Widget.cs": "class GrommetSpinner {}", "src/other.ts": "const flangeCount = 1;"}
+        self.repo = make_repo(tmp_path / "repo", {**files, "docs/a.md": "`GrommetSpinner` `flangeCount`\n"})
+        self.store = fact_store.FactStore(tmp_path / "facts.sqlite")
+        self.read: list[str] = []
+        self.failing: set[str] = set()
+        real = doc_refs.read_bytes_with_digest
+
+        def read(path: Path, rel: str, **kw: Any) -> Any:
+            self.read.append(rel)
+            if rel in self.failing:
+                denied = PermissionError("denied")
+                return (
+                    None,
+                    None,
+                    problems.diagnostic("read_failed", stage="docs", step="read file", file=rel, exc=denied),
+                )
+            return real(path, rel, **kw)
+
+        monkeypatch.setattr(doc_refs, "read_bytes_with_digest", read)
+
+    def statuses(self, clock: Callable[[], int] = lambda: 2**62) -> list[str]:
+        self.read.clear()
+        index = DocIndex(self.repo.repo_root, clock=clock, store=self.store)
+        report = index.report(self.repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+        return [r.status for r in refs(report, "docs/a.md", kind="symbol")]
+
+
+def test_unchanged_files_are_not_read_for_their_words_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    groups = {rel: zlib.crc32(rel.encode()) % doc_refs._WORD_GROUPS for rel in ("src/Widget.cs", "src/other.ts")}
+    assert len(set(groups.values())) == 2
+    assert grouped.statuses() == ["ok", "ok"]
+
+    assert grouped.statuses() == ["ok", "ok"]
+    assert not {*grouped.read} & {*groups}
+
+    (grouped.repo.repo_root / "src/Widget.cs").write_text("class Renamed {}", encoding="utf-8")
+    assert grouped.statuses() == ["missing", "ok"]
+    assert "src/other.ts" not in grouped.read
+
+
+def test_words_are_not_kept_without_a_file_that_could_not_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    grouped.failing.add("src/Widget.cs")
+    assert grouped.statuses() == ["missing", "ok"]
+    grouped.failing.clear()
+
+    assert grouped.statuses() == ["ok", "ok"]
+
+
+def test_the_words_of_a_file_written_just_now_are_not_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    for _ in range(2):
+        assert grouped.statuses(time.time_ns) == ["ok", "ok"]
+        assert "src/Widget.cs" in grouped.read
 
 
 def test_symbol_rows_accept_index_pairs() -> None:
