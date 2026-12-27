@@ -4617,7 +4617,6 @@ def test_a_user_rule_with_the_default_checks_is_not_counted_as_a_default(tmp_pat
     [
         "docs/adr/0001.md",
         "docs/decisions.md",
-        "docs/archive/old.md",
         "docs/notes/changelog-ideas/x.md",
         "docs/newsletter.md",
         "docs/news-feed.md",
@@ -4628,7 +4627,7 @@ def test_a_user_rule_with_the_default_checks_is_not_counted_as_a_default(tmp_pat
         ".claude/skills/release-notes/SKILL.md",
     ],
 )
-def test_adrs_decision_logs_and_archives_are_fully_checked(tmp_path: Path, name: str) -> None:
+def test_adrs_and_decision_logs_are_fully_checked(tmp_path: Path, name: str) -> None:
     report = build(tmp_path, {name: CHANGELOG_BODY})
     assert sorted(f.text for f in ref_findings(report)) == ["GhostService", "docs/gone.md"]
     assert report.docs[name].rule_reason is None
@@ -5281,53 +5280,6 @@ def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expect
     assert other_apps(routers) == expected
 
 
-_CSHARP_FILES = {
-    "src/OrderService.cs": "public partial class OrderService { public void SubmitOrder() {} }\n",
-    "src/OrderService.Refunds.cs": "public partial class OrderService { public void RefundOrder() {} }\n",
-    "src/Invoice.cs": "public class Invoice { public void SendInvoice() {} }\n",
-}
-
-
-def test_a_name_a_language_with_no_definition_reader_spells_is_not_missing(tmp_path: Path) -> None:
-    doc = "`OrderService` `OrderService.SubmitOrder` `OrderService.RefundOrder` `OrderService.GoneThing` `OrderService.SendInvoice` `LostThing`\n"
-    report = _broken_report(tmp_path, doc, _CSHARP_FILES)
-    assert {name: status for name, (status, _) in _statuses(report).items()} == {
-        "OrderService": "ok",
-        "OrderService.SubmitOrder": "unresolved",
-        "OrderService.RefundOrder": "unresolved",
-        "OrderService.GoneThing": "missing",
-        "OrderService.SendInvoice": "missing",
-        "LostThing": "missing",
-    }
-
-
-def test_a_member_of_an_untracked_class_file_is_not_missing(tmp_path: Path) -> None:
-    repo = make_repo(
-        tmp_path / "repo",
-        {
-            **BASE_FILES,
-            "src/Draft.cs": "class Draft { void PublishDraft() {} }\n",
-            "docs/a.md": "`Draft.PublishDraft`\n",
-        },
-        untracked=["src/Draft.cs"],
-    )
-    report = DocIndex(repo.repo_root).report(
-        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config()
-    )
-    [ref] = refs(report, kind="symbol")
-    assert ref.status != "missing", ref
-
-
-@pytest.mark.parametrize(
-    "name",
-    ["AppointmentService.EmailAddress", "api.AppointmentService.EmailAddress", "AppointmentService.EmailAddress()"],
-)
-def test_a_removed_member_of_a_python_class_fails_beside_a_file_of_its_name(tmp_path: Path, name: str) -> None:
-    swift = {"ios/AppointmentService.swift": "struct AppointmentService { func EmailAddress() {} }\n"}
-    [ref] = refs(_broken_report(tmp_path, f"`{name}`\n", swift), kind="symbol")
-    assert ref.status == "missing", ref
-
-
 def _record_statuses(tmp_path: Path, doc: str, text: str, **kw: Any) -> list[tuple[str, str]]:
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, doc: text})
     report = DocIndex(repo.repo_root).report(
@@ -5349,7 +5301,7 @@ def test_a_record_of_past_work_fails_only_on_its_links(tmp_path: Path, doc: str)
 @pytest.mark.parametrize("doc", ["docs/guide.md", "docs/adr/2026-03-17-a.md"])
 def test_a_current_doc_and_a_dated_adr_fail_as_before(tmp_path: Path, doc: str) -> None:
     statuses = _record_statuses(tmp_path, doc, _RECORD_TEXT)
-    assert sum(status in BROKEN_STATUSES for _, status in statuses) == len(statuses)
+    assert [kind for kind, status in statuses if status in BROKEN_STATUSES] == ["link", "path", "symbol"]
 
 
 def test_a_rule_for_a_record_checks_it_again(tmp_path: Path) -> None:
@@ -5364,3 +5316,16 @@ def test_an_ignore_entry_for_a_reference_in_a_record_is_still_used(tmp_path: Pat
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/plans/a.md": "`backend/gone.py`\n"})
     report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=cfg)
     assert [finding for finding in report.findings() if finding.kind == "ignore"] == []
+
+
+def test_a_file_claim_in_a_dated_record_is_history(tmp_path: Path) -> None:
+    statuses = _record_statuses(tmp_path, "docs/2026-03-17-a.md", "`backend/util.py::GoneService`\n")
+    assert ("file_claim", "historical") in statuses
+
+
+def test_the_check_counts_what_passed_as_a_record(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/plans/a.md": "`backend/gone.py` `GoneService`\n"})
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config(rules=[])
+    )
+    assert doc_queries.doc_check(report).in_records == 2

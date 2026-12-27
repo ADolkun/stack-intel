@@ -497,7 +497,6 @@ class _Check:
     scratch: str = ""
     missing: tuple[Item, ...] = ()
     unread: tuple[str, ...] = ()
-    # A dry run in a repository with no config yet.
 
 
 def _first_check(root: Path, file: ConfigFile) -> doc_check.Checked | doc_check.CannotRun:

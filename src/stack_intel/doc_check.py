@@ -127,7 +127,10 @@ _UNCHECKED_LABELS = {
         "skipped by design (external links, placeholders, examples, commands for another directory or project)",
     )
     * 2,
-    "historical": ("in history or proposal text (changelogs, superseded ADRs, options an ADR considered)",) * 2,
+    "historical": (
+        "in history or proposal text (changelogs, records of past work, superseded ADRs, options an ADR considered)",
+    )
+    * 2,
     "ignored": ("ignored by config",) * 2,
     "ok": ("name found in the code", "names found in the code"),
 }
@@ -164,6 +167,7 @@ def summary(result: doc_queries.DocCheck) -> str:
     if result.unread_routes:
         state += f"; {_count(result.unread_routes, 'route reference')} NOT CHECKED"
     defaults = f"; {_count(result.default_rule_docs, 'doc')} under default rules" if result.default_rule_docs else ""
+    defaults += f"; {result.in_records} passed as records of past work" if result.in_records else ""
     defaults += f"; {_count(len(result.notes), 'note')}" if result.notes else ""
     if not result.docs_configured:
         files = _count(covered.files, "agent file")

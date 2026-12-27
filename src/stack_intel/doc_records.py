@@ -1,5 +1,5 @@
-"""Which docs record past work or copy another site. Such a doc is right to name what was never built or lives
-elsewhere, so its symbols, paths, routes and commands are history; its links are checked like any other.
+"""Which docs record past work. Such a doc is right to name what was never built or is gone, so its symbols,
+paths, routes, commands and file claims are history; its links are checked like any other.
 """
 
 from __future__ import annotations
@@ -7,65 +7,61 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Collection
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES
+from stack_intel.doc_rules import is_instruction_file
 
 RECORD = "a record of past work"
-COPY = "a copy of another site"
-_HEAD_LINES = 5
 _RECORD_DIRS = frozenset({"archive", "archived", "plan", "plans"})
 _DATED_NAME = re.compile(r"(19|20)\d\d-(0[1-9]|1[0-2])-[0-3]\d")
-_AGENT_NAMES = frozenset(
-    {"AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md", "SKILL.md", "copilot-instructions.md"}
-)
+# Read by one tool each, so no instruction file of the built-in rules.
+_OTHER_AGENT_NAMES = frozenset({"gemini.md", "claude.local.md"})
 _CODE_SUFFIXES = (
     *PY_SUFFIXES,
     *TS_SUFFIXES,
     *".c .cc .cpp .cs .go .h .hpp .java .kt .php .rb .rs .scala .sh .swift".split(),
+    *".astro .dart .ex .exs .lua .proto .ps1 .sql .svelte .tf .vue".split(),
 )
-_SOURCE_LINE = re.compile(r"(>\s*)?(\*\*)?Source(\*\*)?\s*:(\*\*)?\s*<?https?://")
 
 
 class Records:
     """``files`` are the paths git shows; ``agents`` the files read as agent instructions."""
 
-    def __init__(self, repo_root: Path, files: Collection[str], agents: Collection[str]) -> None:
-        self.repo_root = repo_root
+    def __init__(self, files: Collection[str], agents: Collection[str]) -> None:
         self.files = files
         self.agents = agents
-        self._copies: dict[str, bool] = {}
 
     @functools.cached_property
     def _product_folders(self) -> frozenset[PurePosixPath]:
-        """Folders of the record names that are no record: code below makes one a part of the product, and a
-        ``SKILL.md`` in it makes it a skill.
-        """
+        """Folders of the record names that are no record: code below one makes it a part of the product."""
+        marks = tuple(f"/{name}/" for name in _RECORD_DIRS)
         found: set[PurePosixPath] = set()
         for rel in self.files:
-            path = PurePosixPath(rel)
-            if rel.endswith(_CODE_SUFFIXES):
-                found.update(path.parents)
-            elif path.name == "SKILL.md":
-                found.add(path.parent)
+            lowered = f"/{rel.lower()}"
+            if any(mark in lowered for mark in marks) and (
+                rel.endswith(_CODE_SUFFIXES) or PurePosixPath(rel).name.startswith("Dockerfile")
+            ):
+                found.update(PurePosixPath(rel).parents)
         return frozenset(found)
 
-    def reason(self, doc: str) -> str | None:
-        """Why ``doc`` is a record or a copy; None for a current doc and every agent file."""
-        path = PurePosixPath(doc)
-        if doc in self.agents or path.name in _AGENT_NAMES or any(part.startswith(".") for part in path.parts[:-1]):
-            return None
-        if any(
-            folder.name.lower() in _RECORD_DIRS and folder not in self._product_folders for folder in path.parents
-        ) or _DATED_NAME.match(path.name):
-            return RECORD
-        if doc not in self._copies:
-            self._copies[doc] = self._copied(doc)
-        return COPY if self._copies[doc] else None
+    @functools.cached_property
+    def _skill_folders(self) -> frozenset[PurePosixPath]:
+        return frozenset(PurePosixPath(rel).parent for rel in self.files if rel.endswith("/SKILL.md"))
 
-    def _copied(self, doc: str) -> bool:
-        try:
-            with (self.repo_root / doc).open(encoding="utf-8", errors="replace") as file:
-                return any(_SOURCE_LINE.match(file.readline(500)) for _ in range(_HEAD_LINES))
-        except OSError:
-            return False
+    def reason(self, doc: str) -> str | None:
+        """Why ``doc`` is a record; None for a current doc, every agent file and every file of a skill."""
+        path = PurePosixPath(doc)
+        if (
+            doc in self.agents
+            or is_instruction_file(doc)
+            or path.name.lower() in _OTHER_AGENT_NAMES
+            or any(part.startswith(".") for part in path.parts[:-1])
+        ):
+            return None
+        record = _DATED_NAME.match(path.name) is not None or any(
+            folder.name.lower() in _RECORD_DIRS and folder not in self._product_folders for folder in path.parents
+        )
+        if not record or any(folder in self._skill_folders for folder in path.parents):
+            return None
+        return RECORD

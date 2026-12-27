@@ -415,6 +415,8 @@ def check_lines(
         lines += _notes_lines(limitations, scratch)
         if result.default_rule_docs:
             lines.append(f"  {plural(result.default_rule_docs, 'doc')} under default rules")
+        if result.in_records:
+            lines.append(f"  {plural(result.in_records, 'reference')} passed as records of past work")
     return ["", *lines]
 
 

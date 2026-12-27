@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
 from stack_intel import doc_rules
 from stack_intel.code_paths import is_under
+from stack_intel.doc_records import RECORD
 from stack_intel.problems import limitation
 from stack_intel.queries import DOC_ROUTE_KINDS, DOCS, AnswerScope, Page, Relevance, page, problem_dicts, relevance_of
 from stack_intel.result_types import ProblemDict
@@ -87,6 +88,8 @@ class DocCheck:
     home_outside: int = 0
     unread_routes: int = 0
     unread_reasons: tuple[str, ...] = ()
+    # References that fail or resolve nowhere and pass because their doc is a record of past work.
+    in_records: int = 0
 
     @property
     def default_rule_docs(self) -> int:
@@ -212,6 +215,7 @@ def doc_check(
         notes=list(report.notes),
         unchecked=dict(unchecked),
         home_outside=len(everything) - len(references),
+        in_records=sum(ref.status == "historical" and (ref.detail or "").endswith(RECORD) for ref in references),
         unread_routes=len(unread),
         unread_reasons=tuple(dict.fromkeys(reason for ref in unread for reason in ref.unread)),
     )

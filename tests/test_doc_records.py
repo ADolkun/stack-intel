@@ -1,36 +1,34 @@
-"""Docs that record past work or copy another site: their symbols, paths and commands are history."""
+"""Docs that record past work: their symbols, paths and commands are history."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from stack_intel.doc_records import COPY, RECORD, Records
+from stack_intel.doc_records import RECORD, Records
 
 
 @pytest.mark.parametrize(
-    ("doc", "head", "beside", "reason"),
+    ("doc", "beside", "reason"),
     [
-        pytest.param("docs/plans/a.md", "# A", [], RECORD, id="plans"),
-        pytest.param("docs/Archive/old/a.md", "# A", [], RECORD, id="archive"),
-        pytest.param("docs/notes/2026-03-17-cache.md", "# A", [], RECORD, id="dated"),
-        pytest.param("docs/vendor/a.md", "# A\n\nSource: https://example.com/a", [], COPY, id="copy"),
-        pytest.param("docs/vendor/a.md", "> **Source**: <https://example.com/a>", [], COPY, id="quoted"),
-        pytest.param("docs/reference.md", "# A\n\nThe source: https://example.com", [], None, id="current"),
-        pytest.param("docs/planning/a.md", "# A", [], None, id="planning-is-no-record"),
-        pytest.param("docs/design/a.md", "# A", [], None, id="design-may-be-current"),
-        pytest.param("docs/what-is-app.md", "# A", [], None, id="no-date"),
-        pytest.param("src/plan/README.md", "# A", ["src/plan/run.py"], None, id="a-folder-of-code"),
-        pytest.param("skills/plan/a.md", "# A", ["skills/plan/SKILL.md"], None, id="a-skill"),
-        pytest.param(".claude/commands/plan/x.md", "# A", [], None, id="dot-folder"),
-        pytest.param("docs/plans/AGENTS.md", "# A", [], None, id="agent-file"),
-        pytest.param("docs/plans/current.md", "# A", [], None, id="imported-by-an-agent-file"),
+        pytest.param("docs/plans/a.md", [], RECORD, id="plans"),
+        pytest.param("docs/Archive/old/a.md", [], RECORD, id="archive"),
+        pytest.param("docs/notes/2026-03-17-cache.md", [], RECORD, id="dated"),
+        pytest.param("docs/plans/a.md", ["docs/plans/diagram.svg", "src/run.py"], RECORD, id="code-elsewhere"),
+        pytest.param("docs/reference.md", [], None, id="current"),
+        pytest.param("docs/vendor/a.md", [], None, id="a-copy-is-not-told-apart"),
+        pytest.param("docs/planning/a.md", [], None, id="planning-is-no-record"),
+        pytest.param("docs/design/a.md", [], None, id="design-may-be-current"),
+        pytest.param("src/plan/README.md", ["src/plan/run.py"], None, id="a-folder-of-code"),
+        pytest.param("infra/plan/README.md", ["infra/plan/main.tf"], None, id="a-folder-of-terraform"),
+        pytest.param("infra/archive/README.md", ["infra/archive/Dockerfile.job"], None, id="a-folder-to-build"),
+        pytest.param("skills/plan/a.md", ["skills/plan/SKILL.md"], None, id="a-skill"),
+        pytest.param("skills/x/archive/a.md", ["skills/x/SKILL.md"], None, id="below-a-skill"),
+        pytest.param(".claude/commands/plan/x.md", [], None, id="dot-folder"),
+        pytest.param("docs/plans/agents.md", [], None, id="agent-file"),
+        pytest.param("docs/plans/api.instructions.md", [], None, id="instructions-file"),
+        pytest.param("docs/plans/GEMINI.md", [], None, id="another-tools-file"),
+        pytest.param("docs/plans/current.md", [], None, id="imported-by-an-agent-file"),
     ],
 )
-def test_why_a_doc_is_a_record_or_a_copy(
-    tmp_path: Path, doc: str, head: str, beside: list[str], reason: str | None
-) -> None:
-    (tmp_path / doc).parent.mkdir(parents=True)
-    (tmp_path / doc).write_text(head + "\n", encoding="utf-8")
-    assert Records(tmp_path, [doc, *beside], {"docs/plans/current.md"}).reason(doc) == reason
+def test_why_a_doc_is_a_record(doc: str, beside: list[str], reason: str | None) -> None:
+    assert Records([doc, *beside], {"docs/plans/current.md"}).reason(doc) == reason

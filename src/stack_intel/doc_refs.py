@@ -793,6 +793,7 @@ class DocIndex:
 
 
 _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
+_RECORD_KINDS = _HISTORY_KINDS | {"file_claim"}
 # Config and recipe fences, which a tool's manual fills with the reader's own paths; `mise-toml` is a dialect.
 _EXAMPLE_FENCE_LANGUAGES = frozenset({"toml", "yaml", "yml", "json", "jsonc", "json5", "just", "make", "makefile"})
 _FENCE_COMMENT_RE = re.compile(r"\s*(?:#|//)\s*(\S+)\s*$")
@@ -2271,23 +2272,21 @@ class _Run:
     def _history_roles(self, drafts: Sequence[Draft]) -> None:
         """A symbol, path, route or command that fails or resolves nowhere in a
         history or proposal section (``doc_history``), or in a doc that records
-        past work or copies another site (``doc_records``; an ADR goes by its
-        sections), is ``historical``: it may name what no longer exists on
-        purpose. Links are never history, and neither agent files nor docs a
-        ``[[docs.rules]]`` entry covers have history roles.
+        past work (``doc_records``; an ADR goes by its sections), is
+        ``historical``: it may name what no longer exists on purpose. So is a
+        file claim of a record. Links are never history, and neither agent files
+        nor docs a ``[[docs.rules]]`` entry covers have history roles.
         """
-        records = doc_records.Records(self.repo.repo_root, self.repo.files, self.config.agent_files)
+        records = doc_records.Records(self.repo.files, self.config.agent_files)
         for draft in drafts:
-            if draft.kind not in _HISTORY_KINDS or not (
-                draft.status in BROKEN_STATUSES or draft.status == "unresolved"
-            ):
+            if draft.kind not in _RECORD_KINDS or not (draft.status in BROKEN_STATUSES or draft.status == "unresolved"):
                 continue
             if draft.doc in self.config.agent_files or self.config.user_rule(draft.doc) is not None:
                 continue
             facts = self.facts(draft.doc)
             if facts is None:
                 continue
-            if (context := history_context(draft.doc, facts, draft.line)) is not None:
+            if draft.kind in _HISTORY_KINDS and (context := history_context(draft.doc, facts, draft.line)) is not None:
                 draft.set("historical", context.reason, checked=False)
             elif not is_adr(draft.doc, facts.adr) and (reason := records.reason(draft.doc)) is not None:
                 draft.recorded = True
