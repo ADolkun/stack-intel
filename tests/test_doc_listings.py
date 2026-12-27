@@ -66,6 +66,28 @@ def test_a_line_that_is_no_entry(line: str) -> None:
     assert _listed("", line) == []
 
 
+@pytest.mark.parametrize("first", ["~/.claude/", "/app", "<output>/", "$ tree", "# Layout"])
+def test_a_tree_under_a_first_line_that_is_no_folder_is_not_read(first: str) -> None:
+    assert _listed("", f"{first}\n├── app/\n└── README.md") == []
+
+
+@pytest.mark.parametrize(
+    ("block", "found"),
+    [
+        ("api       8000\nworker    5555", []),
+        ("Makefile  the targets\nworker    the jobs\nREADME.md", ["README.md"]),
+        ("app\n  main.py", ["app/main.py"]),
+        ("app.d/\n.env", ["app.d", ".env"]),
+    ],
+)
+def test_outside_a_drawn_tree_an_entry_has_a_slash_or_a_file_ending(block: str, found: list[str]) -> None:
+    assert [path for _, paths in _listed("", block) for path in paths] == found
+
+
+def test_a_drawn_tree_needs_neither() -> None:
+    assert _listed("", "├── worker\n└── Makefile") == [("", ["worker", "Makefile"])]
+
+
 @pytest.mark.parametrize(
     ("first", "top"), [("my-app/", "my-app"), (".", ""), ("./", ""), ("packages/api", "packages/api")]
 )

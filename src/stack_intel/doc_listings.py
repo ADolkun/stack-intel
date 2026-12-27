@@ -17,6 +17,7 @@ _GLYPHS = re.compile(r"[ \t│├└─|`+-]*")
 _NAME = r"[\w.@()\[\]-]+"
 # The entry ends its line, or a comment sets itself apart from it.
 _ENTRY = re.compile(rf"(?P<path>{_NAME}(?:/{_NAME})*/?)(?:$|\s{{2,}}|\s+(?=#|//|<-|←|—|–|- |\())")
+_FILE_ENDING = re.compile(r"\.[A-Za-z]\w*$")
 _LABEL_PATH = re.compile(r"(?<![\w./@:<-])(?:[\w.@-]+/)+(?:[\w.@-]+\.[A-Za-z]\w*(?![\w/])|(?![\w.@-]))")
 
 
@@ -31,7 +32,9 @@ class Entry(NamedTuple):
 
 def listings(fences: Iterable[Fence]) -> Iterator[tuple[str, list[Entry]]]:
     """``(folder the listing starts at, its entries)`` for each block that draws one: the folder is what a
-    first line over the tree names, ``""`` where nothing does.
+    first line over the tree names, ``""`` where nothing does. A tree under a first line that reads as no
+    folder (``~/.claude/``, ``/app``, ``<output>/``) draws another place and is left out. Where no tree is
+    drawn, an entry has a slash or a file ending: a bare word is as likely a column of a table.
     """
     for fence in fences:
         if (fence.info.split() or [""])[0].lower() not in _LISTING_INFO:
@@ -43,17 +46,23 @@ def listings(fences: Iterable[Fence]) -> Iterator[tuple[str, list[Entry]]]:
         for offset, line in enumerate(fence.lines):
             indent = _GLYPHS.match(line)
             depth = indent.end() if indent is not None else 0
-            if (found := _ENTRY.match(line, depth)) is None:
+            found = _ENTRY.match(line, depth)
+            over_the_tree = tree and depth == 0 and not entries and bool(line.strip())
+            if found is None:
+                if over_the_tree:
+                    break
                 continue
             written = found["path"]
             name = written.rstrip("/").removeprefix("./")
-            if tree and depth == 0 and not entries:
+            if over_the_tree:
                 top = "" if name == "." else name
                 continue
             while above and above[-1][0] >= depth:
                 above.pop()
             path = "/".join((*(parent for _, parent in above), name))
             above.append((depth, name))
+            if not (tree or "/" in written or _FILE_ENDING.search(written)):
+                continue
             entries.append(Entry(fence.content_line + offset, written, path, written.endswith("/")))
         if entries:
             yield top, entries

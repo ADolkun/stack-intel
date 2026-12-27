@@ -2209,18 +2209,15 @@ def object_types(repo_root: Path, rev: str, paths: Sequence[str]) -> dict[str, s
     """``object_type`` of each of ``paths``, none of them the root, in one git process; empty when git cannot say."""
     if not paths:
         return {}
-    code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", *paths)
+    # -t: also the entry of a directory another asked path makes git list the inside of.
+    code, out = git_bytes(repo_root, "ls-tree", "-t", "-z", rev, "--", *paths)
     if code != 0:
         return {}
     found: dict[str, str] = {}
     for entry in _split_paths(out):
         meta, _, name = entry.partition("\t")
         found[name] = meta.split(" ")[1]
-    # git lists what is in a directory when a path in it is asked too, not the directory itself.
-    entered = {path[:at] for path in paths for at, char in enumerate(path) if char == "/"}
-    return {
-        path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths if path not in entered
-    }
+    return {path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths}
 
 
 def tree_files(
