@@ -568,6 +568,17 @@ def budget_warnings(config: Config, *, python: bool | None, protocols: bool | No
 _CODE_SEARCH = re.compile(
     r"code (search|navigation|exploration|intelligence)( (and|&) (search|navigation|exploration|intelligence))?"
 )
+# A paragraph that names one of these tools and speaks of finding something sends the agent to it for that.
+_CODE_TOOL = re.compile(
+    r"\b(route_match|route_unmatched|symbol_refs|symbol_resolve|doc_refs|protocol_implementers|di_reverse|jsx_usage"
+    r"|registry_lookup|LSP|language server|serena|ast-grep|codegraph|(code|symbol)[- ]search (tool|server))\b",
+    re.IGNORECASE,
+)
+_FINDING = re.compile(
+    r"\b(grep\w*|find(s|ing)?|search(es|ing)?|look(s|ing)? (up|for)|locat(e|es|ing)|who calls|callers?|references?"
+    r"|definitions?)\b",
+    re.IGNORECASE,
+)
 
 
 def own_routing(rel: str, text: str) -> int | None:
@@ -578,10 +589,33 @@ def own_routing(rel: str, text: str) -> int | None:
 
 
 def code_search_section(rel: str, text: str) -> tuple[int, str] | None:
-    """The line and title of a section of ``rel`` on how to search the code, outside the routing block."""
+    """The line and title of a section of ``rel`` on how to search the code, outside the routing block: one so
+    titled, or one that sends the agent to a tool for it.
+    """
     # A first-level heading of an instruction file names the project, which may be a code search.
     least = 2 if posixpath.basename(rel) in ("AGENTS.md", "CLAUDE.md") else 1
-    return _own_heading(rel, text, lambda heading: _CODE_SEARCH.fullmatch(heading) is not None, least)
+    titled = _own_heading(rel, text, lambda heading: _CODE_SEARCH.fullmatch(heading) is not None, least)
+    return titled or _section_sending_to_a_tool(rel, text, least)
+
+
+def _section_sending_to_a_tool(rel: str, text: str, least: int) -> tuple[int, str] | None:
+    text = text.removeprefix("\ufeff")
+    facts, _ = markdown_facts.doc_facts_from_text(rel, text)
+    if facts is None:
+        return None
+    lines = text.splitlines()
+    for region in facts.regions:
+        if region.kind == agent_card.ROUTING_KIND:
+            lines[region.begin - 1 : region.end] = [""] * (region.end - region.begin + 1)
+    headings = [h for h in facts.headings if lines[h.line - 1] != ""]
+    for at, heading in enumerate(headings):
+        end = headings[at + 1].line - 1 if at + 1 < len(headings) else len(lines)
+        section = "\n".join(lines[heading.line : end])
+        if heading.level >= least and any(
+            _CODE_TOOL.search(part) and _FINDING.search(part) for part in re.split(r"\n\s*\n", section)
+        ):
+            return heading.line, heading.text
+    return None
 
 
 def _own_heading(rel: str, text: str, wanted: Callable[[str], bool], least: int = 1) -> tuple[int, str] | None:
