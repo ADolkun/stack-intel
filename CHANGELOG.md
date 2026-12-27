@@ -58,6 +58,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` puts the READMEs under `.claude/` and `.agents/`, outside their skills, plugins, templates and submodules, in the docs scope of a new config. Most were read by no check ([#734](https://github.com/ADolkun/stack-intel/issues/734)).
 - `doc-check` no longer reports a file without an extension, that history never had, where its sentence has the reader create it (``Create `run/PAUSE` to pause``). No check can now fail where it passed.
 - The `fetch` of a function in one browser script is no longer dropped as the own send of a configured client that another script declares under the same name, where neither file imports or exports ([#743](https://github.com/ADolkun/stack-intel/issues/743)).
+- `init` adds no routing block beside a section that sends the agent to a tool for finding code, whatever its title ([#730](https://github.com/ADolkun/stack-intel/issues/730)).
 
 ## 0.3.0rc12 - 2026-12-26
 
