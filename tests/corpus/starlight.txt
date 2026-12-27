@@ -27,6 +27,6 @@ path ok 8
 path skipped 8
 route skipped 8
 rule_docs []
-symbol not_checked 39
-symbol ok 1562
+symbol not_checked 23
+symbol ok 1578
 symbol unresolved 9
