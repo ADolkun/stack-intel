@@ -645,22 +645,26 @@ class RoutesAnalyzer {
   async prefixesWhereMissing(spec) {
     const entry = spec.of || spec;
     if ((entry.kind !== "call" && entry.kind !== "method") || !entry.basePath) return false;
-    let proven = this.prefixedOnce.get(entry);
-    if (proven === undefined) {
+    let tested = this.prefixedOnce.get(entry);
+    if (tested === undefined) {
       const decls = this.declarationsOf(entry);
-      proven = decls.length > 0;
-      for (const decl of decls) proven &&= Boolean((await this.clientUses(decl, entry))?.sends);
-      this.prefixedOnce.set(entry, proven);
+      tested = false;
+      for (const test of testsOf(entry.basePath)) {
+        let proven = decls.length > 0;
+        for (const decl of decls) proven &&= Boolean((await this.clientUses(decl, entry, null, test))?.sends);
+        tested ||= proven && test;
+      }
+      this.prefixedOnce.set(entry, tested);
     }
-    return proven;
+    return tested;
   }
 
   // urlUses of the URL the function of `decl` is given as the client `entry`; falsy where nothing is proven of it.
-  async clientUses(decl, entry, listed = null) {
+  async clientUses(decl, entry, listed = null, tested = entry.basePath) {
     const fn = this.clientFunction(decl);
     // A function written as an argument of a call, as in `wrap(fn)`, is given what that makes of the caller's URL.
     if (!fn || this.ts.isCallExpression(parentThroughTransparent(this.ts, fn).parent)) return null;
-    return this.guardedAt(decl, () => this.urlUses(fn, entry.urlArg, "raw", entry.basePath, { raw: new Map(), done: new Map(), based: new Map() }, listed));
+    return this.guardedAt(decl, () => this.urlUses(fn, entry.urlArg, "raw", entry.basePath, { raw: new Map(), done: new Map(), based: new Map(), tested }, listed));
   }
 
   // How `fn` uses its parameter `index`, which holds what `state` says, as for allowsUse: { sends, done, based } where
@@ -717,14 +721,14 @@ class RoutesAnalyzer {
     const mayTest = !use.listed || use.listed.once;
     const prefixed = state === "done" || state === "based";
     if (ts.isConditionalExpression(parent) && parent.condition !== at) {
-      return mayTest && !prefixed && (await this.testedUrl(parent, use.basePath))?.param === use.param && (await this.allowsUse(parent, "done", use, held));
+      return mayTest && !prefixed && (await this.testedUrl(parent, use.basePath, use.seen.tested))?.param === use.param && (await this.allowsUse(parent, "done", use, held));
     }
     if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === at)) {
       const fn = ts.isArrowFunction(parent) ? parent : this.enclosingFunction(parent);
       if (fn !== use.fn) return false;
       if (!prefixed) {
         const choice = mayTest && this.returnChoice(fn);
-        if ((at !== choice?.whenTrue && at !== choice?.whenFalse) || (await this.testedUrl(choice, use.basePath))?.param !== use.param) return false;
+        if ((at !== choice?.whenTrue && at !== choice?.whenFalse) || (await this.testedUrl(choice, use.basePath, use.seen.tested))?.param !== use.param) return false;
       }
       use.returned.add(at);
       use.based ||= state === "based";
@@ -1021,9 +1025,9 @@ class RoutesAnalyzer {
     return whenTrue && whenFalse && returns === 2 ? { condition: test.expression, whenTrue, whenFalse } : null;
   }
 
-  // { expr, param } of the `p` of `p.startsWith(B) ? p : B + p`, also negated with the branches swapped, where B is
-  // `basePath`; else null, as for no choice.
-  async testedUrl(choice, basePath) {
+  // { expr, param } of the `p` of `p.startsWith(T) ? p : B + p`, also negated with the branches swapped, where B is
+  // `basePath` and T is `tested`; else null, as for no choice.
+  async testedUrl(choice, basePath, tested) {
     if (!choice) return null;
     const ts = this.ts;
     let test = unwrap(ts, choice.condition);
@@ -1035,21 +1039,22 @@ class RoutesAnalyzer {
     const callee = ts.isCallExpression(test) && unwrap(ts, test.expression);
     if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || test.arguments.length !== 1) return null;
     const literal = await this.constValue(test.arguments[0]);
-    const [tested, same] = [unwrap(ts, callee.expression), unwrap(ts, kept)];
-    if (!ts.isStringLiteralLike(literal) || literal.text !== basePath || !ts.isIdentifier(tested) || !ts.isIdentifier(same)) return null;
-    const param = (await this.declsOf(tested))[0];
+    const [url, same] = [unwrap(ts, callee.expression), unwrap(ts, kept)];
+    if (!ts.isStringLiteralLike(literal) || literal.text !== tested || !ts.isIdentifier(url) || !ts.isIdentifier(same)) return null;
+    const param = (await this.declsOf(url))[0];
     const [parts, more] = await this.readPieces([{ expr: added }]);
     const prefixed = !more && parts.length === 2 && parts[0].text === basePath && parts[1].param === param && !parts[1].propPath?.length;
-    return prefixed && (await this.declsOf(same))[0] === param ? { expr: tested, param } : null;
+    return prefixed && (await this.declsOf(same))[0] === param ? { expr: url, param } : null;
   }
 
-  // The values of such a choice where B is ctx.once: those of `p`, behind B where they are not known to start with it,
-  // as `/${id}` is not. Null for any other choice.
+  // The values of such a choice where B and T are ctx.once's: those of `p`, behind B where they are not known to start
+  // with T, as `/${id}` is not. Null for any other choice.
   async prefixedWhereMissing(choice, env, ctx, depth) {
-    const tested = await this.testedUrl(choice, ctx.once);
-    if (!tested) return null;
-    return (await this.evalExpr(tested.expr, env, ctx, depth + 1)).map((v) =>
-      startsWithText(compress(v.parts), ctx.once) === true ? v : { ...v, parts: [{ text: ctx.once }, ...v.parts] },
+    const { basePath, tested } = ctx.once;
+    const url = await this.testedUrl(choice, basePath, tested);
+    if (!url) return null;
+    return (await this.evalExpr(url.expr, env, ctx, depth + 1)).flatMap((v) =>
+      onceWhereMissing(v, basePath, tested, () => ({ ...v, parts: [{ text: basePath }, ...v.parts] })),
     );
   }
 
@@ -4692,7 +4697,8 @@ class RoutesAnalyzer {
     }
     for (const { owner, decl, params } of owners) {
       // A client that prefixes only where missing sends its URL behind the `base_path`, as written or not.
-      const once = (await this.prefixesWhereMissing(owner)) ? owner.basePath : null;
+      const tested = await this.prefixesWhereMissing(owner);
+      const once = tested ? { basePath: owner.basePath, tested } : null;
       const sent = await this.ownUrlParam(url, params, this.madeClients.get(decl)?.args, once);
       if (!sent) continue;
       const { param, path, prefix } = sent;
@@ -4735,10 +4741,14 @@ class RoutesAnalyzer {
     return this.sendsOnlyBehind(call, decl, { ...entry, basePath: path }, before.has(""));
   }
 
-  // Whether every use of the URL the client `decl` is given leads to a request behind the `base_path` of `entry`,
-  // `once` where it may be added only where missing, and `call` sends it with the client's own init.
+  // Whether every use of the URL the client `decl` is given leads to a request behind the `base_path` of `entry`, and
+  // `call` sends it with the client's own init. `once`, where the path may be added only where missing: the text the
+  // client tests for, or true for whichever it does.
   async sendsOnlyBehind(call, decl, entry, once) {
-    const uses = await this.clientUses(decl, entry, { once });
+    let uses = null;
+    for (const tested of once === true ? testsOf(entry.basePath) : [once || entry.basePath]) {
+      uses ||= await this.clientUses(decl, entry, { once: Boolean(once) }, tested);
+    }
     // A client that returns the URL leaves it to be sent anywhere.
     return Boolean(uses) && !uses.done && (await this.sendsGivenInit(call, this.clientFunction(decl), entry));
   }
@@ -5267,7 +5277,10 @@ class RoutesAnalyzer {
     ctx.asked = { at: call, url: urlExpr };
     // A private method client's own request, read at its callers, sends what its test makes of each URL.
     if (at) {
-      for (const { owner } of await this.clientsAround(call)) if (await this.prefixesWhereMissing(owner)) ctx.once = owner.basePath;
+      for (const { owner } of await this.clientsAround(call)) {
+        const tested = await this.prefixesWhereMissing(owner);
+        if (tested) ctx.once = { basePath: owner.basePath, tested };
+      }
     }
     const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
@@ -5283,8 +5296,12 @@ class RoutesAnalyzer {
   }
 
   emitCall(src, node, urlExpr, allVariants, info) {
-    const keeps = (v) => info.whereMissing && startsWithText(compress(v.parts), info.basePath) === true;
-    let variants = info.basePath ? allVariants.map((v) => (keeps(v) ? v : withBasePath(v, info.basePath))) : allVariants;
+    // `whereMissing`: the text the client tests its URL for before it adds the `base_path`, else false.
+    const based = (v) => {
+      const added = () => withBasePath(v, info.basePath);
+      return info.whereMissing ? onceWhereMissing(v, info.basePath, info.whereMissing, added) : [added()];
+    };
+    let variants = info.basePath ? allVariants.flatMap(based) : allVariants;
     if (info.sameOriginOnly) variants = variants.filter((v) => !isAbsoluteUrl(v.parts));
     const paths = variants.filter((v) => startsWithPath(v.parts));
     // A variant that starts with a value the evaluator cannot read is not
@@ -7250,7 +7267,7 @@ class RoutesAnalyzer {
         // `url = "/api" + url; fetch(url)` passes on what the assignments give.
         const assigned = await this.assignedPrefix(url.expr, shape.param);
         const prefix = assigned ? assigned + shape.prefix : shape.prefix;
-        list.push({ call, src, inner: known, prefix, assigned: Boolean(assigned), param: shape.param, top, server: shape.server ?? null, whereMissing: Boolean(shape.whereMissing) });
+        list.push({ call, src, inner: known, prefix, assigned: Boolean(assigned), param: shape.param, top, server: shape.server ?? null, whereMissing: shape.whereMissing || false });
         round.forwards.set(fn, list);
         round.forwardOf.set(call, fn);
       }
@@ -7294,8 +7311,8 @@ class RoutesAnalyzer {
     return { param: hole.param, prefix };
   }
 
-  // forwardShape of a URL read past the `server` it names, as pastServer gives it, also where a prefix
-  // is added only to a URL that lacks it (`whereMissing`), as `p.startsWith(B) ? p : B + p` does; else null.
+  // forwardShape of a URL read past the `server` it names, as pastServer gives it, also where a prefix is added only
+  // to a URL that lacks a text (`whereMissing`, that text), as `p.startsWith(T) ? p : B + p` does; else null.
   async shapeBehind(url) {
     const past = await this.pastServer(url.expr);
     const flags = { server: past?.server ?? null };
@@ -7311,18 +7328,22 @@ class RoutesAnalyzer {
     const shapes = variants.map((parts) => this.forwardShape([parts]));
     const added = shapes.find((shape) => shape?.prefix);
     if (!added || !shapes.every((shape) => shape?.param === added.param && (shape.prefix === "" || shape.prefix === added.prefix))) return null;
-    // Both as given and prefixed: only the test of the prefix itself leaves one value once it is taken to be there.
-    const once = this.forwardShape(await read(added.prefix));
-    if (!once) return null;
-    // A client with this `base_path` is read as adding it only where missing by this proof alone.
-    const fn = once.param.parent;
-    return (await this.addsWhereMissing(fn, fn.parameters.indexOf(once.param), added.prefix)) ? { ...once, ...flags, whereMissing: true } : null;
+    // Both as given and prefixed: a client with this `base_path` is read as adding it only where missing by this proof.
+    const fn = added.param.parent;
+    const tested = await this.addsWhereMissing(fn, fn.parameters.indexOf(added.param), added.prefix);
+    if (!tested) return null;
+    // Only the test of the prefix leaves one value once the prefix is taken to be there.
+    const once = this.forwardShape(await read({ basePath: added.prefix, tested }));
+    return once?.param === added.param ? { ...once, ...flags, whereMissing: tested } : null;
   }
 
-  // Whether the route analysis would read a client of `fn` as adding `basePath` only where the URL lacks it: the
-  // proof prefixesWhereMissing makes of a configured client, over all `fn` does with its parameter `index`.
+  // The text a client of `fn` would be read to test before it adds `basePath` only where the URL lacks it, by the proof
+  // prefixesWhereMissing makes of a configured one, over all `fn` does with its parameter `index`; else null.
   async addsWhereMissing(fn, index, basePath) {
-    return Boolean((await this.urlUses(fn, index, "raw", basePath, { raw: new Map(), done: new Map(), based: new Map() }))?.sends);
+    for (const tested of testsOf(basePath)) {
+      if ((await this.urlUses(fn, index, "raw", basePath, { raw: new Map(), done: new Map(), based: new Map(), tested }))?.sends) return tested;
+    }
+    return null;
   }
 
   // A function whose parameters may make it a wrapper: not a component or a
@@ -7629,10 +7650,10 @@ class RoutesAnalyzer {
     let whereMissing = fwd.whereMissing;
     if (inner.spec.wrapper?.whereMissing) {
       if (prefix === "") {
-        if (!(await this.addsWhereMissing(fn, urlArg, under))) {
+        whereMissing = await this.addsWhereMissing(fn, urlArg, under);
+        if (!whereMissing) {
           return { refuse: `gives its URL to ${inner.spec.label}, which adds ${under} only where that is missing, and uses it in other ways, so no base_path says what is sent` };
         }
-        whereMissing = true;
       }
       // Behind a text that starts, or may start, with the path the inner client adds, it adds none.
       else if (startsWithText([{ text: prefix }, { hole: true }], under) !== false) {
@@ -10812,6 +10833,20 @@ function withBasePath(v, basePath) {
   if (first === undefined || first.text === undefined || isAbsoluteUrl(v.parts)) return v;
   const text = first.text.startsWith("/") ? first.text : `/${first.text}`;
   return { ...v, parts: [{ text: basePath + text }, ...v.parts.slice(1)] };
+}
+
+// The texts a client may test its URL for before it puts `basePath` before it.
+function testsOf(basePath) {
+  return [basePath, `${basePath}/`];
+}
+
+// The readings of `v` by a client that puts `basePath` before a URL that does not start with `tested`: `v`, `added()`,
+// or both where a value right after `basePath` leaves a test for a "/" there open.
+function onceWhereMissing(v, basePath, tested, added) {
+  const parts = compress(v.parts);
+  const starts = startsWithText(parts, tested);
+  if (starts === true) return [v];
+  return starts === null && tested !== basePath && parts[0]?.text === basePath ? [v, added()] : [added()];
 }
 
 // Whether the text of compressed parts starts with `prefix`; null where a hole leaves it open.

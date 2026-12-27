@@ -4761,6 +4761,15 @@ ADDS_WHERE_MISSING = {
     ),
     "in place": (_ENV, '`${BASE}${path.startsWith("/api") ? path : `/api${path}`}`'),
     "with no address": (_TERNARY, "apiPath(path)"),
+    "a slash after it": (_ENV + _TERNARY.replace('("/api")', '("/api/")'), _PATHED),
+    "negated with a slash": (
+        _ENV + 'const apiPath = (p: string) => (!p.startsWith("/api/") ? `/api${p}` : p);\n',
+        _PATHED,
+    ),
+    "a test held in a const": (
+        _ENV + 'const UNDER = "/api/";\nconst apiPath = (p: string) => (p.startsWith(UNDER) ? p : `/api${p}`);\n',
+        _PATHED,
+    ),
 }
 
 
@@ -4777,7 +4786,7 @@ def test_a_path_added_only_where_missing_is_the_base_path(
 @pytest.mark.parametrize(
     "head",
     [
-        _ENV + 'const apiPath = (p: string) => (p.startsWith("/api/") ? p : `/api${p}`);\n',
+        _ENV + 'const apiPath = (p: string) => (p.startsWith("/api//") ? p : `/api${p}`);\n',
         _ENV + 'const apiPath = (p: string) => (p.startsWith("/api") ? p : `/v2${p}`);\n',
         _ENV + 'const apiPath = (p: string) => (p.startsWith("http") ? p : `/api${p}`);\n',
         _ENV + "const apiPath = (p: string) => (p.length > 3 ? p : `/api${p}`);\n",
@@ -4799,6 +4808,18 @@ def test_another_choice_of_prefix_is_refused(with_toolchain: Path, head: str) ->
     assert isinstance(row.finding, LeftOut), row.finding
 
 
+@pytest.mark.parametrize(("test", "route"), [("/api", "/apiary"), ("/api/", "/api/apiary")], ids=["as-is", "slashed"])
+def test_a_call_the_two_forms_of_the_test_read_differently_follows_the_wrappers(
+    with_toolchain: Path, test: str, route: str
+) -> None:
+    head = _ENV + _TERNARY.replace('("/api")', f'("{test}")')
+    calls = 'export const list = () => request("/orders");\nexport const hives = () => request("/apiary");\n'
+    main = _API_BACKEND + f'\n\n@app.get("{route}")\ndef apiary():\n    return []\n'
+    row = clients(_request_repo(with_toolchain / "repo", _wrapper(_PATHED, head), calls, main))
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, export="request", base_path="/api"),)), row.lines
+    assert row.detail == ("request (web/src/api.ts, /api, via fetch): 2 calls, 2 match a route",)
+
+
 _BOTH_MAIN = BACKEND_FILES["app/main.py"].replace('"/items"', '"/orders"')
 
 
@@ -4817,6 +4838,7 @@ def test_a_path_added_where_missing_that_a_proxy_strips_is_not_written(with_tool
 _CHAIN_HEAD = _wrapper(_PATHED, _ENV + _TERNARY).replace("function request", "function send")
 
 
+@pytest.mark.parametrize("inner", [_CHAIN_HEAD, _CHAIN_HEAD.replace('("/api")', '("/api/")')], ids=["as-is", "slashed"])
 @pytest.mark.parametrize(
     ("passed", "calls", "base_path"),
     [
@@ -4827,11 +4849,11 @@ _CHAIN_HEAD = _wrapper(_PATHED, _ENV + _TERNARY).replace("function request", "fu
     ids=["passed on", "passed on, calls with it", "another path"],
 )
 def test_a_wrapper_over_one_that_adds_a_path_where_missing(
-    with_toolchain: Path, passed: str, calls: str, base_path: str
+    with_toolchain: Path, inner: str, passed: str, calls: str, base_path: str
 ) -> None:
     outer = f"export function request(path: string, init?: RequestInit) {{\n  return send({passed}, init);\n}}\n"
     main = _API_BACKEND.replace("/api/", f"{base_path}/")
-    row = clients(_request_repo(with_toolchain / "repo", _CHAIN_HEAD + outer, calls, main))
+    row = clients(_request_repo(with_toolchain / "repo", inner + outer, calls, main))
     assert isinstance(row.finding, Proven), (row.finding, row.lines)
     assert replace(APIFETCH_CLIENT, export="request", base_path=base_path) in row.finding.value
 
