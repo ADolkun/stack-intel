@@ -114,6 +114,16 @@ def test_docs_are_skipped_without_a_docs_table(tmp_path: Path) -> None:
     assert rows == [("Skipped", "the config has no [docs] table")]
 
 
+def test_the_docs_section_counts_every_agent_file_apart_from_the_docs(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    write_config(repo, LAYOUT + '\n[docs]\nscope = ["docs/**/*.md"]\n')
+    write(repo / "docs" / "a.md", "# A\n")
+    write(repo / "AGENTS.md", "# Agents\n")
+    write(repo / ".mcp.json", '{"mcpServers": {}}\n')
+    rows = dict(summary.section_rows(make_runtime(repo, FakeAnalyzers()), "doc_refs", summary.docs_section))
+    assert (rows["Docs"], rows["Agent files"]) == (1, 2)
+
+
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")

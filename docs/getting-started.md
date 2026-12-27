@@ -50,7 +50,7 @@ Wrote 13 files
   .github/workflows/stack-intel.yml  new
 The git hooks are on in this clone (init ran lefthook install).
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 
 Worth a look
   Markdown outside the docs scope: notes/
