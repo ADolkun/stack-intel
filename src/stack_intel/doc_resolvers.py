@@ -3437,8 +3437,14 @@ class SymbolResolver:
             return draft.set("unresolved", "a class of Python's standard library or of the browser", checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
-        if len(parts) > 1 and (rel := self.member_file(parts[-2], parts[-1])):
-            return draft.set("unresolved", f"{rel} spells {parts[-1]}, in a language whose definitions are not read")
+        if (
+            len(parts) > 1
+            and not mention.jsx
+            and not (self._other_language_head(parts) or self._other_language_head(parts[-2:]))
+            and (rel := self.member_file(parts[-2], parts[-1]))
+        ):
+            why = f"{rel} spells {parts[-1]}, in a language whose definitions are not read"
+            return draft.set("unresolved", why, checked=False)
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.

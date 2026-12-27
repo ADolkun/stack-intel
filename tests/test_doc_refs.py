@@ -5379,3 +5379,13 @@ def test_a_member_of_an_untracked_class_file_is_not_missing(tmp_path: Path) -> N
     )
     [ref] = refs(report, kind="symbol")
     assert ref.status != "missing", ref
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["AppointmentService.EmailAddress", "api.AppointmentService.EmailAddress", "AppointmentService.EmailAddress()"],
+)
+def test_a_removed_member_of_a_python_class_fails_beside_a_file_of_its_name(tmp_path: Path, name: str) -> None:
+    swift = {"ios/AppointmentService.swift": "struct AppointmentService { func EmailAddress() {} }\n"}
+    [ref] = refs(_broken_report(tmp_path, f"`{name}`\n", swift), kind="symbol")
+    assert ref.status == "missing", ref

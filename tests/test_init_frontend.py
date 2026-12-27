@@ -897,6 +897,93 @@ def test_the_outside_files_an_answer_names(isolated: Path, outside: str, named: 
     assert sites == ([outside if outside.endswith(".js") else f"{outside}:1"] if named else [])
 
 
+_PULLS = '"GET /repos/{owner}/{repo}/pulls", context.repo'
+_GITHUB_SCRIPTS = {
+    "esm": f"export default async ({{ github, context }}) => github.request({_PULLS});\n",
+    "commonjs": f"module.exports = async ({{ github, context, core }}) => {{\n  await github.request({_PULLS});\n}};\n",
+    "function": f"export default async function label({{ github, context }}) {{ await github.paginate({_PULLS}); }}\n",
+    "typed": f"export default async ({{ github, context }}: Args) => github.request({_PULLS});\n",
+    "rest": "// Labels each pull request.\nmodule.exports = async ({ github, context }) => {\n"
+    "  const all = await github.paginate(github.rest.pulls.list, context.repo);\n"
+    "  await github.rest.issues.addLabels({ issue_number: context.payload.pull_request.number });\n};\n",
+}
+
+
+def _outside_sites(isolated: Path, outside: str, text: str) -> list[str]:
+    repo = committed_repo(isolated / "repo", {outside: text})
+    survey = Survey(repo, list_repo_files(repo), (), None)
+    return shape_frontend.unread_sites(survey, FrontendConfig("web", None, None, (), PagesConfig()))
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("script", _GITHUB_SCRIPTS)
+@pytest.mark.parametrize("suffix", [".js", ".ts"])
+def test_a_github_script_module_is_no_caller(isolated: Path, script: str, suffix: str) -> None:
+    assert _outside_sites(isolated, f".github/ci/labels{suffix}", _GITHUB_SCRIPTS[script]) == []
+
+
+_ESM = _GITHUB_SCRIPTS["esm"]
+
+
+def _script(body: str, given: str = "github") -> str:
+    return f"export default async ({{ {given} }}) => {{\n  {body}\n}};\n"
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    "text",
+    [
+        _ESM + "await fetch(url);\n",
+        _ESM + "await $`curl ${url}`;\n",
+        _ESM + "await Bun.spawn(['curl', url]);\n",
+        _ESM + "await exec.exec('curl', [url]);\n",
+        _ESM + "const https = require('node:https');\n",
+        _ESM + "new WebSocket(url);\n",
+        _ESM + "new EventSource(url);\n",
+        _ESM + "new XMLHttpRequest();\n",
+        _ESM + "export * from '../../scripts/smoke.mjs';\n",
+        _script("await github.request(`GET ${url}`);"),
+        _script("await github.request({ method: 'GET', url: full });"),
+        _script("await github.request('GET /x', { baseUrl: api });"),
+        _script("await github.request('GET /x', { url });"),
+        _script("const ask = github.request;\n  await ask(full);"),
+        _script("const { request } = github;\n  await request(full);"),
+        _script("await backend('unused');", "github, backend"),
+        _script("await axios.get(url);", "axios"),
+        "export default async (browser) => browser.goto(url);\n",
+        "export default async ({ github }, send) => send(url);\n" + "send(url);\n",
+        "await github.request('GET /x');\n",
+        "export default async ({ context }) => {\n  await (await context.newPage()).goto(url);\n};\n",
+        _ESM + "await getExecOutput('curl', [url]);\n",
+        _ESM + "await __original_require__('node:https').get(url);\n",
+        _ESM + "const http = process.getBuiltinModule('node:http');\n",
+        _ESM + "await Function('return 1')();\n",
+        _ESM + "eval(code);\n",
+        _ESM + "await Deno.connect(to);\n",
+        _ESM + "await import('node:https');\n",
+        _script("options.url = full;\n  await github.request('GET /', options);"),
+        _script("await github.request('GET /', { 'url': full });"),
+    ],
+)
+def test_a_workflow_script_with_another_way_out_stays_named(isolated: Path, text: str) -> None:
+    assert _outside_sites(isolated, ".github/ci/labels.mjs", text) == [".github/ci/labels.mjs"]
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    "given", ["{ github }: Args, backend: Backend", "{ github }: Args, { backend }: { backend: B }"]
+)
+def test_a_typed_github_script_with_a_second_parameter_stays_named(isolated: Path, given: str) -> None:
+    text = f"export default async ({given}) => {{\n  await github.request({_PULLS});\n}};\n"
+    assert _outside_sites(isolated, ".github/ci/labels.ts", text) == [".github/ci/labels.ts:2"]
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("outside", ["embed/widget.ts", "app/.github.ts"])
+def test_a_github_script_outside_the_workflows_stays_named(isolated: Path, outside: str) -> None:
+    assert _outside_sites(isolated, outside, _ESM) == [f"{outside}:1"]
+
+
 def test_only_ten_outside_files_are_named(with_toolchain: Path) -> None:
     pages = {f"site/page{n:02}.js": "fetch('/x');\n" for n in range(12)}
     tree = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **pages}

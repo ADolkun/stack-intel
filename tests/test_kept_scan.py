@@ -114,7 +114,7 @@ def _scan(
 
 
 def _answer(scan: route_map.FrontendScan) -> route_map.FrontendScan:
-    return dataclasses.replace(scan, timings_ms={}, config_reads=None, program_reads=None)
+    return dataclasses.replace(scan, timings_ms={}, read_ms=0, config_reads=None, program_reads=None)
 
 
 def _paths(scan: route_map.FrontendScan) -> set[str]:

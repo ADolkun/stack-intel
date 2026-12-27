@@ -1653,13 +1653,15 @@ def test_an_unlisted_module_written_just_before_the_scan_is_confirmed(
 
 
 @pytest.mark.usefixtures("module_git")
+# The compiler reads a backslash as a slash, as a reference written on Windows has it.
+@pytest.mark.parametrize("name", ["../gen/base.ts", "..\\gen\\base.ts", "..\\gen\\base"])
 def test_a_referenced_file_generated_later_shows_up_on_the_next_routes_call(
-    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, name: str
 ) -> None:
     repo = _e2e_repo(tmp_path / "repo")
     frontend = repo / "frontend"
     write(repo / ".gitignore", "frontend/gen/\n", 1000)
-    write(frontend / "lib" / "env.d.ts", '/// <reference path="../gen/base.ts" />\n', 1000)
+    write(frontend / "lib" / "env.d.ts", f'/// <reference path="{name}" />\n', 1000)
     write(frontend / "lib" / "c.ts", 'import { apiJson } from "./api";\nexport const c = () => apiJson(BASE);\n', 1000)
     rt, scans = _counting_runtime(repo, typescript_toolchain, Clock(LATE_NS))
     routes = rt.get_routes()
@@ -1837,6 +1839,8 @@ def test_a_link_target_named_in_another_case_is_the_same_target(tmp_path: Path) 
         ("lib/.made/folder/index.d.ts", b"export declare const s: string;\n"),
         ("lib/.made/r.js.ts", b"export const r = 1;\n"),
         ("lib/.made/augmented.ts", b"export const a = 1;\n"),
+        # `.r` has an extension to the compiler, so it does not try `.r.ts`.
+        ("lib/.made/.r.ts", b"export const r = 1;\n"),
     ],
     ids=[
         "two-byte-order-marks",
@@ -1849,6 +1853,7 @@ def test_a_link_target_named_in_another_case_is_the_same_target(tmp_path: Path) 
         "a-referenced-folder",
         "a-referenced-name",
         "a-declared-module",
+        "a-referenced-dotfile",
     ],
 )
 def test_a_file_the_scan_was_not_given_settles_after_one_scan(
@@ -1859,6 +1864,7 @@ def test_a_file_the_scan_was_not_given_settles_after_one_scan(
     write(repo / "frontend" / "tsconfig.json", "{}\n", 1000)  # no `jsx`
     styled = (
         '/// <reference path="./.made/folder" />\n/// <reference path="./.made/r.js" />\n'
+        '/// <reference path="./.made/.r" />\n'
         'import "./.made/style.css";\nimport "./.made/icon";\ndeclare module "./.made/augmented" {}\n'
     )
     write(repo / "frontend" / "lib" / "styled.ts", styled, 1000)
