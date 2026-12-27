@@ -1537,7 +1537,9 @@ class PathResolver:
     def _marker_file(self, draft: Draft, token: str) -> bool:
         """A file without an extension that history never had here: one a reader makes, not source."""
         base = posixpath.basename(token)
-        return bool(base) and not posixpath.splitext(base)[1] and not self._removed_here(draft, token)
+        if not base or posixpath.splitext(base)[1] or self.history() is None:
+            return False
+        return not self._removed_here(draft, token)
 
     def _removed_here(self, draft: Draft, token: str) -> bool:
         """History deleted the path as written, at a place it was looked for, or, for a path found

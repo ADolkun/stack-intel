@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from doc_config import FAKE_ROOT, LAYOUT, config_text, doc_config
 from fake_repo_files import FakeRepoFiles
-from fixture_repo import hermetic_git
+from fixture_repo import git_init, hermetic_git
 
 from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, fact_store, problems
 from stack_intel.code_paths import FileStamp
@@ -5812,6 +5812,12 @@ def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, 
     assert one(report, "path").status == "missing"
 
 
+def _with_history(root: Path) -> None:
+    git_init(root)
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(root), *who, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+
+
 @pytest.mark.parametrize(
     ("markdown", "status"),
     [
@@ -5826,6 +5832,7 @@ def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, 
     ],
 )
 def test_a_file_the_reader_is_told_to_create_need_not_be_there(tmp_path: Path, markdown: str, status: str) -> None:
+    _with_history(tmp_path / "repo")
     report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
     assert {r.status for r in report.references() if r.text == "docs/run/PAUSE"} == {status}
 
@@ -5839,5 +5846,11 @@ def test_a_file_the_reader_is_told_to_create_need_not_be_there(tmp_path: Path, m
     ],
 )
 def test_a_source_file_the_reader_is_told_to_create_is_still_missing(tmp_path: Path, markdown: str) -> None:
+    _with_history(tmp_path / "repo")
     report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
+    assert one(report, "path").status == "missing"
+
+
+def test_a_file_to_create_is_missing_where_history_cannot_be_read(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "Create `docs/run/PAUSE` to pause the watcher.\n"})
     assert one(report, "path").status == "missing"
