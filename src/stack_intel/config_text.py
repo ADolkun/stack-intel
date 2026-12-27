@@ -22,6 +22,7 @@ from stack_intel.config import (
     PagesConfig,
     RegistryConfig,
     SymbolsConfig,
+    UnreadClient,
 )
 
 _SHORT_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
@@ -107,6 +108,12 @@ def _client(client: ClientSpec) -> Iterator[str]:
         yield line(key, value)
 
 
+def _unread(unread: UnreadClient) -> Iterator[str]:
+    yield "[[frontend.unread]]"
+    yield line("client", unread.client)
+    yield line("file", unread.file)
+
+
 def _pages(pages: PagesConfig) -> Iterator[str]:
     yield "[frontend.pages]"
     if pages.kind != "none":
@@ -127,6 +134,9 @@ def _frontend(frontend: FrontendConfig) -> Iterator[str]:
     for client in frontend.clients:
         yield ""
         yield from _client(client)
+    for unread in frontend.unread:
+        yield ""
+        yield from _unread(unread)
     if frontend.pages != PagesConfig():
         yield ""
         yield from _pages(frontend.pages)
@@ -195,9 +205,10 @@ def _registry(registry: RegistryConfig) -> Iterator[str]:
     yield line("key", registry.key)
 
 
-def render_clients(clients: Sequence[ClientSpec]) -> str:
-    """The ``[[frontend.clients]]`` entries alone, as they go under a ``[frontend]``."""
-    return "\n".join("\n".join(_client(client)) + "\n" for client in clients)
+def render_clients(clients: Sequence[ClientSpec], unread: Sequence[UnreadClient] = ()) -> str:
+    """The ``[[frontend.clients]]`` and ``[[frontend.unread]]`` entries alone, as they go under a ``[frontend]``."""
+    tables = (*map(_client, clients), *map(_unread, unread))
+    return "\n".join("\n".join(table) + "\n" for table in tables)
 
 
 def render(config: Config) -> str:

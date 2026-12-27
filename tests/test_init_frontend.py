@@ -27,6 +27,7 @@ from stack_intel.config import (
     Config,
     FrontendConfig,
     PagesConfig,
+    UnreadClient,
     load_config,
 )
 from stack_intel.init_text import docs_url
@@ -66,6 +67,9 @@ def with_toolchain(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, mo
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
     return tmp_path
+
+
+_NO_CLIENT = "export const one = 1;\n"
 
 
 def frontend_files(root: str = "web", tsconfig: str = TSCONFIG, **sources: str) -> dict[str, str]:
@@ -588,7 +592,9 @@ def test_an_instance_with_matching_calls_is_kept_and_a_stray_fetch_dropped(with_
     assert row.finding == Proven((ClientSpec(kind="instance", module="web/src/api.ts", export="api", base_path="/v1"),))
     assert row.lines == (
         "fetch dropped: none of its 1 call matches a route; a dev proxy or gateway may rewrite the path",
+        _NOT_CHECKED,
     )
+    assert unread_clients(row) == (UnreadClient("fetch", "web/src/config.ts"),)
 
 
 def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Path) -> None:
@@ -704,7 +710,7 @@ def test_a_call_that_fetches_a_public_file_keeps_the_client(with_toolchain: Path
     assert row.detail == ("fetch: 2 calls, 1 match a route, 1 fetch a public file",)
 
 
-def test_an_instance_whose_calls_all_fail_leaves_every_client_out(with_toolchain: Path) -> None:
+def test_an_instance_whose_calls_all_fail_is_named_and_the_fetch_client_written(with_toolchain: Path) -> None:
     health = "".join(f'export const health{n} = () => fetch("/health{n}");\n' for n in range(3))
     calls = "".join(f'export const r{n} = () => api.get("/r{n}");\n' for n in range(10))
     api = 'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/api" });\n\n' + calls
@@ -712,8 +718,10 @@ def test_an_instance_whose_calls_all_fail_leaves_every_client_out(with_toolchain
     routes += "".join(f'\n\n@app.get("/health{n}")\ndef health{n}():\n    return {{}}\n' for n in range(3))
     main = "from fastapi import FastAPI\n\napp = FastAPI()\n" + routes
     files = {**backend_files(main), **frontend_files(**{"src/health.ts": health, "src/api.ts": api})}
-    reason, _ = left_out_clients(committed_repo(with_toolchain / "repo", files))
-    assert reason.startswith("api = axios.create(…): none of its 10 calls matches a route, and an instance")
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+    assert unread_clients(row) == (UnreadClient("api = axios.create(…)", "web/src/api.ts"),)
+    assert any(line.startswith("api = axios.create(…): none of its 10 calls matches a route") for line in row.lines)
 
 
 def unread_method(count: int) -> str:
@@ -805,8 +813,7 @@ def test_a_wrapper_left_out_for_an_unknown_method_says_so(with_toolchain: Path) 
     reason, _ = left_out_clients(committed_repo(with_toolchain / "repo", files))
     assert reason == (
         "apiJson: none of its 1 call matches a route for certain "
-        "(init cannot read the method of 1 that reaches a route's path), and a wrapper with calls is the "
-        "repository's own API client; dropping it would show the routes it reaches as unreached"
+        "(init cannot read the method of 1 that reaches a route's path)"
     )
 
 
@@ -1006,12 +1013,9 @@ def test_only_ten_outside_files_are_named(with_toolchain: Path) -> None:
     ],
 )
 def test_script_outside_the_frontend_root_writes_none(isolated: Path, files: dict[str, str], what: str) -> None:
-    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **files})
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": _NO_CLIENT}), **files})
     reason, notes = left_out_clients(repo)
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
-    )
+    assert reason == "the frontend uses no client a config can express"
     assert any(note.startswith(f"Found {what}") for note in notes), notes
 
 
@@ -1391,10 +1395,7 @@ def test_a_base_url_that_only_starts_with_a_literal_writes_none(isolated: Path, 
     api = f'import axios from "axios";\n\nexport const api = axios.create({{ baseURL: {expression} }});\n'
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
     reason, notes = left_out_clients(repo)
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
-    )
+    assert reason == "the frontend uses no client a config can express"
     assert notes[0] == "Found api = axios.create(…) in web/src/api.ts:3, baseURL is not a literal"
 
 
@@ -1403,7 +1404,7 @@ def test_a_base_url_that_only_starts_with_a_literal_writes_none(isolated: Path, 
     [
         ("const x = new XMLHttpRequest();\n", "XMLHttpRequest"),
         ('const socket = new WebSocket("/ws");\n', "WebSocket"),
-        ('import { fetch } from "undici";\n', "undici"),
+        ('import { request } from "undici";\n', "undici"),
         ('const e = new EventSource("/items");\n', "EventSource"),
         ('navigator.sendBeacon("/items");\n', "navigator.sendBeacon"),
         ('$.ajax({ url: "/items" });\n', "$.ajax"),
@@ -1421,12 +1422,9 @@ def test_a_base_url_that_only_starts_with_a_literal_writes_none(isolated: Path, 
     ],
 )
 def test_requests_no_config_expresses_write_none(isolated: Path, source: str, what: str) -> None:
-    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH, "src/other.ts": source})}
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": _NO_CLIENT, "src/other.ts": source})}
     reason, notes = left_out_clients(scratch_repo(isolated / "repo", files))
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
-    )
+    assert reason == "the frontend uses no client a config can express"
     assert any(note.startswith(f"Found {what} in web/src/other.ts:1") for note in notes), notes
 
 
@@ -1440,14 +1438,11 @@ def test_a_static_fetch_beside_an_instance_with_an_unread_base_writes_none(with_
         with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/config.ts": config})}
     )
     reason, notes = left_out_clients(repo)
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
-    )
+    assert reason == "no client's calls match a backend route"
     assert notes == (
         f"Found api = axios.create(…) in web/src/api.ts:3, {_UNREAD_BASE}",
-        "Found fetch in web/src/config.ts:1, not proposed: its calls were not matched to routes",
-        "Add every client by hand. See " + docs_url("configuration.md#frontendclients"),
+        "Found fetch in web/src/config.ts:1",
+        "fetch dropped: none of its 1 call matches a route; a dev proxy or gateway may rewrite the path",
     )
 
 
@@ -1458,47 +1453,40 @@ def test_bare_axios_with_a_default_base_url_writes_none(isolated: Path) -> None:
     )
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
     reason, notes = left_out_clients(repo)
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    assert reason == "the frontend uses no client a config can express"
+    [found] = [note for note in notes if note.startswith("Found bare axios in web/src/api.ts:5, ")]
+    assert found.endswith(
+        "a baseURL is set outside axios.create at web/src/api.ts:3, so the base its calls get is not known"
     )
-    assert "Found bare axios in web/src/api.ts:5, not proposed: its calls were not matched to routes" in notes
-    assert "Found baseURL set outside axios.create in web/src/api.ts:3, the base a call gets is not known" in notes
 
 
 def test_an_import_of_ky_writes_none(isolated: Path) -> None:
-    source = 'import ky from "ky";\n\nexport const items = () => ky.get("items");\n' + FETCH
+    source = 'import ky from "ky";\n\nexport const items = () => ky.get("items");\n'
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
     reason, notes = left_out_clients(repo)
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
-    )
+    assert reason == "the frontend uses no client a config can express"
     assert "Found ky in web/src/api.ts:1, a client init does not write" in notes
 
 
 def test_vue_components_write_none(isolated: Path) -> None:
-    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH, "src/App.vue": "<template />\n"})}
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": _NO_CLIENT, "src/App.vue": "<template />\n"})}
     repo = scratch_repo(isolated / "repo", files)
     reason, notes = left_out_clients(repo)
-    assert (
-        reason
-        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
-    )
+    assert reason == "the frontend uses no client a config can express"
     assert (
         "Found .vue components in web/src/App.vue, the route analysis reads no such file, so calls in them are not seen"
         in notes
     )
 
 
-def test_a_fetch_whose_url_the_analysis_cannot_read_writes_none(with_toolchain: Path) -> None:
+def test_a_fetch_whose_url_the_analysis_cannot_read_is_written_and_says_so(with_toolchain: Path) -> None:
     source = FETCH + "export const one = () => fetch(`${location.origin}/items`);\n"
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
-    reason, _ = left_out_clients(repo)
-    assert reason.startswith(
-        "the route analysis cannot read all of the frontend (1 diagnostic, first: web/src/api.ts:3:"
-    )
-    assert reason.endswith("so the routes the calls it misses reach would show as unreached")
+    row = clients(repo)
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+    [said] = row.lines
+    assert said.startswith("the route analysis cannot read all of the frontend (1 diagnostic, first: web/src/api.ts:3:")
+    assert said.endswith("which the route tools report")
 
 
 APIFETCH = (
@@ -1613,7 +1601,7 @@ def test_a_wrapper_needs_most_of_its_calls_exact(with_toolchain: Path, exact: in
         )
 
 
-def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchain: Path) -> None:
+def test_a_refused_wrapper_is_named_with_its_reason(with_toolchain: Path) -> None:
     source = (
         FETCH + "export function apiPost(url: string, body: unknown) {\n"
         '  return fetch(url, { method: "POST", body: JSON.stringify(body) });\n}\n'
@@ -1623,8 +1611,9 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     reason, notes = left_out_clients(repo)
     assert reason.startswith("a function passes its parameter to a client in a way no client config expresses")
     assert notes == (
+        "Found fetch in web/src/api.ts:2",
         # `fetch(url)` in `apiPost` counts too, now that `add`'s `/items` is followed to it.
-        "Found fetch in web/src/api.ts:2, 2 calls of its own; add it too",
+        "fetch: only 1 of its 2 API calls match a route exactly, under the 90% init requires",
         (
             "Found apiPost in web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "
             "config would read its next argument as the init object"
@@ -2222,13 +2211,6 @@ CHANGING_REPLACEMENTS = {
         _URL,
         'window.fetch = (u, i) => orig("/proxy" + u, i)?.then((r) => r);',
     ),
-    "also-called": (
-        "",
-        (
-            "export function patched(input, init) {\n  return orig(input, init);\n}\n"
-            'window.fetch = patched;\nexport const extra = () => patched("/items");'
-        ),
-    ),
 }
 _MAY_CHANGE = " replaces `fetch` and may change what is sent; calls are read as their callers write them."
 _AXIOS = 'import axios from "axios";\nexport const http = axios.create({ baseURL: "/" });\n'
@@ -2266,6 +2248,17 @@ def test_a_replaced_fetch_that_changes_its_request_stops_the_proposal(
     row = clients(_patched_repo(with_toolchain / "repo", patch))
     assert isinstance(row.finding, LeftOut), row.finding
     assert not why or any("in web/src/patch.js:" in line and line.endswith(why) for line in row.lines), row.lines
+
+
+def test_a_replacement_the_app_also_calls_is_a_client_beside_fetch(with_toolchain: Path) -> None:
+    patch = (
+        "export function patched(input, init) {\n  return orig(input, init);\n}\n"
+        'window.fetch = patched;\nexport const extra = () => patched("/items");'
+    )
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert row.finding == Proven((FETCH_CLIENT, replace(APIFETCH_CLIENT, module="web/src/patch.js", export="patched")))
+    [said] = row.lines
+    assert "client_reference_not_called" in said
 
 
 def _overloaded(head: str, body: str = "return orig(input, init);") -> str:
@@ -2388,7 +2381,9 @@ def test_a_replaced_fetch_says_nothing_of_a_client_that_does_not_go_through_it(
 def test_one_client_through_fetch_is_enough_for_the_replacement_to_count(with_toolchain: Path) -> None:
     api = f'{_AXIOS}export const items = () => http.get("/items");\nexport const more = () => fetch("/items");\n'
     row = clients(_patched_repo(with_toolchain / "repo", _BESIDE["another-method"], api))
-    assert isinstance(row.finding, LeftOut), row.finding
+    assert isinstance(row.finding, Proven), row.finding
+    assert [spec.kind for spec in row.finding.value] == ["instance"]
+    assert unread_clients(row) == (UnreadClient("fetch", "web/src/api.js"),)
 
 
 def test_a_wrapper_of_fetch_goes_through_the_replacement(with_toolchain: Path) -> None:
@@ -2403,8 +2398,9 @@ def test_a_wrapper_of_fetch_goes_through_the_replacement(with_toolchain: Path) -
 def test_what_a_replaced_fetch_requests_does_not_hide_a_call_that_is_not_read(with_toolchain: Path) -> None:
     api = 'export const items = () => fetch("/items");\nexport const more = () => fetch(window.next);\n'
     row = clients(_patched_repo(with_toolchain / "repo", _BESIDE["url-not-read"], api))
-    assert isinstance(row.finding, LeftOut), row.finding
-    assert "web/src/api.js:2" in row.finding.reason
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+    [said] = row.lines
+    assert "web/src/api.js:2" in said
 
 
 _EXPORTING = "(url, init) => fetch(url, init);\n"
@@ -3087,8 +3083,9 @@ def test_a_change_beside_a_request_a_helper_passes_on_unchanged_is_only_named(wi
 def test_a_call_on_the_line_of_a_replaced_fetchs_request_is_still_counted(with_toolchain: Path) -> None:
     patch = "window.fetch = (u, i) => orig(cfg.base + u, i); export const more = () => fetch(cfg.other());"
     row = clients(_patched_repo(with_toolchain / "repo", patch))
-    assert isinstance(row.finding, LeftOut), row.finding
-    assert "1 diagnostic" in row.finding.reason
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+    [said] = row.lines
+    assert "1 diagnostic" in said
 
 
 def test_a_replacement_exported_by_a_key_is_read(with_toolchain: Path) -> None:
@@ -3639,8 +3636,7 @@ def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_rea
     )
     files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT, "src/make.ts": make})}
     reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
-    assert reason.startswith("init cannot prove every client")
-    assert reason.endswith("write the list by hand")
+    assert reason == "init cannot prove a client; write the list by hand"
     assert any("Found ItemsClient.request in web/src/make.ts:3" in note and "fetchImpl" in note for note in notes), (
         notes
     )
@@ -3679,33 +3675,22 @@ def refused_clients(repo: Path) -> Row[tuple[ClientSpec, ...]]:
     return row
 
 
-def test_a_proven_method_wrapper_is_shown_as_toml_beside_a_refusal_of_another_client(with_toolchain: Path) -> None:
+def test_a_refused_method_is_shown_as_toml_beside_a_proven_one(with_toolchain: Path) -> None:
     sources = {"src/items.ts": ITEMS_CLIENT}
     control = clients(committed_repo(with_toolchain / "control", {**PROJECT_BACKEND, **frontend_files(**sources)}))
     assert control.finding == Proven((ITEMS_CLIENT_SPEC,))
     assert control.blocks == ()
 
     changed = {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/base.ts": BASE_CLIENT})}
-    row = refused_clients(committed_repo(with_toolchain / "changed", changed))
-    assert isinstance(row.finding, LeftOut)
-    assert row.finding.reason == (
-        "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
-        "complete the list below"
-    )
-    assert row.lines[0] == "Found fetch in web/src/base.ts:7, no calls of its own"
-    assert row.lines[1].startswith("Found BaseClient.response in web/src/base.ts:7, builds its URL from `this.base`")
-    assert not row.lines[1].endswith("hand-written entry can name it")
-    [proved] = row.blocks
-    assert proved.text == (
-        "Add these clients; init proved ItemsClient.request, and BaseClient.response needs its base_path:"
-    )
-    assert proved.block == (
-        "[[frontend.clients]]",
-        'kind = "method"',
-        'module = "web/src/items.ts"',
-        'export = "ItemsClient"',
-        'member = "request"',
-        "",
+    row = clients(committed_repo(with_toolchain / "changed", changed))
+    assert row.finding == Proven((ITEMS_CLIENT_SPEC,)), row.lines
+    assert unread_clients(row) == (UnreadClient("BaseClient.response", "web/src/base.ts"),)
+    [named] = [line for line in row.lines if line.startswith("Found BaseClient.response in web/src/base.ts:7, ")]
+    assert "builds its URL from `this.base`" in named
+    assert not named.endswith("hand-written entry can name it")
+    [entry] = row.blocks
+    assert entry.text == "Add BaseClient.response once its base_path is filled in:"
+    assert entry.block == (
         "[[frontend.clients]]",
         'kind = "method"',
         'module = "web/src/base.ts"',
@@ -3713,7 +3698,7 @@ def test_a_proven_method_wrapper_is_shown_as_toml_beside_a_refusal_of_another_cl
         'member = "response"',
         "base_path = <the prefix this.base holds>",
     )
-    assert proved.after == SEE
+    assert entry.after == SEE
 
 
 def test_a_refused_method_alone_gets_an_entry_to_complete(with_toolchain: Path) -> None:
@@ -3727,25 +3712,6 @@ def test_a_refused_method_alone_gets_an_entry_to_complete(with_toolchain: Path) 
     assert 'member = "response"' in entry.block
 
 
-def test_a_found_client_with_calls_of_its_own_belongs_in_the_list_too(with_toolchain: Path) -> None:
-    sources = {"src/items.ts": ITEMS_CLIENT, "src/base.ts": BASE_CLIENT}
-    control = refused_clients(
-        committed_repo(with_toolchain / "control", {**PROJECT_BACKEND, **frontend_files(**sources)})
-    )
-    assert [line for line in control.lines if line.startswith("Found fetch")] == [
-        "Found fetch in web/src/base.ts:7, no calls of its own"
-    ]
-    direct = 'export const direct = () => fetch("/projects/p/items");\n'
-    changed = refused_clients(
-        committed_repo(
-            with_toolchain / "changed", {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/direct.ts": direct})}
-        )
-    )
-    assert [line for line in changed.lines if line.startswith("Found fetch")] == [
-        "Found fetch in web/src/direct.ts:1, 1 call of its own; add it too"
-    ]
-
-
 _REPLACED = (
     "a replacement of the global `fetch` does not send what its callers give it, so their calls would be read wrong"
 )
@@ -3754,66 +3720,33 @@ _TWO_WRAPPERS = (
     'export const a = () => get("/items");\nexport const b = () => read("/items");\n'
     'export const c = () => fetch("/items");\n'
 )
-# The causes of a refusal beside a replaced `fetch`: what the frontend holds, and the reason given.
-REPLACED_REASONS = {
-    "the replacement alone": (_TWO_WRAPPERS, _REPLACED),
-    "a wrapper no config expresses too": (
-        _TWO_WRAPPERS + POST_ONLY,
-        (
-            "a function passes its parameter to a client in a way no client config expresses, so any list leaves its "
-            f"callers' routes unreached; and {_REPLACED}"
-        ),
-    ),
+# What a frontend with a replaced `fetch` may hold beside its wrappers.
+REPLACED_BESIDE = {
+    "the replacement alone": _TWO_WRAPPERS,
+    "a wrapper no config expresses too": _TWO_WRAPPERS + POST_ONLY,
     "a wrapper only a hand-written entry names too": (
         _TWO_WRAPPERS
         + "export function held(path, init) {\n  let impl = fetch;\n  return impl(path, init);\n}\n"
-        + 'export const d = () => held("/items");\n',
-        (
-            "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
-            f"and {_REPLACED}"
-        ),
+        + 'export const d = () => held("/items");\n'
     ),
 }
 
 
-@pytest.mark.parametrize(("api", "reason"), REPLACED_REASONS.values(), ids=REPLACED_REASONS)
-def test_a_replaced_fetch_gives_its_own_reason_and_offers_no_client(
-    with_toolchain: Path, api: str, reason: str
-) -> None:
+@pytest.mark.parametrize("api", REPLACED_BESIDE.values(), ids=REPLACED_BESIDE)
+def test_a_replaced_fetch_gives_its_own_reason_and_offers_no_client(with_toolchain: Path, api: str) -> None:
     row = refused_clients(_patched_repo(with_toolchain / "repo", _BESIDE["another-method"], api))
-    assert row.finding == LeftOut(reason), row.lines
+    assert row.finding == LeftOut(_REPLACED), row.lines
     assert row.blocks == ()
     assert any("in web/src/patch.js:" in line and line.endswith(_METHOD) for line in row.lines), row.lines
-    assert not [line for line in row.lines if "add it too" in line]
 
 
-def test_a_refusal_no_config_expresses_keeps_its_reason_beside_a_proven_client(with_toolchain: Path) -> None:
-    sources = {"src/items.ts": ITEMS_CLIENT}
-    control = refused_clients(
-        committed_repo(
-            with_toolchain / "control",
-            {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/base.ts": BASE_CLIENT})},
-        )
-    )
-    assert isinstance(control.finding, LeftOut)
-    assert control.finding.reason.endswith("complete the list below")
-
-    changed = refused_clients(
-        committed_repo(
-            with_toolchain / "changed",
-            {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/post.ts": POST_ONLY})},
-        )
-    )
-    assert isinstance(changed.finding, LeftOut)
-    assert changed.finding.reason == (
-        "a function passes its parameter to a client in a way no client config expresses, so any list leaves "
-        "its callers' routes unreached"
-    )
-    [found] = [line for line in changed.lines if line.startswith("Found apiPost")]
+def test_a_refusal_no_config_expresses_has_no_entry_beside_a_proven_client(with_toolchain: Path) -> None:
+    sources = {"src/items.ts": ITEMS_CLIENT, "src/post.ts": POST_ONLY}
+    row = clients(committed_repo(with_toolchain / "repo", {**PROJECT_BACKEND, **frontend_files(**sources)}))
+    assert row.finding == Proven((ITEMS_CLIENT_SPEC,)), row.lines
+    [found] = [line for line in row.lines if line.startswith("Found apiPost")]
     assert "hand-written" not in found
-    [proved] = changed.blocks
-    assert proved.text == "Add ItemsClient.request, which init proved:"
-    assert proved.after == SEE
+    assert row.blocks == ()
 
 
 def test_a_spread_into_the_options_of_a_method_wrapper_is_named_as_what_may_pass_the_fetch(
@@ -4696,7 +4629,7 @@ def test_a_base_url_set_after_what_looks_like_a_comment_is_still_seen(isolated: 
     source = _INSTANCE + before + 'api.defaults.baseURL = "/v2";\n'
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
     _, lines = left_out_clients(repo)
-    assert "Found baseURL set outside axios.create in web/src/api.tsx:3, the base a call gets is not known" in lines
+    assert any("a baseURL is set outside axios.create at web/src/api.tsx:3," in line for line in lines), lines
 
 
 # Each ``baseURL`` value an instance may take its server from, with the path its calls then get and the environment
@@ -4807,3 +4740,154 @@ def test_a_wrapper_of_an_environment_instance_takes_the_path_of_its_address(with
     row = clients(committed_repo(with_toolchain / "repo", files))
     assert isinstance(row.finding, Proven), (row.finding, row.lines)
     assert [(spec.label, spec.base_path) for spec in row.finding.value] == [("get", "/api")]
+
+
+def unread_clients(row: Row[tuple[ClientSpec, ...]]) -> tuple[UnreadClient, ...]:
+    """The ``[[frontend.unread]]`` entries a proven clients row writes."""
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    frontend = FrontendConfig("web", None, None, (), PagesConfig())
+    placed = row.place(existing_config(frontend=frontend), row.finding.value).frontend
+    assert placed is not None
+    assert placed.clients == row.finding.value
+    return placed.unread
+
+
+_AXIOS_IMPORT = 'import axios from "axios";\nexport const api = axios.create({ baseURL: '
+_NOT_CHECKED = (
+    "The route tools read no call of what is not written, so they say which routes it may call, and route-check "
+    "does not check its calls; [[frontend.unread]] in the config lists it."
+)
+# Beside a proven `fetch`: the other sources, the entry and the start of the line that names why.
+_UNWRITTEN = {
+    "another-library": (
+        {"src/other.ts": 'import ky from "ky";\nexport const a = () => ky.get("items");\n'},
+        ("ky", "web/src/other.ts"),
+        "Found ky in web/src/other.ts:1, a client init does not write",
+    ),
+    "a-browser-api": (
+        {"src/other.ts": "export const x = () => new XMLHttpRequest();\n"},
+        ("XMLHttpRequest", "web/src/other.ts"),
+        "Found XMLHttpRequest in web/src/other.ts:1, requests no client config expresses",
+    ),
+    "components": (
+        {"src/App.vue": "<template />\n"},
+        (".vue components", "web/src/App.vue"),
+        "Found .vue components in web/src/App.vue, the route analysis reads no such file",
+    ),
+    "an-unread-base": (
+        {"src/other.ts": _AXIOS_IMPORT + "getAddress() });\n"},
+        ("api = axios.create(…)", "web/src/other.ts"),
+        "Found api = axios.create(…) in web/src/other.ts:2, baseURL is not a path literal",
+    ),
+    "a-base-set-elsewhere": (
+        {"src/other.ts": _AXIOS_IMPORT + '"/v2" });\napi.defaults.baseURL = window.name;\n'},
+        ("api = axios.create(…)", "web/src/other.ts"),
+        "Found api = axios.create(…) in web/src/other.ts:2, a baseURL is set outside axios.create at web/src/other.ts:3",
+    ),
+    "no-call-matches": (
+        {"src/other.ts": _AXIOS_IMPORT + '"/v2" });\nexport const a = () => api.get("/users");\n'},
+        ("api = axios.create(…)", "web/src/other.ts"),
+        "api = axios.create(…): none of its 1 call matches a route",
+    ),
+    "a-stripped-base": (
+        {"src/other.ts": _AXIOS_IMPORT + '"/v2" });\nexport const a = () => api.get("/items");\n'},
+        ("api = axios.create(…)", "web/src/other.ts"),
+        "api = axios.create(…): without its base_path /v2, 1 of its calls match a route",
+    ),
+    "a-refused-wrapper": (
+        {
+            "src/other.ts": (
+                "export function apiPost(url: string, body: unknown) {\n"
+                '  return fetch(url, { method: "POST", body: JSON.stringify(body) });\n}\n'
+                "export const add = (to: string) => apiPost(to, {});\n"
+            )
+        },
+        ("apiPost", "web/src/other.ts"),
+        "Found apiPost in web/src/other.ts:2, sets the method (POST)",
+    ),
+}
+
+
+@pytest.mark.parametrize(("sources", "entry", "line"), _UNWRITTEN.values(), ids=list(_UNWRITTEN))
+def test_a_client_init_cannot_write_is_named_and_the_others_are_written(
+    with_toolchain: Path, sources: dict[str, str], entry: tuple[str, str], line: str
+) -> None:
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH, **sources})}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert row.finding == Proven((FETCH_CLIENT,)), (row.finding, row.lines)
+    assert unread_clients(row) == (UnreadClient(*entry),)
+    [named] = [said for said in row.lines if said.startswith(line)]
+    assert named
+    assert row.lines[-1] == _NOT_CHECKED
+
+
+_NEXT_PROXY = """\
+const BACKEND = process.env.BACKEND_URL;
+
+async function proxy(request: Request, path: string[]) {
+  const target = `${BACKEND}/${path.join("/")}`;
+  return fetch(target, { method: request.method });
+}
+
+export async function GET(request: Request, { params }: { params: { path: string[] } }) {
+  return proxy(request, params.path);
+}
+"""
+
+
+def test_a_next_route_handler_that_forwards_to_the_backend_leaves_the_fetch_client_written(
+    with_toolchain: Path,
+) -> None:
+    sources = {"src/api.ts": FETCH, "app/api/[...path]/route.ts": _NEXT_PROXY}
+    files = {**BACKEND_FILES, **frontend_files(**sources)}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert row.finding == Proven((FETCH_CLIENT,)), (row.finding, row.lines)
+    assert unread_clients(row) == (UnreadClient("proxy", "web/app/api/[...path]/route.ts"),)
+    assert any(line.startswith("Found proxy in web/app/api/[...path]/route.ts:") for line in row.lines), row.lines
+    unread = "the route analysis cannot read all of the frontend (1 diagnostic, first: web/app/api/[...path]/route.ts:"
+    assert any(line.startswith(unread) for line in row.lines), row.lines
+
+
+def test_beside_a_replaced_fetch_a_client_that_does_not_go_through_it_is_written(with_toolchain: Path) -> None:
+    api = (
+        'import axios from "axios";\nexport const api = axios.create({});\n'
+        'export const items = () => api.get("/items");\nexport const add = () => fetch("/items");\n'
+    )
+    row = clients(_patched_repo(with_toolchain / "repo", _BESIDE["another-method"], api))
+    assert row.finding == Proven((ClientSpec(kind="instance", module="web/src/api.js", export="api"),)), row.lines
+    assert [entry.client for entry in unread_clients(row)] == ["fetch"]
+
+
+def test_route_answers_and_route_check_say_what_an_unwritten_client_may_call(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = {**BACKEND_FILES, "Procfile": "web: uvicorn app.main:app\n", **frontend_files(**{"src/api.ts": FETCH})}
+    tree["web/src/other.ts"] = 'import ky from "ky";\nexport const stale = () => ky.delete("stale");\n'
+    tree["app/main.py"] += '\n\n@app.delete("/stale")\ndef stale():\n    return {}\n'
+    repo = committed_repo(with_toolchain / "repo", tree)
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert (frontend := load_config(repo).frontend) is not None
+    assert frontend.clients == (FETCH_CLIENT,)
+    assert frontend.unread == (UnreadClient("ky", "web/src/other.ts"),)
+    capsys.readouterr()
+    for command in (["route-unmatched"], ["route-match", "--handler", "stale"], ["dump", "routes"]):
+        assert cli.main([*command, "--repo-root", str(repo)]) == 0
+        assert "may call the backend: ky in web/src/other.ts" in capsys.readouterr().out, command
+    assert cli.main(["route-unmatched", "--repo-root", str(repo), "--json"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["backend_only_confirmed"] is False
+    assert "unread_caller" in {gap["kind"] for gap in answer["backend_only_gaps"]}
+    (repo / "web/src/api.ts").write_text(FETCH + 'export const more = () => fetch("/items");\n')
+    assert cli.main(["route-check", "--repo-root", str(repo)]) == 0
+    assert "not checked: the calls of ky in web/src/other.ts" in capsys.readouterr().out
+
+
+def test_a_kept_frontend_gets_the_client_and_what_is_unread_to_paste(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = 'import ky from "ky";\n'
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH, "src/other.ts": other})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + HAND_FRONTEND})
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    out = flat(capsys.readouterr().out)
+    assert flat('[[frontend.unread]]\nclient = "ky"\nfile = "web/src/other.ts"\n') in out
