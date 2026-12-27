@@ -3221,8 +3221,8 @@ class InitReading {
   }
 
   // The server the URL text `expr` names and the path after it: { path, variables, hosts }, `variables` the
-  // environment variables the address comes from, each taken to hold an origin, and `hosts` those written out. Null
-  // for anything else.
+  // environment variables the address comes from, each taken to hold an origin, and `hosts` those written out, ""
+  // for the page's own. Null for anything else.
   async serverOf(expr, met = new Set()) {
     const ts = this.ts;
     const e = await this.a.constValue(expr);
@@ -3263,7 +3263,7 @@ class InitReading {
         return { path: "", variables: [key.text], hosts: [] };
       }
     }
-    if (key.text === "origin" && PAGE_LOCATIONS.has(object.getText().replace(/\?/g, ""))) return { path: "", variables: [], hosts: [] };
+    if (key.text === "origin" && PAGE_LOCATIONS.has(object.getText().replace(/\?/g, ""))) return { path: "", variables: [], hosts: [""] };
     const held = await this.a.constValue(object);
     const value = ts.isObjectLiteralExpression(held) && this.writtenProperty(held, key.text);
     return value ? this.serverOf(value, on) : null;
@@ -3289,7 +3289,7 @@ class InitReading {
 function writtenServer(text) {
   const written = WRITTEN_SERVER_RE.exec(text);
   if (written) return { path: written[2] || "", variables: [], hosts: [written[1]] };
-  return text === "" || /^\/(?!\/)[^?#]*$/.test(text) ? { path: text, variables: [], hosts: [] } : null;
+  return text === "" || /^\/(?!\/)[^?#]*$/.test(text) ? { path: text, variables: [], hosts: [""] } : null;
 }
 
 function joinedServers(first, second, path) {

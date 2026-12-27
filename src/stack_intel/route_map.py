@@ -168,7 +168,11 @@ class Wrapper:
     """A top-level function the helper proves passes its URL parameter on to a known client unchanged, as the
     ``call`` client it would be, or a method of a top-level class (``export`` is the class, ``member`` the method),
     as the ``method`` client it would be; ``via`` names the clients it goes through, innermost last, and
-    ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper.
+    ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper. ``where_missing``:
+    ``base_path`` is added only to a URL that lacks it. ``based_lines`` are its requests whose URL starts with the
+    server's address, ``server_env`` the environment variable that address is read from, and ``server_origin`` the one
+    written as its fallback: "" for the page's own, None where nothing says it. ``inners`` are the ``key`` of each
+    wrapper it goes through.
     """
 
     module: str
@@ -181,6 +185,15 @@ class Wrapper:
     line: int
     endpoint_calls: int
     member: str | None = None
+    where_missing: bool = False
+    based_lines: tuple[int, ...] = ()
+    server_env: str | None = None
+    server_origin: str | None = ""
+    inners: tuple[tuple[str, str, str | None], ...] = ()
+
+    @property
+    def key(self) -> tuple[str, str, str | None]:
+        return self.module, self.export, self.member
 
 
 @dataclass(frozen=True)
@@ -216,7 +229,7 @@ class RefusedWrapper:
 @dataclass(frozen=True)
 class InstanceServer:
     """What the ``baseURL`` of a configured instance names: the path it puts before a URL, the environment variables
-    the address comes from, each taken to hold an origin, and the hosts written out.
+    the address comes from, each taken to hold an origin, and the hosts written out, "" for the page's own.
     """
 
     path: str
@@ -643,6 +656,11 @@ def _scan_from_response(
             line=w["line"],
             endpoint_calls=w["endpoint_calls"],
             member=w.get("member"),
+            where_missing=w["where_missing"],
+            based_lines=tuple(w["based_lines"]),
+            server_env=w["server_env"],
+            server_origin=w["server_origin"],
+            inners=tuple((_rel(file, repo_root), export, member) for file, export, member in w["inners"]),
         )
         for w in response.get("wrappers", [])
     )
