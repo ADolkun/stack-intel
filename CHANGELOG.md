@@ -15,6 +15,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` no longer lists a doc as changed for a plain word such as `ruff` that a script in a dot directory defines, or for a bare `main`, which mostly means the branch, unless its line names the file. No check can now fail where it passed ([#597](https://github.com/ADolkun/stack-intel/issues/597)).
 - An `actions/github-script` module under `.github/` that can only ask GitHub is no longer named as a possible caller of the backend, which left every backend-only list unconfirmed (#598).
 - `route-check` no longer reports a call as `new` that had no route at the base already, where a config the frontend reads is a tracked symbolic link: the copy of the base lacked it ([#593](https://github.com/ADolkun/stack-intel/issues/593)).
+- A request member taken apart from the instance a module object holds (`const { get } = m.default`) is `client_reference_not_called`, or `client_not_resolved` where that cannot be proven, where it gave no row and no diagnostic ([#608](https://github.com/ADolkun/stack-intel/issues/608)).
+- A client module's own `exports.send = send` is no `client_reference_not_called`, which left `dump routes` incomplete (#604).
+- A module whose `module.exports` literal holds a client as its `default` is reported where it is taken whole (returned, handed to a function, held by a `let`). The calls made there gave no row and no diagnostic (part of #607: the same literal in a TypeScript script file is still silent).
 
 ## 0.3.0rc12 - 2026-12-26
 

@@ -15168,6 +15168,51 @@ def test_a_request_member_taken_from_a_required_instance_is_reported(
     assert all(f"({NOT_CALLED})" in m for m in messages), scan.problems
 
 
+_IN_PLACE = "{ get(u) { return fetch(u); } }"
+_REQUIRED = 'const m = require("../lib/api.js");\n'
+# A request member taken apart from the client a module object holds: (module, use, how often it is said)
+HELD_MEMBERS = {
+    "of exports.default": (f"exports.default = {_IN_PLACE};\n", _REQUIRED + "const { get } = m.default;\n", 1),
+    "of a literal's default": (
+        f"module.exports = {{ default: {_IN_PLACE} }};\n",
+        _REQUIRED + "const { get } = m.default;\n",
+        1,
+    ),
+    "of a namespace's default": (
+        f"export default {_IN_PLACE};\n",
+        'import * as m from "../lib/api.js";\nconst { get } = m.default;\n',
+        1,
+    ),
+    "by the rest": (f"export default {_IN_PLACE};\n", _REQUIRED + "let { ...held } = m.default;\n", 1),
+    "another member, not as a const": (f"export default {_IN_PLACE};\n", _REQUIRED + "let { del } = m.default;\n", 1),
+    "of a default it cannot prove": (
+        f"exports.default = {_IN_PLACE};\n",
+        'import * as m from "../lib/api.js";\nconst { get } = m.default;\n',
+        1,
+    ),
+    "no request member": (f"export default {_IN_PLACE};\n", _REQUIRED + "const { defaults } = m.default;\n", 0),
+}
+
+
+def test_the_rest_of_a_member_under_a_function_clients_name_is_no_diagnostic(scan_tree: Callable[..., Scan]) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0)
+    use = "async function f(body) {\n  const { a, ...rest } = (await body).api;\n  return rest;\n}\n"
+    tree = {"lib/api.js": "export const api = (u) => fetch(u);\n", "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [p.message for p in scan.problems] == []
+
+
+@pytest.mark.parametrize(("module", "use", "said"), HELD_MEMBERS.values(), ids=list(HELD_MEMBERS))
+def test_a_request_member_taken_from_the_client_a_module_holds_is_reported(
+    scan_tree: Callable[..., Scan], module: str, use: str, said: int
+) -> None:
+    spec = ClientSpec(kind="instance", module="frontend/lib/api.js", export="default", base_path="")
+    scan = scan_tree({"lib/api.js": module, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    messages = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert len(messages) == said, scan.problems
+    assert all(f"({NOT_CALLED})" in m or "could not resolve callee default" in m for m in messages), scan.problems
+
+
 _SEND = "export const api = (u) => fetch(u);\n"
 _BARREL = 'export { api } from "./api.js";\n'
 _API = _shape_client("call", "lib/api.js", "api", url_arg=0)
@@ -17804,3 +17849,124 @@ def test_an_instance_written_in_place_as_a_commonjs_default_gives_its_rows(scan_
     use = 'const m = require("../lib/api.js");\nm.default.get("/api/x");\n'
     scan = scan_tree({"lib/api.js": api, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
     assert _rows_and_reported_lines(scan) == ([2], [])
+
+
+# Ways a module is taken whole, so that no name of it can be followed to a call.
+_WHOLE_TAKES = {
+    "returned": 'const load = () => require("../lib/api.js");\nload().default("/api/x");\n',
+    "let": 'let m;\nm = require("../lib/api.js");\nm.default("/api/x");\n',
+    "handed": 'const go = (m) => m.default("/api/x");\ngo(require("../lib/api.js"));\n',
+    "pattern": 'const go = ({ default: send }) => send("/api/x");\ngo(require("../lib/api.js"));\n',
+    "exported-on": 'exports.api = require("../lib/api.js");\nexports.api.default("/api/x");\n',
+}
+
+
+@pytest.mark.parametrize("take", _WHOLE_TAKES)
+@pytest.mark.parametrize(
+    "api",
+    [
+        DEFAULTS_IN_PLACE["literal-function"],
+        "function send(url) { return fetch(url); }\nmodule.exports = { default: send };\n",
+    ],
+)
+def test_a_literal_default_is_reported_where_its_module_is_taken_whole(
+    scan_tree: Callable[..., Scan], api: str, take: str
+) -> None:
+    scan = _default_client_scan(scan_tree, api, _WHOLE_TAKES[take])
+    rows, reported = _rows_and_reported_lines(scan)
+    assert rows == []
+    assert reported
+
+
+def test_a_literal_default_of_the_files_own_function_is_quiet_where_it_shares_a_clients_name(
+    scan_tree: Callable[..., Scan],
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="request", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": "export async function request(url) { return fetch(url); }\n",
+        "lib/fmt.js": "function request(o) { return { ...o }; }\nmodule.exports = { default: request };\n",
+        "app/use.js": 'const steps = [require("../lib/fmt.js")];\nsteps.forEach((s) => s.default({}));\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [p for p in scan.problems if p.file == "frontend/app/use.js"] == []
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        "exports = module.exports = {};\nexports.send = send;",
+        'Object.defineProperty(exports, "__esModule", { value: true });\nexports.send = send;',
+        'if (typeof module !== "undefined") module.exports.send = send;',
+        "exports.__esModule = true;\nexports.send = send;",
+        "module.exports = { a: 1 };\nmodule.exports.send = send;",
+        "exports.send = void 0;\nexports.send = send;",
+        "exports.other = exports.send = void 0;\nexports.send = send;\nexports.other = 1;",
+    ],
+)
+def test_a_file_that_only_writes_its_exports_is_quiet(scan_tree: Callable[..., Scan], api: str) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="send", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": f"function send(url) {{ return fetch(url); }}\n{api}\n", "app/use.js": "\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert scan.problems == []
+
+
+# A client module's own export of the client: what takes it is followed, as for `export { send }`.
+_OWN_EXPORTS = {
+    "exports": "exports.send = send;",
+    "module-exports": "module.exports.send = send;",
+    "element": 'exports["send"] = send;',
+}
+
+
+@pytest.mark.parametrize("define", _OWN_EXPORTS)
+@pytest.mark.parametrize(
+    "export",
+    ["send", "default"],
+)
+def test_a_client_modules_own_export_of_the_client_is_no_diagnostic(
+    scan_tree: Callable[..., Scan], define: str, export: str
+) -> None:
+    written = _OWN_EXPORTS[define].replace('["send"]', f'["{export}"]').replace(".send", f".{export}")
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export=export, url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": f"function send(url) {{ return fetch(url); }}\n{written}\n",
+        "app/use.js": f'const m = require("../lib/api.js");\nm.{export}("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [(c["file"], c["line"]) for c in scan.calls] == [("frontend/app/use.js", 2)]
+    assert scan.problems == []
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        "exports.send = send;\nexports.send = (u) => u;",
+        "exports.send = send;\nmodule.exports = { other: 1 };",
+        "const held = {};\nheld.send = send;",
+        "exports.send = window.x ? send : null;",
+        "window.api = exports.send = send;",
+        "const g = exports.send = send;",
+        "go(exports.send = send);",
+        '(exports.send = send)("/api/x");',
+        "exports.send = send;\nwindow.API = exports;",
+        "exports.send = send;\nfor (const f of Object.values(exports)) f();",
+        "var api = exports = module.exports = {};\nexports.send = send;\nwindow.API = api;",
+        "window.API = module.exports = exports;\nexports.send = send;",
+        "const api = module.exports = {};\nmodule.exports.send = send;",
+        "reg(module.exports = exports);\nexports.send = send;",
+        "exports.send = send;\nwindow.go = exports.send;",
+        "exports.send = send;\nwindow.API = this;",
+        "exports.send = send;\nexports.other = () => exports.send('/api/y');",
+        "window.x && (exports.send = send);",
+        'module.exports = require("./core.js");\nmodule.exports.send = send;',
+        "const o = {};\nmodule.exports = o;\nmodule.exports.send = send;\nwindow.API = o;",
+        "module.exports = window.API = {};\nmodule.exports.send = send;",
+        "function app() {}\nexports = module.exports = app;\nexports.send = send;\nwindow.API = app;",
+        'const api = Object.defineProperty(exports, "__esModule", { value: true });\nexports.send = send;\nwindow.API = api;',
+    ],
+)
+def test_a_client_handed_on_where_it_is_not_the_export_is_reported(scan_tree: Callable[..., Scan], api: str) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="send", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": f"function send(url) {{ return fetch(url); }}\n{api}\n", "app/use.js": "\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert {p.file for p in scan.problems} == {"frontend/lib/api.js"}
