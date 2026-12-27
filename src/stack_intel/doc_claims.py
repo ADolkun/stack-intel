@@ -11,12 +11,11 @@ report can say it was not checked. A cue only ever turns a verdict into
 from __future__ import annotations
 
 import ast
-import posixpath
 import re
 from collections.abc import Sequence
 from typing import Literal
 
-from stack_intel.code_paths import PARSE_ERRORS, parse_python
+from stack_intel.code_paths import PARSE_ERRORS, holds_word, parse_python
 from stack_intel.doc_rules import has_known_extension, split_path_token
 
 ClaimForm = Literal["node_id", "lives_in", "in", "parens", "colon"]
@@ -290,8 +289,6 @@ def history_doc(doc: str, headings: Sequence[str]) -> str | None:
 # A name's absence from a file is proof only when the file is closed: nothing in it can expose
 # a name it never spells as a word. The openers below are the constructs that can, per language.
 
-# A claim is checked in these files only: a Python, TypeScript or JavaScript name a doc points at.
-CLAIM_SUFFIXES: tuple[str, ...] = (".py", ".pyi", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _PYTHON_SUFFIXES = (".py", ".pyi")
 
 _PY_OPEN_RE = re.compile(
@@ -320,15 +317,6 @@ _COMPUTED_KEY_RE = re.compile(r"(?:^|[,{])\s*\[")
 _OBJECT_MEMBERS = frozenset(
     {"constructor", "prototype", "toString", "toJSON", "valueOf", "length", "name", "call", "apply", "bind", "mro"}
 )
-
-
-def is_claim_file(rel: str) -> bool:
-    return posixpath.basename(rel).endswith(CLAIM_SUFFIXES)
-
-
-def holds_word(text: str, name: str) -> bool:
-    """Whether ``name`` occurs in ``text`` as a whole word, in code, comments or strings, in this letter case."""
-    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) is not None
 
 
 def _literal_object(rest: str) -> bool:
