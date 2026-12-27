@@ -718,6 +718,8 @@ def test_an_error_in_any_entry_point_exits_zero_with_no_output(
 
     monkeypatch.setattr(hooks, "_watch", lambda seconds, work: work())
     monkeypatch.setattr(hooks, "respond", fail)
+    # Stop's check runs in its worker, which does not go through `respond`.
+    monkeypatch.setattr(hooks, "_check_stop", fail)
     for stdin in (json.dumps(_payload(repo, "X")).encode(), b"{not json"):
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin)))
         assert cli.main(["hook", event]) == 0
@@ -732,7 +734,7 @@ def test_debug_prints_the_error_to_stderr(
     monkeypatch.setattr(hooks, "_watch", lambda seconds, work: work())
     monkeypatch.setenv(hooks.DEBUG_ENV, "1")
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{not json")))
-    assert cli.main(["hook", "stop"]) == 0
+    assert cli.main(["hook", "post-edit"]) == 0
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "JSONDecodeError" in captured.err
@@ -825,7 +827,7 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
-@pytest.mark.parametrize("event", sorted(hooks.GIVE_UP_S))
+@pytest.mark.parametrize("event", sorted(hooks.GIVE_UP_S.keys() - {"stop"}))
 def test_a_run_waits_its_events_limit_then_gives_its_group_the_grace(event: str) -> None:
     """The two waits of a run that gives up, read as the numbers it passes: a wall clock on a loaded machine cannot
     tell a limit from a much longer one. The wait for the child is reported as over at once.

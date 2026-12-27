@@ -106,9 +106,11 @@ NEEDS_CONFIG = False
 DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
 
 # Wall-clock seconds after which a run gives up, under the `timeout` the
-# documented settings give each hook.
+# documented settings give each hook. Stop's hook only waits that long: its check goes on.
 GIVE_UP_S = {"session-start": 2.0, "post-edit": 5.0, "stop": 8.0, "route-context": 2.0}
 GRACE_S = 0.5
+# How long a Stop's check may run, in the worker no client ends.
+CHECK_S = 120.0
 
 POST_EDIT_FINDINGS = 5
 POST_EDIT_CHARS = 1_200
@@ -116,7 +118,8 @@ STOP_LINES = 8
 STOP_CHARS = 1_500
 ROUTE_CHARS = 600
 SESSION_DAYS = 7
-SCRATCH_S = 60
+# Longer than any run lasts, so that no check removes the files of one that still runs.
+SCRATCH_S = 180
 # The changed files a session's start keeps: docs, code and command definition files first.
 SNAPSHOT_FILES = 200
 SNAPSHOT_BYTES = 4 << 20
@@ -150,24 +153,136 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace, _context: object) -> int:
     event: str = args.subcommand
     os.environ.update(_git_settings(os.environ))
-    _watch(GIVE_UP_S[event], lambda: _serve(event, experimental=args.experimental))
+    if event == "stop" and hasattr(os, "fork"):
+        _stop_hook()
+    else:
+        _watch(GIVE_UP_S[event], lambda: _serve(event, experimental=args.experimental))
     return 0
 
 
-def _serve(event: str, *, experimental: bool) -> None:
+@contextmanager
+def _never_failing() -> Generator[None]:
+    """Run a part of a hook so that it says nothing but what it prints, unless debugging."""
     debug = os.environ.get(DEBUG_ENV) == "1"
     err = sys.stderr
     if not debug:
         sys.stderr = io.StringIO()
     try:
-        payload = json.loads(sys.stdin.buffer.read() or b"{}")
-        if isinstance(payload, dict):
-            respond(event, payload, experimental=experimental, emit=_print)
+        yield
     except Exception:  # noqa: BLE001 -- a hook must never fail the agent's tool call
         if debug:
             traceback.print_exc(file=err)
     finally:
         sys.stderr = err
+
+
+def _read_payload(data: bytes) -> dict[str, Any] | None:
+    payload = json.loads(data or b"{}")
+    return payload if isinstance(payload, dict) else None
+
+
+def _serve(event: str, *, experimental: bool) -> None:
+    with _never_failing():
+        payload = _read_payload(sys.stdin.buffer.read())
+        if payload is not None:
+            respond(event, payload, experimental=experimental, emit=_print)
+
+
+def _stop_hook() -> None:
+    """Start the Stop's check in a worker of its own, and tell what it has found when the check ends, or at
+    this hook's limit with the parts done by then. The worker is forked twice with ``setsid`` between: a
+    client that ends everything it started (Claude Code at ``/exit``) then does not reach it.
+    """
+    data = sys.stdin.buffer.read()
+    report, say = os.pipe()
+    # Held until the parent has its handlers, as in `_watch`.
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, _FORWARDED)
+    middle = os.fork()
+    if middle == 0:
+        try:
+            os.setsid()
+            if os.fork() == 0:
+                os.close(report)
+                _check_alone(data, say, before)
+        finally:
+            os._exit(0)
+    os.waitpid(middle, 0)
+    os.close(say)
+    woken = _wake_on_signals()
+    for sig in _FORWARDED:
+        signal.signal(sig, lambda _signum, _frame: os._exit(0))
+    signal.pthread_sigmask(signal.SIG_SETMASK, before)
+    with _never_failing():
+        _tell_when_due(report, woken)
+
+
+def _check_alone(data: bytes, say: int, mask: Iterable[signal.Signals | int]) -> None:
+    """The worker of a Stop's check: no client's stream, its own signals, and ``CHECK_S`` to finish in. What it
+    finds is in the record; through ``say`` it tells the hook where that is, after each part.
+    """
+    for sig in _FORWARDED:
+        signal.signal(sig, signal.SIG_DFL)
+    null = os.open(os.devnull, os.O_RDWR)
+    for stream in (0, 1) if os.environ.get(DEBUG_ENV) == "1" else (0, 1, 2):
+        os.dup2(null, stream)
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(math.ceil(CHECK_S) + 2)
+    signal.pthread_sigmask(signal.SIG_SETMASK, {*mask, signal.SIGTERM})
+    opened: list[tuple[Config, Session]] = []
+    reached: list[Path] = []
+
+    def report(path: Path, ident: str) -> None:
+        reached.append(path)
+        # The hook may be gone, which the check does not mind.
+        with suppress(OSError):
+            os.write(say, (json.dumps({"record": str(path), "id": ident}) + "\n").encode("ascii"))
+
+    def check() -> None:
+        with _never_failing():
+            payload = _read_payload(data)
+            found = None if payload is None else _open(payload)
+            if found is not None and found[2] is not None:
+                opened.append((found[1], found[2]))
+                _check_stop(found[1], found[2], report)
+
+    if not _run_awaited(check, CHECK_S):
+        with _never_failing():
+            for config, session in opened:
+                start = session.read_start()
+                if not reached and start is not None:
+                    _leave_uncompared(config, session, start)
+        # Every git it started is in this group; the frontend's reader and helper end by their own.
+        os.killpg(0, signal.SIGKILL)
+
+
+def _wake_on_signals() -> int:
+    """A file that reads as ready once a signal arrived. CPython runs a handler between bytecodes: without it a
+    signal that lands just before `select`'s system call would be handled only once that wait ends by itself.
+    """
+    woken, wake = os.pipe()
+    os.set_blocking(wake, False)
+    signal.set_wakeup_fd(wake)
+    return woken
+
+
+def _tell_when_due(report: int, woken: int) -> None:
+    """Read where the check's record is from ``report``, whose end is the worker's, and tell what it holds
+    then or at this hook's limit.
+    """
+    deadline = time.monotonic() + GIVE_UP_S["stop"]
+    data, ended = b"", False
+    while not ended and (left := deadline - time.monotonic()) > 0:
+        ready, _, _ = select.select([report, woken], cast("list[int]", []), cast("list[int]", []), left)
+        if woken in ready:
+            os.read(woken, 1)
+        if report in ready:
+            chunk = os.read(report, 65_536)
+            ended = not chunk
+            data += chunk
+    lines = data.split(b"\n")[:-1]
+    if lines:
+        at = json.loads(lines[-1])
+        _tell_stop(Path(at["record"]), at["id"], _print, ended=ended)
 
 
 def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
@@ -222,23 +337,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             threading.Thread(target=_end_with_parent, args=(lifeline,), daemon=True).start()
             if os.environ.get(DEBUG_ENV) != "1":
                 os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
-            # The process ends with its reply, so a collection frees nothing anyone waits for.
-            gc.disable()
-            worker = threading.Thread(target=_work_as_awaited, args=(work,))
-            worker.start()
-            # A SIGTERM that arrives while the work holds it back stays on this thread on macOS and never
-            # reaches the work's, so this thread ends the run itself once the block is done.
-            while worker.is_alive():
-                worker.join(0.01)
-                if signal.SIGTERM in signal.sigpending():
-                    with _replying:
-                        os._exit(0)
-            # `os._exit` skips the store's atexit flush. The reply is already written, and a flush cut
-            # short by the parent's limit rolls back.
-            fact_store = sys.modules.get("stack_intel.fact_store")
-            if fact_store is not None:
-                with suppress(Exception):
-                    fact_store.close_shared()
+            _run_awaited(work)
         finally:
             os._exit(0)
     os.close(held)
@@ -253,11 +352,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         _end_group(child)
         os._exit(0)
 
-    # CPython runs a handler between bytecodes: a signal that lands just before `select`'s system call would have
-    # `forward` run only once that wait ends by itself. The C handler writes to `wake` at once, which ends it.
-    woken, wake = os.pipe()
-    os.set_blocking(wake, False)
-    signal.set_wakeup_fd(wake)
+    woken = _wake_on_signals()
     for sig in _FORWARDED:
         signal.signal(sig, forward)
     # One sent since the fork is delivered here.
@@ -273,6 +368,33 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
 
 _FORWARDED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if os.name != "nt" else ()
 _replying = threading.Lock()
+
+
+def _run_awaited(work: Callable[[], None], seconds: float | None = None) -> bool:
+    """Run ``work`` as the whole of a forked process that holds SIGTERM back, and close the fact store after;
+    False where it still runs after ``seconds``.
+    """
+    # The process ends with its work, so a collection frees nothing anyone waits for.
+    gc.disable()
+    worker = threading.Thread(target=_work_as_awaited, args=(work,), daemon=True)
+    worker.start()
+    until = math.inf if seconds is None else time.monotonic() + seconds
+    # A SIGTERM that arrives while the work holds it back stays on this thread on macOS and never
+    # reaches the work's, so this thread ends the run itself once the block is done.
+    while worker.is_alive():
+        if time.monotonic() >= until:
+            return False
+        worker.join(0.01)
+        if signal.SIGTERM in signal.sigpending():
+            with _replying:
+                os._exit(0)
+    # `os._exit` skips the store's atexit flush. The reply is already written, and a flush cut
+    # short by a limit rolls back.
+    fact_store = sys.modules.get("stack_intel.fact_store")
+    if fact_store is not None:
+        with suppress(Exception):
+            fact_store.close_shared()
+    return True
 
 
 def _work_as_awaited(work: Callable[[], None]) -> None:
@@ -336,18 +458,14 @@ def respond(
     records about it (a block, a reported finding, the changes a Stop answered) is written right
     after, with SIGTERM held back, so what is recorded as shown is what was shown.
     """
-    repo = Repo.find(payload.get("cwd"))
-    if repo is None:
+    opened = _open(payload)
+    if opened is None:
         return None
-    config = _config(repo.root)
-    if config is None:
-        return None
+    repo, config, session = opened
     out = None
-    session = None
     if event == "route-context":
         out = route_context(payload, repo.root, config) if experimental else None
-    else:
-        session = Session.open(payload.get("session_id"), repo)
+        session = None
     if session is not None:
         if event == "session-start":
             session.start(config, payload.get("source"))
@@ -365,6 +483,17 @@ def respond(
         # After the reply: a run cut here loses the snapshot, not what it had to say.
         session.record_in_two_steps(config, late=True)
     return out
+
+
+def _open(payload: Mapping[str, Any]) -> tuple[Repo, Config, Session | None] | None:
+    """The work tree, config and session ``payload`` is about, None outside a repository with a config."""
+    repo = Repo.find(payload.get("cwd"))
+    if repo is None:
+        return None
+    config = _config(repo.root)
+    if config is None:
+        return None
+    return repo, config, Session.open(payload.get("session_id"), repo)
 
 
 @dataclass(frozen=True)
@@ -1276,14 +1405,22 @@ def _stop(config: Config, session: Session, emit: Callable[[dict[str, Any]], Non
     """The check and then its reply, in this process."""
     reached: list[tuple[Path, str]] = []
     _check_stop(config, session, lambda path, ident: reached.append((path, ident)))
-    return _tell_stop(*reached[-1], emit) if reached else None
+    return _tell_stop(*reached[-1], emit, ended=True) if reached else None
 
 
-def _tell_stop(path: Path, ident: str, emit: Callable[[dict[str, Any]], None] | None) -> dict[str, Any] | None:
+def _tell_stop(
+    path: Path, ident: str, emit: Callable[[dict[str, Any]], None] | None, *, ended: bool
+) -> dict[str, Any] | None:
     """What a Stop says of the check ``ident``'s record at ``path``: each finished part that found something
     and was not told. Nothing where a newer check has the record.
+
+    Once the check's worker has ``ended``, the record's lock is waited for: two Stops of the same changes then
+    tell one after the other, and the second finds it told. While the worker runs, it holds the lock.
     """
-    with stop_record.taken(path) as left:
+    running = stop_record.read(path)
+    if running is None or running.header["id"] != ident:
+        return None
+    with stop_record.taken(path, wait=ended) as left:
         record = left.record if left is not None else stop_record.read(path)
         if record is None or record.header["id"] != ident or not record.found:
             return None
@@ -1313,7 +1450,6 @@ def _scratch(session: Session) -> Generator[None]:
     folder = session.folder / "scratch"
     with suppress(OSError):
         for left in folder.iterdir():
-            # No run lasts this long, so no run is using it.
             if left.stat().st_mtime < time.time() - SCRATCH_S:
                 shutil.rmtree(left, ignore_errors=True)
     folder.mkdir(parents=True, exist_ok=True)
