@@ -46,6 +46,11 @@ class FakeHistory:
     def renamed_paths(self, paths: Iterable[str]) -> None:
         self.prepared.extend(paths)
 
+    def moved_from(
+        self, folder: str, exists: Callable[[str], bool]
+    ) -> tuple[list[str], dict[str, Rename | None]] | None:
+        return None
+
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
     ) -> None:
@@ -800,3 +805,143 @@ def test_a_deleted_file_named_by_the_end_of_its_path_is_to_be_restored(checkout:
     _commit(checkout, "delete")
     fixes = [fix for fix in _fix_texts(_real_report(checkout)) if fix]
     assert [fix.split(" (")[0] for fix in fixes] == ["remove the mention, or restore pkg/utils/helpers.py"]
+
+
+def _folder_checkout(checkout: Path) -> None:
+    (checkout / "docs" / "specs" / "api").mkdir(parents=True)
+    (checkout / "docs" / "specs" / "a.json").write_text('{"a": 1}\n', encoding="utf-8")
+    (checkout / "docs" / "specs" / "api" / "b.json").write_text('{"b": 2}\n', encoding="utf-8")
+    (checkout / "docs" / "a.md").write_text("See [specs](specs/).\n", encoding="utf-8")
+    _commit(checkout, "specs")
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_folder_whose_files_all_moved_together_is_renamed(checkout: Path, committed: bool) -> None:
+    _folder_checkout(checkout)
+    subprocess.run(["git", "mv", "docs/specs", "specs"], cwd=checkout, check=True)
+    where = f" in {_commit(checkout, 'move')}" if committed else ", not committed yet"
+    assert _fix_texts(_real_report(checkout)) == [f"renamed to ../specs/{where}; point the mention at ../specs/"]
+
+
+def test_a_folder_that_moved_twice_is_followed(checkout: Path) -> None:
+    _folder_checkout(checkout)
+    subprocess.run(["git", "mv", "docs/specs", "specs"], cwd=checkout, check=True)
+    _commit(checkout, "move")
+    subprocess.run(["git", "mv", "specs", "contracts"], cwd=checkout, check=True)
+    sha = _commit(checkout, "move again")
+    assert _fix_texts(_real_report(checkout)) == [
+        f"renamed to ../contracts/ in {sha}; point the mention at ../contracts/"
+    ]
+
+
+@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("spoil", ["delete", "rename_inside", "split"])
+def test_a_folder_that_did_not_move_as_one_names_no_new_folder(checkout: Path, spoil: str, committed: bool) -> None:
+    _folder_checkout(checkout)
+    subprocess.run(["git", "mv", "docs/specs", "specs"], cwd=checkout, check=True)
+    if spoil == "delete":
+        subprocess.run(["git", "rm", "-q", "-f", "specs/a.json"], cwd=checkout, check=True)
+    elif spoil == "rename_inside":
+        subprocess.run(["git", "mv", "specs/a.json", "specs/c.json"], cwd=checkout, check=True)
+    else:
+        (checkout / "other").mkdir()
+        subprocess.run(["git", "mv", "specs/a.json", "other/a.json"], cwd=checkout, check=True)
+    if committed:
+        _commit(checkout, "move")
+    assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
+
+
+def _write(checkout: Path, *paths: str) -> None:
+    for path in paths:
+        (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / path).write_text(f"{path}\n", encoding="utf-8")
+
+
+def _move(checkout: Path, *moves: tuple[str, str]) -> None:
+    for old, new in moves:
+        (checkout / new).parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "mv", old, new], cwd=checkout, check=True)
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_the_last_file_to_leave_a_folder_does_not_say_where_it_went(checkout: Path, committed: bool) -> None:
+    _folder_checkout(checkout)
+    _write(checkout, "docs/specs/c.json", "docs/specs/d.json")
+    _commit(checkout, "more")
+    _move(checkout, *((f"docs/specs/{name}", f"contracts/{name}") for name in ("a.json", "c.json", "d.json")))
+    _move(checkout, ("docs/specs/api/b.json", "contracts/api/b.json"))
+    subprocess.run(["git", "rm", "-q", "-f", "contracts/api/b.json"], cwd=checkout, check=True)
+    _write(checkout, "docs/specs/z.json")
+    _commit(checkout, "most")
+    _move(checkout, ("docs/specs/z.json", "archive/z.json"))
+    if committed:
+        _commit(checkout, "straggler")
+    assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
+
+
+def test_a_folder_that_left_an_older_file_elsewhere_is_still_followed(checkout: Path) -> None:
+    _folder_checkout(checkout)
+    _write(checkout, "docs/specs/old.json")
+    _commit(checkout, "old")
+    _move(checkout, ("docs/specs/old.json", "archive/old.json"))
+    _commit(checkout, "archive one")
+    _move(checkout, ("docs/specs", "specs"))
+    sha = _commit(checkout, "move")
+    assert _fix_texts(_real_report(checkout)) == [f"renamed to ../specs/ in {sha}; point the mention at ../specs/"]
+
+
+def test_a_folder_moved_through_an_existing_one_is_followed_to_where_its_files_are(checkout: Path) -> None:
+    _folder_checkout(checkout)
+    _write(checkout, "lib/other.json")
+    _commit(checkout, "lib")
+    _move(checkout, ("docs/specs/a.json", "lib/a.json"), ("docs/specs/api/b.json", "lib/api/b.json"))
+    _commit(checkout, "into lib")
+    _move(checkout, ("lib/a.json", "contracts/a.json"), ("lib/api/b.json", "contracts/api/b.json"))
+    sha = _commit(checkout, "on again")
+    assert _fix_texts(_real_report(checkout)) == [
+        f"renamed to ../contracts/ in {sha}; point the mention at ../contracts/"
+    ]
+
+
+def test_a_file_chain_does_not_end_at_a_folder_of_the_same_name(checkout: Path) -> None:
+    _write(checkout, "bin/run")
+    (checkout / "docs" / "a.md").write_text("Run [it](../bin/run).\n", encoding="utf-8")
+    _commit(checkout, "run")
+    _move(checkout, ("bin/run", "bin/cli"))
+    _commit(checkout, "cli")
+    _move(checkout, ("bin/cli", "bin/main"))
+    _move(checkout, ("bin/main", "bin/cli/main"))
+    sha = _commit(checkout, "package")
+    assert _fix_texts(_real_report(checkout)) == [
+        f"renamed to ../bin/cli/main in {sha}; point the mention at ../bin/cli/main"
+    ]
+
+
+def test_a_folder_emptied_into_its_parent_is_not_called_renamed(checkout: Path) -> None:
+    _folder_checkout(checkout)
+    _move(checkout, ("docs/specs/a.json", "docs/a.json"), ("docs/specs/api/b.json", "docs/api/b.json"))
+    _commit(checkout, "flatten")
+    assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_files_deleted_from_a_folder_before_count_against_the_last_one(checkout: Path, edited: bool) -> None:
+    _write(checkout, *(f"docs/specs/{name}.json" for name in "abdez"))
+    (checkout / "docs" / "a.md").write_text("See [specs](specs/).\n", encoding="utf-8")
+    _commit(checkout, "specs")
+    for name in "abde":
+        subprocess.run(["git", "rm", "-q", f"docs/specs/{name}.json"], cwd=checkout, check=True)
+        if edited:
+            _write(checkout, f"contracts/{name}.yaml")
+    _commit(checkout, "most")
+    _move(checkout, ("docs/specs/z.json", "archive/z.json"))
+    _commit(checkout, "straggler")
+    assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
+
+
+def test_a_shallow_clone_names_no_folder_for_a_staged_move(checkout: Path, tmp_path: Path) -> None:
+    _folder_checkout(checkout)
+    shallow = tmp_path / "shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(shallow)], check=True)
+    _move(shallow, ("docs/specs", "specs"))
+    assert [text for text in _fix_texts(_real_report(shallow)) if "renamed to" in str(text)] == []
