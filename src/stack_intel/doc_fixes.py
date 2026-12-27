@@ -237,7 +237,12 @@ class FixBuilder:
         }
 
     def apply(
-        self, drafts: Iterable[Draft], *, hints: bool = True, history_for: Callable[[Draft], bool] | None = None
+        self,
+        drafts: Iterable[Draft],
+        *,
+        hints: bool = True,
+        history_for: Callable[[Draft], bool] | None = None,
+        never_held: bool = False,
     ) -> None:
         """Symbols go last: their history pass is the slow one, and a path's
         rename costs little. Then a name that passes gets the commit that
@@ -247,7 +252,9 @@ class FixBuilder:
         leaves that second search out, for a caller that shows no detail or fix
         of a reference that passes. ``history_for`` says which failing references
         git history is searched for: the others get the fix the work tree gives,
-        for a caller that does not show it.
+        for a caller that does not show it. ``never_held`` searches history for
+        the names that may pass (``Draft.absent``): slow, so only for a caller
+        that says which findings fail.
         """
         self._history_for = history_for
         drafts = list(drafts)
@@ -276,8 +283,7 @@ class FixBuilder:
                 self.history.find_removed(names, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
-        # `history_for` is a hook's: it reads no `absent`, and its time limit is short.
-        if history_for is None and (unseen := [draft for draft in symbols if not draft.evidence]):
+        if never_held and (unseen := [draft for draft in symbols if not draft.evidence]):
             with timings.span("names never in code"):
                 absent = self.history.never_in_code({self._symbol_name(draft) for draft in unseen}, _ALL_CODE)
             for draft in unseen:

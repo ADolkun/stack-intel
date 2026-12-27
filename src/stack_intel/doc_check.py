@@ -298,7 +298,11 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
         with repo_files.one_listing():
             try:
                 # A check of named files prints findings only, which hold nothing of a removal hint.
-                found = runtime.get_doc_report() if files is None else runtime.get_doc_report(files, hints=False)
+                found = (
+                    runtime.get_doc_report(never_held=True)
+                    if files is None
+                    else runtime.get_doc_report(files, hints=False, never_held=True)
+                )
                 report = found.report
             except NotConfigured as exc:
                 if exc.tables != ("docs",):

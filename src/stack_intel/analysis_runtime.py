@@ -2350,6 +2350,7 @@ class AnalysisRuntime:
         prose_commands: bool = False,
         wanted: Loaded | None = None,
         history_for: Callable[[Draft], bool] | None = None,
+        never_held: bool = False,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2446,7 +2447,7 @@ class AnalysisRuntime:
                 )
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
-            whole = docs is None and hints and not prose_commands and history_for is None
+            whole = docs is None and hints and not (prose_commands or history_for or never_held)
             inputs = self._report_inputs(config, files) if whole else None
             kept_report = self._kept_report
             if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
@@ -2518,6 +2519,7 @@ class AnalysisRuntime:
                         prose_commands=prose_commands,
                         wanted=wanted,
                         history_for=history_for,
+                        never_held=never_held,
                         frontend_cause=None if unindexed is None else (unindexed.message, unindexed.fix),
                     )
                 except RepoFilesError as exc:

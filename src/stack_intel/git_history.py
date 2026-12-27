@@ -1263,7 +1263,9 @@ def names_never_in_code(
     wanted = {name for name in wanted if known.get(name, "") not in (None, f"?{head}")}
     since: dict[str, set[str]] = {}
     for name in wanted:
-        since.setdefault((known.get(name) or "").removeprefix("?"), set()).add(name)
+        answered = known.get(name) or ""
+        # A search cut short read an unknown part of history, so at another commit all of it is read again.
+        since.setdefault("" if answered.startswith("?") else answered, set()).add(name)
     absent: set[str] = set()
     for old, group in since.items():
         unheld = group

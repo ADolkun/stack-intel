@@ -218,6 +218,21 @@ def test_a_name_history_never_removed_is_listed_and_passes(repo: Path, capsys: p
     assert [f["fails"] for f in _findings(repo, capsys)] == [False]
 
 
+def test_a_history_search_cut_short_is_made_again_whole_after_the_next_commit(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "app/note.py", "# mirror_partner_rows lived here\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "app/note.py")
+    _write_doc(repo, "`mirror_partner_rows()`")
+    with monkeypatch.context() as patched:
+        patched.setattr(git_history, "_history_holds", lambda *_args: (set(), False))
+        assert _run(repo, capsys)[0] == 1
+    _put(repo, "app/unrelated.py", "STEP = 1\n")
+    _commit(repo)
+    assert _run(repo, capsys)[0] == 1
+
+
 @pytest.mark.parametrize("mention", ["`apply_discount()`", "`app/partner_sync.py`", "`GET /partners/rows`"])
 def test_a_removed_name_and_a_path_or_route_without_a_sign_still_fail(
     repo: Path, capsys: pytest.CaptureFixture[str], mention: str
