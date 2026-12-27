@@ -577,13 +577,21 @@ def _gated(state: _Run, setup: repo_wiring.Setup) -> str:
     from stack_intel import wiring_git
 
     planned = {piece.name for piece in state.planned}
-    hook = "git-hooks" in planned and wiring_git.checks_before_push(setup)
+    hooks = wiring_git.checks_before_push(setup) if "git-hooks" in planned else []
     ci = "ci" in planned and wiring_git.ci_checks(setup)
-    if hook:
+    # A hook of the repository's own may run the check without either flag, which fails on every finding.
+    if any(not any(arg.partition("=")[0] in ("--pushed", "--base") for arg in args) for args in hooks):
         also = " and the CI job fails every pull request" if ci else ""
         return (
             "The pre-push hook runs the whole docs check: once the hooks are on, it refuses every push"
             f"{also} until these are fixed, whatever the change."
+        )
+    if hooks:
+        also = " The CI job fails every pull request until they are fixed, whatever the change." if ci else ""
+        return (
+            "The pre-push hook runs the whole docs check: once the hooks are on, it refuses a push only for "
+            "problems the push brings, not for ones a remote branch already has; with no remote branch yet, the first "
+            f"push fails on every finding.{also}"
         )
     if ci:
         return (

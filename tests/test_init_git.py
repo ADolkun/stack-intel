@@ -1957,3 +1957,90 @@ def test_a_push_is_said_to_be_refused_only_where_a_hook_checks_it(
         out = " ".join(capsys.readouterr().out.split())
         assert "Fix each problem in its doc" in out
         assert (_HOOK_SENTENCE in out) is said
+
+
+_EVERY = "it refuses every push until these are fixed, whatever the change."
+_EVERY_CI = "it refuses every push and the CI job fails every pull request until these are fixed, whatever the change."
+_BROUGHT = (
+    "it refuses a push only for problems the push brings, not for ones a remote branch already has; with no remote "
+    "branch yet, the first push fails on every finding."
+)
+_BROUGHT_CI = f"{_BROUGHT} The CI job fails every pull request until they are fixed, whatever the change."
+_ON_GITHUB = {".github/workflows/lint.yml": "on: push\n"}
+_OWN_LEFTHOOK = "pre-push:\n  commands:\n    docs:\n      run: stack-intel doc-check{flag}\n"
+_OWN_PRE_COMMIT = (
+    "repos:\n  - repo: local\n    hooks:\n      - id: docs\n        name: docs\n"
+    "        entry: stack-intel doc-check{flag}\n        language: system\n        stages: [pre-push]\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("own", "said"),
+    [
+        ({}, _BROUGHT),
+        (_ON_GITHUB, _BROUGHT_CI),
+        ({"lefthook.yml": _OWN_LEFTHOOK.format(flag="")}, _EVERY),
+        ({**_ON_GITHUB, "lefthook.yml": _OWN_LEFTHOOK.format(flag="")}, _EVERY_CI),
+        ({"lefthook.yml": _OWN_LEFTHOOK.format(flag=" --pushed")}, _BROUGHT),
+        ({PRE_COMMIT: _OWN_PRE_COMMIT.format(flag="")}, _EVERY),
+        ({PRE_COMMIT: _OWN_PRE_COMMIT.format(flag=" --pushed")}, _BROUGHT),
+    ],
+    ids=[
+        "inits-own-hooks",
+        "inits-own-hooks-and-ci",
+        "own-lefthook-run",
+        "own-lefthook-run-and-ci",
+        "own-lefthook-run-pushed",
+        "own-pre-commit-hook",
+        "own-pre-commit-hook-pushed",
+    ],
+)
+def test_a_push_is_said_to_be_refused_for_what_its_command_fails_on(
+    machine: Machine,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    own: dict[str, str],
+    said: str,
+) -> None:
+    repo = repo_with(tmp_path, {**own, **_STALE})
+    assert init(repo) == 0
+    assert f"{_HOOK_SENTENCE}: once the hooks are on, {said}" in " ".join(capsys.readouterr().out.split())
+
+
+# A repository's own pre-push script, and whether the ``doc-check`` it runs fails on every finding.
+_OWN_COMMANDS = {
+    "another check's --pushed": ("stack-intel route-check --pushed && stack-intel doc-check", _EVERY),
+    "a comment line": ("# not --pushed\nstack-intel doc-check", _EVERY),
+    "a comment after it": ("stack-intel doc-check  # --pushed", _EVERY),
+    "one plain of two": ("stack-intel doc-check --pushed; stack-intel doc-check", _EVERY),
+    "in a shell of its own": ("sh -c 'stack-intel doc-check'", _EVERY),
+    "in a login shell": ("bash -lc 'stack-intel doc-check'", _EVERY),
+    "in a quoted substitution": ('out="$(stack-intel doc-check 2>&1)" || exit 1', _EVERY),
+    "in backticks": ("out=`stack-intel doc-check` || exit 1", _EVERY),
+    "after eval": ("eval 'stack-intel doc-check'", _EVERY),
+    "beside an echo after then": ("if true; then echo run doc-check; fi; stack-intel doc-check --pushed", _BROUGHT),
+    "--base": ("stack-intel doc-check --base origin/main", _BROUGHT),
+    "--base=": ("stack-intel doc-check --base=origin/main", _BROUGHT),
+    "after another flag": ("stack-intel doc-check --timings --pushed", _BROUGHT),
+    "on a continued line": ("stack-intel doc-check \\\n  --pushed", _BROUGHT),
+    "beside an echo of its name": ("stack-intel doc-check --pushed || echo doc-check failed", _BROUGHT),
+}
+_PLACES = {
+    "lefthook": ("lefthook.yml", "pre-push:\n  commands:\n    docs:\n      run: {script}\n"),
+    "pre-commit": (
+        PRE_COMMIT,
+        _OWN_PRE_COMMIT.format(flag="").replace("stack-intel doc-check", "sh -c\n        args: [{script}]"),
+    ),
+}
+
+
+@pytest.mark.parametrize("place", _PLACES)
+@pytest.mark.parametrize("command", _OWN_COMMANDS)
+def test_the_arguments_of_the_docs_check_itself_say_what_a_hook_refuses(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str, place: str
+) -> None:
+    script, said = _OWN_COMMANDS[command]
+    rel, config = _PLACES[place]
+    repo = repo_with(tmp_path, {rel: config.format(script=json.dumps(script)), **_STALE})
+    assert init(repo, "--skip", "ci") == 0
+    assert f"{_HOOK_SENTENCE}: once the hooks are on, {said}" in " ".join(capsys.readouterr().out.split())
