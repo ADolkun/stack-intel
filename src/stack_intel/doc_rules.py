@@ -85,6 +85,17 @@ def _in_skill(parts: list[str]) -> bool:
     )
 
 
+def is_instruction_file(rel: str) -> bool:
+    """An agent's instruction file by its name or folder; a file inside a skill goes by its name like any doc."""
+    parts = rel.split("/")
+    name = parts[-1].lower()
+    return (
+        bool(_AGENT_DIRS.intersection(parts) and not _in_skill(parts))
+        or name in _AGENT_FILES
+        or name.endswith(".instructions.md")
+    )
+
+
 def default_rule_for(rel: str) -> DocRule | None:
     """The built-in rule for a doc: a changelog (its file name is exactly
     ``changelog``, ``changes``, ``releases`` or ``release-notes`` in any letter
@@ -95,11 +106,7 @@ def default_rule_for(rel: str) -> DocRule | None:
     """
     parts = rel.split("/")
     name = parts[-1]
-    if (
-        (_AGENT_DIRS.intersection(parts) and not _in_skill(parts))
-        or name.lower() in _AGENT_FILES
-        or name.lower().endswith(".instructions.md")
-    ):
+    if is_instruction_file(rel):
         return None
     stem, dot, suffix = name.rpartition(".")
     if not dot or suffix.lower() != "md":

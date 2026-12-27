@@ -56,10 +56,8 @@ from typing import TYPE_CHECKING, TextIO, cast
 
 from stack_intel import (
     analysis_runtime,
-    code_paths,
     doc_presenters,
     doc_queries,
-    doc_records,
     presenters,
     problems,
     repo_files,
@@ -109,8 +107,6 @@ def _count(number: int, noun: str) -> str:
 class Checked:
     result: doc_queries.DocCheck
     skipped: tuple[str, ...] = ()
-    # `doc_records.note_lines`, for a run over the whole repository.
-    records: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -131,7 +127,10 @@ _UNCHECKED_LABELS = {
         "skipped by design (external links, placeholders, examples, commands for another directory or project)",
     )
     * 2,
-    "historical": ("in history or proposal text (changelogs, superseded ADRs, options an ADR considered)",) * 2,
+    "historical": (
+        "in history or proposal text (changelogs, records of past work, superseded ADRs, options an ADR considered)",
+    )
+    * 2,
     "ignored": ("ignored by config",) * 2,
     "ok": ("name found in the code", "names found in the code"),
 }
@@ -168,6 +167,7 @@ def summary(result: doc_queries.DocCheck) -> str:
     if result.unread_routes:
         state += f"; {_count(result.unread_routes, 'route reference')} NOT CHECKED"
     defaults = f"; {_count(result.default_rule_docs, 'doc')} under default rules" if result.default_rule_docs else ""
+    defaults += f"; {result.in_records} passed as records of past work" if result.in_records else ""
     defaults += f"; {_count(len(result.notes), 'note')}" if result.notes else ""
     if not result.docs_configured:
         files = _count(covered.files, "agent file")
@@ -282,14 +282,6 @@ def _name_empty_patterns(
     return dataclasses.replace(result, notes=[*result.notes, *notes])
 
 
-def _records_note(runtime: AnalysisRuntime, result: doc_queries.DocCheck) -> tuple[str, ...]:
-    docs = runtime.config().docs
-    # Relative to the root: under `--pushed` the named file is a copy outside the repository.
-    config = code_paths.rel_posix(runtime.config_file.path, runtime.repo_root)
-    rules = docs.rules if docs else ()
-    return tuple(doc_records.note_lines(runtime.repo_root, result.findings, rules, config, result.agent_paths))
-
-
 def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Checked | CannotRun:
     """Run the check and return its result as data, or why it could not run."""
     try:
@@ -333,8 +325,7 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
             if report is not None:
                 result = _empty_scope_fails(runtime, report, result)
                 result = _name_empty_patterns(runtime, runtime.config(PROG), report, result)
-        records = _records_note(runtime, result) if files is None and result.findings else ()
-        return Checked(result, skipped, records)
+        return Checked(result, skipped)
     except analysis_runtime.AnalysisFailed as exc:
         return CannotRun(exc.message)
     except Exception as exc:  # noqa: BLE001 -- a bug in the check, not drift: fail and name it
@@ -372,10 +363,6 @@ def check(
             print(line, file=out)
         for line in [*(printable(note) for note in result.notes), *notes]:
             print(line, file=err)
-        if checked.records:
-            first, *rest = checked.records
-            for line in (f"{PROG}: {first}", *rest):
-                print(printable(line), file=err)
     print(summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
