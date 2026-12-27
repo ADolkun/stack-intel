@@ -994,7 +994,12 @@ _REVERSED_PATH_SUFFIXES = tuple(
 # reusable workflow calls write it.
 _REF_SUFFIX_RE = re.compile(r"@(?:refs/[^\s@]+|[0-9a-f]{40}|v\d[^\s@/]*)$")
 _URL_PREFIXES: tuple[str, ...] = ("http:", "https:", "mailto:", "gs:", "s3:", "git@", "data:", "blob:", "file:")
-_PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNN|XXX|Xxx")
+_PLACEHOLDER_RE = re.compile(
+    r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNN|XXX|Xxx"
+    r"|(?<![A-Za-z0-9])xxx(?![A-Za-z0-9])"
+    # A bracketed word joined to the rest of a name (`prd-[slug].md`); alone it is a route folder.
+    r"|[-_]\[[A-Za-z]{2,}[A-Za-z_-]*\]|\[[A-Za-z]{2,}[A-Za-z_-]*\][-_]"
+)
 _BRACES_RE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 _QUOTES = "\"'`"
 _UNESCAPED_SPACE_RE = re.compile(r"(?<!\\)\s+")

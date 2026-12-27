@@ -5278,3 +5278,28 @@ def test_what_a_second_apps_route_serves(written: str, route: str, *, serves: bo
 )
 def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expected: set[str]) -> None:
     assert other_apps(routers) == expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/prd/prd-[slug].md",
+        "docs/srs/test-plan-[slug].md",
+        "backend/[name]_service.py",
+        "tools/xxx.py",
+        "backend/xxx_add_index.py",
+    ],
+)
+def test_a_path_written_as_a_pattern_is_a_placeholder(tmp_path: Path, path: str) -> None:
+    found = one(build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n"}), "path")
+    assert (found.status, found.detail) == ("skipped", "placeholder")
+
+
+@pytest.mark.parametrize(
+    "path", ["docs/prd/[slug].md", "docs/prd/[slug]/page.md", "docs/prd/prd-[0-9].md", "backend/boxxxed.py"]
+)
+def test_a_route_folder_and_a_longer_word_are_no_placeholder(tmp_path: Path, path: str) -> None:
+    assert (
+        one(build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n", "docs/prd/b.md": "#\n"}), "path").status
+        == "missing"
+    )
