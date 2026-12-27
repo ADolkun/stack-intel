@@ -927,6 +927,7 @@ def _plugin_sources(text: str) -> frozenset[str]:
 
 
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
+_WORD_BOOKMARK = re.compile(r"_(?:Toc|Ref)\d+")
 
 
 def _is_plain_view(href_path: str) -> bool:
@@ -1085,6 +1086,9 @@ class LinkResolver:
                 return draft.set("anchor_missing", f"{target} has no line {first if first < 1 else last}")
             return draft
         if not match_anchor(fragment, facts.anchors):
+            # A converter keeps Word's generated bookmarks, which were never headings of the text.
+            if _WORD_BOOKMARK.fullmatch(fragment):
+                return draft.set("not_checked", "a Word bookmark kept by a converter", checked=False)
             return draft.set("anchor_missing", f"no heading or id in {target}")
         return draft
 
