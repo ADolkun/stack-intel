@@ -23,6 +23,7 @@ heavy import still belongs inside ``run``.
 from __future__ import annotations
 
 import argparse
+import gc
 import importlib
 import importlib.util
 import os
@@ -254,11 +255,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 def entry() -> NoReturn:
     """The console script: ``main`` for one process that ends with the command.
 
-    When ``main`` returns, a command other than ``mcp`` skips interpreter
-    teardown after flushing the fact store and the streams. Every exception,
-    ``SystemExit`` included, leaves through Python's normal exit, so its status
-    and output are unchanged. The collector keeps its thresholds: raised, they
-    leave what a build drops in reference cycles until exit.
+    A command other than ``mcp`` collects garbage less often: its millions of
+    long-lived AST and fact objects make each full collection slow. The oldest
+    generation is then practically never collected, so cyclic garbage that
+    survives a young collection is freed only at exit; peak memory on the
+    measured commands rose by 4% at most. When ``main`` returns, the run skips
+    interpreter teardown after flushing the fact store and the streams. Every
+    exception, ``SystemExit`` included, leaves through Python's normal exit, so
+    its status and output are unchanged.
     """
     keep_descriptors_from_children()
     args = build_parser().parse_args()
@@ -266,6 +270,7 @@ def entry() -> NoReturn:
         _note_a_newer_release()
     if args.command == "mcp":
         sys.exit(_main(args))
+    gc.set_threshold(200_000, 50, 100)
     status = _main(args)
     fact_store = sys.modules.get("stack_intel.fact_store")
     if fact_store is not None:

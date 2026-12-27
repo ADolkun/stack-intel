@@ -7,7 +7,6 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ## Unreleased
 
 - `doc-impact`, `doc-check`, `route-check` and the hooks use far less memory on a large backend they have not read before: the syntax tree of a module is dropped once its facts are read, and only the modules the routes are read from are kept.
-- A command uses less memory on a large repository: it no longer collects garbage less often, which kept what it had finished with until it ended. A cold `doc-impact` peaked about a sixth lower.
 - `doc-check`'s summary counts docs and agent files apart (`in 3 docs and 2 agent files`), where an agent file was counted as a doc too. `--json`'s `doc_count` leaves agent files out, and it gains `reference_count`, `checked_count` and `in_records`; `summary` lists agent files on their own row ([#697](https://github.com/ADolkun/stack-intel/issues/697)).
 - A folder whose files all moved together is reported as renamed, with its new path, by `doc-check`, `doc-impact` and the hooks, where it was called deleted or missing. `doc-impact` also finds a relative link to such a folder, so `--fail-on-broken` can now fail where it passed.
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
