@@ -179,10 +179,11 @@ def test_the_readmes_of_agent_folders_are_in_the_docs_scope(isolated: Path, caps
         ".agents/templates/service/README.md": "[api](docs/api.md)\n",
         ".claude/skills/pack/README.md": "[install](docs/install.md)\n",
     }
-    files = {"README.md": "# Shop\n", ".claude/pr-watch/README.md": "# Watch\n\n[gone](nowhere.md)\n"} | theirs
+    ours = {".claude/docs/README.md": "# Notes\n", ".claude/pr-watch/README.md": "# Watch\n\n[gone](nowhere.md)\n"}
+    files = {"README.md": "# Shop\n"} | ours | theirs
     repo = scratch_repo(isolated / "repo", files)
     assert init(repo, "--yes") == 0
-    assert 'scope = ["README.md", ".claude/pr-watch/README.md"]' in config_of(repo)
+    assert 'scope = ["README.md", ".claude/docs/README.md", ".claude/pr-watch/README.md"]' in config_of(repo)
     capsys.readouterr()
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     assert ".claude/pr-watch/README.md:3:" in capsys.readouterr().out

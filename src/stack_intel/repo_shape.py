@@ -194,7 +194,8 @@ def _place_docs(config: Config, docs: DocsConfig) -> Config:
 
 _AGENT_HOMES = (".claude", ".agents")
 # Skills are read as agent files, and a skill pack or a plugin is someone else's.
-_NOT_OUR_AGENT_DIRS = _NOT_OUR_SKILLS | {"skills", "plugins"}
+# A repository's own docs/ or benchmarks/ there has no app to run, but is still its own.
+_NOT_OUR_AGENT_DIRS = (_NOT_OUR_SKILLS - {"docs", "doc", "benchmarks", "benchmark"}) | {"skills", "plugins"}
 
 
 def _readmes(survey: Survey, paths: Sequence[str]) -> list[str]:
