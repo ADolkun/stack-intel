@@ -7355,7 +7355,7 @@ def test_a_function_of_another_classic_script_is_not_the_configured_client(scan_
         "lib/two.js": 'async function api(path) {\n  return fetch("/kiln/" + path);\n}\n',
     }
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
-    assert ("frontend/lib/two.js", "/kiln/{path}") in [(c["file"], render(c["urls"][0])) for c in scan.calls]
+    assert ("frontend/lib/two.js", "/kiln/{param:path}") in [(c["file"], render(c["urls"][0])) for c in scan.calls]
 
 
 # A client's own `fetch` of its URL behind a path: what stands before its function, and the function's body.
