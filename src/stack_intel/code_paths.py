@@ -114,13 +114,13 @@ def spawn_git(
 
 
 class HookRepositoryUnknown(Exception):
-    """A hook's environment names its repository by a path that leads nowhere from the folder it runs in."""
+    """A hook's environment names its repository relative to a folder the hook has left."""
 
     def __init__(self, name: str, value: str) -> None:
         super().__init__(
-            f"could not tell which repository this git hook is for: git gave it `{name}={value}`, from the folder it "
-            f"ran the hook in, and that leads nowhere from {Path.cwd()}. In the hook, before it changes folder, set "
-            "GIT_DIR and GIT_WORK_TREE to absolute paths."
+            f"could not tell which repository this git hook is for: git gave it `{name}={value}`, relative to the "
+            f"folder it ran the hook in, and the hook left that folder for {Path.cwd()}. In the hook, before it "
+            "changes folder, set GIT_DIR and GIT_WORK_TREE to absolute paths."
         )
 
 
@@ -162,7 +162,7 @@ def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> N
         tree = _named_work_tree(work_tree, hooked)
         if (
             here == hooked
-            or (hooked is not None and asked.is_relative_to(hooked / "modules"))
+            or (hooked is not None and _is_submodule(directory, asked, hooked))
             or (tree is not None and _is_apart(directory, tree))
         ):
             # The hook's repository is not the one asked about, so its index is not either.
@@ -190,30 +190,32 @@ def _placed(exported: Mapping[str, str], directory: Path) -> dict[str, str]:
             del placed["GIT_INDEX_FILE"]
         return placed
     if not Path(git_dir).is_absolute() and not (Path(git_dir) / "HEAD").is_file():
-        started = _hook_folder(git_dir, directory)
+        started = _hook_folder(git_dir)
         if started is not None:
-            for name in ("GIT_DIR", "GIT_INDEX_FILE"):
-                if name in placed:
-                    placed[name] = str(started / placed[name])
-        elif not Path(git_dir).exists():
-            return _as_found(placed, directory, None, "GIT_DIR")
+            return {name: str(started / value) for name, value in placed.items()}
+        if not Path(git_dir).exists():
+            return _as_found(placed, directory, "GIT_DIR")
     work_tree = placed.get("GIT_WORK_TREE")
     if work_tree and not Path(work_tree).is_absolute():
+        # Where the value leads, and where git moved the hook to: ``..`` from a subfolder stays ``..`` at the top.
+        folders = (Path(work_tree).resolve(), Path.cwd())
         store = Path(placed["GIT_DIR"]).resolve()
-        starts = (Path(work_tree).resolve(), Path.cwd(), directory)
-        found = _index_work_tree(store, placed.get("GIT_INDEX_FILE"), starts)
+        found = _holding_folder(store, placed.get("GIT_INDEX_FILE"), folders)
         if found is None:
-            return _as_found(placed, directory, store, "GIT_WORK_TREE")
+            asked = _git_path(directory, "rev-parse", "--absolute-git-dir")
+            if asked in (None, store) or _is_apart(directory, folders[0]):
+                return _as_found(placed, directory, "GIT_WORK_TREE")
+            # The repository of ``directory`` holds the folder without being the hook's, as under an overlay.
+            found = folders[0]
         placed["GIT_WORK_TREE"] = str(found)
     return placed
 
 
-def _hook_folder(git_dir: str, directory: Path) -> Path | None:
-    """The folder above this one, or above ``directory``, that a relative ``git_dir`` leads to a repository from. A
-    ``.git`` file here gives way only to the repository it is a submodule of: a linked work tree's is its own.
+def _hook_folder(git_dir: str) -> Path | None:
+    """The folder above this one that a relative ``git_dir`` leads to a repository from. A ``.git`` file here gives
+    way only to the repository it is a submodule of: a linked work tree's is its own.
     """
-    found = (folder for folder in _upward(Path.cwd(), directory) if (folder / git_dir / "HEAD").is_file())
-    started = next(found, None)
+    started = next((folder for folder in Path.cwd().parents if (folder / git_dir / "HEAD").is_file()), None)
     if started is None or not Path(git_dir).exists():
         return started
     here = _git_path(Path(), f"--git-dir={git_dir}", "rev-parse", "--absolute-git-dir")
@@ -221,39 +223,40 @@ def _hook_folder(git_dir: str, directory: Path) -> Path | None:
     return started if here is not None and here.is_relative_to(modules) else None
 
 
-def _as_found(placed: Mapping[str, str], directory: Path, store: Path | None, name: str) -> dict[str, str]:
-    """What is left of ``placed`` where ``name`` cannot be followed: git finds a repository from ``directory``
-    itself, and reads the hook's index only where that one is ``store``. Raises where git finds none.
-    """
-    asked = _git_path(directory, "rev-parse", "--absolute-git-dir")
-    if asked is None:
-        raise HookRepositoryUnknown(name, placed[name])
-    index = placed.get("GIT_INDEX_FILE")
-    return {"GIT_INDEX_FILE": index} if asked == store and index and Path(index).is_absolute() else {}
-
-
-def _index_work_tree(store: Path, index: str | None, starts: tuple[Path, ...]) -> Path | None:
-    """The first of ``starts``, or of a folder above one, that holds most of the files in the index of ``store``.
-    ``starts[0]`` is where the value leads from here, wrong if the hook changed folder. None where no folder does.
-    """
+def _holding_folder(store: Path, index: str | None, folders: tuple[Path, ...]) -> Path | None:
+    """The first of ``folders`` that has any file of the index of ``store``, the first where the index names none."""
     env = {"GIT_INDEX_FILE": str(Path(index).resolve())} if index and Path(index).is_file() else None
     args = (f"--git-dir={store}", "--work-tree=.", "ls-files", "-t", "-z")
     try:
         listed = spawn_git(Path(), *args, env=env, timeout=GIT_TIMEOUT_S)
     except GIT_ERRORS:
-        return starts[0]
+        return folders[0]
     paths = [os.fsdecode(entry[2:]) for entry in listed.stdout.split(b"\0") if entry[:1] not in (b"", b"S")]
-    # A spread sample: at most 200 files are looked up in each folder.
-    sample = paths[:: len(paths) // 200 + 1]
-    if not sample:
-        return starts[0]
-    held = (f for f in _upward(*starts) if 2 * sum(os.path.lexists(f / path) for path in sample) > len(sample))
-    return next(held, None)
+    if not paths:
+        return folders[0]
+    return next((folder for folder in folders if any(os.path.lexists(folder / path) for path in paths)), None)
 
 
-def _upward(*starts: Path) -> list[Path]:
-    """Each of ``starts`` with the folders above it, nearest first, each folder once."""
-    return list(dict.fromkeys(folder for start in starts for folder in (start, *start.parents)))
+def _as_found(placed: Mapping[str, str], directory: Path, name: str) -> dict[str, str]:
+    """What is left of ``placed`` where ``name`` cannot be followed: git finds a repository from ``directory``
+    itself, and keeps the hook's index unless it is another repository's. Raises where git finds none.
+    """
+    asked = _git_path(directory, "rev-parse", "--absolute-git-dir")
+    if asked is None:
+        raise HookRepositoryUnknown(name, placed[name])
+    index = placed.get("GIT_INDEX_FILE")
+    if index and Path(index).is_absolute() and _index_owner(index) in (None, asked):
+        return {"GIT_INDEX_FILE": index}
+    return {}
+
+
+def _is_submodule(directory: Path, asked: Path, store: Path) -> bool:
+    """Whether ``directory``, whose repository is ``asked``, is in a submodule of the one kept in ``store``."""
+    if asked.is_relative_to(store / "modules"):
+        return True
+    # One added from a clone already there keeps its own ``.git`` folder.
+    top = _git_path(directory, "rev-parse", "--show-superproject-working-tree")
+    return top is not None and _git_path(top, "rev-parse", "--absolute-git-dir") == store
 
 
 def _index_owner(index: str | None) -> Path | None:
@@ -296,9 +299,10 @@ def _git_path(directory: Path, *asked: str) -> Path | None:
         found = spawn_git(directory, *asked, timeout=GIT_TIMEOUT_S)
     except GIT_ERRORS:
         return None
-    if found.returncode != 0:
+    printed = found.stdout.rstrip(b"\r\n")
+    if found.returncode != 0 or not printed:
         return None
-    return Path(os.fsdecode(found.stdout.rstrip(b"\r\n"))).resolve()
+    return Path(os.fsdecode(printed)).resolve()
 
 
 def path_in(root: Path, path: str) -> str | None:
