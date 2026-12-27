@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import fake_uvx
 import pytest
 import yaml
 from conftest import unavailable
@@ -124,7 +125,7 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
 def test_the_template_holds_back_a_clean_doc_check() -> None:
     line = wiring_git.script_source(Launcher()).splitlines()[-3]
     assert '_si_out=$("$@" doc-check --pushed 2>&1); _si_rc=$?; ' in line
-    assert "sed -n '/^doc-check: checked the work tree/p'; exit 0; }; printf '%s\\n' \"$_si_out\"; " in line
+    assert f"{launcher.SUCCESS_FILTER}; exit 0; }}; printf '%s\\n' \"$_si_out\"; " in line
     assert yaml.safe_load(wiring_git._MAIN_TEXT)["output"] == ["failure", "execution_out"]
 
 
@@ -148,10 +149,49 @@ def test_ci_lint_job_runs_the_template_steps() -> None:
     assert _check_jobs()["docs"].endswith(f" {REPO_LAUNCHER} doc-check")
     # `init` reads a workflow's text for this, and adds its own workflow to a repository where none says it.
     assert "stack-intel doc-check" in WORKFLOW.read_text(encoding="utf-8")
-    assert _step(template, "doc-check")["run"] == shown.ci("doc-check") + "\n"
+    assert _step(template, "doc-check")["run"] == shown.ci(wiring_git.CHECK_CI_ARGS) + "\n"
     for steps in (actual, template):
         checkout = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
         assert [step["with"]["fetch-depth"] for step in checkout] == [0]
+
+
+_PUSHED_OVER = "1f0e2d3c4b5a69788796a5b4c3d2e1f001234567"
+_NO_TIP_BEFORE = "0" * 40
+
+
+@pytest.mark.parametrize(
+    ("env", "base"),
+    [
+        ({"BASE": _PUSHED_OVER, "GITHUB_BASE_REF": ""}, _PUSHED_OVER),
+        ({"BASE": _NO_TIP_BEFORE, "GITHUB_BASE_REF": ""}, _NO_TIP_BEFORE),
+        ({"BASE": "", "GITHUB_BASE_REF": "main"}, "origin/main"),
+        ({"GITHUB_BASE_REF": "release/1.x"}, "origin/release/1.x"),
+        ({"GITHUB_BASE_REF": ""}, "origin/"),
+    ],
+    ids=["push", "first push of a branch", "pull request", "edited, pull request", "edited, push"],
+)
+def test_the_docs_check_step_names_the_base_of_a_push_or_a_pull_request(
+    tmp_path: Path, env: dict[str, str], base: str
+) -> None:
+    bin_dir = fake_uvx.install(tmp_path / "bin")
+    steps = yaml.safe_load(wiring_git.workflow_text(Launcher(), "main"))["jobs"]["docs"]["steps"]
+    step = _step(steps, "doc-check")
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "UVX_LOG": str(tmp_path / "uvx.log"), **env}
+
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+
+    ran = f"ran locked 1.0.1: -p {launcher.BASE} stack-intel[locked]==1.0.1 doc-check --base {base}\n"
+    assert (done.returncode, done.stdout) == (0, ran), done.stderr
+
+
+def test_the_workflow_compares_each_push_with_the_tip_before_it() -> None:
+    workflow = yaml.safe_load(wiring_git.workflow_text(Launcher(), "main"))
+    step = _step(workflow["jobs"]["docs"]["steps"], "doc-check")
+    assert step["env"] == {"BASE": "${{ github.event_name == 'push' && github.event.before || '' }}"}
+    # A group for each pushed commit: GitHub drops a waiting run of a group when a third one arrives.
+    group = workflow["concurrency"]["group"]
+    assert "github.event.pull_request.number || github.sha }}" in group
+    assert "github.ref" not in group
 
 
 def _check_jobs() -> dict[str, str]:
