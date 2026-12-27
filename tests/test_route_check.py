@@ -1563,22 +1563,21 @@ def test_a_moved_submodule_gives_the_base_what_it_holds_by_way_of(
 
 
 @pytest.mark.os_dependent
-def test_the_base_takes_no_scan_of_the_version_a_package_no_longer_links_to(
+def test_no_scan_is_taken_of_the_version_a_package_no_longer_links_to(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     project = _with_tsconfig(repo, False, "@acme/shared/react.json")
+    _put(project, API_FILE, "export const read = (id: string) => fetch(`/api/items/${id}`);\n")
     _put(repo, ".gitignore", "node_modules\n")
     _commit(repo, "a shared config")
     for version, base in (("one", SUFFIXES), ("two", "{}\n")):
         _put(repo, f"node_modules/.store/{version}/react.json", '{"extends": "./base.json"}\n')
         _put(repo, f"node_modules/.store/{version}/base.json", base)
     link_package(repo, "node_modules/.store/one")
-    _put(project, API_FILE, API + 'export const extra = () => fetch("/api/never2");\n')
-    assert _check(project, capsys)[0] == 1
+    _edit(project, ITEMS_FILE, '@router.post("/items")', '@router.post("/things")')
+    assert _calls(project, capsys) == (0, [])
     link_package(repo, "node_modules/.store/two")
-    _edit(project, "frontend/src/client.ts", "/api/items", "/api/gone")
-    code, out = _check(project, capsys)
-    assert (code, "/api/gone" in out) == (1, True), out
+    assert _calls(project, capsys) == (1, [LOST_CREATE])
 
 
 @pytest.mark.os_dependent
