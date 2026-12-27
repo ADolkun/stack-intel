@@ -5556,3 +5556,88 @@ def test_the_old_path_of_a_moved_file_fails_in_the_text_of_its_new_link(
     repo = make_repo(root, {**BASE_FILES, "docs/a.md": doc, "docs/how-to/guide.md": "# Guide\n"})
     report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
     assert one(report, "path").status == "missing"
+
+
+DENIED = "its sentence says there is no such thing"
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "There is no `{}`.",
+        "There's no `{}` layer, and none is planned.",
+        "The retired `{}` has no replacement.",
+        "The former `{}` is not kept.",
+        "`{}` does not exist yet.",
+        "`{}` layer does **not** exist.",
+        "`{}` doesn't exist.",
+        "`{}` is gone and nothing takes its place.",
+        "`{}` no longer exists.",
+        "Both `backend/main.py` and `{}` are absent.",
+    ],
+)
+@pytest.mark.parametrize(("kind", "name"), [("path", "backend/gone.py"), ("symbol", "GoneService")])
+def test_a_name_its_sentence_says_is_not_there_is_not_checked(
+    tmp_path: Path, markdown: str, kind: str, name: str
+) -> None:
+    report = build(tmp_path, {"docs/a.md": markdown.format(name) + "\n"})
+    (found,) = [ref for ref in refs(report, kind=kind) if ref.text == name]
+    assert (found.status, found.detail) == ("not_checked", DENIED)
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "Read `{}` first.",
+        "Keep no secrets in `{}`.",
+        "No `{}` edits without a migration.",
+        "Pass no `{}` argument to the handler.",
+        "There must be no `{}` call outside the service.",
+        "There is no `{}` import in the domain layer.",
+        "Why is there no `{}` test?",
+        "If `{}` does not exist, run the setup.",
+        "Return 404 when `{}` does not exist.",
+        "`{}` is absent from the wheel.",
+        "`{}` does not exist in the sdist, only here.",
+        "Start `{}`; there is no `{}` process to stop.",
+        "`{}` does not handle retries.",
+        "`{}` is not part of the public API.",
+        "If `x` is gone, read `{}`.",
+        "If `backend/main.py` and `{}` do not exist, run the setup.",
+        "If `backend/main.py` runs and `{}` does not exist, the worker exits.",
+        "Return 404 when `OrderService.place()` finds that `{}` does not exist.",
+        "When Python 3.14 is used and `{}` is absent, the build fails.",
+        "Once `{}` is retired, drop the flag.",
+        "In case `{}` does not exist, create it.",
+        "Make sure `{}` does not exist.",
+        "`{}` does not exist, unless you ran the setup.",
+        "There is no `{}` and `backend/main.py` import in the domain layer.",
+        "There is no `{}`, `backend/main.py` import in the domain layer.",
+    ],
+)
+@pytest.mark.parametrize(("kind", "name"), [("path", "backend/gone.py"), ("symbol", "GoneService")])
+def test_another_sentence_with_a_no_in_it_keeps_the_check(tmp_path: Path, markdown: str, kind: str, name: str) -> None:
+    report = build(tmp_path, {"docs/a.md": markdown.replace("{}", name) + "\n"})
+    found = [ref for ref in refs(report, kind=kind) if ref.text == name]
+    assert found
+    assert {ref.status for ref in found} == {"missing"}
+
+
+@pytest.mark.parametrize("cue", ["is gone", "no longer exists"])
+def test_a_proven_removal_still_covers_the_other_mentions_on_its_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cue: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / "backend").mkdir(parents=True)
+    (root / "backend/gone.py").write_text("x = 1\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", "backend/gone.py"], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    doc = f"`backend/gone.py` {cue}. We used `backend/gone.py` for retries.\n"
+    repo = make_repo(root, {**BASE_FILES, "docs/a.md": doc})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert [ref.status for ref in refs(report, kind="path")] == ["not_checked", "not_checked"]

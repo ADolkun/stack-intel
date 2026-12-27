@@ -65,7 +65,7 @@ scripts/translate-with-libretranslate.mjs:38 unresolved_frontend_path fetch call
 
 [proposed wrappers: 0]
 
-[docs findings: 29]
+[docs findings: 28]
 .agents/skills/vercel-react-best-practices/AGENTS.md:116 link missing ./async-defer-await.md broken link: ./async-defer-await.md (.agents/skills/vercel-react-best-practices/async-defer-await.md does not exist)
 .agents/skills/vercel-react-best-practices/AGENTS.md:219 link missing ./async-cheap-condition-before-await.md broken link: ./async-cheap-condition-before-await.md (.agents/skills/vercel-react-best-practices/async-cheap-condition-before-await.md does not exist)
 .agents/skills/vercel-react-best-practices/AGENTS.md:892 link missing ./server-hoist-static-io.md broken link: ./server-hoist-static-io.md (.agents/skills/vercel-react-best-practices/server-hoist-static-io.md does not exist)
@@ -77,7 +77,6 @@ docs/checkout-support-runbook.md:53 path missing api/create-checkout-session.js 
 docs/cloudflare-security-audit-runbook.md:9 path missing docs/security-audit-skill.md stale path: docs/security-audit-skill.md (not found under the repository root)
 docs/frontend-runtime-scripts-runbook.md:101 path missing public/homelab-services.json stale path: public/homelab-services.json (not found under the repository root)
 docs/frontend-runtime-scripts-runbook.md:101 path missing public/service-topology.json stale path: public/service-topology.json (not found under the repository root)
-docs/frontend-runtime-scripts-runbook.md:112 path missing app/components/PublicHtmlFragment.tsx stale path: app/components/PublicHtmlFragment.tsx (not found under the repository root)
 docs/frontend-runtime-scripts-runbook.md:21 path missing public/homelab-services-render.js stale path: public/homelab-services-render.js (not found under the repository root)
 docs/frontend-runtime-scripts-runbook.md:22 path missing components/HomelabServicesScripts.tsx stale path: components/HomelabServicesScripts.tsx (not found under the repository root)
 docs/frontend-runtime-scripts-runbook.md:23 path missing public/nabla-service-status.js stale path: public/nabla-service-status.js (not found under the repository root)
@@ -112,8 +111,8 @@ link anchor_missing 1
 link missing 4
 link ok 189
 link skipped 323
-path missing 17
-path not_checked 7
+path missing 16
+path not_checked 8
 path ok 373
 path skipped 47
 path unresolved 17
