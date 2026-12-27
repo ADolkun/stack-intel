@@ -92,6 +92,7 @@ NAMES: dict[str, tuple[str, str, str | None]] = {
     "command": ("Run `make polish` after.", "Makefile", "build:\n\techo build\n"),
 }
 
+SERVER = '{"mcpServers": {"lamps": {"command": "${CLAUDE_PROJECT_DIR}/tools/missing.sh"}}}\n'
 IGNORE = '\n[[docs.ignore]]\nfile = "docs/lamps.md"\nkind = "path"\ntext = "backend/svc/unused.py"\nreason = "none"\n'
 # One fault of each kind, as the files that bring it into `FILES`, and whether a change that brings it fails.
 FAULTS: dict[str, tuple[dict[str, str], bool]] = {
@@ -101,6 +102,8 @@ FAULTS: dict[str, tuple[dict[str, str], bool]] = {
     "region": ({"docs/lamps.md": _page("<!-- stack-intel:begin routes -->")}, True),
     "ignore": ({".stack-intel/config.toml": CONFIG + IGNORE}, True),
     "rule glob": ({".claude/rules/lamps.md": '---\npaths: "shades/**"\n---\nRules.\n'}, True),
+    "server script": ({".mcp.json": SERVER}, True),
+    "allowed command": ({".claude/settings.json": '{"permissions": {"allow": ["Bash(make shine)"]}}\n'}, True),
     "applyTo glob": ({".github/instructions/lamps.instructions.md": '---\napplyTo: "shades/**"\n---\nUse.\n'}, False),
     "path": ({"docs/lamps.md": _page("See `backend/svc/never.py`.")}, False),
     "symbol": ({"docs/lamps.md": _page("`Lamp.glow` is new.")}, False),
@@ -227,7 +230,9 @@ def test_the_commit_hook_and_the_check_agree_on_a_name(
     assert (hook, code) == ((0, 0) if rewritten else (1, 1))
 
 
-@pytest.mark.parametrize("fault", ["link", "anchor", "path", "symbol", "route", "command"])
+@pytest.mark.parametrize(
+    "fault", ["link", "anchor", "path", "symbol", "route", "command", "server script", "allowed command"]
+)
 def test_the_commit_hook_and_the_check_agree_on_new_text(
     repo: Path, capsys: pytest.CaptureFixture[str], fault: str
 ) -> None:

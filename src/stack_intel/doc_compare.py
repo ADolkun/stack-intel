@@ -7,7 +7,7 @@ rule nor a wider scope is taken for something the change brought. An ignore entr
 base's only where its text also stands in the base's own config file.
 
 Of the others, a name (``doc_impact.NAME_KINDS``) fails only where ``doc-impact --base`` fails for it
-(`doc_impact.Impact.fails`: broken, on a line the change did not write), and an ``applyTo`` glob that matches
+(`doc_impact.Impact.fails`), and an ``applyTo`` glob that matches
 no file does not fail. Everything else fails. Where the base cannot be read, every finding fails, with the reason.
 """
 
