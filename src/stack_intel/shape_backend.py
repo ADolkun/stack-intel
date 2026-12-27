@@ -1336,12 +1336,13 @@ def _started(
     if by_readme and any(_not_the_backend(survey, rel) is None and rel != chosen.file for rel, _ in others):
         return None
     for ref in (*refs, *readme):
+        # An "object" spec is a variable's name, not a module: it starts the app of the file it is in.
+        only = ref.file if ref.kind == "object" else _only_file(files, ref)
         if (
             # Not _not_the_backend: scripts/ is where the script that starts the backend lives.
             (ref.file.startswith(".github/") or not only_against(ref.file))
-            and (only := _only_file(files, ref)) not in aside
-            # An "object" spec is a variable's name, not a module.
-            and not (ref.kind != "object" and only == chosen.file and ref.attribute == attribute)
+            and only not in aside
+            and not (only == chosen.file and ref.attribute == attribute)
             and _contradicts(ref, chosen, refs, files)
         ):
             return None

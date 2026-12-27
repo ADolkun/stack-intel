@@ -380,6 +380,13 @@ NOT_THE_STARTED_APP = {
         "ml/app.py": SERVED_APP,
         "ml/Dockerfile": UVICORN_HERE.format("app:app"),
     },
+    "a-backend-run-as-an-object-beside-an-example-app-py": {
+        "backend/main.py": SERVED_APP + RUN_HERE,
+        "backend/Dockerfile": SHOWN_IN_PYTHON,
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+        "examples/app.py": SERVED_APP,
+    },
     "a-readme-block-that-starts-the-server-by-its-config": {
         "backend/main.py": SERVED_APP,
         "ml/serve.py": SERVED_APP,
