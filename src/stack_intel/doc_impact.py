@@ -40,7 +40,7 @@ import os
 import posixpath
 import re
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -61,9 +61,11 @@ if TYPE_CHECKING:
     from stack_intel.config import BackendConfig, Config
     from stack_intel.doc_commands import CommandMention
     from stack_intel.doc_impact_facts import BaseRoutes, BuildAt, CodeDelta, Definition
+    from stack_intel.doc_listings import Entry
     from stack_intel.doc_refs import Loaded
     from stack_intel.doc_report import Reference
     from stack_intel.doc_resolvers import Draft
+    from stack_intel.markdown_facts import Fence
     from stack_intel.ts_facts import FactsCache
 
 PROG = "doc-impact"
@@ -717,7 +719,7 @@ class _Analysis:
                 old = change.old_path or change.path
                 literals.update((old, posixpath.basename(old)))
                 parent = posixpath.dirname(old)
-                while parent and not (self.repo_root / parent).exists():
+                while parent and not _holds_a_file(self.repo_root / parent):
                     # A relative link writes a folder by its own name alone.
                     literals.update((parent, posixpath.basename(parent)))
                     parent = posixpath.dirname(parent)
@@ -997,6 +999,15 @@ class _Cause:
     proof: Callable[[], bool]
 
 
+def _holds_a_file(path: Path) -> bool:
+    """A file, or a folder with one in it: ``git mv`` leaves the folders above what it moved, empty."""
+    return path.is_file() or any(found.is_file() for found in path.rglob("*"))
+
+
+def _under(start: str, path: str) -> str:
+    return path if start == "." else f"{start}/{path}"
+
+
 def _text(path: Path) -> str | None:
     """A file of the work tree, read as ``_blob`` reads one at the base."""
     try:
@@ -1119,6 +1130,7 @@ class _Classifier:
                 if impact is not None:
                     out.append(impact)
         out.extend(self._told_by_base_text())
+        out.extend(self._drawn(out))
         out.sort(key=lambda i: (i.cls != "broken", i.doc, i.line, i.text))
         return out
 
@@ -1543,6 +1555,73 @@ class _Classifier:
         return _Cause(
             f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}", proof
         )
+
+    def _drawn(self, listed: Sequence[Impact]) -> list[Impact]:
+        """What folder listings and diagram labels name that the change took away: never a path that was not
+        there at the base, nor on a line the doc did not hold then.
+        """
+        if not self.gone:
+            return []
+        from stack_intel.markdown_facts import doc_facts_from_text
+
+        told = {(impact.doc, impact.line) for impact in listed}
+        out: list[Impact] = []
+        for doc in self.candidates:
+            before = self._doc_at_base(doc)
+            if (
+                before is None
+                or (old := self._blob(before)) is None
+                or (new := _text(self.analysis.repo_root / doc)) is None
+            ):
+                continue
+            if "```" not in new and "~~~" not in new:
+                continue
+            facts, _ = doc_facts_from_text(doc, new)
+            if facts is None:
+                continue
+            held = set(old.splitlines())
+            written = new.splitlines()
+            for entry, path in self._taken(doc, facts.fences):
+                if (doc, entry.line) in told or written[entry.line - 1] not in held:
+                    continue
+                moved = self.gone[path] if path in self.gone else self._moved_folder(path)
+                gone = "holds no file now" if entry.folder else "was deleted"
+                said = f"{path} {gone}" if moved is None else f"{path} was renamed to {moved}"
+                fix = None if moved is None else f"renamed to {moved}; point the mention at {moved}"
+                out.append(Impact(doc, entry.line, "path", entry.text, "broken", said, fix, is_agent_file(doc)))
+        return out
+
+    def _taken(self, doc: str, fences: Sequence[Fence]) -> Iterator[tuple[Entry, str]]:
+        """``(entry, path)`` for each drawn entry whose path the base held and the work tree does not."""
+        from stack_intel import doc_listings
+
+        here = posixpath.dirname(doc)
+        roots = ("", here, *(root.prefix for root in self.result.report.config.path_roots))
+        for top, entries in doc_listings.listings(fences):
+            # A listing is read from the folder that held most of it, and only where that is two entries or more:
+            # a tree of another project shares a name or two by chance.
+            starts = [posixpath.normpath(posixpath.join(at, top)) for at in ("", here)]
+            found = max(
+                (
+                    [(e, p) for e in entries if self._held(p := _under(start, e.path), folder=e.folder)]
+                    for start in starts
+                ),
+                key=len,
+            )
+            if len(found) >= 2 and 2 * len(found) >= len(entries):
+                yield from ((e, p) for e, p in found if not _holds_a_file(self.analysis.repo_root / p))
+        for entry in doc_listings.diagram_paths(fences):
+            paths = [posixpath.normpath(posixpath.join(root, entry.path)) for root in roots]
+            if any(_holds_a_file(self.analysis.repo_root / path) for path in paths):
+                continue
+            if (path := next((p for p in paths if self._held(p, folder=entry.folder)), None)) is not None:
+                yield entry, path
+
+    def _held(self, path: str, *, folder: bool) -> bool:
+        """Whether the base had ``path``, a folder where ``folder``."""
+        if path not in self._types:
+            self._types[path] = git_history.object_type(self.analysis.repo_root, self._base, path)
+        return self._types[path] == "tree" if folder else self._types[path] is not None
 
     def _moved_folder(self, folder: str) -> str | None:
         """Where the change moved ``folder``, half of its files or more without an edit: with more of them

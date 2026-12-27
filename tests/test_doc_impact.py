@@ -4286,3 +4286,69 @@ def test_a_folder_whose_only_file_differs_is_not_called_renamed(repo: Path, run:
     _, out, _ = run()
     (line,) = [line for line in _lines(out) if "old/" in line]
     assert "(old was deleted)" in line
+
+
+LISTED = """
+```text
+backend/    the API
+specs/      shared fixtures
+```
+
+```
+.
+├── backend/
+│   └── svc/
+│       ├── util.py   # helper
+│       └── models.py
+└── specs/
+```
+
+```mermaid
+flowchart LR
+  A["svc/util.py<br/>(helper)"] --> B(backend/svc/models.py)
+```
+"""
+
+
+def _listed_repo(repo: Path) -> None:
+    _put(repo, "specs/a.json", "{}\n")
+    _put(repo, "docs/layout.md", "# Layout\n" + LISTED)
+    _commit(repo, "layout")
+
+
+def test_a_listing_and_a_diagram_label_are_broken_by_the_move_that_takes_their_path(repo: Path, run: Run) -> None:
+    _listed_repo(repo)
+    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    _git(repo, "mv", "specs", "contracts")
+    code, out, _ = run("--fail-on-broken")
+    lines = [line.split(". Fix:")[0] for line in _lines(out) if line.startswith("docs/layout.md")]
+    renamed = "(backend/svc/util.py was renamed to backend/svc/helpers.py)"
+    assert lines == [
+        "docs/layout.md:5: broken: `specs/` (specs was renamed to contracts)",
+        f"docs/layout.md:12: broken: `util.py` {renamed}",
+        "docs/layout.md:14: broken: `specs/` (specs was renamed to contracts)",
+        f"docs/layout.md:19: broken: `svc/util.py` {renamed}",
+    ]
+    assert code == 1
+
+
+def test_a_listing_of_another_tree_and_a_line_written_after_the_move_say_nothing(repo: Path, run: Run) -> None:
+    _put(repo, "docs/layout.md", "```\nmy-app/\n├── specs/\n└── app.py\n```\n")
+    _listed_repo(repo)
+    _put(repo, "docs/layout.md", "```\nmy-app/\n├── specs/\n└── app.py\n```\n")
+    _commit(repo, "other tree")
+    _git(repo, "rm", "-q", "-r", "specs")
+    _put(repo, "docs/new.md", "```mermaid\nflowchart LR\n  A[specs/a.json]\n```\n")
+    _, out, _ = run()
+    assert [line for line in _lines(out) if line.startswith("docs/layout.md")] == []
+    assert [line for line in _lines(out) if "`specs/a.json`" in line] == []
+
+
+def test_a_listed_folder_left_empty_by_the_move_of_all_it_held_is_broken(repo: Path, run: Run) -> None:
+    _put(repo, "docs2/contracts/a.json", "{}\n")
+    _put(repo, "docs/layout.md", "```\nbackend/    the API\ndocs2/      fixtures\n```\n")
+    _commit(repo, "layout")
+    _git(repo, "mv", "docs2/contracts", "contracts")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/layout.md")]
+    assert line.startswith("docs/layout.md:3: broken: `docs2/` (docs2 holds no file now)")
