@@ -5327,6 +5327,161 @@ def test_a_removed_member_of_a_python_class_fails_beside_a_file_of_its_name(tmp_
     assert ref.status == "missing", ref
 
 
+DENIED = "its sentence says there is no such thing"
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "There is no `{}`.",
+        "There's no `{}` layer, and none is planned.",
+        "The retired `{}` has no replacement.",
+        "The former `{}` is not kept.",
+        "`{}` does not exist yet.",
+        "`{}` layer does **not** exist.",
+        "`{}` doesn't exist.",
+        "`{}` is gone and nothing takes its place.",
+        "`{}` no longer exists.",
+        "Both `backend/main.py` and `{}` are absent.",
+    ],
+)
+@pytest.mark.parametrize(("kind", "name"), [("path", "backend/gone.py"), ("symbol", "GoneService")])
+def test_a_name_its_sentence_says_is_not_there_is_not_checked(
+    tmp_path: Path, markdown: str, kind: str, name: str
+) -> None:
+    report = build(tmp_path, {"docs/a.md": markdown.format(name) + "\n"})
+    (found,) = [ref for ref in refs(report, kind=kind) if ref.text == name]
+    assert (found.status, found.detail) == ("not_checked", DENIED)
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "Read `{}` first.",
+        "Keep no secrets in `{}`.",
+        "No `{}` edits without a migration.",
+        "Pass no `{}` argument to the handler.",
+        "There must be no `{}` call outside the service.",
+        "There is no `{}` import in the domain layer.",
+        "Why is there no `{}` test?",
+        "If `{}` does not exist, run the setup.",
+        "Return 404 when `{}` does not exist.",
+        "`{}` is absent from the wheel.",
+        "`{}` does not exist in the sdist, only here.",
+        "Start `{}`; there is no `{}` process to stop.",
+        "`{}` does not handle retries.",
+        "`{}` is not part of the public API.",
+        "If `x` is gone, read `{}`.",
+        "If `backend/main.py` and `{}` do not exist, run the setup.",
+        "If `backend/main.py` runs and `{}` does not exist, the worker exits.",
+        "Return 404 when `OrderService.place()` finds that `{}` does not exist.",
+        "When Python 3.14 is used and `{}` is absent, the build fails.",
+        "Once `{}` is retired, drop the flag.",
+        "In case `{}` does not exist, create it.",
+        "Make sure `{}` does not exist.",
+        "`{}` does not exist, unless you ran the setup.",
+        "There is no `{}` and `backend/main.py` import in the domain layer.",
+        "There is no `{}`, `backend/main.py` import in the domain layer.",
+    ],
+)
+@pytest.mark.parametrize(("kind", "name"), [("path", "backend/gone.py"), ("symbol", "GoneService")])
+def test_another_sentence_with_a_no_in_it_keeps_the_check(tmp_path: Path, markdown: str, kind: str, name: str) -> None:
+    report = build(tmp_path, {"docs/a.md": markdown.replace("{}", name) + "\n"})
+    found = [ref for ref in refs(report, kind=kind) if ref.text == name]
+    assert found
+    assert {ref.status for ref in found} == {"missing"}
+
+
+@pytest.mark.parametrize("cue", ["is gone", "no longer exists"])
+def test_a_proven_removal_still_covers_the_other_mentions_on_its_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cue: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / "backend").mkdir(parents=True)
+    (root / "backend/gone.py").write_text("x = 1\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", "backend/gone.py"], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    doc = f"`backend/gone.py` {cue}. We used `backend/gone.py` for retries.\n"
+    repo = make_repo(root, {**BASE_FILES, "docs/a.md": doc})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert [ref.status for ref in refs(report, kind="path")] == ["not_checked", "not_checked"]
+
+
+_PINNED = f"https://github.com/o/r/tree/{'a' * 40}"
+LINK_NAME = "it names the target of the link it is the text of"
+
+
+def _link_text_statuses(tmp_path: Path, markdown: str) -> dict[str, tuple[str, str | None]]:
+    root = tmp_path / "repo"
+    root.mkdir()
+    files = {"docs/a.md": f"# Setup\n\n{markdown}\n", "docs/how-to/guide.md": "# Guide\n"}
+    repo = make_repo(root, {**BASE_FILES, **files})
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    return {ref.kind: (ref.status, ref.detail) for ref in refs(report) if ref.kind in ("path", "link")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "See [`docs/guide.md`](how-to/guide.md).",
+        "See [the `docs/guide.md` file](how-to/guide.md#top).",
+        "See [`docs/guide.md`](/docs/how-to/guide.md).",
+        "See [`docs/guide.md`](how%2Dto/guide.md?plain=1).",
+    ],
+)
+def test_a_link_text_that_names_its_target_is_no_path_of_its_own(tmp_path: Path, markdown: str) -> None:
+    assert _link_text_statuses(tmp_path, markdown)["path"] == ("not_checked", LINK_NAME)
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "See [`docs/guide.md`](how-to/other.md).",
+        "See [`docs/guide.md`](gone/guide.md).",
+        "See [`docs/guide.md`](#setup).",
+        "See [`docs/guide.md`](../../docs/how-to/guide.md).",
+        "See [`docs/guide.md`](//github.com/o/r/blob/main/docs/how-to/guide.md).",
+        f"See [`docs/guide.md`]({_PINNED}/docs/how-to/guide.md).",
+        "Run [`python tools/guide.md`](how-to/guide.md).",
+    ],
+)
+def test_a_path_in_the_text_of_a_link_elsewhere_still_fails(tmp_path: Path, markdown: str) -> None:
+    assert _link_text_statuses(tmp_path, markdown)["path"][0] == "missing"
+
+
+def test_a_link_text_stays_checked_where_history_cannot_be_read(tmp_path: Path) -> None:
+    files = {"docs/a.md": "See [`docs/guide.md`](how-to/guide.md).\n", "docs/how-to/guide.md": "# Guide\n"}
+    assert one(build(tmp_path, files), "path").status == "missing"
+
+
+def test_the_old_path_of_a_moved_file_fails_in_the_text_of_its_new_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / "docs/how-to").mkdir(parents=True)
+    (root / "docs/guide.md").write_text("# Guide\n\nHow the parts fit.\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "mv", "docs/guide.md", "docs/how-to/guide.md"], check=True)
+    subprocess.run([*git, "commit", "-qm", "move"], check=True)
+    doc = "See [`docs/guide.md`](how-to/guide.md).\n"
+    repo = make_repo(root, {**BASE_FILES, "docs/a.md": doc, "docs/how-to/guide.md": "# Guide\n"})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert one(report, "path").status == "missing"
+
+
 @pytest.mark.parametrize("rel", ["infra/main.tf", "queries/errors.kql", "prisma/schema.prisma"])
 def test_a_name_only_an_infrastructure_file_holds_is_used_in_tracked_code(tmp_path: Path, rel: str) -> None:
     report = build(tmp_path, {"docs/a.md": "`AccountNotFound` `AccountNeverHeld`\n", rel: 'code = "AccountNotFound"\n'})
