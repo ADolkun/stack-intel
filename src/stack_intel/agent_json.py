@@ -145,10 +145,15 @@ def string_end(text: str, start: int) -> int:
     return i + 1
 
 
+# Past any path a finding asks the line of. Each recorded object holds its whole path, so unbounded depth
+# takes memory by its square.
+_DEEPEST_KEY = 8
+
+
 def _key_lines(text: str) -> dict[tuple[str, ...], int]:
     """The line of each object key, by its path of keys from the root; a
     repeated key gets the line of its last occurrence, the value ``json``
-    keeps. Keys inside arrays are not recorded. ``text`` is valid JSON, so no
+    keeps. Keys inside arrays, and past ``_DEEPEST_KEY`` objects, are not recorded. ``text`` is valid JSON, so no
     string holds a raw newline and one pass counts the lines.
     """
     lines: dict[tuple[str, ...], int] = {}
@@ -177,7 +182,7 @@ def _key_lines(text: str) -> dict[tuple[str, ...], int]:
             if char == "{" and not paths:
                 path = ()
             elif char == "{" and (parent := paths[-1]) is not None and (key := latest[-1]) is not None:
-                path = (*parent, key)
+                path = (*parent, key) if len(parent) < _DEEPEST_KEY - 1 else None
             paths.append(path)
             expecting.append(char == "{")
             latest.append(None)

@@ -10,7 +10,7 @@ from fake_repo_files import repo_files_on_disk
 from fixture_repo import git_init, hermetic_git, write
 
 from stack_intel import agent_files
-from stack_intel.agent_json import _input_refs, strip_jsonc
+from stack_intel.agent_json import _input_refs, _key_lines, strip_jsonc
 from stack_intel.config import AgentsConfig
 from stack_intel.repo_files import list_repo_files
 
@@ -481,10 +481,9 @@ UNREAD = (
         '{"mcpServers": {"x": {"command": "uv"} "y": {"command": "uv"}}}',
         '<<<<<<< HEAD\n{"mcpServers": {"x": {"command": "uv"}}}\n=======\n{}\n>>>>>>> main\n',
         '{"mcpServers": {"x": {"command": "C:\\Users\\me\\x.exe"}}}',
-        '{"a": ' * 100_000 + "1" + "}" * 100_000,
         '{"mcpServers": {"x": {"command": "uv", "timeout": ' + "1" * 5000 + "}}}",
     ],
-    ids=["unterminated", "missing-comma", "conflict-markers", "unescaped-path", "too-deep", "huge-number"],
+    ids=["unterminated", "missing-comma", "conflict-markers", "unescaped-path", "huge-number"],
 )
 def test_an_ignored_copilot_file_that_cannot_be_read_is_not_said_to_name_no_server(tmp_path: Path, text: str) -> None:
     write(tmp_path / ".mcp.json", CLAUDE_OK)
@@ -923,3 +922,14 @@ def test_a_repeated_server_name_is_reported_where_the_winning_value_is(tmp_path:
     text = '{"mcpServers": {\n  "a": {"command": "x"},\n  "b": {"command": "y"},\n  "a": {"url": "u"}\n}}\n'
     write(tmp_path / ".mcp.json", text)
     assert [line.split(": ", 1)[0] for line in lines(tmp_path)] == [".mcp.json:4"]
+
+
+# Where ``json`` gives up on deep nesting depends on the platform's stack.
+def test_a_copilot_file_nested_past_any_limit_names_no_server_to_move(tmp_path: Path) -> None:
+    write(tmp_path / ".mcp.json", CLAUDE_OK)
+    write(tmp_path / ".github/mcp.json", '{"a": ' * 100_000 + "1" + "}" * 100_000)
+    assert ignored_fix(tmp_path) in (UNREAD, "delete this file; it names no server that .mcp.json lacks")
+
+
+def test_deep_nesting_records_keys_only_as_deep_as_a_finding_asks() -> None:
+    assert max(map(len, _key_lines('{"a": ' * 5000 + "1" + "}" * 5000))) <= 8
