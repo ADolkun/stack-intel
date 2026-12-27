@@ -864,6 +864,7 @@ class _ReportInputs:
     racy: bool
     git: tuple[str, str] | None
     toolchain: tuple[str, ...]
+    never_held: bool = False
 
 
 def _git_state(repo_root: Path) -> tuple[str, str] | None:
@@ -2416,8 +2417,8 @@ class AnalysisRuntime:
         keeps a code span such as `just works` as a command when no recipe or
         task has its word (`DocIndex.report`). ``history_for`` says which
         failing references git history is searched for
-        (`doc_fixes.FixBuilder.apply`); a report with it is not kept, nor is one
-        with ``never_held``, which searches history for the names that pass.
+        (`doc_fixes.FixBuilder.apply`); a report with it is not kept.
+        ``never_held`` searches history for the names that pass.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`). Only a report of every
@@ -2448,8 +2449,8 @@ class AnalysisRuntime:
                 )
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
-            whole = docs is None and hints and not (prose_commands or history_for or never_held)
-            inputs = self._report_inputs(config, files) if whole else None
+            whole = docs is None and hints and not prose_commands and history_for is None
+            inputs = dataclasses.replace(self._report_inputs(config, files), never_held=never_held) if whole else None
             kept_report = self._kept_report
             if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
                 return kept_report.result
