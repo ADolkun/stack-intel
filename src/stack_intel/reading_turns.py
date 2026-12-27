@@ -1,12 +1,14 @@
 """Who may read the frontend now. One reader of a state at a time, in this process or another, so that the others
-take its scan. A reading nobody asked for, a hook's or its reader's, holds up to 2 GB and many sessions start them
-at once, so ``AT_ONCE`` of them run at a time for one user, over every checkout. A command run by hand takes no
-place and so never waits for one. A holder that dies frees what it held.
+take its scan. A reading nobody asked for, a hook's or its reader's, holds gigabytes and many sessions start them
+at once, so one of them runs at a time over the work trees of a repository, and ``AT_ONCE`` for one user. A command
+run by hand takes no place and so never waits for one. A holder that dies frees what it held.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import os
 import time
 from collections.abc import Callable, Generator
 from pathlib import Path
@@ -29,11 +31,12 @@ def nobody_asked() -> Generator[None]:
 
 @contextlib.contextmanager
 def turn[T](
-    state: Path | None, places: Path | None, made: Callable[[], T | None], *, wait: bool = True
+    state: Path | None, places: Path | None, checkout: Path, made: Callable[[], T | None], *, wait: bool = True
 ) -> Generator[T | None]:
-    """Hold the lock at ``state``, and where nobody asked, one of the places in ``places``, and yield None: the
-    caller reads. A reading nobody asked for that has to wait yields what ``made`` gives once another made it.
-    Without ``wait``, ``BlockingIOError`` where another holds the state: a place is still waited for.
+    """Hold the lock at ``state``, and where nobody asked, one of the places in ``places`` and the turn of the
+    repository ``checkout`` is in, and yield None: the caller reads. A reading nobody asked for that has to wait
+    yields what ``made`` gives once another made it. Without ``wait``, ``BlockingIOError`` where another holds the
+    state: the rest is still waited for.
     """
     with contextlib.ExitStack() as held:
         if not _unasked:
@@ -44,7 +47,7 @@ def turn[T](
         while True:
             # Both or neither, so that nothing is held while waiting.
             with contextlib.ExitStack() as taken:
-                if _take_place(taken, places):
+                if _take_place(taken, places, checkout):
                     if _take(taken, state, wait=False):
                         held.push(taken.pop_all())
                         yield None
@@ -57,10 +60,25 @@ def turn[T](
             time.sleep(_POLL_S)
 
 
-def _take_place(held: contextlib.ExitStack, places: Path | None) -> bool:
-    return places is None or any(
+def _take_place(held: contextlib.ExitStack, places: Path | None, checkout: Path) -> bool:
+    if places is None:
+        return True
+    return _take(held, places / f"reading-repository-{_repository(checkout)}.lock", wait=False) and any(
         _take(held, places / f"reading-place-{number}.lock", wait=False) for number in range(AT_ONCE)
     )
+
+
+def _repository(checkout: Path) -> str:
+    """One name for every work tree of the repository ``checkout`` is in, each of which may hold a state of its own."""
+    top = next((folder for folder in (checkout, *checkout.parents) if (folder / ".git").exists()), checkout)
+    git = top / ".git"
+    with contextlib.suppress(OSError):
+        if git.is_file():
+            # A linked work tree names `<repository>/worktrees/<name>`, absolute or relative to itself.
+            git = Path(os.path.realpath(top / os.fsdecode(git.read_bytes().removeprefix(b"gitdir:").strip())))
+            if git.parent.name == "worktrees":
+                git = git.parent.parent
+    return hashlib.sha256(os.fsencode(os.path.realpath(git))).hexdigest()[:16]
 
 
 def _take(held: contextlib.ExitStack, lock: Path | None, *, wait: bool) -> bool:

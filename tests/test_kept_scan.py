@@ -7,7 +7,9 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import os
 import shutil
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -351,6 +353,88 @@ def test_no_more_readings_nobody_asked_for_run_at_once_than_there_are_places(
 
     assert helper.runs == len(copies)
     assert max(most) == reading_turns.AT_ONCE
+
+
+def _commit(root: Path) -> None:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    for args in (("add", "-A"), ("commit", "-q", "-m", "c")):
+        subprocess.run(["git", *identity, *args], cwd=root, check=True)
+
+
+def _work_tree(repo: Path, name: str, *, relative: bool = False) -> Path:
+    tree = repo.parent / name
+    subprocess.run(["git", "worktree", "add", "-q", "--detach", str(tree)], cwd=repo, check=True)
+    if relative:
+        # As `worktree.useRelativePaths` writes it, which git before 2.48 cannot be asked for.
+        named = (tree / ".git").read_text(encoding="utf-8").removeprefix("gitdir:").strip()
+        _put(tree, ".git", f"gitdir: {os.path.relpath(named, tree)}\n")
+    return tree
+
+
+def _clone(repo: Path, name: str) -> Path:
+    subprocess.run(["git", "clone", "-q", str(repo), str(repo.parent / name)], check=True)
+    return repo.parent / name
+
+
+# The two checkouts that read at once, the folder of each that holds the project, and whether both may.
+CHECKOUTS: dict[str, tuple[Callable[[Path], list[Path]], str, bool]] = {
+    "the main work tree and a linked one": (lambda repo: [repo, _work_tree(repo, "linked")], "", False),
+    "two linked work trees": (lambda repo: [_work_tree(repo, "one"), _work_tree(repo, "two")], "", False),
+    "a work tree named by a relative path": (
+        lambda repo: [repo, _work_tree(repo, "linked", relative=True)],
+        "",
+        False,
+    ),
+    "a project below the top of its work trees": (lambda repo: [repo, _work_tree(repo, "linked")], "project", False),
+    "two clones": (lambda repo: [repo, _clone(repo, "clone")], "", True),
+}
+
+
+@pytest.mark.parametrize(("checkouts", "project", "both"), CHECKOUTS.values(), ids=CHECKOUTS)
+def test_readings_nobody_asked_for_take_turns_over_the_work_trees_of_a_repository(
+    repo: Path,
+    typescript_toolchain: ts_bridge.Toolchain,
+    checkouts: Callable[[Path], list[Path]],
+    project: str,
+    both: bool,
+) -> None:
+    if project:
+        for rel, text in TREE.items():
+            _put(repo / project, rel, text)
+        _link(repo / project, "first")
+    _commit(repo)
+    first, second = (tree / project for tree in checkouts(repo))
+    # A state of its own, so that no reading stands in for the other.
+    _put(second, "frontend/src/own.ts", "export const own = 1;\n")
+    reading, overlapping, over = threading.Event(), threading.Event(), threading.Event()
+
+    def hold() -> None:
+        reading.set()
+        over.wait(60)
+
+    def read(root: Path, helper: Helper, *, wait: bool) -> None:
+        frontend = load_config(root).require_frontend()
+        route_map.scan_frontend(
+            root, frontend, typescript_toolchain, run_helper=helper, store=fact_store.shared(root), wait=wait
+        )
+
+    helpers = [Helper(hold), Helper(overlapping.set)]
+    threads = [
+        threading.Thread(target=read, args=(root, helper), kwargs={"wait": wait})
+        # The second as a reader, which gives way to one of its own state and waits for any other.
+        for root, helper, wait in zip((first, second), helpers, (True, False), strict=True)
+    ]
+    with reading_turns.nobody_asked():
+        threads[0].start()
+        assert reading.wait(60)
+        threads[1].start()
+        overlapped = overlapping.wait(60 if both else 3)
+        over.set()
+        for thread in threads:
+            thread.join(60)
+
+    assert overlapped is both
+    assert [helper.runs for helper in helpers] == [1, 1]
 
 
 def test_a_reader_whose_files_changed_while_it_waited_reads_nothing(
