@@ -3357,7 +3357,7 @@ def test_a_superproject_s_hook_checks_its_submodule(
 
 
 @pytest.mark.parametrize("spelled", ["absolute", "relative"])
-@pytest.mark.parametrize("store", ["bare", "separate"])
+@pytest.mark.parametrize("store", ["bare", "separate", "core-worktree"])
 def test_a_hook_of_a_store_kept_elsewhere_checks_its_submodule(
     repo: Path,
     tmp_path: Path,
@@ -3374,11 +3374,17 @@ def test_a_hook_of_a_store_kept_elsewhere_checks_its_submodule(
     home = tmp_path / "home-tree"
     home.mkdir()
     git_dir = home / ".dotfiles" if store == "bare" else tmp_path / "separate.git"
-    if store == "bare":
-        subprocess.run(["git", "init", "-q", "--bare", str(git_dir)], check=True)
-    else:
+    if store == "separate":
         subprocess.run(["git", "init", "-q", "--separate-git-dir", str(git_dir), str(home)], check=True)
+    else:
+        subprocess.run(["git", "init", "-q", "--bare", str(git_dir)], check=True)
     at = (f"--git-dir={git_dir}", f"--work-tree={home}")
+    if store == "core-worktree":
+        # The store's own settings name the work tree, so git exports no ``GIT_WORK_TREE``.
+        (home / ".git").unlink(missing_ok=True)
+        _git(tmp_path, f"--git-dir={git_dir}", "config", "core.bare", "false")
+        _git(tmp_path, f"--git-dir={git_dir}", "config", "core.worktree", str(home))
+        at = (f"--git-dir={git_dir}",)
     _git(home, *at, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
     _git(home, *at, "commit", "-q", "-m", "a submodule")
     _git(home / "vendor", "mv", "app/rules.py", "app/limits.py")
@@ -3387,12 +3393,43 @@ def test_a_hook_of_a_store_kept_elsewhere_checks_its_submodule(
     # What git exports to the store's pre-commit hook under ``--git-dir`` and ``--work-tree``.
     exported = str(git_dir) if spelled == "absolute" else os.path.relpath(git_dir, home)
     monkeypatch.setenv("GIT_DIR", exported)
-    monkeypatch.setenv("GIT_WORK_TREE", ".")
+    if store != "core-worktree":
+        monkeypatch.setenv("GIT_WORK_TREE", ".")
     monkeypatch.setenv("GIT_INDEX_FILE", f"{exported}/index")
     monkeypatch.chdir(home)
 
     assert outside[0] == 1, outside
     assert (cli.main(argv), *capsys.readouterr()) == outside
+
+
+def test_a_hook_that_changed_folder_keeps_the_store_that_names_no_work_tree(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A second repository over the same folder, used through an alias: not bare, and it names no work tree.
+    store = git_init(tmp_path / "private") / ".git"
+    monkeypatch.setenv("GIT_DIR", str(store))
+    monkeypatch.chdir(repo / "backend")
+
+    with code_paths.hook_git_variables(repo):
+        assert os.environ["GIT_DIR"] == str(store)
+
+
+@pytest.mark.os_dependent
+def test_a_core_worktree_in_another_letter_case_is_the_same_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = git_init(tmp_path / "CaseProj")
+    if not (tmp_path / "caseproj").exists():
+        pytest.skip("this file system tells letter case apart")
+    store = tmp_path / "overlay.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(store)], check=True)
+    _git(tmp_path, f"--git-dir={store}", "config", "core.bare", "false")
+    _git(tmp_path, f"--git-dir={store}", "config", "core.worktree", str(tmp_path / "caseproj"))
+    monkeypatch.setenv("GIT_DIR", str(store))
+    monkeypatch.chdir(tmp_path)
+
+    with code_paths.hook_git_variables(project):
+        assert os.environ["GIT_DIR"] == str(store)
 
 
 def test_an_overlay_s_store_stays_for_the_work_tree_it_is_laid_over(
