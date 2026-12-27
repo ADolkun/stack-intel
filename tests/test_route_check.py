@@ -1307,6 +1307,14 @@ LAYOUTS = {
         {"packages/shared/base.json": '{"extends": "./dist/base.json"}', "packages/shared/dist/base.json": SUFFIXES},
         [(PROJECT, "shared", "packages/shared")],
     ),
+    "a-config-git-ignores-beside-no-source": (
+        {
+            "packages/shared/base.json": '{"extends": "../gen/dist/base.json"}',
+            "packages/gen/README.md": "Run the build.\n",
+            "packages/gen/dist/base.json": SUFFIXES,
+        },
+        [(PROJECT, "shared", "packages/shared")],
+    ),
     "a-package-in-the-project": (
         {
             "apps/one/packages/shared/base.json": '{"extends": "../../../../config/base.json"}',
@@ -1318,9 +1326,10 @@ LAYOUTS = {
 
 
 @pytest.mark.os_dependent
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["inside", "and-outside"])
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_the_base_of_a_subfolder_project_resolves_as_the_work_tree_does(
-    repo: Path, capsys: pytest.CaptureFixture[str], layout: str
+    repo: Path, capsys: pytest.CaptureFixture[str], layout: str, elsewhere: bool
 ) -> None:
     files, links = LAYOUTS[layout]
     project = _below(repo)
@@ -1339,10 +1348,82 @@ def test_the_base_of_a_subfolder_project_resolves_as_the_work_tree_does(
     _put(repo, ".gitignore", "node_modules\ndist\n")
     _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
     _target_call(project, "./client")
+    _put(repo, "apps/two/package.json", "{}\n")
     _commit(repo, "moved under apps/one")
     _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    if elsewhere:
+        _put(repo, "apps/two/package.json", '{"private": true}\n')
     code, out = _check(project, capsys)
     assert (code, "none lost" in out) == (0, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("at", "package"),
+    [("apps/one/frontend", "packages/shared"), (".", "packages/shared"), ("apps/one/frontend", "apps/one/shared")],
+    ids=["linked-from-the-project", "linked-from-the-top", "a-package-inside-the-project"],
+)
+def test_a_changed_workspace_config_that_moves_a_call_of_a_subfolder_project_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], at: str, package: str
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(repo, f"{package}/base.json", "{}\n")
+    scope = repo / at / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / "shared").symlink_to(os.path.relpath(repo / package, scope), target_is_directory=True)
+    _put(repo, ".gitignore", "node_modules\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    _put(repo, f"{package}/base.json", SUFFIXES)
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.os_dependent
+def test_a_folder_of_leftovers_beside_a_subfolder_project_is_no_crash(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _put(repo, ".gitignore", "dist\n.venv\n")
+    _put(project, "frontend/package.json", "{}\n")
+    _commit(repo, "moved under apps/one")
+    _put(repo, "packages/old/dist/built.js", "")
+    (repo / "packages/old/.venv").symlink_to("../../gone/.venv")
+    _put(project, "frontend/package.json", '{"private": true}\n')
+    _put(project, API_FILE, API + 'export const gone = () => fetch("/api/gone", { method: "POST" });\n')
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+    assert sorted(path.name for path in (repo / "packages" / "old").iterdir()) == [".venv", "dist"]
+
+
+def test_a_config_a_subfolder_project_extends_instead_that_moves_a_call_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(repo, "config/ok.json", '{"compilerOptions": {"moduleSuffixes": [".ok", ""]}}\n')
+    _put(repo, "config/plain.json", "{}\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../config/ok.json"}\n')
+    _target_call(project, "./client")
+    (project / "frontend/src/client.native.ts").rename(project / "frontend/src/client.ok.ts")
+    _put(project, "frontend/src/client.ts", 'export const TARGET = "/api/gone";\n')
+    _put(project, "frontend/src/client.ok.ts", 'export const TARGET = "/api/items";\n')
+    _commit(repo, "moved under apps/one")
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../config/plain.json"}\n')
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
 
 
 @pytest.mark.os_dependent
