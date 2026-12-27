@@ -158,6 +158,12 @@ class ModuleRecord:
                 )
             return self._scope
 
+    def release(self) -> None:
+        """Drops the tree; the next read parses the text again."""
+        with self._lock:
+            self._tree = None
+            self._scope = None
+
     def summary(self, mod: CachedModule) -> ModuleSummary | None:
         """The stored summary, else one worked out on the first call and stored.
         One that cannot be worked out is None: its readers then ask the module.
@@ -254,6 +260,11 @@ class ModuleCache:
                 self.stats.summaries_loaded += 1
             with self._lock:
                 record = self._by_key.setdefault(key, ModuleRecord(self, key, text, tree, summary))
+            # The summary is worked out while the tree the module loaded with is at hand, and the tree dropped:
+            # a build holds the trees of the modules it analyzes, not of all. An instance of its own works it
+            # out, so the one returned holds no tree.
+            if tree is not None and self.summary(CachedModule(record, file.path, file.rel, file.stamp)) is not None:
+                record.release()
         else:
             self.stats.shared += 1
         return CachedModule(record, file.path, file.rel, file.stamp)
@@ -266,7 +277,7 @@ class ModuleCache:
             return None
         record = mod.record
         if record.words is None:
-            record.words = self._kept(record, WORDS, frozenset[str], lambda: python_tree_words(mod.tree).words)
+            record.words = self._kept(record, WORDS, frozenset[str], lambda: python_tree_words(record.tree).words)
         return record.words
 
     def uses(self, mod: PyModule) -> ModuleUses | None:
@@ -278,11 +289,16 @@ class ModuleCache:
         return record.uses
 
     def _kept[T](self, record: ModuleRecord, reader: str, tp: type[T], read: Callable[[], T]) -> T:
-        """The fact of ``record`` in the store, else ``read`` from its tree and stored."""
+        """The fact of ``record`` in the store, else ``read`` from its tree and stored. A tree parsed only
+        for this is dropped.
+        """
         fact = fact_store.Fact(extractor(reader, record.name, is_package=record.is_package), tp)
         found = fact.load(self.store, record.digest)
         if found is None:
+            parsed = record.parsed
             found = read()
+            if not parsed:
+                record.release()
             fact.save(self.store, record.digest, found)
         return found
 

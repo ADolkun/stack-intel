@@ -968,6 +968,22 @@ def test_a_build_keeps_only_the_records_of_its_own_modules(tmp_path: Path) -> No
     fact_store.close_shared()
 
 
+def test_a_build_holds_no_tree_of_a_module_nothing_reads_again(tmp_path: Path) -> None:
+    empty_store()
+    files = {**BASE, "backend/service_backend/unused.py": "def helper():\n    return 1\n"}
+    root = write_tree(tmp_path / "tree", files)
+    model = BACKEND.builder(root, fact_store.shared(root)).build()
+    modules = {m.name: m for m in model.sources.modules.values() if isinstance(m, router_facts.CachedModule)}
+
+    assert modules["service_backend.api.items"].record.parsed, "a module with routes is analyzed"
+    unused = modules["service_backend.unused"]
+    assert unused.record.words, "read for its words, which the changes made elsewhere are looked up in"
+    assert not unused.record.parsed
+    assert "tree" not in vars(unused)
+    assert signature(model) == BACKEND.fresh(root)
+    fact_store.close_shared()
+
+
 def test_a_module_that_does_not_parse_when_read_is_built_without_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
