@@ -16,7 +16,9 @@ give costs a ``broken`` impact it cannot prove.
 
 from __future__ import annotations
 
+import bisect
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -348,6 +350,38 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
     }
 
 
+def folder_files(repo_root: Path, rev: str, folder: str) -> list[str]:
+    """The paths ``rev`` holds under ``folder``; empty when git cannot say."""
+    code, out = git_bytes(repo_root, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", rev, f"{folder}/")
+    return _split_paths(out) if code == 0 else []
+
+
+def moved_folder(moves: Mapping[str, str | None], held: Sequence[str], folder: str) -> str | None:
+    """The folder that every one of ``held``, the files of ``folder``, moved to by ``moves``, each keeping its
+    place in it; None where one did not, where they went to more than one, or up into a parent of ``folder``.
+    """
+    targets: set[str] = set()
+    for old in held:
+        new, tail = moves.get(old), old.removeprefix(folder)
+        targets.add(new.removesuffix(tail) if new is not None and new.endswith(tail) else "")
+    found = targets.pop() if len(targets) == 1 else ""
+    return None if not found or folder.startswith(f"{found}/") else found
+
+
+def folder_destination(
+    held: Sequence[str], now: Mapping[str, str | None], folder: str, past: Mapping[str, str | None]
+) -> str | None:
+    """Where ``folder`` moved: ``moved_folder`` of ``held`` by ``now``, unless as many of the files that left it
+    before as of ``held`` are not in that folder. ``past``: each path history deleted under it, with where that
+    file is now, None for nowhere.
+    """
+    new = moved_folder(now, held, folder)
+    if new is None:
+        return None
+    elsewhere = sum(at != new + old.removeprefix(folder) for old, at in past.items() if old not in held)
+    return new if elsewhere < len(held) else None
+
+
 class _RawEntry(NamedTuple):
     """One entry of a ``--raw -z`` listing: ``before`` and ``after`` are blob ids, ``new`` is "" except for a
     rename.
@@ -571,6 +605,7 @@ class Rename:
     sha: str
     similarity: int
     sure: bool = True
+    folder: bool = False
 
 
 def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) -> Rename | None:
@@ -680,6 +715,17 @@ class Renames:
     @property
     def complete(self) -> bool:
         return not self.todo
+
+    @functools.cached_property
+    def _deleted(self) -> list[str]:
+        return sorted({*self.older, *self.found})
+
+    def under(self, folder: str) -> dict[str, _Deletion]:
+        """The newest deletion of each path read under ``folder``."""
+        start = bisect.bisect_left(self._deleted, f"{folder}/")
+        # "0" is the character after "/".
+        end = bisect.bisect_left(self._deleted, f"{folder}0", start)
+        return {path: cast("_Deletion", self.lookup(path)[1]) for path in self._deleted[start:end]}
 
     def lookup(self, path: str) -> tuple[bool, _Deletion | None]:
         """Whether the answer is known, and the deletion (None: the path was never deleted)."""
@@ -1446,6 +1492,18 @@ _RENAME_PASS_SHARE = 0.4
 _HISTORY_RESERVE_SHARE = 0.4
 
 
+def _followed(found: Renames, path: str, exists: Callable[[str], bool]) -> Rename | None:
+    current, similarity = path, IDENTICAL
+    for _ in range(RENAME_HOPS):
+        deletion = found.lookup(current)[1]
+        if deletion is None or deletion.new is None or not deletion.sure:
+            return None
+        current, similarity = deletion.new, min(similarity, deletion.similarity)
+        if exists(current):
+            return Rename(path, current, deletion.sha, similarity)
+    return None
+
+
 class HistoryReader:
     """The git facts a fix may use, within one run's ``budget``: a rename, and
     the removal of a definition (``find`` the names first, so one pass serves
@@ -1494,6 +1552,27 @@ class HistoryReader:
         """
         if not self.full:
             return None
+        renamed = self._rename_map()
+        known, deletion = renamed.lookup(path)
+        if known and deletion is None:
+            return None
+        if known and deletion is not None and ((renamed.complete and deletion.count == 1) or not self._has_merges()):
+            if deletion.new is None:
+                return None
+            return Rename(path, deletion.new, deletion.sha, deletion.similarity, deletion.sure)
+        if path not in self._asked:
+            answered, answer, full = _renamed_alone(self.repo_root, path, self._lookups)
+            if not answered:
+                return None
+            if answer is not None:
+                self._short[full] = answer.sha
+                answer = replace(answer, sha=full)
+            self._asked[path] = answer
+            if self._asked_file is not None and renamed.key is not None:
+                _save_asked(self._asked_file, renamed.key, renamed.head, self._asked)
+        return self._asked[path]
+
+    def _rename_map(self) -> Renames:
         if self._renames is None:
             remaining = self.budget.remaining()
             if remaining is None:
@@ -1507,28 +1586,25 @@ class HistoryReader:
             if self.cache_dir is not None and self._renames.key is not None:
                 self._asked_file = _cache_path(self.cache_dir, self.repo_root, (), "asked-renames")
                 self._asked = _load_asked(self._asked_file, self._renames.key, self._renames.head)
-        known, deletion = self._renames.lookup(path)
-        if known and deletion is None:
+        return self._renames
+
+    def moved_from(
+        self, folder: str, exists: Callable[[str], bool]
+    ) -> tuple[list[str], dict[str, Rename | None]] | None:
+        """What the newest commit that deleted from ``folder`` deleted there, and where each path any commit
+        deleted under it is now (the first it moved to that ``exists``, None for nowhere). From the map of every
+        deletion alone, so no git call for each file; None without the whole map.
+        """
+        if not self.full or not (found := self._rename_map()).complete:
             return None
-        if (
-            known
-            and deletion is not None
-            and ((self._renames.complete and deletion.count == 1) or not self._has_merges())
-        ):
-            if deletion.new is None:
-                return None
-            return Rename(path, deletion.new, deletion.sha, deletion.similarity, deletion.sure)
-        if path not in self._asked:
-            answered, answer, full = _renamed_alone(self.repo_root, path, self._lookups)
-            if not answered:
-                return None
-            if answer is not None:
-                self._short[full] = answer.sha
-                answer = replace(answer, sha=full)
-            self._asked[path] = answer
-            if self._asked_file is not None and self._renames.key is not None:
-                _save_asked(self._asked_file, self._renames.key, self._renames.head, self._asked)
-        return self._asked[path]
+        under = found.under(folder)
+        newest = max(under.values(), key=lambda deletion: deletion.time).sha if under else ""
+        now = {path: _followed(found, path, exists) for path in under}
+        self._abbreviate({moved.sha for moved in now.values() if moved is not None})
+        return [path for path, deletion in under.items() if deletion.sha == newest], {
+            path: None if moved is None else replace(moved, sha=self._short.get(moved.sha, moved.sha))
+            for path, moved in now.items()
+        }
 
     def _has_merges(self) -> bool:
         """True also when git cannot say, which asks the path on its own."""
