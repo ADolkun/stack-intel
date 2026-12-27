@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import posixpath
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -4330,12 +4331,22 @@ def test_a_row_left_out_still_names_a_client_nothing_calls(with_toolchain: Path)
 
 
 def app_serving(*paths: str) -> str:
-    routes = "".join(f'\n\n@app.get("/{path}")\ndef route_{path}():\n    return []\n' for path in paths)
+    routes = "".join(
+        f'\n\n@app.get("/{path}")\ndef route_{path.replace("/", "_")}():\n    return []\n' for path in paths
+    )
     return f"from fastapi import FastAPI\n\napp = FastAPI()\n{routes}"
 
 
 SIX = ("items", "users", "orders", "teams", "files", "jobs")
 CALLS_SIX = "".join(f'export const {path} = () => fetch("/{path}");\n' for path in SIX)
+
+
+def instance_calls(base: str) -> str:
+    calls = "".join(f'export const {path} = () => api.get("/{path}");\n' for path in SIX)
+    return f'import axios from "axios";\nconst api = axios.create({{ baseURL: {base} }});\n{calls}'
+
+
+API_SIX = tuple(f"api/{path}" for path in SIX)
 # case: (routes of the first app, routes of the second, frontend calls, the app written and its numbers)
 ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str] | None]] = {
     "one-answers-all": (SIX, ("health",), CALLS_SIX, ("first", "answers 6 of 6 frontend calls, the others none")),
@@ -4345,6 +4356,9 @@ ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str
     "half": (SIX[:3], (), CALLS_SIX, None),
     "too-few-calls": (SIX[:4], ("health",), "".join(CALLS_SIX.splitlines(keepends=True)[:4]), None),
     "no-frontend": (SIX, ("health",), "", None),
+    # Where the address is not read, the calls are not matched at the instance's own paths.
+    "an-environment-instance": (API_SIX, SIX, instance_calls("`${import.meta.env.VITE_URL}/api`"), None),
+    "another-hosts-instance": (SIX, ("health",), instance_calls('"https://api.stripe.example"'), None),
 }
 
 
@@ -4632,20 +4646,66 @@ def test_a_base_url_set_after_what_looks_like_a_comment_is_still_seen(isolated: 
     assert any("a baseURL is set outside axios.create at web/src/api.tsx:3," in line for line in lines), lines
 
 
+# Each gives a request another base than its instance was made with.
+_WRITES_BASE = {
+    "returned-shorthand": (
+        "export const f = (c: object) => {\n  const baseURL = window.name;\n  return { ...c, baseURL };\n};\n"
+    ),
+    "a-call-option": 'export const f = (baseURL: string) => api.get("/x", { params: { a: 1 }, baseURL });\n',
+    "held-options": "export const f = (baseURL: string) => {\n  const o = { params: { a: 1 }, baseURL };\n};\n",
+    "a-key": 'export const f = () => api.get("/x", { "baseURL": "/v2" });\n',
+    "set": 'api.defaults.baseURL = "/v2";\n',
+    "added-to": 'api.defaults.baseURL += "/v2";\n',
+    "added-to-asserted": 'api.defaults.baseURL! += "/v2";\n',
+    "defaulted": 'api.defaults.baseURL ||= "/v2";\n',
+    "set-by-name": 'api.defaults["baseURL"] = "/v2";\n',
+    "deleted": "delete api.defaults.baseURL;\n",
+    "destructured-into": '[api.defaults.baseURL] = ["/v2"];\n',
+    "reassigned": 'let base = "";\nexport const f = (baseURL: string) => {\n  baseURL = "/v2";\n};\n',
+}
+
+
+@pytest.mark.parametrize("beside", [True, False], ids=["its-module", "another-file"])
+@pytest.mark.parametrize("write", _WRITES_BASE)
+def test_a_base_url_set_outside_the_instance_is_seen(isolated: Path, write: str, beside: bool) -> None:
+    code = _WRITES_BASE[write]
+    other = 'import { api } from "./api";\n' + code
+    sources = {"src/api.ts": _INSTANCE + code} if beside else {"src/api.ts": _INSTANCE, "src/other.ts": other}
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**sources)})
+    _, lines = left_out_clients(repo)
+    assert any(line.startswith("Found baseURL set outside axios.create in web/src/") for line in lines), lines
+
+
+def test_a_base_url_that_is_only_read_leaves_the_instance_written(with_toolchain: Path) -> None:
+    api = (
+        'import axios from "axios";\n'
+        "const baseURL: string = import.meta.env.VITE_URL;\n"
+        "export const api = axios.create({ baseURL });\n"
+        "export const home = `${baseURL}/docs`;\n"
+        "export const other = `${ api.defaults.baseURL }/docs`;\n"
+        'export const link = api.defaults.baseURL ?? "";\n'
+        'export const unset = api.defaults.baseURL === "" || api.defaults.baseURL !== undefined;\n'
+        'export const items = () => api.get("/items");\n'
+    )
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})}))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [(spec.export, spec.base_path) for spec in row.finding.value] == [("api", "")]
+
+
 # Each ``baseURL`` value an instance may take its server from, with the path its calls then get and the environment
 # variables init names for it.
 _SERVERS = [
     ('import.meta.env.VITE_URL || "http://localhost:8000"', "", ("VITE_URL",)),
-    ('process.env.API_URL ?? ""', "", ("API_URL",)),
+    ('process.env.VITE_URL ?? ""', "", ("VITE_URL",)),
     ('import.meta.env.VITE_URL ?? "http://localhost:8000/api"', "/api", ("VITE_URL",)),
     ("import.meta.env.VITE_URL", "", ("VITE_URL",)),
-    ('process.env["API_URL"] || "http://127.0.0.1:8000/"', "", ("API_URL",)),
+    ('process.env["VITE_URL"] || "http://127.0.0.1:8000/"', "", ("VITE_URL",)),
     ("`${import.meta.env.VITE_URL}/api`", "/api", ("VITE_URL",)),
-    ('(process.env.API_URL || "") + "/api"', "/api", ("API_URL",)),
+    ('(process.env.VITE_URL || "") + "/api"', "/api", ("VITE_URL",)),
     ("import.meta.env.VITE_URL || `${window.location.origin}/api`", "/api", ("VITE_URL",)),
-    ('process.env.API_URL !== undefined ? process.env.API_URL : "http://localhost:8000"', "", ("API_URL",)),
+    ('process.env.VITE_URL !== undefined ? process.env.VITE_URL : "http://localhost:8000"', "", ("VITE_URL",)),
     ('import.meta.env.VITE_URL?.replace(/\\/$/, "") ?? ""', "", ("VITE_URL",)),
-    ('process.env.A || process.env.B || "http://localhost:8000"', "", ("A", "B")),
+    ('process.env.VITE_URL || process.env.B || "http://localhost:8000"', "", ("VITE_URL", "B")),
     ('"http://localhost:8000"', "", ()),
     ('import.meta.env.VITE_URL || "/api"', "/api", ("VITE_URL",)),
 ]
@@ -4729,6 +4789,36 @@ def test_instances_of_two_written_addresses_are_not_written(with_toolchain: Path
     assert reason == (
         "api = axios.create(…) and other = axios.create(…) send to different addresses, localhost:11434 and "
         "localhost:8000, and init cannot tell which is the backend"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "apart"),
+    [
+        ("import.meta.env.VITE_API_URL", "import.meta.env.VITE_ML_URL", "VITE_API_URL and VITE_ML_URL"),
+        ('process.env.A_URL ?? "http://localhost:8000"', "process.env.B_URL", "A_URL and B_URL"),
+        ('process.env.A_URL ?? "http://localhost:8000"', 'process.env.B_URL ?? "http://localhost:8000"', ""),
+        ("process.env.A_URL", "process.env.A_URL || process.env.B_URL", ""),
+        ("process.env.A_URL", '"http://localhost:8000"', ""),
+    ],
+    ids=["two-variables", "one-with-a-fallback", "one-fallback", "a-shared-variable", "one-written"],
+)
+def test_instances_of_different_environment_variables_are_not_written(
+    with_toolchain: Path, first: str, second: str, apart: str
+) -> None:
+    api = 'import axios from "axios";\n'
+    api += f"export const api = axios.create({{ baseURL: {first} }});\n"
+    api += f"export const ml = axios.create({{ baseURL: {second} }});\n"
+    api += 'export const items = () => api.get("/items");\nexport const tags = () => ml.get("/items");\n'
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})}))
+    if not apart:
+        assert isinstance(row.finding, Proven), (row.finding, row.lines)
+        assert [spec.export for spec in row.finding.value] == ["api", "ml"]
+        return
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert row.finding.reason == (
+        f"api = axios.create(…) and ml = axios.create(…) send to different addresses, {apart}, and init cannot "
+        "tell which is the backend"
     )
 
 
@@ -4858,6 +4948,91 @@ def test_beside_a_replaced_fetch_a_client_that_does_not_go_through_it_is_written
     assert [entry.client for entry in unread_clients(row)] == ["fetch"]
 
 
+_UNREADABLE = 'import { endpoint } from "./urls";\n'
+_DELETE = '{ method: "DELETE" }'
+# What another file holds beside a proven instance, and the clients then listed as unread.
+_UNCOUNTED: dict[str, tuple[dict[str, str], list[str]]] = {
+    "an-unreadable-fetch": (
+        {"other.ts": _UNREADABLE + f'export const stale = () => fetch(endpoint("s"), {_DELETE});\n'},
+        ["fetch"],
+    ),
+    "an-unreadable-bare-axios": (
+        {
+            "other.ts": _UNREADABLE
+            + 'import axios from "axios";\nexport const stale = () => axios.delete(endpoint("s"));\n'
+        },
+        ["bare axios"],
+    ),
+    "an-instance-handed-on": (
+        {
+            "other.ts": (
+                'import axios from "axios";\nimport { register } from "./sdk";\n'
+                "export const other = axios.create({});\nregister(other);\n"
+            ),
+            "sdk.ts": "export const register = (c: any) => c.delete(window.name);\n",
+        },
+        ["other = axios.create(…)"],
+    ),
+    "a-wrapper-whose-call-is-unreadable": (
+        {
+            "other.ts": (
+                _UNREADABLE + "export const call = (url: string, init?: RequestInit) => fetch(url, init);\n"
+                f'export const stale = () => call(endpoint("s"), {_DELETE});\n'
+            )
+        },
+        ["call", "fetch"],
+    ),
+    "fetch-handed-on": (
+        {
+            "other.ts": 'import { createClient } from "./sdk";\nexport const client = createClient({ fetch });\n',
+            "sdk.ts": "export const createClient = (o: any) => ({ del: (p: string) => o.fetch(p) });\n",
+        },
+        ["fetch"],
+    ),
+    "a-call-beside-a-kept-wrapper": (
+        {
+            "other.ts": (
+                'export const call = (url: string) => fetch(url);\nexport const list = () => call("/items");\n'
+                f"export const stale = () => fetch(window.name, {_DELETE});\n"
+            )
+        },
+        ["fetch"],
+    ),
+    "through-a-kept-wrapper-alone": (
+        {"other.ts": 'export const call = (url: string) => fetch(url);\nexport const list = () => call("/items");\n'},
+        [],
+    ),
+    "a-local-function-of-the-name": (
+        {"other.ts": "export const grid = (load: () => void) => {\n  const fetch = () => load();\n  fetch();\n};\n"},
+        [],
+    ),
+    "a-public-file-alone": (
+        {"other.ts": 'export const logo = () => fetch("/logo.svg");\n', "../public/logo.svg": "<svg/>\n"},
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(("others", "unread"), _UNCOUNTED.values(), ids=_UNCOUNTED.keys())
+def test_a_client_with_no_counted_call_is_listed_as_unread(
+    with_toolchain: Path, others: dict[str, str], unread: list[str]
+) -> None:
+    sources = {
+        "src/main.ts": (
+            'import axios from "axios";\nexport const api = axios.create({});\n'
+            'export const items = () => api.get("/items");\n'
+        ),
+        "src/urls.ts": "export const endpoint = (name: string) => window.location.hash + name;\n",
+        **{posixpath.normpath(f"src/{name}"): text for name, text in others.items()},
+    }
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**sources)}))
+    listed = [entry for entry in unread_clients(row) if entry.client != "endpoint"]
+    assert sorted(entry.client for entry in listed) == unread, row.lines
+    assert all(entry.file == "web/src/other.ts" for entry in listed), listed
+    # What the route tools report is what they read with the clients written, not with those left out.
+    assert not any(line.startswith("the route analysis cannot read all") for line in row.lines), row.lines
+
+
 def test_route_answers_and_route_check_say_what_an_unwritten_client_may_call(
     with_toolchain: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -4870,13 +5045,24 @@ def test_route_answers_and_route_check_say_what_an_unwritten_client_may_call(
     assert frontend.clients == (FETCH_CLIENT,)
     assert frontend.unread == (UnreadClient("ky", "web/src/other.ts"),)
     capsys.readouterr()
+    matched = ["route-match", "--path", "/items"]
     for command in (["route-unmatched"], ["route-match", "--handler", "stale"], ["dump", "routes"]):
         assert cli.main([*command, "--repo-root", str(repo)]) == 0
         assert "may call the backend: ky in web/src/other.ts" in capsys.readouterr().out, command
-    assert cli.main(["route-unmatched", "--repo-root", str(repo), "--json"]) == 0
-    answer = json.loads(capsys.readouterr().out)
+    assert cli.main([*matched, "--repo-root", str(repo)]) == 0
+    assert "may affect this answer: unread_client" in capsys.readouterr().out
+
+    def answered(*command: str) -> dict[str, Any]:
+        assert cli.main([*command, "--repo-root", str(repo), "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    answer = answered("route-unmatched")
     assert answer["backend_only_confirmed"] is False
-    assert "unread_caller" in {gap["kind"] for gap in answer["backend_only_gaps"]}
+    assert "unread_client" in {gap["kind"] for gap in answer["backend_only_gaps"]}
+    assert answer["frontend_only_count_bound"] == "at_least"
+    assert answered(*matched)["match_count_bound"] == "at_least"
+    bounds = answered("route-match")["summary_bounds"]
+    assert (bounds["frontend_calls"], bounds["matched_calls"]) == ("at_least", "at_least")
     (repo / "web/src/api.ts").write_text(FETCH + 'export const more = () => fetch("/items");\n')
     assert cli.main(["route-check", "--repo-root", str(repo)]) == 0
     assert "not checked: the calls of ky in web/src/other.ts" in capsys.readouterr().out

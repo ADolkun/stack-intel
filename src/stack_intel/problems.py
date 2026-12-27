@@ -98,8 +98,12 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
     "asgi_mount": "mount() of a non-FastAPI ASGI app; its routes are not analyzed",
     "unread_caller": (
-        "scripts or templates outside frontend.root, and the clients [[frontend.unread]] lists, are not read, so a "
-        "route with no caller may be called from one of them; the message names them"
+        "scripts or templates outside frontend.root are not read, so a route with no caller may be called from one "
+        "of them; the message names them"
+    ),
+    "unread_client": (
+        "the clients [[frontend.unread]] lists are not read, so their calls are in no figure and a route with no "
+        "caller may be called through one of them; the message names them"
     ),
     "router_include_cycle": "routers include each other in a cycle; the edge closing the cycle is cut",
     "unsupported_route_registration": (

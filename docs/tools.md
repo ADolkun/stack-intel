@@ -117,6 +117,7 @@ When nothing matches but the handler, function or path exists, the reply falls b
 | Calls unplaced | `unplaced_hole_call` (a frontend-only call whose hole may hold `/`) | matched routes, calls, rows and coverage up; backend-only and frontend-only down |
 | Strings unread | `string_search_unread` | backend-only down |
 | Callers unread | `unread_caller` | backend-only down; matched routes and coverage up |
+| Clients unread | `unread_client` | what calls missed moves |
 | Named apart | the routes listed under `backend_only_string_referenced` (some may be unused) | backend-only up |
 | Routes misplaced | `unresolved_route_path`, `unresolved_route_prefix`, `unresolved_include_prefix`, `unresolved_mount_path` (the route is kept under an `<unresolved: …>` path that matches no call) | matched calls up, frontend-only down; the rest either way |
 | Routes changed | `opaque_router_change`, `custom_router_class`, `recursive_router_call`, `router_call_limit`, `unimported_router_change`, `unresolved_lazy_modules`, `library_capture_stale` | every route-based figure, either way |
@@ -562,7 +563,8 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `opaque_router_call` | a router or app is passed to code that may add routes or dependencies the analyzer cannot see |
 | `opaque_router_change` | a router's routes, prefix or dependencies are changed in place, or its route list is handed on, so routes the analysis counts may be moved or removed |
 | `asgi_mount` | `mount()` of a non-FastAPI ASGI app; its routes are not analyzed |
-| `unread_caller` | scripts, templates and components outside `frontend.root`, and the clients [`[[frontend.unread]]`](configuration.md#frontendclients) lists, are not read, so a route with no caller may be called from one of them; a message names the first ten. Not one is an `actions/github-script` module under `.github/`: its one export is a function of `github`, `octokit`, `context`, `core`, `glob` or `io` alone, it loads no module, has no other sender (such as `fetch`, `exec` or `$`), and each `request` or `paginate` of it is of a route written out (`"GET /..."`) or of `github.rest` |
+| `unread_caller` | scripts, templates and components outside `frontend.root` are not read, so a route with no caller may be called from one of them; the message names the first ten. Not one is an `actions/github-script` module under `.github/`: its one export is a function of `github`, `octokit`, `context`, `core`, `glob` or `io` alone, it loads no module, has no other sender (such as `fetch`, `exec` or `$`), and each `request` or `paginate` of it is of a route written out (`"GET /..."`) or of `github.rest` |
+| `unread_client` | the calls of the clients [`[[frontend.unread]]`](configuration.md#frontendclients) lists are not read, so they are in no figure and a route with no caller may be called through one of them; the message names the first ten |
 | `router_include_cycle` | routers include each other in a cycle; the edge closing the cycle is cut |
 | `unsupported_route_registration` | a Starlette-level registration (`route`, `add_route`, `websocket_route`, `add_websocket_route`) or `host` |
 | `unsupported_router_argument` | a router or app is built with `routes=` (directly or through a `**mapping`), whose routes the analyzer does not read |

@@ -246,6 +246,8 @@ class FrontendScan:
     # Asked for by ``init`` alone (``propose_wrappers``).
     wrappers: tuple[Wrapper, ...] = ()
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
+    # The labels of the clients with a call, or a reference, the scan could not read.
+    unresolved_clients: frozenset[str] = frozenset()
     # ``(file, line)`` of each replacement of ``fetch`` that may change what is sent, which refuses nothing.
     unproven_patches: tuple[tuple[str, int], ...] = ()
     # ``(file, line, unsure)`` of each call that is or may be of the configured global ``fetch``.
@@ -663,6 +665,7 @@ def _scan_from_response(
         # A line may read a client several times, each read reporting the same thing.
         problems=list(dict.fromkeys(problems)),
         client_names=tuple(response.get("client_names", [])),
+        unresolved_clients=frozenset(item["client"] for item in response.get("unresolved", []) if "client" in item),
         fetch_sites=tuple(
             (_rel(p["file"], repo_root), p["line"], p["unsure"]) for p in response.get("fetch_sites", [])
         ),
