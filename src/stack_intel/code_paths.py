@@ -137,36 +137,56 @@ def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> N
     work_tree = exported.get("GIT_WORK_TREE")
     os.environ.pop("GIT_DIR", None)
     os.environ.pop("GIT_WORK_TREE", None)
-    asked = _git_path(directory, "--absolute-git-dir")
+    asked = _git_path(directory, "rev-parse", "--absolute-git-dir")
     if not work_tree and asked is not None and asked == named:
         return
-    here = _git_path(Path(), "--absolute-git-dir")
+    here = _git_path(Path(), "rev-parse", "--absolute-git-dir")
     hooked = named or here
-    if asked is not None and asked != hooked and (here == hooked or (work_tree and _is_apart(directory, work_tree))):
-        # The hook's repository is not the one asked about, so its index is not either.
-        index = exported.get("GIT_INDEX_FILE")
-        # git reads a relative one from the top of the work tree.
-        top = Path(work_tree).resolve() if work_tree else _git_path(Path(), "--show-toplevel")
-        if index and top is not None and (top / index).resolve().parent == hooked:
-            del os.environ["GIT_INDEX_FILE"]
-        return
+    if asked is not None and asked != hooked:
+        tree = _named_work_tree(work_tree, hooked)
+        if here == hooked or (tree is not None and _is_apart(directory, tree)):
+            # The hook's repository is not the one asked about, so its index is not either.
+            index = exported.get("GIT_INDEX_FILE")
+            # git reads a relative one from the top of the work tree.
+            top = tree or _git_path(Path(), "rev-parse", "--show-toplevel")
+            if index and top is not None and (top / index).resolve().parent == hooked:
+                del os.environ["GIT_INDEX_FILE"]
+            return
     for name in ("GIT_DIR", "GIT_WORK_TREE"):
         if value := exported.get(name):
             os.environ[name] = str(Path(value).absolute())
 
 
-def _is_apart(directory: Path, work_tree: str) -> bool:
+def _named_work_tree(work_tree: str | None, store: Path | None) -> Path | None:
+    """The work tree that ``GIT_WORK_TREE`` or the settings of ``store`` name, None where neither does: git then
+    takes the current folder, which a hook may have changed.
+    """
+    if work_tree:
+        return Path(work_tree).resolve()
+    if store is None or _git_path(Path(), f"--git-dir={store}", "config", "core.worktree") is None:
+        return None
+    return _git_path(Path(), f"--git-dir={store}", "rev-parse", "--show-toplevel")
+
+
+def _is_apart(directory: Path, work_tree: Path) -> bool:
     """Whether ``directory`` is in a repository of its own that does not hold ``work_tree``: one inside it or beside
     it, such as a submodule of a store kept elsewhere. An overlay's own repository holds it, and is left alone.
     """
-    top = _git_path(directory, "--show-toplevel")
-    return top is not None and not Path(work_tree).resolve().is_relative_to(top)
+    top = _git_path(directory, "rev-parse", "--show-toplevel")
+    # By what the folders are: a setting may spell one in another letter case.
+    return top is not None and not any(_same_folder(top, folder) for folder in (work_tree, *work_tree.parents))
 
 
-def _git_path(directory: Path, asked: str) -> Path | None:
-    """The folder ``git rev-parse <asked>`` names from ``directory``."""
+def _same_folder(one: Path, other: Path) -> bool:
+    with suppress(OSError):
+        return one.samefile(other)
+    return False
+
+
+def _git_path(directory: Path, *asked: str) -> Path | None:
+    """The path ``git <asked>`` prints from ``directory``, None when git cannot say."""
     try:
-        found = spawn_git(directory, "rev-parse", asked, timeout=GIT_TIMEOUT_S)
+        found = spawn_git(directory, *asked, timeout=GIT_TIMEOUT_S)
     except GIT_ERRORS:
         return None
     if found.returncode != 0:
