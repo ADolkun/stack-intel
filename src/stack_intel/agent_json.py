@@ -5,7 +5,7 @@
   ``.mcp.json``, else ``.github/mcp.json``, in each directory from the working directory up to the
   repository root, so beside a root ``.mcp.json`` this file is ignored whole (Copilot CLI 1.0.129, even
   when that ``.mcp.json`` is blank or malformed): one finding for the file, and no rule about its content
-  (``hides_copilot_mcp`` says when, links included).
+  (``hides_copilot_mcp`` says when, links included). Its ``fix`` names the servers ``.mcp.json`` lacks.
   The cloud agent takes its servers from the repository's settings and VS Code from ``.vscode/mcp.json``
   and ``.mcp.json``, so no other reader gives the file a use.
 - Without ``mcpServers``, Copilot CLI reads a file as a bare map only when a top-level value is an object
@@ -58,8 +58,9 @@ _LOCAL_TYPES = frozenset({"stdio", "local"})
 _REMOTE_TYPES = frozenset({"http", "streamable-http", "sse", "ws"})
 _IGNORED = (
     f"Copilot CLI ignores this file, since the repository root has a {CLAUDE_MCP}, which Claude Code and"
-    f" Copilot CLI both read (move its servers into {CLAUDE_MCP} and delete this file)"
+    " Copilot CLI both read"
 )
+_SPARE_FIX = f"delete this file; it names no server that {CLAUDE_MCP} lacks"
 _VSCODE_KEY = "its servers are under VS Code's 'servers' key (rename it to 'mcpServers')"
 _INPUT_REF = re.compile(r"\$\{input:([^}]*)\}")
 _HOOK_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
@@ -350,10 +351,19 @@ def hides_copilot_mcp(repo_root: Path, *, claude_mcp_visible: bool) -> bool:
         return True
 
 
-def check_copilot_mcp(text: str, findings: list[Finding], *, hidden: bool) -> None:
-    if hidden:
+def _ignored_fix(text: str, beside: str) -> str:
+    kept = set(_server_names(CLAUDE_MCP, beside))
+    lacked = ", ".join(f"`{name}`" for name in _server_names(COPILOT_MCP, text) if name not in kept)
+    return f"move {lacked} into {CLAUDE_MCP} and delete this file" if lacked else _SPARE_FIX
+
+
+def check_copilot_mcp(text: str, findings: list[Finding], *, beside: str | None) -> None:
+    """``beside``: the text of the ``.mcp.json`` that hides this file ("" when it cannot be read), None
+    when none does.
+    """
+    if beside is not None:
         if text.strip():
-            findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, _IGNORED))
+            findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, _IGNORED, _ignored_fix(text, beside)))
         return
     loaded = _load(COPILOT_MCP, text, findings, jsonc=True, reader="Copilot CLI", blank_ok=True)
     if loaded is None:
@@ -494,6 +504,16 @@ def _mcp_servers(rel: str, data: dict[str, object]) -> tuple[str | None, dict[st
         container = "mcpServers"
     found = data if container is None else data.get(container)
     return container, found if isinstance(found, dict) else {}
+
+
+def _server_names(rel: str, text: str) -> list[str]:
+    """The names of the servers an MCP file keeps; none when it cannot be parsed."""
+    loaded = _parsed(rel, text)
+    if loaded is None or not isinstance(data := loaded[0], dict):
+        return []
+    if rel == COPILOT_MCP and "mcpServers" not in data and not vscode_keyed(data):
+        return [name for name, value in data.items() if bare_map({name: value})]
+    return list(_mcp_servers(rel, data)[1])
 
 
 def hook_commands(node: object) -> list[str]:

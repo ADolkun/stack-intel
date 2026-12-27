@@ -317,7 +317,7 @@ def test_a_copilot_mcp_json_with_no_mcp_servers_and_no_bare_map_loads_no_server(
 
 IGNORED_MESSAGE = (
     "Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and"
-    " Copilot CLI both read (move its servers into .mcp.json and delete this file)"
+    " Copilot CLI both read"
 )
 IGNORED = f".github/mcp.json:1: {IGNORED_MESSAGE}"
 CLAUDE_OK = '{"mcpServers": {"a": {"command": "uv"}}}'
@@ -384,6 +384,103 @@ def test_a_blank_copilot_mcp_json_beside_an_mcp_json_is_not_reported(tmp_path: P
     write(tmp_path / ".mcp.json", CLAUDE_OK)
     write(tmp_path / ".github/mcp.json", "\n")
     assert lines(tmp_path) == []
+
+
+def ignored_fix(root: Path) -> str | None:
+    report = agent_files.check(root, AgentsConfig(), repo_files_on_disk(root))
+    (found,) = [f for f in report.findings if f.file == ".github/mcp.json"]
+    assert found.message == IGNORED_MESSAGE
+    return found.fix
+
+
+TWO_SERVERS = '{"mcpServers": {"x": {"command": "uv"}, "y": {"command": "uv"}}}'
+MOVE_BOTH = "move `x`, `y` into .mcp.json and delete this file"
+DELETE = "delete this file; it names no server that .mcp.json lacks"
+
+
+@pytest.mark.parametrize(
+    "claude",
+    [CLAUDE_OK, "", '{"mcpServers": ', None],
+    ids=["other-servers", "blank", "not-json", "a-directory"],
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        TWO_SERVERS,
+        '{"$schema": "s", "x": {"command": "uv"}, "y": {"url": "https://example.com/mcp"}}',
+        '{"servers": {"x": {"command": "uv"}, "y": {"command": "uv"}}}',
+        '{\n  // ours\n  "mcpServers": {"x": {"command": "uv"}, /* and */ "y": {"command": "uv"},},\n}\n',
+    ],
+    ids=["mcp-servers", "bare-map", "vscode-keyed", "comments"],
+)
+def test_an_ignored_copilot_file_names_the_servers_mcp_json_lacks(
+    tmp_path: Path, text: str, claude: str | None
+) -> None:
+    if claude is None:
+        write(tmp_path / ".mcp.json/notes.txt", "x")
+    else:
+        write(tmp_path / ".mcp.json", claude)
+    write(tmp_path / ".github/mcp.json", text)
+    assert ignored_fix(tmp_path) == MOVE_BOTH
+
+
+@pytest.mark.parametrize(
+    "claude",
+    [
+        '{"mcpServers": {"x": {"command": "npx"}}}',
+        '{"servers": {"x": {"command": "uv"}}}',
+        '{\n  // ours\n  "mcpServers": {"x": {"command": "uv"}},\n}\n',
+    ],
+    ids=["mcp-servers", "vscode-keyed", "comments"],
+)
+def test_an_ignored_copilot_file_does_not_name_a_server_mcp_json_has(tmp_path: Path, claude: str) -> None:
+    write(tmp_path / ".mcp.json", claude)
+    write(tmp_path / ".github/mcp.json", TWO_SERVERS)
+    assert ignored_fix(tmp_path) == "move `y` into .mcp.json and delete this file"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        CLAUDE_OK,
+        '{"a": {"command": "npx"}}',
+        "{}",
+        '{"mcpServers": {}}',
+        '{"mcpServers": "x"}',
+        '{"inputs": []}',
+        '{"servers": "x"}',
+        "[]",
+        '{"mcpServers": ',
+    ],
+    ids=[
+        "same-names",
+        "same-names-in-a-bare-map",
+        "no-keys",
+        "no-servers",
+        "servers-not-an-object",
+        "inputs-only",
+        "vscode-key-not-an-object",
+        "not-an-object",
+        "unparsable",
+    ],
+)
+def test_an_ignored_copilot_file_with_no_server_of_its_own_is_to_be_deleted(tmp_path: Path, text: str) -> None:
+    write(tmp_path / ".mcp.json", CLAUDE_OK)
+    write(tmp_path / ".github/mcp.json", text)
+    assert ignored_fix(tmp_path) == DELETE
+
+
+def test_both_ignored_copilot_files_have_one_message(tmp_path: Path) -> None:
+    """``--base`` identifies an agent finding by its message: one that changed with the servers would make an
+    old finding new when a server moves.
+    """
+    write(tmp_path / ".mcp.json", CLAUDE_OK)
+    found: list[tuple[str, str | None]] = []
+    for text in (TWO_SERVERS, CLAUDE_OK):
+        write(tmp_path / ".github/mcp.json", text)
+        report = agent_files.check(tmp_path, AgentsConfig(), repo_files_on_disk(tmp_path))
+        found += [(f.message, f.fix) for f in report.findings]
+    assert found == [(IGNORED_MESSAGE, MOVE_BOTH), (IGNORED_MESSAGE, DELETE)]
 
 
 def test_a_copilot_mcp_json_alone_still_gets_its_copilot_findings(tmp_path: Path) -> None:
