@@ -19,6 +19,7 @@ from typing import Any, override
 
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
+from scaling_check import assert_scales_linearly
 
 from stack_intel import (
     cli,
@@ -379,6 +380,106 @@ def test_a_claim_the_change_did_not_make_false_is_not_listed(repo: Path, run: Ru
     code, out, _ = run("--fail-on-broken")
     assert " broken: " not in out, out
     assert code == 0
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("head_report", ["scoped"], indirect=True)
+@pytest.mark.parametrize("shape", ["many docs", "many claims in a doc"])
+def test_finding_the_claims_a_change_can_falsify_stays_linear(repo: Path, tmp_path: Path, shape: str) -> None:
+    config = load_config(repo, None)
+
+    def make(n: int) -> tuple[Path, dict[str, list[str]]]:
+        root = git_init(tmp_path / str(n))
+        _put(root, "lib.py", "".join(f"def name{i}():\n    pass\n\n\n" for i in range(n)))
+        _commit(root)
+        _put(root, "lib.py", "")
+        claims = [f"`name{i}` lives in `lib.py`.\n" for i in range(n)]
+        docs = {f"docs/{i}.md": text for i, text in enumerate(claims)}
+        if shape == "many claims in a doc":
+            docs = {"docs/all.md": "\n".join(claims)}
+        _write(root, docs)
+        return root, {doc: [doc] for doc in docs}
+
+    def run(made: tuple[Path, dict[str, list[str]]]) -> None:
+        root, files = made
+        analysis = doc_impact._Analysis(
+            root,
+            config,
+            git_history.Scope("base", "HEAD"),
+            doc_impact.RuntimeHead(root, None),
+            doc_impact.Relevance(config),
+            [git_history.FileChange("M", "lib.py")],
+        )
+        assert sum(map(len, analysis._claiming(root, files).values()))
+
+    assert_scales_linearly(make, run, 100)
+
+
+# A rename: the files that held the name, the path the doc writes, where the first is moved, and whether the
+# claim was true before.
+MOVES: dict[str, tuple[tuple[str, ...], str, str, bool]] = {
+    "a folder move a short path leads through": ((LAMPS_PY,), "lamps.py", "backend/other/lamps.py", True),
+    "the new path, which did not exist": ((LAMPS_PY,), "backend/svc/bulbs.py", "backend/svc/bulbs.py", False),
+    "a pair git chose by chance": (
+        ("backend/a/lamps.py", "backend/b/lamps.py"),
+        "lamps.py",
+        "backend/c/lamps.py",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("move", MOVES)
+def test_a_renamed_files_claim_is_broken_only_where_it_led_to_the_old_file(repo: Path, run: Run, move: str) -> None:
+    olds, written, new, listed = MOVES[move]
+    for old in olds:
+        _put(repo, old, LAMPS)
+    _put(repo, "docs/lamps.md", f"# Lamps\n\n`shine` lives in `{written}`.\n")
+    _commit(repo)
+    (repo / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", olds[0], new)
+    _put(repo, new, NO_SHINE)
+    for other in olds[1:]:
+        _git(repo, "rm", "-q", other)
+    _, out, _ = run("--fail-on-broken")
+    assert bool(_dropped(out, "shine", new)) is listed, out
+
+
+@pytest.mark.parametrize("head_report", ["scoped"], indirect=True)
+@pytest.mark.parametrize(
+    "sentence",
+    ["`shine` lives in `backend/svc/lamps.py` and glows.", "What glows is `shine` in `backend/svc/lamps.py`."],
+    ids=["another name left", "no strong claim"],
+)
+def test_an_edit_that_can_falsify_no_claim_asks_for_no_report(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, sentence: str
+) -> None:
+    _put(repo, LAMPS_PY, LAMPS + "# glows\n")
+    _put(repo, "docs/lamps.md", f"# Lamps\n\n{sentence}\n")
+    _commit(repo)
+    _put(repo, LAMPS_PY, LAMPS)
+    asked: list[object] = []
+    monkeypatch.setattr(doc_impact.RuntimeHead, "report", lambda _, docs, **__: asked.append(docs))
+    assert run("--fail-on-broken")[:2] == (0, "")
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    ("script", "stands_down"),
+    [("tools/other.js", False), (BUILD, True)],
+    ids=["a script no claim names", "the script a broken claim names"],
+)
+def test_an_unstaged_script_outside_the_roots_stands_down_only_where_a_broken_claim_names_it(
+    repo: Path, run: Run, script: str, stands_down: bool
+) -> None:
+    _put(repo, "tools/other.js", "export function other() {}\n")
+    _claiming(repo, "`bundle` lives in `scripts/build.mjs`. See `backend/svc/util.py`.")
+    _git(repo, "rm", "-q", "backend/svc/util.py")
+    _put(repo, BUILD, "export function pack() {}\n")
+    _git(repo, "add", BUILD)
+    _put(repo, script, "export function pack() {}\nexport const later = 1;\n")
+    code, _, err = run("--staged", "--fail-on-broken")
+    assert (code, "unstaged changes present" in err) == ((0, True) if stands_down else (1, False)), err
 
 
 def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
