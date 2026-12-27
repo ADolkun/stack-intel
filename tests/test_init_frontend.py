@@ -4821,7 +4821,6 @@ _SERVERS = [
     ('process.env.VITE_URL !== undefined ? process.env.VITE_URL : "http://localhost:8000"', "", ("VITE_URL",)),
     ('import.meta.env.VITE_URL?.replace(/\\/$/, "") ?? ""', "", ("VITE_URL",)),
     ('process.env.VITE_URL || process.env.B || "http://localhost:8000"', "", ("VITE_URL", "B")),
-    ('"http://localhost:8000"', "", ()),
     ('import.meta.env.VITE_URL || "/api"', "/api", ("VITE_URL",)),
 ]
 # Where the value may stand, as the module of one instance.
@@ -4859,8 +4858,22 @@ def test_an_instance_whose_base_url_is_an_environment_value_is_written_where_its
         f"api{n} (web/src/api{n}.ts): its address comes from {' and '.join(names)}, which init took to hold an "
         f'origin, so it has base_path = "{base}".'
         for n, (_, base, names) in enumerate(_SERVERS)
-        if names
     )
+
+
+# Apart from the table above, whose page-relative instances would leave it out.
+@pytest.mark.parametrize("place", _PLACES)
+def test_an_instance_with_a_written_address_of_this_machine_is_written(with_toolchain: Path, place: str) -> None:
+    value = '"http://localhost:8000"'
+    module = 'import axios from "axios";\n' + _PLACES[place].format(n=0, value=value)
+    sources = {
+        "src/api.ts": module + 'export const call = () => api0.get("/items");\n',
+        "src/address0.ts": f"export const ADDRESS = {value};\n",
+    }
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**sources)}))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [spec.base_path for spec in row.finding.value] == [""]
+    assert not row.notes
 
 
 _UNREAD_BASE = "baseURL is not a path literal, an environment value or an address of this machine"
@@ -5384,6 +5397,30 @@ ADDRESSES: dict[str, tuple[str, list[str], list[str]]] = {
         [],
     ),
     "no fallback beside relative calls": (_instance("api", _BARE, "/api/orders") + _RELATIVE, ["fetch", "api"], []),
+    "a written address": (_instance("api", '"http://localhost:8000"', "/api/orders"), ["api"], []),
+    "a written address beside relative calls": (
+        _instance("api", '"http://localhost:8001"', "/health") + _RELATIVE,
+        ["fetch"],
+        ["api"],
+    ),
+    "a written address with a path beside relative calls": (
+        _instance("api", '"http://localhost:8000/api"', "/orders") + _RELATIVE,
+        ["fetch"],
+        ["api"],
+    ),
+    "a written address beside a fetch of it": (
+        _instance("api", '"http://localhost:8000"', "/api/orders")
+        + 'export const direct = () => fetch("http://localhost:8000/health");\n',
+        ["api"],
+        [],
+    ),
+    "a written address in a variable's place beside relative calls": (
+        _instance("api", _ENV_APP, "/api/orders")
+        + _instance("other", '"http://localhost:8000"', "/health")
+        + _RELATIVE,
+        ["fetch", "api"],
+        ["other"],
+    ),
     "an instance beside a wrapper of another variable": (
         _instance("api", _BARE, "/api/orders") + _service("ml", _ENV_ML, "/health"),
         [],
@@ -5421,6 +5458,16 @@ def test_an_instance_left_out_is_named_with_its_address_and_variable(with_toolch
     line = (
         "api = axios.create(…) left out: it sends to http://localhost:8001 where ML_URL is not set, and the frontend "
         "names more than one server, so it may be another service"
+    )
+    assert line in row.lines, row.lines
+
+
+def test_a_written_address_left_out_beside_relative_calls_is_named(with_toolchain: Path) -> None:
+    api = 'import axios from "axios";\n' + _instance("ml", '"http://localhost:8001"', "/health") + _RELATIVE
+    row = _served(with_toolchain / "repo", api)
+    line = (
+        "ml = axios.create(…) left out: it sends to http://localhost:8001, and other calls that match routes name no "
+        "server, so it may be another service"
     )
     assert line in row.lines, row.lines
 
