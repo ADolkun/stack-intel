@@ -326,6 +326,8 @@ def _run(args: argparse.Namespace) -> int:
 def _dispatch(args: argparse.Namespace, unknown: HookRepositoryUnknown | None) -> int:
     handler = None if args.command == "config-check" else importlib.import_module(f"stack_intel.{args.handler}")
     if handler is not None and not getattr(handler, "NEEDS_CONFIG", True):
+        if unknown is not None and args.command == "init":
+            return _refused(args.command, unknown)
         return handler.run(args, None)
     try:
         repo_root = resolve_repo_root(args.repo_root)
@@ -336,7 +338,8 @@ def _dispatch(args: argparse.Namespace, unknown: HookRepositoryUnknown | None) -
                 file=sys.stderr,
             )
             return 0
-        if handler is not None and args.command in ("doc-check", "route-check") and args.pushed:
+        # ``--pushed`` reads the repository first: without one it goes on to be refused below.
+        if handler is not None and unknown is None and args.command in ("doc-check", "route-check") and args.pushed:
             # The config to read is the pushed commit's: the work tree's may be half edited.
             return handler.run_pushed(args, repo_root)
         config = load_config(repo_root, args.config)
@@ -353,9 +356,13 @@ def _dispatch(args: argparse.Namespace, unknown: HookRepositoryUnknown | None) -
     # Refused only here: what answered above reads no repository. An agent starts ``mcp``, not a git hook.
     reads = getattr(handler, "reads_repository", None)
     if unknown is not None and args.command != "mcp" and (reads is None or reads(config)):
-        print(f"stack-intel: {args.command}: {unknown}", file=sys.stderr)
-        return 2
+        return _refused(args.command, unknown)
     return handler.run(args, context)
+
+
+def _refused(command: str, unknown: HookRepositoryUnknown) -> int:
+    print(f"stack-intel: {command}: {unknown}", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

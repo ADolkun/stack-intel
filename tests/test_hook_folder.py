@@ -232,6 +232,26 @@ def test_a_command_that_reads_no_repository_answers_where_none_can_be_told(
     assert inside == outside, error
 
 
+@pytest.mark.parametrize(
+    "asked",
+    [("route-check", "--pushed"), ("doc-check", "--pushed"), ("init", "--dry-run")],
+    ids=["route", "docs", "init"],
+)
+def test_a_command_that_reads_a_repository_says_it_cannot_tell(tmp_path: Path, asked: tuple[str, ...]) -> None:
+    top, _ = _store(tmp_path)
+    write(
+        top / ".stack-intel" / "config.toml",
+        '[docs]\nscope = ["docs/**/*.md"]\n[backend]\nroot = "."\npackage = "app"\napp = "app.rules:app"\n'
+        '[frontend]\nroot = "tools"\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n',
+    )
+    at = (f"--git-dir={top / '.store'}", "--work-tree=.", "commit", "-q", "-m", "m")
+
+    inside, error = _in_hook(top / ".store" / "hooks", top, at, "tools", str(top), asked)
+
+    assert inside == (2, ""), error
+    assert "could not tell which repository this git hook is for" in error, error
+
+
 @pytest.mark.parametrize("command", [["setup"], ["mcp"], ["config-check"]], ids=["setup", "mcp", "config-check"])
 def test_a_command_no_git_hook_reads_with_is_not_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
