@@ -169,7 +169,7 @@ class MemberWrites {
     };
     // A write of the member.
     const judgeNamed = async (w, via) => {
-      if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks, w.at)))) return null;
+      if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.initReading.needsOf(w), holders, lacks, w.at)))) return null;
       return every || (await this.differs(w, via ? false : has, stated)) ? hit(w, via) : null;
     };
     // A write under a key the syntax does not give, or a copy of another object's members.
@@ -224,7 +224,7 @@ class MemberWrites {
   // by the time `at` reads it.
   async lacksOne(needs, holders, lacks, at = null) {
     for (const need of needs) {
-      const except = async (write) => (at && (await this.a.standsAfter(write, at))) || (await this.unmade(write, need, holders, lacks));
+      const except = async (write) => (at && (await this.a.initReading.standsAfter(write, at))) || (await this.unmade(write, need, holders, lacks));
       if ((await lacks(need, at)) && !(await this.findWrite(holders, need, { except }))) return true;
     }
     return false;
@@ -233,15 +233,15 @@ class MemberWrites {
   // Whether `write` gives member `name` to no object that is made without it: it takes the member away, or stands
   // where the member is there already or another one is that such an object never has.
   async unmade(write, name, holders, lacks) {
-    if (this.removes(write.at) || (await this.a.asksFor(write, name))) return true;
+    if (this.removes(write.at) || (await this.a.initReading.asksFor(write, name))) return true;
     // Kept, or a chain of writes that need each other's members is walked once for each path through it.
     let known = this.stillLacked.get(lacks);
     if (!known) this.stillLacked.set(lacks, (known = new WeakMap()));
     if (known.has(write.at)) return known.get(write.at);
-    const before = this.a.askedAgain;
-    const answer = await this.a.asking(write.at, "unmade", false, async () => this.lacksOne(await this.a.needsOf(write), holders, lacks));
+    const before = this.a.initReading.askedAgain;
+    const answer = await this.a.initReading.asking(write.at, "unmade", false, async () => this.lacksOne(await this.a.initReading.needsOf(write), holders, lacks));
     // An answer that rests on a question left undecided holds only for the question that began it.
-    if (this.a.askedAgain === before) known.set(write.at, answer);
+    if (this.a.initReading.askedAgain === before) known.set(write.at, answer);
     return answer;
   }
 
@@ -263,15 +263,15 @@ class MemberWrites {
   async differs(w, has, stated) {
     if (has && (w.whereUndefined || (w.fill && (has !== "falsy" || w.nullish)))) return false;
     // A member read as it stands may be the method sent, where the member is called so.
-    if (stated === null) return !(has === true && w.member === "method" && (await this.a.writtenMethodKept(w)) !== undefined);
+    if (stated === null) return !(has === true && w.member === "method" && (await this.a.initReading.writtenMethodKept(w)) !== undefined);
     // A method is compared in capitals, so upper-casing it changes at most a missing one.
-    const kept = await this.a.writtenMethodKept(w);
+    const kept = await this.a.initReading.writtenMethodKept(w);
     if (kept !== undefined && (has === true || kept === null)) return false;
     const given = kept || w.fill || w.value;
     if (!given) return true;
     return this.evaluated(w, stated, async () => {
-      const method = typeof stated === "string" ? stated : await this.a.methodText(stated);
-      return method === null || (await this.a.methodText(given)) !== method;
+      const method = typeof stated === "string" ? stated : await this.a.initReading.methodText(stated);
+      return method === null || (await this.a.initReading.methodText(given)) !== method;
     });
   }
 

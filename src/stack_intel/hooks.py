@@ -824,7 +824,10 @@ def _take_start(repo: Repo, config: Config) -> Start | None:
 
     root = repo.root
     reflog = repo.read_reflog()
-    head = git_history.head_commit(root)
+    try:
+        head = _head(root)
+    except git_history.GitError:
+        return None
     listed = _worktree_changes(root)
     if listed is None:
         return None
@@ -877,15 +880,35 @@ def _current_start(session: Session, config: Config) -> Start | None:
     return start
 
 
+# Taking a git failure for a move retakes the start, which drops everything the session changed.
+def _head(root: Path) -> str | None:
+    """The commit ``HEAD`` names, None where there is none; ``GitError`` where git cannot say."""
+    from stack_intel import git_history
+
+    code, out = git_history.git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    # 1 is git's answer where there is no commit.
+    if code not in (0, 1):
+        raise git_history.GitError("git could not name HEAD")
+    return out.strip() or None
+
+
+def _parents(root: Path, *spec: str) -> list[list[str]]:
+    """Each commit ``git rev-list`` gives for ``spec``, followed by its parents."""
+    from stack_intel import git_history
+
+    code, out = git_history.git(root, "rev-list", "--parents", *spec, "--")
+    if code != 0:
+        raise git_history.GitError("git could not list the commits since the session started")
+    return [line.split() for line in out.splitlines()]
+
+
 def _moved(repo: Repo, start: Start) -> bool:
     """Whether ``HEAD`` holds a commit the session did not make. The session's commits are those the
     ``HEAD`` reflog records since the start as made in this work tree, each on the start or on another
     of them (an amend on the start's parents); without a reflog to tell, it moved.
     """
-    from stack_intel import git_history
-
     root = repo.root
-    head = git_history.head_commit(root)
+    head = _head(root)
     if head == start.head:
         return False
     if head is None:
@@ -894,9 +917,8 @@ def _moved(repo: Repo, start: Start) -> bool:
     if made is None:
         return True
     span = head if start.head is None else f"{start.head}..{head}"
-    code, out = git_history.git(root, "rev-list", "--parents", span, "--")
-    listed = [line.split() for line in out.splitlines()]
-    if code != 0 or not listed:
+    listed = _parents(root, span)
+    if not listed:
         return True
     based = {start.head, *(commit for commit, *_ in listed)}
     amend_bases: set[str] | None = None
@@ -907,8 +929,7 @@ def _moved(repo: Repo, start: Start) -> bool:
         allowed = based
         if kind == "commit (amend)" and start.head is not None:
             if amend_bases is None:
-                code, out = git_history.git(root, "rev-list", "--parents", "-n", "1", start.head, "--")
-                amend_bases = set(out.split()[1:]) if code == 0 else set()
+                amend_bases = set(_parents(root, "-n", "1", start.head)[0][1:])
             allowed = based | amend_bases
         if not allowed.issuperset(parents):
             return True
@@ -1181,6 +1202,9 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         head = doc_impact.RuntimeHead(session.root, None)
         report = _analyze(session.root, config, start, changes, head) if changes else None
         docs, records = _docs_block(config, session, start, report)
+        # A part of the analysis that failed found nothing: the next Stop of these changes looks again.
+        failed = _failed(report)
+        finished = [] if failed else [("stop_digest", digest)]
         found = hook_calls.Found()
         if compared:
             unfinished = hook_calls.Found(unchecked="the comparison did not finish")
@@ -1192,12 +1216,12 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
             last = cuts >= STOP_CUTS - 1 or (cuts > 0 and reading is None)
             done_at_cut = "stop_digest" if last else "stop_cut"
             _keep_if_cut(session, said_cut, [(done_at_cut, digest), *records, *unsaid])
-            if reading is not None and reading.wait() == 0 and cuts > 0:
+            if reading is not None and reading.wait() == 0 and cuts > 0 and not failed:
                 _keep_if_cut(session, said_cut, [("stop_digest", digest), *records, *unsaid])
             with _scratch(session):
                 found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)
-    for kind, value in [("stop_digest", digest), *records, *said]:
+    for kind, value in [*finished, *records, *said]:
         session.defer(kind, value)
     reason = _joined(docs, calls)
     return None if reason is None else {"decision": "block", "reason": reason}
@@ -1227,6 +1251,10 @@ def _joined(*parts: str | None) -> str | None:
     return "\n\n".join(part for part in parts if part is not None) or None
 
 
+def _failed(report: ImpactReport | None) -> bool:
+    return report is not None and any(note.get("kind") == "analysis_unavailable" for note in report.limitations)
+
+
 def _docs_block(
     config: Config, session: Session, start: Start, report: ImpactReport | None
 ) -> tuple[str | None, list[tuple[str, object]]]:
@@ -1236,8 +1264,7 @@ def _docs_block(
     before = cast("dict[str, list[int]]", blocked[-1]) if blocked and isinstance(blocked[-1], dict) else {}
     new, told = _untold(broken, before)
     # A part of the analysis that failed finds nothing, so what was told there stays told.
-    failed = report is not None and any(note.get("kind") == "analysis_unavailable" for note in report.limitations)
-    record = before | told if failed else told
+    record = before | told if _failed(report) else told
     if not new:
         return None, [("blocked", record)]
     command = _doc_impact(config, start.head or "HEAD")

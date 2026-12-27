@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -460,6 +462,86 @@ def test_a_failed_analysis_keeps_what_was_told(repo: Path, monkeypatch: pytest.M
         assert stop(repo) is None
     _put(repo, "docs/other.md", "# Other\n\nAnother.\n")
     assert stop(repo) is None
+
+
+def test_a_stop_whose_repository_listing_failed_checks_again(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel import repo_files
+
+    def fail(*_: object) -> bytes:
+        raise repo_files.RepoFilesError(("git", "ls-files"), "index file corrupt", 128)
+
+    start(repo)
+    _remove_render_page(repo)
+    with monkeypatch.context() as patched:
+        patched.setattr(repo_files, "_run_git", fail)
+        assert stop(repo) is None
+    again = stop(repo)
+    assert again is not None
+    assert "render_page" in again["reason"]
+
+
+@pytest.mark.parametrize(
+    ("changed", "old", "new", "told"),
+    [
+        pytest.param(
+            "backend/svc/models.py",
+            'def render_page():\n    return "page"\n\n\n',
+            "",
+            "render_page",
+            id="removed",
+        ),
+        pytest.param(
+            "docs/api.md", "# API\n", "# API\n\nSee `backend/svc/settings.py`.\n", "settings.py", id="written"
+        ),
+        pytest.param("backend/svc/main.py", '"/api/printers"', '"/api/scanners"', "/api/printers", id="route"),
+    ],
+)
+@pytest.mark.parametrize(
+    "commit", [(), ("-am", "x"), ("--amend", "-a", "--no-edit", "--allow-empty")], ids=["open", "commit", "amend"]
+)
+def test_a_stop_in_which_one_git_call_failed_tells_by_the_next(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, changed: str, old: str, new: str, told: str, commit: tuple[str, ...]
+) -> None:
+    from stack_intel import code_paths, git_history, repo_files
+
+    _put(repo, "docs/routes.md", "# Routes\n\n`GET /api/printers` lists them.\n")
+    _commit(repo, "routes")
+    real, before = code_paths.spawn_git, (repo / changed).read_text(encoding="utf-8")
+    assert old in before
+    silent: list[str] = []
+    for number in itertools.count():
+        calls: list[str] = []
+
+        def spawn(
+            directory: Path, *args: str, calls: list[str] = calls, fail: int = number + 1, **options: Any
+        ) -> subprocess.CompletedProcess[bytes]:
+            calls.append(" ".join(args))
+            if len(calls) == fail:
+                return subprocess.CompletedProcess(args, 128, b"", b"fatal: simulated")
+            return real(directory, *args, **options)
+
+        payload = {"session_id": f"sweep-{number}", "cwd": str(repo)}
+        assert hooks.respond("session-start", {**payload, "source": "startup"}) is None
+        _put(repo, changed, before.replace(old, new))
+        if commit:
+            _git(repo, "commit", "-q", *commit)
+        replies: list[object] = []
+        with monkeypatch.context() as patched:
+            for module in (code_paths, git_history, repo_files):
+                patched.setattr(module, "spawn_git", spawn)
+            with contextlib.suppress(Exception):
+                replies.append(hooks.respond("stop", payload))
+        replies.append(hooks.respond("stop", payload))
+        _put(repo, changed, before)
+        if commit:
+            _commit(repo, "back")
+        if len(calls) <= number:
+            break
+        if told not in str(replies):
+            silent.append(calls[number])
+
+    assert number > 3
+    assert silent == []
 
 
 def test_a_finding_fixed_and_then_broken_again_is_told_again(repo: Path) -> None:

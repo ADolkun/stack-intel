@@ -57,6 +57,8 @@ class Reference:
     route: tuple[str | None, str] | None = None
     fix: str | None = None
     unread: tuple[str, ...] = ()
+    # Fails but for its doc being a record of past work.
+    in_record: bool = False
 
     @property
     def broken(self) -> bool:
