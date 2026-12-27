@@ -1134,26 +1134,43 @@ def _names(names: Iterable[str]) -> str:
     return f"{', '.join(listed[:-1])} and {listed[-1]}" if len(listed) > 1 else listed[0]
 
 
+def _port(origin: str) -> str:
+    """The server a fallback origin names: init reads only loopback ones past, so the port, or "" for the page's own."""
+    return origin and str(urlsplit(origin).port or urlsplit(origin).scheme)
+
+
 def _other_servers(wrappers: Sequence[route_map.Wrapper], *, relative: bool) -> dict[route_map.Wrapper, str]:
-    """Why each wrapper of a written origin may reach another service than this backend: two origins are written, or a
-    client whose URLs stay with the page (``relative``) has calls that match routes.
+    """Why each wrapper that reads a server's address may reach another service than this backend. Two variables are
+    two servers unless both fall back to the same port, or to the page's own. ``relative``: a client whose URLs stay
+    with the page has calls that match routes, which speaks against a written origin.
     """
-    written = [wrapper for wrapper in wrappers if wrapper.server_origin]
-    # Every origin init reads is a loopback one, so its port tells the server.
-    if len({urlsplit(wrapper.server_origin or "").port for wrapper in written}) > 1:
-        why = "the frontend writes more than one server"
+    addressed = [wrapper for wrapper in wrappers if wrapper.server_env is not None]
+    # The variables and fallbacks of each server: either one in common makes two wrappers' servers one.
+    servers: list[tuple[set[str | None], set[str]]] = []
+    for wrapper in addressed:
+        envs = {wrapper.server_env}
+        fallbacks = set() if wrapper.server_origin is None else {_port(wrapper.server_origin)}
+        for server in [each for each in servers if each[0] & envs or each[1] & fallbacks]:
+            servers.remove(server)
+            envs |= server[0]
+            fallbacks |= server[1]
+        servers.append((envs, fallbacks))
+    written = [wrapper for wrapper in addressed if wrapper.server_origin]
+    if len(servers) > 1 or len({_port(wrapper.server_origin or "") for wrapper in written}) > 1:
+        why = "the frontend names more than one server"
+        left = [wrapper for wrapper in addressed if wrapper.server_origin != ""]
     elif relative:
         why = "other calls that match routes name no server"
+        left = written
     else:
         return {}
-    return {
-        wrapper: (
-            f"it sends to {wrapper.server_origin}"
-            f"{f' where {wrapper.server_env} is not set' if wrapper.server_env else ''}, and {why}, so it may be "
-            "another service"
-        )
-        for wrapper in written
+    said = {
+        wrapper: f"{wrapper.server_origin} where {wrapper.server_env} is not set"
+        if wrapper.server_origin
+        else f"the server {wrapper.server_env} names"
+        for wrapper in left
     }
+    return {wrapper: f"it sends to {to}, and {why}, so it may be another service" for wrapper, to in said.items()}
 
 
 def _refused_row(
@@ -1198,6 +1215,8 @@ def _refused_row(
         for base in sorted(stripped)
     ]
     notes += [f"{label} left out: {others[wrapper]}" for wrapper, label in labelled if wrapper in others]
+    # With it, a wrapper it goes through, which has no calls of its own to be judged by.
+    gone = {(wrapper.server_env, wrapper.server_origin) for wrapper in others}
     return _refusal_row(
         found,
         scan,
@@ -1205,7 +1224,11 @@ def _refused_row(
             name: tallies.get(label, _Tally())
             for name, label in zip(scan.client_names, counted.client_names[: len(specs)], strict=True)
         },
-        [_wrapper_spec(w) for w in proved if w.base_path not in stripped and w not in others],
+        [
+            _wrapper_spec(w)
+            for w in proved
+            if w.base_path not in stripped and (w.server_env, w.server_origin) not in gone
+        ],
         notes,
     )
 
@@ -1449,8 +1472,8 @@ def _clients_row(
     )
     kept: list[ClientSpec] = []
     dropped: list[str] = []
-    # A wrapper with no call of its own is kept only beside the client it passes the URL to, so that client's
-    # call inside it reads as the wrapper's own request rather than a URL the analysis cannot read.
+    # A wrapper with no call of its own is kept only under a kept wrapper and beside the client it passes the URL to,
+    # so that client's call inside it reads as the wrapper's own request rather than a URL the analysis cannot read.
     links: list[tuple[str, ClientSpec, route_map.Wrapper]] = []
     for client, spec, label in zip(found, specs, labels, strict=True):
         tally = tallies.get(label, _Tally())
@@ -1510,8 +1533,16 @@ def _clients_row(
             )
         else:
             kept.append(spec)
+    elsewhere = sum(tallies[by_spec[spec]].exact for spec in specs if wrappers.get(spec) in others)
+    if elsewhere > sum(tallies[by_spec[spec]].exact for spec in kept):
+        return left_out(
+            "most of the calls that match routes go through a client that may reach another service, so init cannot "
+            "tell which server is this backend",
+            *dropped,
+        )
     kept_names = {proposing[spec] for spec in kept if spec in proposing}
-    linked = [spec for _what, spec, wrapper in links if wrapper.via[-1] in kept_names]
+    under = {name for spec in kept if spec in wrappers for name in wrappers[spec].via}
+    linked = [spec for _what, spec, wrapper in links if wrapper.via[-1] in kept_names and spec.label in under]
     dropped.extend(
         f"{what}: init counted no call of it in tracked non-test files, so does not propose it"
         for what, spec, wrapper in links
@@ -1539,14 +1570,24 @@ def _clients_row(
         ]
         tail = "".join(f", {part}" for part in rest)
         shown.append(f"{name}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
-    behind_server = tuple(
-        Item(
-            f"{p.file}:{p.line} requests behind a server address{f' read from {env}' if env else ''} that the route "
-            "analysis does not read past: route answers name the line and give their counts as lower bounds."
+    behind_server: list[Item] = []
+    for p in own:
+        spec = behind[cast("str", p.file), cast("int", p.line)]
+        # The route analysis reports the request only where the client that sends it is written too.
+        reported = wrappers[spec].via[-1] in kept_names
+        if not (reported or spec in kept):
+            continue
+        env = wrappers[spec].server_env
+        said = (
+            f"{p.file}:{p.line} requests behind a server address{f' read from {env}' if env else ''}, which may name "
+            "another service."
         )
-        for p in own
-        for env in [wrappers[behind[cast("str", p.file), cast("int", p.line)]].server_env]
-    )
+        if reported:
+            said += (
+                " The route analysis does not read past it: route answers name the line and give their counts as "
+                "lower bounds."
+            )
+        behind_server.append(Item(said))
     notes = (*patched, *behind_server)
     return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), notes=notes, lines=tuple(dropped))
 

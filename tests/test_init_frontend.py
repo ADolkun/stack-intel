@@ -4414,6 +4414,16 @@ ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str
     "half": (SIX[:3], (), CALLS_SIX, None),
     "too-few-calls": (SIX[:4], ("health",), "".join(CALLS_SIX.splitlines(keepends=True)[:4]), None),
     "no-frontend": (SIX, ("health",), "", None),
+    "through-a-server-address": (
+        SIX,
+        ("health",),
+        (
+            'const BASE = process.env.API_URL ?? "";\n'
+            "export function request(path: string) {\n  return fetch(`${BASE}${path}`);\n}\n"
+            + CALLS_SIX.replace("fetch(", "request(")
+        ),
+        ("first", "answers 6 of 6 frontend calls, the others none"),
+    ),
 }
 
 
@@ -4708,7 +4718,11 @@ def test_a_wrapper_behind_the_servers_address_is_a_call_client(
     assert row.detail == ("request (web/src/api.ts, via fetch): 2 calls, 2 match a route",)
     line = 1 + head.count("\n") + 1
     [said] = [note for note in note_texts(row) if "behind a server address" in note]
-    assert said.startswith(f"web/src/api.ts:{line} requests behind a server address read from {env} ")
+    # `fetch` is not written, so no route answer names the line.
+    assert (
+        said
+        == f"web/src/api.ts:{line} requests behind a server address read from {env}, which may name another service."
+    )
 
 
 @pytest.mark.parametrize(
@@ -4988,6 +5002,42 @@ SERVICES: dict[str, tuple[list[tuple[tuple[str, str], str]], bool, list[str], li
         [],
     ),
     "a variable without a fallback": ([(_ML, "process.env.PAYMENTS_URL")], True, ["fetch", "ml"], []),
+    "no fallback beside a fallback port": (
+        [(_APP, "process.env.API_URL"), (_ML, _ENV_ML)],
+        False,
+        [],
+        ["request", "ml"],
+    ),
+    "two without a fallback": (
+        [(_APP, "process.env.API_URL"), (_ML, "process.env.ML_URL")],
+        False,
+        [],
+        ["request", "ml"],
+    ),
+    "a fallback port beside no fallback": (
+        [(_APP, _ENV_APP), (_ML, "process.env.ML_URL")],
+        False,
+        [],
+        ["request", "ml"],
+    ),
+    "no fallback beside the page's own": (
+        [(_APP, 'process.env.API_URL ?? ""'), (_ML, "process.env.ML_URL")],
+        False,
+        ["request"],
+        ["ml"],
+    ),
+    "two variables falling back to the page": (
+        [(_APP, 'process.env.API_URL ?? ""'), (_ML, 'process.env.ML_URL || ""')],
+        False,
+        ["request", "ml"],
+        [],
+    ),
+    "one variable with and without a fallback": (
+        [(_APP, _ENV_APP), (_ML, "process.env.API_URL")],
+        False,
+        ["request", "ml"],
+        [],
+    ),
 }
 
 
@@ -5013,7 +5063,55 @@ def test_a_service_left_out_is_named_with_its_address_and_variable(with_toolchai
         "name no server, so it may be another service"
     )
     assert line in row.lines, row.lines
-    assert [note for note in note_texts(row) if "read from ML_URL" in note], note_texts(row)
+    [note] = [note for note in note_texts(row) if "read from ML_URL" in note]
+    assert "which may name another service" in note
+    assert "route answers name the line" in note
+
+
+_ML_RAW = (
+    _service("mlRaw", _ENV_ML, "/health").partition("export const use_")[0]
+    + "export async function ml(path: string, init?: RequestInit) {\n"
+    "  const r = await mlRaw(path, init);\n  return r.json();\n}\n"
+    'export const g = () => ml("/health");\n'
+)
+
+
+def test_a_wrapper_under_one_left_out_is_not_written(with_toolchain: Path) -> None:
+    row = _served(with_toolchain / "repo", _ML_RAW + _RELATIVE)
+    assert _proposed(row) == ["fetch"], (row.finding, row.lines)
+    assert [line for line in row.lines if line.startswith("ml left out: ")], row.lines
+
+
+def test_beside_a_refusal_a_wrapper_under_one_left_out_is_not_offered(with_toolchain: Path) -> None:
+    api = _wrapper(_PATHED, _ENV + _TERNARY) + _ORDER_CALLS + _UNEXPRESSED + _ML_RAW
+    row = refused_clients(
+        committed_repo(with_toolchain / "repo", {**backend_files(_SERVED), **frontend_files(**{"src/api.ts": api})})
+    )
+    [block] = row.blocks
+    assert block.text == "Add request and json, which init proved:", row.lines
+    assert not [line for line in block.block if "mlRaw" in line], block.block
+
+
+_THREE = (
+    f"const BASE = {_ENV_APP};\n"
+    "export function request(path: string) {\n  return fetch(`${BASE}${path}`);\n}\n"
+    + "".join(f'export const list{n} = () => request("/api/orders");\n' for n in range(2))
+)
+_MOST = {
+    "a stray relative fetch": _THREE + 'export const h = () => fetch("/health");\n',
+    "two fallback ports": _service("request", _ENV_APP, "/api/orders") + _service("ml", _ENV_ML, "/health"),
+    "two variables": (
+        _service("request", "process.env.API_URL", "/api/orders") + _service("ml", "process.env.ML_URL", "/health")
+    ),
+}
+
+
+@pytest.mark.parametrize("api", _MOST.values(), ids=_MOST)
+def test_no_client_is_written_without_the_wrapper_most_calls_go_through(with_toolchain: Path, api: str) -> None:
+    row = _served(with_toolchain / "repo", api)
+    assert isinstance(row.finding, LeftOut), (row.finding, row.lines)
+    assert row.finding.reason.startswith("most of the calls that match routes go through a client that may reach ")
+    assert [line for line in row.lines if line.startswith("request left out: it sends to ")], row.lines
 
 
 _CHAIN_USES = {
