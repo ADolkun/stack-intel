@@ -1313,6 +1313,29 @@ def test_a_call_after_two_byte_order_marks_has_its_own_column_and_callee(
     assert (call["column"], call["callee"]) == (read.index('apiJson("') + 1, "apiJson")
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"tsconfig.json": ("\ufeff// \ud800\n" + TSCONFIG).encode("utf-16-le", "surrogatepass")},
+        {"app/odd.ts": 'import a from "\\ud800";\nexport * from "\\ud800";\n'},
+        {"app/odd.ts": 'export const b = require("\\ud800");\nexport const c = () => import("\\ud800");\n'},
+        {
+            "app/odd.ts": 'import { apiJson } from "@/lib/api";\nclass A { "\\ud83d"() { return "a" } }\n'
+            'export const f = (c: boolean) => apiJson(`/x/${(c ? new A() : new A())["\\ud83d"]()}`);\n'
+        },
+    ],
+    ids=["a-config", "an-imported-name", "a-required-name", "a-member-name"],
+)
+def test_a_lone_surrogate_outside_the_calls_does_not_lose_the_scan(
+    scan_tree: Callable[..., Scan], files: dict[str, str | bytes]
+) -> None:
+    caller = 'import { apiJson } from "@/lib/api";\napiJson("/x");\n'
+    scan = scan_tree(base_tree(EXPORTED_CLIENTS, **{"app/calls.ts": caller, **files}))
+
+    [call] = scan.at("app/calls.ts", 2)
+    assert call["callee"] == "apiJson"
+
+
 _ENDPOINT = Located("case", ast.Pass())
 # The include model of the FastAPI version the backend locks.
 _COPY = include_model.for_version("0.135.2", source=None)
@@ -11413,6 +11436,123 @@ def test_an_unreadable_default_is_reported_only_where_it_goes_somewhere(
     assert _rows_and_reported_lines(scan) == ([], [1] if reported else [])
 
 
+_RELAYED_TAKES = {
+    "require": 'const m = require("../lib/date.js");\n(m.default || m)("2020");\n',
+    "import": 'import * as m from "../lib/date.js";\n(m.default || m)("2020");\n',
+}
+
+
+@pytest.mark.parametrize("take", _RELAYED_TAKES)
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"lib/date.js": 'module.exports = require("dayjs");\n'},
+        {"lib/date.js": 'module.exports = require("@day/js/locale");\n'},
+        {
+            "lib/date.js": 'module.exports = require("./day.js");\n',
+            "lib/day.js": 'module.exports = require("dayjs");\n',
+        },
+    ],
+)
+def test_a_module_that_hands_on_a_package_is_no_client(
+    scan_tree: Callable[..., Scan], take: str, files: dict[str, str]
+) -> None:
+    manifest = '{"dependencies":{"dayjs":"1","@day/js":"1"}}\n'
+    tree = {**DEFAULT_LIB, **files, "package.json": manifest, "app/use.js": _RELAYED_TAKES[take]}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([], [])
+
+
+@pytest.mark.parametrize("package", ["axios", "axios/dist/node/axios.cjs", "@acme/api", "@acme/api/v2"])
+def test_a_module_that_hands_on_a_package_with_requests_of_its_own_is_reported(
+    scan_tree: Callable[..., Scan], package: str
+) -> None:
+    clients = (*ALIAS_CLIENTS, ClientSpec(kind="instance", package="@acme/api", export="default", base_path="/api"))
+    tree = {
+        **DEFAULT_LIB,
+        "lib/date.js": f'module.exports = require("{package}");\n',
+        "package.json": '{"dependencies":{"axios":"1","@acme/api":"1"}}\n',
+        "app/use.js": 'require("../lib/date.js").default("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert _rows_and_reported_lines(scan) == ([], [1])
+
+
+_SENDER = "exports.default = function send(url) { return fetch(url); };\n"
+_HANDS_DAYJS = {"lib/date.js": 'module.exports = require("dayjs");\n'}
+_CALL_DEFAULT = 'require("../lib/date.js").default("/api/x");\n'
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            **_HANDS_DAYJS,
+            "app/use.js": 'const m = require("../lib/date.js");\nm.default = require("../lib/rj.js").default;\n'
+            'm.default("/api/x");\n',
+        },
+        {
+            **_HANDS_DAYJS,
+            "lib/set.js": 'require("./date.js").default = require("./rj.js").default;\n',
+            "app/use.js": 'require("../lib/set.js");\n\n' + _CALL_DEFAULT,
+        },
+        {
+            **_HANDS_DAYJS,
+            "lib/set.js": 'Object.assign(require("./date.js"), { default: require("./rj.js").default });\n',
+            "app/use.js": 'require("../lib/set.js");\n\n' + _CALL_DEFAULT,
+        },
+        {
+            "lib/install.js": 'module.exports = (mod) => { mod.exports = require("./send.js"); };\n',
+            "lib/send.js": _SENDER,
+            "lib/date.js": 'module.exports = require("dayjs");\nrequire("./install.js")(module);\n',
+            "app/use.js": "\n\n" + _CALL_DEFAULT,
+        },
+        {
+            "lib/w.js": 'const { default: f } = require("./rj.js");\nmodule.exports = { default: f };\n',
+            "lib/date.js": 'Object.assign(require("dayjs"), require("./w.js"));\nmodule.exports = require("dayjs");\n',
+            "app/use.js": "\n\n" + _CALL_DEFAULT,
+        },
+    ],
+)
+def test_a_handed_on_package_that_the_program_may_change_is_reported(
+    scan_tree: Callable[..., Scan], files: dict[str, str]
+) -> None:
+    tree = {**DEFAULT_LIB, "package.json": '{"dependencies":{"dayjs":"1"}}\n', **files}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert 3 in _rows_and_reported_lines(scan)[1]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "lib/set.js": 'Object.assign(require("./date.js"), require("./api.js"));\n',
+            "app/use.js": 'require("../lib/set.js");\nrequire("../lib/date.js").send("/api/x");\n',
+        },
+        {"app/use.js": '\nrequire("../lib/date.js").send("/api/x");\n'},
+    ],
+)
+def test_a_named_member_of_a_handed_on_package_stays_reported(
+    scan_tree: Callable[..., Scan], files: dict[str, str]
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="send", url_arg=0, init_arg=1)
+    tree = {
+        **_HANDS_DAYJS,
+        "lib/api.js": "exports.send = function send(url) { return fetch(url); };\n",
+        "package.json": '{"dependencies":{"dayjs":"1"}}\n',
+        **files,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert 2 in _rows_and_reported_lines(scan)[1]
+
+
+def test_a_module_that_hands_on_a_client_module_gives_its_rows(scan_tree: Callable[..., Scan]) -> None:
+    use = 'const m = require("../lib/on.js");\nm.default("/api/x");\n'
+    tree = {**DEFAULT_LIB, "lib/on.js": 'module.exports = require("./rj.js");\n', "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
 @pytest.mark.parametrize(
     "define",
     [
@@ -15028,6 +15168,51 @@ def test_a_request_member_taken_from_a_required_instance_is_reported(
     assert all(f"({NOT_CALLED})" in m for m in messages), scan.problems
 
 
+_IN_PLACE = "{ get(u) { return fetch(u); } }"
+_REQUIRED = 'const m = require("../lib/api.js");\n'
+# A request member taken apart from the client a module object holds: (module, use, how often it is said)
+HELD_MEMBERS = {
+    "of exports.default": (f"exports.default = {_IN_PLACE};\n", _REQUIRED + "const { get } = m.default;\n", 1),
+    "of a literal's default": (
+        f"module.exports = {{ default: {_IN_PLACE} }};\n",
+        _REQUIRED + "const { get } = m.default;\n",
+        1,
+    ),
+    "of a namespace's default": (
+        f"export default {_IN_PLACE};\n",
+        'import * as m from "../lib/api.js";\nconst { get } = m.default;\n',
+        1,
+    ),
+    "by the rest": (f"export default {_IN_PLACE};\n", _REQUIRED + "let { ...held } = m.default;\n", 1),
+    "another member, not as a const": (f"export default {_IN_PLACE};\n", _REQUIRED + "let { del } = m.default;\n", 1),
+    "of a default it cannot prove": (
+        f"exports.default = {_IN_PLACE};\n",
+        'import * as m from "../lib/api.js";\nconst { get } = m.default;\n',
+        1,
+    ),
+    "no request member": (f"export default {_IN_PLACE};\n", _REQUIRED + "const { defaults } = m.default;\n", 0),
+}
+
+
+def test_the_rest_of_a_member_under_a_function_clients_name_is_no_diagnostic(scan_tree: Callable[..., Scan]) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0)
+    use = "async function f(body) {\n  const { a, ...rest } = (await body).api;\n  return rest;\n}\n"
+    tree = {"lib/api.js": "export const api = (u) => fetch(u);\n", "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [p.message for p in scan.problems] == []
+
+
+@pytest.mark.parametrize(("module", "use", "said"), HELD_MEMBERS.values(), ids=list(HELD_MEMBERS))
+def test_a_request_member_taken_from_the_client_a_module_holds_is_reported(
+    scan_tree: Callable[..., Scan], module: str, use: str, said: int
+) -> None:
+    spec = ClientSpec(kind="instance", module="frontend/lib/api.js", export="default", base_path="")
+    scan = scan_tree({"lib/api.js": module, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    messages = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert len(messages) == said, scan.problems
+    assert all(f"({NOT_CALLED})" in m or "could not resolve callee default" in m for m in messages), scan.problems
+
+
 _SEND = "export const api = (u) => fetch(u);\n"
 _BARREL = 'export { api } from "./api.js";\n'
 _API = _shape_client("call", "lib/api.js", "api", url_arg=0)
@@ -15773,8 +15958,8 @@ def test_a_second_sender_beside_a_request_behind_an_origin_is_unknown(
 
 
 # Reading an origin never turns UNKNOWN into a method: each answers as it does without reading one. A helper that
-# requests behind an origin is not found so. A request of the client's own stands whatever else takes the URL, and so does
-# one through a helper beside an object with no `method`, the init handed on, or an `axios` request.
+# requests behind an origin is not found so. A second sender spelled out, its URL encoded or not, makes the method
+# `UNKNOWN`.
 AS_WITHOUT_THE_ORIGIN = {
     "a-helper-and-a-log": (_api_of("console.log('get', path); return load(path);"), "UNKNOWN"),
     "a-helper-and-tests-of-the-url": (
@@ -15788,19 +15973,22 @@ AS_WITHOUT_THE_ORIGIN = {
     "encoded": (_api_of("return fetch(encodeURI(API + path));", ""), "GET"),
     "an-object-that-names-its-method-type": (
         _api_of("if (body) return $.ajax({ url: API + path, type: 'POST', data: body }); return load(path);"),
-        "GET",
+        "UNKNOWN",
     ),
     "an-object-with-no-method": (
         _api_of("if (body) return request.post(API + path, { data: body }); return load(path);", _UMI + _LOAD),
-        "GET",
+        "UNKNOWN",
     ),
-    "the-init-handed-on": (_api_of("if (body) return $.post(API + encodeURI(path), body); return load(path);"), "GET"),
+    "the-init-handed-on": (
+        _api_of("if (body) return $.post(API + encodeURI(path), body); return load(path);"),
+        "UNKNOWN",
+    ),
     "an-axios-request": (
         _api_of(
             "if (body) return axios.post(API + encodeURI(path), body); return load(path);",
             "import axios from 'axios';\n" + _LOAD,
         ),
-        "GET",
+        "UNKNOWN",
     ),
     "a-helper-beside-a-request-of-its-own": (
         _api_of("if (body) return load(path); return fetch(API + path);"),
@@ -15808,36 +15996,36 @@ AS_WITHOUT_THE_ORIGIN = {
     ),
     "a-post-beside-a-request-of-its-own": (
         _api_of("if (body) return $.post(API + path, body); return fetch(API + path);", ""),
-        "GET",
+        "UNKNOWN",
     ),
     "an-ajax-beside-a-request-of-its-own": (
         _api_of(
             "if (body) return $.ajax({ url: API + path, method: 'POST', data: body }); return fetch(API + path);", ""
         ),
-        "GET",
+        "UNKNOWN",
     ),
     "a-beacon-beside-a-request-of-its-own": (
         _api_of("if (body) return navigator.sendBeacon(API + path, body); return fetch(API + path);", ""),
-        "GET",
+        "UNKNOWN",
     ),
     "umi-beside-a-request-of-its-own": (
         _api_of("if (body) return request.post(API + path, { data: body }); return fetch(API + path);", _UMI),
-        "GET",
+        "UNKNOWN",
     ),
     "a-helper-that-sends-beside-a-request-of-its-own": (
         _api_of(
             "if (body) return post(API + path, body); return fetch(API + path);",
             "const post = (u, b) => $.ajax({ url: u, method: 'POST', data: b });\n",
         ),
-        "GET",
+        "UNKNOWN",
     ),
     "a-helper-that-passes-it-on-and-sends": (
         _api_of("return send(API + path, body);", "function send(u, d) { if (d) $.post(u, d); return fetch(u, d); }\n"),
-        "GET",
+        "UNKNOWN",
     ),
     "an-origin-handed-to-a-helper-that-passes-it-on": (
         _api_of("if (body) return $.post(path, body); return send(API + path);", "const send = (u) => fetch(u);\n"),
-        "GET",
+        "UNKNOWN",
     ),
 }
 
@@ -17005,6 +17193,783 @@ def test_a_helper_that_may_send_more_stays_an_unread_path(
     assert "/a" in [render(u) for c in scan.calls for u in c["urls"]], scan.problems
     helpers = [p for p in scan.kinds("unresolved_frontend_path") if str(p.file).startswith("frontend/lib/use")]
     assert len(helpers) == 1, scan.problems
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        'types="vite/client"',
+        'path="../node_modules/vite/client.d.ts"',
+        'path="../vendor/node_modules/vite/client.d.ts"',
+    ],
+    ids=["types", "path", "path-into-another-folder"],
+)
+def test_an_installed_package_changes_no_answer(scan_tree: Callable[..., Scan], reference: str) -> None:
+    tree = base_tree(
+        **{
+            "app/env.d.ts": f"/// <reference {reference} />\n",
+            "app/use.ts": 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch(VITE_BASE);\n',
+        }
+    )
+    installed = tree | {
+        "node_modules/vite/package.json": '{"name":"vite","version":"1.0.0"}\n',
+        "node_modules/vite/client.d.ts": 'declare const VITE_BASE = "/items";\n',
+        "vendor/node_modules/vite/client.d.ts": 'declare const VITE_BASE = "/items";\n',
+    }
+    without, with_it = scan_tree(tree), scan_tree(installed)
+    assert with_it.calls == without.calls
+    assert [str(p) for p in with_it.problems] == [str(p) for p in without.problems]
+
+
+# Clients `api(url, init)`, or with the parameters written, that send one request: whatever else takes the URL is no
+# sender spelled out, so `api('/a')` and `api('/b', { method: 'DELETE' })` keep their methods.
+def _sender_client(body: str, head: str = "", parameters: str = "url, init = {}") -> str:
+    return f"{head}\nexport async function api({parameters}) {{\n{body}\n}}\n"
+
+
+_REQUEST = "return fetch(url, init);"
+_JQUERY = "import $ from 'jquery';"
+_AXIOS_DEFAULT = "import axios from 'axios';"
+_DEDUPE = (
+    "const pending = new Map();\n"
+    "const dedupe = (key, run) => { if (!pending.has(key)) pending.set(key, run().finally(() => pending.delete(key))); "
+    "return pending.get(key); };"
+)
+_TIMED = (
+    "function timed(init) { const c = new AbortController(); const t = setTimeout(() => c.abort(), 5000);\n"
+    "  return { opts: { ...init, signal: c.signal }, done: () => clearTimeout(t) }; }"
+)
+_PREPARE_PAIR = "function prepare(init) { const c = new AbortController(); return [{ ...init }, () => c.abort()]; }"
+_PREPARE = "async function prepare(init) { return { ...init, headers: await headers() }; }"
+
+
+def _deletes(made: str, head: str) -> str:
+    return _sender_client(f"store.delete(url);\n{_REQUEST}", f"{head}\nconst store = {made};")
+
+
+def _sends(body: str, head: str = "") -> str:
+    return _sender_client("return send(url, init);", f"{head}\nfunction send(u, o) {{\n{body}\n}}")
+
+
+def _guarded(guard: str, head: str = "") -> str:
+    return _sender_client(f"if ({guard}) return got.get(url);\n{_REQUEST}", f"import got from 'got';\n{head}")
+
+
+_POSTED = "return fetch(u, { method: 'POST', body: o.body });"
+_BY_METHOD = f"if (o.method === 'POST') {_POSTED}\nreturn fetch(u, o);"
+_WRITES = "const WRITES = new Set(['POST', 'PUT']);"
+
+
+ONE_SENDER = {
+    "a-react-effect": _sender_client(
+        "const [data, set] = useState();\n"
+        "useEffect(() => { fetch(url, init).then((r) => r.json()).then(set); }, [url]);\n"
+        "return data;",
+        "import { useEffect, useState } from 'react';",
+    ),
+    "ofetch-with-a-hook": _sender_client(
+        "return ofetch(url, { ...init, onRequest({ options }) { options.headers = {}; } });",
+        "import { ofetch } from 'ofetch';",
+    ),
+    "sentry-and-a-rethrow": _sender_client(
+        "try { return await fetch(url, init); }\n"
+        "catch (e) { Sentry.captureException(e, { extra: { url } }); throw e; }",
+        "import * as Sentry from '@sentry/browser';",
+    ),
+    "a-report-after-an-abort-controller": _sender_client(
+        "const c = new AbortController();\n"
+        "try { return await fetch(url, { ...init, signal: c.signal }); }\n"
+        "catch (e) { report(e, { url, method: init.method }); throw e; }",
+        "import report from 'report';",
+    ),
+    "args-with-the-method-read": _sender_client(
+        "const method = (args[1]?.method || 'GET').toUpperCase();\nconsole.log(method);\nreturn fetch(...args);",
+        parameters="...args",
+    ),
+    "a-retry-that-gives-the-url": _sender_client(
+        "return pRetry(async () => { const r = await fetch(url, init); return { url, data: await r.json() }; });",
+        "import pRetry from 'p-retry';",
+    ),
+    "logged": _sender_client(
+        "console.log(url);\nlog.info({ url, method: 'POST' });\nlog.debug(url, init);\n" + _REQUEST,
+        "import log from 'log';",
+    ),
+    "a-deduped-request": _sender_client("return dedupe(url, () => fetch(url, init));", _DEDUPE),
+    "a-timeout-with-a-done": _sender_client(
+        "const { opts, done } = timed(init);\nreturn fetch(url, opts).finally(done);", _TIMED
+    ),
+    "a-timeout-as-a-pair": _sender_client(
+        "const [opts, cancel] = prepare(init);\nreturn fetch(url, opts).finally(cancel);", _PREPARE_PAIR
+    ),
+    "a-timeout-awaited": _sender_client("const opts = await prepare(init);\nreturn fetch(url, opts);", _PREPARE),
+    "a-timeout-then": _sender_client("return prepare(init).then((opts) => fetch(url, opts));", _PREPARE),
+    "a-refresh-and-retry": _sender_client(
+        "const request = (o) => fetch(url, o);\nconst r = await request(init);\nif (r.status !== 401) return r;\n"
+        "await refresh();\nreturn request({ ...init, headers: { a: '1' } });",
+        "import { refresh } from 'auth';",
+    ),
+    "a-copy-assigned-onto-and-handed-on": _sender_client(
+        "const o = { headers: {} };\nObject.assign(o, init);\nreturn fetch(url, auth(o));", "import auth from 'auth';"
+    ),
+    "a-method-written-and-handed-on": _sender_client(
+        "const o = {};\no.method = init.method || 'GET';\nreturn fetch(url, auth(o));", "import auth from 'auth';"
+    ),
+    "an-xhr-that-follows-the-caller": _sender_client(
+        "if (init.onprogress) { const x = new XMLHttpRequest(); x.open(init.method || 'GET', url); x.send(); }\n"
+        + _REQUEST
+    ),
+    "an-xhr-of-the-window-beside-the-request": _sender_client(
+        "if (window.old) { const x = new window.XMLHttpRequest(); x.open(init.method || 'GET', url); return x; }\n"
+        + _REQUEST
+    ),
+    "a-delete-of-a-map": _deletes("new Map()", ""),
+    "a-delete-of-a-svelte-map": _deletes("new SvelteMap()", "import { SvelteMap } from 'svelte/reactivity';"),
+    "a-delete-of-a-quick-lru": _deletes("new QuickLRU({ maxSize: 9 })", "import QuickLRU from 'quick-lru';"),
+    "a-delete-of-a-keyv": _deletes("new Keyv()", "import Keyv from 'keyv';"),
+    "a-delete-of-an-expiry-map": _deletes("new ExpiryMap(9)", "import ExpiryMap from 'expiry-map';"),
+    "a-map-named-client": _sender_client("client.delete(url);\n" + _REQUEST, "const client = new Map();"),
+    "a-class-field-named-request": _sender_client(
+        "store.drop(url);\nstore.request.delete(url);\n" + _REQUEST,
+        "class Store { request = new Map(); drop(u) { this.request.delete(u); } }\nconst store = new Store();",
+    ),
+    "clients-of-caches": _sender_client(
+        "cacheClient.delete(url);\nredisClient.put(url, 1);\n" + _REQUEST,
+        "import { cacheClient, redisClient } from './stores.js';",
+    ),
+    "the-cache-api": _sender_client(
+        "const c = await caches.open('v1');\nconst r = await fetch(url, init);\nc.put(url, r.clone());\nreturn r;"
+    ),
+    "search-params": _sender_client(
+        "const u = new URL(url, location.origin);\nu.searchParams.delete(url);\n" + _REQUEST
+    ),
+    "calls-of-a-package-that-is-no-http-library": _sender_client(
+        "if (!navigator.onLine) { queue.push(url); sdk.dispatch(url); sdk.put(url); return; }\n" + _REQUEST,
+        "import sdk from 'sdk';\nconst queue = [];",
+    ),
+    "the-url-in-another-requests-body": _sender_client(
+        "axios.post('/log', { url });\nnavigator.sendBeacon('/log', url);\n" + _REQUEST, _AXIOS_DEFAULT
+    ),
+    "the-url-in-a-query-or-before-more-path": _sender_client(
+        "navigator.sendBeacon('/log?u=' + encodeURIComponent(url));\n"
+        "axios.post(`/api/revalidate?path=${encodeURI(url)}`);\naxios.post('/audit?' + new URLSearchParams({ url }));\n"
+        "axios.post(`/audit/${url}/seen`);\naxios.delete(hash(url));\n" + _REQUEST,
+        _AXIOS_DEFAULT + "\nimport { hash } from 'hash';",
+    ),
+    "a-key-of-the-url": _sender_client(
+        "const key = JSON.stringify({ url, method: 'GET' });\nreturn dedupe(key, () => fetch(url, init));", _DEDUPE
+    ),
+    "objects-of-a-url": _sender_client(
+        "const r = await fetch(url, init);\nconst body = await r.text();\n"
+        "if (!r.ok) throw new ApiError({ url, method: 'GET' });\n"
+        "onDone({ url, body });\nworker.postMessage({ url, body: init.body });\n"
+        "dispatch({ url, method: 'GET', ...init });\nreturn { url, body };",
+        "import { ApiError, onDone, worker, dispatch } from 'app';",
+    ),
+    "a-preflight-helper": _sender_client(
+        "await check(url);\n" + _REQUEST, "const check = (u) => fetch(u, { method: 'HEAD' });"
+    ),
+    "a-helper-that-recases-the-method": _sender_client(
+        "return send(url, init);",
+        "const send = (u, o) => fetch(u, { ...o, method: (o.method || 'GET').toUpperCase() });",
+    ),
+    "helpers-that-hand-the-url-round": _sender_client(
+        "return first(url, init);",
+        "const first = (u, o) => (o.again ? second(u, o) : fetch(u, o));\nconst second = (u, o) => first(u, o);",
+    ),
+    "jquery-settings-that-carry-the-init": _sender_client(
+        "if (window.a) return $.ajax({ url, ...init });\nif (window.b) return $.ajax(url, init);\n"
+        "if (window.c) return $.ajax($.extend({ url }, init));\nif (window.d) return $.post({ url, ...init });\n"
+        "return $.ajax({ url, method: 'GET', ...init });",
+        _JQUERY,
+    ),
+    "an-action-of-what-is-no-form": _sender_client(
+        "state.action = url;\nmenu.action = url;\n" + _REQUEST, "const state = {};"
+    ),
+    "a-helper-branch-on-the-method": _sends(_BY_METHOD),
+    "a-helper-ternary-on-the-method": _sends(
+        "return o.method === 'POST' ? post(u, o.body) : fetch(u, o);",
+        "const post = (u, b) => fetch(u, { method: 'POST', body: b });",
+    ),
+    "a-class-that-picks-by-the-method": _sender_client(
+        "return client.request(url, init);",
+        "class Client {\n  get(u) { return fetch(u, { method: 'GET' }); }\n"
+        "  request(u, o = {}) { if (!o.method || o.method === 'GET') return this.get(u); return fetch(u, o); }\n}\n"
+        "const client = new Client();",
+    ),
+    "a-helper-xhr-by-the-method": _sends(
+        "if (o.method === 'POST' && o.onprogress) { const x = new XMLHttpRequest(); x.open('POST', u); return x; }\n"
+        "return fetch(u, o);"
+    ),
+    "a-helper-that-returns-early-by-the-method": _sends(f"if (o.method !== 'POST') return fetch(u, o);\n{_POSTED}"),
+    "a-helper-switch-on-the-method": _sends(f"switch (o.method) {{ case 'POST': {_POSTED} }}\nreturn fetch(u, o);"),
+    "a-helper-branch-on-a-taken-method": _sends(
+        f"const {{ method = 'GET' }} = o;\nif (method === 'POST') {_POSTED}\nreturn fetch(u, o);"
+    ),
+    "a-helper-branch-on-a-renamed-method": _sends(
+        f"const {{ method: m }} = o;\nif (m === 'POST') {_POSTED}\nreturn fetch(u, o);"
+    ),
+    "a-helper-branch-on-a-held-method": _sends(
+        f"const kind = (o.method || 'GET').toUpperCase();\nif (kind === 'POST') {_POSTED}\nreturn fetch(u, o);"
+    ),
+    "a-helper-branch-on-a-method-by-its-text": _sends(f"if (o['method'] === 'POST') {_POSTED}\nreturn fetch(u, o);"),
+    "a-helper-branch-that-asks-about-the-init": _sends(
+        "if (isPost(o)) return got.post(u);\nreturn fetch(u, o);",
+        "import got from 'got';\nimport { isPost } from 'kinds';",
+    ),
+    "a-client-guard-of-a-set": _guarded("!WRITES.has(init.method)", _WRITES),
+    "a-client-guard-that-asks-about-the-init": _guarded("isGet(init)", "import { isGet } from 'kinds';"),
+    "a-client-guard-of-a-list-with-no-method": _guarded("['GET', undefined].includes(init.method)"),
+    "a-client-guard-of-a-held-answer": _sender_client(
+        "const read = isGet(init);\nif (read) return got.get(url);\n" + _REQUEST,
+        "import got from 'got';\nimport { isGet } from 'kinds';",
+    ),
+    "a-client-switch-on-a-kind-of-the-method": _sender_client(
+        "switch (kind(init.method)) { case 'read': return got.get(url); }\n" + _REQUEST,
+        "import got from 'got';\nimport { kind } from 'kinds';",
+    ),
+    "a-client-guard-above-a-helper": _sender_client(
+        "if (isGet(init)) return read(url);\n" + _REQUEST,
+        "import got from 'got';\nimport { isGet } from 'kinds';\nconst read = (u) => got.get(u);",
+    ),
+    "analytics-by-a-method": _sender_client(
+        "analytics.track({ url, method: 'fetch' });\n" + _REQUEST, "import analytics from 'analytics';"
+    ),
+    "a-gtag-event": _sender_client("gtag('event', 'share', { url, method: 'copy' });\n" + _REQUEST),
+    "a-message-to-navigate": _sender_client("window.postMessage({ url, method: 'navigate' }, '*');\n" + _REQUEST),
+    "a-signature": _sender_client(
+        "const s = sign({ path: url, method: 'sha256' });\nreturn fetch(url, init);", "import sign from 'sign';"
+    ),
+    "a-preflight-object": _sender_client(
+        "queue.add({ url, method: 'HEAD' });\n" + _REQUEST, "const queue = makeQueue();"
+    ),
+    "defaults-assigned-the-init": _sender_client(
+        "const config = { method: 'get', url };\nObject.assign(config, init);\nreturn axios(config);", _AXIOS_DEFAULT
+    ),
+    "settings-extended-by-the-init": _sender_client(
+        "const s = { url, method: 'GET' };\n$.extend(s, init);\nreturn $.ajax(s);", _JQUERY
+    ),
+    "settings-given-a-type": _sender_client(
+        "const s = { url, type: 'GET' };\nif (init.method) s.type = init.method;\n"
+        "if (window.legacy) return $.ajax(s);\n" + _REQUEST,
+        _JQUERY,
+    ),
+    "a-job-given-the-method": _sender_client(
+        "const job = { method: 'GET', url };\nif (init.method) job.method = init.method;\nqueue.add(job);\n" + _REQUEST,
+        "import queue from 'queue';",
+    ),
+    "a-job-assigned-onto": _sender_client(
+        "const job = { method: 'GET', url };\nObject.assign(job, window.extra);\nqueue.add(job);\n" + _REQUEST,
+        "import queue from 'queue';",
+    ),
+    "a-job-extended": _sender_client(
+        "const job = { method: 'GET', url };\n$.extend(job, window.extra);\nqueue.add(job);\n" + _REQUEST,
+        _JQUERY + "\nimport queue from 'queue';",
+    ),
+    "a-job-merged-with-the-init": _sender_client(
+        "const job = { method: 'GET', url };\nmerge(job, init);\nqueue.add(job);\n" + _REQUEST,
+        "import merge from 'merge';\nimport queue from 'queue';",
+    ),
+    "an-assign-of-defaults-and-the-init": _sender_client(
+        "const o = Object.assign({ url, method: 'GET' }, init);\nreturn fetch(url, o);"
+    ),
+    "a-merge-of-defaults-and-the-init": _sender_client(
+        "const o = merge({ method: 'GET', url }, init);\nreturn fetch(url, o);", "import merge from 'merge';"
+    ),
+    "a-merge-of-defaults-and-a-copy-of-the-init": _sender_client(
+        "const o = merge({ method: 'GET', url }, { ...init });\nreturn fetch(url, o);", "import merge from 'merge';"
+    ),
+    "a-helper-merge-of-defaults-and-the-init": _sends(
+        "queue.add(merge({ method: 'GET', url: u }, o));\nreturn fetch(u, o);",
+        "import merge from 'merge';\nimport queue from 'queue';",
+    ),
+}
+
+
+@pytest.mark.parametrize("wrapper", ONE_SENDER.values(), ids=ONE_SENDER)
+def test_a_use_of_the_url_that_spells_no_sender_keeps_the_callers_method(
+    scan_tree: Callable[..., Scan], wrapper: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE', body: 'x' });\n"
+    tree = {"lib/api.js": wrapper, "lib/stores.js": "export const cacheClient = new Map();\n", "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["GET", "DELETE"], scan.problems
+
+
+# Clients that hand their URL to a sender spelled out: what such a call sends is not told, and the line of the sender,
+# the one marked, is named.
+_MARK = "/*sends*/ "
+_PUT_HELPER = "const put = (u, o) => " + _MARK + "fetch(u, { ...o, method: 'PUT' });"
+_FALLBACK = (
+    "const create = (u, o) => " + _MARK + "fetch(u, { ...o, method: 'POST' });\n"
+    "async function send(u, o) { const r = await fetch(u, o); if (r.status === 405) return create(u, o); return r; }\n"
+)
+_XHR_FALLBACK = (
+    "function send(u, o) {\n  if (window.old) { const x = new XMLHttpRequest();\n"
+    + _MARK
+    + "x.open('PUT', u); x.send(); return; }\n  return fetch(u, o);\n}"
+)
+_ORIGIN = "const API = 'http://localhost:8000';\n"
+
+
+def _beside(sender: str, head: str = "") -> str:
+    return _sender_client(f"if (init.body) return {_MARK}{sender};\n{_REQUEST}", head)
+
+
+def _xhr(made: str, url: str = "url") -> str:
+    opened = f"{_MARK}x.open('PUT', {url}); return x.send(init.body); }}\n"
+    return _sender_client(f"if (init.body) {{ const x = new {made}();\n{opened}{_REQUEST}")
+
+
+SECOND_SENDER = {
+    "jquery-post-and-a-fetch": _sender_client(
+        f"if (body) return {_MARK}$.post(path, body);\nreturn fetch(path);", _JQUERY, "path, body"
+    ),
+    "jquery-post-behind-an-unreadable-base": _sender_client(
+        f"const u = `${{window.API}}${{path}}`;\nif (body) return {_MARK}$.post(u, body);\nreturn fetch(u);",
+        _JQUERY,
+        "path, body",
+    ),
+    "jquery-post-behind-an-origin": _sender_client(
+        f"if (body) return {_MARK}$.post(API + path, body);\nreturn fetch(API + path);",
+        _JQUERY + _ORIGIN,
+        "path, body",
+    ),
+    "jquery-post-behind-a-path": _sender_client(
+        f"if (body) return {_MARK}$.post('/api' + path, body);\nreturn fetch('/api' + path);", _JQUERY, "path, body"
+    ),
+    "jquery-get": _beside("$.get(url)", _JQUERY),
+    "ajax-with-a-type": _beside("$.ajax({ url, type: 'POST', data: init.body })", _JQUERY),
+    "ajax-with-settings-second": _beside("$.ajax(url, { method: 'PUT' })", _JQUERY),
+    "ajax-with-a-method-after-the-init": _beside("$.ajax({ url, ...init, method: 'POST' })", _JQUERY),
+    "ajax-of-a-const": _sender_client(
+        f"const o = {{ url, method: 'PUT' }};\nif (init.body) return {_MARK}jQuery.ajax(o);\n" + _REQUEST
+    ),
+    "a-fallback-two-helpers-down": _sender_client(
+        "return logged(url, init);",
+        _FALLBACK + "async function logged(u, o) { const r = await send(u, o); return r; }",
+    ),
+    "a-fallback-two-methods-down": _sender_client(
+        "return client.request(url, init);",
+        "class Client {\n  request(u, o) { return this.send(u, o); }\n"
+        "  async send(u, o) { const r = await fetch(u, o); if (r.status === 405) return this.tunnel(u, o); return r; }\n"
+        f"  tunnel(u, o) {{ return {_MARK}fetch(u, {{ ...o, method: 'POST' }}); }}\n}}\nconst client = new Client();",
+    ),
+    "a-helper-that-calls-one-with-a-method": _sender_client(
+        f"return {_MARK}save(url);", _PUT_HELPER + "\nconst save = (u) => put(u);"
+    ),
+    "a-helper-handed-the-url-behind-an-origin": _sender_client(
+        f"return {_MARK}save(API + url);", _ORIGIN + _PUT_HELPER + "\nconst save = (u) => put(u);"
+    ),
+    "a-helper-handed-the-url-behind-a-path": _sender_client(
+        f"return {_MARK}save(`/v2${{url}}`);", _PUT_HELPER + "\nconst save = (u) => put(u);"
+    ),
+    "an-xhr-fallback": _sender_client("return send(url, init);", _XHR_FALLBACK),
+    "an-xhr-fallback-with-arguments": _sender_client("return send(...arguments);", _XHR_FALLBACK),
+    "an-xhr-fallback-with-args": _sender_client(f"return {_MARK}send(...args);", _XHR_FALLBACK, "...args"),
+    "a-function-handed-to-a-retry": _sender_client(
+        f"return {_MARK}withRetry(postJson, url, init);",
+        f"const postJson = (u, o) => {_MARK}fetch(u, {{ ...o, method: 'POST' }});\n"
+        "const withRetry = (run, ...rest) => run(...rest);",
+    ),
+    "a-function-handed-to-a-queue": _sender_client(
+        "return q.run(put, url, init);", "import q from 'q';\n" + _PUT_HELPER
+    ),
+    "a-beacon-beside-the-request": _beside("navigator.sendBeacon(url)"),
+    "an-xhr-beside-the-request": _xhr("XMLHttpRequest"),
+    "an-xhr-of-the-window": _xhr("window.XMLHttpRequest"),
+    "an-xhr-behind-an-unreadable-base-and-a-path": _xhr("XMLHttpRequest", "`${window.API}/v1${url}`"),
+    "an-xhr-of-a-field": _sender_client(
+        "return client.save(url, init);",
+        "class Client {\n  save(u, o) {\n    if (o.body) { this.x = new XMLHttpRequest();\n"
+        f"      {_MARK}this.x.open('PUT', u); return this.x.send(o.body); }}\n    return fetch(u, o);\n  }}\n}}\n"
+        "const client = new Client();",
+    ),
+    "jquery-post-of-the-window": _beside("window.$.post(url, init.body)"),
+    "a-form-made-by-the-window": _sender_client(
+        "if (init.body) { const f = window.document.createElement('form');\n"
+        f"{_MARK}f.action = url; return f.submit(); }}\n" + _REQUEST
+    ),
+    "a-made-form": _sender_client(
+        "if (init.body) { const f = document.createElement('form');\n"
+        f"{_MARK}f.action = url; return f.submit(); }}\n" + _REQUEST
+    ),
+    "a-form-of-the-document": _sender_client(
+        f"if (init.body) {{ {_MARK}document.forms[0].action = url; return; }}\n" + _REQUEST
+    ),
+    "a-message-with-a-method": _beside(
+        "worker.postMessage({ url, method: 'POST' })", "const worker = new Worker('w.js');"
+    ),
+    "a-constructed-uploader": _beside(
+        "new Uploader({ endpoint: url, method: 'POST', body: init.body })", "import Uploader from 'uploader';"
+    ),
+    "a-request-by-another-name": _beside("request({ uri: url, method: 'POST' })", "import request from 'request';"),
+    "a-url-and-a-written-method": _beside("client.match(url, { method: 'POST' })", "import { client } from 'sdk';"),
+    "a-verb-of-axios": _beside("axios.put(url, init.body)", _AXIOS_DEFAULT),
+    "a-member-named-by-a-text": _beside("axios['put'](url)", _AXIOS_DEFAULT),
+    "a-form-post-of-axios": _beside("axios.postForm(url, init.body)", _AXIOS_DEFAULT),
+    "a-get-of-axios": _beside("axios.get(url)", _AXIOS_DEFAULT),
+    "a-verb-of-ky": _beside("ky.patch(url)", "import ky from 'ky';"),
+    "a-verb-of-got": _beside("got.put(url)", "import { got } from 'got';"),
+    "a-verb-of-superagent": _beside("superagent.put(url)", "const superagent = require('superagent');"),
+    "a-verb-of-umi": _beside("request.post(url)", "import request from 'umi-request';"),
+    "a-verb-of-an-axios-instance": _beside("http.put(url)", _AXIOS_DEFAULT + "\nconst http = axios.create();"),
+    "a-verb-of-a-ky-extension": _beside("http.put(url)", "import ky from 'ky';\nconst http = ky.extend({});"),
+    "a-verb-of-a-umi-extension": _beside(
+        "request.put(url)", "import { extend } from 'umi-request';\nconst request = extend({});"
+    ),
+    "a-verb-of-an-instance-of-another-module": _beside("api.put(url)", "import api from './http.js';"),
+    "a-verb-of-an-instance-in-a-field": _sender_client(
+        "return client.save(url, init);",
+        _AXIOS_DEFAULT + "\nclass Client {\n  http = axios.create();\n"
+        f"  save(u, o) {{ if (o.body) return {_MARK}this.http.put(u); return fetch(u, o); }}\n}}\n"
+        "const client = new Client();",
+    ),
+    "a-verb-behind-a-path": _sender_client(
+        f"const u = `/v1${{url}}`;\nif (init.body) return {_MARK}axios.put(u);\nreturn fetch(u, init);", _AXIOS_DEFAULT
+    ),
+    "a-verb-of-a-trimmed-url": _sender_client(
+        f"const u = url.replace(/^\\/+/, '');\nif (init.body) return {_MARK}axios.put(u);\n" + _REQUEST, _AXIOS_DEFAULT
+    ),
+    "a-verb-of-an-encoded-url": _beside("axios.put(window.API + encodeURI(url))", _AXIOS_DEFAULT),
+    "a-helper-branch-on-the-body": _sends(f"if (o.body) {_MARK}{_POSTED}\nreturn fetch(u, o);"),
+    "a-helper-branch-on-a-held-body": _sends(f"const b = o.body;\nif (b) {_MARK}{_POSTED}\nreturn fetch(u, o);"),
+    "a-helper-retry-on-a-held-answer": _sends(
+        f"const r = fetch(u, {{ method: o.method }});\nif (r.status === 405) {_MARK}{_POSTED}\nreturn r;"
+    ),
+    "a-guard-on-the-url": _beside("WRITES.has(url) && got.put(url)", f"import got from 'got';\n{_WRITES}"),
+    "a-lower-case-method": _beside("queue.add({ url, method: 'put' })", "import queue from 'queue';"),
+    "a-patch-of-a-message": _beside(
+        "worker.postMessage({ url, method: 'Patch' })", "const worker = new Worker('w.js');"
+    ),
+    "an-untouched-job": _sender_client(
+        f"const job = {{ url, method: 'PUT' }};\nif (init.body) return {_MARK}queue.add(job);\n{_REQUEST}",
+        "import queue from 'queue';",
+    ),
+    "a-job-beside-a-merge-of-another": _sender_client(
+        "const o = merge({ a: 1 }, init);\nconst job = { url, method: 'PUT' };\n"
+        f"if (init.body) return {_MARK}queue.add(job);\nreturn fetch(url, o);",
+        "import merge from 'merge';\nimport queue from 'queue';",
+    ),
+}
+# The same of clients with no parameter for an init: `api('/a')`, listed `GET` if nothing is told.
+SECOND_SENDER_WITHOUT_AN_INIT = {
+    "a-save-that-puts": _sender_client(
+        f"const save = (u) => superagent.put(u);\nreturn {_MARK}save(url);",
+        "import superagent from 'superagent';",
+        "url",
+    ),
+    "a-delete-of-axios": _sender_client(f"return {_MARK}axios.delete(url);", _AXIOS_DEFAULT, "url"),
+}
+
+
+def _second_sender(
+    scan_tree: Callable[..., Scan], wrapper: str, use: str, client: ClientSpec, module_path: str = "lib/api.js"
+) -> None:
+    tree = {
+        module_path: wrapper,
+        "lib/http.js": f"{_AXIOS_DEFAULT}\nexport default axios.create();\n",
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    methods = [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert methods == ["UNKNOWN"] * len(methods), (methods, scan.problems)
+    assert methods, scan.problems
+    lines = [n for n, line in enumerate(wrapper.splitlines(), 1) if _MARK in line]
+    said = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert len(said) == len(methods), scan.problems
+    assert all(any(f"at frontend/{module_path}:{n}" in message for n in lines) for message in said), said
+
+
+@pytest.mark.parametrize("wrapper", SECOND_SENDER.values(), ids=SECOND_SENDER)
+def test_a_second_sender_of_the_url_makes_the_method_unknown(scan_tree: Callable[..., Scan], wrapper: str) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE', body: 'x' });\n"
+    if "path, body" in wrapper:
+        use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { x: 1 });\n"
+    if "if (init." in wrapper:
+        # Only a caller that may reach the sender.
+        use = "import { api } from '../lib/api.js';\napi('/b', { method: 'DELETE', body: 'x' });\n"
+    _second_sender(scan_tree, wrapper, use, client)
+
+
+@pytest.mark.parametrize("wrapper", SECOND_SENDER_WITHOUT_AN_INIT.values(), ids=SECOND_SENDER_WITHOUT_AN_INIT)
+def test_a_second_sender_in_a_client_with_no_init_makes_the_method_unknown(
+    scan_tree: Callable[..., Scan], wrapper: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    _second_sender(scan_tree, wrapper, "import { api } from '../lib/api.js';\napi('/a');\n", client)
+
+
+# A caller that cannot reach the sender keeps its method.
+def test_a_second_sender_a_caller_cannot_reach_leaves_its_method(scan_tree: Callable[..., Scan]) -> None:
+    wrapper = _beside("axios.put(url, init.body)", _AXIOS_DEFAULT)
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'DELETE' });\n"
+    scan = scan_tree({"lib/api.js": wrapper, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.js"] == ["GET", "DELETE"], scan.problems
+
+
+@pytest.mark.parametrize(
+    ("options", "module", "call", "export"),
+    [
+        (
+            {"kind": "options", "options_arg": 0, "url_property": "url", "method_property": "method"},
+            f"export function api(o) {{\n  if (o.body) return {_MARK}axios.post(o.url, o.body);\n  return fetch(o.url, o);\n}}\n",
+            "api({ url: '/a', method: 'DELETE', body: 'x' });",
+            "api",
+        ),
+        (
+            {"kind": "instance"},
+            (
+                f"export const api = {{ request: (config) => {{\n  if (config.data) return {_MARK}axios.post(config.url);\n"
+                "  return fetch(config.url, config);\n} };\n"
+            ),
+            "api.request({ url: '/a', method: 'DELETE', data: 'x' });",
+            "api",
+        ),
+    ],
+    ids=["options", "instance"],
+)
+def test_a_second_sender_is_read_for_each_kind_of_client(
+    scan_tree: Callable[..., Scan], options: dict[str, Any], module: str, call: str, export: str
+) -> None:
+    client = ClientSpec(module="frontend/lib/api.js", export=export, **options)
+    use = f"import {{ api }} from '../lib/api.js';\n{call}\n"
+    _second_sender(scan_tree, "import axios from 'axios';\n" + module, use, client)
+
+
+@pytest.mark.parametrize(
+    ("head", "sends"),
+    [
+        ("declare const target: HTMLFormElement;", "target.action = url"),
+        ("", "(document.querySelector('form') as HTMLFormElement).action = url"),
+    ],
+    ids=["declared", "asserted"],
+)
+def test_the_action_of_a_typed_form_makes_the_method_unknown(
+    scan_tree: Callable[..., Scan], head: str, sends: str
+) -> None:
+    module = (
+        f"{head}\nexport function api(url: string, init: RequestInit = {{}}) {{\n"
+        f"  if (init.body) {{ {_MARK}{sends}; return; }}\n  return fetch(url, init);\n}}\n"
+    )
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0, init_arg=1)
+    use = "import { api } from '../lib/api';\napi('/b', { method: 'DELETE', body: 'x' });\n"
+    _second_sender(scan_tree, module, use, client, module_path="lib/api.ts")
+
+
+@pytest.mark.parametrize(
+    "made",
+    ["constructor(private http: HttpClient) {}", "private http = inject(HttpClient);"],
+    ids=["a-constructor-parameter", "injected"],
+)
+def test_a_verb_of_an_angular_client_makes_the_method_unknown(scan_tree: Callable[..., Scan], made: str) -> None:
+    module = (
+        "import { inject } from '@angular/core';\nimport { HttpClient } from '@angular/common/http';\n"
+        f"export class Api {{\n  {made}\n  remove(url: string) {{ return {_MARK}this.http.delete(url); }}\n}}\n"
+    )
+    client = ClientSpec(
+        kind="method", module="frontend/lib/api.ts", export="Api", member="remove", url_arg=0, init_arg=1
+    )
+    use = "import { Api } from '../lib/api';\ndeclare const api: Api;\napi.remove('/a');\n"
+    scan = scan_tree({"lib/api.ts": module, "app/use.ts": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/app/use.ts"] == ["UNKNOWN"], scan.problems
+
+
+# A CommonJS `default` written where it is defined, which no other name of the program declares.
+_WRITTEN_SEND = "function (url) { return fetch(url); }"
+DEFAULTS_IN_PLACE = {
+    "exports-function": f"exports.default = {_WRITTEN_SEND};\n",
+    "exports-arrow": "exports.default = (url) => fetch(url);\n",
+    "module-exports": f"module.exports.default = {_WRITTEN_SEND};\n",
+    "literal-function": f"module.exports = {{ default: {_WRITTEN_SEND} }};\n",
+    "literal-method": "module.exports = { default(url) { return fetch(url); } };\n",
+    "marked-esm": f'Object.defineProperty(exports, "__esModule", {{ value: true }});\nexports.default = {_WRITTEN_SEND};\n',
+}
+_DEFAULT_TAKES = {
+    "member": '\nrequire("../lib/api.js").default("/api/x");\n',
+    "held": 'const m = require("../lib/api.js");\nm.default("/api/x");\n',
+    "destructured": 'const { default: send } = require("../lib/api.js");\nsend("/api/x");\n',
+}
+
+
+def _default_client_scan(scan_tree: Callable[..., Scan], api: str, use: str) -> Scan:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="default", url_arg=0, init_arg=1)
+    return scan_tree({"lib/api.js": api, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+
+
+@pytest.mark.parametrize("take", _DEFAULT_TAKES)
+@pytest.mark.parametrize("define", DEFAULTS_IN_PLACE)
+def test_a_commonjs_default_written_in_place_gives_its_rows(
+    scan_tree: Callable[..., Scan], define: str, take: str
+) -> None:
+    scan = _default_client_scan(scan_tree, DEFAULTS_IN_PLACE[define], _DEFAULT_TAKES[take])
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        DEFAULTS_IN_PLACE["exports-function"] + "exports.default = (u) => u;\n",
+        DEFAULTS_IN_PLACE["literal-function"] + "module.exports.default = (u) => u;\n",
+        "if (window.x) exports.default = (u) => u;\nelse " + DEFAULTS_IN_PLACE["exports-function"],
+    ],
+)
+def test_a_commonjs_default_that_may_not_hold_the_function_is_reported(
+    scan_tree: Callable[..., Scan], api: str
+) -> None:
+    scan = _default_client_scan(scan_tree, api, _DEFAULT_TAKES["member"])
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
+_OTHER_MODULES_POSTS = 'exports.s = (u) => fetch(u, { method: "POST" });\nexports.api = { s: exports.s };\n'
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        'module.exports = { default: require("./b.js").s };\n',
+        'const b = require("./b.js");\nmodule.exports = { default: b.api.s };\n',
+        'const b = require("./b.js");\nmodule.exports = { get default() { return b.s; } };\n',
+    ],
+)
+def test_a_commonjs_default_holding_another_modules_function_is_reported(
+    scan_tree: Callable[..., Scan], literal: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="default", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": literal, "lib/b.js": _OTHER_MODULES_POSTS, "app/use.js": _DEFAULT_TAKES["member"]}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
+def test_an_instance_written_in_place_as_a_commonjs_default_gives_its_rows(scan_tree: Callable[..., Scan]) -> None:
+    client = ClientSpec(kind="instance", module="frontend/lib/api.js", export="default")
+    api = "module.exports = { default: { get(url) { return fetch(url); } } };\n"
+    use = 'const m = require("../lib/api.js");\nm.default.get("/api/x");\n'
+    scan = scan_tree({"lib/api.js": api, "app/use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
+# Ways a module is taken whole, so that no name of it can be followed to a call.
+_WHOLE_TAKES = {
+    "returned": 'const load = () => require("../lib/api.js");\nload().default("/api/x");\n',
+    "let": 'let m;\nm = require("../lib/api.js");\nm.default("/api/x");\n',
+    "handed": 'const go = (m) => m.default("/api/x");\ngo(require("../lib/api.js"));\n',
+    "pattern": 'const go = ({ default: send }) => send("/api/x");\ngo(require("../lib/api.js"));\n',
+    "exported-on": 'exports.api = require("../lib/api.js");\nexports.api.default("/api/x");\n',
+}
+
+
+@pytest.mark.parametrize("take", _WHOLE_TAKES)
+@pytest.mark.parametrize(
+    "api",
+    [
+        DEFAULTS_IN_PLACE["literal-function"],
+        "function send(url) { return fetch(url); }\nmodule.exports = { default: send };\n",
+    ],
+)
+def test_a_literal_default_is_reported_where_its_module_is_taken_whole(
+    scan_tree: Callable[..., Scan], api: str, take: str
+) -> None:
+    scan = _default_client_scan(scan_tree, api, _WHOLE_TAKES[take])
+    rows, reported = _rows_and_reported_lines(scan)
+    assert rows == []
+    assert reported
+
+
+def test_a_literal_default_of_the_files_own_function_is_quiet_where_it_shares_a_clients_name(
+    scan_tree: Callable[..., Scan],
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="request", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": "export async function request(url) { return fetch(url); }\n",
+        "lib/fmt.js": "function request(o) { return { ...o }; }\nmodule.exports = { default: request };\n",
+        "app/use.js": 'const steps = [require("../lib/fmt.js")];\nsteps.forEach((s) => s.default({}));\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [p for p in scan.problems if p.file == "frontend/app/use.js"] == []
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        "exports = module.exports = {};\nexports.send = send;",
+        'Object.defineProperty(exports, "__esModule", { value: true });\nexports.send = send;',
+        'if (typeof module !== "undefined") module.exports.send = send;',
+        "exports.__esModule = true;\nexports.send = send;",
+        "module.exports = { a: 1 };\nmodule.exports.send = send;",
+        "exports.send = void 0;\nexports.send = send;",
+        "exports.other = exports.send = void 0;\nexports.send = send;\nexports.other = 1;",
+    ],
+)
+def test_a_file_that_only_writes_its_exports_is_quiet(scan_tree: Callable[..., Scan], api: str) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="send", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": f"function send(url) {{ return fetch(url); }}\n{api}\n", "app/use.js": "\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert scan.problems == []
+
+
+# A client module's own export of the client: what takes it is followed, as for `export { send }`.
+_OWN_EXPORTS = {
+    "exports": "exports.send = send;",
+    "module-exports": "module.exports.send = send;",
+    "element": 'exports["send"] = send;',
+}
+
+
+@pytest.mark.parametrize("define", _OWN_EXPORTS)
+@pytest.mark.parametrize(
+    "export",
+    ["send", "default"],
+)
+def test_a_client_modules_own_export_of_the_client_is_no_diagnostic(
+    scan_tree: Callable[..., Scan], define: str, export: str
+) -> None:
+    written = _OWN_EXPORTS[define].replace('["send"]', f'["{export}"]').replace(".send", f".{export}")
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export=export, url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": f"function send(url) {{ return fetch(url); }}\n{written}\n",
+        "app/use.js": f'const m = require("../lib/api.js");\nm.{export}("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [(c["file"], c["line"]) for c in scan.calls] == [("frontend/app/use.js", 2)]
+    assert scan.problems == []
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        "exports.send = send;\nexports.send = (u) => u;",
+        "exports.send = send;\nmodule.exports = { other: 1 };",
+        "const held = {};\nheld.send = send;",
+        "exports.send = window.x ? send : null;",
+        "window.api = exports.send = send;",
+        "const g = exports.send = send;",
+        "go(exports.send = send);",
+        '(exports.send = send)("/api/x");',
+        "exports.send = send;\nwindow.API = exports;",
+        "exports.send = send;\nfor (const f of Object.values(exports)) f();",
+        "var api = exports = module.exports = {};\nexports.send = send;\nwindow.API = api;",
+        "window.API = module.exports = exports;\nexports.send = send;",
+        "const api = module.exports = {};\nmodule.exports.send = send;",
+        "reg(module.exports = exports);\nexports.send = send;",
+        "exports.send = send;\nwindow.go = exports.send;",
+        "exports.send = send;\nwindow.API = this;",
+        "exports.send = send;\nexports.other = () => exports.send('/api/y');",
+        "window.x && (exports.send = send);",
+        'module.exports = require("./core.js");\nmodule.exports.send = send;',
+        "const o = {};\nmodule.exports = o;\nmodule.exports.send = send;\nwindow.API = o;",
+        "module.exports = window.API = {};\nmodule.exports.send = send;",
+        "function app() {}\nexports = module.exports = app;\nexports.send = send;\nwindow.API = app;",
+        'const api = Object.defineProperty(exports, "__esModule", { value: true });\nexports.send = send;\nwindow.API = api;',
+    ],
+)
+def test_a_client_handed_on_where_it_is_not_the_export_is_reported(scan_tree: Callable[..., Scan], api: str) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="send", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": f"function send(url) {{ return fetch(url); }}\n{api}\n", "app/use.js": "\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert {p.file for p in scan.problems} == {"frontend/lib/api.js"}
 
 
 _PLAIN_CLIENT = "export function requestJson(url: string, init: any = {}) { return fetch(url, init); }\n"

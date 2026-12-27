@@ -38,6 +38,7 @@ from stack_intel.code_words import (
     LenientWords,
     ModuleBindings,
     bound_by_module,
+    named_owner,
     open_module,
     union,
 )
@@ -182,6 +183,8 @@ _AGENT_FOLDER = re.compile(r"\A\$\{(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\}(?=/|\
 _PLUGIN_PARTS = ("commands", "skills", "agents", "hooks")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
+MAY_BE_GENERATED = "so it may be generated"
+NO_FIRST_DIRECTORY = "its first directory is not in the repository"
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
 _IMPORTED = "an import in its sentence names it, relative to the importing module rather than the doc"
 _QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
@@ -1252,7 +1255,11 @@ class PathResolver:
         if doubt is not None and not self._belongs_here(draft, token):
             draft.pending = ()
             draft.set("not_checked", doubt, checked=False)
-        elif span is not None and removal_cue(span.sentence, span.text) and self._removed_here(draft, token):
+        elif (
+            span is not None
+            and (span.removal_listed or removal_cue(span.sentence, span.text))
+            and self._removed_here(draft, token)
+        ):
             draft.pending = ()
             draft.set("not_checked", _SAID_REMOVED, checked=False)
 
@@ -1304,7 +1311,7 @@ class PathResolver:
         if form != "span" and (unread := self._home_unread(form, rest, value)) is not None:
             if unread == "none":
                 return None
-            return draft.set("skipped", "its first directory is not in the repository", checked=False)
+            return draft.set("skipped", NO_FIRST_DIRECTORY, checked=False)
         if is_placeholder_path(rest):
             return draft.set("skipped", "placeholder", checked=False)
         if ".." in rest.split("/"):
@@ -1623,7 +1630,7 @@ class PathResolver:
                     )
             cls = "cd-rel"
         if cls == "unknown":
-            return draft.set("skipped", "its first directory is not in the repository", checked=False)
+            return draft.set("skipped", NO_FIRST_DIRECTORY, checked=False)
         if cwd is None and cls != "shell-rel" and (skill := self.ctx.config.skill_dir(doc)) is not None:
             bases = list(dict.fromkeys([skill, *bases]))
         # `*.py|pyi` may mean `*.py` or `*.pyi`, or alternatives of any other extent; in a fence a `|` may
@@ -1872,7 +1879,7 @@ class PathResolver:
             self._parents[head] = ("", *dict.fromkeys(posixpath.dirname(d) for d in named if "/" in d))
         if (found := self._ignores.first_ignored(self._parents[head], shortened)) is not None:
             where, rule = found
-            return f"{rule.source} ignores {where} ({rule.pattern}, line {rule.line}), so it may be generated"
+            return f"{rule.source} ignores {where} ({rule.pattern}, line {rule.line}), {MAY_BE_GENERATED}"
         return None
 
     def _anchored(self, bases: Sequence[str], path: str) -> list[str]:
@@ -2890,9 +2897,11 @@ class SymbolResolver:
         sites: SiteReader = _no_site,
         untracked_words: UntrackedWordsReader = lambda: MappingProxyType({}),
         once_defined: Callable[[str], bool] = lambda _name: False,
+        member_file: Callable[[str, str], str | None] = lambda _owner, _member: None,
     ) -> None:
         self.ctx = ctx
         self.once_defined = once_defined
+        self.member_file = member_file
         self.untracked_words = untracked_words
         self._with_untracked: SymbolResolver | None = None
         self.words = words
@@ -2959,6 +2968,13 @@ class SymbolResolver:
                 remotes=self.remotes,
                 sites=self.sites,
                 once_defined=self.once_defined,
+                member_file=lambda owner, member: (
+                    self.member_file(owner, member)
+                    or next(
+                        (rel for rel, got in untracked.items() if named_owner(rel) == owner and member in got.words),
+                        None,
+                    )
+                ),
             )
         seen = self._with_untracked._symbol(doc, mention, line, context, lead, trail, span)
         if seen.status in BROKEN_STATUSES:
@@ -3401,6 +3417,8 @@ class SymbolResolver:
                 f"{module} may bind it at run time (a module __getattr__, or a star import that cannot be followed)",
             )
         if members := self._members(mention):
+            if is_dunder(parts[-1]) and not any((m.container or "").split(".")[-1] == parts[-2] for m in members):
+                return draft.set("unresolved", "a dunder, which a value before it gives no one class", checked=False)
             if len(members) == 1:
                 draft.defined_in = (members[0].location,)
             where = members[0].location if len(members) == 1 else f"{len(members)} places"
@@ -3419,6 +3437,14 @@ class SymbolResolver:
             return draft.set("unresolved", "a class of Python's standard library or of the browser", checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
+        if (
+            len(parts) > 1
+            and not mention.jsx
+            and not (self._other_language_head(parts) or self._other_language_head(parts[-2:]))
+            and (rel := self.member_file(parts[-2], parts[-1]))
+        ):
+            why = f"{rel} spells {parts[-1]}, in a language whose definitions are not read"
+            return draft.set("unresolved", why, checked=False)
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.
@@ -4798,7 +4824,7 @@ class CommandResolver:
             for cwd, _ in tried
             if not (first := _repo_dir(posixpath.join(cwd, lead, rest[0]))).startswith("..")
         ):
-            return settled.set("skipped", "its first directory is not in the repository", checked=False)
+            return settled.set("skipped", NO_FIRST_DIRECTORY, checked=False)
         by_cwd: dict[str, list[str]] = {}
         for cwd, target in tried:
             by_cwd.setdefault(cwd, []).append(target)

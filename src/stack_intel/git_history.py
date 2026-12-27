@@ -2133,6 +2133,17 @@ def tree_files(
     return files
 
 
+def tree_links(repo_root: Path, rev: str) -> list[str] | None:
+    """The symbolic links ``rev`` holds, those with a path ``safe_path`` rejects left out. None when git
+    cannot list them.
+    """
+    code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", rev)
+    if code != 0:
+        return None
+    entries = (entry.partition("\t") for entry in _split_paths(out))
+    return [path for meta, _, path in entries if meta.startswith("120000 ") and safe_path(path)]
+
+
 def files_holding(
     repo_root: Path, rev: str | None, needles: Sequence[str], *, budget: Budget | None = None
 ) -> set[str] | None:

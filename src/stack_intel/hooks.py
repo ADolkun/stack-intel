@@ -11,7 +11,9 @@ standard input and prints nothing, or one JSON object the harness reads:
 - ``post-edit`` (PostToolUse on Write and Edit) reports, as
   ``additionalContext``, the doc references the edited file broke since the
   session started, each once per session. Claude Code reads it inside
-  ``hookSpecificOutput``, Copilot CLI at the top level.
+  ``hookSpecificOutput``, Copilot CLI at the top level. After an edit of a
+  file a frontend call is read from, it starts the frontend's reader, where the
+  last reading took more than half of what Stop has.
 - ``stop`` (Stop) checks what the session changed since it started, committed
   or not, made by any tool. A ``broken`` reference sends the turn back
   (``decision: block``), once for each; anything less certain says nothing. A
@@ -51,7 +53,8 @@ child process, in a process group of its own; at ``GIVE_UP_S``, or on SIGTERM,
 SIGHUP or SIGINT, the parent sends that group SIGTERM, then SIGKILL, and exits 0
 itself, so the shell that runs it has no killed process to report. A parent that
 is killed takes the group with it (``_watch``). The TypeScript helper runs in a session of its
-own and ends with the child (``ts_bridge.PARENT_PID_ENV``).
+own and ends with the child (``ts_bridge.PARENT_PID_ENV``). The one process that outlives a run is the
+frontend's reader (``read_ahead``).
 
 Session state lives in ``<cache dir>/hooks/<session_id>/``: one start per work
 tree, the objects, and ``events.jsonl``, appended one line per write so
@@ -85,6 +88,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel.process_group import KILL_S, end_group
+from stack_intel.reading_turns import nobody_asked
 
 if TYPE_CHECKING:
     from stack_intel.config import Config
@@ -98,6 +102,8 @@ DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
 # Wall-clock seconds after which a run gives up, under the `timeout` the
 # documented settings give each hook.
 GIVE_UP_S = {"session-start": 2.0, "post-edit": 5.0, "stop": 8.0, "route-context": 2.0}
+# However long a reading takes, Stop waits for one of the same changes no more often than this.
+STOP_CUTS = 4
 GRACE_S = 0.5
 
 POST_EDIT_FINDINGS = 5
@@ -184,11 +190,15 @@ def _note(value: Mapping[str, object]) -> None:
         os.write(_notes, (json.dumps(value, ensure_ascii=True) + "\n").encode("ascii"))
 
 
-def _if_cut(session: Session, config: Config, event: str, start: Start | None, *, copilot: bool = False) -> None:
+def _if_cut(
+    session: Session, config: Config, event: str, start: Start | None, *, copilot: bool = False, calls: bool = False
+) -> None:
     """Have the check said unfinished if this run ends without a reply, unless the session was told once
-    already. The text is built only then: its launcher costs imports every edit would pay.
+    already, or with ``calls``, was not yet told that calls went uncompared. The text is built only then:
+    its launcher costs imports every edit would pay.
     """
-    if start is not None and not session.events("unfinished_told", every_tree=True):
+    told = "calls_unchecked_told" if calls else "unfinished_told"
+    if start is not None and not session.events(told, every_tree=True):
         launcher = config.agents.launcher if config.agents is not None else None
         _note(
             {
@@ -196,6 +206,7 @@ def _if_cut(session: Session, config: Config, event: str, start: Start | None, *
                 "tree": session.tree,
                 "event": event,
                 "copilot": copilot,
+                "calls": calls,
                 "since": start.head,
                 "launcher": launcher,
             }
@@ -216,6 +227,10 @@ def _unfinished_reply(note: Mapping[str, Any]) -> dict[str, Any]:
         "the list can hold what was broken before. "
         "This is said once: later checks can end the same way."
     )
+    if note.get("calls"):
+        # Against the session's start: what it committed differs from HEAD no more.
+        against = f" --base {since[:12]}" if since is not None else ""
+        text += f" The frontend calls were not compared with the routes either: run `{run} route-check{against}`."
     if not post_edit:
         return {"decision": "block", "reason": text}
     if note["copilot"]:
@@ -239,6 +254,8 @@ def _say_unfinished(notes: int) -> None:
         return
     try:
         _append_event(Path(cut["folder"]), cut["tree"], "unfinished_told", value=True)
+        if cut.get("calls"):
+            _append_event(Path(cut["folder"]), cut["tree"], "calls_unchecked_told", value=True)
     except OSError:
         # Unrecorded, the note would send every Stop back, without end.
         return
@@ -253,7 +270,10 @@ def _keep_if_cut(session: Session, reason: str | None, records: Sequence[tuple[s
         return
     session.folder.mkdir(parents=True, exist_ok=True)
     path = session.folder / f"kept-{session.tree}.json"
-    path.write_text(json.dumps({"tree": session.tree, "reason": reason, "records": records}), encoding="utf-8")
+    # Replaced whole: a second write must not leave half a reply where the first one's path leads.
+    written = path.with_suffix(f".{os.getpid()}")
+    written.write_text(json.dumps({"tree": session.tree, "reason": reason, "records": records}), encoding="utf-8")
+    written.replace(path)
     _note({"kept": str(path)})
 
 
@@ -421,6 +441,7 @@ def _uninterrupted() -> Generator[None]:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 
+@nobody_asked()
 def respond(
     event: str,
     payload: dict[str, Any],
@@ -447,6 +468,7 @@ def respond(
     if session is not None:
         if event == "session-start":
             session.start(config, payload.get("source"))
+            _read_ahead(config, session.root)
         elif event == "post-edit":
             out = post_edit(payload, config, session)
         elif event == "stop":
@@ -701,7 +723,11 @@ def view(session: Session) -> Generator[None]:
     try:
         index = scratch / "index"
         with suppress(FileNotFoundError):
+            # No newer than the original, or git trusts the stat of a file changed in the second it was staged.
+            # Read before the copy: too old only makes git read more.
+            staged = session.repo.index.stat().st_mtime_ns
             shutil.copyfile(session.repo.index, index)
+            os.utime(index, ns=(staged, staged))
         env = {
             "GIT_INDEX_FILE": str(index),
             "GIT_OBJECT_DIRECTORY": str(objects),
@@ -761,20 +787,24 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
     ones past that, and the other files, which a comparison sees by name only.
     """
     from stack_intel.definition_files import is_definition_file
-    from stack_intel.doc_impact import Relevance
+    from stack_intel.doc_impact import Relevance, may_be_read, read_through
 
     relevance = Relevance(config)
+    paths = sorted(paths)
+    linked, unlisted = read_through(root, config, relevance, paths)
+    # Unlisted, any of them may be one a doc is read from: kept, so that a later check still compares it.
+    read = set(linked) if unlisted is None else set(filter(may_be_read, paths))
     staged: list[str] = []
     past: set[str] = set()
     other: set[str] = set()
     count = size = 0
-    for path in sorted(paths):
+    for path in paths:
         try:
             st = (root / path).lstat()
         except OSError:
             staged.append(path)
             continue
-        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path)):
+        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path) or path in read):
             other.add(path)
         elif count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
             past.add(path)
@@ -1024,7 +1054,7 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, comman
 
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
     from stack_intel.definition_files import is_definition_file
-    from stack_intel.doc_impact import Relevance
+    from stack_intel.doc_impact import Relevance, may_be_read, read_through
     from stack_intel.terminal import printable
 
     tool_input = payload.get("tool_input")
@@ -1043,8 +1073,16 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     rel = _relative(session.root, Path(str(payload.get("cwd"))), file_path)
     if rel is None:
         return None
+    # Before what follows: a call may be read through a file that is neither code nor a doc.
+    _read_after_edit(config, session.root, rel)
     relevance = Relevance(config)
-    if not (relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)):
+    # An edit through a link changes the file it points at.
+    written = {rel, _relative(session.root, session.root, os.path.realpath(session.root / rel)) or rel}
+    checked = relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)
+    if not checked:
+        read, unlisted = read_through(session.root, config, relevance, written)
+        checked = not written.isdisjoint(read) or (unlisted is not None and any(map(may_be_read, written)))
+    if not checked:
         if session.read_start() is None:
             session.never_started()
             session.record_start(config, replace=False)
@@ -1057,7 +1095,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         return None
     with view(session):
         changes = session_changes(session, config, start)
-        edited = [change for change in changes if rel in change.paths]
+        edited = [change for change in changes if written.intersection(change.paths)]
         if not edited:
             return None
         report = _analyze(session.root, config, start, edited)
@@ -1091,6 +1129,28 @@ def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
     return rel.as_posix() if rel.parts and ".git" not in rel.parts[:1] else None
 
 
+def _read_ahead(config: Config, root: Path) -> None:
+    """Have both sides read before the first comparison, where calls are compared with routes."""
+    from stack_intel import read_ahead, route_judgement
+
+    if route_judgement.compares(config):
+        read_ahead.start(root, backend=True)
+
+
+def _read_after_edit(config: Config, root: Path, rel: str) -> None:
+    """Have the state an edit left read before the Stop that compares it."""
+    # `hook_calls` would load the comparison, which an edit does not run.
+    from stack_intel import read_ahead, route_judgement
+
+    # Only where Stop could not make the reading beside the rest of its work: elsewhere it costs nothing to wait.
+    if (
+        route_judgement.compares(config)
+        and route_judgement.call_read_from(config, rel)
+        and read_ahead.took(root) > GIVE_UP_S["stop"] / 2
+    ):
+        read_ahead.start(root, backend=False)
+
+
 def stop(config: Config, session: Session) -> dict[str, Any] | None:
     session.never_started()
     if session.events("unchecked", every_tree=True) and not session.events("unchecked_told", every_tree=True):
@@ -1109,17 +1169,31 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         # The same changes as the last Stop that finished.
         if done and done[-1] == digest:
             return None
-        from stack_intel import doc_impact, hook_calls
+        from stack_intel import doc_impact, hook_calls, read_ahead
 
+        compared = hook_calls.applies(config, changes)
+        if compared:
+            _if_cut(session, config, "stop", session.read_start(), calls=True)
+        # Beside the docs check, and on after a cut: a frontend that changed takes longest to read.
+        reading = None
+        if compared and hook_calls.reads_frontend(config, changes):
+            reading = read_ahead.start(session.root, backend=False, awaited=True)
         head = doc_impact.RuntimeHead(session.root, None)
         report = _analyze(session.root, config, start, changes, head) if changes else None
         docs, records = _docs_block(config, session, start, report)
         found = hook_calls.Found()
-        if hook_calls.applies(config, changes):
+        if compared:
             unfinished = hook_calls.Found(unchecked="the comparison did not finish")
             calls, unsaid = _calls_block(config, session, start, unfinished)
-            # The digest too: the next Stop of the same changes would only wait out the limit again.
-            _keep_if_cut(session, _joined(docs, calls), [("stop_digest", digest), *records, *unsaid])
+            # The first cut leaves a reading behind for the next Stop to find. After a second of the same
+            # changes, the next would only wait out the limit again, unless the reading was still to come.
+            cuts = session.events("stop_cut").count(digest)
+            said_cut = _joined(docs, calls)
+            last = cuts >= STOP_CUTS - 1 or (cuts > 0 and reading is None)
+            done_at_cut = "stop_digest" if last else "stop_cut"
+            _keep_if_cut(session, said_cut, [(done_at_cut, digest), *records, *unsaid])
+            if reading is not None and reading.wait() == 0 and cuts > 0:
+                _keep_if_cut(session, said_cut, [("stop_digest", digest), *records, *unsaid])
             with _scratch(session):
                 found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)

@@ -945,14 +945,22 @@ def captured_then_cloned_check(repo: Path, tmp_path: Path) -> None:
     assert route_verdicts(clean)["GET /api/items"][0] == "ok"
 
 
-@pytest.mark.parametrize("command", ["doc-check", "route-check"])
+@pytest.mark.parametrize(("command", "at"), [("doc-check", "."), ("route-check", "."), ("route-check", "apps/one")])
 def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
     repo: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     typescript_toolchain: ts_bridge.Toolchain,
     command: str,
+    at: str,
 ) -> None:
+    top = repo
+    if at != ".":
+        repo = top / at
+        repo.mkdir(parents=True)
+        for name in (".gitignore", ".stack-intel", "backend", "docs"):
+            (top / name).rename(repo / name)
+        test_verify.git(top, "add", "-A")
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
     # A template directory of hooks alone, which a clone takes no `info/` from.
     (tmp_path / "template" / "hooks").mkdir(parents=True)
@@ -966,7 +974,7 @@ def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
     test_verify.git(repo, "commit", "-q", "-m", "routes")
     if command == "route-check":
         origin = tmp_path / "origin.git"
-        test_verify.git(repo, "clone", "-q", "--bare", str(repo), str(origin))
+        test_verify.git(repo, "clone", "-q", "--bare", str(top), str(origin))
         test_verify.git(repo, "remote", "add", "origin", str(origin))
         test_verify.git(repo, "fetch", "-q", "origin")
         write(repo, "web/api.ts", 'export const items = () => fetch("/api/gone");\n')
@@ -979,6 +987,37 @@ def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
     # The copy is cleaned each time, which must not reach through the link.
     assert run_cli(command, "--repo-root", str(repo), "--pushed")[0] == code
     assert (repo / "backend/.venv/pyvenv.cfg").is_file()
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("link", "target", "environment"),
+    [("backend/.venv", "../.venv", ".venv"), ("backend/envs", "../local/envs", "local/envs/api")],
+    ids=["to-it", "above-it"],
+)
+def test_a_tracked_link_to_the_capture_environment_leaves_the_base_read(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typescript_toolchain: ts_bridge.Toolchain,
+    link: str,
+    target: str,
+    environment: str,
+) -> None:
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    (repo / environment).parent.mkdir(parents=True, exist_ok=True)
+    (repo / "backend" / ".venv").rename(repo / environment)
+    (repo / link).symlink_to(target, target_is_directory=True)
+    python = ".venv/bin/python" if link.endswith(".venv") else "envs/api/bin/python"
+    frontend = '[frontend]\nroot = "web"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\nurl_arg = 0\n'
+    write(repo, ".gitignore", ".venv/\nlocal/\n")
+    write(repo, ".stack-intel/config.toml", CONFIG.replace(".venv/bin/python", python) + frontend)
+    write(repo, "web/api.ts", 'export const items = () => fetch("/api/items");\n')
+    test_verify.git(repo, "add", "-A")
+    capture_and_commit(repo)
+    test_verify.git(repo, "commit", "-q", "-m", "routes")
+    write(repo, "web/api.ts", 'export const items = () => fetch("/api/gone");\n')
+    code, out, err = run_cli("route-check", "--repo-root", str(repo), "--base", "HEAD")
+    assert code == 1, out + err
 
 
 def test_a_file_whose_name_starts_with_a_quote_is_hashed_as_itself(repo: Path) -> None:

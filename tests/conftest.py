@@ -18,7 +18,7 @@ import pytest
 import scaling_check
 import shards
 
-from stack_intel import code_paths, fact_store, git_history, provision, ts_bridge
+from stack_intel import code_paths, fact_store, git_history, provision, read_ahead, ts_bridge
 
 REQUIRE_TOOLCHAIN_ENV = "STACK_INTEL_REQUIRE_TOOLCHAIN"
 
@@ -96,10 +96,24 @@ def no_automatic_setup(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No hook leaves a process behind; the tests of the reader start it themselves."""
+    monkeypatch.setattr(read_ahead, "start", lambda *_, **__: None)
+
+
+@pytest.fixture(autouse=True)
 def history_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """The docs check keeps what git history answered in the user's cache; a test must not read or write it."""
     cache = tmp_path_factory.mktemp("history-cache")
     monkeypatch.setattr(git_history, "history_cache_dir", lambda root: cache)
+
+
+@pytest.fixture(autouse=True)
+def hint_search_not_cut_by_a_slow_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search that words a fix stops after two real seconds, and a test's hint must not depend on them."""
+    from stack_intel import doc_fixes
+
+    monkeypatch.setattr(doc_fixes, "_HINT_SECONDS", 60.0)
 
 
 @pytest.fixture(autouse=True)
@@ -215,6 +229,25 @@ def typescript_toolchain() -> ts_bridge.Toolchain:
         )
         unavailable(f"TypeScript toolchain unavailable: {detail}")
     return toolchain
+
+
+@pytest.fixture(scope="session")
+def installed_typescript() -> ts_bridge.Toolchain:
+    """The install ``stack-intel setup`` made, even where ``STACK_INTEL_TYPESCRIPT_DIR`` names another."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
+        toolchain = ts_bridge.find_toolchain(Path(__file__).resolve().parent.parent)
+    if not (toolchain.available and toolchain.pinned):
+        why = toolchain.problem.message if toolchain.problem else "`stack-intel setup` has not installed it"
+        unavailable(f"the pinned TypeScript toolchain is unavailable: {why}")
+    return toolchain
+
+
+@pytest.fixture
+def kept_toolchain(installed_typescript: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch) -> ts_bridge.Toolchain:
+    """For a test of the kept scan: only what the installed TypeScript reads is kept."""
+    monkeypatch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
+    return installed_typescript
 
 
 @pytest.fixture(scope="module")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, route_check, route_map, ts_bridge
+from stack_intel import cli, git_history, route_check, route_map, ts_bridge
 
 CONFIG = """\
 [backend]
@@ -550,7 +551,7 @@ def test_without_a_client_entry_it_is_off_in_one_line(repo: Path, capsys: pytest
 def test_a_change_that_cannot_matter_is_not_analyzed(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(route_check, "_routes_at", pytest.fail)
+    monkeypatch.setattr(route_check, "_base_of", pytest.fail)
     _put(repo, "README.md", "words\n")
     code, out = _check(repo, capsys)
     assert code == 0
@@ -915,32 +916,37 @@ def test_a_side_that_cannot_be_analyzed_is_not_passed(
     assert ("could not run" if cannot == "app" else "not checked") in capsys.readouterr().err
 
 
-def _scans(monkeypatch: pytest.MonkeyPatch) -> list[set[str] | None]:
-    """The files each frontend scan from here on is restricted to."""
-    seen: list[set[str] | None] = []
+def _scans(monkeypatch: pytest.MonkeyPatch) -> list[tuple[bool, str]]:
+    """Each frontend scan from here on: whether of the work tree, and whether the helper ran for it."""
+    seen: list[tuple[bool, str]] = []
     real = route_map.scan_frontend
 
-    def spy(*args: Any, **kwargs: Any) -> Any:
-        only = kwargs.get("only")
-        seen.append(None if only is None else set(only))
-        return real(*args, **kwargs)
+    def spy(root: Path, *args: Any, **kwargs: Any) -> Any:
+        scan = real(root, *args, **kwargs)
+        work_tree = not root.name.startswith("stack-intel-base-")
+        # A kept scan carries no timings.
+        assert isinstance(scan, route_map.FrontendScan)
+        seen.append((work_tree, "read" if scan.timings_ms else "kept"))
+        return scan
 
     monkeypatch.setattr(route_map, "scan_frontend", spy)
     return seen
 
 
-def test_the_base_is_scanned_only_where_the_judgement_reads(
+@pytest.mark.usefixtures("kept_toolchain")
+def test_a_backend_change_reads_the_frontend_once(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _put(repo, "frontend/src/plain.ts", "export const plain = 1;\n")
-    _commit(repo, "a file without a call")
     _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
     scans = _scans(monkeypatch)
     assert _calls(repo, capsys) == (1, [LOST_READ])
-    assert scans == [None, {API_FILE}]
+    assert scans == [(True, "read")]
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [(True, "read"), (True, "kept")]
 
 
-def test_a_value_changed_in_another_file_scans_the_whole_base(
+@pytest.mark.usefixtures("kept_toolchain")
+def test_the_base_takes_the_reading_made_before_a_frontend_edit(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(repo, "frontend/src/base.ts", 'export const BASE = "/api/items";\n')
@@ -948,10 +954,147 @@ def test_a_value_changed_in_another_file_scans_the_whole_base(
         repo, "frontend/src/one.ts", 'import { BASE } from "./base";\n\nexport const one = () => fetch(`${BASE}/1`);\n'
     )
     _commit(repo, "a constant another file reads")
-    _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
+    _edit(repo, ITEMS_FILE, "return 1", "return 2")
     scans = _scans(monkeypatch)
+    assert _calls(repo, capsys) == (0, [])
+    _edit(repo, "frontend/src/base.ts", "/api/items", "/api/item")
     assert _calls(repo, capsys) == (1, [("new", "GET", "/api/item/1")])
-    assert scans == [None, None]
+    assert scans == [(True, "read"), (True, "read"), (False, "kept")]
+
+
+def _one(imports: str, url: str) -> str:
+    return f"{imports}\n\nexport const one = () => fetch({url});\n"
+
+
+FROM_GENERATED = 'import { ITEM } from "./generated";'
+ITEM_URL = 'export const ITEM = "/api/items/1";\n'
+
+
+@pytest.mark.parametrize("edits_the_frontend", [False, True], ids=["backend-only", "with-a-frontend-edit"])
+@pytest.mark.parametrize(
+    ("generated", "one", "expected"),
+    [
+        pytest.param(ITEM_URL, _one(FROM_GENERATED, "ITEM"), "unproven", id="the-path-is-generated"),
+        pytest.param(
+            'export const BASE = "/api/items";\n',
+            _one('import { BASE } from "./generated";', "`${BASE}/1`"),
+            "unproven",
+            id="the-prefix-is-generated",
+        ),
+        pytest.param(
+            'export { ITEM } from "./paths";\n',
+            _one(FROM_GENERATED, "ITEM"),
+            "lost",
+            id="passed-on-from-a-tracked-file",
+        ),
+        pytest.param(
+            'export type Paths = "/api/items/1";\n',
+            _one('import { ITEM } from "./paths";\nimport type { Paths } from "./generated";', "ITEM as Paths"),
+            "lost",
+            id="types-of-the-same-paths-beside-it",
+        ),
+    ],
+)
+def test_a_call_through_a_file_git_does_not_show_is_lost_only_when_the_path_is_tracked(
+    repo: Path, capsys: pytest.CaptureFixture[str], generated: str, one: str, expected: str, edits_the_frontend: bool
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/paths.ts", ITEM_URL)
+    _put(repo, "frontend/src/one.ts", one)
+    _put(repo, "frontend/src/generated.ts", generated)
+    _commit(repo, "a call through a generated module")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    if edits_the_frontend:
+        _put(repo, "frontend/src/other.ts", "export const other = 1;\n")
+    _, out = _check(repo, capsys, "--json")
+    found = {(call["file"], call["cls"]) for call in json.loads(out)["calls"]}
+    # A base read for itself lacks the ignored module, so what only passes through it is not read there.
+    if edits_the_frontend and "./generated" in one and "export {" in generated:
+        expected = "unproven"
+
+    assert ("frontend/src/one.ts", expected) in found
+
+
+def test_an_ignored_file_without_the_path_costs_no_second_reading(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "frontend/.gitignore", "env.d.ts\n")
+    _put(repo, "frontend/src/env.d.ts", "declare const BUILD: string;\n")
+    _commit(repo, "an ignored declaration")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    scans = _scans(monkeypatch)
+
+    assert _calls(repo, capsys) == (1, [LOST_READ])
+    assert scans == [(True, "read")]
+
+
+@pytest.mark.parametrize(
+    ("generated", "one"),
+    [
+        pytest.param(
+            'export const RES = "items";\n',
+            _one('import { RES } from "./generated";', "`/api/${RES}/1`"),
+            id="a-name",
+        ),
+        pytest.param(
+            'export const M = "get";\n',
+            _one('import { M } from "./generated";', '"/api/items/1", { method: M }'),
+            id="the-method",
+        ),
+    ],
+)
+def test_a_part_of_a_call_that_is_generated_is_not_proven_lost(
+    repo: Path, capsys: pytest.CaptureFixture[str], generated: str, one: str
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", one)
+    _put(repo, "frontend/src/generated.ts", generated)
+    _commit(repo, "a part of a call is generated")
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+    _, out = _check(repo, capsys, "--json")
+
+    assert ("frontend/src/one.ts", "unproven") in {(call["file"], call["cls"]) for call in json.loads(out)["calls"]}
+
+
+def test_a_client_generated_between_two_renames_is_not_silent(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", _one(FROM_GENERATED, "ITEM"))
+    _put(repo, "frontend/src/generated.ts", ITEM_URL)
+    _commit(repo, "a generated client")
+    _put(repo, "frontend/src/generated.ts", 'export const ITEM = "/api/thing/1";\n')
+    _edit(repo, ITEMS_FILE, READ_ROUTE, MOVED_ROUTE)
+
+    assert ("unproven", "GET", "/api/thing/1") in _calls(repo, capsys)[1]
+
+
+def test_an_ignored_client_s_call_that_gained_its_route_is_not_said(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(repo, "frontend/.gitignore", "generated.ts\n")
+    _put(repo, "frontend/src/one.ts", _one(FROM_GENERATED, "ITEM"))
+    _put(repo, "frontend/src/generated.ts", 'export const ITEM = "/api/files/latest";\n')
+    _commit(repo, "a generated client ahead of its route")
+    _put(
+        repo,
+        ITEMS_FILE,
+        f'{ITEMS}\n\n@router.get("/files/{{name}}")\ndef read_file(name: str):\n    return name\n',
+    )
+
+    assert _calls(repo, capsys) == (0, [])
+
+
+@pytest.mark.os_dependent
+def test_a_repointed_link_is_a_frontend_change(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "frontend/src/v1/paths.ts", ITEM_URL)
+    _put(repo, "frontend/src/v2/paths.ts", 'export const ITEM = "/api/item";\n')
+    link = repo / "frontend" / "src" / "paths"
+    link.symlink_to("v1", target_is_directory=True)
+    _put(repo, "frontend/src/one.ts", _one('import { ITEM } from "./paths/paths";', "ITEM"))
+    _commit(repo, "a call through a linked directory")
+    link.unlink()
+    link.symlink_to("v2", target_is_directory=True)
+
+    assert _calls(repo, capsys) == (1, [("new", "GET", "/api/item")])
 
 
 BARREL = {
@@ -1008,3 +1151,381 @@ def test_a_call_the_base_had_without_a_route_is_never_new(
     if added is not None:
         _put(repo, "frontend/src/two.ts", added)
     assert _calls(repo, capsys) == (0, [])
+
+
+SUFFIXES = '{"compilerOptions": {"moduleSuffixes": [".native", ""]}}\n'
+
+
+@pytest.mark.parametrize(
+    ("extended", "above"),
+    [
+        ("../../../config/tsconfig.base.json", {"config/tsconfig.base.json": SUFFIXES}),
+        ("shared-config/base.json", {"node_modules/shared-config/base.json": SUFFIXES, ".gitignore": "node_modules\n"}),
+    ],
+    ids=["a-file", "an-installed-package"],
+)
+def test_the_base_of_a_subfolder_project_reads_the_config_it_extends(
+    repo: Path, capsys: pytest.CaptureFixture[str], extended: str, above: dict[str, str]
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    for rel, text in above.items():
+        _put(repo, rel, text)
+    _put(project, "frontend/tsconfig.json", json.dumps({"extends": extended}))
+    _put(project, "frontend/src/client.native.ts", 'export const TARGET = "/api/gone";\n')
+    _put(project, "frontend/src/client.ts", 'export const TARGET = "/api/items";\n')
+    _put(
+        project,
+        "frontend/src/gone.ts",
+        'import { TARGET } from "./client";\n\nexport const gone = () => fetch(TARGET, { method: "POST" });\n',
+    )
+    _commit(repo, "moved under apps/one")
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    code, out = _check(project, capsys)
+    assert code == 0, out
+    assert "none lost" in out
+
+
+def _target_call(project: Path, imported: str) -> None:
+    _put(project, "frontend/src/client.native.ts", 'export const TARGET = "/api/gone";\n')
+    _put(project, "frontend/src/client.ts", 'export const TARGET = "/api/items";\n')
+    _put(
+        project,
+        "frontend/src/gone.ts",
+        f'import {{ TARGET }} from "{imported}";\n\nexport const gone = () => fetch(TARGET, {{ method: "POST" }});\n',
+    )
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("at", "before", "imported", "code"),
+    [
+        (".", SUFFIXES, "./client", 0),
+        ("apps/one/frontend", SUFFIXES, "./client", 0),
+        (".", "{}\n", "./client", 1),
+        (".", SUFFIXES, "@acme/shared", 0),
+        ("apps/one/frontend", SUFFIXES, "@acme/shared", 0),
+    ],
+    ids=[
+        "a-config-linked-at-the-top",
+        "a-config-linked-in-the-project",
+        "a-config-that-moves-a-call",
+        "a-source-linked-at-the-top",
+        "a-source-linked-in-the-project",
+    ],
+)
+def test_the_base_of_a_subfolder_project_reads_a_workspace_package_as_it_was(
+    repo: Path, capsys: pytest.CaptureFixture[str], at: str, before: str, imported: str, code: int
+) -> None:
+    """``packages/shared``, linked as ``@acme/shared`` from the ``node_modules`` of the folder ``at``."""
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    package = repo / "packages" / "shared"
+    _put(package, "base.json", before)
+    _put(package, "index.ts", 'export const TARGET = "/api/gone";\n')
+    _put(repo, ".gitignore", "node_modules\n")
+    scope = repo / at / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / "shared").symlink_to(os.path.relpath(package, scope), target_is_directory=True)
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
+    _target_call(project, imported)
+    _commit(repo, "moved under apps/one")
+    _put(package, "base.json", SUFFIXES)
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    found, out = _check(project, capsys)
+    assert (found, "/api/gone" in out) == (code, bool(code)), out
+
+
+def test_an_unread_file_above_a_subfolder_project_fails_nothing(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _below(repo)
+    _put(repo, "tsconfig.base.json", SUFFIXES)
+    _commit(repo, "moved under apps/one")
+    _put(project, API_FILE, API + 'export const gone = () => fetch("/api/gone", { method: "POST" });\n')
+    held = git_history.blob_contents
+
+    def lacking(root: Path, rev: str, paths: list[str]) -> dict[str, bytes]:
+        return {path: data for path, data in held(root, rev, paths).items() if path != "tsconfig.base.json"}
+
+    monkeypatch.setattr(git_history, "blob_contents", lacking)
+    code, out = _check(project, capsys)
+    assert code == 0, out
+    assert "the base could not be read: 1 of the files around the project could not be read" in out, out
+
+
+def test_the_base_of_a_subfolder_project_takes_no_scan_another_work_tree_kept(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(repo, ".gitignore", "node_modules\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "shared-config/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    other = tmp_path / "other"
+    _git(repo, "worktree", "add", "-q", str(other))
+    _put(repo, "node_modules/shared-config/base.json", SUFFIXES)
+    _put(other, "node_modules/shared-config/base.json", "{}\n")
+    _put(project, API_FILE, API + 'export const extra = () => fetch("/api/never2");\n')
+    assert _check(project, capsys)[0] == 1
+    _edit(other / "apps" / "one", "frontend/src/client.ts", "/api/items", "/api/gone")
+    code, out = _check(other / "apps" / "one", capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+LINKS = {
+    "a-file": ("frontend/config/base.json", "real.json", "frontend/config/real.json", "./config/base.json"),
+    "a-folder": ("frontend/config", "settings", "frontend/settings/base.json", "./config/base.json"),
+}
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(("before", "code"), [(SUFFIXES, 0), ("{}\n", 1)], ids=["as-it-was", "moves-a-call"])
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+@pytest.mark.parametrize("linked", LINKS)
+def test_the_base_reads_a_config_through_a_tracked_link(
+    repo: Path, capsys: pytest.CaptureFixture[str], linked: str, subfolder: bool, before: str, code: int
+) -> None:
+    link, target, real, extended = LINKS[linked]
+    project = _below(repo) if subfolder else repo
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(project, real, before)
+    (project / link).parent.mkdir(parents=True, exist_ok=True)
+    (project / link).symlink_to(target, target_is_directory=linked == "a-folder")
+    _put(project, "frontend/tsconfig.json", json.dumps({"extends": extended}))
+    _target_call(project, "./client")
+    _commit(repo, "a linked config")
+    _put(project, real, SUFFIXES)
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    found, out = _check(project, capsys)
+    assert (found, "/api/gone" in out) == (code, bool(code)), out
+
+
+GONE = 'export const gone = () => fetch("/api/gone", { method: "POST" });\n'
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("linked", ["node_modules", "frontend/e2e/node_modules"])
+def test_a_tracked_link_to_installed_packages_leaves_them_linked(
+    repo: Path, capsys: pytest.CaptureFixture[str], linked: str
+) -> None:
+    _put(repo, "frontend/node_modules/pkg/index.js", "")
+    _put(repo, "frontend/e2e/spec.ts", "export const spec = 1;\n")
+    _put(repo, ".gitignore", "node_modules/\n")
+    link = repo / linked
+    link.symlink_to(os.path.relpath(repo / "frontend" / "node_modules", link.parent), target_is_directory=True)
+    _commit(repo, "a linked install")
+    _put(repo, API_FILE, API + GONE)
+    assert _calls(repo, capsys) == (1, [("new", "POST", "/api/gone")])
+
+
+@pytest.mark.os_dependent
+def test_odd_tracked_links_leave_the_base_read(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    links = {
+        "absolute": str(repo / "frontend"),
+        "outside": "../elsewhere",
+        "dangling": "nowhere",
+        "loop": "loop",
+        "here": ".",
+        "line\nbreak": "frontend",
+    }
+    for name, target in links.items():
+        (repo / name).symlink_to(target)
+    _commit(repo, "odd links")
+    _put(repo, API_FILE, API + GONE)
+    assert _calls(repo, capsys) == (1, [("new", "POST", "/api/gone")])
+
+
+@pytest.mark.os_dependent
+def test_no_package_is_linked_through_a_link_that_leaves_the_copy(tmp_path: Path) -> None:
+    project, copy, outside = tmp_path / "project", tmp_path / "copy", tmp_path / "outside"
+    (project / "web" / "node_modules" / "pkg").mkdir(parents=True)
+    copy.mkdir()
+    outside.mkdir()
+    (copy / "web").symlink_to(outside, target_is_directory=True)
+    route_check.link_packages(project, copy, ["web"])
+    assert list(outside.iterdir()) == []
+
+
+PROJECT = "apps/one/frontend"
+LAYOUTS = {
+    "a-package-s-own-dependency": (
+        {
+            "packages/shared/base.json": '{"extends": "vendor-config/base.json"}',
+            "packages/shared/node_modules/vendor-config/base.json": SUFFIXES,
+        },
+        [(PROJECT, "shared", "packages/shared")],
+    ),
+    "another-workspace-package": (
+        {"packages/shared/base.json": '{"extends": "@acme/root/base.json"}', "packages/root/base.json": SUFFIXES},
+        [(".", "shared", "packages/shared"), ("packages/shared", "root", "packages/root")],
+    ),
+    "a-config-git-ignores": (
+        {"packages/shared/base.json": '{"extends": "./dist/base.json"}', "packages/shared/dist/base.json": SUFFIXES},
+        [(PROJECT, "shared", "packages/shared")],
+    ),
+    "a-config-git-ignores-beside-no-source": (
+        {
+            "packages/shared/base.json": '{"extends": "../gen/dist/base.json"}',
+            "packages/gen/README.md": "Run the build.\n",
+            "packages/gen/dist/base.json": SUFFIXES,
+        },
+        [(PROJECT, "shared", "packages/shared")],
+    ),
+    "a-package-in-the-project": (
+        {
+            "apps/one/packages/shared/base.json": '{"extends": "../../../../config/base.json"}',
+            "config/base.json": SUFFIXES,
+        },
+        [(PROJECT, "shared", "apps/one/packages/shared")],
+    ),
+}
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["inside", "and-outside"])
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_the_base_of_a_subfolder_project_resolves_as_the_work_tree_does(
+    repo: Path, capsys: pytest.CaptureFixture[str], layout: str, elsewhere: bool
+) -> None:
+    files, links = LAYOUTS[layout]
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    for rel, text in files.items():
+        _put(repo, rel, text)
+    for at, name, package in links:
+        scope = repo / at / "node_modules" / "@acme"
+        scope.mkdir(parents=True, exist_ok=True)
+        (scope / name).symlink_to(os.path.relpath(repo / package, scope), target_is_directory=True)
+    _put(repo, ".gitignore", "node_modules\ndist\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
+    _target_call(project, "./client")
+    _put(repo, "apps/two/package.json", "{}\n")
+    _commit(repo, "moved under apps/one")
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    if elsewhere:
+        _put(repo, "apps/two/package.json", '{"private": true}\n')
+    code, out = _check(project, capsys)
+    assert (code, "none lost" in out) == (0, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("at", "package"),
+    [("apps/one/frontend", "packages/shared"), (".", "packages/shared"), ("apps/one/frontend", "apps/one/shared")],
+    ids=["linked-from-the-project", "linked-from-the-top", "a-package-inside-the-project"],
+)
+def test_a_changed_workspace_config_that_moves_a_call_of_a_subfolder_project_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], at: str, package: str
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(repo, f"{package}/base.json", "{}\n")
+    scope = repo / at / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / "shared").symlink_to(os.path.relpath(repo / package, scope), target_is_directory=True)
+    _put(repo, ".gitignore", "node_modules\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    _put(repo, f"{package}/base.json", SUFFIXES)
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.os_dependent
+def test_a_folder_of_leftovers_beside_a_subfolder_project_is_no_crash(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _put(repo, ".gitignore", "dist\n.venv\n")
+    _put(project, "frontend/package.json", "{}\n")
+    _commit(repo, "moved under apps/one")
+    _put(repo, "packages/old/dist/built.js", "")
+    (repo / "packages/old/.venv").symlink_to("../../gone/.venv")
+    _put(project, "frontend/package.json", '{"private": true}\n')
+    _put(project, API_FILE, API + 'export const gone = () => fetch("/api/gone", { method: "POST" });\n')
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+    assert sorted(path.name for path in (repo / "packages" / "old").iterdir()) == [".venv", "dist"]
+
+
+def test_a_config_a_subfolder_project_extends_instead_that_moves_a_call_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(repo, "config/ok.json", '{"compilerOptions": {"moduleSuffixes": [".ok", ""]}}\n')
+    _put(repo, "config/plain.json", "{}\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../config/ok.json"}\n')
+    _target_call(project, "./client")
+    (project / "frontend/src/client.native.ts").rename(project / "frontend/src/client.ok.ts")
+    _put(project, "frontend/src/client.ts", 'export const TARGET = "/api/gone";\n')
+    _put(project, "frontend/src/client.ok.ts", 'export const TARGET = "/api/items";\n')
+    _commit(repo, "moved under apps/one")
+    _put(project, "frontend/tsconfig.json", '{"extends": "../../../config/plain.json"}\n')
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("extended", ["../../config/base.json", "./near.json"], ids=["outside-it", "beside-it"])
+def test_a_config_a_workspace_package_extends_that_moves_a_call_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], extended: str
+) -> None:
+    project = _below(repo)
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    moved = posixpath.normpath(f"packages/shared/{extended}")
+    _put(repo, "packages/shared/base.json", json.dumps({"extends": extended}))
+    _put(repo, moved, "{}\n")
+    scope = repo / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / "shared").symlink_to("../../packages/shared", target_is_directory=True)
+    _put(repo, ".gitignore", "node_modules\n")
+    _put(project, "frontend/tsconfig.json", '{"extends": "@acme/shared/base.json"}\n')
+    _target_call(project, "./client")
+    _commit(repo, "moved under apps/one")
+    _put(repo, moved, SUFFIXES)
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
