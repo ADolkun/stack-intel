@@ -348,13 +348,6 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
     }
 
 
-def deleting_commit(repo_root: Path, path: str) -> str | None:
-    """The newest commit that deleted ``path``, or a file under it, merges left out."""
-    argv = ("--literal-pathspecs", "log", "--diff-filter=D", "-n", "1", "--format=%H", "--", path)
-    code, out = git(repo_root, *argv)
-    return (out.strip() or None) if code == 0 else None
-
-
 class _RawEntry(NamedTuple):
     """One entry of a ``--raw -z`` listing: ``before`` and ``after`` are blob ids, ``new`` is "" except for a
     rename.

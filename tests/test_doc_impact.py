@@ -4264,11 +4264,40 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
 
 
-def test_a_path_a_skill_named_is_broken_by_the_move_that_takes_it_away(repo: Path, run: Run) -> None:
-    skill = ".claude/skills/use/SKILL.md"
-    _put(repo, skill, "---\nname: use\ndescription: Use\n---\n- `svc/util.py` holds the helper (under `backend/`)\n")
+SKILL_DOC = ".claude/skills/use/SKILL.md"
+SKILL_TEXT = "---\nname: use\ndescription: Use\n---\n"
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_a_file_a_skill_named_is_broken_by_the_change_that_takes_it_away(repo: Path, run: Run, move: bool) -> None:
+    _put(repo, SKILL_DOC, SKILL_TEXT + "- `svc/util.py` holds the helper (under `backend/`)\n")
     _commit(repo, "skill")
-    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    if move:
+        _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    else:
+        _git(repo, "rm", "-q", "backend/svc/util.py")
+    code, out, _ = run("--fail-on-broken")
+    said = "renamed to backend/svc/helpers.py" if move else "deleted"
+    assert [row.split(". Fix:")[0] for row in _lines(out) if row.startswith(SKILL_DOC)] == [
+        f"{SKILL_DOC}:5: broken: `svc/util.py` (backend/svc/util.py was {said})"
+    ]
+    assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Nothing yet.\n", "- `backend/svc/util.py` was here\n"),
+        ("- `docs/adr/` holds the decisions\n", "- `docs/adr/` holds the decisions\n"),
+        ("- `util.py` is a helper\n", "- `util.py` is a helper\n"),
+        ("- `scripts/test.sh` runs the tests\n", "- `scripts/test.sh` runs the tests\n"),
+    ],
+)
+def test_a_skill_line_that_named_no_file_taken_away_says_nothing(repo: Path, run: Run, before: str, after: str) -> None:
+    _put(repo, "docs/adr/0001.md", "# One\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + before)
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", "-r", "docs/adr", "backend/svc/util.py")
+    _put(repo, SKILL_DOC, SKILL_TEXT + after)
     _, out, _ = run()
-    (line,) = [line for line in _lines(out) if line.startswith(skill)]
-    assert line.startswith(f"{skill}:5: broken: `svc/util.py` (backend/svc/util.py was renamed to ")
+    assert [row for row in _lines(out) if row.startswith(SKILL_DOC)] == []

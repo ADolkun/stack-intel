@@ -1166,6 +1166,8 @@ class _Classifier:
         )
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
+        if (lost := self._skill_path(ref)) is not None:
+            return lost
         if not ref.broken:
             from stack_intel.doc_rules import is_dunder
 
@@ -1204,6 +1206,37 @@ class _Classifier:
             return None
         found = self._through_target(ref) or self._removed_unnamed_route(ref)
         return found or self._lost_route(ref)
+
+    def _skill_path(self, ref: Reference) -> Impact | None:
+        """A skill may describe another project, so the docs check passes its missing paths. A file the change
+        itself takes away, on a line the doc held while the file was there, was this repository's.
+        """
+        if ref.status != "not_checked" or ref.kind not in ("path", "link") or "/" not in ref.text:
+            return None
+        if ref.detail != "a skill may describe another project":
+            return None
+        root = self.analysis.repo_root
+        paths = [ref.target or ""]
+        if ref.kind == "path":
+            from stack_intel.doc_rules import ALL_EXTENSIONS, ALL_FILE_NAMES, split_path_token
+
+            if (parsed := split_path_token(ref.text, ALL_EXTENSIONS, ALL_FILE_NAMES)) is None:
+                return None
+            bases = ("", posixpath.dirname(ref.doc), *(r.prefix for r in self.result.report.config.path_roots))
+            paths = [posixpath.normpath(posixpath.join(base, parsed.path)) for base in bases]
+        if any((root / path).exists() for path in paths):
+            return None
+        if (path := next((path for path in paths if path in self.gone), None)) is None:
+            return None
+        before = self._doc_at_base(ref.doc)
+        held = None if before is None else self._blob(before)
+        if held is None or self._line_of(ref.doc, ref.line) not in held.split("\n"):
+            return None
+        if (moved := self.gone[path]) is None:
+            return self._make(ref, "broken", f"{path} was deleted", None)
+        written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
+        fix = f"renamed to {written}; point the mention at {written}"
+        return self._make(ref, "broken", f"{path} was renamed to {moved}", fix)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
