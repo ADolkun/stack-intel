@@ -1,4 +1,4 @@
-"""A checkout of ``HEAD`` beside the cache, for a check of what a push sends rather than of the work tree."""
+"""A checkout of a commit beside the cache, for a check of what a push sends or of what a change started from."""
 
 from __future__ import annotations
 
@@ -102,19 +102,36 @@ def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
         if _work_tree_is_head(repo_root):
             yield None
             return
-        top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")
-        prefix = git_history.run_git(repo_root, "rev-parse", "--show-prefix")
-        if top is None or prefix is None:
-            raise CopyFailed("git could not name the top of the work tree")
-        source = Path(top.removesuffix("\n"))
-        with _directory(source) as directory:
-            # Under the repository's own name, which the docs check reads.
-            tree = directory / "tree" / source.name
-            root = tree / prefix.removesuffix("\n")
-            _fill(source, tree, head)
+        with _checked_out(repo_root, head) as root:
             if not (root / needed).is_file():
                 raise CopyFailed(f"commit {head[:12]} holds no {needed}")
             yield root
+
+
+@contextmanager
+def of_commit(repo_root: Path, commit: str) -> Generator[Path]:
+    """``repo_root`` as ``commit`` holds it, while the block runs, in a directory and under a lock of its own:
+    a caller that holds ``of_head``'s copy takes this one too.
+    """
+    with route_check.outside_the_hook(), _checked_out(repo_root, commit, "base") as root:
+        if not root.is_dir():
+            raise CopyFailed(f"commit {commit[:12]} holds no folder {repo_root}")
+        yield root
+
+
+@contextmanager
+def _checked_out(repo_root: Path, commit: str, side: str = "") -> Generator[Path]:
+    """The folder that is ``repo_root`` in a checkout of ``commit``, one checkout for each ``side``."""
+    top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")
+    prefix = git_history.run_git(repo_root, "rev-parse", "--show-prefix")
+    if top is None or prefix is None:
+        raise CopyFailed("git could not name the top of the work tree")
+    source = Path(top.removesuffix("\n"))
+    with _directory(source, side) as directory:
+        # Under the repository's own name, which the docs check reads.
+        tree = directory / "tree" / source.name
+        _fill(source, tree, commit)
+        yield tree / prefix.removesuffix("\n")
 
 
 def _work_tree_is_head(repo_root: Path) -> bool:
@@ -140,14 +157,14 @@ def _fill(source: Path, tree: Path, head: str) -> None:
 
 
 @contextmanager
-def _directory(source: Path) -> Generator[Path]:
-    """One directory per repository, so that the caches keyed by a path are warm on the next push."""
+def _directory(source: Path, side: str) -> Generator[Path]:
+    """One directory per repository and side, so that the caches keyed by a path are warm on the next push."""
     cache = ts_bridge.cache_dir()
     if ts_bridge.inside_repository(cache, source):
         with tempfile.TemporaryDirectory(prefix="stack-intel-pushed-") as scratch:
             yield Path(scratch).resolve()
         return
-    directory = cache / "pushed" / hashlib.sha256(os.fsencode(source.resolve())).hexdigest()[:16]
+    directory = cache / "pushed" / hashlib.sha256(os.fsencode(source.resolve())).hexdigest()[:16] / side
     try:
         directory.mkdir(parents=True, exist_ok=True)
         lock = (directory / "lock").open("w", encoding="utf-8")
