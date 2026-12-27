@@ -46,7 +46,9 @@ class FakeHistory:
     def renamed_paths(self, paths: Iterable[str]) -> None:
         self.prepared.extend(paths)
 
-    def moved_from(self, folder: str) -> tuple[list[str], dict[str, str]] | None:
+    def moved_from(
+        self, folder: str, exists: Callable[[str], bool]
+    ) -> tuple[list[str], dict[str, Rename | None]] | None:
         return None
 
     def find_removed(
@@ -881,3 +883,26 @@ def test_a_folder_emptied_into_its_parent_is_not_called_renamed(checkout: Path) 
     _move(checkout, ("docs/specs/a.json", "docs/a.json"), ("docs/specs/api/b.json", "docs/api/b.json"))
     _commit(checkout, "flatten")
     assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_files_deleted_from_a_folder_before_count_against_the_last_one(checkout: Path, edited: bool) -> None:
+    _write(checkout, *(f"docs/specs/{name}.json" for name in "abdez"))
+    (checkout / "docs" / "a.md").write_text("See [specs](specs/).\n", encoding="utf-8")
+    _commit(checkout, "specs")
+    for name in "abde":
+        subprocess.run(["git", "rm", "-q", f"docs/specs/{name}.json"], cwd=checkout, check=True)
+        if edited:
+            _write(checkout, f"contracts/{name}.yaml")
+    _commit(checkout, "most")
+    _move(checkout, ("docs/specs/z.json", "archive/z.json"))
+    _commit(checkout, "straggler")
+    assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
+
+
+def test_a_shallow_clone_names_no_folder_for_a_staged_move(checkout: Path, tmp_path: Path) -> None:
+    _folder_checkout(checkout)
+    shallow = tmp_path / "shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(shallow)], check=True)
+    _move(shallow, ("docs/specs", "specs"))
+    assert [text for text in _fix_texts(_real_report(shallow)) if "renamed to" in str(text)] == []

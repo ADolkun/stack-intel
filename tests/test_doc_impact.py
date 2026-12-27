@@ -4352,3 +4352,32 @@ def test_a_listed_folder_left_empty_by_the_move_of_all_it_held_is_broken(repo: P
     _, out, _ = run()
     (line,) = [line for line in _lines(out) if line.startswith("docs/layout.md")]
     assert line.startswith("docs/layout.md:3: broken: `docs2/` (docs2 holds no file now)")
+
+
+def test_a_straggler_does_not_say_where_its_folder_went(repo: Path, run: Run) -> None:
+    for name in "abz":
+        _put(repo, f"docs2/specs/{name}.json", f"{name}\n")
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](../docs2/specs/).\n")
+    _commit(repo, "specs")
+    _put(repo, "contracts/.keep", "")
+    _git(repo, "mv", "docs2/specs/a.json", "contracts/a.json")
+    _git(repo, "mv", "docs2/specs/b.json", "contracts/b.json")
+    _commit(repo, "most")
+    _put(repo, "archive/.keep", "")
+    _git(repo, "mv", "docs2/specs/z.json", "archive/z.json")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs/" in line]
+    assert "(docs2/specs was deleted)" in line
+
+
+def test_a_moved_folder_with_an_edited_file_is_only_possibly_renamed(repo: Path, run: Run) -> None:
+    _put(repo, "docs2/specs/a.json", "a\n")
+    _put(repo, "docs2/specs/b.json", "".join(f"line {n}\n" for n in range(20)))
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](../docs2/specs/).\n")
+    _commit(repo, "specs")
+    _git(repo, "mv", "docs2/specs", "specs")
+    _put(repo, "specs/b.json", "".join(f"line {n}\n" for n in range(20)) + "more\n")
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs/" in line]
+    assert "Fix: possibly renamed to ../specs/; check" in line
