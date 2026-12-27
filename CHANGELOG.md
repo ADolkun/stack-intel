@@ -48,6 +48,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` no longer takes unchanged lines for written ones where git's `diff.interHunkContext` or `GIT_DIFF_OPTS` is set, or a renamed file for a new one where `diff.renameLimit` is low.
 - `route-check` and the other readings of the backend are much faster where many values must be checked for changes made by another module, such as `include_router(prefix=NAME)`: what each module changes in others is read from its syntax tree once and kept in the fact store, so a later run walks only the modules that changed. No answer changes.
 - `doc-check` no longer reports a route its sentence says is not there ("no such route exists today", "was proposed but never implemented"), the other method of a `POST`/`PATCH /items` shorthand where only one of the two is served (now `not_checked`), or a `WS /` read out of a slash list such as `BOLT&WS / 0.04`. No check can now fail where it passed.
+- A configured client's own `fetch` that sends its URL behind a path (``fetch(`${base}/api${path}`)`` under `base_path = ""`, a prefix added only where missing, a base that falls back to `"/api"`, a fallback to `` `/v1${url}` ``) is no longer listed as a call that matches every route under that path, so routes with no caller are listed again, marked not confirmed: it is an `unresolved_frontend_path` with the new reason `url_behind_path`. Under `base_path = ""`, `` fetch(`${process.env.API_URL}${path}`, init) `` no longer gives a diagnostic.
 
 ## 0.3.0rc12 - 2026-12-26
 
