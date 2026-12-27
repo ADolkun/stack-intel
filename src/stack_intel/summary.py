@@ -205,6 +205,7 @@ def docs_section(runtime: AnalysisRuntime) -> Rows:
     kinds = Counter({kind: sum(by_status.values()) for kind, by_status in result.reference_counts.items()})
     return [
         ("Docs", result.doc_count),
+        ("Agent files", result.agent_files.files),
         ("References", f"{result.reference_count} ({by_kind(kinds)}); {result.checked_count} checked"),
         ("Findings", len(result.findings)),
         ("Diagnostics", problem_kinds(result.diagnostics)),

@@ -47,7 +47,8 @@ class DocCheck:
     """The docs check's verdict over a `doc_refs.DocReport`.
 
     ``findings`` are `doc_report.Finding` rows in the report's order (file,
-    line, kind, text). ``reference_count`` counts every reference the docs
+    line, kind, text). ``doc_count`` counts the docs that are no agent files, which ``agent_files``
+    counts. ``reference_count`` counts every reference the docs
     name and ``checked_count`` the ones whose status decides the verdict
     (skipped, not-checked and Tier B references are not). ``limitations``
     are the report's own plus the DI route gaps the runtime passed in
@@ -190,7 +191,7 @@ def doc_check(
     unread = [ref for ref in references if ref.unread]
     return DocCheck(
         findings=findings,
-        doc_count=len(report.docs),
+        doc_count=len(report.docs.keys() - agent_docs),
         reference_counts=_counts(references),
         reference_count=len(references),
         checked_count=sum(1 for ref in references if ref.checked),

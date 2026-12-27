@@ -104,10 +104,7 @@ def repo(tmp_path: Path) -> Path:
 def test_a_clean_checkout_exits_0_with_nothing_on_stdout(repo: Path) -> None:
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, "")
-    assert (
-        err.splitlines()[-1]
-        == "doc-check: 0 findings in 3 docs (5 references, 5 checked); 0 agent files (0 references, 0 findings)"
-    )
+    assert err.splitlines()[-1] == "doc-check: 0 findings in 3 docs (5 references, 5 checked)"
 
 
 def append(path: Path, text: str) -> None:
@@ -286,7 +283,7 @@ def test_the_summary_says_what_the_references_not_checked_are(repo: Path) -> Non
     counts = json.loads(out)["reference_counts"]["link"]
     assert counts["not_checked"] == 1
     assert counts["skipped"] == 1
-    assert "checked, 1 could not be checked); " in err.splitlines()[-1]
+    assert err.splitlines()[-1].endswith("checked, 1 could not be checked)")
     assert "skipped" not in err.splitlines()[-1]
     assert "Tier B" not in err
 
@@ -446,10 +443,23 @@ def test_the_summary_counts_the_agent_files(tmp_path: Path) -> None:
     write(root / ".claude" / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Ship.\n---\n")
     code, _, err = check(root, fixture_fakes())
     assert code == 0
-    assert err.splitlines()[-1].endswith("; 3 agent files (2 references, 0 findings)")
+    assert err.splitlines()[-1].endswith("; in agent files: 2 references, 0 findings")
     write(root / ".claude" / "skills" / "deploy" / "SKILL.md", "# Deploy\n")
     write(root / ".claude" / "rules" / "api.md", "# API\n")
-    assert check(root, fixture_fakes())[2].splitlines()[-1].endswith("; 3 agent files (2 references, 2 findings)")
+    assert check(root, fixture_fakes())[2].splitlines()[-1].endswith("; in agent files: 2 references, 2 findings")
+
+
+def test_the_summary_counts_a_skill_apart_from_the_docs_and_json_holds_each_number(tmp_path: Path) -> None:
+    root = agent_repo(tmp_path / "repo")
+    write(root / ".claude" / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Ship.\n---\n")
+    body = json.loads(check(root, fixture_fakes(), as_json=True)[1])
+    in_scope = len(list((root / "docs").glob("**/*.md")))
+    assert (body["doc_count"], body["agent_files"]["files"]) == (in_scope, 3)
+    line = check(root, fixture_fakes())[2].splitlines()[-1]
+    assert line.startswith(
+        f"doc-check: 0 findings in {in_scope} docs and 3 agent files "
+        f"({body['reference_count']} references, {body['checked_count']} checked"
+    )
 
 
 def test_agent_files_are_checked_without_an_agents_table(repo: Path) -> None:
@@ -467,7 +477,7 @@ def test_agent_files_are_checked_without_an_agents_table(repo: Path) -> None:
     )
     assert (
         err.splitlines()[-1]
-        == "doc-check: 1 finding in 3 docs (5 references, 5 checked); 1 agent file (0 references, 1 finding)"
+        == "doc-check: 1 finding in 3 docs and 1 agent file (5 references, 5 checked); in agent files: 0 references, 1 finding"
     )
 
 
@@ -1106,9 +1116,7 @@ def test_paths_outside_the_repository_stay_out_of_the_summary_and_the_counts(rep
     write(repo / "docs" / "a.md", HOME_DOC)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, ""), err
-    assert err.splitlines()[-1] == (
-        "doc-check: 0 findings in 3 docs (5 references, 5 checked); 0 agent files (0 references, 0 findings)"
-    )
+    assert err.splitlines()[-1] == ("doc-check: 0 findings in 3 docs (5 references, 5 checked)")
 
 
 def test_the_json_counts_the_paths_outside_the_repository_beside_the_reference_counts(repo: Path) -> None:
@@ -1190,9 +1198,7 @@ def test_evaluate_returns_the_result_of_a_passing_check(repo: Path) -> None:
     assert isinstance(outcome, doc_check.Checked)
     assert outcome.skipped == ()
     assert (outcome.result.complete, outcome.result.findings) == (True, [])
-    assert doc_check.summary(outcome.result) == (
-        "doc-check: 0 findings in 3 docs (5 references, 5 checked); 0 agent files (0 references, 0 findings)"
-    )
+    assert doc_check.summary(outcome.result) == ("doc-check: 0 findings in 3 docs (5 references, 5 checked)")
 
 
 def test_evaluate_returns_a_finding(repo: Path) -> None:
@@ -1297,7 +1303,7 @@ def test_a_changelog_is_links_only_and_the_summary_counts_it(repo: Path) -> None
     _add_changelog(repo)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, "")
-    assert err.splitlines()[-1].endswith("; 0 agent files (0 references, 0 findings); 1 doc under default rules")
+    assert err.splitlines()[-1].endswith("; 1 doc under default rules")
 
 
 def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:

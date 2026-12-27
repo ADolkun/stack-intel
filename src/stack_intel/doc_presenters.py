@@ -76,7 +76,10 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
         "finding_count": len(result.findings),
         "notes": result.notes,
         "doc_count": result.doc_count,
+        "reference_count": result.reference_count,
+        "checked_count": result.checked_count,
         "reference_counts": result.reference_counts,
+        "in_records": result.in_records,
         "routes_not_checked": (
             {"references": result.unread_routes, "reasons": list(result.unread_reasons)}
             if result.unread_routes

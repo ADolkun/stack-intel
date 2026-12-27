@@ -127,7 +127,7 @@ An illustration that is not a real file gets a placeholder (`<path>`) or an exam
 ```
 $ stack-intel doc-check
 docs/items.md:7: route not found: POST /items/import (only /api/items/{item_id} fits, by a word in a parameter). Fix: only /api/items/{item_id} fits, by filling {item_id} with a word; write a value or the template
-doc-check: 1 finding in 2 docs (7 references, 6 checked); 0 agent files (0 references, 0 findings)
+doc-check: 1 finding in 2 docs (7 references, 6 checked)
 ```
 
 ## Docs sites
@@ -326,7 +326,7 @@ A comment, string, template text or regular expression holding `process.env.A` r
 
 ## Agent instruction files
 
-The docs check also validates the instruction files Claude Code and GitHub Copilot load, with or without an `[agents]` table, and prints their findings as `path:line: message` beside the docs findings. The summary line ends with `; A agent files (R references, F findings)`, and `--json` has `agent_files` with `files`, `references` and `findings`: the agent files read (instruction files and the JSON files agents read), the references they name, and the findings in them, structural or reference. Only git-visible files at the repository root's conventional locations count; a nested `.claude/` directory (a sub-project launched on its own) is not read. Files are read as UTF-8, with undecodable bytes replaced as the agents replace them. A default finding states what goes wrong for a named reader (Claude Code, Copilot CLI or VS Code), and only where that reader's behavior is known; behavior that is not known is never a finding.
+The docs check also validates the instruction files Claude Code and GitHub Copilot load, with or without an `[agents]` table, and prints their findings as `path:line: message` beside the docs findings. The summary line counts them as `D docs and A agent files`, apart from the docs, and ends with `; in agent files: R references, F findings`; `--json` has `agent_files` with `files`, `references` and `findings`: the agent files read (instruction files and the JSON files agents read), the references they name, and the findings in them, structural or reference. Only git-visible files at the repository root's conventional locations count; a nested `.claude/` directory (a sub-project launched on its own) is not read. Files are read as UTF-8, with undecodable bytes replaced as the agents replace them. A default finding states what goes wrong for a named reader (Claude Code, Copilot CLI or VS Code), and only where that reader's behavior is known; behavior that is not known is never a finding.
 
 | Location | Read by | Checked |
 | --- | --- | --- |

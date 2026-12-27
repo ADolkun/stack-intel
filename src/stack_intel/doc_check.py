@@ -173,12 +173,12 @@ def summary(result: doc_queries.DocCheck) -> str:
     if not result.docs_configured:
         files = _count(covered.files, "agent file")
         return f"{PROG}: {findings} in {files} ({references}){defaults}{state}; docs not configured"
-    agents = (
-        f"{_count(covered.files, 'agent file')} "
-        f"({_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')})"
-    )
     docs = _count(result.doc_count, "doc")
-    return f"{PROG}: {findings} in {docs} ({references}); {agents}{defaults}{state}"
+    agents = ""
+    if covered.files:
+        docs += f" and {_count(covered.files, 'agent file')}"
+        agents = f"; in agent files: {_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')}"
+    return f"{PROG}: {findings} in {docs} ({references}){agents}{defaults}{state}"
 
 
 def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]:
