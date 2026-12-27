@@ -5327,6 +5327,76 @@ def test_a_removed_member_of_a_python_class_fails_beside_a_file_of_its_name(tmp_
     assert ref.status == "missing", ref
 
 
+_PINNED = f"https://github.com/o/r/tree/{'a' * 40}"
+LINK_NAME = "it names the target of the link it is the text of"
+
+
+def _link_text_statuses(tmp_path: Path, markdown: str) -> dict[str, tuple[str, str | None]]:
+    root = tmp_path / "repo"
+    root.mkdir()
+    files = {"docs/a.md": f"# Setup\n\n{markdown}\n", "docs/how-to/guide.md": "# Guide\n"}
+    repo = make_repo(root, {**BASE_FILES, **files})
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    return {ref.kind: (ref.status, ref.detail) for ref in refs(report) if ref.kind in ("path", "link")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "See [`docs/guide.md`](how-to/guide.md).",
+        "See [the `docs/guide.md` file](how-to/guide.md#top).",
+        "See [`docs/guide.md`](/docs/how-to/guide.md).",
+        "See [`docs/guide.md`](how%2Dto/guide.md?plain=1).",
+    ],
+)
+def test_a_link_text_that_names_its_target_is_no_path_of_its_own(tmp_path: Path, markdown: str) -> None:
+    assert _link_text_statuses(tmp_path, markdown)["path"] == ("not_checked", LINK_NAME)
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "See [`docs/guide.md`](how-to/other.md).",
+        "See [`docs/guide.md`](gone/guide.md).",
+        "See [`docs/guide.md`](#setup).",
+        "See [`docs/guide.md`](../../docs/how-to/guide.md).",
+        "See [`docs/guide.md`](//github.com/o/r/blob/main/docs/how-to/guide.md).",
+        f"See [`docs/guide.md`]({_PINNED}/docs/how-to/guide.md).",
+        "Run [`python tools/guide.md`](how-to/guide.md).",
+    ],
+)
+def test_a_path_in_the_text_of_a_link_elsewhere_still_fails(tmp_path: Path, markdown: str) -> None:
+    assert _link_text_statuses(tmp_path, markdown)["path"][0] == "missing"
+
+
+def test_a_link_text_stays_checked_where_history_cannot_be_read(tmp_path: Path) -> None:
+    files = {"docs/a.md": "See [`docs/guide.md`](how-to/guide.md).\n", "docs/how-to/guide.md": "# Guide\n"}
+    assert one(build(tmp_path, files), "path").status == "missing"
+
+
+def test_the_old_path_of_a_moved_file_fails_in_the_text_of_its_new_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / "docs/how-to").mkdir(parents=True)
+    (root / "docs/guide.md").write_text("# Guide\n\nHow the parts fit.\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "mv", "docs/guide.md", "docs/how-to/guide.md"], check=True)
+    subprocess.run([*git, "commit", "-qm", "move"], check=True)
+    doc = "See [`docs/guide.md`](how-to/guide.md).\n"
+    repo = make_repo(root, {**BASE_FILES, "docs/a.md": doc, "docs/how-to/guide.md": "# Guide\n"})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert one(report, "path").status == "missing"
+
+
 @pytest.mark.parametrize("rel", ["infra/main.tf", "queries/errors.kql", "prisma/schema.prisma"])
 def test_a_name_only_an_infrastructure_file_holds_is_used_in_tracked_code(tmp_path: Path, rel: str) -> None:
     report = build(tmp_path, {"docs/a.md": "`AccountNotFound` `AccountNeverHeld`\n", rel: 'code = "AccountNotFound"\n'})
