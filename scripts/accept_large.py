@@ -134,13 +134,21 @@ class Turn:
     load: float
 
 
+def started(env: Env, repo: Repo) -> Session:
+    """A session whose start has finished reading, as it has by the time a user's first edit lands."""
+    session = env.session(repo)
+    if not readers_ended(repo):
+        raise Broken(f"the session start's reader still ran after {READER_S} s")
+    return session
+
+
 def turn(env: Env, name: str, path: str, edit: Callable[[Repo], None]) -> Turn:
     def make() -> Turn:
         repo = large(env)
         with changed(repo):
-            session: Session = env.session(repo)
-            edit(repo)
+            session = started(env, repo)
             load = settled()
+            edit(repo)
             after = context(session.edited(path))
             return Turn(after, session.stop(), dict(session.seconds), load)
 
@@ -201,10 +209,11 @@ def both(slow: str | None, said: str | None) -> str | None:
 def harmless_edit(env: Env) -> tuple[float, str | None]:
     repo = large(env)
     with changed(repo):
-        session = env.session(repo)
-        repo.write({ROUTER: repo.read(ROUTER) + "\n\ndef unused_order_helper() -> None:\n    return None\n"})
+        session = started(env, repo)
         load = settled()
-        session.edited(ROUTER)
+        repo.write({ROUTER: repo.read(ROUTER) + "\n\ndef unused_order_helper() -> None:\n    return None\n"})
+        if after := context(session.edited(ROUTER)):
+            return load, f"says after the edit: {heard(after)}"
         session.stop()
         if session.raw.strip():
             return load, f"says: {heard(context(session.raw) or session.raw)}"
@@ -248,7 +257,7 @@ def register() -> None:
             # A busy machine makes the hooks give up and every time long: a failure then says nothing.
             if said and load > CORES:
                 raise Broken(f"not judged at load {load:.1f} on {CORES} cores: {said}")
-            return said
+            return f"{said} (load {load:.1f} on {CORES} cores)" if said else None
 
         case(ident, wrong, right, alone=True)(judged)
 

@@ -122,7 +122,7 @@ def chosen(only: list[str]) -> list[Case]:
         raise ValueError(f"no case {', '.join(unknown)}")
     return sorted(
         (c for c in CASES if not only or c.id in only),
-        key=lambda c: (MODULES.index(c.check.__module__), c.id.rpartition(".")[2] if "." in c.id else "", c.id),
+        key=lambda c: (MODULES.index(c.check.__module__), c.id),
     )
 
 
