@@ -2081,7 +2081,7 @@ def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(
 
 
 # The line that starts the server in the script ``init`` writes.
-SERVER_LINE = 'exec "$@" mcp --repo-root "$(cd -- "$(dirname -- "$0")/.." && pwd)"'
+SERVER_LINE = 'exec "$@" mcp --repo-root "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"'
 
 
 def served(tmp_path: Path, command: list[str], cwd: Path) -> Path:
@@ -2097,13 +2097,16 @@ def served(tmp_path: Path, command: list[str], cwd: Path) -> Path:
     }
     ran = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, check=True)
     args = ran.stdout.splitlines()
-    return cwd / args[args.index("--repo-root") + 1]
+    [root] = args[args.index("--repo-root") + 1 :]
+    return cwd / root
 
 
 @pytest.mark.os_dependent
-@pytest.mark.parametrize("called", ["entry", "relative"])
+@pytest.mark.parametrize("called", ["entry", "relative", "relative-cdpath"])
 @pytest.mark.parametrize("linked", [False, True], ids=["folder", "linked-folder"])
-def test_the_script_serves_the_project_it_sits_in(release: Release, tmp_path: Path, linked: bool, called: str) -> None:
+def test_the_script_serves_the_project_it_sits_in(
+    release: Release, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool, called: str
+) -> None:
     top = repo_with(tmp_path, {"apps/shop/README.md": "# Shop\n"})
     project = top / "apps" / "shop"
     assert init(project) == 0
@@ -2116,6 +2119,8 @@ def test_the_script_serves_the_project_it_sits_in(release: Release, tmp_path: Pa
         entry = json.loads(read(project, ".mcp.json"))["mcpServers"]["stack-intel"]
         found = served(tmp_path, [entry["command"], *entry["args"]], top)
     else:
+        if called == "relative-cdpath":
+            monkeypatch.setenv("CDPATH", ".")
         found = served(tmp_path, ["sh", wiring_json.MCP_SCRIPT_REL], project)
     assert found.resolve() == project.resolve()
 

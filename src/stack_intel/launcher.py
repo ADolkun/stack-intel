@@ -64,7 +64,7 @@ _PROG = "stack-intel init"
 RECORD_REL = ".stack-intel/init.toml"
 # The server's arguments in ``mcp.sh``. The script's folder is under the project's, which may be below the
 # repository's top; ``cd`` drops ``..`` by name, so a linked folder still leads to the project.
-SCRIPT_SERVER = 'mcp --repo-root "$(cd -- "$(dirname -- "$0")/.." && pwd)"'
+SCRIPT_SERVER = 'mcp --repo-root "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"'
 # The first line of every file ``init`` wholly generates: every launcher in such a file is ``init``'s, on
 # whatever line someone's editor or formatter left it.
 HEADER = "# Written by stack-intel init"

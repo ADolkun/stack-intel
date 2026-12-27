@@ -59,7 +59,7 @@ esac && "$@" --version >/dev/null 2>&1 || {
     false
   }; } 2>/dev/null; } </dev/null >/dev/null 2>&1 &)
   [ "$_si_how" != unlocked ] || echo "stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked" >&2
-  exec "$@" mcp --repo-root "$(cd -- "$(dirname -- "$0")/.." && pwd)"
+  exec "$@" mcp --repo-root "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 }
 { if [ -n "$_si_how" ]; then echo "stack-intel: $_si_v was fetched but does not start from uv's cache"; elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from uv's cache and could not be fetched; one online run fetches it"; else echo "stack-intel: no release is recorded yet and the newest could not be fetched; one online run records it"; fi; } >&2
 exit 1
