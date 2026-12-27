@@ -778,7 +778,12 @@ def readme_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -
                 number = fence.content_line + lines[0] - 1
                 found.extend(shell.refs(line.strip().removeprefix("$ "), f"{rel}:{number}"))
         for span in facts.code_spans:
-            found.extend(command_refs(span.text, folder, f"{rel}:{span.line}", rel, repo=repo))
+            # A README also says what it is built with: `uvicorn` in a sentence starts nothing.
+            found.extend(
+                ref
+                for ref in command_refs(span.text, folder, f"{rel}:{span.line}", rel, repo=repo)
+                if ref.spec or ref.kind == "fastapi-default"
+            )
     return [replace(ref, copied=("",)) for ref in found]
 
 

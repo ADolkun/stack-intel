@@ -1335,14 +1335,13 @@ def _started(
     # A README alone does not choose over an app too bare to be a candidate.
     if by_readme and any(_not_the_backend(survey, rel) is None and rel != chosen.file for rel, _ in others):
         return None
-    # A README also says what it is built with: `uvicorn` alone starts nothing.
-    shown = [ref for ref in readme if ref.spec or ref.kind == "fastapi-default"]
-    for ref in (*refs, *shown):
+    for ref in (*refs, *readme):
         if (
             # Not _not_the_backend: scripts/ is where the script that starts the backend lives.
             (ref.file.startswith(".github/") or not only_against(ref.file))
             and (only := _only_file(files, ref)) not in aside
-            and not (only == chosen.file and ref.attribute == attribute)
+            # An "object" spec is a variable's name, not a module.
+            and not (ref.kind != "object" and only == chosen.file and ref.attribute == attribute)
             and _contradicts(ref, chosen, refs, files)
         ):
             return None

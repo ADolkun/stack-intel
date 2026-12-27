@@ -374,6 +374,18 @@ NOT_THE_STARTED_APP = {
         "ml/serve.py": SERVED_APP,
         "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
     },
+    "a-backend-run-as-an-object-beside-an-app-py": {
+        "backend/main.py": SERVED_APP + RUN_HERE,
+        "backend/Dockerfile": SHOWN_IN_PYTHON,
+        "ml/app.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("app:app"),
+    },
+    "a-readme-block-that-starts-the-server-by-its-config": {
+        "backend/main.py": SERVED_APP,
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+        "README.md": "```sh\ncd backend\ngunicorn -c gunicorn.conf.py\n```\n",
+    },
     "a-readme-that-starts-both": {
         "backend/main.py": SERVED_APP,
         "etl/main.py": "",
