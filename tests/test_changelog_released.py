@@ -85,6 +85,7 @@ def test_a_merge_that_moves_the_entry_into_the_release_is_refused(repo: Path) ->
         pytest.param(RELEASED.replace(OLD, OLD + "+ Mounted apps are read.\n"), id="a-plus-bullet"),
         pytest.param(RELEASED.replace(OLD, OLD + "1. Run `init` again.\n"), id="a-numbered-item"),
         pytest.param(RELEASED.replace(FIRST, FIRST + "\nAfter upgrading, run `init` again.\n"), id="a-paragraph"),
+        pytest.param(RELEASED.replace(FIRST, FIRST + "\n#9 is read too.\n"), id="a-paragraph-that-opens-with-an-issue"),
     ],
 )
 def test_an_entry_in_a_released_section_is_refused(repo: Path, changelog: str) -> None:
@@ -138,7 +139,11 @@ def test_an_entry_main_rewrote_since_the_branch_left_is_no_entry_of_the_branch(r
     assert check(repo) == (0, "")
 
 
-@pytest.mark.parametrize("head_ref", [None, "chore/release-1.1.0-fix"], ids=["by-its-name", "as-actions-says-it"])
+@pytest.mark.parametrize(
+    "head_ref",
+    [None, "chore/release-1.1.0-fix", "chore/release-1.1.0"],
+    ids=["by-its-name", "as-actions-says-it", "the-release-branch-itself"],
+)
 def test_a_release_branch_may_add_to_its_release(
     repo: Path, monkeypatch: pytest.MonkeyPatch, head_ref: str | None
 ) -> None:
@@ -152,6 +157,28 @@ def test_a_release_branch_may_add_to_its_release(
     commit(repo, RELEASED.replace(FIRST, FIRST + MINE), "fix")
 
     assert check(repo) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("branch", "section"),
+    [
+        ("chore/release-1.2.0", "## 1.1.0"),
+        ("chore/release-skill-check", "## 1.1.0"),
+        ("chore/release-1.1.0", "## 1.0.0"),
+        ("chore/release-1.1.0rc12", "## 1.1.0rc1"),
+    ],
+)
+def test_a_release_branch_of_another_version_is_asked(repo: Path, branch: str, section: str) -> None:
+    release_on_main(repo, RELEASED.replace("## 1.0.0", "## 1.1.0rc1") if "rc" in section else RELEASED)
+    git(repo, "merge", "-q", "--no-edit", "main")
+    git(repo, "checkout", "-qb", branch)
+    changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+    at = changelog.index(f"{section} - ")
+    end = changelog.find("\n## ", at + 1)
+    end = len(changelog) if end < 0 else end
+    commit(repo, f"{changelog[:end].rstrip()}\n{MINE}{changelog[end:]}", "fix")
+
+    assert check(repo)[0] == 1
 
 
 def test_without_origin_main_it_fails_and_says_why(repo: Path) -> None:

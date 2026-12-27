@@ -9,7 +9,7 @@
 A branch writes its entry under `## Unreleased`. When a release renames that heading on main, git merges the entry
 into the released section without a conflict. The work tree's CHANGELOG.md is compared with origin/main's and with the
 merge base's: exit status 1 names each entry that only the branch has in a section main holds as released. A corrected
-word in an old entry passes; an entry that says more needs one of its own. A `chore/release-` branch is not asked.
+word in an old entry passes; an entry that says more needs one of its own. A `chore/release-<version>` branch may add to that version.
 """
 
 import difflib
@@ -45,7 +45,7 @@ def entries(changelog: str) -> Iterator[Entry]:
             blank = True
             continue
         indented = line.startswith((" ", "\t"))
-        opens = re.match(r"#|([-*+]|\d+[.)]) ", line)
+        opens = re.match(r"(#{1,6}|[-*+]|\d+[.)]) ", line)
         # An indented line belongs to the entry above it past a blank line too.
         if lines and (indented or not (blank or opens)):
             lines.append(line.strip())
@@ -57,7 +57,7 @@ def entries(changelog: str) -> Iterator[Entry]:
                 section, group = line.rstrip(), ""
             elif line.startswith("### "):
                 group = line.rstrip()
-            elif section and not line.startswith("#"):
+            elif section and not re.match(r"#{1,6} ", line):
                 start = number
                 lines.append(line.strip())
         blank = False
@@ -94,6 +94,13 @@ def misplaced(head: str, main: str, *bases: str) -> list[Entry]:
     return found
 
 
+def _ships(branch: str, section: str) -> bool:
+    """Whether `branch` is a release branch of the version `section` is headed by: it may still add there."""
+    named = branch.removeprefix(RELEASE_BRANCH)
+    version = section.split()[1]
+    return named != branch and (named == version or named.startswith(f"{version}-"))
+
+
 def _git(root: Path, *args: str) -> str:
     done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", check=False)
     if done.returncode:
@@ -105,12 +112,11 @@ def main() -> int:
     root = Path.cwd()
     # A fix merged after its release commit ships in that version too (the release skill, step 6).
     branch = os.environ.get("GITHUB_HEAD_REF") or _git(root, "branch", "--show-current").strip()
-    if branch.startswith(RELEASE_BRANCH):
-        return 0
     bases = _git(root, "merge-base", "--all", MAIN, "HEAD").split()
     head = (root / CHANGELOG).read_text(encoding="utf-8")
     then = [_git(root, "show", f"{base}:{CHANGELOG}") for base in bases]
     found = misplaced(head, _git(root, "show", f"{MAIN}:{CHANGELOG}"), *then)
+    found = [entry for entry in found if not _ships(branch, entry.section)]
     newest = next((line.rstrip() for line in head.splitlines() if re.match(r"## \d", line)), "")
     for entry in found:
         shown = entry.text if len(entry.text) <= 100 else f"{entry.text[:100]}…"
