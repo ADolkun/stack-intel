@@ -126,7 +126,13 @@ def _keep(
         return
     if not ScanReads(root, config, program).confirm(time.time_ns()):
         return
-    row = dataclasses.replace(scan, timings_ms={}, config_reads=config.to_row(root), program_reads=program.to_row(root))
+    row = dataclasses.replace(
+        scan,
+        timings_ms={},
+        read_ms=sum(scan.timings_ms.values()),
+        config_reads=config.to_row(root),
+        program_reads=program.to_row(root),
+    )
     if _names(dataclasses.asdict(row), {root, root.resolve()}):
         return
     _SCANS.save(store, key, (row, *(_SCANS.load(store, key) or ()))[:KEPT_PER_KEY])
