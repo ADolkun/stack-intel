@@ -111,7 +111,7 @@ NOTES_MD = """\
 # Notes
 
 Nothing here names a route. The entry point is `backend/service_backend/main.py`,
-and [the guide](a.md) has the rest. `backend/service_backend/gone.py` is gone.
+and [the guide](a.md) has the rest. See `backend/service_backend/gone.py`.
 """
 
 AGENTS_MD = """\
