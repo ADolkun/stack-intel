@@ -19,7 +19,11 @@ def laid_out() -> dict[Path, str]:
     }
     return {
         path: subprocess.run(
-            ["shfmt", "-i", "2", "-ci"], input=source, capture_output=True, text=True, check=True
+            ["shfmt", "-i", "2", "-ci"],
+            input=wiring_git.broken_for_shfmt(source),
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout
         for path, source in sources.items()
     }

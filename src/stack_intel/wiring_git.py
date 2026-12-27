@@ -126,6 +126,13 @@ def script_text(value: Launcher) -> str:
     return PRE_PUSH.read_text(encoding="utf-8").replace("__PYTHON__", value.python or launcher.BASE)
 
 
+def broken_for_shfmt(source: str) -> str:
+    """``source`` with its lines broken where shfmt before 3.15 breaks them and 3.15 takes either form, so that a
+    repository that checks with an older one passes too.
+    """
+    return source.replace("; exit ", "\nexit ").replace("esac; }", "esac\n}")
+
+
 def script_source(value: Launcher) -> str:
     """The pre-push script before shfmt lays it out. Each check runs in its own shell, since its line exits, and
     both run before either fails the push.

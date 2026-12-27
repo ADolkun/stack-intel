@@ -93,7 +93,8 @@ def test_every_shell_script_init_writes_passes_shellcheck_and_shfmt(
 def test_the_script_is_the_launcher_s_lines_laid_out(
     tmp_path: Path, text: Callable[[Launcher], str], source: Callable[[Launcher], str]
 ) -> None:
-    laid_out = _run([_tool("shfmt"), "-i", "2", "-ci"], source(Launcher("3.15")), tmp_path).stdout
+    broken = wiring_git.broken_for_shfmt(source(Launcher("3.15")))
+    laid_out = _run([_tool("shfmt"), "-i", "2", "-ci"], broken, tmp_path).stdout
     assert text(Launcher("3.15")) == laid_out, "run scripts/shell_scripts.py"
 
 
