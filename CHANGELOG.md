@@ -60,6 +60,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The `fetch` of a function in one browser script is no longer dropped as the own send of a configured client that another script declares under the same name, where neither file imports or exports ([#743](https://github.com/ADolkun/stack-intel/issues/743)).
 - `init` adds no routing block beside a section that sends the agent to a tool for finding code, whatever its title ([#730](https://github.com/ADolkun/stack-intel/issues/730)).
 - **A check can now pass where it failed.** `doc-check` lists a `missing` symbol whose name no line of code holds, now or in any commit of the history, and no longer fails for it: such names are mostly another system's. The summary counts them and `--json` gives each finding `fails`. A shallow clone fails them as before, and the hooks still report one a change writes.
+- `doc-impact` and the hooks read folder listings in code blocks and path labels of Mermaid diagrams, and list a line as broken when the change takes away a path it drew. They were not read, so they stayed wrong after a move. `--fail-on-broken` can now fail where it passed; `doc-check` reads them as before.
 
 ## 0.3.0rc12 - 2026-12-26
 

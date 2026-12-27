@@ -52,19 +52,20 @@ import os
 import posixpath
 import re
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TextIO, cast
 
 from stack_intel import git_history, problems, route_judgement
 from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import (
     PY_SUFFIXES,
     TS_SUFFIXES,
+    directories_of,
     held_names,
     in_dot_dir,
     is_claim_file,
@@ -82,9 +83,11 @@ if TYPE_CHECKING:
     from stack_intel.config import BackendConfig, Config
     from stack_intel.doc_commands import CommandMention
     from stack_intel.doc_impact_facts import BaseRoutes, BuildAt, CodeDelta, Definition
+    from stack_intel.doc_listings import Entry
     from stack_intel.doc_refs import Loaded
     from stack_intel.doc_report import Reference
     from stack_intel.doc_resolvers import Draft
+    from stack_intel.markdown_facts import DocFacts
     from stack_intel.ts_facts import FactsCache
 
 PROG = "doc-impact"
@@ -1154,8 +1157,55 @@ class _Cause:
 
 
 def _holds_a_file(path: Path) -> bool:
-    """A file, or a folder with one in it: ``git mv`` leaves an emptied folder behind."""
+    """A file, or a folder with one in it: ``git mv`` leaves the folders above what it moved, empty."""
     return path.is_file() or any(found.is_file() for found in path.rglob("*"))
+
+
+def _ends_as(path: str, tails: Sequence[str]) -> bool:
+    return any(path == tail or path.endswith(f"/{tail}") for tail in tails)
+
+
+class _Block(NamedTuple):
+    """A listing or one diagram label: the folder its first line names, the folders it may be read from and
+    how many of its entries the base must hold.
+    """
+
+    top: str
+    entries: Sequence[Entry]
+    starts: Sequence[str]
+    need: int
+
+
+class _Drawn(NamedTuple):
+    """A doc's blocks that may name what the change removed, with its path at the base, its lines now and
+    every folder a drawn path may still stand under.
+    """
+
+    before: str
+    lines: Sequence[str]
+    facts: DocFacts
+    roots: Sequence[str]
+    blocks: Sequence[_Block]
+
+
+def _read(start: str, top: str, entry: Entry) -> str:
+    return posixpath.normpath(posixpath.join(start, top, entry.path))
+
+
+def _drawn_fix(written: str, path: str, moved: str, *, sure: bool) -> str:
+    """A drawn entry is read from the folders above it, so ``moved``, a repository path, can stand in its
+    place only where the entry writes such a path.
+    """
+    name = written.rstrip("/").removeprefix("./")
+    slash = "/" if written.endswith("/") else ""
+    if name != path and posixpath.dirname(moved) != posixpath.dirname(path):
+        if sure:
+            return f"renamed to {moved}{slash}; move the entry there"
+        return f"possibly renamed to {moved}{slash}; check, then move the entry there"
+    new = moved if name == path else posixpath.join(posixpath.dirname(name), posixpath.basename(moved))
+    if sure:
+        return f"renamed to {new}{slash}; point the mention at {new}{slash}"
+    return f"possibly renamed to {new}{slash}; check, then point the mention there"
 
 
 def _text(path: Path) -> str | None:
@@ -1287,6 +1337,7 @@ class _Classifier:
                 if impact is not None:
                     out.append(impact)
         out.extend(self._told_by_base_text())
+        out.extend(self._drawn(out))
         out.sort(key=lambda i: (i.cls != "broken", i.doc, i.line, i.text))
         return out
 
@@ -1801,6 +1852,146 @@ class _Classifier:
         if not sure:
             fix = f"possibly renamed to {written}; check, then point the mention there"
         return _Cause(f"{target} was renamed to {moved}", fix, proof)
+
+    def _drawn(self, listed: Sequence[Impact]) -> list[Impact]:
+        """What folder listings and diagram labels name that the change took away: never a path that was not
+        there at the base, nor on a line the doc did not hold then. Git is asked about no block that names
+        nothing the change removed, and about the others in batches.
+        """
+        if not self.gone:
+            return []
+        lost = {str(path) for gone in self.gone for path in (PurePosixPath(gone), *PurePosixPath(gone).parents)}
+        lost.discard(".")
+        drawn = {doc: found for doc in self.candidates if (found := self._blocks(doc, lost)) is not None}
+        if not drawn:
+            return []
+        self._load_drawn(drawn)
+        told = {(impact.doc, impact.line) for impact in listed}
+        taken = [
+            (doc, entry, path)
+            for doc, found in drawn.items()
+            for entry, path in self._taken(found, lost)
+            if (doc, entry.line) not in told
+        ]
+        if not taken:
+            return []
+        return [self._drawn_impact(draft) for draft in self._still_failing(drawn, taken)]
+
+    def _blocks(self, doc: str, lost: AbstractSet[str]) -> _Drawn | None:
+        """The drawn blocks of ``doc`` that name a path of ``lost``, None where there is none."""
+        from stack_intel import doc_listings
+        from stack_intel.markdown_facts import doc_facts_from_text
+
+        before = self._doc_at_base(doc)
+        if before is None or (new := _text(self.analysis.repo_root / doc)) is None:
+            return None
+        if "```" not in new and "~~~" not in new:
+            return None
+        facts, _ = doc_facts_from_text(doc, new)
+        if facts is None:
+            return None
+        here = posixpath.dirname(doc)
+        roots = ("", here, *(root.prefix for root in self.result.report.config.path_roots))
+        # A listing is read from the folder that held most of it, and only where that is two entries or more:
+        # a tree of another project shares a name or two by chance.
+        blocks = [_Block(top, entries, ("", here), 2) for top, entries in doc_listings.listings(facts.fences)]
+        blocks += [_Block("", [entry], roots, 1) for entry in doc_listings.diagram_paths(facts.fences)]
+        named = [
+            block
+            for block in blocks
+            if any(_read(start, block.top, entry) in lost for start in block.starts for entry in block.entries)
+        ]
+        stands_under = (*roots, *map(str, PurePosixPath(doc).parents))
+        return _Drawn(before, new.splitlines(), facts, stands_under, named) if named else None
+
+    def _load_drawn(self, drawn: Mapping[str, _Drawn]) -> None:
+        """The docs of ``drawn`` as they were and what their entries name there, each in one git process."""
+        root = self.analysis.repo_root
+        texts = [found.before for found in drawn.values() if found.before not in self._blobs]
+        for path, data in git_history.blob_contents(root, self._base, texts).items():
+            self._blobs[path] = data.decode("utf-8", "replace")
+        named = {
+            _read(start, block.top, entry)
+            for found in drawn.values()
+            for block in found.blocks
+            for start in block.starts
+            for entry in block.entries
+        }
+        # git fails the whole listing on a path that leaves the repository.
+        outside = {path for path in named if path.partition("/")[0] in (".", "..")}
+        self._types.update(dict.fromkeys(outside))
+        unknown = sorted(named - self._types.keys())
+        for start in range(0, len(unknown), _PATH_CHUNK):
+            self._types.update(git_history.object_types(root, self._base, unknown[start : start + _PATH_CHUNK]))
+
+    def _taken(self, drawn: _Drawn, lost: AbstractSet[str]) -> Iterator[tuple[Entry, str]]:
+        """``(entry, path)`` for each drawn entry of a line the doc held, whose path the base held, the change
+        removed something of and no folder it may be read from has now.
+        """
+        old = self._blob(drawn.before)
+        if old is None:
+            return
+        held = set(old.splitlines())
+        for block in drawn.blocks:
+            found = max(
+                (
+                    [
+                        (entry, path)
+                        for entry in block.entries
+                        if self._held(path := _read(start, block.top, entry), folder=entry.folder)
+                    ]
+                    for start in block.starts
+                ),
+                key=len,
+            )
+            if len(found) < block.need or 2 * len(found) < len(block.entries):
+                continue
+            for entry, path in found:
+                if path in lost and drawn.lines[entry.line - 1] in held and not self._stands(entry, block, drawn):
+                    yield entry, path
+
+    def _stands(self, entry: Entry, block: _Block, drawn: _Drawn) -> bool:
+        return any(_holds_a_file(self.analysis.repo_root / _read(start, block.top, entry)) for start in drawn.roots)
+
+    def _still_failing(self, drawn: Mapping[str, _Drawn], taken: Sequence[tuple[str, Entry, str]]) -> list[Draft]:
+        """``taken`` as failing path references: without the folders git still tracks a file under, the paths
+        it ignores now, the whole paths some file or folder the change did not move still ends with, and what the
+        docs' own rules excuse.
+        """
+        from stack_intel.doc_refs import failing_paths
+        from stack_intel.doc_resolvers import Draft
+        from stack_intel.repo_files import list_repo_files
+
+        repo = list_repo_files(self.analysis.repo_root)
+        # A sparse checkout and a folder of links leave no file on disk under a folder git still tracks.
+        left = repo.tracked - self.gone.keys()
+        ignored = repo.ignored({asked for _, _, path in taken for asked in (path, f"{path}/")})
+        # What this change moved into place is the removed path itself, not another one a doc may mean. The last
+        # term: submodules and nested repositories, folders with no listed file.
+        stayed = repo.files - set(self.gone.values())
+        standing = stayed | directories_of(stayed) | (repo.dirs - directories_of(repo.files))
+        drafts = [
+            Draft(doc, entry.line, "path", entry.text, "fence", target=path, status="missing")
+            for doc, entry, path in taken
+            if not (self._types[path] == "tree" and any(is_under(file, path) for file in left))
+            and ignored.isdisjoint((path, f"{path}/"))
+            # A doc may write a path from a package it does not sit in.
+            and not (entry.whole and any(_ends_as(found, (posixpath.normpath(entry.path),)) for found in standing))
+        ]
+        return failing_paths(drafts, self.result.report.config, repo.files, lambda doc: drawn[doc].facts)
+
+    def _drawn_impact(self, draft: Draft) -> Impact:
+        path = cast("str", draft.target)
+        moved, sure = (self.gone[path], True) if path in self.gone else self._moved_folder(path) or (None, True)
+        gone = "holds no file now" if draft.text.endswith("/") else "was deleted"
+        said = f"{path} {gone}" if moved is None else f"{path} was renamed to {moved}"
+        fix = None if moved is None else _drawn_fix(draft.text, path, moved, sure=sure)
+        return Impact(draft.doc, draft.line, "path", draft.text, "broken", said, fix, is_agent_file(draft.doc))
+
+    def _held(self, path: str, *, folder: bool) -> bool:
+        """Whether the base had ``path``, a folder where ``folder``."""
+        kind = self._type_at_base(path)
+        return kind == "tree" if folder else kind is not None
 
     def _moved_folder(self, folder: str) -> tuple[str, bool] | None:
         """Where the change moved ``folder`` (``git_history.folder_destination``), and whether no file of it was
