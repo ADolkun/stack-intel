@@ -1201,6 +1201,10 @@ def lines(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     return {**found, "mcp": read(repo, wiring_json.MCP_SCRIPT_REL)}
 
 
+# The server's line runs here as ``sh -c``, so the script's folder reads as sh's own.
+SERVER = "mcp --repo-root /bin/.."
+
+
 def sh(line: str, tmp_path: Path, bin_dir: Path | None, **env: str) -> subprocess.CompletedProcess[str]:
     path = f"{bin_dir}:/usr/bin:/bin" if bin_dir is not None else "/usr/bin:/bin"
     full = {
@@ -1321,7 +1325,7 @@ def test_when_the_newest_locked_set_cannot_be_installed_every_line_runs_the_newe
             NOTE,
         ), event
     out = sh(lines["mcp"], tmp_path, fake_uvx, LOCKED_FAILS="1")
-    assert (out.stdout, out.stderr) == ("ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 mcp\n", NOTE)
+    assert (out.stdout, out.stderr) == (f"ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 {SERVER}\n", NOTE)
 
 
 def test_the_server_runs_the_locked_release_from_the_cache_and_refreshes(
@@ -1329,10 +1333,10 @@ def test_the_server_runs_the_locked_release_from_the_cache_and_refreshes(
 ) -> None:
     fetched(tmp_path)
     out = sh(lines["mcp"], tmp_path, fake_uvx)
-    assert (out.stdout, out.stderr) == (f"ran locked 1.0.1: {OFFLINE} mcp\n", "")
+    assert (out.stdout, out.stderr) == (f"ran locked 1.0.1: {OFFLINE} {SERVER}\n", "")
     found = calls(tmp_path, 4)
     assert found[0] == f"{OFFLINE} --version"
-    assert sorted(found[1:]) == sorted([LEARN, PROBE, f"{OFFLINE} mcp"]), "REFRESH beside the server"
+    assert sorted(found[1:]) == sorted([LEARN, PROBE, f"{OFFLINE} {SERVER}"]), "REFRESH beside the server"
 
 
 @pytest.mark.parametrize("cached", [(), ("locked-1.0.0",)], ids=["empty", "older-cached-without-record"])
@@ -1343,9 +1347,12 @@ def test_without_a_record_the_server_fetches_the_newest_release_once_in_the_fore
     cache(tmp_path, *cached)
     out = sh(lines["mcp"], tmp_path, fake_uvx, **({"LOCKED_FAILS": "1"} if locked_fails else {}))
     if locked_fails:
-        assert (out.stdout, out.stderr) == ("ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 mcp\n", NOTE)
+        assert (out.stdout, out.stderr) == (
+            f"ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 {SERVER}\n",
+            NOTE,
+        )
     else:
-        assert (out.stdout, out.stderr) == (f"ran locked 1.0.1: {OFFLINE} mcp\n", "")
+        assert (out.stdout, out.stderr) == (f"ran locked 1.0.1: {OFFLINE} {SERVER}\n", "")
     assert calls(tmp_path, 5)[:2] == [LEARN, PROBE]
 
 
@@ -1905,3 +1912,23 @@ def test_a_kept_agents_table_is_told_of_a_skill_folder(
     out = capsys.readouterr().out
     assert "Not checked as skills: skills/" in flat(out)
     assert 'skill_dirs = ["skills"]' in out
+
+
+@pytest.mark.os_dependent
+def test_the_script_serves_the_project_it_sits_in(release: Release, tmp_path: Path) -> None:
+    top = repo_with(tmp_path, {"apps/shop/README.md": "# Shop\n"})
+    project = top / "apps" / "shop"
+    assert init(project) == 0
+    uvx = tmp_path / "bin" / "uvx"
+    write(uvx, "#!/bin/sh\nfor arg; do printf '%s\\n' \"$arg\"; done\n")
+    uvx.chmod(0o755)
+    write(tmp_path / "cache" / "latest-3.14", "1.0 locked\n")
+    env = os.environ | {
+        "PATH": f"{uvx.parent}{os.pathsep}{os.environ['PATH']}",
+        "STACK_INTEL_CACHE_DIR": str(tmp_path / "cache"),
+        "UV_OFFLINE": "1",
+    }
+    script = project / wiring_json.MCP_SCRIPT_REL
+    ran = subprocess.run(["sh", str(script)], cwd=top, env=env, capture_output=True, text=True, check=True)
+    args = ran.stdout.splitlines()
+    assert Path(args[args.index("--repo-root") + 1]).resolve() == project.resolve()

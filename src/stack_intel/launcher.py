@@ -383,7 +383,8 @@ class Launcher:
 
     def mcp_script(self) -> str:
         """``mcp``'s program, a command to a line, for the script the entry starts."""
-        return "\n".join(self._mcp_commands("mcp"))
+        # The script's folder is under the project's, which may be below the repository's top.
+        return "\n".join(self._mcp_commands('mcp --repo-root "$(dirname -- "$0")/.."'))
 
     def _mcp_commands(self, args: str) -> tuple[str, ...]:
         return (
