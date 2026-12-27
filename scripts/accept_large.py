@@ -259,7 +259,7 @@ def register() -> None:
             # A busy machine makes the hooks give up and every time long: a failure then says nothing.
             if said and load > CORES:
                 raise Broken(f"not judged at load {load:.1f} on {CORES} cores: {said}")
-            return f"{said} (load {load:.1f} on {CORES} cores)" if said else None
+            return f"(load {load:.1f} on {CORES} cores) {said}" if said else None
 
         case(ident, wrong, right, issue, alone=True)(judged)
 
