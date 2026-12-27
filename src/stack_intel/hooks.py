@@ -83,10 +83,11 @@ import traceback
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 
+from stack_intel import stop_record
 from stack_intel.process_group import KILL_S, end_group
 from stack_intel.reading_turns import nobody_asked
 
@@ -95,6 +96,11 @@ if TYPE_CHECKING:
     from stack_intel.doc_impact import Impact, ImpactReport, RuntimeHead
     from stack_intel.git_history import FileChange
     from stack_intel.hook_calls import Found
+    from stack_intel.route_check import Call
+
+# A part's text, what the session records once it is told, why it was not compared, the files its findings
+# name, and the keys of all it found.
+type _Answer = tuple[str | None, list[tuple[str, object]], str | None, list[str], set[str]]
 
 NEEDS_CONFIG = False
 DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
@@ -102,8 +108,6 @@ DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
 # Wall-clock seconds after which a run gives up, under the `timeout` the
 # documented settings give each hook.
 GIVE_UP_S = {"session-start": 2.0, "post-edit": 5.0, "stop": 8.0, "route-context": 2.0}
-# However long a reading takes, Stop waits for one of the same changes no more often than this.
-STOP_CUTS = 4
 GRACE_S = 0.5
 
 POST_EDIT_FINDINGS = 5
@@ -181,113 +185,6 @@ def _print(out: dict[str, Any]) -> None:
     os.write(1, (json.dumps(out, ensure_ascii=True) + "\n").encode("ascii"))
 
 
-# Where a run tells the process that watches it what to print if it is cut, and that it has replied.
-_notes: int | None = None
-
-
-def _note(value: Mapping[str, object]) -> None:
-    if _notes is not None:
-        os.write(_notes, (json.dumps(value, ensure_ascii=True) + "\n").encode("ascii"))
-
-
-def _if_cut(
-    session: Session, config: Config, event: str, start: Start | None, *, copilot: bool = False, calls: bool = False
-) -> None:
-    """Have the check said unfinished if this run ends without a reply, unless the session was told once
-    already, or with ``calls``, was not yet told that calls went uncompared. The text is built only then:
-    its launcher costs imports every edit would pay.
-    """
-    told = "calls_unchecked_told" if calls else "unfinished_told"
-    if start is not None and not session.events(told, every_tree=True):
-        launcher = config.agents.launcher if config.agents is not None else None
-        _note(
-            {
-                "folder": str(session.folder),
-                "tree": session.tree,
-                "event": event,
-                "copilot": copilot,
-                "calls": calls,
-                "since": start.head,
-                "launcher": launcher,
-            }
-        )
-
-
-def _unfinished_reply(note: Mapping[str, Any]) -> dict[str, Any]:
-    from stack_intel import agent_card, launcher
-
-    run = launcher.current(note["launcher"] or agent_card.DEFAULT_LAUNCHER)
-    since = note["since"]
-    command = f"{run} doc-impact --base {since[:12]}" if since is not None else f"{run} doc-check"
-    post_edit = note["event"] == "post-edit"
-    text = (
-        f"stack-intel: the docs check of {'this edit' if post_edit else 'the changes of this session'} did not "
-        "finish within the hook's limits, so it says nothing either way. "
-        f"Run `{command}` once your edits are in, and fix what this session broke or tell the user: "
-        "the list can hold what was broken before. "
-        "This is said once: later checks can end the same way."
-    )
-    if note.get("calls"):
-        # Against the session's start: what it committed differs from HEAD no more.
-        against = f" --base {since[:12]}" if since is not None else ""
-        text += f" The frontend calls were not compared with the routes either: run `{run} route-check{against}`."
-    if not post_edit:
-        return {"decision": "block", "reason": text}
-    if note["copilot"]:
-        return {"additionalContext": text}
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
-
-
-def _say_unfinished(notes: int) -> None:
-    """Print what the run that wrote ``notes`` left to say, when it ended with no reply decided."""
-    data = b""
-    os.set_blocking(notes, False)
-    with suppress(BlockingIOError):
-        while chunk := os.read(notes, 65_536):
-            data += chunk
-    lines = [json.loads(line) for line in data.split(b"\n")[:-1]]
-    if not lines or any("decided" in line for line in lines):
-        return
-    cut = lines[-1]
-    if "kept" in cut:
-        _print_kept(Path(cut["kept"]))
-        return
-    try:
-        _append_event(Path(cut["folder"]), cut["tree"], "unfinished_told", value=True)
-        if cut.get("calls"):
-            _append_event(Path(cut["folder"]), cut["tree"], "calls_unchecked_told", value=True)
-    except OSError:
-        # Unrecorded, the note would send every Stop back, without end.
-        return
-    _print(_unfinished_reply(cut))
-
-
-def _keep_if_cut(session: Session, reason: str | None, records: Sequence[tuple[str, object]]) -> None:
-    """From here a run that ends without a reply prints ``reason`` and records ``records``. In a file: the
-    pipe a note goes through holds less than a reply's records can be.
-    """
-    if _notes is None:
-        return
-    session.folder.mkdir(parents=True, exist_ok=True)
-    path = session.folder / f"kept-{session.tree}.json"
-    # Replaced whole: a second write must not leave half a reply where the first one's path leads.
-    written = path.with_suffix(f".{os.getpid()}")
-    written.write_text(json.dumps({"tree": session.tree, "reason": reason, "records": records}), encoding="utf-8")
-    written.replace(path)
-    _note({"kept": str(path)})
-
-
-def _print_kept(path: Path) -> None:
-    try:
-        kept = json.loads(path.read_text(encoding="utf-8"))
-        for kind, value in kept["records"]:
-            _append_event(path.parent, kept["tree"], kind, value)
-    except OSError:
-        return
-    if kept["reason"] is not None:
-        _print({"decision": "block", "reason": kept["reason"]})
-
-
 def _watch(seconds: float, work: Callable[[], None]) -> None:
     """Run ``work`` in a child process, in a process group of its own, and end that group (SIGTERM,
     then SIGKILL) if it runs past ``seconds`` or this process is sent SIGTERM, SIGHUP or SIGINT. This
@@ -296,24 +193,14 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     The group also ends when this process does, SIGKILL included: the child's lifeline thread reads a
     pipe only this process writes to, and kills the group when it closes. A child stuck in one call
     that holds the GIL, where that thread cannot run, is ended by its alarm (and runs no git then).
-    Without ``fork`` (Windows) the run only exits at ``seconds``. A run that ends without a reply,
-    whatever ended it but a signal to this process, gets what it noted printed (``_if_cut``).
+    Without ``fork`` (Windows) the run only exits at ``seconds``.
     """
-    global _notes  # noqa: PLW0603 -- one run a process
-    said, say = os.pipe()
     if not hasattr(os, "fork"):
-        _notes = say
-
-        def give_up() -> None:
-            _say_unfinished(said)
-            os._exit(0)
-
-        timer = threading.Timer(seconds, give_up)
+        timer = threading.Timer(seconds, os._exit, (0,))
         timer.daemon = True
         timer.start()
         work()
         timer.cancel()
-        _say_unfinished(said)
         return
     # Neither pipe is inheritable, so no git the child starts holds one open.
     done, held = os.pipe()
@@ -326,8 +213,6 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         try:
             os.close(done)
             os.close(line)
-            os.close(said)
-            _notes = say
             os.setpgid(0, 0)
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.alarm(math.ceil(seconds) + 2)
@@ -358,7 +243,6 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             os._exit(0)
     os.close(held)
     os.close(lifeline)
-    os.close(say)
     # Both set the group, so it exists whichever runs first.
     with suppress(OSError):
         os.setpgid(child, child)
@@ -385,7 +269,6 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         os.waitpid(child, 0)
     else:
         _end_group(child)
-    _say_unfinished(said)
 
 
 _FORWARDED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if os.name != "nt" else ()
@@ -472,9 +355,8 @@ def respond(
         elif event == "post-edit":
             out = post_edit(payload, config, session)
         elif event == "stop":
-            out = stop(config, session)
+            return _stop(config, session, emit)
     with _uninterrupted():
-        _note({"decided": True})
         if out is not None and emit is not None:
             emit(out)
         if session is not None:
@@ -614,6 +496,11 @@ class Session:
         return self.repo.root
 
     @property
+    def checks(self) -> Path:
+        """The folder of this checkout's check records (``stop_record``), beside the sessions' folder."""
+        return self.folder.parent.parent / "checks" / self.tree
+
+    @property
     def _start_path(self) -> Path:
         return self.folder / f"start-{self.tree}.json"
 
@@ -625,7 +512,7 @@ class Session:
             late = source in ("resume", "compact")
             if late:
                 # The session had begun before this: what it did until now is in the start taken here.
-                self.never_started()
+                self.never_started(config)
             self.record_in_two_steps(config, late=late)
         _delete_old_sessions(self.folder.parent, keep=self.folder)
 
@@ -644,12 +531,11 @@ class Session:
             last = reflog[-1] if reflog else None
             self._write(Start(head, head, last, frozenset(), head_only=True, late=late), replace=False)
 
-    def never_started(self) -> bool:
-        """Whether no work tree has a start, noted so that Stop says the session was not checked."""
-        if any(self.folder.glob("start-*.json")):
-            return False
-        self.append("unchecked", True)
-        return True
+    def never_started(self, config: Config) -> None:
+        """Where no work tree has a start, leave a record that what the session did until now was not compared."""
+        if not any(self.folder.glob("start-*.json")):
+            header = _record_header(config, self, None, calls=False, changes=None, digest=None)
+            stop_record.note(self.checks, f"{self.folder.name}-late", header)
 
     def record_start(self, config: Config, *, replace: bool, late: bool = False) -> None:
         """Take the start now. ``replace``: over the one there (the session moved), else only when there is none.
@@ -871,7 +757,7 @@ def _current_start(session: Session, config: Config) -> Start | None:
     """
     start = session.read_start()
     if start is None:
-        session.never_started()
+        session.never_started(config)
         session.record_start(config, replace=False)
         return None
     if _moved(session.repo, start):
@@ -989,16 +875,20 @@ def session_changes(session: Session, config: Config, start: Start) -> list[File
     return [change for change in found if not out.intersection(change.paths)]
 
 
+def _stamp(root: Path, path: str) -> list[int] | None:
+    """The size and time of ``path``, None where there is none."""
+    try:
+        st = (root / path).lstat()
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns]
+
+
 def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange]) -> str:
     digest = hashlib.sha256(start.commit.encode())
     for change in changes:
         for path in change.paths:
-            try:
-                st = (root / path).lstat()
-                stamp = [st.st_size, st.st_mtime_ns]
-            except OSError:
-                stamp = None
-            digest.update(json.dumps([change.status, path, stamp]).encode())
+            digest.update(json.dumps([change.status, path, _stamp(root, path)]).encode())
     return digest.hexdigest()
 
 
@@ -1105,11 +995,10 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         checked = not written.isdisjoint(read) or (unlisted is not None and any(map(may_be_read, written)))
     if not checked:
         if session.read_start() is None:
-            session.never_started()
+            session.never_started(config)
             session.record_start(config, replace=False)
         return None
 
-    _if_cut(session, config, "post-edit", session.read_start(), copilot=copilot)
     start = _current_start(session, config)
     # Against `HEAD` alone, what was uncommitted at the start would read as this edit's; Stop says what it includes.
     if start is None or start.head_only or rel in start.out:
@@ -1172,59 +1061,247 @@ def _read_after_edit(config: Config, root: Path, rel: str) -> None:
         read_ahead.start(root, backend=False)
 
 
-def stop(config: Config, session: Session) -> dict[str, Any] | None:
-    session.never_started()
-    if session.events("unchecked", every_tree=True) and not session.events("unchecked_told", every_tree=True):
-        session.defer("unchecked_told", value=True)
-        # What the session does about this is checked: a start taken now, unless an edit took one.
-        session.start_after_reply = session.read_start() is None
-        return {"decision": "block", "reason": _unchecked_reason(config)}
-    _if_cut(session, config, "stop", session.read_start())
-    start = _current_start(session, config)
-    if start is None:
-        return None
-    with view(session):
-        changes = session_changes(session, config, start)
-        digest = _changes_digest(session.root, start, changes)
-        done = session.events("stop_digest")
-        # The same changes as the last Stop that finished.
-        if done and done[-1] == digest:
-            return None
-        from stack_intel import doc_impact, hook_calls, read_ahead
+@nobody_asked()
+def _check_stop(config: Config, session: Session, reached: Callable[[Path, str], None]) -> None:
+    """Compare what the session changed since it started, the calls first and the docs second, into a record
+    (``stop_record``). ``reached`` is told where the record is and which check's it is: once it is there, and
+    after each part.
+    """
+    from stack_intel import doc_impact
 
-        compared = hook_calls.applies(config, changes)
-        if compared:
-            _if_cut(session, config, "stop", session.read_start(), calls=True)
-        # Beside the docs check, and on after a cut: a frontend that changed takes longest to read.
-        reading = None
-        if compared and hook_calls.reads_frontend(config, changes):
-            reading = read_ahead.start(session.root, backend=False, awaited=True)
+    start = session.read_start()
+    try:
+        start = _current_start(session, config)
+    except Exception:
+        if start is not None:
+            _leave_uncompared(config, session, start)
+        raise
+    if start is None:
+        return
+    name = f"{session.folder.name}-{start.commit[:12]}"
+    path = session.checks / f"{name}.jsonl"
+    check, told = None, dict[str, set[str]]()
+    with view(session):
+        try:
+            changes = session_changes(session, config, start)
+            digest = _changes_digest(session.root, start, changes)
+        except Exception:
+            _leave_uncompared(config, session, start)
+            raise
+        done = session.events("stop_digest")
+        # The same changes as the last Stop that was told all of it.
+        if done and done[-1] == digest:
+            return
         head = doc_impact.RuntimeHead(session.root, None)
-        report = _analyze(session.root, config, start, changes, head) if changes else None
-        docs, records = _docs_block(config, session, start, report)
-        # A part of the analysis that failed found nothing: the next Stop of these changes looks again.
-        failed = _failed(report)
-        finished = [] if failed else [("stop_digest", digest)]
-        found = hook_calls.Found()
-        if compared:
-            unfinished = hook_calls.Found(unchecked="the comparison did not finish")
-            calls, unsaid = _calls_block(config, session, start, unfinished)
-            # The first cut leaves a reading behind for the next Stop to find. After a second of the same
-            # changes, the next would only wait out the limit again, unless the reading was still to come.
-            cuts = session.events("stop_cut").count(digest)
-            said_cut = _joined(docs, calls)
-            last = cuts >= STOP_CUTS - 1 or (cuts > 0 and reading is None)
-            done_at_cut = "stop_digest" if last else "stop_cut"
-            _keep_if_cut(session, said_cut, [(done_at_cut, digest), *records, *unsaid])
-            if reading is not None and reading.wait() == 0 and cuts > 0 and not failed:
-                _keep_if_cut(session, said_cut, [("stop_digest", digest), *records, *unsaid])
-            with _scratch(session):
-                found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
-    calls, said = _calls_block(config, session, start, found)
-    for kind, value in [*finished, *records, *said]:
-        session.defer(kind, value)
-    reason = _joined(docs, calls)
-    return None if reason is None else {"decision": "block", "reason": reason}
+        comparison = _Comparison(config, session, start, changes, digest, head)
+        header = _record_header(config, session, start, calls=comparison.compares_calls, changes=changes, digest=digest)
+        check = stop_record.begin(session.checks, name, header)
+        if check is not None:
+            reached(path, check.id)
+            told = comparison.run(check, lambda: reached(path, check.id))
+    if check is None:
+        # A check of these changes runs, or left a finding nobody was told: that one is this Stop's.
+        running = stop_record.read(path)
+        if running is not None:
+            reached(path, running.header["id"])
+            stop_record.wait(session.checks, name)
+        return
+    comparison.recheck(check, told, lambda: reached(path, check.id))
+    superseded = check.superseded()
+    if check.close() and not superseded:
+        session.append("stop_digest", digest)
+
+
+def _leave_uncompared(config: Config, session: Session, start: Start) -> None:
+    """A record that says the changes were not compared, where git cannot list them."""
+    from stack_intel import route_judgement
+
+    header = _record_header(config, session, start, calls=route_judgement.compares(config), changes=None, digest=None)
+    check = stop_record.begin(session.checks, f"{session.folder.name}-{start.commit[:12]}", header)
+    if check is not None:
+        check.close()
+
+
+def _record_header(
+    config: Config,
+    session: Session,
+    start: Start | None,
+    *,
+    calls: bool,
+    changes: Sequence[FileChange] | None,
+    digest: str | None,
+) -> dict[str, Any]:
+    """The header of a check's record: whose it is, of which changes, and for each part it owes the command
+    that compares it by hand.
+    """
+    run = _launcher(config)
+    head = None if start is None else start.head
+    since = "" if head is None else f" --base {head[:12]}"
+    commands = {"calls": f"{run} route-check{since}"} if calls else {}
+    commands["docs"] = f"{run} doc-impact{since}" if head is not None else f"{run} doc-check"
+    return {
+        "session": session.folder.name,
+        "folder": str(session.folder),
+        "at": time.time(),
+        "head": head,
+        "digest": digest,
+        "changed": None if changes is None else sorted({path for change in changes for path in change.paths}),
+        "commands": commands,
+    }
+
+
+@contextmanager
+def _part_of_check() -> Generator[None]:
+    """A part that fails stays unanswered in the record, and the next one runs."""
+    try:
+        yield
+    except Exception:  # noqa: BLE001 -- as above
+        if os.environ.get(DEBUG_ENV) == "1":
+            traceback.print_exc()
+
+
+def _among[T](found: Sequence[T], keys: Sequence[str], before: set[str] | None) -> list[T]:
+    return [one for one, key in zip(found, keys, strict=True) if before is None or key in before]
+
+
+@dataclass(frozen=True)
+class _Comparison:
+    """One state of the changes a Stop compares. Each part gives what goes into the record, and the keys of
+    all it found, so that a second comparison can keep what both found.
+    """
+
+    config: Config
+    session: Session
+    start: Start
+    changes: list[FileChange]
+    digest: str
+    head: RuntimeHead
+
+    @property
+    def compares_calls(self) -> bool:
+        from stack_intel import hook_calls
+
+        return hook_calls.applies(self.config, self.changes)
+
+    def run(self, check: stop_record.Check, answered: Callable[[], None]) -> dict[str, set[str]]:
+        """Answer the parts in turn, while no newer check has the record; the keys of what each found."""
+        from stack_intel import hook_calls, read_ahead
+
+        # A frontend that changed takes longest to read, and the reader keeps what it read if this run ends.
+        reading = None
+        if self.compares_calls and hook_calls.reads_frontend(self.config, self.changes):
+            reading = read_ahead.start(self.session.root, backend=False, awaited=True)
+        # Where neither side changed no call can be lost, so what was told of one is over.
+        if not self.compares_calls and not check.superseded():
+            self.session.append("blocked_calls", [])
+        found: dict[str, set[str]] = {}
+        for part in ("calls", "docs") if self.compares_calls else ("docs",):
+            if check.superseded():
+                break
+            with _part_of_check():
+                if part == "calls" and reading is not None:
+                    reading.wait()
+                found[part] = self.answer(check, part, None)
+            answered()
+        return found
+
+    def recheck(self, check: stop_record.Check, found: Mapping[str, set[str]], answered: Callable[[], None]) -> None:
+        """Where something was found and the tree has changed since, compare those parts once more and keep
+        what both comparisons found: a finding the session fixed meanwhile is gone, and one it made since is
+        an edit half made, which the Stop of the turn under way finds.
+        """
+        from stack_intel import doc_impact
+
+        record = check.record()
+        untold = [part.part for part in record.found] if record is not None else []
+        if not untold or check.superseded():
+            return
+        with view(self.session):
+            changes = session_changes(self.session, self.config, self.start)
+            digest = _changes_digest(self.session.root, self.start, changes)
+            # Moved off its start, the session has nothing to compare with.
+            if digest == self.digest or _moved(self.session.repo, self.start):
+                return
+            head = doc_impact.RuntimeHead(self.session.root, None)
+            second = replace(self, changes=changes, digest=digest, head=head)
+            for part in untold:
+                with _part_of_check():
+                    second.answer(check, part, found[part])
+                answered()
+
+    def answer(self, check: stop_record.Check, part: str, before: set[str] | None) -> set[str]:
+        compare = self._calls if part == "calls" else self._docs
+        text, events, unchecked, named, keys = compare(before)
+        files = sorted({*named, *(path for change in self.changes for path in change.paths)})
+        stamps = {path: _stamp(self.session.root, path) for path in files}
+        clean = text is None and unchecked is None
+        kept: list[list[Any]] = [] if clean else [list(event) for event in events]
+        check.answer(stop_record.Part(part, text, kept, unchecked, self.digest, stamps))
+        # With nothing to tell there is nothing to wait for.
+        if clean and not check.superseded():
+            for kind, value in events:
+                self.session.append(kind, value)
+        return keys
+
+    def _calls(self, before: set[str] | None) -> _Answer:
+        from stack_intel import hook_calls
+
+        with _scratch(self.session):
+            found = hook_calls.compare(
+                self.session.root,
+                self.config,
+                self.start.commit,
+                self.start.out,
+                self.changes,
+                self.head.runtime,
+            )
+        keys = _call_keys(found.calls)
+        found = replace(found, calls=tuple(_among(found.calls, keys, before)))
+        text, events, unchecked = _calls_block(self.config, self.session, self.start, found)
+        return text, events, unchecked, [call.file for call in found.calls], set(keys)
+
+    def _docs(self, before: set[str] | None) -> _Answer:
+        report = None
+        if self.changes:
+            report = _analyze(self.session.root, self.config, self.start, self.changes, self.head)
+        broken = sorted(_in_scope(report.impacts if report else (), self.start), key=lambda i: (i.doc, i.line))
+        keys = _occurrence_keys(broken)
+        broken = _among(broken, keys, before)
+        unchecked = _failed(report)
+        text, events = _docs_block(self.config, self.session, self.start, broken, failed=unchecked is not None)
+        return text, events, unchecked, [impact.doc for impact in broken], set(keys)
+
+
+def _stop(config: Config, session: Session, emit: Callable[[dict[str, Any]], None] | None) -> dict[str, Any] | None:
+    """The check and then its reply, in this process."""
+    reached: list[tuple[Path, str]] = []
+    _check_stop(config, session, lambda path, ident: reached.append((path, ident)))
+    return _tell_stop(*reached[-1], emit) if reached else None
+
+
+def _tell_stop(path: Path, ident: str, emit: Callable[[dict[str, Any]], None] | None) -> dict[str, Any] | None:
+    """What a Stop says of the check ``ident``'s record at ``path``: each finished part that found something
+    and was not told. Nothing where a newer check has the record.
+    """
+    with stop_record.taken(path) as left:
+        record = left.record if left is not None else stop_record.read(path)
+        if record is None or record.header["id"] != ident or not record.found:
+            return None
+        found = sorted(record.found, key=lambda part: part.part != "docs")
+        out = {"decision": "block", "reason": "\n\n".join(cast("str", part.text) for part in found)}
+        folder, tree = Path(record.header["folder"]), path.parent.name
+        with _uninterrupted():
+            if emit is not None:
+                emit(out)
+            for part in found:
+                for kind, value in part.events:
+                    _append_event(folder, tree, kind, value)
+            names = [part.part for part in found]
+            if left is None:
+                stop_record.say(path, ident, names)
+            elif left.said(names):
+                _append_event(folder, tree, "stop_digest", record.header["digest"])
+    return out
 
 
 @contextmanager
@@ -1247,24 +1324,26 @@ def _scratch(session: Session) -> Generator[None]:
         tempfile.tempdir = before
 
 
-def _joined(*parts: str | None) -> str | None:
-    return "\n\n".join(part for part in parts if part is not None) or None
+def _failed(report: ImpactReport | None) -> str | None:
+    """Why a part of the analysis did not run, None where all of it did."""
+    from stack_intel.terminal import printable
 
-
-def _failed(report: ImpactReport | None) -> bool:
-    return report is not None and any(note.get("kind") == "analysis_unavailable" for note in report.limitations)
+    notes = report.limitations if report is not None else ()
+    for note in notes:
+        if note.get("kind") == "analysis_unavailable":
+            return printable(str(note.get("message") or "a part of the analysis failed").rstrip("."))
+    return None
 
 
 def _docs_block(
-    config: Config, session: Session, start: Start, report: ImpactReport | None
+    config: Config, session: Session, start: Start, broken: Sequence[Impact], *, failed: bool
 ) -> tuple[str | None, list[tuple[str, object]]]:
     """What a Stop says of the docs, and what the session records once it is said."""
-    broken = sorted(_in_scope(report.impacts if report else (), start), key=lambda i: (i.doc, i.line))
     blocked = session.events("blocked")
     before = cast("dict[str, list[int]]", blocked[-1]) if blocked and isinstance(blocked[-1], dict) else {}
     new, told = _untold(broken, before)
     # A part of the analysis that failed finds nothing, so what was told there stays told.
-    record = before | told if _failed(report) else told
+    record = before | told if failed else told
     if not new:
         return None, [("blocked", record)]
     command = _doc_impact(config, start.head or "HEAD")
@@ -1275,43 +1354,44 @@ def _docs_block(
     return reason, [("blocked", record)]
 
 
-def _calls_block(
-    config: Config, session: Session, start: Start, found: Found
-) -> tuple[str | None, list[tuple[str, object]]]:
-    """What a Stop says of the frontend calls, and what the session records once it is said."""
-    from stack_intel.terminal import printable
-
-    command = f"{_launcher(config)} route-check" + (f" --base {start.head[:12]}" if start.head is not None else "")
-    if found.unchecked is not None:
-        if session.events("calls_unchecked_told", every_tree=True):
-            return None, []
-        text = (
-            "stack-intel: the frontend calls were not checked against the backend routes "
-            f"({found.unchecked.rstrip('.')}), so this says nothing either way about them. "
-            f"Run `{command}` once your edits are in, and fix what this session broke or tell the user. "
-            "This is said once: later checks can end the same way."
-        )
-        return printable(text), [("calls_unchecked_told", True)]
-    before = session.events("blocked_calls")
-    told = set(before[-1]) if before and isinstance(before[-1], list) else set()
-    # Numbered, so that two calls of one path in a file are told apart, and an edit above moves neither.
+def _call_keys(calls: Sequence[Call]) -> list[str]:
+    """Numbered, so that two calls of one path in a file are told apart, and an edit above moves neither."""
     seen: Counter[str] = Counter()
     keys = []
-    for call in found.calls:
+    for call in calls:
         key = f"{call.cls}\0{call.method} {call.path}\0{call.file}\0{call.function}"
         seen[key] += 1
         keys.append(f"{key}\0{seen[key]}")
+    return keys
+
+
+def _calls_block(
+    config: Config, session: Session, start: Start, found: Found
+) -> tuple[str | None, list[tuple[str, object]], str | None]:
+    """What a Stop says of the frontend calls, what the session records once it is said, and why they were
+    not compared, unless the session was told that.
+    """
+    from stack_intel.terminal import printable
+
+    if found.unchecked is not None:
+        if session.events("calls_unchecked_told", every_tree=True):
+            return None, [], None
+        return None, [("calls_unchecked_told", True)], printable(found.unchecked.rstrip("."))
+    before = session.events("blocked_calls")
+    told = set(before[-1]) if before and isinstance(before[-1], list) else set()
+    keys = _call_keys(found.calls)
     new = [(call, key) for call, key in zip(found.calls, keys, strict=True) if key not in told]
     kept = told & set(keys)
     if not new:
-        return None, [("blocked_calls", sorted(kept))]
+        return None, [("blocked_calls", sorted(kept))], None
+    command = f"{_launcher(config)} route-check" + (f" --base {start.head[:12]}" if start.head is not None else "")
     head = (
         f"stack-intel: {_since(start)} left {len(new)} frontend call{'s' if len(new) != 1 else ''} with no "
         "backend route. Fix each, or tell the user why it stays:"
     )
     lines = [printable(f"- {c.method} {c.path}  {c.file}:{c.line}: {c.detail}") for c, _ in new]
     text, shown = _fit(head, lines, STOP_LINES, STOP_CHARS, command)
-    return text, [("blocked_calls", sorted(kept | {key for _, key in new[: max(shown, 1)]}))]
+    return text, [("blocked_calls", sorted(kept | {key for _, key in new[: max(shown, 1)]}))], None
 
 
 def _untold(broken: Sequence[Impact], before: Mapping[str, list[int]]) -> tuple[list[Impact], dict[str, list[int]]]:
@@ -1344,22 +1424,6 @@ def _launcher(config: Config) -> str:
 
 def _doc_impact(config: Config, since: str | None = None) -> str:
     return f"{_launcher(config)} doc-impact" + (f" --base {since[:12]}" if since is not None else "")
-
-
-def _unchecked_reason(config: Config) -> str:
-    from stack_intel import route_judgement
-
-    calls = ""
-    if route_judgement.compares(config):
-        calls = (
-            " Its frontend calls were not compared with the backend routes either: run "
-            f"`{_launcher(config)} route-check --base <the commit this session started from>`."
-        )
-    return (
-        "stack-intel: there is no record of this session's start, so some of what it changed may not have been checked. "
-        f"Run `{_launcher(config)} doc-check` to check the docs as they are now, "
-        f"and fix what this session broke or tell the user.{calls}"
-    )
 
 
 def _since(start: Start) -> str:

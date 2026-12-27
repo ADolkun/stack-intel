@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import io
-import json
 import os
 import shutil
 import subprocess
@@ -17,7 +15,16 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import fact_store, hooks, read_ahead, reading_turns, route_map, setup, ts_bridge
+from stack_intel import (
+    fact_store,
+    hooks,
+    read_ahead,
+    reading_turns,
+    route_map,
+    setup,
+    stop_record,
+    ts_bridge,
+)
 
 pytestmark = pytest.mark.os_dependent
 
@@ -264,129 +271,6 @@ def test_a_backend_edit_that_keeps_the_routes_reads_no_frontend(
     assert not scans
 
 
-def test_a_session_with_no_record_is_told_the_calls_were_not_compared_either(repo: Path) -> None:
-    out = _hook(repo, "stop", "unrecorded")
-
-    assert out is not None
-    assert "route-check --base <the commit this session started from>" in out["reason"]
-
-
-def test_a_comparison_that_cannot_be_made_is_said_once(repo: Path, session: str) -> None:
-    _edit(repo, MAIN_FILE, "app = FastAPI()", "app = FastAPI(")
-
-    reason = _stop(repo, session)
-
-    assert "frontend calls were not checked" in reason
-    assert "route-check --base" in reason
-    _edit(repo, MAIN_FILE, "return 2", "return 3")
-    assert _stop(repo, session) == ""
-
-
-def _cut_stop(
-    repo: Path,
-    session: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    docs: bool = False,
-    event: str = "stop",
-    **fields: Any,
-) -> dict[str, Any]:
-    """The reply of a Stop whose comparison, or with ``docs`` whose docs check, runs past the limit, or of
-    another ``event`` whose docs check does.
-    """
-    from stack_intel import hook_calls
-
-    with monkeypatch.context() as patch:
-        patch.setattr(*(hooks, "_analyze") if docs else (hook_calls, "compare"), lambda *_: time.sleep(60))
-        patch.setitem(hooks.GIVE_UP_S, event, 4.0)
-        patch.setattr(
-            "sys.stdin",
-            io.TextIOWrapper(io.BytesIO(json.dumps({"session_id": session, "cwd": str(repo), **fields}).encode())),
-        )
-        printed = tmp_path / "printed"
-        with printed.open("wb") as out:
-            saved = os.dup(1)
-            os.dup2(out.fileno(), 1)
-            try:
-                hooks._watch(hooks.GIVE_UP_S[event], lambda: hooks._serve(event, experimental=False))
-            finally:
-                os.dup2(saved, 1)
-                os.close(saved)
-    text = printed.read_bytes()
-    return json.loads(text) if text else {}
-
-
-def test_a_stop_cut_in_the_comparison_still_says_what_the_docs_check_found(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _rename_route(repo)
-    reply = _cut_stop(repo, session, tmp_path, monkeypatch)
-
-    assert reply["decision"] == "block"
-    assert "docs/api.md:3" in reply["reason"]
-    assert "frontend calls were not checked" in reply["reason"]
-
-
-@pytest.mark.parametrize("after_an_edit_s_check_was_cut", [False, True], ids=["first", "after-a-cut-edit"])
-def test_a_stop_cut_in_the_docs_check_says_the_calls_were_not_compared(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after_an_edit_s_check_was_cut: bool
-) -> None:
-    start = _git(repo, "rev-parse", "HEAD").strip()
-    _rename_route(repo)
-    _git(repo, "commit", "-q", "-am", "rename")
-    if after_an_edit_s_check_was_cut:
-        edited = {"tool_name": "Edit", "tool_input": {"file_path": str(repo / MAIN_FILE)}}
-        told = _cut_stop(repo, session, tmp_path, monkeypatch, docs=True, event="post-edit", **edited)
-        assert "did not finish" in told["hookSpecificOutput"]["additionalContext"]
-    reply = _cut_stop(repo, session, tmp_path, monkeypatch, docs=True)
-
-    assert "calls were not compared with the routes" in reply["reason"]
-    assert f"route-check --base {start[:12]}`" in reply["reason"]
-    assert _cut_stop(repo, session, tmp_path, monkeypatch, docs=True) == {}
-
-
-@pytest.mark.parametrize(
-    ("cuts", "compared_again"), [pytest.param(2, True, id="two"), pytest.param(hooks.STOP_CUTS, False, id="the-last")]
-)
-def test_a_failed_analysis_leaves_cut_changes_open_until_the_last_cut(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuts: int, compared_again: bool
-) -> None:
-    from stack_intel.doc_impact import ImpactReport
-
-    failed = ImpactReport("base", None, limitations=({"kind": "analysis_unavailable"},))
-
-    class Reader:
-        def wait(self) -> int:
-            return 0
-
-    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
-    _rename_route(repo)
-    with monkeypatch.context() as patch:
-        patch.setattr(hooks, "_analyze", lambda *_: failed)
-        patch.setattr(read_ahead, "start", lambda *_, **__: Reader())
-        for _ in range(cuts):
-            _cut_stop(repo, session, tmp_path, monkeypatch)
-
-    assert ("download.ts:4" in _stop(repo, session)) is compared_again
-
-
-def test_the_stop_after_a_cut_one_compares_again_and_after_two_no_more(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from stack_intel import hook_calls
-
-    _rename_route(repo)
-    _cut_stop(repo, session, tmp_path, monkeypatch)
-    assert "download.ts:4" in _stop(repo, session)
-
-    _edit(repo, MAIN_FILE, '"/api/assets/download"', '"/api/assets/again"')
-    _cut_stop(repo, session, tmp_path, monkeypatch)
-    _cut_stop(repo, session, tmp_path, monkeypatch)
-    monkeypatch.setattr(hook_calls, "compare", lambda *_: pytest.fail("compared again"))
-    assert _stop(repo, session) == ""
-
-
 def _started(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen[bytes]]:
     """The readers the hooks start from here on, sharing the store this process reads."""
     monkeypatch.setattr(fact_store, "default_path", lambda: ts_bridge.cache_dir() / fact_store.FILE_NAME)
@@ -557,22 +441,94 @@ def test_a_reader_whose_reading_failed_says_so(repo: Path, monkeypatch: pytest.M
 
 
 @pytest.mark.usefixtures("kept_toolchain")
-def test_the_reader_of_a_cut_stop_reads_after_the_one_under_way(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_stop_compares_the_frontend_its_awaited_reader_read(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _started(monkeypatch)
+    started = _started(monkeypatch)
     _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
     _rename_route(repo)
-    store = fact_store.shared(repo).path
-    assert store is not None
-    # A reader of an older state is still at it.
-    with setup.exclusive(read_ahead._lock(store, repo), wait=False):
-        _cut_stop(repo, session, tmp_path, monkeypatch)
-    _wait_for(lambda: read_ahead.took(repo) > 0)
     ran = _helper_runs(monkeypatch, repo)
 
     assert "download.ts:4" in _stop(repo, session)
+    assert [reader.returncode for reader in started] == [0]
     assert ran == [False]
+
+
+def test_the_calls_are_compared_before_the_docs(repo: Path, session: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel import hook_calls
+
+    ran: list[str] = []
+    for module, name in ((hook_calls, "compare"), (hooks, "_analyze")):
+        real = getattr(module, name)
+
+        def noted(*args: Any, real: Any = real, name: str = name) -> Any:
+            ran.append(name)
+            return real(*args)
+
+        monkeypatch.setattr(module, name, noted)
+    _edit(repo, MAIN_FILE, "return 2", "return 3")
+
+    assert _stop(repo, session) == ""
+    assert ran == ["compare", "_analyze"]
+
+
+@pytest.mark.parametrize(
+    ("raising", "said", "unsaid"),
+    [("_analyze", "download.ts:4", "docs/api.md"), ("compare", "docs/api.md:3", "download.ts")],
+    ids=["docs-raise", "calls-raise"],
+)
+def test_a_part_that_raises_leaves_the_other_told(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch, raising: str, said: str, unsaid: str
+) -> None:
+    from stack_intel import hook_calls
+
+    def fail(*_: object) -> Any:
+        raise RuntimeError("boom")
+
+    _rename_route(repo)
+    with monkeypatch.context() as patch:
+        patch.setattr(hooks if raising == "_analyze" else hook_calls, raising, fail)
+        reason = _stop(repo, session)
+
+    assert said in reason
+    assert unsaid not in reason
+    # The part that was not answered is compared again, and what was told is not told twice.
+    later = _stop(repo, session)
+    assert unsaid in later
+    assert said not in later
+
+
+def test_a_lost_call_fixed_while_the_check_ran_is_not_told(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = hooks._analyze
+
+    def fixing(*args: Any) -> Any:
+        report = real(*args)
+        _put(repo, MAIN_FILE, MAIN)
+        return report
+
+    _rename_route(repo)
+    monkeypatch.setattr(hooks, "_analyze", fixing)
+
+    assert _stop(repo, session) == ""
+
+
+def test_calls_that_cannot_be_compared_send_no_turn_back(repo: Path, session: str) -> None:
+    _edit(repo, MAIN_FILE, "app = FastAPI()", "app = FastAPI(")
+
+    assert _stop(repo, session) == ""
+
+    found = hooks.Repo.find(str(repo))
+    assert found is not None
+    opened = hooks.Session.open(session, found)
+    assert opened is not None
+    (path,) = opened.checks.glob("*.jsonl")
+    record = stop_record.read(path)
+    assert record is not None
+    (reason,) = [part for part in record.reasons if part.part == "calls"]
+    assert reason.text is None
+    assert reason.events == [["calls_unchecked_told", True]]
 
 
 @pytest.mark.parametrize(
@@ -676,48 +632,6 @@ def test_a_reader_waits_for_a_place(repo: Path, monkeypatch: pytest.MonkeyPatch)
 
     assert "download.ts:4" in _stop(repo, "s")
     assert ran == [True]
-
-
-@pytest.mark.parametrize(
-    ("queued", "compared_again"), [pytest.param(True, True, id="queued"), pytest.param(False, False, id="read")]
-)
-def test_two_cuts_are_the_last_word_only_once_the_reader_is_done(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued: bool, compared_again: bool
-) -> None:
-    class Reader:
-        def wait(self) -> int:
-            if queued:
-                time.sleep(60)
-            return 0
-
-    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
-    _rename_route(repo)
-    with monkeypatch.context() as patch:
-        patch.setattr(read_ahead, "start", lambda *_, **__: Reader())
-        _cut_stop(repo, session, tmp_path, monkeypatch)
-        _cut_stop(repo, session, tmp_path, monkeypatch)
-
-    assert ("download.ts:4" in _stop(repo, session)) is compared_again
-
-
-@pytest.mark.parametrize(
-    ("cuts", "compared_again"), [pytest.param(2, True, id="two"), pytest.param(hooks.STOP_CUTS, False, id="the-last")]
-)
-def test_a_reader_that_gave_way_leaves_the_changes_open_until_the_last_cut(
-    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuts: int, compared_again: bool
-) -> None:
-    class GaveWay:
-        def wait(self) -> int:
-            return 1
-
-    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
-    _rename_route(repo)
-    with monkeypatch.context() as patch:
-        patch.setattr(read_ahead, "start", lambda *_, **__: GaveWay())
-        for _ in range(cuts):
-            _cut_stop(repo, session, tmp_path, monkeypatch)
-
-    assert ("download.ts:4" in _stop(repo, session)) is compared_again
 
 
 def test_a_change_of_the_same_size_in_the_second_it_was_staged_is_seen(repo: Path) -> None:

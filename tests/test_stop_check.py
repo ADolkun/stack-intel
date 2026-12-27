@@ -1,0 +1,265 @@
+"""The Stop's check and what it leaves in its record (``stop_record``), in this process."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_hooks import (
+    DOC,
+    MODELS,
+    _commit,
+    _context,
+    _payload,
+    _put,
+    _remove_render_page,
+    _session,
+    edit,
+    repo,
+    start,
+    stop,
+)
+
+from stack_intel import hooks, stop_record
+
+pytestmark = pytest.mark.os_dependent
+
+__all__ = ["repo"]
+
+
+def _records(repo: Path) -> dict[str, stop_record.Record]:
+    checks = _session(repo).checks
+    found = {path.name: stop_record.read(path) for path in checks.glob("*.jsonl")}
+    return {name: record for name, record in found.items() if record is not None}
+
+
+def _during_the_first_analysis(monkeypatch: pytest.MonkeyPatch, act: Callable[[], object]) -> list[object]:
+    """Run ``act`` right after the first docs analysis from here on; the analyses, one entry each."""
+    analyze = hooks._analyze
+    ran: list[object] = []
+
+    def acting(*args: Any, **kwargs: Any) -> Any:
+        report = analyze(*args, **kwargs)
+        ran.append(report)
+        if len(ran) == 1:
+            act()
+        return report
+
+    monkeypatch.setattr(hooks, "_analyze", acting)
+    return ran
+
+
+def test_a_finding_fixed_while_the_check_ran_is_not_told(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    _during_the_first_analysis(monkeypatch, lambda: _put(repo, "backend/svc/models.py", MODELS))
+
+    assert stop(repo) is None
+    assert not _records(repo)
+
+
+def test_a_finding_that_stands_is_told_with_its_new_line(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    _during_the_first_analysis(monkeypatch, lambda: _put(repo, "docs/api.md", "Moved down.\n" + DOC))
+
+    out = stop(repo)
+
+    assert out is not None
+    assert "docs/api.md:5" in out["reason"]
+
+
+def test_a_finding_made_while_the_check_ran_waits_for_its_own_stop(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    broken = MODELS.replace('def render_page():\n    return "page"\n\n\n', "").replace("render_list", "render_rows")
+    with monkeypatch.context() as patch:
+        _during_the_first_analysis(patch, lambda: _put(repo, "backend/svc/models.py", broken))
+        out = stop(repo)
+
+    assert out is not None
+    assert "render_page" in out["reason"]
+    assert "render_list" not in out["reason"]
+    later = stop(repo)
+    assert later is not None
+    assert "render_list" in later["reason"]
+    assert "render_page" not in later["reason"]
+
+
+def _break(repo: Path) -> None:
+    _remove_render_page(repo)
+
+
+def _no_change(repo: Path) -> None:
+    pass
+
+
+def _failed_analysis(*_: object) -> Any:
+    from stack_intel.doc_impact import ImpactReport
+
+    note = {"kind": "analysis_unavailable", "message": "the listing failed."}
+    return ImpactReport("base", None, limitations=(note,))
+
+
+def _raises(*_: object) -> Any:
+    raise RuntimeError("boom")
+
+
+# What the first Stop meets, and whether a second Stop of the same changes analyzes them again.
+AGAIN: list[tuple[str, Callable[[Path], None], Callable[..., Any] | None, bool]] = [
+    ("clean", _no_change, None, False),
+    ("told", _break, None, False),
+    ("failed", _break, _failed_analysis, True),
+    ("raised", _break, _raises, True),
+]
+
+
+@pytest.mark.parametrize(("name", "change", "analysis", "again"), AGAIN, ids=[case[0] for case in AGAIN])
+def test_the_same_changes_are_analyzed_again_only_where_the_check_was_not_whole(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    change: Callable[[Path], None],
+    analysis: Callable[..., Any] | None,
+    again: bool,
+) -> None:
+    start(repo)
+    _put(repo, "docs/other.md", "# Other\n\nAn edit.\n")
+    change(repo)
+    with monkeypatch.context() as patch:
+        if analysis is not None:
+            patch.setattr(hooks, "_analyze", analysis)
+        assert (stop(repo) is not None) == (name == "told")
+    ran = _during_the_first_analysis(monkeypatch, lambda: None)
+
+    out = stop(repo)
+
+    assert bool(ran) == again
+    assert (out is not None) == again
+
+
+def test_a_failed_analysis_is_kept_as_not_compared(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    monkeypatch.setattr(hooks, "_analyze", _failed_analysis)
+
+    assert stop(repo) is None
+
+    (record,) = _records(repo).values()
+    assert [part.unchecked for part in record.reasons] == ["the listing failed"]
+    assert record.header["changed"] == ["backend/svc/models.py"]
+    assert _session(repo).events("stop_digest") == []
+
+
+def test_an_analysis_that_raises_leaves_its_part_unanswered(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    monkeypatch.setattr(hooks, "_analyze", _raises)
+
+    assert stop(repo) is None
+
+    (record,) = _records(repo).values()
+    assert record.unanswered == ["docs"]
+    head = record.header["head"][:12]
+    assert record.header["commands"] == {"docs": f"stack-intel doc-impact --base {head}"}
+
+
+def test_changes_git_cannot_list_are_kept_as_not_compared(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    monkeypatch.setattr(hooks, "_worktree_changes", lambda root: None)
+
+    with pytest.raises(RuntimeError):
+        stop(repo)
+
+    (record,) = _records(repo).values()
+    assert (record.header["changed"], record.header["digest"], record.unanswered) == (None, None, ["docs"])
+    assert _session(repo).events("stop_digest") == []
+
+
+def test_an_untold_finding_is_told_by_the_next_stop_without_comparing_again(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_pipe(out: dict[str, Any]) -> None:
+        raise BrokenPipeError
+
+    start(repo)
+    _remove_render_page(repo)
+    with pytest.raises(BrokenPipeError):
+        hooks.respond("stop", _payload(repo, "Stop"), emit=broken_pipe)
+    ran = _during_the_first_analysis(monkeypatch, lambda: None)
+
+    out = stop(repo)
+
+    assert out is not None
+    assert "render_page" in out["reason"]
+    assert not ran
+    assert not _records(repo)
+    assert stop(repo) is None
+
+
+def test_a_check_a_newer_one_replaced_tells_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def another() -> None:
+        ((name, record),) = _records(repo).items()
+        newer = stop_record.begin(_session(repo).checks, name.removesuffix(".jsonl"), {**record.header, "digest": "x"})
+        assert newer is not None
+        newer.close()
+
+    start(repo)
+    _remove_render_page(repo)
+    with monkeypatch.context() as patch:
+        _during_the_first_analysis(patch, another)
+        assert stop(repo) is None
+
+    assert _session(repo).events("blocked") == []
+    assert _session(repo).events("stop_digest") == []
+    out = stop(repo)
+    assert out is not None
+    assert "render_page" in out["reason"]
+
+
+def test_a_session_with_no_start_is_not_sent_back_and_is_noted_before_the_snapshot(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cut(*_: object) -> None:
+        raise SystemExit("ended at the limit")
+
+    _remove_render_page(repo)
+    _commit(repo)
+    with monkeypatch.context() as patch:
+        patch.setattr(hooks, "_take_start", cut)
+        with pytest.raises(SystemExit):
+            stop(repo)
+
+    (record,) = _records(repo).values()
+    assert list(_records(repo)) == ["s1-late.jsonl"]
+    assert record.header["commands"] == {"docs": "stack-intel doc-check"}
+    assert stop(repo) is None
+
+
+@pytest.mark.parametrize("source", ["resume", "compact"])
+def test_a_start_first_taken_at_a_resume_or_compaction_is_noted(repo: Path, source: str) -> None:
+    hooks.respond("session-start", _payload(repo, "SessionStart", source=source))
+
+    assert list(_records(repo)) == ["s1-late.jsonl"]
+    assert stop(repo) is None
+
+
+@pytest.mark.parametrize("source", ["startup", "clear"])
+def test_a_start_taken_as_the_session_begins_is_not_noted(repo: Path, source: str) -> None:
+    hooks.respond("session-start", _payload(repo, "SessionStart", source=source))
+
+    assert not _records(repo)
+
+
+def test_what_follows_a_start_taken_by_a_stop_is_checked(repo: Path) -> None:
+    assert stop(repo) is None
+    _remove_render_page(repo)
+    assert "render_page" in _context(edit(repo, "backend/svc/models.py"))
+
+    out = stop(repo, active=True)
+
+    assert out is not None
+    assert "render_page" in out["reason"]

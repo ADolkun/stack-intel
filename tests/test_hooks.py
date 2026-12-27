@@ -614,86 +614,6 @@ def test_a_session_start_cut_in_its_snapshot_still_leaves_a_start(repo: Path, mo
     assert "its start was cut short" in out["reason"]
 
 
-@pytest.mark.parametrize(
-    ("source", "told"), [("startup", False), ("clear", False), ("resume", True), ("compact", True)]
-)
-def test_a_start_first_taken_at_a_resume_or_compaction_is_said_at_stop(repo: Path, source: str, told: bool) -> None:
-    _remove_render_page(repo)
-    _commit(repo)
-    hooks.respond("session-start", _payload(repo, "SessionStart", source=source))
-    out = stop(repo)
-    assert (out is not None) == told
-    assert out is None or "no record of this session" in out["reason"]
-    assert stop(repo, active=True) is None
-
-
-def test_the_unchecked_note_of_one_work_tree_is_said_in_another(repo: Path, tmp_path: Path) -> None:
-    worktree = tmp_path / "wt"
-    _git(repo, "worktree", "add", "-q", "--detach", str(worktree))
-    worktree = Path(_git(worktree, "rev-parse", "--show-toplevel"))
-    _put(repo, "notes.txt", "scratch\n")
-    assert edit(repo, "notes.txt") is None
-    out = stop(worktree)
-    assert out is not None
-    assert "no record of this session" in out["reason"]
-    assert stop(repo) is None
-
-
-def test_a_stop_without_a_start_says_so_before_it_takes_a_snapshot(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def cut(*args: object) -> None:
-        raise SystemExit("ended at the limit")
-
-    said: list[dict[str, Any]] = []
-    with monkeypatch.context() as patched:
-        patched.setattr(hooks, "_take_start", cut)
-        with pytest.raises(SystemExit):
-            hooks.respond("stop", _payload(repo, "Stop"), emit=said.append)
-    assert "no record of this session" in said[0]["reason"]
-    _remove_render_page(repo)
-    later = stop(repo)
-    assert later is not None
-    assert "render_page" in later["reason"]
-    assert "first checked this session" in later["reason"]
-    assert "cut short" not in later["reason"]
-
-
-@pytest.mark.parametrize("edited", [False, True], ids=["shell", "edit"])
-def test_what_is_done_about_the_unchecked_note_is_checked(repo: Path, edited: bool) -> None:
-    out = stop(repo)
-    assert out is not None
-    assert "no record of this session" in out["reason"]
-    _remove_render_page(repo)
-    if edited:
-        assert "render_page" in _context(edit(repo, "backend/svc/models.py"))
-    later = stop(repo, active=True)
-    assert later is not None
-    assert "render_page" in later["reason"]
-
-
-def test_a_stop_without_a_start_says_once_that_the_session_was_not_checked(repo: Path) -> None:
-    _remove_render_page(repo)
-    _commit(repo)
-    out = stop(repo)
-    assert out is not None
-    assert out["decision"] == "block"
-    assert "no record of this session" in out["reason"]
-    assert "stack-intel doc-check" in out["reason"]
-    assert stop(repo, active=True) is None
-
-
-def test_a_start_taken_by_an_edit_is_said_at_stop_and_what_follows_it_is_checked(repo: Path) -> None:
-    _remove_render_page(repo)
-    assert edit(repo, "backend/svc/models.py") is None
-    _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
-    first = stop(repo)
-    assert first is not None
-    assert "no record of this session" in first["reason"]
-    out = stop(repo, active=True)
-    assert out is not None
-    assert "render_list" in out["reason"]
-    assert "render_page" not in out["reason"]
-
-
 def test_a_stop_in_another_repository_with_uncommitted_work_is_silent(repo: Path, tmp_path: Path) -> None:
     other = git_init(tmp_path / "other")
     for rel, text in (
@@ -1266,47 +1186,6 @@ def test_a_hook_cancelled_by_a_signal_to_its_shell_leaves_nothing_running(
         _assert_gone(_recorded(pids))
 
 
-@pytest.mark.skipif(os.name == "nt", reason="process groups")
-def test_a_stop_that_gives_up_before_replying_records_nothing(repo: Path, tmp_path: Path) -> None:
-    bin_dir = tmp_path / "fake-bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "git"
-    hung = tmp_path / "hung"
-    # The analysis's `git grep` hangs; everything else is git.
-    fake.write_text(
-        (
-            f'#!/bin/sh\ncase " $* " in *" grep "*) echo $$ >> "{hung}"; exec sleep 30;; esac\n'
-            f'exec "{shutil.which("git")}" "$@"\n'
-        ),
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    shorter = (
-        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}{_deadline_after(hung, 1)}from stack_intel import cli, hooks; "
-        f"hooks.GIVE_UP_S['stop'] = {DEADLINE_S}; cli.main(['hook', 'stop'])"
-    )
-    start(repo)
-    _remove_render_page(repo)
-    with _hook_run(shorter, env, hung) as guard:
-        out, err = guard.communicate(json.dumps(_payload(repo, "Stop")).encode(), timeout=BUDGET_S)
-        assert (guard.returncode, err) == (0, b"")
-        said = json.loads(out)
-        assert said["decision"] == "block"
-        assert "did not finish" in said["reason"]
-        head = _git(repo, "rev-parse", "HEAD")[:12]
-        assert f"doc-impact --base {head}" in said["reason"]
-        assert _recorded(hung)
-    session = _session(repo)
-    assert session.events("unfinished_told") == [True]
-    assert session.events("blocked") == []
-    assert session.events("stop_digest") == []
-    _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
-    out = stop(repo)
-    assert out is not None
-    assert out["decision"] == "block"
-
-
 def test_route_paths_are_read_from_a_search() -> None:
     assert hooks.route_paths(r"/api/printers/\{id\}") == ["/api/printers/{id}"]
     assert hooks.route_paths("rg -n '/api/printers' web/src") == ["/api/printers"]
@@ -1557,30 +1436,6 @@ def test_a_stop_that_was_cut_is_run_again_on_the_same_changes(repo: Path, monkey
     assert len(calls) == 1
 
 
-@pytest.mark.skipif(os.name == "nt", reason="fork")
-@pytest.mark.parametrize("event", ["post-edit", "stop"])
-def test_a_check_that_fails_is_said_unfinished_once_a_session(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, event: str, capfd: pytest.CaptureFixture[str]
-) -> None:
-    def broken(*args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError("boom")
-
-    start(repo)
-    _remove_render_page(repo)
-    monkeypatch.setattr(hooks, "_analyze", broken)
-    payload = _payload(repo, "Stop", tool_input={"file_path": str(repo / "backend/svc/models.py")})
-    said = []
-    for _ in range(2):
-        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
-        assert cli.main(["hook", event]) == 0
-        said.append(capfd.readouterr().out)
-    reply = json.loads(said[0])
-    text = reply["reason"] if event == "stop" else reply["hookSpecificOutput"]["additionalContext"]
-    assert "did not finish" in text
-    assert "stack-intel doc-impact --base " in text
-    assert said[1] == ""
-
-
 def _hook(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], event: str, **tool_input: str
 ) -> list[dict[str, Any]]:
@@ -1592,13 +1447,6 @@ def _hook(
     return [json.loads(line) for line in capfd.readouterr().out.splitlines()]
 
 
-def _fail_the_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(*args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(hooks, "_analyze", broken)
-
-
 @pytest.mark.skipif(os.name == "nt", reason="fork")
 @pytest.mark.parametrize("event", ["post-edit", "stop"])
 def test_a_check_that_finishes_prints_its_reply_alone(
@@ -1608,48 +1456,7 @@ def test_a_check_that_finishes_prints_its_reply_alone(
     _put(repo, "backend/svc/models.py", MODELS + "\n")
     assert _hook(repo, monkeypatch, capfd, event) == []
     _remove_render_page(repo)
-    (reply,) = _hook(repo, monkeypatch, capfd, event)
-    assert "did not finish" not in json.dumps(reply)
-
-
-@pytest.mark.skipif(os.name == "nt", reason="fork")
-def test_copilot_reads_the_unfinished_note_at_the_top_level(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
-) -> None:
-    start(repo)
-    _remove_render_page(repo)
-    _fail_the_analysis(monkeypatch)
-    (reply,) = _hook(repo, monkeypatch, capfd, "post-edit", path=str(repo / "backend/svc/models.py"))
-    assert "did not finish" in reply["additionalContext"]
-
-
-@pytest.mark.skipif(os.name == "nt", reason="fork")
-def test_a_git_that_cannot_say_what_changed_is_not_taken_for_a_clean_check(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
-) -> None:
-    start(repo)
-    _remove_render_page(repo)
-    monkeypatch.setattr(hooks, "_worktree_changes", lambda root: None)
-    (reply,) = _hook(repo, monkeypatch, capfd, "stop")
-    assert "did not finish" in reply["reason"]
-
-
-@pytest.mark.skipif(os.name == "nt", reason="fork")
-def test_a_note_that_cannot_be_recorded_does_not_send_every_stop_back(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
-) -> None:
-    start(repo)
-    _remove_render_page(repo)
-    _fail_the_analysis(monkeypatch)
-    events = _session(repo).folder / "events.jsonl"
-    events.unlink(missing_ok=True)
-    events.mkdir()
-    assert _hook(repo, monkeypatch, capfd, "stop") == []
-
-
-def test_the_unfinished_note_of_a_start_without_a_commit_names_doc_check() -> None:
-    reply = hooks._unfinished_reply({"event": "stop", "copilot": False, "since": None, "launcher": None})
-    assert "stack-intel doc-check`" in reply["reason"]
+    assert len(_hook(repo, monkeypatch, capfd, event)) == 1
 
 
 def test_a_block_that_was_never_printed_is_not_recorded(repo: Path) -> None:
