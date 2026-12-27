@@ -5280,3 +5280,34 @@ def test_no_list_is_offered_where_a_call_would_lose_its_route(with_toolchain: Pa
     assert isinstance(row.finding, LeftOut), row.finding
     assert not row.blocks
     assert [line for line in row.lines if "init would still write no client" in line], row.lines
+
+
+def _get(path: str) -> str:
+    name = path.strip("/").replace("/", "_")
+    return f'\n\n@app.get("{path}")\ndef {name}():\n    return {{}}\n'
+
+
+def test_the_offered_list_says_which_client_it_leaves_out(with_toolchain: Path) -> None:
+    api = _service("request", 'process.env.API_URL ?? ""', "/orders").replace("${path}", "/proxy${path}") + _service(
+        "v2", "process.env.V2_URL", "/v1/bees"
+    ).replace("${path}", "/v2${path}")
+    row = clients(_request_repo(with_toolchain / "repo", api, "", _JARS.replace('"/v1/bees"', '"/v2/v1/bees"')))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert row.blocks
+    assert [line for line in row.lines if line.startswith("v2 left out")], row.lines
+
+
+def test_two_paths_that_only_speak_against_each_other_in_turn_end(with_toolchain: Path) -> None:
+    api = (
+        _service("ra", "process.env.API_URL", "/orders").replace("${path}", "/proxy${path}")
+        + _service("rb", 'process.env.API_URL ?? "http://localhost:8000"', "/jars").replace("${path}", "/gate${path}")
+        + _service("rc", '""', "/health").replace("${path}", "/proxy${path}")
+    )
+    row = clients(_request_repo(with_toolchain / "repo", api, "", _JARS + _get("/proxy/health")))
+    assert isinstance(row.finding, LeftOut), row.finding
+
+
+def test_beside_a_refusal_a_call_to_nothing_does_not_withhold_the_entry(with_toolchain: Path) -> None:
+    calls = 'export const n = () => request("/nowhere");\n' + _UNEXPRESSED.replace("request(", "fetch(")
+    row = refused_clients(_request_repo(with_toolchain / "repo", _PROXIED, calls, _JARS))
+    assert [block for block in row.blocks if 'base_path = ""' in block.block], row.blocks

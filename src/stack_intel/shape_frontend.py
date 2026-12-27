@@ -1239,11 +1239,18 @@ def _refused_row(
         ]
         if not here:
             continue
-        # A call that has a route only with the path, as one that already carries it may, would lose it.
-        if any(given.proven - bare.proven or bare.wrong for _w, _label, given, bare in here):
+        names = _names(label for _w, label, *_ in here)
+        if any(given.proven - bare.proven for _w, _label, given, bare in here):
             notes.append(
-                f"{_names(label for _w, label, *_ in here)}: adds {base}, and some calls match routes only without "
-                "it, others only with it, so no one entry is right for all of them"
+                f"{names}: adds {base}, and some calls match routes only without it, others only with it, so no one "
+                "entry is right for all of them"
+            )
+            continue
+        # Written `""`, a call that already carries the path keeps it, where the proxy would remove it.
+        if any(w.where_missing and bare.wrong for w, _label, _given, bare in here):
+            notes.append(
+                f"{names}: adds {base} only to a URL that lacks it, and some calls match no route without it, so no "
+                "entry is offered"
             )
             continue
         offers.append(
@@ -1552,6 +1559,9 @@ def _clients_row(
                 f"{what}: without its base_path {spec.base_path}, {stripped[label].exact} of its calls match a route, "
                 f"against {tally.exact} with it, which is right only where a proxy removes {spec.base_path}"
             )
+            # One removal: a second path that speaks against itself only then could bring the first back.
+            if unprefixed:
+                return left_out(reason)
             bases = frozenset(cast("str", other.base_path) for other in as_given)
             # What would be written there, judged as any list is, so that pasting it leaves no client out.
             removed = _clients_row(survey, frontend, backend, toolchain, given_found, unprefixed=bases)
@@ -1568,7 +1578,8 @@ def _clients_row(
                 ],
                 removed.finding.value,
             )
-            return replace(left_out(reason), blocks=(offer,))
+            row = left_out(reason, *removed.lines)
+            return replace(row, blocks=(offer,), notes=removed.notes)
         if not tally.calls:
             # A wrapper's own request is not counted, so a client may have calls only inside wrappers.
             over = [
