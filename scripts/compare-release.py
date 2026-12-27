@@ -91,6 +91,8 @@ limits = getattr(hooks, "GIVE_UP_S", None)
 if not isinstance(limits, dict) or "stop" not in limits:
     sys.exit(3)
 limits.update(dict.fromkeys(limits, 600.0))
+if hasattr(hooks, "CHECK_S"):
+    hooks.CHECK_S = 600.0
 sys.exit(cli.main(["hook", sys.argv[1]]))
 """
 
@@ -361,9 +363,13 @@ def plan(repo: Path, base: str | None) -> Plan:
 
 
 def stopped(cache: Path, session: str) -> bool:
-    """Whether the Stop of ``session`` finished its comparison, as it records it."""
+    """Whether the Stop of ``session`` finished its comparison, as it records it, and left nothing in the record
+    of its check: a part it could not compare stays there. A release without records has none.
+    """
     events = cache / "hooks" / session / "events.jsonl"
-    return events.is_file() and '"stop_digest"' in events.read_text(encoding="utf-8")
+    if not events.is_file() or '"stop_digest"' not in events.read_text(encoding="utf-8"):
+        return False
+    return not any(record.stat().st_size for record in cache.glob(f"checks/*/{session}-*.jsonl"))
 
 
 def stop_steps(side: Side, plan: Plan, cache: Path, edit: str) -> Iterator[tuple[str, Cost]]:

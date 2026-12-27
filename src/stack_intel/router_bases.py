@@ -1486,11 +1486,14 @@ class PrefilterFacts:
         return bool(self.modules & router_modules)
 
 
-def prefilter_facts(mod: PyModule) -> PrefilterFacts:
+def prefilter_facts(mod: PyModule, nodes: Iterable[ast.AST] | None = None) -> PrefilterFacts:
+    """``nodes``: the tree's nodes where the caller has walked them; a ``direct``
+    module's imports are those met before the node that made it one.
+    """
     direct = False
     imported: set[tuple[str | None, str]] = set()
     modules: set[str] = set()
-    for node in ast.walk(mod.tree):
+    for node in ast.walk(mod.tree) if nodes is None else nodes:
         if direct:
             break
         if isinstance(node, ast.Name):

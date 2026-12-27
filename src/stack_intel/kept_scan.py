@@ -54,17 +54,17 @@ def kept(
     places = ts_bridge.cache_dir({}) / "places"
     # Another TypeScript than the pinned one is not told apart by its version.
     if not toolchain.pinned or None in sources.values():
-        with reading_turns.turn(None, places, _never):
+        with reading_turns.turn(None, places, repo_root, _never):
             return read()[0]
     key = _key(repo_root, request, files, sources, toolchain)
     if (scan := _load(store, key, repo_root)) is not None:
         return scan
     if store.state == "off":
-        with reading_turns.turn(None, places, _never):
+        with reading_turns.turn(None, places, repo_root, _never):
             return read()[0]
     # Without this the readers of one state pile up, and a hook that would have found the scan reads beside them.
     state = cast("Path", store.path).parent / f"reading-{key[:2]}.lock"
-    with reading_turns.turn(state, places, lambda: _load(store, key, repo_root), wait=wait) as made:
+    with reading_turns.turn(state, places, repo_root, lambda: _load(store, key, repo_root), wait=wait) as made:
         if made is not None or (made := _load(store, key, repo_root)) is not None:
             return made
         # What a reader reads is only to be kept, and cannot be once a file changed while it waited.

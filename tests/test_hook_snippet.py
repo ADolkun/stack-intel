@@ -25,6 +25,7 @@ SECTION = "Claude Code and Copilot CLI hooks"
 SYSTEM_PATH = "/usr/bin:/bin"
 EVENTS = {"SessionStart": "session-start", "PostToolUse": "post-edit", "Stop": "stop", "PreToolUse": "route-context"}
 DOC_LAUNCHER = Launcher()
+_FLAGS = {"stop": ["--rewake"], "route-context": ["--experimental"]}
 
 
 def _fences() -> list[tuple[str, str]]:
@@ -89,8 +90,10 @@ def test_the_default_snippet_has_the_four_hooks_with_their_matchers_and_timeouts
     for event, _, handler in _handlers():
         if event in EVENTS:
             # The longest a run that gives up takes: its limit, the grace, the repeated kill on macOS, then the wait
-            # for its child.
-            assert handler["timeout"] > hooks.GIVE_UP_S[EVENTS[event]] + hooks.GRACE_S + 2 * process_group.KILL_S, event
+            # for its child. Stop's runs in the background, for as long as its check may take.
+            limit = hooks.CHECK_S if event == "Stop" else hooks.GIVE_UP_S[EVENTS[event]]
+            assert handler["timeout"] > limit + hooks.GRACE_S + 2 * process_group.KILL_S, event
+    assert default["Stop"][0]["hooks"][0]["asyncRewake"] is True
 
 
 def test_the_default_snippet_is_what_init_writes() -> None:
@@ -136,7 +139,7 @@ def test_every_uvx_line_runs_the_hook_it_names_from_uvs_cache(line: str, tmp_pat
     assert argv[:4] == ["--offline", "-p", "3.14", "stack-intel[locked]==1.0.1"]
     assert argv[4] == "hook"
     assert argv[5] in hooks.GIVE_UP_S
-    assert argv[6:] == (["--experimental"] if argv[5] == "route-context" else [])
+    assert argv[6:] == _FLAGS.get(argv[5], [])
 
 
 @pytest.mark.parametrize("line", [line for line in _lines() if "stack-intel hook" in line or '"$b" hook' in line])
@@ -152,7 +155,25 @@ def test_every_line_runs_the_hook_it_names(line: str, tmp_path: Path) -> None:
     argv = calls.read_text(encoding="utf-8").splitlines()[0].split()
     assert argv[0] == "hook"
     assert argv[1] in hooks.GIVE_UP_S
-    assert argv[2:] == (["--experimental"] if argv[1] == "route-context" else [])
+    assert argv[2:] == _FLAGS.get(argv[1], [])
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 3, 42])
+@pytest.mark.parametrize("line", [line for line in _lines() if "--rewake" in line])
+def test_only_the_wake_code_wakes_the_agent(line: str, code: int, tmp_path: Path) -> None:
+    body = f'[ "$1" = "--version" ] && exit 0; case "$*" in *"hook stop"*) exit {code};; esac'
+    tools = _fake(tmp_path / "tools", body, "uvx").parent
+    _fake(tmp_path / "tools", body)
+    _fake(tmp_path / "project" / ".venv" / "bin", body)
+    (tmp_path / ".cache" / "stack-intel").mkdir(parents=True)
+    (tmp_path / ".cache" / "stack-intel" / "latest-3.14").write_text("1.0.1 locked\n", encoding="utf-8")
+
+    proc = _run(line, tmp_path / "project", f"{tools}:{SYSTEM_PATH}", tmp_path)
+
+    assert proc.returncode == (2 if code == 42 else 0)
+    # Claude Code throws a background hook's output away unless it wakes, and Copilot CLI shows it.
+    said = "uvx" in line and code not in (0, 42)
+    assert ("could not run" in proc.stdout) == said
 
 
 def test_the_subagent_line_prints_the_card(tmp_path: Path) -> None:
