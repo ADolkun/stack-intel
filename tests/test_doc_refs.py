@@ -5812,10 +5812,18 @@ def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, 
     assert one(report, "path").status == "missing"
 
 
+# A folder history never had makes a path under it `unresolved`, so the paths' folders are committed.
+_FOLDERS = {"docs/run/keep": "", "app/routers/keep": ""}
+
+
 def _with_history(root: Path) -> None:
     git_init(root)
+    for rel in _FOLDERS:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("", encoding="utf-8")
     who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-    subprocess.run(["git", "-C", str(root), *who, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(root), *who, "commit", "-q", "-m", "x"], check=True)
 
 
 @pytest.mark.parametrize(
@@ -5833,7 +5841,7 @@ def _with_history(root: Path) -> None:
 )
 def test_a_file_the_reader_is_told_to_create_need_not_be_there(tmp_path: Path, markdown: str, status: str) -> None:
     _with_history(tmp_path / "repo")
-    report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n", **_FOLDERS})
     assert {r.status for r in report.references() if r.text == "docs/run/PAUSE"} == {status}
 
 
@@ -5847,7 +5855,7 @@ def test_a_file_the_reader_is_told_to_create_need_not_be_there(tmp_path: Path, m
 )
 def test_a_source_file_the_reader_is_told_to_create_is_still_missing(tmp_path: Path, markdown: str) -> None:
     _with_history(tmp_path / "repo")
-    report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n", **_FOLDERS})
     assert one(report, "path").status == "missing"
 
 
