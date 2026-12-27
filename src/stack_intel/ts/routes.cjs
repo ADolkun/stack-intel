@@ -1307,10 +1307,8 @@ class RoutesAnalyzer {
       for (const d of declared) if (d.getSourceFile() !== sf) this.namesakes.add(d);
     }
     for (const decl of declared) {
-      // A declaration is the client of its own module before another client that shares its name.
-      const own = decl.getSourceFile() === sf;
-      if (!this.clientByDecl.has(decl) || (own && !this.ownDecls.has(decl))) this.clientByDecl.set(decl, spec);
-      if (own) this.ownDecls.add(decl);
+      if (!this.clientByDecl.has(decl)) this.clientByDecl.set(decl, spec);
+      if (decl.getSourceFile() === sf) this.ownDecls.add(decl);
       this.configured.push([decl, spec]);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
       if (made) this.madeClients.set(decl, made);
