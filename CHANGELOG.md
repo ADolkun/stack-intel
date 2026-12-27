@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Fixed
+
+- `doc-check` reads the words of C#, Visual Basic, Java, Kotlin, Swift, Ruby, PHP and other source and XML files, and of UTF-16 files with a byte order mark, so a name they spell is no longer reported as used nowhere in tracked code. `Class.member` is `unresolved` when a file named for the class spells the member. **A check can now fail where it passed:** a `[[docs.ignore]]` entry for a finding that is now gone is unused, and a tracked file of these types that cannot be read, or is missing from a sparse checkout, makes the check incomplete. With tens of thousands of such files the check takes several times as long and over a gigabyte of memory, and the Claude Code hooks may reach their time limit ([#640](https://github.com/ADolkun/stack-intel/issues/640)).
+
 ## 0.3.0rc12 - 2026-12-26
 
 0.3.0rc12 follows 0.3.0rc11. Upgrade: rc11 can take all of a machine's memory on ordinary Python, where a module's aliases loop ([#469](https://github.com/ADolkun/stack-intel/issues/469)). New is a check of frontend calls: `route-check` fails a change that leaves one with no backend route, and the Stop hook says so in a Claude Code session. `doc-check`, `doc-impact` and the route scan get many fixes to what they report. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved.
@@ -89,7 +95,6 @@ Each entry below gives the details of one change.
 
 ### Fixed
 
-- `doc-check` reads the words of C#, Java, Kotlin, Swift, Ruby, PHP and other source and XML files, so a name they spell is no longer reported as used nowhere in tracked code. No check can now fail where it passed ([#640](https://github.com/ADolkun/stack-intel/issues/640)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).

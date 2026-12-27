@@ -548,6 +548,8 @@ def test_definition_names_of_text_that_does_not_tokenize_are_every_word() -> Non
     [
         "a.cs",
         "a.cshtml",
+        "a.vb",
+        "a.resx",
         "a.razor",
         "a.java",
         "a.kt",
@@ -576,3 +578,10 @@ def test_definition_names_of_text_that_does_not_tokenize_are_every_word() -> Non
 )
 def test_the_words_of_a_language_with_no_definition_reader_count(rel: str) -> None:
     assert is_code_file(rel)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_a_utf16_file_spells_its_words(encoding: str) -> None:
+    words, problems = code_words_from_bytes("a.ps1", "\ufefffunction Get-Widget {}".encode(encoding))
+    assert problems == []
+    assert "Widget" in words.words
