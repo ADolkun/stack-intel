@@ -1618,3 +1618,53 @@ def test_a_nested_functions_first_parameter_is_no_instance(tmp_path: Path) -> No
     found = _found(tmp_path, {"pkg/a.py": source})
     assert found.entries == ()
     assert "parameter of outer.inner()" in found.unresolved[0].reason
+
+
+def _timer(member: str, body: str) -> str:
+    return (
+        "from typing import Protocol\n\n"
+        f"class Timer(Protocol):\n    {member}\n    def ring(self) -> None: ...\n\n"
+        "class Sand:\n    label = 'sand'\n    def ring(self) -> None: ...\n\n"
+        f"class Water:\n{body}"
+    )
+
+
+_RING = "    def ring(self) -> None: ...\n"
+_PROPERTY = "    @property\n    def label(self){}:\n        return 'water'\n"
+_SETTABLE = "label: str"
+_READ_ONLY = "@property\n    def label(self) -> str: ..."
+
+
+@pytest.mark.parametrize(
+    ("source", "keys"),
+    [
+        (_timer(_SETTABLE, _PROPERTY.format(" -> str") + _RING), ["sand", "water"]),
+        (_timer(_SETTABLE, _PROPERTY.format("") + _RING), ["sand", "water"]),
+        (_timer(_READ_ONLY, _PROPERTY.format(" -> str") + _RING), ["sand", "water"]),
+        (
+            _timer(_SETTABLE, _RING) + "\nclass Base:\n" + _PROPERTY.format(" -> str") + "\nclass Ice(Base):\n" + _RING,
+            ["sand", "water"],
+        ),
+        (_timer(_SETTABLE, _PROPERTY.format(" -> int") + _RING), ["sand"]),
+        (_timer(_SETTABLE, _PROPERTY.format(" -> str")), ["sand"]),
+        (_timer(_SETTABLE, _PROPERTY.format(" -> str") + "    def ring(self, hard: bool) -> None: ...\n"), ["sand"]),
+        (_timer("kind: int\n    label: str", "    kind = 'x'\n" + _PROPERTY.format(" -> str") + _RING), []),
+        (_timer(_SETTABLE, "    label = 3\n" + _RING), ["sand"]),
+    ],
+    ids=[
+        "property",
+        "unannotated-property",
+        "protocol-property",
+        "inherited-property",
+        "property-of-another-type",
+        "without-a-method",
+        "with-another-signature",
+        "with-another-member-wrong",
+        "attribute-of-another-type",
+    ],
+)
+def test_a_key_held_as_a_property_is_provided_where_nothing_else_differs(
+    tmp_path: Path, source: str, keys: list[str]
+) -> None:
+    found = _found(tmp_path, {"pkg/timers.py": source}, RegistryConfig("timer", "protocol", "Timer", "label"))
+    assert sorted(e.key for e in found.entries if e.key is not None) == keys
