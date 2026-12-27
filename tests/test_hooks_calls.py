@@ -344,6 +344,31 @@ def test_a_stop_cut_in_the_docs_check_says_the_calls_were_not_compared(
     assert _cut_stop(repo, session, tmp_path, monkeypatch, docs=True) == {}
 
 
+@pytest.mark.parametrize(
+    ("cuts", "compared_again"), [pytest.param(2, True, id="two"), pytest.param(hooks.STOP_CUTS, False, id="the-last")]
+)
+def test_a_failed_analysis_leaves_cut_changes_open_until_the_last_cut(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuts: int, compared_again: bool
+) -> None:
+    from stack_intel.doc_impact import ImpactReport
+
+    failed = ImpactReport("base", None, limitations=({"kind": "analysis_unavailable"},))
+
+    class Reader:
+        def wait(self) -> int:
+            return 0
+
+    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
+    _rename_route(repo)
+    with monkeypatch.context() as patch:
+        patch.setattr(hooks, "_analyze", lambda *_: failed)
+        patch.setattr(read_ahead, "start", lambda *_, **__: Reader())
+        for _ in range(cuts):
+            _cut_stop(repo, session, tmp_path, monkeypatch)
+
+    assert ("download.ts:4" in _stop(repo, session)) is compared_again
+
+
 def test_the_stop_after_a_cut_one_compares_again_and_after_two_no_more(
     repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

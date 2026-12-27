@@ -545,6 +545,9 @@ class _Analysis:
             found = base_routes(self.repo_root, backend, self.scope.base or "", self.head.backend_at(backend))
         except BaseBuildError as exc:
             found, error = None, f" ({type(exc.__cause__).__name__})"
+        except git_history.GitError as exc:
+            found = None
+            self.limitations.append(_note("analysis_unavailable", str(exc)))
         if found is None:
             self.limitations.append(_base_routes_unavailable(f"the routes at the base could not be analyzed{error}"))
         return found
@@ -575,7 +578,11 @@ class _Analysis:
             if any(self.relevance.is_code(p) or is_definition_file(p) for p in c.paths)
             or any(touches_cargo_or_go(p) for p in c.paths)
         ]
-        lines = git_history.changed_lines(self.repo_root, self.scope, [*docs, *source])
+        lines: dict[str, tuple[range, ...]] = {}
+        try:
+            lines = git_history.changed_lines(self.repo_root, self.scope, [*docs, *source])
+        except git_history.GitError as exc:
+            self.limitations.append(_note("analysis_unavailable", str(exc)))
         delta = code_delta(self.repo_root, self.config, source, base, self.head.facts_cache)
         self.limitations.extend(delta.limitations)
         changed = [d for defs in delta.head.values() for d in defs if _intersects(d.header, lines.get(d.file, ()))]
@@ -1170,6 +1177,8 @@ class _Classifier:
             return []
         held = self._held_at_base(texts)
         if held is None:
+            why = "git could not say what the docs held at the base"
+            self.analysis.limitations.append(_note("analysis_unavailable", why))
             return self.moved
         return [*(i for i in written if i.text not in held), *(i for i in self.moved if i.text in held)]
 

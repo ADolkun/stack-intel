@@ -879,7 +879,11 @@ def _moved(repo: Repo, start: Start) -> bool:
     from stack_intel import git_history
 
     root = repo.root
-    head = git_history.head_commit(root)
+    code, out = git_history.git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    # 1 is git's answer where there is no commit; taking a failure for a move drops the session's changes.
+    if code not in (0, 1):
+        raise git_history.GitError("git could not name HEAD")
+    head = out.strip() or None
     if head == start.head:
         return False
     if head is None:
@@ -1165,10 +1169,10 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
             cuts = session.events("stop_cut").count(digest)
             said_cut = _joined(docs, calls)
             last = cuts >= STOP_CUTS - 1 or (cuts > 0 and reading is None)
-            done_at_cut = "stop_digest" if last and not failed else "stop_cut"
+            done_at_cut = "stop_digest" if last else "stop_cut"
             _keep_if_cut(session, said_cut, [(done_at_cut, digest), *records, *unsaid])
-            if reading is not None and reading.wait() == 0 and cuts > 0:
-                _keep_if_cut(session, said_cut, [*finished, *records, *unsaid])
+            if reading is not None and reading.wait() == 0 and cuts > 0 and not failed:
+                _keep_if_cut(session, said_cut, [("stop_digest", digest), *records, *unsaid])
             with _scratch(session):
                 found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)

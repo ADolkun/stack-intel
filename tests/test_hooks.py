@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -476,6 +478,63 @@ def test_a_stop_whose_repository_listing_failed_checks_again(repo: Path, monkeyp
     again = stop(repo)
     assert again is not None
     assert "render_page" in again["reason"]
+
+
+@pytest.mark.parametrize(
+    ("changed", "old", "new", "told"),
+    [
+        pytest.param(
+            "backend/svc/models.py",
+            'def render_page():\n    return "page"\n\n\n',
+            "",
+            "render_page",
+            id="removed",
+        ),
+        pytest.param(
+            "docs/api.md", "# API\n", "# API\n\nSee `backend/svc/settings.py`.\n", "settings.py", id="written"
+        ),
+        pytest.param("backend/svc/main.py", '"/api/printers"', '"/api/scanners"', "/api/printers", id="route"),
+    ],
+)
+def test_a_stop_in_which_one_git_call_failed_tells_by_the_next(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, changed: str, old: str, new: str, told: str
+) -> None:
+    from stack_intel import code_paths, git_history, repo_files
+
+    _put(repo, "docs/routes.md", "# Routes\n\n`GET /api/printers` lists them.\n")
+    _commit(repo, "routes")
+    real, before = code_paths.spawn_git, (repo / changed).read_text(encoding="utf-8")
+    assert old in before
+    silent: list[str] = []
+    for number in itertools.count():
+        calls: list[str] = []
+
+        def spawn(
+            directory: Path, *args: str, calls: list[str] = calls, fail: int = number + 1, **options: Any
+        ) -> subprocess.CompletedProcess[bytes]:
+            calls.append(" ".join(args))
+            if len(calls) == fail:
+                return subprocess.CompletedProcess(args, 128, b"", b"fatal: simulated")
+            return real(directory, *args, **options)
+
+        payload = {"session_id": f"sweep-{number}", "cwd": str(repo)}
+        assert hooks.respond("session-start", {**payload, "source": "startup"}) is None
+        _put(repo, changed, before.replace(old, new))
+        replies: list[object] = []
+        with monkeypatch.context() as patched:
+            for module in (code_paths, git_history, repo_files):
+                patched.setattr(module, "spawn_git", spawn)
+            with contextlib.suppress(Exception):
+                replies.append(hooks.respond("stop", payload))
+        replies.append(hooks.respond("stop", payload))
+        _put(repo, changed, before)
+        if len(calls) <= number:
+            break
+        if told not in str(replies):
+            silent.append(calls[number])
+
+    assert number > 3
+    assert silent == []
 
 
 def test_a_finding_fixed_and_then_broken_again_is_told_again(repo: Path) -> None:
