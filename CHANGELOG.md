@@ -4,7 +4,60 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
-## Unreleased
+## 0.3.0rc12 - 2026-12-26
+
+0.3.0rc12 follows 0.3.0rc11. Upgrade: rc11 can take all of a machine's memory on ordinary Python, where a module's aliases loop ([#469](https://github.com/ADolkun/stack-intel/issues/469)). New is a check of frontend calls: `route-check` fails a change that leaves one with no backend route, and the Stop hook says so in a Claude Code session. `doc-check`, `doc-impact` and the route scan get many fixes to what they report. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved.
+
+**After upgrading:** the release reaches your repositories by itself. Run `uvx stack-intel@latest init` once in each one it set up (template 0.3.0rc12) and commit what it writes, to get:
+
+- `route-check` in the pre-push script and the pull request workflow. From then on they fail on a frontend call that lost its route or a new one without a route, and exit 2 where the app does not resolve, such as an app factory. The workflow also exits 2 where the runner has no TypeScript or JavaScript runtime; a push is let through there.
+- A pre-push doc check that reads what `HEAD` holds, not the work tree, in a script that passes shellcheck and shfmt.
+- An MCP entry that starts `.stack-intel/mcp.sh`. The script is a new file, so `git commit -a` leaves it out: `git add` it.
+- Where no class names `Protocol`, agent texts that no longer name `protocol_implementers`. Until `init` or `doc-sync` writes them, `doc-check` prints a note and nothing fails.
+
+**What can fail where it passed before:**
+
+- The Stop hook sends the turn back once where the session left a frontend call with no backend route. This needs no `init`.
+- `doc-check`, and so the pre-push and CI checks, can report:
+  - a `~/` link that leaves the repository, where git ignores `*~`;
+  - a route written with a method it does not serve, also beside a router the analysis cannot read;
+  - a generated `routes` region that lists a class passed to `add_api_route`: run `stack-intel doc-sync` once and commit it;
+  - a path renamed or deleted but not committed yet, or renamed in a project that is a subfolder of its git repository;
+  - a `~/` path in a skill file that `[docs.home_paths]` maps to a file the repository has removed;
+  - a path whose file moved into a subfolder, or moved in one commit with others of the same content.
+- `doc-check` exits 2, not 0, where `[docs] scope` names files and matches none, and the `docs-*` checks of `verify` say they could not run; a command that fails on an incomplete report now fails where an unexpected error was passed over in silence.
+- `doc-impact --fail-on-broken`, and the hooks that run it, can fail on:
+  - a renamed, moved or removed file or name in a project that is a subfolder of its git repository, where it listed nothing, and a path renamed or deleted but not committed yet;
+  - a removed route that an unread part of the app might have served, or whose own path is only a parameter or has no word, such as `GET /{id}`;
+  - a route written short, without its prefix or from a constant, in a doc that names a changed definition;
+  - a route mention that the change takes away without removing a declared path, such as a path held in a constant or a removed `include_router`;
+  - a doc that is a symlink or in a submodule, or that a linked rules folder or an `@` import leads to, which it did not read;
+  - a doc that `.gitignore` also matches, a removed definition in a dot directory, or a removed file or heading behind a `${CLAUDE_SKILL_DIR}` or `${CLAUDE_PLUGIN_ROOT}` link;
+  - anything at all on a machine with git's `color.ui` or `color.grep` set to `always`, where it listed nothing.
+- An `[[docs.ignore]]` entry can now be unused, which is a finding: one for a `${CLAUDE_SKILL_DIR}` or `${CLAUDE_PLUGIN_ROOT}` link, for a class of Python's standard library or of the browser, such as `IntersectionObserver`, for prose such as `a GET / POST pair`, or for a route that a second FastAPI app serves. Delete it.
+- `verify` checks that need the backend say they could not run on an app that does not resolve, where some passed over zero routes, and `runtime-check` exits 2 on an incomplete static analysis, where it could exit 1.
+- `capture --check` fails on a captured table that holds a path of the interpreter or of an installed package: run `stack-intel capture` once and commit the file.
+- `dump routes` exits 2, where it exited 0, on a URL it now reports instead of guessing or passing over, such as one built from a member that a subclass or another class of a union declares again, or in a call on an instance from `await import(…)`.
+- A git hook of your own that runs stack-intel below the top of a linked worktree after `cd` must pass `--repo-root .`.
+
+**What the hooks do differently**, with no `init`:
+
+- The Stop hook also sends the turn back once where it said nothing before: when the session has no recorded start (it names `doc-check`), when the docs check failed or did not finish in time (it names `doc-impact`; PostToolUse says the same), and when the frontend calls could not be compared, such as without TypeScript or at the limit (it names `route-check`).
+- With `[backend]` and `[[frontend.clients]]`, at SessionStart and at a Stop after a frontend file changed, they read the frontend in a background process of its own, which ends within 60 seconds. The reading is kept, so a change to the backend alone starts no TypeScript compiler.
+- At most two such readings run at once for one user, over every checkout.
+- The Stop hook no longer ends a turn with a line about `changed` references; `doc-impact` still lists them.
+
+**Replies that change:** an uncalled route that only prose or a test names is listed as backend-only again. A backend-only list is not confirmed where a file outside the frontend may call the backend. More client calls have the method `UNKNOWN`, with the line, where another method may be sent. `--callers` says "no proven caller" where it cannot show there is none. `doc_refs` for a file counts the mentions of its symbols by doc. `doc-check --json` gives `complete: false` where routes are not checked. ty moves to 1.5.0.
+
+**Known limits, for a later release:**
+
+- On a large frontend, one reading holds about 2 GB, and after a frontend edit the Stop hook can say the calls were not checked; a later Stop or `route-check` checks them ([#595](https://github.com/ADolkun/stack-intel/issues/595)).
+- `doc-check` can report a CamelCase name of another system as a missing symbol ([#574](https://github.com/ADolkun/stack-intel/issues/574)).
+- Some client forms still list the caller's method where another is sent, or are not read ([#280](https://github.com/ADolkun/stack-intel/issues/280), [#590](https://github.com/ADolkun/stack-intel/issues/590)).
+- `route-check` can report a call that was already broken as new where its copy of the base lacks a linked package ([#627](https://github.com/ADolkun/stack-intel/issues/627)).
+- Some client options read as `UNKNOWN` where nothing changes them ([#238](https://github.com/ADolkun/stack-intel/issues/238), [#239](https://github.com/ADolkun/stack-intel/issues/239)).
+
+Each entry below gives the details of one change.
 
 ### Added
 
@@ -92,7 +145,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A client that keeps its init, or a spread copy of it, in a `const` object or array (`const req = { init: { ...init } }`) and writes its method there, itself or in a function it hands the object to, was listed with the caller's method. The method is `UNKNOWN`, with a limitation that names the write (#235).
 - Where only scripts or templates outside the frontend root keep `init` from writing the frontend clients, it now offers the ones that match as a table to uncomment, beside the names of those files ([#363](https://github.com/ADolkun/stack-intel/issues/363)).
 - The pre-push hook checks the commit being pushed, not the work tree (`doc-check --pushed`): an uncommitted rename, such as another session's in a shared checkout, no longer refuses a clean push, and a fix left uncommitted no longer lets a broken commit through. `init` run again moves the hook to it (#384).
-- A class passed to `add_api_route` is the route's handler, located at the class, as with a route decorator on it; it was `unresolved:` at the registering call (#230).
+- A class passed to `add_api_route` is the route's handler, located at the class, as with a route decorator on it; it was `unresolved:` at the registering call (#230). **A check can now fail where it passed:** a generated `routes` region that lists one is out of date until `doc-sync` runs.
 - `verify handler-locations` is much faster on a file with many routes: it reads and parses each file once rather than once per route (#230).
 - `runtime-check` and `capture` with an app interpreter older than Python 3.13 locate a class that a module defines again under the same name, and registers as a route after each definition, at its own `class` line rather than the first one's (#230).
 - A template that starts with `/`, passed for a URL to such a function, a component or a hook (`` save(`/places/${id}`) ``), is followed as a string is, its holes as parameters.
@@ -104,7 +157,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - The config `init` writes no longer keeps a comment saying clients wait for a proven `[backend]`, which stayed false after a candidate was uncommented ([#378](https://github.com/ADolkun/stack-intel/issues/378)).
 - A route in a code span whose sentence says the route is gone ("the old `POST /x` is gone") is no longer a finding, whose fix made the doc false ([#371](https://github.com/ADolkun/stack-intel/issues/371)). No check can now fail where it passed.
 - With git's `color.ui` or `color.grep` set to `always`, `doc-impact` no longer misses every doc that a change touches. A check can now fail where it passed on such a machine.
-- A class of Python's standard library or of the browser (`HTMLParser`, `IntersectionObserver`) that no code of the repository uses is `unresolved`, not `symbol not found` ([#373](https://github.com/ADolkun/stack-intel/issues/373)). No check can now fail where it passed.
+- A class of Python's standard library or of the browser (`HTMLParser`, `IntersectionObserver`) that no code of the repository uses is `unresolved`, not `symbol not found` ([#373](https://github.com/ADolkun/stack-intel/issues/373)). **A check can now fail where it passed:** a `[[docs.ignore]]` entry for such a name is now unused, so delete it.
 - A class dependency that FastAPI reads from a metaclass's `__call__` or from `__new__` is reported as `unresolved_dependency`. The dependency map lists what `__init__` takes, and said that was complete (#230).
 - A class dependency under a base written with type arguments (`class UserRepo(Repo[int])`) keeps the parameters of that base, and a `NamedTuple` dependency those of its fields. Both lost them and said the map was complete (#414).
 - A dependency or handler that another branch of an `if` defines with other parameters is reported as `unresolved_dependency`, as are a `__new__` behind a shared base and a metaclass `__call__ = …`. All three listed the wrong dependencies, or none, with no limitation (#428, #430).
@@ -161,7 +214,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` no longer drops a removed route's mention because a Python file outside the backend could not be read; only what the backend route analysis could not read can hide a route (#498).
 - `doc-impact` no longer lists a bare dunder name such as `__init__` as changed when one class's method of that name changes; `Run.__init__` still is ([#492](https://github.com/ADolkun/stack-intel/issues/492)).
 - `doc-check` and `doc-impact` no longer name a new path for a file moved in one commit, or staged change, with others of the same content, or for an empty one: git pairs them by chance, so the fix could point at another package's file. A file moved with its folder under another keeps its new path. **A check can now fail where it passed:** a path whose file moved through such a pair is stale even where git's guess led elsewhere ([#485](https://github.com/ADolkun/stack-intel/issues/485)).
-- `doc-impact` of a project in a subfolder of its git repository reads the paths the change touched from that folder. `doc-impact` listed nothing for a mention of a moved file, and said the file could not be read. `route-check` there no longer adds a sibling project's lines to its own change, and a route capture there no longer fails to hash its files ([#508](https://github.com/ADolkun/stack-intel/issues/508)).
+- **A check can now fail where it passed.** `doc-impact` of a project in a subfolder of its git repository reads the paths the change touched from that folder. `doc-impact` listed nothing for a mention of a moved file, and said the file could not be read. `route-check` there no longer adds a sibling project's lines to its own change, and a route capture there no longer fails to hash its files ([#508](https://github.com/ADolkun/stack-intel/issues/508)).
 - `doc-check` no longer reports a route of a second FastAPI app in the repository as `not mounted`: a mention such an app serves passes, and `doc-impact` reports it once that app stops serving it. A check can now fail where it passed: a `[[docs.ignore]]` entry added for such a mention is now unused, so delete it ([#528](https://github.com/ADolkun/stack-intel/issues/528)).
 - `doc-impact` no longer reports `signature changed` for a comment added above a function's or class's first statement.
 - In a git hook of a linked worktree, a `--repo-root` below the top of the repository is read as that folder, not as the top of the work tree, and without `--repo-root` the top is the default there as everywhere (a hook that relied on `cd` passes `--repo-root .`): `doc-impact` there said a moved file could not be read and suggested a path with the folder twice ([#557](https://github.com/ADolkun/stack-intel/issues/557)).
