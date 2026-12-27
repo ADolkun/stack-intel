@@ -418,17 +418,6 @@ def _dangling(setup: Setup) -> bool:
     return path.is_symlink() and not path.exists()
 
 
-def _team_servers(text: str | None) -> bool:
-    """Whether an MCP file holds a server that is not ``init``'s, in any of the shapes its readers know."""
-    data = _parsed(text)
-    if not isinstance(data, dict):
-        return False
-    maps = [data[key] for key in ("mcpServers", "servers") if isinstance(data.get(key), dict)]
-    if agent_json.bare_map(data):
-        maps.append({name: value for name, value in data.items() if agent_json.bare_map({name: value})})
-    return any(not _inits_server(server) for servers in maps for server in servers.values())
-
-
 def _hides_copilot(setup: Setup) -> bool:
     """Whether a new ``.mcp.json`` would hide ``.github/mcp.json``: Copilot CLI reads a directory's
     ``.github/mcp.json`` only when that directory has no ``.mcp.json``, so creating one drops every server
@@ -518,18 +507,14 @@ def _parsed(text: str | None) -> object:
     return json_splice.at(agent_json.strip_jsonc(text), ()) if text is not None else None
 
 
-def _ignored(setup: Setup, text: str) -> None:
-    """The way to keep the servers a ``.github/mcp.json`` that Copilot CLI ignores beside ``.mcp.json`` holds that
-    are not ``init``'s. Without any, the note says it is ignored.
+def _ignored(setup: Setup, text: str, claude: str) -> None:
+    """The docs check's advice for a ``.github/mcp.json`` that Copilot CLI ignores beside ``.mcp.json``, whose text
+    ``claude`` is as the run leaves it. With no server to keep, the note only says the file is ignored.
     """
     rel = _COPILOT.rel
-    if _team_servers(text):
-        setup.next_steps.append(
-            Item(
-                f"Copilot CLI ignores {rel} because {agent_json.CLAUDE_MCP} is beside it. Move its servers into "
-                f"{agent_json.CLAUDE_MCP} and delete it."
-            )
-        )
+    fix = agent_json.ignored_copilot_fix(text, claude)
+    if fix != agent_json.SPARE_COPILOT_FIX:
+        setup.next_steps.append(Item(f"Copilot CLI ignores {rel} because {agent_json.CLAUDE_MCP} is beside it: {fix}."))
     else:
         setup.notes.append(
             Item(
@@ -639,7 +624,6 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
     before = setup.text(file.rel)
     data = _parsed(before)
     if file is _COPILOT and before is not None and _beside(setup):
-        _ignored(setup, before)
         return []
     if file is _COPILOT and _one_file(setup):
         return []
@@ -759,6 +743,8 @@ class McpPiece:
 
         claude = planned.get(agent_json.CLAUDE_MCP, setup.text(agent_json.CLAUDE_MCP))
         copilot = planned.get(_COPILOT.rel, setup.text(_COPILOT.rel))
+        if copilot is not None and _beside(setup):
+            _ignored(setup, copilot, claude or "")
         unread = claude is None and _servers_unloaded(_parsed(copilot))
         bare = _bare(_parsed(claude))
         # A run that prints the entry, for a person to add, needs the script it starts as much as one that writes

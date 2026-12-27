@@ -190,10 +190,7 @@ def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
     assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
 
 
-MOVE_STEP = (
-    "Copilot CLI ignores .github/mcp.json because .mcp.json is beside it. Move its servers into .mcp.json and "
-    "delete it."
-)
+MOVE_STEP = "Copilot CLI ignores .github/mcp.json because .mcp.json is beside it:"
 IGNORED = (
     "Copilot CLI ignores .github/mcp.json, since the repository root has a .mcp.json, which Claude Code and "
     "Copilot CLI both read; init left it as it is."
@@ -206,8 +203,10 @@ IGNORED = (
         '{"mcpServers": {"gh-srv": {"command": "g"}}}\n',
         '{"gh-srv": {"command": "g"}}\n',
         '{\n  // c\n  "mcpServers": {"gh-srv": {"command": "g"}},\n}\n',
+        '{"mcpServers": {"root-srv": {"command": "g"}, "gh-srv": {"command": "g"}}}\n',
+        json.dumps({"mcpServers": {"stack-intel": wiring_json.mcp_entry(NEW), "gh-srv": {"command": "g"}}}) + "\n",
     ],
-    ids=["wrapped", "bare", "jsonc"],
+    ids=["wrapped", "bare", "jsonc", "one-held", "beside-inits-entry-that-init-adds"],
 )
 def test_a_copilot_file_beside_mcp_json_is_left_with_the_way_to_keep_its_servers(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], copilot: str
@@ -220,7 +219,27 @@ def test_a_copilot_file_beside_mcp_json_is_left_with_the_way_to_keep_its_servers
     assert data(repo, ".mcp.json") == {
         "mcpServers": {"root-srv": {"command": "r"}, "stack-intel": wiring_json.mcp_entry(L)}
     }
-    assert MOVE_STEP in flat(out)
+    assert f"{MOVE_STEP} move `gh-srv` into .mcp.json and delete this file." in flat(out)
+    assert IGNORED not in flat(out)
+
+
+def test_a_copilot_file_beside_mcp_json_with_no_server_of_its_own_gets_no_move_step(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".mcp.json": OTHER_SERVER, ".github/mcp.json": '{"db": {"command": "other"}}\n'})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert IGNORED in flat(out)
+    assert MOVE_STEP not in flat(out)
+
+
+def test_an_unreadable_copilot_file_beside_mcp_json_is_not_said_to_hold_no_server(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copilot = '{"mcpServers": {"gh-srv": {"command": "g"}\n'
+    repo = repo_with(tmp_path, {".mcp.json": OTHER_SERVER, ".github/mcp.json": copilot})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, ".github/mcp.json") == copilot
+    assert f"{MOVE_STEP} this file could not be read, so its servers are unknown;" in flat(out)
     assert IGNORED not in flat(out)
 
 
@@ -511,8 +530,8 @@ def test_a_servers_keyed_copilot_file_beside_mcp_json_is_ignored_and_gets_no_ren
     repo = repo_with(tmp_path, {".mcp.json": OTHER_SERVER, ".github/mcp.json": copilot})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert read(repo, ".github/mcp.json") == copilot
-    assert MOVE_STEP in flat(out)
-    assert IGNORED not in flat(out)
+    assert IGNORED in flat(out)
+    assert MOVE_STEP not in flat(out)
     assert "servers key" not in flat(out)
     assert "add-json" not in flat(out)
     assert data(repo, ".mcp.json") == {

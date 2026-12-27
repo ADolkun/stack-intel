@@ -450,7 +450,6 @@ def test_an_ignored_copilot_file_does_not_name_a_server_mcp_json_has(tmp_path: P
         '{"inputs": []}',
         '{"servers": "x"}',
         "[]",
-        '{"mcpServers": ',
     ],
     ids=[
         "same-names",
@@ -461,13 +460,98 @@ def test_an_ignored_copilot_file_does_not_name_a_server_mcp_json_has(tmp_path: P
         "inputs-only",
         "vscode-key-not-an-object",
         "not-an-object",
-        "unparsable",
     ],
 )
 def test_an_ignored_copilot_file_with_no_server_of_its_own_is_to_be_deleted(tmp_path: Path, text: str) -> None:
     write(tmp_path / ".mcp.json", CLAUDE_OK)
     write(tmp_path / ".github/mcp.json", text)
     assert ignored_fix(tmp_path) == DELETE
+
+
+UNREAD = (
+    "this file could not be read, so its servers are unknown; move any that .mcp.json lacks into it, "
+    "then delete this file"
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"mcpServers": ',
+        '{"mcpServers": {"x": {"command": "uv"} "y": {"command": "uv"}}}',
+        '<<<<<<< HEAD\n{"mcpServers": {"x": {"command": "uv"}}}\n=======\n{}\n>>>>>>> main\n',
+        '{"mcpServers": {"x": {"command": "C:\\Users\\me\\x.exe"}}}',
+        '{"a": ' * 100_000 + "1" + "}" * 100_000,
+        '{"mcpServers": {"x": {"command": "uv", "timeout": ' + "1" * 5000 + "}}}",
+    ],
+    ids=["unterminated", "missing-comma", "conflict-markers", "unescaped-path", "too-deep", "huge-number"],
+)
+def test_an_ignored_copilot_file_that_cannot_be_read_is_not_said_to_name_no_server(tmp_path: Path, text: str) -> None:
+    write(tmp_path / ".mcp.json", CLAUDE_OK)
+    write(tmp_path / ".github/mcp.json", text)
+    assert ignored_fix(tmp_path) == UNREAD
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ('{"servers": {"x": {"command": "uv"}}, "y": {"command": "uv"}}', "`x`, `y`"),
+        ('{"mcpServers": {"x": {"command": "uv"}}, "servers": {"y": {"command": "uv"}}}', "`x`, `y`"),
+        ('{"mcpServers": {}, "servers": {"y": {"command": "uv"}}}', "`y`"),
+        ('{"mcpServers": {"x": {"command": "uv"}}, "y": {"command": "uv"}}', "`x`, `y`"),
+        ('{"mcpServers": {"x": {"command": "uv"}}, "y": {"url": "https://example.com/mcp"}}', "`x`, `y`"),
+        ('{"mcpServers": {"x": {"command": "uv"}}, "servers": {"x": {"command": "npx"}}}', "`x`"),
+        ('{"servers": {"command": "uv"}}', "`servers`"),
+    ],
+    ids=[
+        "servers-and-top-level",
+        "mcp-servers-and-servers",
+        "empty-mcp-servers-and-servers",
+        "mcp-servers-and-top-level",
+        "mcp-servers-and-top-level-url",
+        "one-name-in-two",
+        "a-server-named-servers",
+    ],
+)
+def test_an_ignored_copilot_file_names_the_servers_of_every_container(tmp_path: Path, text: str, names: str) -> None:
+    write(tmp_path / ".mcp.json", CLAUDE_OK)
+    write(tmp_path / ".github/mcp.json", text)
+    assert ignored_fix(tmp_path) == f"move {names} into .mcp.json and delete this file"
+
+
+@pytest.mark.parametrize(
+    ("claude", "fix"),
+    [
+        ('{"x": {"command": "uv"}}', "move `y` into .mcp.json and delete this file"),
+        ('{"x": {"command": "uv"}, "y": {"url": "https://example.com/mcp"}}', DELETE),
+        ('{"x": {"command": "uv"}, "y": {"type": "local"}}', "move `y` into .mcp.json and delete this file"),
+        ('{"mcpServers": {}, "x": {"command": "uv"}}', MOVE_BOTH),
+    ],
+    ids=["one-held", "both-held", "not-a-server", "top-level-beside-mcp-servers"],
+)
+def test_a_bare_map_mcp_json_keeps_the_servers_at_its_top_level(tmp_path: Path, claude: str, fix: str) -> None:
+    """Copilot CLI 1.0.129, the one reader of ``.github/mcp.json``, loads a bare map from ``.mcp.json``; beside
+    ``mcpServers`` it reads nothing at the top level.
+    """
+    write(tmp_path / ".mcp.json", claude)
+    write(tmp_path / ".github/mcp.json", TWO_SERVERS)
+    assert ignored_fix(tmp_path) == fix
+
+
+@pytest.mark.parametrize(
+    ("claude", "text", "fix"),
+    [
+        (CLAUDE_OK, '{"mcpServers": {"//": "ours", "x": null, "y": {"command": "uv"}}}', "move `y`"),
+        (CLAUDE_OK, '{"//": "ours", "x": null, "y": {"command": "uv"}}', "move `y`"),
+        (CLAUDE_OK, '{"servers": {"//": "ours", "x": 3}}', None),
+        ('{"mcpServers": {"x": null}}', TWO_SERVERS, "move `x`, `y`"),
+    ],
+    ids=["mcp-servers", "bare-map", "vscode-keyed", "in-mcp-json"],
+)
+def test_an_entry_that_is_not_an_object_is_no_server(tmp_path: Path, claude: str, text: str, fix: str | None) -> None:
+    write(tmp_path / ".mcp.json", claude)
+    write(tmp_path / ".github/mcp.json", text)
+    assert ignored_fix(tmp_path) == (DELETE if fix is None else f"{fix} into .mcp.json and delete this file")
 
 
 def test_both_ignored_copilot_files_have_one_message(tmp_path: Path) -> None:
