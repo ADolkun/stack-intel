@@ -405,6 +405,8 @@ class Draft:
     unread: tuple[str, ...] = ()
     # Fails but for its doc being a record of past work.
     recorded: bool = False
+    # False for a failing reference that nothing in the repository or its history names (``doc_fixes``).
+    evidence: bool = True
 
     def set_untracked(self, files: Iterable[str], verb: str) -> Draft:
         self.untracked = tuple(sorted(set(files)))
@@ -434,6 +436,7 @@ class Draft:
             fix=self.fix,
             unread=self.unread,
             in_record=self.recorded,
+            evidence=self.evidence,
         )
 
 
@@ -1508,6 +1511,16 @@ class PathResolver:
             return None
         return parsed.path.rstrip("/") or None
 
+    def unheard_of(self, draft: Draft) -> bool:
+        """Whether the path is ``never_here`` and history, which could be read, also deleted no path that
+        ends with the one written or one it was looked for at.
+        """
+        history = self.history()
+        if history is None or self.never_here(draft) is None:
+            return False
+        folded = history.folded()
+        return not any(folded.ended(path.lower()) for path in (*self._written(draft, draft.text), *draft.tried))
+
     def _removed_here(self, draft: Draft, token: str) -> bool:
         """History deleted the path as written, at a place it was looked for, or, for a path found
         by its tail, at a path ending with it.
@@ -2386,6 +2399,13 @@ class RouteResolver:
 
     def _root(self, path: str) -> str | None:
         return route_root(mention_segments(path), self.ctx.config.route_prefixes)
+
+    def foreign_root(self, path: str) -> bool:
+        """``path`` starts where no route or page of this repository does. A ``.../tail`` and a path that
+        starts with a parameter say nothing of where they start.
+        """
+        root = None if route_tail(path) is not None else self._root(path)
+        return root is not None and root not in self.ctx.gate_roots
 
     def _missing(self, draft: Draft, method: str | None, detail: str) -> Draft:
         """``missing``, unless the frontend pages could not be read and a page

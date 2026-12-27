@@ -41,7 +41,8 @@ class Reference:
     ``fix``: for a failing reference, the one change that makes it pass, built
     from facts the check proved (``doc_fixes``); None otherwise. ``unread``: for a
     route that is ``not_checked`` because the analysis did not read every route,
-    what it did not read.
+    what it did not read. ``evidence``: False for a failing reference that nothing in
+    the repository or its history names (``doc_fixes``).
     """
 
     doc: str
@@ -59,6 +60,7 @@ class Reference:
     unread: tuple[str, ...] = ()
     # Fails but for its doc being a record of past work.
     in_record: bool = False
+    evidence: bool = True
 
     @property
     def broken(self) -> bool:
@@ -105,6 +107,7 @@ class Finding(NamedTuple):
     text: str
     message: str
     fix: str | None = None
+    evidence: bool = True
 
 
 @dataclass(frozen=True)
@@ -216,11 +219,11 @@ class DocReport:
         return counts
 
     def findings(self) -> list[Finding]:
-        """Every failure as ``(file, line, kind, status, text, message, fix)``,
+        """Every failure as ``(file, line, kind, status, text, message, fix, evidence)``,
         sorted by file, line, kind and text.
         """
         out = [
-            Finding(ref.doc, ref.line, ref.kind, ref.status, ref.text, reference_message(ref), ref.fix)
+            Finding(ref.doc, ref.line, ref.kind, ref.status, ref.text, reference_message(ref), ref.fix, ref.evidence)
             for ref in self.references()
             if ref.broken
         ]

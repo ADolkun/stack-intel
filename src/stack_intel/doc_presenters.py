@@ -24,6 +24,9 @@ def _finding_line(finding: Finding) -> str:
     return f"{finding.file}:{finding.line}: {finding.message}{fix}"
 
 
+UNSEEN_HEADING = "No sign of these in this repository or its history; they may be another system's names:"
+
+
 def unread_routes_line(result: doc_queries.DocCheck) -> str | None:
     """What says up front that route references went unchecked for want of routes, and why; None when none did."""
     count = result.unread_routes
@@ -36,11 +39,11 @@ def unread_routes_line(result: doc_queries.DocCheck) -> str | None:
 
 def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]:
     """(finding lines, note lines). A finding line is ``path:line: message``,
-    `printable`; the notes are the incomplete banner with every diagnostic,
+    `printable`, those with evidence first, each group in the report's order; the notes are the incomplete banner with every diagnostic,
     then the limitations banner with every limitation. The CLI prints the two
     apart, so its standard output holds only findings.
     """
-    findings = [printable(_finding_line(f)) for f in result.findings]
+    findings = [printable(_finding_line(f)) for f in sorted(result.findings, key=lambda f: not f.evidence)]
     notes: list[str] = []
     if not result.complete:
         notes.append(incomplete_banner(result.diagnostics))
@@ -66,6 +69,7 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
                 "text": f.text,
                 "message": f.message,
                 "fix": f.fix,
+                "evidence": f.evidence,
             }
             for f in result.findings
         ],
