@@ -46,7 +46,7 @@ command historical 2
 command not_checked 26
 command ok 154
 command skipped 1
-doc_count 98
+doc_count 77
 file_claim not_checked 13
 home_outside 152
 link ok 35

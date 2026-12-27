@@ -50,7 +50,7 @@ Wrote 13 files
   .github/workflows/stack-intel.yml  new
 The git hooks are on in this clone (init ran lefthook install).
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 
 Worth a look
   Markdown outside the docs scope: notes/
@@ -95,7 +95,7 @@ Review the changes with `git status` and commit them.
 docs/api.md:6: route not found: GET /api/orders (not in the analyzed backend routes). Fix: remove the mention, or add the route
 ```
 
-Fix each problem in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. Never silence a problem that is true. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run the check again with the launcher `init` wrote into `[agents] launcher` until it exits 0:
+Fix each problem in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. Never silence a problem that is true. Old findings do not stop a push: the pre-push hook fails only on what the push brings, though a CI job still fails on each. With no remote branch yet, the first push fails on every finding. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run the check again with the launcher `init` wrote into `[agents] launcher` until it exits 0:
 
 ```sh
 uvx -p 3.14 'stack-intel[locked]@latest' doc-check
