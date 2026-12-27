@@ -433,9 +433,12 @@ Detected
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Wrote 10 files
   .stack-intel/            config.toml, init.toml, agent-card.md, agent-card-subagent.json,
@@ -539,9 +542,12 @@ Using .stack-intel/config.toml
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Already set up: routing block, MCP server, agent hooks. Nothing to write.
 
@@ -675,9 +681,12 @@ Detected
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Wrote 10 files
   .stack-intel/            config.toml, init.toml, agent-card.md, agent-card-subagent.json,
@@ -746,9 +755,12 @@ Not set up
   MCP server, agent hooks  not set up by stack-intel here. To add them, run:
                              uvx stack-intel@latest init --add mcp,hooks
   CI workflow              not a GitHub repository (no .github/workflows/ and no github.com remote).
-                           In another CI, run:
+                           In another CI, run this in a merge or pull request job:
                              uvx -p 3.14 'stack-intel[locked]@latest' doc-check --base origin/<target branch>
-                           It needs the full history: without it every finding counts.
+                           It needs the full history: without it every finding counts. A job on the
+                           target branch itself would compare the pushed commit with itself and pass
+                           every break: there, give --base the tip before the push (GitLab:
+                           $CI_COMMIT_BEFORE_SHA) or run plain doc-check.
 
 Already set up: routing block. Nothing to write.
 
@@ -795,9 +807,12 @@ Not set up
   MCP server, agent hooks  not set up by stack-intel here. To add them, run:
                              uvx stack-intel@latest init --add mcp,hooks
   CI workflow              not a GitHub repository (no .github/workflows/ and no github.com remote).
-                           In another CI, run:
+                           In another CI, run this in a merge or pull request job:
                              uvx -p 3.14 'stack-intel[locked]@latest' doc-check --base origin/<target branch>
-                           It needs the full history: without it every finding counts.
+                           It needs the full history: without it every finding counts. A job on the
+                           target branch itself would compare the pushed commit with itself and pass
+                           every break: there, give --base the tip before the push (GitLab:
+                           $CI_COMMIT_BEFORE_SHA) or run plain doc-check.
 
 Already set up: routing block, git hooks. Nothing to write.
 
@@ -831,9 +846,12 @@ Not set up
       uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)
     Fix that, then run init again.
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  stack-intel doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Wrote 6 files
   .stack-intel/  config.toml, init.toml, agent-card.md, agent-card-subagent.json, generated.toml
@@ -863,9 +881,12 @@ Using .stack-intel/config.toml
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  stack-intel doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Left as it is
   MCP server, agent hooks, git hooks
@@ -961,9 +982,12 @@ Detected
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 """
 
 
@@ -1036,9 +1060,12 @@ Not set up
   routing block, MCP server, agent hooks, git hooks
     left out with --skip
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  stack-intel doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Wrote 1 file
   .stack-intel/  init.toml
@@ -1100,9 +1127,12 @@ Not set up
   routing block, MCP server, agent hooks, git hooks
     left out with --skip
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  stack-intel doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Would write 1 file
   .stack-intel/  init.toml
@@ -1155,9 +1185,12 @@ Not set up
   routing block, MCP server, agent hooks, git hooks
     left out with --skip
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  stack-intel doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Would write 2 files
   .stack-intel/  config.toml, init.toml
@@ -1342,9 +1375,12 @@ Using .stack-intel/config.toml
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
-               CI, run:
+               CI, run this in a merge or pull request job:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check --base origin/<target branch>
-               It needs the full history: without it every finding counts.
+               It needs the full history: without it every finding counts. A job on the target
+               branch itself would compare the pushed commit with itself and pass every break:
+               there, give --base the tip before the push (GitLab: $CI_COMMIT_BEFORE_SHA) or run
+               plain doc-check.
 
 Wrote 9 files
   .stack-intel/            init.toml (from 1.0.0 to 1.1.0), config.toml ([agents] launcher updated),

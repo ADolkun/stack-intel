@@ -1300,6 +1300,13 @@ def test_a_workflows_directory_without_a_remote_gets_it_on_pull_requests_only(ma
     assert yaml.safe_load(read(repo, WORKFLOW))[True] == {"pull_request": None}
 
 
+_ANOTHER_CI = (
+    "It needs the full history: without it every finding counts. A job on the target branch itself would compare the "
+    "pushed commit with itself and pass every break: there, give --base the tip before the push (GitLab: "
+    "$CI_COMMIT_BEFORE_SHA) or run plain doc-check."
+)
+
+
 def test_without_github_the_piece_is_skipped_with_the_command(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1308,8 +1315,9 @@ def test_without_github_the_piece_is_skipped_with_the_command(
     assert init(repo) == 0
     assert not (repo / ".github").exists()
     assert (
-        "CI workflow not a GitHub repository (no .github/workflows/ and no github.com remote). In another CI, run: "
-        f"{L.text} doc-check --base origin/<target branch> It needs the full history: without it every finding counts."
+        "CI workflow not a GitHub repository (no .github/workflows/ and no github.com remote). In another CI, run "
+        "this in a merge or pull request job: "
+        f"{L.text} doc-check --base origin/<target branch> {_ANOTHER_CI}"
     ) in flat(capsys.readouterr().out)
 
 
@@ -2064,7 +2072,8 @@ _CI_BROUGHT = (
     [
         (_own_workflow('doc-check --base "origin/$GITHUB_BASE_REF"'), _CI_BROUGHT),
         (_own_workflow("doc-check --base=origin/main --json"), _CI_BROUGHT),
-        (_own_workflow("doc-check --pushed"), _CI_BROUGHT),
+        (_own_workflow("doc-check --base origin/main", "doc-check --pushed"), _CI_BROUGHT),
+        (_own_workflow("doc-check --pushed", "doc-check"), _CI_EVERY),
         (_own_workflow("doc-check --base origin/main", depth='"0"'), _CI_BROUGHT),
         (_own_workflow("doc-check"), _CI_EVERY),
         (_own_workflow("doc-check --base origin/main", "doc-check"), _CI_EVERY),
@@ -2076,7 +2085,8 @@ _CI_BROUGHT = (
     ids=[
         "base",
         "base-with-equals",
-        "pushed",
+        "a-pushed-job-beside-a-base-job",
+        "a-pushed-job-beside-a-plain-job",
         "depth-as-text",
         "plain",
         "one-plain-job-of-two",
@@ -2309,3 +2319,233 @@ def test_an_edited_rc12_workflow_takes_todays_check_without_its_env(machine: Mac
     assert "|| github.ref }}" in now
     assert init(repo) == 0
     assert read(repo, WORKFLOW) == now, "a second run writes nothing"
+
+
+def _pushed_warning(rel: str) -> str:
+    return (
+        f"{rel} runs doc-check --pushed, which passes in CI whatever the commit holds, since that commit is already "
+        "pushed. In a pull request job, run doc-check --base origin/<target branch> with the full history."
+    )
+
+
+@pytest.mark.parametrize("depth", ["0", None], ids=["full-history", "shallow"])
+def test_a_workflow_that_runs_pushed_is_warned_about_and_gates_nothing(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], depth: str | None
+) -> None:
+    repo = repo_with(
+        tmp_path, {".github/workflows/docs.yml": _own_workflow("doc-check --pushed", depth=depth), **_STALE}
+    )
+    for _ in range(2):
+        assert init(repo, "--skip", "git-hooks") == 0
+        out = " ".join(capsys.readouterr().out.split())
+        assert _pushed_warning(".github/workflows/docs.yml") in out
+        assert "Fix each problem in its doc" in out
+        assert "The CI job" not in out
+
+
+def test_inits_workflow_edited_to_run_pushed_is_warned_about(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/build.yml": "on: push\njobs: {}\n", **_STALE})
+    assert init(repo) == 0
+    assert "runs doc-check --pushed" not in " ".join(capsys.readouterr().out.split())
+    write(repo / WORKFLOW, read(repo, WORKFLOW).replace('--base "${BASE:-origin/$GITHUB_BASE_REF}"', "--pushed"))
+    assert init(repo) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert _pushed_warning(WORKFLOW) in out
+    assert f"{_HOOK_SENTENCE}: once the hooks are on, {_BROUGHT}" in out
+    assert "The CI job" not in out
+
+
+# 3. an edited workflow whose pushes still count every finding
+_ENV_LINE = "BASE: ${{ github.event_name == 'push' && github.event.before || '' }}"
+_GROUP_LINE = (
+    "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number "
+    "|| github.sha }}"
+)
+_EVERY_PUSH = f"{WORKFLOW}: a push still counts every finding."
+_DROPPED = f"{WORKFLOW}: GitHub can drop the waiting run of a push that broke something"
+_STEP_ENV = f"        env:\n          {_ENV_LINE}\n"
+
+
+def _todays(*edits: tuple[str, str]) -> str:
+    text = wiring_git.workflow_text(L, "main").replace("runs-on: ubuntu-latest", "runs-on: self-hosted")
+    for old, new in edits:
+        assert old in text, old
+        text = text.replace(old, new)
+    return text
+
+
+def _refs_group() -> tuple[str, str]:
+    return "|| github.sha }}", "|| github.ref }}"
+
+
+@pytest.mark.parametrize(
+    ("workflow", "env", "group"),
+    [
+        (_rc12(template_snapshots.WORKFLOW).replace("ubuntu-latest", "self-hosted"), True, True),
+        (_todays((_STEP_ENV, "")), True, False),
+        (_todays((_STEP_ENV, ""), _refs_group()), True, True),
+        (_todays(_refs_group()), False, True),
+        (_todays((_STEP_ENV, ""), ("  push:\n    branches: [main]\n", "  push:\n")), True, False),
+        (
+            _todays((_STEP_ENV, ""), ("on:\n  push:\n    branches: [main]\n  pull_request:\n", "on: push\n")),
+            True,
+            False,
+        ),
+        (
+            _todays(
+                (_STEP_ENV, ""), ("on:\n  push:\n    branches: [main]\n  pull_request:\n", "on: [push, pull_request]\n")
+            ),
+            True,
+            False,
+        ),
+        (_todays((_STEP_ENV, ""), ("  push:\n    branches: [main]\n", "")), False, False),
+        (_todays((_STEP_ENV, ""), ("    timeout-minutes: 15\n", f"    env:\n      {_ENV_LINE}\n")), False, False),
+        (_todays((_STEP_ENV, ""), ("permissions:\n", f"env:\n  {_ENV_LINE}\npermissions:\n")), False, False),
+        (_todays(), False, False),
+    ],
+    ids=[
+        "rc12-edited",
+        "env-taken-out",
+        "env-out-and-ref-group",
+        "ref-group",
+        "every-branch",
+        "on-as-text",
+        "on-as-list",
+        "pull-requests-only",
+        "env-on-the-job",
+        "env-on-the-workflow",
+        "only-the-runner-edited",
+    ],
+)
+def test_an_edited_workflow_is_told_what_its_pushes_still_lack(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], workflow: str, env: bool, group: bool
+) -> None:
+    repo = repo_with(tmp_path, {WORKFLOW: workflow})
+    for _ in range(2):
+        assert init(repo) == 0
+        out = flat(capsys.readouterr().out)
+        assert (_EVERY_PUSH in out) is env, out
+        assert (_ENV_LINE in out) is env, out
+        assert (_GROUP_LINE in out) is group, out
+        assert (_DROPPED in out) is (group and not env), out
+
+
+# 4 and 5. edited hooks
+_PLAIN = "It runs doc-check without --pushed, so it refuses a push for findings that were there before"
+_UNSAID = "Its line for a passing push is not the one init writes"
+_RC12_FILTER = "sed -n '/^doc-check: checked the work tree/p'"
+
+
+def _release(version: str, name: str) -> str:
+    return (template_snapshots.DIRECTORY / version / name).read_text(encoding="utf-8")
+
+
+def _pre_commit_of(version: str, style: str = "|") -> str:
+    """The entry a release wrote, its long lines in block scalars as it wrote them, or in ``style``."""
+    entry = json.loads(_release(version, template_snapshots.ENTRIES))[wiring_git.PRE_COMMIT_KIND]
+
+    class Dumper(yaml.SafeDumper):
+        pass
+
+    Dumper.add_representer(
+        str,
+        lambda dumper, text: dumper.represent_scalar(
+            "tag:yaml.org,2002:str", text, style=style if len(text) > 200 else None
+        ),
+    )
+    text = yaml.dump({"repos": [entry]}, Dumper=Dumper, sort_keys=False, width=100_000)
+    return text.replace("stack-intel doc-impact", "impact before a commit")
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "lefthook.yml": EXTENDS,
+            OURS: _release("0.3.0rc10", template_snapshots.LEFTHOOK).replace(
+                "pre-push:\n", "pre-push:\n  parallel: true\n"
+            ),
+        },
+        {
+            "lefthook.yml": EXTENDS,
+            OURS: _release("0.3.0rc11", template_snapshots.LEFTHOOK),
+            SCRIPT: _release("0.3.0rc11", template_snapshots.SCRIPT) + "# mine\n",
+        },
+        {PRE_COMMIT: _pre_commit_of("0.3.0rc10")},
+        {PRE_COMMIT: _pre_commit_of("0.3.0rc11")},
+    ],
+    ids=["rc10-lefthook", "rc11-script", "rc10-pre-commit", "rc11-pre-commit"],
+)
+def test_an_edited_hook_that_runs_plain_doc_check_is_said_to_refuse_every_push(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
+) -> None:
+    repo = repo_with(tmp_path, {**files, **_STALE})
+    for _ in range(2):
+        assert init(repo, "--skip", "ci") == 0
+        out = " ".join(capsys.readouterr().out.split())
+        assert f"{_HOOK_SENTENCE}: once the hooks are on, {_EVERY}" in out, out
+        assert _PLAIN in out, out
+
+
+@pytest.mark.parametrize(
+    ("hook", "filter_"),
+    [
+        ("script", "as-rc12-wrote-it"),
+        ("script", "edited"),
+        ("pre-commit", "as-rc12-wrote-it"),
+        ("pre-commit", "edited"),
+        ("pre-commit", "quoted-with-apostrophes"),
+        ("pre-commit", "in-double-quotes"),
+    ],
+)
+def test_an_edited_rc12_hook_takes_todays_passing_line_or_is_told(
+    machine: Machine,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    uvx: Path,
+    hook: str,
+    filter_: str,
+) -> None:
+    if hook == "script":
+        rel = SCRIPT
+        text = _release("0.3.0rc12", template_snapshots.SCRIPT) + "# mine\n"
+        files = {"lefthook.yml": EXTENDS, OURS: _release("0.3.0rc12", template_snapshots.LEFTHOOK)}
+    else:
+        style = {"quoted-with-apostrophes": "'", "in-double-quotes": '"'}.get(filter_, "|")
+        rel, text = PRE_COMMIT, _pre_commit_of("0.3.0rc12", style)
+        files = dict[str, str]()
+    kept_filter = filter_ == "as-rc12-wrote-it"
+    if filter_ == "edited":
+        assert _RC12_FILTER in text
+        text = text.replace(_RC12_FILTER, "sed -n '/^doc-check: checked/p'")
+    repo = repo_with(tmp_path, {**files, rel: text, **_STALE})
+    for _ in range(2):
+        assert init(repo, "--skip", "ci") == 0
+        out = " ".join(capsys.readouterr().out.split())
+        assert f"{_HOOK_SENTENCE}: once the hooks are on, {_BROUGHT}" in out, out
+        assert "was edited, so init keeps it as it is" in out, out
+        assert (_UNSAID in out) is not kept_filter, out
+        assert "without --pushed, so" not in out, out
+    now = read(repo, rel)
+    if not kept_filter:
+        assert now == text
+        return
+    if hook == "script":
+        line = now
+        assert line.endswith("# mine\n")
+    else:
+        assert "name: impact before a commit" in now
+        line = yaml.safe_load(now)["repos"][0]["hooks"][1]["args"][0]
+    fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
+    done = run_line(
+        line,
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSES_ARG="doc-check --pushed",
+        REFUSE_EXIT="0",
+        REFUSAL=_UNSEEN_MANY,
+    )
+    assert (done.returncode, done.stdout) == (0, _UNSEEN_MANY + "\n"), done.stdout + done.stderr
