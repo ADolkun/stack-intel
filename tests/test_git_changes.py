@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from shutil import rmtree
 
 import pytest
 from fixture_repo import git_init, hermetic_git
@@ -230,6 +231,24 @@ def test_changed_lines_of_a_staged_scope_ignore_unstaged_edits(repo: Path) -> No
     scope = Scope("staged", base)
     found = git_history.changed_lines(repo, scope, git_history.changed_files(repo, scope) or [])
     assert found["docs/guide.md"] == (range(3, 4),)
+
+
+def test_the_rename_search_stops_where_gits_does(repo: Path) -> None:
+    """Uncapped it compares every deleted file with every added one, and a large change outlasts git's time."""
+    many = 1001
+    for n in range(many):
+        _put(repo, f"a/old{n}.txt", GUIDE + f"{n}\n")
+    base = _commit(repo)
+    _git(repo, "config", "diff.renameLimit", "0")
+    rmtree(repo / "a")
+    for n in range(many):
+        _put(repo, f"b/new{n}.txt", GUIDE + f"{n}\nmore\n")
+    _git(repo, "add", "-A")
+    scope = Scope("staged", base)
+    changes = git_history.changed_files(repo, scope) or []
+    assert {change.status for change in changes} == {"A", "D"}
+    paired = [FileChange("R", f"b/new{n}.txt", f"a/old{n}.txt") for n in range(many)]
+    assert git_history.changed_lines(repo, scope, paired)["b/new0.txt"] == (range(1, 13),)
 
 
 def test_an_untracked_file_is_written_whole_and_a_pure_rename_writes_nothing(repo: Path) -> None:

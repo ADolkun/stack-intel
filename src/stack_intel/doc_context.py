@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable, Collection, Iterable
 from typing import NamedTuple
 
-from stack_intel.doc_rules import ROUTE_METHODS, is_shell_fence
+from stack_intel.doc_rules import ROUTE_METHODS, bare_route_mention, is_shell_fence, method_route_mentions
 from stack_intel.git_history import repository_slug
 
 _LOCAL_NAMES = frozenset({"localhost"})
@@ -329,15 +329,48 @@ _ROUTE_GONE_RE = re.compile(
 _ROUTE_END_RE = re.compile(rf"^{_ROUTE_NOUN}{_CLAUSE_END}", re.IGNORECASE)
 
 
+# The route is the subject: "`POST /x` was proposed but never implemented", "(not yet implemented)".
+_ROUTE_NOT_BUILT_RE = re.compile(
+    rf"^{_ROUTE_NOUN}(?:\s*\(\s*|\s+)"
+    r"(?:(?:was|is)\s+(?:proposed|planned)\s*,?\s+but\s+)?"
+    r"(?:(?:(?:was|is|has)\s+)?(?:never|not)|(?:isn|wasn|hasn)['’]t)\s+(?:yet\s+)?(?:been\s+)?"
+    r"(?:implemented|built|added)(?:\s+yet)?"
+    rf"{_CLAUSE_END}",
+    re.IGNORECASE,
+)
+# A statement of absence, not the "no such route" of a 404.
+_NONE_SUCH_RE = re.compile(
+    r"\bthere(?:\s+is|['’]s)\s+no\s+such\s+(?:route|endpoint)\b|\bno\s+such\s+(?:route|endpoint)\s+exists\b",
+    re.IGNORECASE,
+)
+# "it" is the route only where the route is what was proposed: elsewhere it is a flag, a page or a limit.
+_FLOATED_RE = re.compile(
+    _CLAUSE_START + r"(?:we\s+)?(?:floated|proposed|planned|considered|suggested)\s+$", re.IGNORECASE
+)
+_NEVER_BUILT_IT_RE = re.compile(
+    r"(?:(?:\b(?:nobody|no\s+one)(?:\s+has)?(?:\s+ever)?|\bnever)\s+(?:built|implemented)\s+it"
+    r"|\bit\s+(?:was|is|has)\s+(?:never|not)\s+(?:yet\s+)?(?:been\s+)?(?:built|implemented))(?=\s*(?:[.;,)]|$))",
+    re.IGNORECASE,
+)
+
+
 def route_gone_cue(sentence: str, written: str) -> bool:
     """The sentence says, each time it writes the route ``written`` (with its backticks in a code span),
-    that it is gone or not there.
+    that it is gone, not there or not built; or it names that one route and says no such route exists.
     """
+    prose = _CODE_SPAN_RE.sub(" ", sentence)
+    at = sentence.find(written)
+    floated = at >= 0 and _FLOATED_RE.search(sentence, 0, at) and _NEVER_BUILT_IT_RE.search(prose)
+    if at >= 0 and (floated or _NONE_SUCH_RE.search(prose)) and not _CONDITION_RE.search(prose):
+        paths = sum(bare_route_mention(span[1:-1]) is not None for span in _CODE_SPAN_RE.findall(sentence))
+        if len(method_route_mentions(sentence, code=True)) + paths == 1:
+            return True
     said = []
     for match in re.finditer(rf"{re.escape(written)}(?![\w/{{-])", sentence):
         before, rest = sentence[: match.start()], sentence[match.end() :]
+        subject = _ROUTE_SUBJECT_RE.search(before) is not None
         said.append(
-            (_ROUTE_SUBJECT_RE.search(before) is not None and _ROUTE_GONE_RE.match(rest) is not None)
+            (subject and (_ROUTE_GONE_RE.match(rest) or _ROUTE_NOT_BUILT_RE.match(rest)) is not None)
             or (_ROUTE_DENIED_RE.search(before) is not None and _ROUTE_END_RE.match(rest) is not None)
         )
     return bool(said) and all(said)
