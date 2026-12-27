@@ -4767,6 +4767,24 @@ def test_a_moved_folder_with_an_edited_file_is_only_possibly_renamed(repo: Path,
 
 
 @pytest.mark.parametrize(
+    ("moved_to", "listed"), [("backend/svc/helpers.py", 1), ("backend/svc/util/__init__.py", 0), ("lib/svc/util.py", 0)]
+)
+def test_an_import_in_a_python_block_is_broken_by_the_move_of_its_module(
+    repo: Path, run: Run, moved_to: str, listed: int
+) -> None:
+    _put(
+        repo,
+        "docs/use.md",
+        "# Use\n\n```python\nfrom svc.util import slug\nimport os.path\nimport requests.util\n```\n",
+    )
+    _commit(repo, "use")
+    (repo / moved_to).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", "backend/svc/util.py", moved_to)
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if row.startswith("docs/use.md:4: broken: `svc.util`")]) == listed, out
+
+
+@pytest.mark.parametrize(
     ("doc", "block", "lines"),
     [
         # From the repository root, the doc's folder, and the folder a first line names.
@@ -4790,7 +4808,13 @@ def test_where_a_listing_is_read_from(repo: Path, run: Run, doc: str, block: str
     assert found == lines
 
 
-_PAIR = "```\nbackend/svc/util.py\nbackend/svc/models.py\n```\n"
+_PAIR = "```\nbackend/svc/util.py\nbackend/svc/models.py\n```\n\n```python\nfrom svc.util import util\n```\n"
+
+
+def _imports(module: str) -> str:
+    return f"```python\nfrom {module} import x\n```\n"
+
+
 _UTIL_GONE = "git rm -q backend/svc/util.py"
 
 
@@ -4922,7 +4946,10 @@ _UTIL_GONE = "git rm -q backend/svc/util.py"
         (
             {
                 ".stack-intel/config.toml": CONFIG
-                + '[[docs.ignore]]\nfile = "docs/layout.md"\nkind = "path"\ntext = "backend/svc/util.py"\nreason = "x"\n',
+                + "".join(
+                    f'[[docs.ignore]]\nfile = "docs/layout.md"\nkind = "path"\ntext = "{text}"\nreason = "x"\n'
+                    for text in ("backend/svc/util.py", "svc.util")
+                ),
                 "docs/layout.md": _PAIR,
             },
             "",
@@ -4934,6 +4961,28 @@ _UTIL_GONE = "git rm -q backend/svc/util.py"
             },
             "",
             _UTIL_GONE,
+        ),
+        # The module still imports, or may.
+        (
+            {"app/core/__init__.py": "", "app/core/pol.py": "p = 1\n", "README.md": _imports("app.core")},
+            "",
+            "git rm -q app/core/__init__.py",
+        ),
+        (
+            {"app/_version.py": "v = 1\n", "README.md": _imports("app._version")},
+            "",
+            "git rm -q --cached app/_version.py && echo _version.py > .gitignore && git add .gitignore",
+        ),
+        (
+            {"app/api_pb2.py": "v = 1\n", "README.md": _imports("app.api_pb2")},
+            "",
+            "git rm -q app/api_pb2.py && echo '*_pb2.py' > .gitignore && git add .gitignore",
+        ),
+        ({"app/fast.py": "f = 1\n", "README.md": _imports("app.fast")}, "", "git mv app/fast.py app/fast.pyx"),
+        (
+            {"app/_vendor/requests/utils.py": "u = 1\n", "README.md": _imports("requests.utils")},
+            "",
+            "git rm -rq app/_vendor",
         ),
     ],
     ids=[
@@ -4958,9 +5007,14 @@ _UTIL_GONE = "git rm -q backend/svc/util.py"
         "checks-off",
         "an-ignore-entry",
         "a-skill",
+        "a-namespace-package",
+        "an-ignored-module",
+        "a-generated-module",
+        "a-compiled-module",
+        "a-vendored-copy",
     ],
 )
-def test_a_listing_says_nothing(repo: Path, run: Run, files: dict[str, str], setup: str, change: str) -> None:
+def test_a_drawn_line_says_nothing(repo: Path, run: Run, files: dict[str, str], setup: str, change: str) -> None:
     for name, text in files.items():
         _put(repo, name, text)
     subprocess.run(["sh", "-c", setup], cwd=repo, check=True)
@@ -4992,6 +5046,38 @@ def test_the_fix_of_a_listed_entry(repo: Path, run: Run, block: str, old: str, n
     _git(repo, "mv", old, new)
     _, out, _ = run()
     (line,) = [line for line in _lines(out) if line.startswith("docs/layout.md:")]
+    assert line.partition(". Fix: ")[2] == fix
+
+
+@pytest.mark.parametrize(
+    ("module", "old", "new", "fix"),
+    [
+        ("app.fast", "app/fast.py", "app/quick.py", "renamed to app.quick; point the mention at app.quick"),
+        (
+            "svc.util",
+            "backend/svc/util.py",
+            "backend/svc/text.py",
+            "renamed to svc.text; point the mention at svc.text",
+        ),
+        ("app.core.pol", "app/core", "app/kernel", "renamed to app.kernel.pol; point the mention at app.kernel.pol"),
+        ("app.fast", "app/fast.py", "src/app/quick.py", ""),
+        ("app.fast", "app/fast.py", "app/quick-run.py", ""),
+    ],
+    ids=["beside", "under-the-backend", "a-package-leaving-its-bytecode", "another-import-root", "no-module-name"],
+)
+def test_an_import_of_a_moved_module_is_broken(repo: Path, run: Run, module: str, old: str, new: str, fix: str) -> None:
+    for name in ("app/fast.py", "app/core/__init__.py", "app/core/pol.py"):
+        _put(repo, name, f"# {name}\n")
+    _put(repo, "docs/use.md", _imports(module))
+    _put(repo, ".gitignore", "__pycache__/\n")
+    _commit(repo, "use")
+    _put(repo, "app/core/__pycache__/pol.pyc", "x")
+    (repo / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", old, new)
+    if old == "app/core":
+        _put(repo, "app/core/__pycache__/pol.pyc", "x")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/use.md:2: broken: ")]
     assert line.partition(". Fix: ")[2] == fix
 
 

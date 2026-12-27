@@ -1287,6 +1287,21 @@ def _one_per_file(problems: Sequence[Problem]) -> list[Problem]:
     return out
 
 
+def import_roots(config: DocRefsConfig, tracked: Collection[str]) -> tuple[str, ...]:
+    """Where an absolute import may resolve from: ``IMPORT_ROOTS``, the backend root, and each directory
+    holding a tracked ``pyproject.toml`` or ``setup.py`` with its ``src/`` (a monorepo's packages).
+    """
+    backend = [root.prefix for root in config.path_roots if root.name == "backend-rel"]
+    projects = sorted(
+        posixpath.dirname(rel) for rel in tracked if posixpath.basename(rel) in ("pyproject.toml", "setup.py")
+    )
+    return (
+        *IMPORT_ROOTS,
+        *backend,
+        *(root for project in projects for root in (project, posixpath.join(project, "src"))),
+    )
+
+
 def _history_roles(
     drafts: Sequence[Draft],
     config: DocRefsConfig,
@@ -1835,21 +1850,7 @@ class _Run:
         return [p for p in found if not (p.kind in _INDEX_FAILURES and p.file in lenient)]
 
     def _import_roots(self) -> tuple[str, ...]:
-        """Where an absolute import may resolve from: ``IMPORT_ROOTS``, the
-        backend root, and each directory holding a tracked ``pyproject.toml``
-        or ``setup.py`` with its ``src/`` (a monorepo's packages).
-        """
-        backend = [root.prefix for root in self.config.path_roots if root.name == "backend-rel"]
-        projects = sorted(
-            posixpath.dirname(rel)
-            for rel in self.repo.tracked
-            if posixpath.basename(rel) in ("pyproject.toml", "setup.py")
-        )
-        return (
-            *IMPORT_ROOTS,
-            *backend,
-            *(root for project in projects for root in (project, posixpath.join(project, "src"))),
-        )
+        return import_roots(self.config, self.repo.tracked)
 
     def agent_names(self) -> AgentNames:
         """The subagents, skills and commands the repository defines, read on first use."""
@@ -2730,7 +2731,7 @@ def build_report(
     )
 
 
-# What other modules take from here: `doc-impact` judges drawn paths with `failing_paths`, the runtime builds reports with
+# What other modules take from here: `doc-impact` judges drawn paths with `failing_paths` and reads imports from `import_roots`, the runtime builds reports with
 # `DocIndex`, takes its settings from `DocRefsConfig.from_config` and drops
 # problems of untracked files with `untracked_path` (defined with the
 # resolvers, which filter routes and symbols by it); tests and one-shot
@@ -2743,6 +2744,7 @@ __all__ = [
     "Reference",
     "build_report",
     "failing_paths",
+    "import_roots",
     "reference_message",
     "untracked_path",
 ]

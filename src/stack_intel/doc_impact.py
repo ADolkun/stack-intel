@@ -88,6 +88,7 @@ if TYPE_CHECKING:
     from stack_intel.doc_report import Reference
     from stack_intel.doc_resolvers import Draft
     from stack_intel.markdown_facts import DocFacts
+    from stack_intel.repo_files import RepoFiles
     from stack_intel.ts_facts import FactsCache
 
 PROG = "doc-impact"
@@ -843,6 +844,9 @@ class _Analysis:
             if change.status in ("D", "R"):
                 old = change.old_path or change.path
                 literals.update((old, posixpath.basename(old)))
+                if old.endswith(".py"):
+                    # An import writes the module with dots.
+                    literals.add(".".join(old.removesuffix(".py").removesuffix("/__init__").split("/")[-2:]))
                 parent = posixpath.dirname(old)
                 while parent and not _holds_a_file(self.repo_root / parent):
                     # A relative link writes a folder by its own name alone.
@@ -1178,7 +1182,7 @@ class _Block(NamedTuple):
 
 class _Drawn(NamedTuple):
     """A doc's blocks that may name what the change removed, with its path at the base, its lines now and
-    every folder a drawn path may still stand under.
+    every folder a drawn path may still stand under, and its imports of removed modules with the file each was.
     """
 
     before: str
@@ -1186,6 +1190,30 @@ class _Drawn(NamedTuple):
     facts: DocFacts
     roots: Sequence[str]
     blocks: Sequence[_Block]
+    imports: Sequence[tuple[Entry, str]]
+
+
+def _stands_as_module(place: Path) -> bool:
+    """A file of this name with any ending (``.pyx``, a compiled or generated file git ignores), or a file in
+    a folder of this name, which imports as a namespace package. ``__pycache__`` outlives the sources.
+    """
+    return any(found.is_file() for found in place.parent.glob(f"{place.name}.*")) or any(
+        found.is_file() and "__pycache__" not in found.parts for found in place.rglob("*")
+    )
+
+
+def _import_fix(module: str, old: str, new: str, prefixes: Sequence[str]) -> str | None:
+    """The dotted name of ``new`` from the import root that held ``module`` as ``old``; None where ``new`` is
+    no module there.
+    """
+    held_at = old.removesuffix(".py").removesuffix("/__init__").removesuffix(module.replace(".", "/"))
+    if not new.endswith(".py") or max((p for p in prefixes if new.startswith(p)), key=len) != held_at:
+        return None
+    parts = new.removeprefix(held_at).removesuffix(".py").removesuffix("/__init__").split("/")
+    if not all(part.isidentifier() for part in parts):
+        return None
+    renamed = ".".join(parts)
+    return f"renamed to {renamed}; point the mention at {renamed}"
 
 
 def _read(start: str, top: str, entry: Entry) -> str:
@@ -1878,7 +1906,9 @@ class _Classifier:
         return [self._drawn_impact(draft) for draft in self._still_failing(drawn, taken)]
 
     def _blocks(self, doc: str, lost: AbstractSet[str]) -> _Drawn | None:
-        """The drawn blocks of ``doc`` that name a path of ``lost``, None where there is none."""
+        """The drawn blocks of ``doc`` that name a path of ``lost`` and the imports of modules the change
+        removed, None where there is neither.
+        """
         from stack_intel import doc_listings
         from stack_intel.markdown_facts import doc_facts_from_text
 
@@ -1902,7 +1932,46 @@ class _Classifier:
             if any(_read(start, block.top, entry) in lost for start in block.starts for entry in block.entries)
         ]
         stands_under = (*roots, *map(str, PurePosixPath(doc).parents))
-        return _Drawn(before, new.splitlines(), facts, stands_under, named) if named else None
+        imported = [
+            (entry, old)
+            for entry in doc_listings.imports(facts.fences)
+            if (old := self._removed_module(entry.path)) is not None
+        ]
+        if not named and not imported:
+            return None
+        return _Drawn(before, new.splitlines(), facts, stands_under, named, imported)
+
+    def _removed_module(self, module: str) -> str | None:
+        """The file that was ``module``, a dotted import written as a path, and that the change removed or
+        moved; None where no import root held it, or something that may still be the module stands.
+        """
+        tails = (f"{module}.py", f"{module}/__init__.py")
+        # Before git is asked for the files.
+        if not any(_ends_as(old, tails) for old in self.gone):
+            return None
+        places = [f"{root}{module}" for root in self._import_prefixes]
+        files = [path for place in places for path in (f"{place}.py", f"{place}/__init__.py")]
+        old = next((path for path in files if path in self.gone), None)
+        if old is None or any(_stands_as_module(self.analysis.repo_root / place) for place in places):
+            return None
+        # A file under a root no config names, or one a sparse checkout keeps off the disk.
+        left = (self._repo_files.files | self._repo_files.tracked) - self.gone.keys()
+        if any(_ends_as(file, tails) or any(is_under(file, place) for place in places) for file in left):
+            return None
+        return old
+
+    @functools.cached_property
+    def _repo_files(self) -> RepoFiles:
+        from stack_intel.repo_files import list_repo_files
+
+        return list_repo_files(self.analysis.repo_root)
+
+    @functools.cached_property
+    def _import_prefixes(self) -> list[str]:
+        from stack_intel.doc_refs import import_roots
+
+        roots = import_roots(self.result.report.config, self._repo_files.tracked)
+        return [posixpath.join(root, "") for root in roots]
 
     def _load_drawn(self, drawn: Mapping[str, _Drawn]) -> None:
         """The docs of ``drawn`` as they were and what their entries name there, each in one git process."""
@@ -1926,7 +1995,8 @@ class _Classifier:
 
     def _taken(self, drawn: _Drawn, lost: AbstractSet[str]) -> Iterator[tuple[Entry, str]]:
         """``(entry, path)`` for each drawn entry of a line the doc held, whose path the base held, the change
-        removed something of and no folder it may be read from has now.
+        removed something of and no folder it may be read from has now; and for each import of ``drawn``
+        on such a line.
         """
         old = self._blob(drawn.before)
         if old is None:
@@ -1949,6 +2019,7 @@ class _Classifier:
             for entry, path in found:
                 if path in lost and drawn.lines[entry.line - 1] in held and not self._stands(entry, block, drawn):
                     yield entry, path
+        yield from ((entry, path) for entry, path in drawn.imports if drawn.lines[entry.line - 1] in held)
 
     def _stands(self, entry: Entry, block: _Block, drawn: _Drawn) -> bool:
         return any(_holds_a_file(self.analysis.repo_root / _read(start, block.top, entry)) for start in drawn.roots)
@@ -1960,9 +2031,8 @@ class _Classifier:
         """
         from stack_intel.doc_refs import failing_paths
         from stack_intel.doc_resolvers import Draft
-        from stack_intel.repo_files import list_repo_files
 
-        repo = list_repo_files(self.analysis.repo_root)
+        repo = self._repo_files
         # A sparse checkout and a folder of links leave no file on disk under a folder git still tracks.
         left = repo.tracked - self.gone.keys()
         ignored = repo.ignored({asked for _, _, path in taken for asked in (path, f"{path}/")})
@@ -1971,9 +2041,17 @@ class _Classifier:
         stayed = repo.files - set(self.gone.values())
         standing = stayed | directories_of(stayed) | (repo.dirs - directories_of(repo.files))
         drafts = [
-            Draft(doc, entry.line, "path", entry.text, "fence", target=path, status="missing")
+            Draft(
+                doc,
+                entry.line,
+                "path",
+                entry.text,
+                "import" if entry.module else "fence",
+                target=path,
+                status="missing",
+            )
             for doc, entry, path in taken
-            if not (self._types[path] == "tree" and any(is_under(file, path) for file in left))
+            if not (self._types.get(path) == "tree" and any(is_under(file, path) for file in left))
             and ignored.isdisjoint((path, f"{path}/"))
             # A doc may write a path from a package it does not sit in.
             and not (entry.whole and any(_ends_as(found, (posixpath.normpath(entry.path),)) for found in standing))
@@ -1985,7 +2063,11 @@ class _Classifier:
         moved, sure = (self.gone[path], True) if path in self.gone else self._moved_folder(path) or (None, True)
         gone = "holds no file now" if draft.text.endswith("/") else "was deleted"
         said = f"{path} {gone}" if moved is None else f"{path} was renamed to {moved}"
-        fix = None if moved is None else _drawn_fix(draft.text, path, moved, sure=sure)
+        fix = None
+        if moved is not None and draft.context == "import":
+            fix = _import_fix(draft.text, path, moved, self._import_prefixes)
+        elif moved is not None:
+            fix = _drawn_fix(draft.text, path, moved, sure=sure)
         return Impact(draft.doc, draft.line, "path", draft.text, "broken", said, fix, is_agent_file(draft.doc))
 
     def _held(self, path: str, *, folder: bool) -> bool:

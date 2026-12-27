@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from stack_intel.doc_listings import diagram_paths, listings
+from stack_intel.doc_listings import diagram_paths, imports, listings
 from stack_intel.markdown_facts import Fence, doc_facts_from_text
 
 
@@ -160,3 +160,49 @@ def test_a_label_that_writes_no_path(line: str) -> None:
 @pytest.mark.parametrize("info", ["", "text", "python"])
 def test_labels_are_read_from_mermaid_only(info: str) -> None:
     assert _labelled(info, "A[app/main.py]") == []
+
+
+def _imported(info: str, line: str) -> list[str]:
+    return [entry.path for entry in imports(_fences(info, line))]
+
+
+@pytest.mark.parametrize(
+    ("line", "path"),
+    [
+        ("from svc.util import slug", "svc/util"),
+        ("import svc.util", "svc/util"),
+        ("import svc.util as util", "svc/util"),
+        ("from svc.db.rows import (", "svc/db/rows"),
+        ("    from svc.util import slug", "svc/util"),
+        (">>> from svc.util import slug", "svc/util"),
+        ("import svc.util, svc.other", "svc/util"),
+    ],
+)
+def test_the_forms_of_an_import(line: str, path: str) -> None:
+    assert _imported("python", line) == [path]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import os",
+        "from svc import util",
+        "from .util import slug",
+        "from ..svc.util import slug",
+        "# from svc.util import slug",
+        "x = import_module('svc.util')",
+        "Run from svc.util import slug.",
+    ],
+)
+def test_a_line_that_imports_no_dotted_module(line: str) -> None:
+    assert _imported("python", line) == []
+
+
+@pytest.mark.parametrize("info", ["python", "py", "python3", "pycon", "Python"])
+def test_the_blocks_imports_are_read_from(info: str) -> None:
+    assert _imported(info, "import svc.util") == ["svc/util"]
+
+
+@pytest.mark.parametrize("info", ["", "text", "bash", "ts", "java", "mermaid"])
+def test_the_blocks_imports_are_not_read_from(info: str) -> None:
+    assert _imported(info, "import svc.util") == []
