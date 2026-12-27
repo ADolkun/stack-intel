@@ -1,11 +1,13 @@
 """Per-module router facts kept by content, in memory and in the fact store, so
 a build re-parses and re-analyzes only the modules whose bytes it has not met.
 
-Two facts of a module depend on nothing but its name, its package flag and its
+Some facts of a module depend on nothing but its name, its package flag and its
 bytes (under one interpreter and one version of this package, which the
 store's key holds): its import summary (``ModuleSummary``: what the import
-walk and the prefilter read) and its router analysis
-(``router_bases.ModuleAnalysis``). They are stored under the reader's name,
+walk and the prefilter read), its router analysis
+(``router_bases.ModuleAnalysis``) and, once a build asks what other modules
+change, the words of its code and what it does to other modules
+(``module_changes.ModuleUses``). They are stored under the reader's name,
 the module's name and flag, and the SHA-256 of the bytes, without a path; a
 load attaches its own (``CachedModule``). Everything that depends on another
 module, the config, the lock, the library capture or the Python version file
@@ -13,11 +15,12 @@ is computed again by every build.
 
 An analysis holds AST nodes. Each is written as its path of fields and indexes
 from the module's root and read back by following that path in the module's
-own tree, so no node identity crosses processes. Both rows go through one
-codec, which checks every value against its declared type when it is written
-and when it is read, a node against its declared class; a row that does not
-decode, and a value that carries a problem (a problem names its file) or a
-node outside its module's tree, are a miss and never stored.
+own tree, so no node identity crosses processes. Summaries and analyses go
+through one codec, the words and uses through ``fact_store.Fact``; both check
+every value against its declared type when it is written and when it is read,
+and a node against its declared class. A row that does not decode, and a value
+that carries a problem (a problem names its file) or a node outside its
+module's tree, are a miss and never stored.
 
 ``ModuleCache`` is one builder's modules by content. A module whose summary
 it holds is not parsed when it is loaded but on the first read of its tree,
@@ -43,6 +46,8 @@ from typing import Literal, cast
 from stack_intel import fact_store, router_bases
 from stack_intel.backend_model import ModuleRouterFacts, PyModule
 from stack_intel.code_paths import FileStamp, SourceFile, parse_python
+from stack_intel.code_words import python_tree_words
+from stack_intel.module_changes import ModuleUses
 from stack_intel.problems import Problem, diagnostic
 from stack_intel.py_sources import (
     AttributeRead,
@@ -55,6 +60,8 @@ from stack_intel.router_bases import FunctionScope, ModuleAnalysis, PrefilterFac
 
 SUMMARY = "router_facts.module_summary"
 ANALYSIS = "router_facts.module_analysis"
+WORDS = "router_facts.module_words"
+USES = "router_facts.module_uses"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,6 +121,8 @@ class ModuleRecord:
         self._summary = summary
         self._summarized = summary is not None
         self.analysis: ModuleAnalysis | None = None
+        self.words: frozenset[str] | None = None
+        self.uses: ModuleUses | None = None
         # The error that left this module without a summary.
         self.problem: Problem | None = None
 
@@ -251,6 +260,31 @@ class ModuleCache:
 
     def scope(self, mod: PyModule) -> ModuleScope | None:
         return mod.record.scope() if isinstance(mod, CachedModule) else None
+
+    def words(self, mod: PyModule) -> frozenset[str] | None:
+        if not isinstance(mod, CachedModule):
+            return None
+        record = mod.record
+        if record.words is None:
+            record.words = self._kept(record, WORDS, frozenset[str], lambda: python_tree_words(mod.tree).words)
+        return record.words
+
+    def uses(self, mod: PyModule) -> ModuleUses | None:
+        if not isinstance(mod, CachedModule):
+            return None
+        record = mod.record
+        if record.uses is None:
+            record.uses = self._kept(record, USES, ModuleUses, lambda: record.scope().uses())
+        return record.uses
+
+    def _kept[T](self, record: ModuleRecord, reader: str, tp: type[T], read: Callable[[], T]) -> T:
+        """The fact of ``record`` in the store, else ``read`` from its tree and stored."""
+        fact = fact_store.Fact(extractor(reader, record.name, is_package=record.is_package), tp)
+        found = fact.load(self.store, record.digest)
+        if found is None:
+            found = read()
+            fact.save(self.store, record.digest, found)
+        return found
 
     def retain(self, modules: Iterable[PyModule]) -> None:
         keep = {

@@ -224,7 +224,7 @@ known-first-party = ["stack_intel"]
 preset = "strict"
 python-version = "3.14"
 project-includes = ["src", "tests", "scripts"]
-search-path = ["src", "tests"]
+search-path = ["src", "tests", "scripts"]
 # Empty on purpose, stricter than `["pyrefly"]`: the tree holds no suppression to honor, so no comment hides an error,
 # pyrefly's own included, and tests/test_suppressions.py refuses each kind.
 enabled-ignores = []
@@ -312,7 +312,8 @@ forbidden_modules = ["stack_intel"]
 
 [tool.deptry]
 # `combinations` and the two matrices are the test helpers that scripts/combine-wrappers.py puts on its path.
-known_first_party = ["stack_intel", "combinations", "caller_matrix", "held_matrix"]
+# The acceptance run's modules sit beside scripts/accept.py, which is how it imports them.
+known_first_party = ["stack_intel", "combinations", "caller_matrix", "held_matrix", "accept_case", "accept_fixtures", "accept_lib"]
 # The oracle runs in the analyzed app's interpreter and imports that app's FastAPI and Starlette, not the tool's.
 # readme-demo.py imports rich and compare-release.py psutil, tools of the dev group.
 # tests/ stays out by deptry's default: it would report every test tool of the dev group as misplaced.
