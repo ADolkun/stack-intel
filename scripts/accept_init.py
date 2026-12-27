@@ -256,15 +256,17 @@ def ignored_script(env: Env) -> str | None:
 @case(
     "I15",
     "Running init again keeps the previous release's routing block (never seen reproduced)",
-    "the block matches a fresh init of the new release",
+    "the block matches the one the new release writes from the same config",
 )
 def refreshed(env: Env) -> str | None:
     repo = clone_of(env, "small-unset", {})
     init(Repo(env.older(), repo.root))
     repo.commit("init under the older release")
     repo.replace(".stack-intel/config.toml", "[docs]", '[symbols]\nprimary_prefixes = ["server/"]\n\n[docs]')
+    # A later run leaves the config alone, so the block to compare with is the one that config gives.
+    fresh = clone_of(env, "small-unset", {".stack-intel/config.toml": repo.read(".stack-intel/config.toml")})
     said = init(repo)
-    fresh, _ = small(env)
+    init(fresh)
     block = re.compile(rf"{ROUTING}\n.*?(?=\n## |\Z)", re.DOTALL)
     have = block.search(repo.read("AGENTS.md"))
     want = block.search(fresh.read("AGENTS.md"))

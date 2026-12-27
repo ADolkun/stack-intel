@@ -1174,19 +1174,20 @@ def _other_servers(wrappers: Sequence[route_map.Wrapper], *, relative: bool) -> 
     return {wrapper: f"it sends to {to}, and {why}, so it may be another service" for wrapper, to in said.items()}
 
 
-def _stripped_offer(base: str, clients: Sequence[tuple[ClientSpec, str, _Tally, _Tally]]) -> Item:
-    """The entries to paste where a proxy removes ``base`` before the backend, for ``clients``: each with its name, its
-    calls read with ``base`` and without. The calls alone do not show a proxy, so ``init`` writes none of them.
+def _stripped_offer(clients: Sequence[tuple[str, str, _Tally, _Tally]], entries: Sequence[ClientSpec]) -> Item:
+    """``entries`` to paste where a proxy removes a path before the backend. ``clients``: each that adds it, by name,
+    with that ``base_path`` and its calls read with and without it. The calls alone do not show a proxy, so ``init``
+    writes nothing.
     """
-    calls = sum(bare.calls for _spec, _name, _given, bare in clients)
-    with_base = sum(given.exact for _spec, _name, given, _bare in clients)
-    without = sum(bare.exact for _spec, _name, _given, bare in clients)
-    entries = config_text.render_clients([replace(spec, base_path="") for spec, *_ in clients])
+    bases = _names(sorted({base for _name, base, _given, _bare in clients}))
+    calls = sum(bare.calls for *_, bare in clients)
+    with_base = sum(given.exact for _name, _base, given, _bare in clients)
+    without = sum(bare.exact for *_, bare in clients)
     return Item(
-        f"{_names(name for _spec, name, _given, _bare in clients)}: without {base}, {without} of {calls} calls match a "
-        f"route, against {with_base} with it. init writes no entry, since only a proxy that removes {base} before the "
-        f"backend makes that right: where one does, add this to {CONFIG_REL}:",
-        block=tuple(entries.splitlines()),
+        f"{_names(name for name, *_ in clients)}: without {bases}, {without} of {calls} calls match a route, against "
+        f"{with_base} with it. init writes nothing, since only a proxy that removes {bases} before the backend makes "
+        f"that right: where one does, add this to {CONFIG_REL}:",
+        block=tuple(config_text.render_clients(entries).splitlines()),
     )
 
 
@@ -1231,13 +1232,26 @@ def _refused_row(
     gone = {(wrapper.server_env, wrapper.server_origin) for wrapper in others}
     offers: list[Item] = []
     for base in sorted(stripped):
-        offered = [
-            (_wrapper_spec(w), label, tallies.get(label, _Tally()), without.get(label, _Tally()))
+        here = [
+            (w, label, tallies.get(label, _Tally()), without.get(label, _Tally()))
             for w, label in labelled
             if w.base_path == base and (w.server_env, w.server_origin) not in gone
         ]
-        if offered:
-            offers.append(_stripped_offer(base, offered))
+        if not here:
+            continue
+        # A call that has a route only with the path, as one that already carries it may, would lose it.
+        if any(given.proven - bare.proven or bare.wrong for _w, _label, given, bare in here):
+            notes.append(
+                f"{_names(label for _w, label, *_ in here)}: adds {base}, and some calls match routes only without "
+                "it, others only with it, so no one entry is right for all of them"
+            )
+            continue
+        offers.append(
+            _stripped_offer(
+                [(label, base, given, bare) for _w, label, given, bare in here],
+                [replace(_wrapper_spec(w), base_path="") for w, *_ in here],
+            )
+        )
     row = _refusal_row(
         found,
         scan,
@@ -1398,9 +1412,12 @@ def _clients_row(
     backend: BackendConfig,
     toolchain: ts_bridge.Toolchain,
     found: list[_Client],
+    unprefixed: frozenset[str] = frozenset(),
 ) -> Row[tuple[ClientSpec, ...]]:
+    """The clients row for ``found``. ``unprefixed``: base paths read as removed before the backend."""
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
+    given_found = found
     line = _Client.unmatched
 
     def placed() -> list[_Client]:
@@ -1458,7 +1475,17 @@ def _clients_row(
     )
     proposed = [_wrapper_client(wrapper) for wrapper in scan.wrappers]
     wrappers = {client.spec: wrapper for client, wrapper in zip(proposed, scan.wrappers, strict=True)}
-    if wrappers:
+    if unprefixed:
+        bare: dict[ClientSpec | None, ClientSpec] = {
+            client.spec: replace(client.spec, base_path="")
+            for client in (*found, *proposed)
+            if client.spec is not None and client.spec.base_path in unprefixed
+        }
+        found = [replace(client, spec=bare.get(client.spec, client.spec)) for client in found]
+        proposed = [replace(client, spec=bare.get(client.spec, client.spec)) for client in proposed]
+        wrappers = {bare.get(spec, spec): wrapper for spec, wrapper in wrappers.items()}
+        proposing = {bare.get(spec, spec): name for spec, name in proposing.items()}
+    if wrappers or unprefixed:
         found = [*found, *proposed]
         specs = [client.spec for client in found if client.spec is not None]
         scan = _scan(survey, frontend, specs, toolchain)
@@ -1521,24 +1548,27 @@ def _clients_row(
             links.append((what, spec, wrapper))
             continue
         if spec in as_given:
-            row = left_out(
+            reason = (
                 f"{what}: without its base_path {spec.base_path}, {stripped[label].exact} of its calls match a route, "
                 f"against {tally.exact} with it, which is right only where a proxy removes {spec.base_path}"
             )
-            # A wrapper with no call of its own goes with those that add its path.
-            offers = tuple(
-                _stripped_offer(
-                    base,
-                    [
-                        (other, name, tallies.get(name, _Tally()), stripped.get(name, _Tally()))
-                        for other, name in by_spec.items()
-                        if other.base_path == base
-                        and (other in as_given or (other in wrappers and not tallies.get(name, _Tally()).calls))
-                    ],
+            bases = frozenset(cast("str", other.base_path) for other in as_given)
+            # What would be written there, judged as any list is, so that pasting it leaves no client out.
+            removed = _clients_row(survey, frontend, backend, toolchain, given_found, unprefixed=bases)
+            if not isinstance(removed.finding, Proven):
+                why = cast("LeftOut[ClientSpec]", removed.finding).reason
+                return left_out(
+                    reason, f"With {_names(sorted(bases))} removed, init would still write no client: {why}"
                 )
-                for base in sorted({cast("str", other.base_path) for other in as_given})
+            offer = _stripped_offer(
+                [
+                    (name, cast("str", other.base_path), tallies.get(name, _Tally()), stripped.get(name, _Tally()))
+                    for other, name in by_spec.items()
+                    if other in as_given
+                ],
+                removed.finding.value,
             )
-            return replace(row, blocks=offers)
+            return replace(left_out(reason), blocks=(offer,))
         if not tally.calls:
             # A wrapper's own request is not counted, so a client may have calls only inside wrappers.
             over = [

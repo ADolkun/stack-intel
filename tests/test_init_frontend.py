@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -4962,7 +4963,7 @@ def test_beside_a_refusal_the_inner_fetch_is_not_asked_for_and_a_stripped_path_i
         assert block.text == "Add request and json, which init proved:"
         return
     assert block.text == (
-        "request and json: without /api, 3 of 4 calls match a route, against 0 with it. init writes no entry, since "
+        "request and json: without /api, 3 of 4 calls match a route, against 0 with it. init writes nothing, since "
         "only a proxy that removes /api before the backend makes that right: where one does, add this to "
         ".stack-intel/config.toml:"
     )
@@ -5237,3 +5238,45 @@ def test_a_server_address_is_put_only_before_what_adds_nothing(
     assert ("request" in _proposed(row)) is proposed, (row.finding, row.lines)
     if not proposed:
         assert any("puts a server address before the URL it gives " in line for line in row.lines), row.lines
+
+
+_JARS = (
+    "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+    '@app.get("/orders")\ndef orders():\n    return []\n\n\n'
+    '@app.get("/jars")\ndef jars():\n    return []\n\n\n'
+    '@app.get("/v1/bees")\ndef bees():\n    return []\n'
+)
+_PROXIED = (
+    "export function request(path: string) {\n  return fetch(`/proxy${path}`);\n}\n"
+    'export const list = () => request("/orders");\n'
+    'export const jars = () => request("/jars");\n'
+)
+BESIDE_A_STRIPPED_PATH = {
+    "another base": (
+        'export function v1(path: string) {\n  return fetch(`/v1${path}`);\n}\nexport const b = () => v1("/bees");\n',
+        {"request": "", "v1": "/v1"},
+    ),
+    "a plain fetch": ('export const b = () => fetch("/v1/bees");\n', {"request": "", "fetch": None}),
+}
+
+
+@pytest.mark.parametrize(("other", "offered"), BESIDE_A_STRIPPED_PATH.values(), ids=BESIDE_A_STRIPPED_PATH)
+def test_the_offered_list_keeps_the_clients_beside_a_stripped_path(
+    with_toolchain: Path, other: str, offered: dict[str, str | None]
+) -> None:
+    repo = _request_repo(with_toolchain / "repo", _PROXIED, other, _JARS)
+    row = clients(repo)
+    assert isinstance(row.finding, LeftOut), row.finding
+    (block,) = row.blocks
+    entries = tomllib.loads("\n".join(block.block))["frontend"]["clients"]
+    assert {entry.get("export", entry.get("name")): entry.get("base_path") for entry in entries} == offered
+
+
+def test_no_list_is_offered_where_a_call_would_lose_its_route(with_toolchain: Path) -> None:
+    api = _PROXIED.replace("`/proxy${path}`", 'path.startsWith("/proxy") ? path : `/proxy${path}`')
+    row = clients(
+        _request_repo(with_toolchain / "repo", api, 'export const p = () => request("/proxy/jars");\n', _JARS)
+    )
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert not row.blocks
+    assert [line for line in row.lines if "init would still write no client" in line], row.lines
