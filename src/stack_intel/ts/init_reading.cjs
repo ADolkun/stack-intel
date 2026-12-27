@@ -1397,8 +1397,8 @@ class InitReading {
   }
 
   // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives, with at
-  // most a query added.
-  async requestsOwnUrl(call, known, param, spec) {
+  // most a query added; with `behind`, after any path.
+  async requestsOwnUrl(call, known, param, spec, behind = false) {
     const url = await this.a.requestUrl(call, known.spec, known.verb);
     if (!url) return false;
     const ctx = this.a.newContext({ propFlow: false, record: false });
@@ -1406,11 +1406,15 @@ class InitReading {
     ctx.ownUrl = new Set([param]);
     // `new URL(url, origin)` requests the URL it is handed.
     const variants = await this.a.evalExpr(await this.urlOperand(url.expr), url.env, ctx, 0);
+    // What is made of the URL, as `path.replace(/^\//, "")`, is still that where a path is all that stands before it.
+    const made = behind && (await this.a.mentionedParams(url.expr, new Set([param]), new Set(), new Set(), true)).size > 0;
     const own = (variant) => {
       const parts = compress(variant.parts);
-      const at = parts.findIndex((part) => part.param && part.param === param && (part.propPath || []).join(".") === this.a.urlPath(spec, param));
+      let at = parts.findIndex((part) => part.param && part.param === param && (part.propPath || []).join(".") === this.a.urlPath(spec, param));
+      if (at < 0 && made && parts.at(-1)?.hole !== undefined) at = parts.length - 1;
       if (at < 0 || (at < parts.length - 1 && !addsNoPath(parts[at + 1]))) return false;
       const text = parts.slice(0, at).map((part) => part.text || "").join("");
+      if (behind) return !/[?#]/.test(text);
       return text === "" || (known.spec.basePath || "") + text === spec.basePath || this.isOrigin(text);
     };
     return variants.length > 0 && variants.every(own);

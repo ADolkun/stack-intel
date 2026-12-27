@@ -6836,11 +6836,12 @@ def test_calls_inside_a_configured_client_other_than_its_own_request_are_reporte
     scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/files.ts": INSTANCE_OBJECT}, frontend)
     assert sorted((c["file"], c["line"], c["client"], c["method"], render(c["urls"][0])) for c in scan.calls) == [
         ("frontend/lib/api.ts", 2, "fetch", "POST", "/audit?u={query:encodeURIComponent(url)}"),
-        ("frontend/lib/api.ts", 4, "fetch", "GET", "/v1{unknown:url}"),
         ("frontend/lib/api.ts", 6, "apiFetch", "GET", "/me"),
         ("frontend/lib/files.ts", 3, "fetch", "POST", "/files/{param:file.name}"),
         ("frontend/lib/files.ts", 5, "files", "GET", "/files"),
     ]
+    # The fallback sends every caller's URL under `/v1`: as a row it would match every route there.
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [4]
 
 
 def _resource(base: str, sub: str = "", after: str = "") -> str:
@@ -7345,6 +7346,50 @@ def test_a_clients_own_request_never_matches_every_route_under_its_prefix(
     scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/use.ts": use}, frontend)
     assert [(c["file"], render(c["urls"][0])) for c in scan.calls] == [("frontend/lib/use.ts", "/api/items")]
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == reported
+
+
+# A client's own `fetch` of its URL behind a path: what stands before its function, and the function's body.
+_OWN_URL_BEHIND_A_PATH = {
+    "behind-the-environment": ("", "return fetch(`${process.env.API_URL}${path}`, init);"),
+    "behind-a-const": ("", 'const url = `${process.env.API_URL ?? ""}${path}`;\n  return fetch(url, init);'),
+    "behind-a-path": ("", "return fetch(`/api${path}`, init);"),
+    "behind-a-base-and-a-path": ("", "return fetch(`${process.env.API_URL}/api${path}`, init);"),
+    "prefix-where-missing": (_PREFIX_WHERE_MISSING, "return fetch(`${base}${apiPath(path)}`, init);"),
+    "base-that-falls-back-to-a-path": (
+        'const base = process.env.API_URL || "/api";\n',
+        "return fetch(`${base}${path}`, init);",
+    ),
+    "path-made-of-the-url": ("", 'return fetch(`/api/${path.replace(/^\\//, "")}`, init);'),
+}
+
+
+# `base_path = ""` says the backend gets the URL as the client is given it.
+@pytest.mark.parametrize("base_path", ["", None], ids=["declared-as-given", "no-base-path"])
+@pytest.mark.parametrize(("before", "body"), _OWN_URL_BEHIND_A_PATH.values(), ids=_OWN_URL_BEHIND_A_PATH)
+def test_a_clients_own_send_is_no_call_whatever_stands_before_the_url(
+    scan_tree: Callable[..., Scan], before: str, body: str, base_path: str | None
+) -> None:
+    api = f"{before}export function apiFetch(path: string, init?: RequestInit) {{ {body} }}\n"
+    use = 'import { apiFetch } from "./api";\nexport const a = () => apiFetch("/api/items");\n'
+    client = ClientSpec(
+        kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1, base_path=base_path
+    )
+    frontend = replace(FRONTEND, clients=(FETCH_SPEC, client))
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/use.ts": use}, frontend)
+    assert [(c["file"], render(c["urls"][0])) for c in scan.calls] == [("frontend/lib/use.ts", "/api/items")]
+    if base_path == "":
+        assert [p.message for p in scan.problems if p.is_diagnostic] == []
+
+
+@pytest.mark.parametrize(
+    "url", ["`/api/audit?next=${path}`", "`/api/users/${path}/seen`"], ids=["in-a-query", "before-a-path"]
+)
+def test_a_request_of_its_own_inside_a_client_stays_a_call(scan_tree: Callable[..., Scan], url: str) -> None:
+    api = f"export function apiFetch(path: string) {{ fetch({url}); return fetch(path); }}\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, base_path="")
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api}, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert len(scan.calls) == 1
+    assert scan.kinds("unresolved_frontend_path") == []
 
 
 _API_PATH = 'function apiPath(p: string) { return p.startsWith("/api") ? p : `/api${p}`; }\n'
@@ -8256,7 +8301,7 @@ def test_an_options_call_that_reads_a_different_method_is_not_the_request_of_the
     assert unread == [3, 6, 9]
 
 
-def test_prefixed_calls_inside_an_instance_written_as_an_object_stay_calls(scan_tree: Callable[..., Scan]) -> None:
+def test_prefixed_sends_inside_an_instance_written_as_an_object_are_no_rows(scan_tree: Callable[..., Scan]) -> None:
     api = (
         "export const api = {\n"
         "  async get(path: string) {\n    return fetch(`/api${path}`);\n  },\n"
@@ -8268,9 +8313,8 @@ def test_prefixed_calls_inside_an_instance_written_as_an_object_stay_calls(scan_
     )
     clients = (FETCH_SPEC, ClientSpec(kind="instance", module="frontend/lib/api.ts", export="api", base_path="/api"))
     scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api}, replace(FRONTEND, clients=clients))
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == [6]
     assert sorted((c["line"], c["client"], c["method"], render(c["urls"][0])) for c in scan.calls) == [
-        (3, "fetch", "GET", "/api{unknown:path}"),
-        (6, "fetch", "POST", "/api{unknown:path}"),
         (9, "api", "GET", "/api/items"),
         (10, "api", "POST", "/api/items"),
     ]
@@ -15350,7 +15394,9 @@ def test_an_option_one_entry_sets_holds_for_the_function(scan_tree: Callable[...
     for order in (1, -1):
         scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients[::order])))
         assert [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/use.js"] == [row]
-        assert not [p.message for p in scan.problems if p.is_diagnostic]
+        said = [p.message for p in scan.problems if p.is_diagnostic]
+        # `_PREFIXING` adds "/v1", which a `base_path` other than that does not name.
+        assert all("(url_behind_path)" in message for message in said), said
 
 
 @pytest.mark.parametrize("order", [1, -1], ids=["listed", "reversed"])

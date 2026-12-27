@@ -868,7 +868,7 @@ class RoutesAnalyzer {
     if (!(await this.isPlainFetch(call))) return false;
     for (const { owner, decl } of await this.clientsAround(call)) {
       const entry = owner.of || owner;
-      if (entry.kind !== "call" || !entry.basePath) return false;
+      if (entry.kind !== "call" || (!entry.basePath && !entry.baseGiven)) return false;
       const uses = await this.clientUses(decl, entry, { once: await this.prefixesWhereMissing(owner) });
       // A client that returns the URL leaves it to be sent anywhere.
       if (!uses || uses.done || !(await this.sendsGivenInit(call, this.clientFunction(decl), entry))) return false;
@@ -3721,10 +3721,11 @@ class RoutesAnalyzer {
       return this.clientCall(node, spec, src, { env: new Map(), site: node, args: applied });
     }
     if (await this.readAtForwardedSites(node, spec, verb, src)) return;
-    if (!known.applied && !known.unsure && (await this.sendsCallersUrl(node, known))) {
+    const own = !known.applied && !known.unsure && (await this.sendsCallersUrl(node, known));
+    if (own) {
       // The callers' rows already name what such a request sends.
-      if (await this.sendsListedRequest(node)) return;
-      return this.addUnresolved(src, node, spec.label, "url_not_static");
+      if (own === "declared" || (await this.sendsListedRequest(node))) return;
+      return this.addUnresolved(src, node, spec.label, own);
     }
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);
     else await this.clientCall(node, spec, src);
@@ -4643,22 +4644,42 @@ class RoutesAnalyzer {
       const { param, path, prefix } = sent;
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
       if ((spec.basePath || "") + prefix !== owner.basePath) continue;
-      // Before call clients took a base_path, a prefixed call inside an instance was always a call of its own;
-      // it stays one, so no request a config could describe before is lost.
-      if (prefix !== "" && owner.kind !== "call" && owner.kind !== "method") continue;
       if (await this.initReading.sameRequestInit(call, spec, verb, owner, decl, param)) return true;
     }
     return false;
   }
 
-  // Whether `call` sends the URL a configured client around it was given in a way that is not its own request as
-  // written, say behind a base nobody can read. As a row it would match every route under what stands before the URL.
+  // Why `call` is no row where it sends the URL a configured client around it was given in a way that is not its own
+  // request as written: behind a base nobody can read, or behind another path. As a row it would match every route
+  // under what stands before the URL. "declared" where there is nothing to say of it, null where it is a request of
+  // its own.
   async sendsCallersUrl(call, known) {
-    for (const { owner, params } of await this.clientsAround(call)) {
-      const [param] = params;
-      if (param && (owner.kind === "call" || owner.kind === "method") && (await this.initReading.requestsOwnUrl(call, known, param, owner))) return true;
+    for (const { owner, decl, params } of await this.clientsAround(call)) {
+      for (const param of params) {
+        const reads = (behind) => this.initReading.requestsOwnUrl(call, known, param, owner, behind);
+        if ((owner.kind === "call" || owner.kind === "method") && (await reads(false))) return "url_not_static";
+        if (await reads(true)) return (await this.pathIsSaid(owner, decl)) ? "declared" : "url_behind_path";
+      }
     }
-    return false;
+    return null;
+  }
+
+  // Whether the config or `base_path_missing` already says what the client puts before its URL. `base_path = ""` says
+  // the backend gets the URL as given, of the one request the client makes of it: a second, as a fallback, is another.
+  async pathIsSaid(owner, decl) {
+    const entry = owner.of || owner;
+    if (!entry.baseGiven) {
+      const sent = await this.guardedAt(decl, () => this.pathOfClient(entry, new Map()));
+      return (entry.kind === "call" || entry.kind === "method") && Boolean(sent?.adds);
+    }
+    const fn = this.clientFunction(decl);
+    const [param] = this.urlParams(decl, entry);
+    if (entry.basePath || !fn || !param) return false;
+    let requests = 0;
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos >= fn.pos && call.end <= fn.end && (await this.waysSent(call, param, new Map())).length > 0) requests += 1;
+    }
+    return requests <= 1;
   }
 
   // The configured clients written as a call whose function `fn` is, so that what it requests is read where they are
