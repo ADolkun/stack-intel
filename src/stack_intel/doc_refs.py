@@ -34,10 +34,10 @@ import threading
 import time
 import zlib
 from collections import deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import astuple, dataclass, replace
-from functools import cached_property, partial
+from functools import cached_property, lru_cache, partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
@@ -102,6 +102,7 @@ from stack_intel.doc_commands import (
     FenceDirectories,
     LocalPrograms,
     ProgramWrites,
+    Runner,
     command_mentions,
     fence_command_mentions,
 )
@@ -129,6 +130,7 @@ from stack_intel.doc_resolvers import (
     ResolutionContext,
     RouteResolver,
     SymbolResolver,
+    command_parts,
     drop_english,
     untracked_path,
 )
@@ -168,13 +170,13 @@ from stack_intel.doc_sites import (
     site_of,
 )
 from stack_intel.doc_universe import PlainWords
-from stack_intel.fact_store import NO_STORE, FactStore
+from stack_intel.fact_store import NO_STORE, Fact, FactStore
 from stack_intel.file_reads import NotRegularFile, read_regular_file, read_regular_text, regular_file_stat
 from stack_intel.git_history import RENAME_HOPS, HistoryReader, remote_slugs
 from stack_intel.go_modules import GoFile, go_file_from_bytes
 from stack_intel.just_recipes import JustFile, just_file_from_bytes
 from stack_intel.make_targets import MakeTargets, make_targets_from_bytes
-from stack_intel.markdown_facts import CodeSpan, DocFacts, Fence, Heading, read_doc_facts
+from stack_intel.markdown_facts import DOC_FACTS, CodeSpan, DocFacts, Fence, Heading, read_doc_facts
 from stack_intel.mise_tasks import MiseFile, mise_file_from_bytes
 from stack_intel.native_symbols import (
     NO_NATIVE,
@@ -410,6 +412,8 @@ class DocIndex:
         # Every path the last report read through this index, with the stamp it had (None: no regular file).
         self.last_read: dict[str, FileStamp | None] = {}
         self._docs: dict[str, _Entry] = {}
+        # The SHA-256 of the bytes each doc's facts came from.
+        self._digests: dict[str, str] = {}
         self._words: dict[str, _Entry] = {}
         self._bindings: dict[str, _Entry] = {}
         self._scripts: dict[str, _Entry] = {}
@@ -455,10 +459,50 @@ class DocIndex:
             self._front_slugs.clear()
 
     def _load_doc(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
-        return _load_doc(path, rel, self._store)
+        loaded = _load_doc(path, rel, self._store)
+        if (digest := loaded[1]) is not None:
+            self._digests[rel] = digest
+        return loaded
 
     def _load_words(self, path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
         return _load_words(path, rel, self._store)
+
+    def command_mentions(
+        self, doc: str, facts: DocFacts, programs: ProgramWrites, *, prose: bool
+    ) -> Sequence[tuple[CommandMention, int, str]]:
+        """``_command_mentions`` of a doc, kept between processes under the doc's bytes. Beside them it
+        reads only what ``programs`` answers, so those answers are kept too and asked again.
+        """
+        key = _json_digest([self._digests[doc], posixpath.dirname(doc), prose])
+        kept = _DOC_COMMANDS.load(self._store, key)
+        if kept is not None and all(programs(program) == runners for program, runners in kept.asked):
+            return kept.found
+        asked: dict[str, frozenset[Runner]] = {}
+
+        def ask(program: str) -> frozenset[Runner]:
+            asked[program] = programs(program)
+            return asked[program]
+
+        found = _command_mentions(facts, ask, prose=prose)
+        _DOC_COMMANDS.save(self._store, key, _DocCommands(tuple(asked.items()), tuple(found)))
+        return found
+
+    @contextlib.contextmanager
+    def command_readings(self, doc: str) -> Generator[Callable[[str], list[list[Any]]]]:
+        """``command_parts`` of the lines of ``doc``, kept between processes under the doc's bytes."""
+        key = self._digests[doc]
+        kept = _DOC_COMMAND_PARTS.load(self._store, key) or {}
+        size = len(kept)
+
+        def read(text: str) -> list[list[Any]]:
+            found = kept.get(text)
+            if found is None:
+                found = kept[text] = command_parts(text)
+            return found
+
+        yield read
+        if len(kept) > size:
+            _DOC_COMMAND_PARTS.save(self._store, key, kept)
 
     def doc_facts(self, rel: str, problems: list[Problem]) -> DocFacts | None:
         with self._lock:
@@ -956,6 +1000,17 @@ def _command_mentions(
                 heading = bisect.bisect_right(heading_lines, line) - 1
                 created.add_program_span(read.text, section_ends[heading] if heading >= 0 else None)
     return found
+
+
+@dataclass(frozen=True)
+class _DocCommands:
+    asked: tuple[tuple[str, frozenset[Runner]], ...]
+    found: tuple[tuple[CommandMention, int, str], ...]
+
+
+# Read from the facts, so named with what they depend on.
+_DOC_COMMANDS = Fact(f"doc_refs.commands {DOC_FACTS.extractor}", _DocCommands)
+_DOC_COMMAND_PARTS = Fact("doc_refs.command_parts", dict)
 
 
 # A doc retries its failing commands from the directories its earlier fences may leave the reader
@@ -2192,37 +2247,53 @@ class _Run:
         if "links" in checks:
             out.extend(self.links.link(doc, link) for link in facts.links)
         if "paths" in checks:
-            for span in facts.code_spans:
-                if not selected(span.line):
-                    continue
-                form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
-                payload = json_payloads([span.text], unquoted=True)[0]
-                out.extend(self.paths.paths(doc, span.text, form, span.line, span.context, span, payload=payload))
-            for fence in facts.fences:
-                commands = (
-                    self.paths.command_lines(fence.lines) if is_shell_fence(fence.info) else [False] * len(fence.lines)
-                )
-                quoted = self._quoted_files(doc, facts, fence)
-                payloads = json_payloads(fence.lines, unquoted=is_shell_fence(fence.info))
-                for offset, text in enumerate(fence.lines):
-                    line = fence.content_line + offset
-                    if selected(line):
-                        held = quoted is not None and self._quotes(quoted, text)
-                        if held:
-                            self._quoted_lines.add((doc, line))
-                        doubt = _EXAMPLE_FENCE if quoted is not None and not held else None
-                        out.extend(
-                            self.paths.paths(
-                                doc,
-                                text,
-                                "fence",
-                                line,
-                                "fence",
-                                command=commands[offset],
-                                doubt=doubt,
-                                payload=payloads[offset],
-                            )
+            with self.index.command_readings(doc) as read_command:
+                for span in facts.code_spans:
+                    if not selected(span.line):
+                        continue
+                    form: PathForm = "command" if any(ch.isspace() for ch in span.text.strip()) else "span"
+                    out.extend(
+                        self.paths.paths(
+                            doc,
+                            span.text,
+                            form,
+                            span.line,
+                            span.context,
+                            span,
+                            payload=lambda text=span.text: json_payloads([text], unquoted=True)[0],
+                            read_command=read_command,
                         )
+                    )
+                for fence in facts.fences:
+                    commands = (
+                        self.paths.command_lines(fence.lines)
+                        if is_shell_fence(fence.info)
+                        else [False] * len(fence.lines)
+                    )
+                    quoted = self._quoted_files(doc, facts, fence)
+                    payloads = lru_cache(maxsize=None)(
+                        partial(json_payloads, fence.lines, unquoted=is_shell_fence(fence.info))
+                    )
+                    for offset, text in enumerate(fence.lines):
+                        line = fence.content_line + offset
+                        if selected(line):
+                            held = quoted is not None and self._quotes(quoted, text)
+                            if held:
+                                self._quoted_lines.add((doc, line))
+                            doubt = _EXAMPLE_FENCE if quoted is not None and not held else None
+                            out.extend(
+                                self.paths.paths(
+                                    doc,
+                                    text,
+                                    "fence",
+                                    line,
+                                    "fence",
+                                    command=commands[offset],
+                                    doubt=doubt,
+                                    payload=lambda offset=offset, payloads=payloads: payloads()[offset],
+                                    read_command=read_command,
+                                )
+                            )
             self.paths.spread_removals(out)
         named: dict[int, Draft] = {}
         if "symbols" in checks:
@@ -2272,7 +2343,8 @@ class _Run:
                     self._need("symbols", doc, claim.line)
                 out.append(self.claims.claim(doc, claim, facts.external_host_at(claim.line)))
         if "commands" in checks:
-            found = _command_mentions(
+            found = self.index.command_mentions(
+                doc,
                 facts,
                 partial(self.local_programs.runners, directory=posixpath.dirname(doc)),
                 prose=not self.prose_commands,
