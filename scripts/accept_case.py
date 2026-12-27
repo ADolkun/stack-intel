@@ -64,14 +64,23 @@ class Env:
         self._kept: dict[str, object] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._lock = threading.Lock()
+        # What a case measured itself, shown in place of its own run time.
+        self.took: dict[str, float] = {}
 
     def once[T](self, key: str, make: Callable[[], T]) -> T:
         with self._lock:
             lock = self._locks.setdefault(key, threading.Lock())
         with lock:
             if key not in self._kept:
-                self._kept[key] = make()
-            return cast("T", self._kept[key])
+                try:
+                    self._kept[key] = make()
+                except Broken as error:
+                    # Kept too: a second try would build on what the first left behind.
+                    self._kept[key] = error
+            kept = self._kept[key]
+            if isinstance(kept, Broken):
+                raise kept
+            return cast("T", kept)
 
     def repo(self, name: str, extra: dict[str, str] | None = None) -> Repo:
         return self.fixtures.repo(name, extra)
