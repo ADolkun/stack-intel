@@ -58,11 +58,9 @@ def pull(state: str = "open", author: str = "dependabot[bot]", head: str = SHA) 
 MAC = mac()
 CHECK = job("lint", "ubuntu-latest", "success")
 LEFT_OUT = job("not run: Python 3.14", "ubuntu-latest", "skipped")
-# How a push to main ends: one gate's `never-came` step cancels the run, and the others are cancelled with it.
-CANCELLING = gate("macos-tests", "cancelled", "0")
 CUT_OFF = gate("test-macos-gate", "cancelled")
 UNFILLED = job(CI["wheel-macos-gate"]["name"], "ubuntu-latest", "cancelled")
-FAILED_GATES = [gate("test-macos-gate", "failure", "1"), gate("macos-tests", "failure", "1")]
+FAILED_GATES = [gate("test-macos-gate", "failure", "0"), gate("macos-tests", "failure", "0")]
 
 
 def run_script(
@@ -79,8 +77,8 @@ def run_script(
     unanswered: str | None = None,
     **run_env: str,
 ) -> tuple[subprocess.CompletedProcess[str], bool]:
-    """Run the workflow's script, on a cancelled push unless `conclusion` or `event` says otherwise; also say whether it
-    asked for the re-run."""
+    """Run the workflow's script, on a failed push unless `event` says otherwise; also say whether it asked for the
+    re-run."""
     jq = shutil.which("jq")
     bash = shutil.which("bash")
     if jq is None or bash is None:
@@ -125,7 +123,6 @@ if [ "$1" = run ]; then echo "$*" >> "{calls}"; {refusal}exit {0 if refused_as i
         "RUN": "5",
         "ATTEMPT": str(attempt),
         "EVENT": "push",
-        "CONCLUSION": "cancelled",
         "SHA": SHA,
         "MAX_ATTEMPTS": str(STEP["env"]["MAX_ATTEMPTS"]),
         **{name.upper(): value for name, value in run_env.items()},
@@ -145,45 +142,34 @@ def reruns(tmp_path: Path, jobs: list[Json], **given: Any) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("jobs", "conclusion"),
+    "jobs",
     [
-        pytest.param([CHECK, LEFT_OUT, MAC, CANCELLING, CUT_OFF], "cancelled", id="cancelled-by-a-gate"),
-        pytest.param([CHECK, MAC, CANCELLING, UNFILLED], "cancelled", id="a-gate-listed-by-its-expression"),
-        pytest.param([CHECK, MAC, *FAILED_GATES], "failure", id="failed-gates"),
+        pytest.param([CHECK, LEFT_OUT, MAC, *FAILED_GATES], id="failed-gates"),
+        pytest.param([CHECK, MAC, FAILED_GATES[0], UNFILLED], id="a-gate-listed-by-its-expression"),
     ],
 )
-def test_a_missing_mac_alone_is_rerun(tmp_path: Path, jobs: list[Json], conclusion: str) -> None:
-    assert reruns(tmp_path, jobs, conclusion=conclusion)
+def test_a_missing_mac_alone_is_rerun(tmp_path: Path, jobs: list[Json]) -> None:
+    assert reruns(tmp_path, jobs)
 
 
 @pytest.mark.parametrize(
-    ("jobs", "notes", "conclusion"),
+    ("jobs", "notes"),
     [
+        pytest.param([job("lint", "ubuntu-latest", "failure", "Check"), MAC, *FAILED_GATES], None, id="a-fault-beside"),
+        pytest.param([job("suite", "ubuntu-latest", "cancelled"), MAC, *FAILED_GATES], None, id="linux-cut"),
+        pytest.param([job("test (ubuntu-latest)", "ubuntu-latest", "failure"), MAC], None, id="linux-gate"),
+        pytest.param([job("macOS tests", "ubuntu-latest", "failure", "Set up job"), MAC], None, id="a-gate-step-broke"),
+        pytest.param([mac("failure", "Run the tests"), *FAILED_GATES], {7: "exit code 1"}, id="a-mac-job-failed"),
+        pytest.param([mac("cancelled", "Run the tests"), *FAILED_GATES], {7: TIMED_OUT}, id="timed-out"),
         pytest.param(
-            [job("lint", "ubuntu-latest", "failure", "Check"), MAC, CANCELLING], None, "failure", id="a-fault-beside-it"
+            [MAC, mac("cancelled", number=9), *FAILED_GATES], {7: NO_MAC, 9: SUPERSEDED}, id="one-mac-job-cancelled"
         ),
-        pytest.param([job("suite", "ubuntu-latest", "cancelled"), MAC, CANCELLING], None, "cancelled", id="linux-cut"),
-        pytest.param([job("test (ubuntu-latest)", "ubuntu-latest", "failure"), MAC], None, "failure", id="linux-gate"),
-        pytest.param(
-            [job("macOS tests", "ubuntu-latest", "failure", "Set up job"), MAC], None, "failure", id="a-gate-step-broke"
-        ),
-        pytest.param(
-            [mac("failure", "Run the tests"), *FAILED_GATES], {7: "exit code 1"}, "failure", id="a-mac-job-failed"
-        ),
-        pytest.param([mac("cancelled", "Run the tests"), *FAILED_GATES], {7: TIMED_OUT}, "failure", id="timed-out"),
-        pytest.param(
-            [MAC, mac("cancelled", number=9), *FAILED_GATES],
-            {7: NO_MAC, 9: SUPERSEDED},
-            "failure",
-            id="one-mac-job-cancelled",
-        ),
-        pytest.param([MAC, CUT_OFF], {7: STOPPED}, "cancelled", id="stopped-by-a-person"),
-        pytest.param([CHECK, MAC, CUT_OFF], None, "cancelled", id="cancelled-and-not-by-a-gate"),
-        pytest.param([job("macOS wheel", "macos-latest", "skipped"), *FAILED_GATES], None, "failure", id="no-mac-job"),
+        pytest.param([MAC, *FAILED_GATES], {7: STOPPED}, id="stopped-by-a-person"),
+        pytest.param([job("macOS wheel", "macos-latest", "skipped"), *FAILED_GATES], None, id="no-mac-job"),
     ],
 )
-def test_nothing_else_is_rerun(tmp_path: Path, jobs: list[Json], notes: dict[int, str] | None, conclusion: str) -> None:
-    assert not reruns(tmp_path, jobs, notes=notes, conclusion=conclusion)
+def test_nothing_else_is_rerun(tmp_path: Path, jobs: list[Json], notes: dict[int, str] | None) -> None:
+    assert not reruns(tmp_path, jobs, notes=notes)
 
 
 @pytest.mark.parametrize(
@@ -200,28 +186,28 @@ def test_a_pull_request_is_rerun_only_while_it_is_dependabots_and_open(
     tmp_path: Path, pulls: list[Json], *, expected: bool
 ) -> None:
     jobs = [CHECK, MAC, *FAILED_GATES]
-    assert reruns(tmp_path, jobs, event="pull_request", conclusion="failure", pulls=pulls) is expected
+    assert reruns(tmp_path, jobs, event="pull_request", pulls=pulls) is expected
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
 def test_an_older_commit_of_main_is_left_alone(tmp_path: Path, event: str) -> None:
-    assert not reruns(tmp_path, [CHECK, MAC, CANCELLING], event=event, head=NEWER)
+    assert not reruns(tmp_path, [CHECK, MAC, *FAILED_GATES], event=event, head=NEWER)
 
 
 @pytest.mark.parametrize(("latest", "status"), [(2, "completed"), (2, "in_progress"), (1, "queued")])
 def test_a_run_that_somebody_has_started_again_is_left_alone(tmp_path: Path, latest: int, status: str) -> None:
-    assert not reruns(tmp_path, [CHECK, MAC, CANCELLING], latest=latest, status=status)
+    assert not reruns(tmp_path, [CHECK, MAC, *FAILED_GATES], latest=latest, status=status)
 
 
 @pytest.mark.parametrize("setup", ["cancelled", None])
 def test_a_gate_cut_off_while_it_set_up_is_no_fault(tmp_path: Path, setup: str | None) -> None:
     cut = {**CUT_OFF, "steps": [{"name": "Set up job", "conclusion": setup}]}
-    assert reruns(tmp_path, [CHECK, MAC, CANCELLING, cut])
+    assert reruns(tmp_path, [CHECK, MAC, *FAILED_GATES, cut])
 
 
 def test_the_tenth_attempt_is_the_last(tmp_path: Path) -> None:
-    ninth, ninth_rerun = run_script(tmp_path / "ninth", [CHECK, MAC, CANCELLING], attempt=9)
-    tenth, tenth_rerun = run_script(tmp_path / "tenth", [CHECK, MAC, CANCELLING], attempt=10)
+    ninth, ninth_rerun = run_script(tmp_path / "ninth", [CHECK, MAC, *FAILED_GATES], attempt=9)
+    tenth, tenth_rerun = run_script(tmp_path / "tenth", [CHECK, MAC, *FAILED_GATES], attempt=10)
 
     assert (ninth.returncode, ninth_rerun) == (0, True)
     assert (tenth.returncode, tenth_rerun) == (0, False)
@@ -233,7 +219,7 @@ def test_the_tenth_attempt_is_the_last(tmp_path: Path) -> None:
     [("queued", 0), ("in_progress", 0), ("completed", 1), pytest.param("", 1, id="the-status-call-fails-too")],
 )
 def test_a_refused_rerun_fails_unless_somebody_else_started_it(tmp_path: Path, status: str, code: int) -> None:
-    done, rerun = run_script(tmp_path, [CHECK, MAC, CANCELLING], refused_as=status)
+    done, rerun = run_script(tmp_path, [CHECK, MAC, *FAILED_GATES], refused_as=status)
 
     assert (done.returncode, rerun) == (code, True), done.stdout + done.stderr
 
@@ -249,7 +235,7 @@ def test_a_refused_rerun_fails_unless_somebody_else_started_it(tmp_path: Path, s
     ],
 )
 def test_a_lookup_that_fails_is_no_reason_to_end_green(tmp_path: Path, unanswered: str, event: str) -> None:
-    jobs = [CHECK, MAC, CANCELLING]
+    jobs = [CHECK, MAC, *FAILED_GATES]
     done, rerun = run_script(tmp_path, jobs, event=event, pulls=[pull()], unanswered=unanswered)
 
     assert done.returncode != 0, done.stdout
@@ -267,21 +253,19 @@ def test_it_starts_when_a_ci_run_ends_on_main_or_for_dependabot() -> None:
         }
     }
     run = "github.event.workflow_run"
-    conclusions = f"{run}.conclusion == 'failure' || {run}.conclusion == 'cancelled'"
-    assert RERUN["jobs"]["rerun"]["if"] == conclusions
+    assert RERUN["jobs"]["rerun"]["if"] == f"{run}.conclusion == 'failure'"
     assert STEP["env"] == {
         "GH_TOKEN": "${{ github.token }}",
         "GH_REPO": "${{ github.repository }}",
         "RUN": f"${{{{ {run}.id }}}}",
         "ATTEMPT": f"${{{{ {run}.run_attempt }}}}",
         "EVENT": f"${{{{ {run}.event }}}}",
-        "CONCLUSION": f"${{{{ {run}.conclusion }}}}",
         "SHA": f"${{{{ {run}.head_sha }}}}",
         "MAX_ATTEMPTS": 10,
     }
 
 
-def test_it_names_every_step_that_a_gate_fails_or_cancels_at() -> None:
+def test_it_names_every_step_that_a_gate_fails_at() -> None:
     for key in ("test-macos-gate", "wheel-macos-gate", "macos-tests"):
         for step in CI[key]["steps"]:
             assert step["name"] in STEP["run"], step["name"]

@@ -588,44 +588,21 @@ jobs:
 
   # The two checks the main ruleset requires of macOS. They run whatever happened to the jobs they stand for, and pass
   # when every one of those did, or when `mac` was skipped because no GitHub Mac was wanted (tests/test_ci_gate.py).
+  # A Mac that never came (`abandoned`) fails them too, and rerun-missing-mac.yml starts its job again.
   #
-  # On a push to main a Mac that never came (`abandoned`) is no failed test: a gate then cancels the run, which ends
-  # neither passed nor failed. It needs every job for that, so that it never cancels one that still runs. A Linux shard
-  # that never got a runner fails its gate, so that run stays red.
+  # Each needs only the macOS jobs it stands for. `macOS tests` prints no sentence for ci_wait.py, outside this
+  # repository, which then reads its `needs`: with `wheel` among them, the failed gate `wheel (macos-latest)` would pass
+  # for one of that job's matrix, and the wait would end on a failure between two attempts.
   test-macos-gate:
     name: "${{ needs.mac.result && 'test (macos-latest)' || 'cancelled' }}"
-    needs: &gate-needs [lint, linux-proof, suite, suite-python315, suite-fastapi-copy, suite-node24, suite-bun, test, test-python315,
-      test-fastapi-copy, test-node24, test-bun, macos-group, test-macos, wheel, mac]
+    needs: &gate-needs [test-macos, mac]
     if: &gate-if ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: &gate-permissions
-      actions: write
     env:
       RESULT: ${{ github.event_name == 'pull_request' && needs.mac.result || needs.test-macos.result }}
       WANTED: *mac-wanted
     steps: &gate-steps
-      - &never-came
-        name: A Mac that never came cancels the run
-        if: github.event_name == 'push' && contains(needs.*.result, 'abandoned')
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          GH_TOKEN: ${{ github.token }}
-        # Any other bad result stays red. A matrix can read `abandoned` while another shard failed, or hung to its limit
-        # and reads `cancelled`, so the run's own jobs are asked too: a job that had a runner did run.
-        run: |
-          for result in $RESULTS; do
-            case "$result" in success | skipped | abandoned) ;; *) exit 0 ;; esac
-          done
-          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100"
-          failed=$(gh api "$jobs" --jq '[.jobs[] | select(.conclusion == "failure" or (.conclusion != null
-            and .conclusion != "success" and .conclusion != "skipped" and (.runner_name // "") != ""))] | length')
-          [ "$failed" = 0 ] || exit 0
-          echo "::error::A Mac never came, so its job did not run; no job failed. Re-run the failed jobs."
-          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
-          # The cancellation ends this step.
-          sleep 120
-
       - name: The macOS jobs passed
         # ci_wait.py, outside this repository, matches the sentence to re-run a job that got no runner. GitHub gives
         # `abandoned`, which its docs do not list, when a job got none.
@@ -643,11 +620,10 @@ jobs:
 
   wheel-macos-gate:
     name: "${{ needs.mac.result && 'wheel (macos-latest)' || 'cancelled' }}"
-    needs: *gate-needs
+    needs: [mac]
     if: *gate-if
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: *gate-permissions
     env:
       RESULT: ${{ needs.mac.result }}
       WANTED: *mac-wanted
@@ -665,13 +641,11 @@ jobs:
       || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: *gate-permissions
     env:
       # A pull request gets no suite on macOS; elsewhere it runs beside `mac`.
       SUITE: ${{ github.event_name == 'pull_request' && 'not-run' || needs.test-macos.result }}
       MAC: ${{ needs.mac.result }}
     steps:
-      - *never-came
       - name: Every job that runs on a GitHub Mac passed
         run: |
           echo "suite: $SUITE, wheel and system tests: $MAC"

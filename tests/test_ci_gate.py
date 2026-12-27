@@ -3,18 +3,15 @@ cancel which: they run the workflow's own scripts, with the values GitHub would 
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
-from conftest import unavailable
 from fixture_repo import git_init, hermetic_git
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -113,58 +110,17 @@ def test_macos_tests_reads_every_job_on_a_github_mac_and_runs_only_where_one_is_
     }
 
 
-def test_every_gate_waits_for_every_other_job_before_it_may_cancel_the_run() -> None:
-    reporting = [*GATES, "macos-tests"]
-    for name in reporting:
-        job = JOBS[name]
-        assert set(job["needs"]) == set(JOBS) - set(reporting)
-        assert job["permissions"] == {"actions": "write"}
-        assert job["steps"][0] == JOBS["test-macos-gate"]["steps"][0]
-    assert JOBS["test-macos-gate"]["steps"][0]["if"] == (
-        "github.event_name == 'push' && contains(needs.*.result, 'abandoned')"
-    )
-
-
-# A job as GitHub lists it: how it ended, and the runner that ran it.
-PASSED = ("success", "GitHub Actions 1")
-NEVER_CAME = ("cancelled", "")
-RUNNING = (None, "GitHub Actions 2")
-LEFT_OUT = ("skipped", "")
-
-
-@pytest.mark.parametrize(
-    ("results", "jobs", "cancels"),
-    [
-        ("success success abandoned success success", [PASSED, NEVER_CAME, RUNNING, LEFT_OUT], True),
-        ("success success success success abandoned", [PASSED, NEVER_CAME, ("cancelled", None)], True),
-        # A real fault beside the missing Mac stays red.
-        ("success failure abandoned success success", [("failure", "GitHub Actions 3"), NEVER_CAME], False),
-        # A matrix can read `abandoned` while another of its shards failed, or hung to its job's limit.
-        ("success success abandoned success success", [("failure", "GitHub Actions 3"), NEVER_CAME], False),
-        ("success success abandoned success success", [("cancelled", "GitHub Actions 3"), NEVER_CAME], False),
-        ("success success abandoned success success", [("timed_out", "GitHub Actions 3"), NEVER_CAME], False),
-        ("success cancelled abandoned success success", [PASSED, NEVER_CAME], False),
-    ],
-)
-def test_a_run_is_cancelled_only_when_a_missing_mac_is_all_that_went_wrong(
-    results: str, jobs: list[tuple[str | None, str | None]], *, cancels: bool, tmp_path: Path
-) -> None:
-    jq = shutil.which("jq")
-    if jq is None:
-        unavailable("jq is not on PATH")
-    calls = tmp_path / "calls"
-    listed = tmp_path / "jobs.json"
-    listed.write_text(json.dumps({"jobs": [{"conclusion": ended, "runner_name": runner} for ended, runner in jobs]}))
-    # `gh api <path> --jq <filter>`: the script's own filter, over the jobs of the case.
-    stub(tmp_path / "gh", f'case $1 in api) "{jq}" -r "$4" "{listed}" ;; *) echo "$@" >>"{calls}" ;; esac')
-    stub(tmp_path / "sleep", ":")
-    env = {"PATH": str(tmp_path), "RESULTS": results, "GITHUB_RUN_ID": "7", "GITHUB_REPOSITORY": "owner/repo"}
-    script = JOBS["test-macos-gate"]["steps"][0]["run"]
-
-    subprocess.run(["/bin/sh", "-ec", script], env=env, capture_output=True, check=True)
-
-    cancelled = calls.read_text() if calls.exists() else ""
-    assert cancelled == ("run cancel 7 --repo owner/repo\n" if cancels else "")
+def test_a_gate_waits_only_for_what_it_stands_for_and_cannot_cancel_the_run() -> None:
+    needed = {
+        "test-macos-gate": ["test-macos", "mac"],
+        "wheel-macos-gate": ["mac"],
+        "macos-tests": ["test-macos", "mac"],
+    }
+    for name, needs in needed.items():
+        assert JOBS[name]["needs"] == needs
+        # A run that a gate cancelled reads as red all the same, and between two attempts as one nothing starts again.
+        assert "permissions" not in JOBS[name]
+        assert len(JOBS[name]["steps"]) == 1
 
 
 def stub(path: Path, body: str) -> None:
