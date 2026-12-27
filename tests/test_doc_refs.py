@@ -5278,3 +5278,46 @@ def test_what_a_second_apps_route_serves(written: str, route: str, *, serves: bo
 )
 def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expected: set[str]) -> None:
     assert other_apps(routers) == expected
+
+
+DENIED = "its sentence says there is no such thing"
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "There is no `{}`.",
+        "No `{}` layer is introduced.",
+        "The retired `{}` has no replacement.",
+        "The former `{}` is not kept.",
+        "`{}` does not exist yet.",
+        "`{}` layer does **not** exist.",
+        "`{}` is gone and nothing takes its place.",
+        "`{}` no longer exists.",
+        "Both `backend/main.py` and `{}` are absent.",
+    ],
+)
+@pytest.mark.parametrize(("kind", "name"), [("path", "backend/gone.py"), ("symbol", "GoneService")])
+def test_a_name_its_sentence_says_is_not_there_is_not_checked(
+    tmp_path: Path, markdown: str, kind: str, name: str
+) -> None:
+    report = build(tmp_path, {"docs/a.md": markdown.format(name) + "\n"})
+    (found,) = [ref for ref in refs(report, kind=kind) if ref.text == name]
+    assert (found.status, found.detail) == ("not_checked", DENIED)
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "Read `{}` first.",
+        "Keep no secrets in `{}`.",
+        "`{}` does not handle retries.",
+        "`{}` is not part of the public API.",
+        "If `x` is gone, read `{}`.",
+        "The casino `{}` opens.",
+    ],
+)
+def test_another_sentence_with_a_no_in_it_keeps_the_check(tmp_path: Path, markdown: str) -> None:
+    report = build(tmp_path, {"docs/a.md": markdown.format("backend/gone.py") + "\n"})
+    (found,) = [ref for ref in refs(report, kind="path") if ref.text == "backend/gone.py"]
+    assert found.status == "missing"
