@@ -485,9 +485,7 @@ def code_delta(
         _compare_typescript(delta, repo_root, blobs, typescript, facts_cache)
     _settle_removed(delta, source)
     root = None if config.backend is None else posixpath.normpath(config.backend.root)
-    delta.fragments, delta.rewired = _removed_fragments(
-        repo_root, blobs, python, [c for c in source if not is_test_path(c.path)], root
-    )
+    delta.fragments, delta.rewired = _removed_fragments(repo_root, blobs, python, source, root)
     delta.commands = removed_commands(repo_root, blobs, changes, delta.limitations)
     delta.commands += touched_commands(repo_root, blobs, changes, delta.limitations)
     return delta
@@ -597,11 +595,20 @@ def _settle_removed(delta: CodeDelta, changes: Iterable[FileChange]) -> None:
         delta.removed.extend(d for d in old if d.key not in here and d.key not in now_anywhere)
 
 
+def _under_root(path: str, root: str | None) -> bool:
+    return root is not None and (root == "." or is_under(path, root))
+
+
+def _is_app_python(path: str) -> bool:
+    return path.endswith(PY_SUFFIXES) and not is_test_path(path)
+
+
 def _removed_fragments(
     repo_root: Path, blobs: BaseBlobs, python: _PythonFiles, changes: Iterable[FileChange], backend: str | None
 ) -> tuple[dict[str, str], bool]:
     """The route path literals the change removed, each with a file it left, and whether it removed wiring
-    from a file under ``backend``, the backend's root.
+    from a file under ``backend``, the backend's root. Each side of a rename counts by its own path, so what
+    moves out of the root, into a test or to a name that is not Python is removed.
     """
     before: Counter[str] = Counter()
     after: Counter[str] = Counter()
@@ -609,25 +616,22 @@ def _removed_fragments(
     kept: Counter[str] = Counter()
     first: dict[str, str] = {}
     for change in changes:
-        if not change.path.endswith(PY_SUFFIXES):
-            continue
-        wires = backend is not None and (backend == "." or is_under(change.path, backend))
-        old = blobs.of(change)
-        if old is not None:
-            held = python.of(change.old_path or change.path, old)
+        was = change.old_path or change.path
+        if _is_app_python(was) and (old := blobs.of(change)) is not None:
+            held = python.of(was, old)
             found = held.routes
             before += found
-            if wires:
+            if _under_root(was, backend):
                 wired += held.wiring
             for fragment in found:
-                first.setdefault(fragment, change.path)
-        if change.status != "D":
+                first.setdefault(fragment, was)
+        if change.status != "D" and _is_app_python(change.path):
             try:
                 now = python.of(change.path, read_file_bytes(repo_root / change.path))
             except OSError:
                 continue
             after += now.routes
-            if wires:
+            if _under_root(change.path, backend):
                 kept += now.wiring
     return {fragment: first[fragment] for fragment in (before - after)}, bool(wired - kept)
 

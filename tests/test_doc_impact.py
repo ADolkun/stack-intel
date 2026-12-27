@@ -4180,3 +4180,49 @@ def test_a_main_that_left_the_file_its_line_names_is_listed(repo: Path, run: Run
     _, out, _ = run()
 
     assert any("docs/api.md:3: changed: `main`" in line for line in _lines(out)), out
+
+
+def test_a_route_moved_into_a_test_is_said_removed_from_the_file_it_left(repo: Path, run: Run) -> None:
+    main = "from fastapi import FastAPI\nfrom svc import auth\n\napp = FastAPI()\napp.include_router(auth.router)\n"
+    auth = AUTH.replace("APIRouter()", 'APIRouter(prefix="/api/auth")')
+    _put(repo, "backend/svc/auth.py", auth)
+    _put(repo, "backend/svc/main.py", main)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    (repo / "backend/svc/auth.py").unlink()
+    _put(repo, "tests/auth.py", auth)
+    _put(repo, "backend/svc/main.py", "from fastapi import FastAPI\n\napp = FastAPI()\n")
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/auth.md:1: broken: ")]
+    assert "removed from backend/svc/auth.py" in line, out
+
+
+@pytest.mark.parametrize(
+    ("moved_to", "imported", "broken"),
+    [
+        ("tools/old_setup.py", "", True),
+        ("tests/old_setup.py", "", True),
+        ("tools/old_setup.py.bak", "", True),
+        ("backend/svc/wiring.py", "import svc.wiring\n", False),
+    ],
+)
+def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
+    repo: Path, run: Run, moved_to: str, imported: str, broken: bool
+) -> None:
+    setup = (
+        "from svc import auth\nfrom svc.main import app\nfrom vendor_auth import library\n\n"
+        'app.include_router(library.router(), prefix="/api/auth")\n'
+        'app.include_router(auth.router, prefix="/api/auth")\n'
+    )
+    main = "from fastapi import FastAPI\n\napp = FastAPI()\n\nimport svc.setup\n"
+    for name, text in {"auth": AUTH, "setup": setup, "main": main}.items():
+        _put(repo, f"backend/svc/{name}.py", text)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    (repo / "backend/svc/setup.py").unlink()
+    _put(repo, moved_to, setup)
+    _put(repo, "backend/svc/main.py", main.replace("import svc.setup\n", imported))
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
