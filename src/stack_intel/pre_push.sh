@@ -105,7 +105,7 @@
     ;;
   esac
   [ $_si_rc -eq 0 ] && {
-    printf '%s\n' "$_si_out" | sed -n '/^doc-check: checked the work tree/p'
+    printf '%s\n' "$_si_out" | sed -n '/^doc-check: checked the work tree/p; /\. Does not fail$/p; /^doc-check: [0-9]* other new findings*, /p; /^doc-check: [0-9]* findings* w[a-z]* already at /p'
     exit 0
   }
   printf '%s\n' "$_si_out"
