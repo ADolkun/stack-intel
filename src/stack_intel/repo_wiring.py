@@ -226,6 +226,43 @@ def _hand_written_routing(setup: Setup) -> bool:
     return True
 
 
+def _without_code_search(setup: Setup, targets: list[str]) -> list[str]:
+    """``targets`` without each file that would answer beside a section on searching the code: its own, or,
+    while no file the session loads holds the block, one of another such file. ``--add agents`` asks for both.
+    """
+    if "agents" in setup.added:
+        return targets
+    claude = [rel for rel in CLAUDE_FILES if _seen(setup, rel)]
+    loaded = [rel for rel in dict.fromkeys((AGENTS_REL, *_claude_loads(setup, claude))) if _seen(setup, rel)]
+    own: dict[str, tuple[str, int, str]] = {}
+    for rel in loaded:
+        if (text := setup.text(rel)) is None:
+            continue
+        _check_regions(rel, text)
+        if (found := doc_sync.code_search_section(rel, text)) is not None:
+            own.setdefault(os.path.realpath(setup.root / rel), (rel, *found))
+    anywhere = bool(own) and not any(rel in _region_files(setup) for rel in loaded)
+    left = [
+        rel
+        for rel in targets
+        if ((text := setup.text(rel)) is None or not _has_region(rel, text))
+        and (anywhere or os.path.realpath(setup.root / rel) in own)
+    ]
+    if left:
+        theirs = [os.path.realpath(setup.root / rel) for rel in left]
+        named = own if anywhere else {path: own[path] for path in theirs}
+        where = " and ".join(f'{rel}:{line} ("{title}")' for rel, line, title in named.values())
+        says = "have their own sections" if len(named) > 1 else "has its own section"
+        setup.notes.append(
+            Item(
+                f"{where} {says} on searching the code, so init adds no routing block beside "
+                f"{'them' if len(named) > 1 else 'it'}. To have stack-intel's as well, run:",
+                block=(f"{launcher.UPGRADE} --add agents",),
+            )
+        )
+    return [rel for rel in targets if rel not in left]
+
+
 def _other_servers(setup: Setup) -> list[str]:
     try:
         servers = json.loads(setup.text(".mcp.json") or "{}").get("mcpServers", {})
@@ -246,6 +283,8 @@ def _agents_marked(setup: Setup) -> list[Change]:
             _check_regions(rel, text)
     if _hand_written_routing(setup):
         targets = [rel for rel in targets if (text := setup.text(rel)) is not None and _has_region(rel, text)]
+    else:
+        targets = _without_code_search(setup, targets)
     for rel in targets:
         text = setup.text(rel)
         if text is not None and _has_region(rel, text):

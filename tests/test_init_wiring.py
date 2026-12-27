@@ -22,6 +22,7 @@ from stack_intel import (
     agent_json,
     cli,
     doc_sync,
+    init_output,
     launcher,
     repo_init,
     repo_shape,
@@ -1905,6 +1906,68 @@ def test_a_kept_agents_table_is_told_of_a_skill_folder(
     out = capsys.readouterr().out
     assert "Not checked as skills: skills/" in flat(out)
     assert 'skill_dirs = ["skills"]' in out
+
+
+CODE_SEARCH = "# Agent instructions\n\n## Code search\n\n- Anything: `rg`.\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "held"),
+    [
+        ({"AGENTS.md": CODE_SEARCH}, "AGENTS.md"),
+        ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code Search & Navigation")}, "AGENTS.md"),
+        ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code navigation")}, "AGENTS.md"),
+        ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code intelligence")}, "AGENTS.md"),
+        ({"CLAUDE.md": CODE_SEARCH}, "CLAUDE.md"),
+        ({"CLAUDE.md": "@docs/search.md\n", "docs/search.md": CODE_SEARCH}, "docs/search.md"),
+        ({"CLAUDE.md": "# C\n", ".claude/rules/tools.md": "# Code search\n\n- `rg`.\n"}, ".claude/rules/tools.md"),
+        ({"AGENTS.md": CODE_SEARCH, "pkg/AGENTS.md": BLOCK}, "AGENTS.md"),
+    ],
+    ids=["agents", "and-navigation", "navigation", "intelligence", "claude", "imported-file", "rule", "nested-block"],
+)
+def test_a_section_on_searching_the_code_gets_no_block_until_it_is_asked_for(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], held: str
+) -> None:
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert f"{held}:" in out
+    assert "on searching the code" in flat(out)
+    assert read(repo, held) == files[held]
+    assert all("## Which tool answers what" not in read(repo, rel) for rel in files if rel != "pkg/AGENTS.md")
+    assert f"{launcher.UPGRADE} --add agents" in out
+
+    assert init(repo, "--add", "agents") == 0
+    roots = [rel for rel in ("AGENTS.md", "CLAUDE.md") if (repo / rel).is_file()]
+    assert any("## Which tool answers what" in read(repo, rel) for rel in roots)
+    after = snapshot(repo)
+    assert init(repo) == 0
+    assert snapshot(repo) == after
+
+
+def test_a_block_in_one_file_is_not_added_beside_a_section_in_another(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": f"# A\n\n{BLOCK}", "CLAUDE.md": CODE_SEARCH})
+    assert init(repo) == 0
+    assert "## Which tool answers what" in read(repo, "AGENTS.md")
+    assert read(repo, "CLAUDE.md") == CODE_SEARCH
+    assert 'CLAUDE.md:3 ("Code search") has its own section' in flat(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("heading", ["## Code search service", "# Code search"], ids=["passing", "title"])
+def test_a_heading_that_is_no_section_on_searching_the_code_gets_the_block(
+    release: Release, tmp_path: Path, heading: str
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": f"{heading}\n\nRanks results.\n"})
+    assert init(repo) == 0
+    assert "## Which tool answers what" in read(repo, "AGENTS.md")
+
+
+def test_a_marker_line_in_a_note_is_not_broken() -> None:
+    marker = "<!-- stack-intel:begin agents -->"
+    lines = init_output.wrap(f"{'word ' * 15}`{marker}` and more", "", 2)
+    assert any(marker in line for line in lines)
 
 
 @pytest.mark.parametrize("held", [None, "*.log\n"], ids=["none", "own"])
