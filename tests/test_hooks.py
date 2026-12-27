@@ -184,6 +184,20 @@ def test_scripts_outside_the_frontend_leave_the_snapshot_to_the_docs(
     assert stop(repo) is not None
 
 
+def test_stop_reports_a_moved_script_that_is_past_the_snapshot(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hooks, "SNAPSHOT_FILES", 0)
+    _put(repo, "tools/build.js", "export function bundle() {}\n")
+    _put(repo, "tools/notes.txt", "kept\n")
+    _put(repo, "docs/build.md", "Run `tools/build.js`.\n")
+    _commit_before_the_session(repo, "a script")
+    start(repo)
+    (repo / "scripts").mkdir()
+    (repo / "tools/build.js").rename(repo / "scripts/build.js")
+    out = stop(repo)
+    assert out is not None
+    assert "scripts/build.js" in out["reason"]
+
+
 def test_a_new_broken_path_on_an_edited_doc_line_is_reported(repo: Path) -> None:
     start(repo)
     _put(repo, "docs/api.md", DOC + "- Settings are read in `backend/svc/settings.py`.\n")

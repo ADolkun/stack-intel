@@ -785,8 +785,9 @@ def _stage(root: Path, paths: Sequence[str]) -> bool:
 def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str], set[str], set[str]]:
     """``(staged, past, other)`` of the changed ``paths``: the docs, code, definition files and other
     scripts a file claim can name within ``SNAPSHOT_FILES`` and ``SNAPSHOT_BYTES`` (and the deleted paths,
-    which cost nothing to stage), the ones past that, and the other files, which a comparison sees by name
-    only. Those other scripts get what the rest leaves, so that a tree full of them pushes no doc out.
+    which cost nothing to stage), the docs, code and definition files past that, and the other files, which a
+    comparison sees by name only. Those other scripts get what the rest leaves, so that a tree full of them
+    pushes no doc out.
     """
     from stack_intel.code_paths import is_claim_file
     from stack_intel.definition_files import is_definition_file
@@ -815,13 +816,16 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
         else:
             other.add(path)
     count = size = 0
-    for path, length in (*first, *scripts):
-        if count + 1 > SNAPSHOT_FILES or size + length > SNAPSHOT_BYTES:
-            past.add(path)
-        else:
-            count += 1
-            size += length
-            staged.append(path)
+    # A change touching a file ``past`` the limits is not reported; a script with no room is still
+    # compared by name, as ``other``, so that its move is seen.
+    for files, left_out in ((first, past), (scripts, other)):
+        for path, length in files:
+            if count + 1 > SNAPSHOT_FILES or size + length > SNAPSHOT_BYTES:
+                left_out.add(path)
+            else:
+                count += 1
+                size += length
+                staged.append(path)
     return staged, past, other
 
 
