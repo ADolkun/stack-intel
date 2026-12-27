@@ -488,9 +488,9 @@ class DocIndex:
                 covered.update(rel for rel, _ in members)
         return found._replace(covered=frozenset(covered))
 
-    def keep_words(self, groups: WordGroups, read: Mapping[str, CodeWords | PlainWords]) -> None:
+    def keep_words(self, unkept: Mapping[str, list[str]], read: Mapping[str, CodeWords | PlainWords]) -> None:
         """Keep each group whose every file is in ``read``: a file read with a problem is not."""
-        for key, rels in groups.unkept.items():
+        for key, rels in unkept.items():
             if all(rel in read for rel in rels):
                 GROUP_WORDS.save(self._store, key, union(read[rel] for rel in rels))
         # A hook may be ended before its exit.
@@ -634,12 +634,15 @@ class DocIndex:
                 if bound is None or bound.stamp != stamp:
                     self._bindings[rel] = _Entry(stamp, racy=False, digest=None, value=words.top.names, problems=())
 
-    def _prefetch(self, docs: Iterable[str], code: Iterable[str]) -> None:
+    def _prefetch(self, docs: Iterable[str], code: Iterable[str], unkept: dict[str, list[str]]) -> None:
         """Loads a report's docs and code words ahead of its walk. The walk
         finds the docs cached and takes the words, with their problems, from
         ``_report_words``. The loads run on threads only on a free-threaded
         Python (CI's docs check uses one): under the GIL, threads only contend
         for it. The caller holds the lock for the whole report.
+
+        Read in turn, each of the ``unkept`` groups is kept and taken out once
+        ``code`` has given its last file, so a hook cut at its limit keeps it.
         """
         jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
         jobs += [
@@ -659,8 +662,13 @@ class DocIndex:
                 self._report_words[rel] = (value, found)
 
         if sys._is_gil_enabled():  # noqa: SLF001 -- the stdlib names it so
+            ends = {rels[-1]: key for key, rels in unkept.items()}
             for job in jobs:
                 load(job)
+                if (key := ends.get(job[1])) is not None:
+                    rels = unkept.pop(key)
+                    read = {rel: self._report_words[rel][0] for rel in rels if not self._report_words[rel][1]}
+                    self.keep_words({key: rels}, read)
         else:
             with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
                 for _ in pool.map(load, jobs):
@@ -796,7 +804,10 @@ class DocIndex:
             self._report_words.clear()
             try:
                 with timings.span("facts"):
-                    self._prefetch(run.checked, run.words_to_read() if run.checks_symbols else ())
+                    if run.checks_symbols:
+                        self._prefetch(run.checked, run.words_to_read(), run.word_groups.unkept)
+                    else:
+                        self._prefetch(run.checked, (), {})
                 report = run.build(
                     tuple(route_limitations),
                     frontend_available=frontend_available,
@@ -1548,8 +1559,11 @@ class _Run:
         return self.index.word_groups(self.code_files())
 
     def words_to_read(self) -> list[str]:
-        """The `code_files` whose words are not in a kept group."""
-        return [rel for rel in self.code_files() if rel not in self.word_groups.covered]
+        """The `code_files` whose words are not in a kept group, the files of each group together."""
+        groups = self.word_groups
+        grouped = [rel for rels in groups.unkept.values() for rel in rels]
+        done = groups.covered.union(grouped)
+        return [rel for rel in self.code_files() if rel not in done] + grouped
 
     def member_file(self, owner: str, member: str) -> str | None:
         """A file named for ``owner``, in a language with no definition reader, that spells ``member``."""
@@ -1591,7 +1605,7 @@ class _Run:
                     if words.top is not None:
                         tops[rel] = words.top
                 if groups.unkept:
-                    self.index.keep_words(groups, read)
+                    self.index.keep_words(groups.unkept, read)
                 self._words = union(found)
                 if lenient:
                     self._lenient = LenientWords.of(union(strict), lenient)

@@ -4244,6 +4244,10 @@ def test_racy_entries_are_checked_by_content(tmp_path: Path) -> None:
     assert (entry.racy, entry.digest) == (False, None)
 
 
+class _Cut(BaseException):
+    """A hook ended at its limit."""
+
+
 class _Grouped:
     """A repository whose words are read through a fact store, with the code files each report read."""
 
@@ -4253,9 +4257,12 @@ class _Grouped:
         self.store = fact_store.FactStore(tmp_path / "facts.sqlite")
         self.read: list[str] = []
         self.failing: set[str] = set()
+        self.cut_at = ""
         real = doc_refs.read_bytes_with_digest
 
         def read(path: Path, rel: str, **kw: Any) -> Any:
+            if rel == self.cut_at:
+                raise _Cut
             self.read.append(rel)
             if rel in self.failing:
                 denied = PermissionError("denied")
@@ -4287,6 +4294,18 @@ def test_unchanged_files_are_not_read_for_their_words_again(tmp_path: Path, monk
     (grouped.repo.repo_root / "src/Widget.cs").write_text("class Renamed {}", encoding="utf-8")
     assert grouped.statuses() == ["missing", "ok"]
     assert "src/other.ts" not in grouped.read
+
+
+def test_a_report_cut_while_reading_keeps_the_groups_it_had_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    grouped.cut_at = "src/other.ts"
+    with pytest.raises(_Cut):
+        grouped.statuses()
+
+    index = DocIndex(grouped.repo.repo_root, clock=lambda: 2**62, store=grouped.store)
+    assert "src/Widget.cs" in index.word_groups(["src/Widget.cs"]).covered
 
 
 def test_words_are_not_kept_without_a_file_that_could_not_be_read(
