@@ -5,12 +5,16 @@ orphans and the per-file caches, over fixture repositories in tmp dirs.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import posixpath
+import shutil
+import sqlite3
 import subprocess
 import textwrap
 import time
-from collections.abc import Iterable, Mapping, Sequence
+import zlib
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +24,7 @@ from doc_config import FAKE_ROOT, LAYOUT, config_text, doc_config
 from fake_repo_files import FakeRepoFiles
 from fixture_repo import hermetic_git
 
-from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, problems
+from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, fact_store, problems
 from stack_intel.code_paths import FileStamp
 from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
@@ -4244,6 +4248,169 @@ def test_racy_entries_are_checked_by_content(tmp_path: Path) -> None:
     assert (entry.racy, entry.digest) == (False, None)
 
 
+class _Cut(BaseException):
+    """A hook ended at its limit."""
+
+
+class _Grouped:
+    """A repository whose words are read through a fact store, with the code files each report read."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **more: str) -> None:
+        files = {**BASE_FILES, "src/Widget.cs": "class GrommetSpinner {}", "src/other.ts": "const flangeCount = 1;"}
+        files["docs/a.md"] = "`GrommetSpinner` `flangeCount`\n"
+        self.repo = make_repo(
+            tmp_path / "repo", {**files, **{name.replace("__", "/"): text for name, text in more.items()}}
+        )
+        self.config = doc_config()
+        self.store = fact_store.FactStore(tmp_path / "facts.sqlite")
+        self.read: list[str] = []
+        self.failing: set[str] = set()
+        self.cut_at = ""
+        real = doc_refs.read_bytes_with_digest
+
+        def read(path: Path, rel: str, **kw: Any) -> Any:
+            if rel == self.cut_at:
+                raise _Cut
+            self.read.append(rel)
+            if rel in self.failing:
+                denied = PermissionError("denied")
+                return (
+                    None,
+                    None,
+                    problems.diagnostic("read_failed", stage="docs", step="read file", file=rel, exc=denied),
+                )
+            return real(path, rel, **kw)
+
+        monkeypatch.setattr(doc_refs, "read_bytes_with_digest", read)
+
+    def index(self, clock: Callable[[], int] = lambda: 2**62) -> DocIndex:
+        return DocIndex(self.repo.repo_root, clock=clock, store=self.store)
+
+    def report(self, clock: Callable[[], int] = lambda: 2**62) -> doc_refs.DocReport:
+        self.read.clear()
+        return self.index(clock).report(self.repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=self.config)
+
+    def statuses(self, clock: Callable[[], int] = lambda: 2**62) -> list[str]:
+        return [r.status for r in refs(self.report(clock), "docs/a.md", kind="symbol")]
+
+
+def test_unchanged_files_are_not_read_for_their_words_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    groups = {rel: zlib.crc32(rel.encode()) % doc_refs._WORD_GROUPS for rel in ("src/Widget.cs", "src/other.ts")}
+    assert len(set(groups.values())) == 2
+    assert grouped.statuses() == ["ok", "ok"]
+
+    assert grouped.statuses() == ["ok", "ok"]
+    assert not {*grouped.read} & {*groups}
+
+    (grouped.repo.repo_root / "src/Widget.cs").write_text("class Renamed {}", encoding="utf-8")
+    assert grouped.statuses() == ["missing", "ok"]
+    assert "src/other.ts" not in grouped.read
+
+
+def test_a_report_cut_while_reading_keeps_the_groups_it_had_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    grouped.cut_at = "src/other.ts"
+    with pytest.raises(_Cut):
+        grouped.statuses()
+
+    index = DocIndex(grouped.repo.repo_root, clock=lambda: 2**62, store=grouped.store)
+    assert "src/Widget.cs" in index.word_groups(["src/Widget.cs"]).covered
+
+
+def test_a_checked_doc_that_is_also_a_code_file_is_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch, **{"docs__openapi.yaml": "name: flangeCount\n"})
+    grouped.config = doc_config({"scope": ["docs/**"]})
+
+    assert grouped.statuses() == ["ok", "ok"]
+
+
+@pytest.mark.os_dependent
+def test_words_read_from_another_file_than_the_one_stamped_are_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    root, rel = grouped.repo.repo_root, "src/Widget.cs"
+    index = grouped.index()
+    groups = index.word_groups([rel])
+    (root / "src").rename(root / "aside")
+    (root / "src").mkdir()
+    (root / rel).write_text("class Elsewhere {}", encoding="utf-8")
+    index.keep_words(groups.unkept, {rel: index.code_words(rel, [])})
+    shutil.rmtree(root / "src")
+    (root / "aside").rename(root / "src")
+
+    assert rel not in grouped.index().word_groups([rel]).covered
+
+
+def test_a_kept_file_that_cannot_be_read_for_a_member_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch, **{"src__GrommetSpinner.cs": "class GrommetSpinner {}"})
+    (grouped.repo.repo_root / "docs/a.md").write_text(
+        "`GrommetSpinner.SprocketCount` `GrommetSpinner.FlangeCount`\n", encoding="utf-8"
+    )
+    grouped.report()
+    grouped.failing.add("src/GrommetSpinner.cs")
+
+    assert [problem.kind for problem in grouped.report().diagnostics].count("read_failed") == 1
+
+
+def test_a_group_has_one_row_however_often_it_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+
+    def rows() -> int:
+        with contextlib.closing(sqlite3.connect(tmp_path / "facts.sqlite")) as db:
+            found = db.execute("SELECT count(*) FROM facts WHERE extractor = ?", (doc_refs.GROUP_WORDS.extractor,))
+            return found.fetchone()[0]
+
+    grouped.report()
+    first = rows()
+    for name in ("Renamed", "RenamedAgain"):
+        (grouped.repo.repo_root / "src/Widget.cs").write_text(f"class {name} {{}}", encoding="utf-8")
+        grouped.report()
+
+    assert rows() == first
+
+
+@pytest.mark.os_dependent
+def test_stamps_of_many_files_are_those_of_each_alone(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (tmp_path / "out").mkdir()
+    (root / "src/a.ts").write_text("a", encoding="utf-8")
+    (tmp_path / "out/a.ts").write_text("outside", encoding="utf-8")
+    (root / "src/link.ts").symlink_to("a.ts")
+    (root / "src/out.ts").symlink_to(tmp_path / "out/a.ts")
+    (root / "inside").symlink_to("src")
+    (root / "outside").symlink_to(tmp_path / "out")
+    rels = ["src/a.ts", "src/link.ts", "src/out.ts", "inside/a.ts", "outside/a.ts", "src/none.ts", "src", "none/a.ts"]
+    (tmp_path / "linked").symlink_to(root)
+    index = DocIndex(tmp_path / "linked")
+
+    assert list(index._stamps_of(rels)) == [(rel, index.stamp_of(rel)) for rel in rels]
+
+
+def test_words_are_not_kept_without_a_file_that_could_not_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    grouped.failing.add("src/Widget.cs")
+    assert grouped.statuses() == ["missing", "ok"]
+    grouped.failing.clear()
+
+    assert grouped.statuses() == ["ok", "ok"]
+
+
+def test_the_words_of_a_file_written_just_now_are_not_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    for _ in range(2):
+        assert grouped.statuses(time.time_ns) == ["ok", "ok"]
+        assert "src/Widget.cs" in grouped.read
+
+
 def test_symbol_rows_accept_index_pairs() -> None:
     @dataclass(frozen=True)
     class Sym:
@@ -5548,3 +5715,96 @@ def test_a_reference_that_would_not_fail_is_not_counted_as_passed(tmp_path: Path
         repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config(rules=[])
     )
     assert doc_queries.doc_check(report).in_records == 1
+
+
+_PATTERN_DETAIL = "it reads as a pattern, and the repository never had it"
+_NAMED_LIKE_PATTERNS = [
+    "docs/prd/prd-[feature-name].md",
+    "docs/prd/prd-[slug].md",
+    "backend/[name]_service.py",
+    "tools/xxx.py",
+    "backend/xxx_add_index.py",
+]
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_path_written_as_a_pattern_is_not_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    root.mkdir()
+    repo = make_repo(root, {**BASE_FILES, "docs/prd/b.md": "#\n", "docs/a.md": f"Write `{path}` first.\n"})
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    found = one(report, "path")
+    assert (found.status, found.detail) == ("not_checked", _PATTERN_DETAIL)
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_pattern_stays_a_finding_where_history_cannot_be_read(tmp_path: Path, path: str) -> None:
+    assert one(build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n"}), "path").status == "missing"
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_file_named_like_a_pattern_is_checked_as_any_file(tmp_path: Path, path: str) -> None:
+    assert one(build(tmp_path, {"docs/a.md": f"Read `{path}`.\n", path: "x\n"}), "path").status == "ok"
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_deleted_file_named_like_a_pattern_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / path).parent.mkdir(parents=True)
+    (root / path).write_text("x\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", path], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    repo = make_repo(root, {**BASE_FILES, "docs/a.md": f"Read `{path}`.\n"})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert one(report, "path").status == "missing"
+
+
+@pytest.mark.parametrize(
+    ("deleted", "written"),
+    [("web/lib/xxx.py", "lib/xxx.py"), ("app/views/[lang]-[version].tsx", "app/views/[lang]-[version]")],
+)
+def test_a_deleted_file_named_like_a_pattern_fails_by_its_tail_or_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted: str, written: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    for rel in (deleted, "lib/kept.py", "app/views/kept.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("x = 1\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", deleted], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    kept = {"lib/kept.py": "x = 1\n", "app/views/kept.py": "x = 1\n"}
+    repo = make_repo(root, {**BASE_FILES, **kept, "docs/a.md": f"Read `{written}`.\n"})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert one(report, "path").status == "missing"
+
+
+@pytest.mark.parametrize("written", ["src/[lang]-[region]/pge.svelte", "docs/gone.py::test_xxx"])
+def test_a_wrong_path_is_no_pattern_for_a_real_folder_or_a_test_id(tmp_path: Path, written: str) -> None:
+    files = {"docs/a.md": f"Read `{written}`.\n", "src/[lang]-[region]/page.svelte": "<p/>\n"}
+    assert one(build(tmp_path, files), "path").status == "missing"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["docs/prd/[slug].md", "docs/prd/[slug]/page.md", "docs/prd/prd-[0-9].md", "backend/boxxxed.py", "docs/t_[xy]*.py"],
+)
+def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, path: str) -> None:
+    report = build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n", "docs/prd/b.md": "#\n"})
+    assert one(report, "path").status == "missing"
