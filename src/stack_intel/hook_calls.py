@@ -38,18 +38,9 @@ def _backend(config: Config, path: str) -> bool:
     return path.endswith(PY_SUFFIXES) and (source == "." or route_judgement.within(path, source))
 
 
-def _frontend(config: Config, path: str) -> bool:
-    frontend = config.frontend
-    assert frontend is not None
-    roots = [frontend.root, *(client.module for client in frontend.clients if client.module)]
-    return path.endswith((*TS_SUFFIXES, ".json", ".jsonc")) and any(
-        root == "." or route_judgement.within(path, root) for root in map(posixpath.normpath, roots)
-    )
-
-
 def reads_frontend(config: Config, changes: Sequence[FileChange]) -> bool:
     """Whether ``changes`` touch what a frontend call is read from."""
-    return any(_frontend(config, path) for change in changes for path in change.paths)
+    return any(route_judgement.call_read_from(config, path) for change in changes for path in change.paths)
 
 
 def _unnamed(path: str) -> str:
@@ -59,9 +50,13 @@ def _unnamed(path: str) -> str:
 
 def applies(config: Config, changes: Sequence[FileChange]) -> bool:
     """Whether ``changes`` touch what a backend route or a frontend call is read from."""
-    if config.backend is None or config.frontend is None or not config.frontend.clients:
+    if not route_judgement.compares(config):
         return False
-    return any(_backend(config, path) or _frontend(config, path) for change in changes for path in change.paths)
+    return any(
+        _backend(config, path) or route_judgement.call_read_from(config, path)
+        for change in changes
+        for path in change.paths
+    )
 
 
 def _routes_stand(repo_root: Path, backend: BackendConfig, base: str, runtime: AnalysisRuntime) -> bool:

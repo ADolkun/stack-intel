@@ -357,6 +357,9 @@ const SOURCE_ENDING = /\.[cm]?[tj]sx?$/;
 const SOURCE_ENDINGS = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
 const REFERENCE_LINE = /^[ \t]*\/\/\/[ \t]*<reference[ \t]+(?:path[ \t]*=[ \t]*["']([^"'\n]+)|types[ \t]*=[ \t]*["'](\.[^"'\n]*))["']/gm;
 
+// The compiler reads a backslash in a referenced name as a slash, where `path` on macOS and Linux does not.
+const referencedPath = (from, name) => path.resolve(from, name.replaceAll("\\", "/"));
+
 // Asks what the program looks up on its own, which is built without callbacks as each is a round trip: the files the
 // `/// <reference>` lines of a file name, and the package.json that gives it its module format.
 function programLookups(callbacks) {
@@ -372,7 +375,7 @@ function programLookups(callbacks) {
     const dir = path.dirname(fileName);
     askPackage(dir);
     for (const name of references) {
-      const target = path.resolve(dir, name);
+      const target = referencedPath(dir, name);
       if (hasNodeModulesSegment(target)) continue;
       for (const ending of REFERENCE_ENDINGS) callbacks.fileExists(target + ending);
     }
@@ -435,10 +438,10 @@ class Compiler {
       const types = sf.typeReferenceDirectives.filter((reference) => RELATIVE_NAME.test(reference.fileName));
       this.lookups.ask(sf.fileName, [...sf.referencedFiles, ...types].map((reference) => reference.fileName));
       for (const { fileName } of sf.referencedFiles) {
-        const target = path.resolve(path.dirname(sf.fileName), fileName);
+        const target = referencedPath(path.dirname(sf.fileName), fileName);
         if (hasNodeModulesSegment(target)) continue;
-        // A name with an extension is the only one the compiler tries.
-        const names = path.extname(target) ? [target] : SOURCE_ENDINGS.map((ending) => target + ending);
+        // A name with an extension is the only one the compiler tries, and a dot anywhere in it counts: ".r" has one.
+        const names = path.basename(target).includes(".") ? [target] : SOURCE_ENDINGS.map((ending) => target + ending);
         const there = names.filter((file) => SOURCE_ENDING.test(file) && statKind(file) === "file");
         if (there.length > 0) this.referenced.push(there);
       }

@@ -1484,7 +1484,6 @@ def _submodule_package(repo: Path, tmp_path: Path, base: str) -> Path:
     _put(library, ".gitignore", "node_modules\n")
     _commit(library)
     _submodule(repo, "packages/shared", library)
-    link_package(repo, "packages/shared")
     return library
 
 
@@ -1496,6 +1495,7 @@ def test_a_moved_submodule_whose_base_commit_the_clone_lacks_proves_nothing(
     project = _with_tsconfig(repo, subfolder, "@acme/shared/base.json")
     _put(repo, ".gitignore", "node_modules\n")
     library = _submodule_package(repo, tmp_path, SUFFIXES)
+    link_package(repo, "packages/shared")
     _commit(repo, "a package that is a submodule")
     _put(library, "README.md", "x\n")
     _commit(library, "a readme")
@@ -1517,6 +1517,7 @@ def test_a_config_of_a_moved_submodule_reaches_the_packages_installed_in_it(
     project = _with_tsconfig(repo, subfolder, f"{up}packages/shared/base.json")
     _put(repo, ".gitignore", "node_modules\n")
     _submodule_package(repo, tmp_path, '{"extends": "vendor-config/base.json"}\n')
+    link_package(repo, "packages/shared")
     _commit(repo, "a package that is a submodule")
     _put(repo, "packages/shared/node_modules/vendor-config/base.json", SUFFIXES)
     _put(repo / "packages" / "shared", "README.md", "x\n")
