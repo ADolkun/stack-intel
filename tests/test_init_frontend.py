@@ -592,6 +592,29 @@ def test_an_instance_with_matching_calls_is_kept_and_a_stray_fetch_dropped(with_
     )
 
 
+@pytest.mark.parametrize(
+    ("where", "read"),
+    [
+        ("dist/stray.js", False),
+        ("build/stray.js", False),
+        (".yarn/stray.js", False),
+        ("src/build/stray.js", True),
+    ],
+    ids=["dist", "top-level build", "yarn bundles", "a deeper build"],
+)
+def test_a_client_is_looked_for_only_where_the_route_scan_reads(with_toolchain: Path, where: str, read: bool) -> None:
+    instance = 'import axios from "axios";\nexport const {name} = axios.create({{ baseURL: "" }});\n'
+    call = 'export const use_{name} = () => {name}.get("/items");\n'
+    sources = {
+        "src/api.ts": (instance + call).format(name="api"),
+        where: (instance + call).format(name="stray"),
+    }
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**sources)}))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert sorted(spec.label for spec in row.finding.value) == (["api", "stray"] if read else ["api"])
+    assert not [line for line in row.lines if "stray" in line and not read], row.lines
+
+
 def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Path) -> None:
     api = (
         'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/api" });\n\n'
