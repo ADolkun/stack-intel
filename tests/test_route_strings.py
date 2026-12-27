@@ -485,6 +485,40 @@ def test_a_string_no_route_spells_keeps_naming_what_it_ends_like(
     assert path in sites(tmp_path, {"web/a.ts": text + "\n"}, [path, other])
 
 
+@pytest.mark.parametrize(
+    ("rel", "text", "path"),
+    [
+        (
+            "web/a.ts",
+            'const prefix = "/api";\nexport const d = prefix + "/books/bulk/delete";',
+            "/api/books/bulk/delete",
+        ),
+        ("web/a.ts", 'const u = this.prefix + "/utils/download?token=" + token;', "/api/utils/download"),
+        ("web/a.ts", 'fetch(`${BASE}/authors/export${q ? `?${q}` : ""}`)', "/api/authors/export"),
+        ("web/a.ts", "fetch(`/api/authors/export${query}`)", "/api/authors/export"),
+        ("api/app/client.py", 'requests.get(f"{base}/authors/export{query}")', "/api/authors/export"),
+    ],
+    ids=["added-to-a-name", "added-to-a-member", "glued-after-a-tail", "glued-after-a-path", "glued-in-python"],
+)
+def test_a_tail_added_to_a_name_or_ending_at_a_glued_hole_names_the_route(
+    tmp_path: Path, rel: str, text: str, path: str
+) -> None:
+    assert named(tmp_path, {rel: text + "\n"}, path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "fetch(`${API}/knowledge/${id}/export${query}`)",
+        'get(prefix + "/knowledge/" + id + "/export")',
+    ],
+)
+def test_a_glued_or_added_tail_of_another_route_names_only_that_one(tmp_path: Path, text: str) -> None:
+    found = sites(tmp_path, {"web/a.ts": text + "\n"}, ["/api/v1/models/export", "/api/v1/knowledge/{id}/export"])
+    assert "/api/v1/models/export" not in found
+    assert "/api/v1/knowledge/{id}/export" in found
+
+
 def test_a_python_name_assigned_again_in_a_block_is_not_read(tmp_path: Path) -> None:
     text = 'BASE = "/v1"\nif beta:\n    BASE = "/v2"\nrequests.post(f"{BASE}/jobs/run")\n'
     found = sites(tmp_path, {"api/app/client.py": text}, ["/v2/jobs/run", "/v1/jobs/run"])

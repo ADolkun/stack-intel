@@ -91,7 +91,10 @@ _HOLE = r"(?:\$\{(?:[^{}\n]|\{[^{}\n]*\})*\}|\{(?:[^{}\n]|\{[^{}\n]*\})*\})"
 _PARAM = rf"(?:{_HOLE}|[^/'\"`\s?#{{}}]+)"
 # A path ends at a quote, a query or fragment, whitespace, punctuation, a shell
 # pipe or redirect, or a sentence-ending ".".
-_PATH_END = r"/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)"
+# A hole glued to the last segment is taken for a query or a suffix that may be empty.
+_PATH_END = r"(?:/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)|(?=\$?\{))"
+# A name a string is added to.
+_ADDED_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.]*)[ \t]*\+[ \t]*['\"`]\Z")
 _PREFIX_END = rf"(?:['\"`]|{_HOLE}['\"`])"
 _HOLE_END = rf"{_HOLE}(?=['\"`?#])"
 _URL_FOR_RE = re.compile(r"\burl(?:_path)?_for\(\s*(?:request\s*,\s*)?['\"]([\w.:-]+)['\"]")
@@ -415,10 +418,16 @@ def _search_text(
     base: int = 0,
 ) -> None:
     slash, quote = needles.scanners()
-    starts = [(m.start(), m.end(), _opener(text, m.start())) for m in slash.finditer(text)]
+    starts = [(m.start(), m.end(), _opener(text, m.start()), "") for m in slash.finditer(text)]
     if quote is not None:
-        starts += [(m.start(), m.end(), _RELATIVE) for m in quote.finditer(text)]
-    for at, pos, start in starts:
+        starts += [(m.start(), m.end(), _RELATIVE, "") for m in quote.finditer(text)]
+    # `API + "/users"` is a tail after a hole, as `${API}/users` is.
+    starts += [
+        (at, pos, _BRACE, m[1])
+        for at, pos, start, _ in starts
+        if start == _QUOTE and (m := _ADDED_RE.search(text, max(0, at - 100), at))
+    ]
+    for at, pos, start, added_to in starts:
         if start is None or start not in needles.by_start:
             continue
         first = _FIRST_SEGMENT_RE.match(text, pos)
@@ -434,7 +443,7 @@ def _search_text(
         if quote_at >= 0 and _defines_route(text, quote_at):
             continue
         where = joined.original(opening) if joined else opening
-        head = head_before(text, at) if start == _BRACE else None
+        head = f"${{{added_to}}}" if added_to else head_before(text, at) if start == _BRACE else None
         for n in found:
             site = StringSite(rel, line_of(where), n.kind, base + where)
             if head is None or n.kind != "path":

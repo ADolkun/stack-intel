@@ -6,6 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- `route-unmatched` now finds the string for a route whose path is added to a name (`prefix + "/books/bulk/delete"`) or ends at a glued hole (`` `/authors/export${query}` ``). **Such routes move from uncalled to named by a string** ([#725](https://github.com/ADolkun/stack-intel/issues/725)).
 - A folder whose files all moved together is reported as renamed, with its new path, by `doc-check`, `doc-impact` and the hooks, where it was called deleted or missing. `doc-impact` also finds a relative link to such a folder, so `--fail-on-broken` can now fail where it passed.
 - A string that spells one route in full no longer names another by its end: `` `/admin/users/${id}/status` `` named `/setup/status`, and `` `${USAGE}/export` `` with `USAGE` known to be `"/analytics"` named every export. **Routes can now be listed as uncalled that were listed as named by a string** ([#694](https://github.com/ADolkun/stack-intel/issues/694)).
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
