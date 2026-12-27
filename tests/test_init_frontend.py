@@ -613,6 +613,29 @@ def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Pa
     )
 
 
+@pytest.mark.parametrize(
+    ("address", "variable"),
+    [
+        ('import.meta.env.VITE_API_URL ?? "/api"', "VITE_API_URL"),
+        ('process.env.API_URL || "http://localhost:8000/api"', "API_URL"),
+    ],
+    ids=["path fallback", "fallback with a path"],
+)
+def test_the_entry_offered_for_an_environment_instance_drops_its_fallback_path(
+    with_toolchain: Path, address: str, variable: str
+) -> None:
+    api = (
+        f'import axios from "axios";\n\nexport const api = axios.create({{ baseURL: {address} }});\n\n'
+        'export const items = () => api.get("/items");\n'
+    )
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})}))
+    (offer,) = row.blocks
+    assert offer.block[-1] == 'base_path = ""', offer.block
+    (note,) = row.notes
+    assert f"comes from {variable}," in note.text, note.text
+    assert note.text.endswith('so it has base_path = "".'), note.text
+
+
 def test_an_instance_whose_calls_match_as_well_without_its_base_is_not_written(with_toolchain: Path) -> None:
     api = (
         'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/api" });\n\n'
