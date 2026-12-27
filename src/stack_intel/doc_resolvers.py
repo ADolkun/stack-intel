@@ -122,6 +122,7 @@ from stack_intel.doc_rules import (
     is_placeholder_path,
     is_root_catch_all,
     is_upper_fragment,
+    is_written_pattern,
     match_segments,
     match_suffix,
     mention_segments,
@@ -186,6 +187,7 @@ _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 MAY_BE_GENERATED = "so it may be generated"
 NO_FIRST_DIRECTORY = "its first directory is not in the repository"
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
+_PATTERN_NAME = "it reads as a pattern, and the repository never had it"
 _IMPORTED = "an import in its sentence names it, relative to the importing module rather than the doc"
 _QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
 _INNER_SPACE_RE = re.compile(r"\S\s")
@@ -1210,6 +1212,13 @@ class PathResolver:
                         draft.set("not_checked", "a value in a JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
+                    elif (
+                        draft.status in BROKEN_STATUSES
+                        and is_written_pattern(name)
+                        and not self._removed_here(draft, name)
+                    ):
+                        draft.pending = ()
+                        draft.set("not_checked", _PATTERN_NAME, checked=False)
                     elif draft.status in BROKEN_STATUSES:
                         imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
                         self._doubt(draft, name, _IMPORTED if imported else doubt, span)

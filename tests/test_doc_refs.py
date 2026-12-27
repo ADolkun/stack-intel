@@ -5327,26 +5327,49 @@ def test_a_removed_member_of_a_python_class_fails_beside_a_file_of_its_name(tmp_
     assert ref.status == "missing", ref
 
 
+_PATTERN_DETAIL = "it reads as a pattern, and the repository never had it"
+_NAMED_LIKE_PATTERNS = [
+    "docs/prd/prd-[slug].md",
+    "backend/[name]_service.py",
+    "tools/xxx.py",
+    "backend/xxx_add_index.py",
+]
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_path_written_as_a_pattern_is_not_checked(tmp_path: Path, path: str) -> None:
+    found = one(build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n"}), "path")
+    assert (found.status, found.detail) == ("not_checked", _PATTERN_DETAIL)
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_file_named_like_a_pattern_is_checked_as_any_file(tmp_path: Path, path: str) -> None:
+    assert one(build(tmp_path, {"docs/a.md": f"Read `{path}`.\n", path: "x\n"}), "path").status == "ok"
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_deleted_file_named_like_a_pattern_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / path).parent.mkdir(parents=True)
+    (root / path).write_text("x\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", path], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    repo = make_repo(root, {**BASE_FILES, "docs/a.md": f"Read `{path}`.\n"})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert one(report, "path").status == "missing"
+
+
 @pytest.mark.parametrize(
     "path",
-    [
-        "docs/prd/prd-[slug].md",
-        "docs/srs/test-plan-[slug].md",
-        "backend/[name]_service.py",
-        "tools/xxx.py",
-        "backend/xxx_add_index.py",
-    ],
+    ["docs/prd/[slug].md", "docs/prd/[slug]/page.md", "docs/prd/prd-[0-9].md", "backend/boxxxed.py", "docs/t_[xy]*.py"],
 )
-def test_a_path_written_as_a_pattern_is_a_placeholder(tmp_path: Path, path: str) -> None:
-    found = one(build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n"}), "path")
-    assert (found.status, found.detail) == ("skipped", "placeholder")
-
-
-@pytest.mark.parametrize(
-    "path", ["docs/prd/[slug].md", "docs/prd/[slug]/page.md", "docs/prd/prd-[0-9].md", "backend/boxxxed.py"]
-)
-def test_a_route_folder_and_a_longer_word_are_no_placeholder(tmp_path: Path, path: str) -> None:
-    assert (
-        one(build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n", "docs/prd/b.md": "#\n"}), "path").status
-        == "missing"
-    )
+def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, path: str) -> None:
+    report = build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n", "docs/prd/b.md": "#\n"})
+    assert one(report, "path").status == "missing"
