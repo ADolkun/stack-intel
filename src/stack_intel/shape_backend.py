@@ -929,13 +929,13 @@ def _only_file(files: _Files, ref: RunRef) -> str | None:
 
 
 def _can_only_run(ref: RunRef, reading: _Reading, files: _Files) -> bool:
-    """Whether ``ref`` is the server command of an image, a compose service or a README naming this reading's
-    module when no other file of the repository can be that module: it runs no other code here.
+    """Whether ``ref`` is the server command of an image, a compose service or a README that gets this reading's
+    file and names its module, which no other file of the repository can be.
     """
     return (
         ref.kind == "command"
-        and ref.placed
         and ref.evidence
+        and ref.may_hold(reading.file)
         and _names(ref, reading)
         and _only_file(files, ref) == reading.file
     )
@@ -1070,9 +1070,7 @@ def _unproven(
     if stray:
         return "a route, include or mount registered on something this app does not serve", ()
     module = reading.config.app.partition(":")[0]
-    if not any(_runs(ref, reading, refs) or _can_only_run(ref, reading, files) for ref in refs) and not _starting(
-        files, reading, _readme_refs(survey)
-    ):
+    if not any(_runs(ref, reading, refs) or _can_only_run(ref, reading, files) for ref in refs):
         root = reading.config.root
         through = next(
             (
@@ -1310,17 +1308,17 @@ def _started(
     others: set[tuple[str, int]],
     registrations: Sequence[_Registration],
 ) -> tuple[_Reading, str] | None:
-    """Of several apps, the one a server command starts, else the one a README does, with where: examples and
-    demos count only where there is nothing else. None where two are started, the frontend's calls favour
-    another, or anything but the other apps speaks against it.
+    """Of several apps, the one the repository starts, with where: by a server command, else by a README naming
+    the only module of its name. Examples and demos are never it, and only what speaks for them is passed
+    over. None where anything else speaks for another app, or the frontend's calls favour one.
     """
     real = [r for r in apps if _not_the_backend(survey, r.file) is None]
     refs = _run_refs(survey)
-    started: list[tuple[_Reading, RunRef]] = []
-    for shown in (refs, _readme_refs(survey)):
-        started = [(r, ref) for r in real or apps for ref in _starting(files, r, shown)]
-        if started:
-            break
+    started = [(r, ref) for r in real for ref in _starting(files, r, refs)]
+    by_readme = not started
+    if by_readme:
+        readme = _readme_refs(survey)
+        started = [(r, ref) for r in real for ref in readme if _can_only_run(ref, r, files)]
     if len({id(r) for r, _ in started}) != 1:
         return None
     chosen, by = started[0]
@@ -1333,16 +1331,19 @@ def _started(
     theirs.update(rel for r in rivals if r.model is not None for rel, _ in _covered(r.model))
     if any(rel not in theirs for rel, _ in _stray(files, registrations, model)):
         return None
-    # An app too bare to be a candidate still is one a command starts.
-    bare = {rel for rel, _ in others if _not_the_backend(survey, rel) is None and rel != chosen.file}
-    if any(ref.kind == "command" and ref.evidence and _only_file(files, ref) in bare for ref in refs):
-        return None
-    if _calls_favour_another(survey, chosen, real):
+    aside = {rel for rel in theirs if _not_the_backend(survey, rel) is not None}
+    # A README alone does not choose over an app too bare to be a candidate.
+    if by_readme and any(_not_the_backend(survey, rel) is None and rel != chosen.file for rel, _ in others):
         return None
     for ref in refs:
-        another = ref.file in theirs or any(_names(ref, r) for r in rivals) or _only_file(files, ref) in theirs
-        if not another and _contradicts(ref, chosen, refs, files):
+        if (
+            _not_the_backend(survey, ref.file) is None
+            and _only_file(files, ref) not in aside
+            and _contradicts(ref, chosen, refs, files)
+        ):
             return None
+    if _calls_favour_another(survey, chosen, real):
+        return None
     declared, prefixed = _declared_elsewhere(files, model)
     return None if _docs_name_others(survey, chosen, declared | prefixed) else (chosen, by.where)
 

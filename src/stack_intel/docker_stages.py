@@ -350,6 +350,18 @@ class Image:
             return replace(env, why=self._unread_why(stage), unread=True)
         return replace(env, root=root, why=why)
 
+    def copied(self) -> tuple[str, ...]:
+        """The repository paths, as COPY patterns, that this stage or an earlier one copies in."""
+        joined = (
+            posixpath.normpath(posixpath.join(context, source.lstrip("/")))
+            for stage in (*self.earlier, self)
+            for context in stage.contexts
+            for sources, _, _ in stage.copies
+            for source in sources
+            if "$" not in source
+        )
+        return tuple(dict.fromkeys("" if path == "." else path for path in joined))
+
     def unread(self) -> tuple[bool, bool, int]:
         """What of this stage init could not read."""
         return self.env_unread, self.path_unread, self.installs.count(None)

@@ -30,6 +30,7 @@ in a test, an example, docs or a CI workflow, and a source that cannot be parsed
 from __future__ import annotations
 
 import ast
+import fnmatch
 import json
 import posixpath
 import re
@@ -163,8 +164,21 @@ class RunRef:
     not_installed: str | None = None
     unplaced: str | None = None
     serves: str = ""  # fastapi-default run in an image: the module:attribute or file:app it serves, if known
-    # Written where the directory the code ends up in is a guess: an image, a compose service, a README.
-    placed: bool = False
+    # The repository paths, as COPY patterns, whose files it may run where its directory is a guess: what an
+    # image or a compose service's image copies in, all of the repository for a README.
+    copied: tuple[str, ...] = ()
+
+    def may_hold(self, rel: str) -> bool:
+        """Whether ``rel`` is among the files ``copied`` names."""
+        parts = rel.split("/")
+        return any(
+            not pattern
+            or (
+                len(wanted := pattern.split("/")) <= len(parts)
+                and all(map(fnmatch.fnmatchcase, parts, wanted, strict=False))
+            )
+            for pattern in self.copied
+        )
 
 
 @dataclass
@@ -674,10 +688,9 @@ def _module_paths(files: frozenset[str], anchor: str, spec: str) -> list[str] | 
     return [*reversed([path for path in inits if path in files]), *own]
 
 
-def _placed(refs: Iterable[RunRef], image: Image | None) -> Iterator[RunRef]:
-    """``refs``, marked as placed when ``image`` copies in anything that could be the code they name."""
-    placed = image is not None and bool(image.copies or image.stage_copies)
-    return (replace(ref, placed=placed) for ref in refs)
+def _with_copies(refs: Iterable[RunRef], image: Image | None) -> Iterator[RunRef]:
+    copied = image.copied() if image is not None else ()
+    return (replace(ref, copied=copied) for ref in refs)
 
 
 def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
@@ -692,7 +705,7 @@ def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         line = (image.cmd or image.entry or ((0,), None))[0][0]
         env = image.installed(repo)
         refs = segment_refs(command, image.cwd(), f"{rel}:{line}", rel, env=env)
-        yield from _placed(_at(refs, spans, image), image)
+        yield from _with_copies(_at(refs, spans, image), image)
 
 
 def _procfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
@@ -728,6 +741,15 @@ def _shell_script(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         yield from _at(shell.refs(line, f"{rel}:{lines[0]}"), lines)
 
 
+def _aside(rel: str) -> bool:
+    """Whether what ``rel`` says only speaks against an app, never for one."""
+    return (
+        any(part.lower() in NOT_RUN_DIRS for part in rel.split("/")[:-1])
+        or code_paths.is_test_path(rel)
+        or rel.startswith(".github/")
+    )
+
+
 def readme_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -> list[RunRef]:
     """The server commands the READMEs show in shell blocks and code spans, each resolved from its README's
     folder. Written for a person, they say which app is started.
@@ -736,7 +758,7 @@ def readme_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -
     skipped = tuple(f"{path}/" for path in submodules)
     found: list[RunRef] = []
     for rel in sorted(files):
-        if posixpath.basename(rel).lower() != "readme.md" or rel.startswith(skipped):
+        if posixpath.basename(rel).lower() != "readme.md" or rel.startswith(skipped) or _aside(rel):
             continue
         try:
             raw = read_regular_file(root / rel, root)
@@ -757,7 +779,7 @@ def readme_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -
                 found.extend(shell.refs(line.strip().removeprefix("$ "), f"{rel}:{number}"))
         for span in facts.code_spans:
             found.extend(command_refs(span.text, folder, f"{rel}:{span.line}", rel, repo=repo))
-    return [replace(ref, placed=True) for ref in found]
+    return [replace(ref, copied=("",)) for ref in found]
 
 
 class _Unreadable(Exception):
@@ -822,7 +844,8 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         span = (*lines.get((str(name), "entrypoint"), ()), *lines.get((str(name), "command"), ()))
         if command is not None:
             refs = segment_refs(command, base, f"{rel} (services.{name}.{key})", rel, env=env)
-            yield from _placed(_at(refs, span, image if "working_dir" not in service else None), image)
+            placed = _at(refs, span, image if "working_dir" not in service else None)
+            yield from _with_copies(placed, None if _moves_service(service) else image)
 
 
 def _merged_compose(repo: Checkout, rel: str) -> bool:
@@ -1523,11 +1546,7 @@ def run_refs(
         if len(raw) > _SCAN_LIMIT or b"\0" in raw[:8192] or not _NAMES_A_SERVER.search(raw.decode("utf-8", "replace")):
             continue
         text = raw.decode("utf-8", "replace")
-        aside = (
-            any(part.lower() in NOT_RUN_DIRS for part in parts[:-1])
-            or code_paths.is_test_path(rel)
-            or rel.startswith(".github/")
-        )
+        aside = _aside(rel)
         parsed: list[RunRef] = []
         if reader is not None:
             try:

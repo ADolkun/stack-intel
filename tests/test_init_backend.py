@@ -567,9 +567,10 @@ def test_a_mock_server_beside_an_app_built_under_main_is_left_out(isolated: Path
         {"examples/Procfile": "web: uvicorn main:app\n"},
         {"docs/deploy.sh": "uvicorn main:app\n"},
         {"vendor/run.sh": "uvicorn main:app\n"},
+        {"README.md": "Run `uvicorn main:app`.\n"},
         {"tests/run.sh": "uvicorn main:app\n"},
     ],
-    ids=["nothing", "examples", "docs", "vendor", "tests"],
+    ids=["nothing", "examples", "docs", "vendor", "markdown", "tests"],
 )
 def test_an_app_nothing_runs_by_name_is_left_out(isolated: Path, files: dict[str, str]) -> None:
     repo = scratch_repo(isolated / "repo", {"main.py": SERVED_APP, **files})
@@ -593,7 +594,6 @@ def test_an_app_nothing_runs_by_name_is_left_out(isolated: Path, files: dict[str
             "compose.yaml": "services:\n  api:\n    build: .\n    command: fastapi dev\n",
             "pyproject.toml": '[tool.fastapi]\nentrypoint = "main:app"\n',
         },
-        {"README.md": "Run `uvicorn main:app`.\n"},
         {"package.json": '{"scripts": {"api": "uvicorn main:app --reload"}}\n'},
         {"serve.py": 'import uvicorn\n\nuvicorn.run("main:app", port=8000)\n'},
         {"justfile": "serve:\n    hypercorn main:app\n"},
@@ -608,7 +608,6 @@ def test_an_app_nothing_runs_by_name_is_left_out(isolated: Path, files: dict[str
         "script-cd-dirname",
         "script-dir-variable",
         "compose-fastapi-dev",
-        "readme",
         "package-json",
         "uvicorn-run-string",
         "justfile",
