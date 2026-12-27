@@ -1687,6 +1687,12 @@ def resolve_base(repo_root: Path, rev: str, *, budget: Budget | None = None) -> 
     return sha if code == 0 and sha else None
 
 
+def merge_bases(repo_root: Path, rev: str, *, budget: Budget | None = None) -> list[str]:
+    """Every commit ``resolve_base`` could give: two or more where ``rev`` and ``HEAD`` merged each other."""
+    code, out = git(repo_root, "merge-base", "--all", rev, "HEAD", budget=budget)
+    return out.split() if code == 0 else []
+
+
 def head_commit(repo_root: Path, *, budget: Budget | None = None) -> str | None:
     code, out = git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", budget=budget)
     sha = out.strip()

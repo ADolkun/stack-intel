@@ -18,16 +18,16 @@ on standard error and skipped, so a hook may pass whatever file was edited.
 
 ``--base REV`` fails only on what the change brought since the branch forked
 from ``REV`` (``doc_compare``): standard output holds the new findings that fail
-and, ending ``Does not fail``, those that do not and have evidence; the others
-and the ones the base had are counted on standard error. With no findings no
-base is looked up.
+and then, ending ``Does not fail``, those that do not and have evidence; the others
+and the ones the base had are counted on standard error, with ``--json`` too.
+With no findings no base is looked up.
 
 ``--timings`` prints the wall time of each phase to standard error after the
 summary (`timings`).
 
 Standard output holds only the findings, one ``path:line: message`` line each,
-those with evidence first and the rest under one heading line (or, with
-``--json``, one JSON document). Everything else goes to standard
+those with evidence first and the rest under one heading line, which ``--base``
+never prints (or, with ``--json``, one JSON document). Everything else goes to standard
 error: the incomplete banner, the analysis limitations (informational) and a
 one-line summary. Route references left unchecked because routes were not
 read are named before the findings and in the summary, and the JSON reads
@@ -384,25 +384,25 @@ def check(
 
         with timings.span("base"):
             compared = doc_compare.against(result.findings, runtime, base)
+    said = [] if compared is None else doc_presenters.compared_notes(compared)
     if as_json:
         body = doc_presenters.doc_check(result, compared)
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
+        for line in said:
+            print(line, file=err)
     else:
         failing = result.findings if compared is None else list(compared.failing)
         findings, notes = doc_presenters.doc_check_lines(dataclasses.replace(result, findings=failing))
-        evidenced = sum(f.evidence for f in failing)
         if compared is not None:
-            shown = doc_presenters.passing_lines(compared)
-            findings[evidenced:evidenced] = shown
-            evidenced += len(shown)
-            notes += doc_presenters.compared_notes(compared)
-        if 0 < evidenced < len(findings):
+            # What fails comes first, with or without a sign, so none of it is under the heading.
+            findings += doc_presenters.passing_lines(compared)
+        elif 0 < (evidenced := sum(f.evidence for f in failing)) < len(findings):
             findings.insert(evidenced, doc_presenters.UNSEEN_HEADING)
         if unread := doc_presenters.unread_routes_line(result):
             print(printable(f"{PROG}: {unread}"), file=err)
         for line in findings:
             print(line, file=out)
-        for line in [*(printable(note) for note in result.notes), *notes]:
+        for line in [*(printable(note) for note in result.notes), *notes, *said]:
             print(line, file=err)
     print(summary(result), file=err)
     if not result.complete:

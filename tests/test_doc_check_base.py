@@ -199,6 +199,194 @@ def test_what_a_change_brings_fails_by_its_kind(
     assert (document["older_count"], found["fails"], code) == (0, fails, int(fails))
 
 
+RULE = ".claude/rules/lamps.md"
+
+
+def _rule(frontmatter: str) -> str:
+    return f"---\n{frontmatter}\n---\nRules.\n"
+
+
+def _server(args: str) -> str:
+    return f'{{"mcpServers": {{"lamps": {{{args}}}}}}}\n'
+
+
+def _runs(*commands: str) -> str:
+    return _page(*(f"Run `{command}` first." for command in commands))
+
+
+SCRIPTS = {
+    "api/package.json": '{"scripts": {"test": "true"}}',
+    "web/package.json": '{"scripts": {"lint": "true"}}',
+}
+UNLINTED = {"web/package.json": '{"scripts": {"test": "true"}}'}
+NOT_CLOSED = "<!-- stack-intel:begin routes -->"
+# Two faults under one label of one file: the base, what the change does to it, and whether the new one fails.
+SAME_LABEL: dict[str, tuple[dict[str, str], dict[str, str], bool]] = {
+    "server name": (
+        {".mcp.json": _server('"command": "lamps", "args": "--on"')},
+        {".mcp.json": _server('"args": "--on"')},
+        True,
+    ),
+    "frontmatter": ({RULE: _rule('paths: "docs')}, {RULE: _rule("}")}, True),
+    "paths": ({RULE: _rule("paths: 5")}, {RULE: _rule('paths: "{a---b,docs}/**"')}, True),
+    "marker": (
+        {"docs/lamps.md": _page(NOT_CLOSED)},
+        {"docs/lamps.md": _page("<!-- stack-intel:end env -->", NOT_CLOSED)},
+        True,
+    ),
+    "command": (
+        {
+            **SCRIPTS,
+            "package.json": SCRIPTS["web/package.json"],
+            "docs/lamps.md": _runs("cd api && npm run lint", "npm run lint"),
+        },
+        {**UNLINTED, "package.json": UNLINTED["web/package.json"]},
+        True,
+    ),
+    # `doc-impact` does not list a script named after `cd` on one line (docs/docs-check.md), so it passes.
+    "command after cd": (
+        {**SCRIPTS, "docs/lamps.md": _runs("cd api && npm run lint", "cd web && npm run lint")},
+        UNLINTED,
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("label", SAME_LABEL)
+def test_an_old_fault_does_not_hide_a_new_one_under_the_same_label(
+    repo: Path, capsys: pytest.CaptureFixture[str], label: str
+) -> None:
+    before, change, fails = SAME_LABEL[label]
+    _commit(repo, before)
+    _, old = _document(repo, capsys)
+    (kept,) = old["findings"]
+    _commit(repo, change)
+    code, document = _document(repo, capsys, "--base", "HEAD~1")
+    (found,) = document["findings"]
+    assert (found["text"], found["fails"], code) == (kept["text"], fails, int(fails))
+    assert document["older_count"] == len(_document(repo, capsys)[1]["findings"]) - 1
+
+
+STRICT = CONFIG + "\n[agents]\nstrict = true\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "change"),
+    [
+        (
+            {".stack-intel/config.toml": STRICT, RULE: _rule("x: 1\nx: 2")},
+            {RULE: _rule("y: 0\nx: 1\nx: 2")},
+        ),
+        (
+            {"docs/lamps.md": _page(NOT_CLOSED, "<!-- stack-intel:begin env -->")},
+            {"docs/lamps.md": _page("A line above them.", NOT_CLOSED, "<!-- stack-intel:begin env -->")},
+        ),
+    ],
+    ids=["a repeated key", "nested regions"],
+)
+def test_a_fault_whose_message_names_a_line_stays_old_when_it_moves(
+    repo: Path, capsys: pytest.CaptureFixture[str], before: dict[str, str], change: dict[str, str]
+) -> None:
+    _commit(repo, before)
+    _commit(repo, change)
+    code, document = _document(repo, capsys, "--base", "HEAD~1")
+    assert (code, document["findings"]) == (0, [])
+    assert document["older_count"] >= 1
+
+
+def _entry(text: str) -> str:
+    return f'\n[[docs.ignore]]\nfile = "docs/lamps.md"\nkind = "path"\ntext = "{text}"\nreason = "none"\n'
+
+
+def test_an_unused_ignore_entry_is_old_however_the_config_writes_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _commit(repo, {".stack-intel/config.toml": CONFIG + _entry("src\\\\gone.py") + _entry("src\\u002Flamp.py")})
+    _commit(repo)
+    code, document = _document(repo, capsys, "--base", "HEAD~1")
+    assert (code, document["findings"], document["older_count"]) == (0, [], 2)
+
+
+def test_a_new_ignore_entry_whose_text_is_part_of_an_old_ones_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = CONFIG + _entry("src/old_module.py")
+    _commit(repo, {".stack-intel/config.toml": old})
+    _commit(repo, {".stack-intel/config.toml": old + _entry("old_module.py")})
+    code, document = _document(repo, capsys, "--base", "HEAD~1")
+    (found,) = document["findings"]
+    assert (found["text"], found["fails"], document["older_count"], code) == ("old_module.py", True, 1, 1)
+
+
+@pytest.mark.parametrize("added", [True, False], ids=["added by the change", "there before"])
+def test_an_ignore_entry_of_a_config_outside_the_project_folder(
+    repo: Path, capsys: pytest.CaptureFixture[str], added: bool
+) -> None:
+    project = repo / "tools/shade"
+    shared = '[docs]\nscope = ["*.md"]\n'
+    entry = _entry("lost.py").replace("docs/lamps.md", "README.md")
+    _commit(repo, {"tools/shade/README.md": "Lamps.\n", "shared.toml": shared + ("" if added else entry)})
+    _commit(repo, {"shared.toml": shared + entry})
+    code, _, _ = _check(project, capsys, "--config", str(repo / "shared.toml"), "--base", "HEAD~1")
+    assert code == int(added)
+
+
+def test_nothing_that_fails_is_printed_after_what_does_not(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    route = '\n\n@app.get("/shade/list")\ndef list_shades():\n    return []\n'
+    dim, file, without = NAMES["symbol"]
+    _commit(repo, {"backend/svc/main.py": MAIN + route, "docs/lamps.md": _page(dim, "`GET /shade/list` lists them.")})
+    rewritten = _page(f"{dim} Still.", "`GET /shade/list` lists them.")
+    _commit(repo, {"backend/svc/main.py": MAIN, file: without, "docs/lamps.md": rewritten})
+    code, out, _ = _check(repo, capsys, "--base", "HEAD~1")
+    lines = out.splitlines()
+    assert [(line.split(": ")[1], line.endswith(". Does not fail")) for line in lines] == [
+        ("route not found", False),
+        ("symbol not found", True),
+    ], out
+    assert code == 1
+
+
+@pytest.mark.parametrize("side", ["ours", "theirs"])
+def test_what_any_merge_base_had_is_old(repo: Path, capsys: pytest.CaptureFixture[str], side: str) -> None:
+    """Two sides that merged each other have two merge bases, each with one of the two faults."""
+    first, second = {
+        "ours": ("docs/lamps.md", "AGENTS.md"),
+        "theirs": ("AGENTS.md", "docs/lamps.md"),
+    }[side]
+    main_branch = _git(repo, "branch", "--show-current")
+    faults = {}
+    for branch, doc in (("one", first), ("two", second)):
+        _git(repo, "checkout", "-q", "-b", branch, main_branch)
+        faults[branch] = _commit(repo, {doc: f"{FILES[doc]}\n[the plan](plan-{branch}.md)\n"})
+    _git(repo, "merge", "-q", "--no-ff", "-m", "m", faults["one"])
+    _git(repo, "checkout", "-q", "one")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "m", faults["two"])
+    assert len(_git(repo, "merge-base", "--all", "one", "two").split()) == 2
+    code, document = _document(repo, capsys, "--base", "two")
+    assert (code, document["findings"], document["older_count"]) == (0, [], 2)
+
+
+@pytest.mark.parametrize("sides", [("one", "two"), ("two", "one")], ids=["the first", "the second"])
+def test_a_break_of_a_line_from_any_merge_base_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], sides: tuple[str, str]
+) -> None:
+    """Against the merge base that lacks the line, it looks like one the change wrote."""
+    writes, idles = sides
+    main_branch = _git(repo, "branch", "--show-current")
+    tips = {}
+    _git(repo, "checkout", "-q", "-b", writes, main_branch)
+    tips[writes] = _commit(repo, {"docs/lamps.md": _page("See `backend/svc/wires.py`.")})
+    _git(repo, "checkout", "-q", "-b", idles, main_branch)
+    tips[idles] = _commit(repo, {"backend/svc/models.py": f"{MODELS}\n"})
+    _git(repo, "merge", "-q", "--no-ff", "-m", "m", tips[writes])
+    _git(repo, "checkout", "-q", writes)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "m", tips[idles])
+    _commit(repo, {"backend/svc/wires.py": None})
+    code, document = _document(repo, capsys, "--base", idles)
+    (found,) = document["findings"]
+    assert (found["kind"], found["fails"], code) == ("path", True, 1)
+
+
 def test_every_finding_the_base_had_is_older(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     files: dict[str, str] = {}
     sentences = []
@@ -332,11 +520,13 @@ def test_without_a_base_every_finding_counts_and_the_reason_is_said(
     plain = _check(repo, capsys)
     code, out, err = _check(repo, capsys, "--base", rev)
     assert (code, out) == (1, plain[1])
-    assert "doc-check: every finding counts: " in err
-    assert why in err
     assert "already at" not in err
-    _, document = _document(repo, capsys, "--base", rev)
+    _, out, json_err = _check(repo, capsys, "--json", "--base", rev)
+    document = json.loads(out)
     assert (document["base"], document["older_count"]) == (None, None)
+    for said in (err, json_err):
+        assert "doc-check: every finding counts: " in said
+        assert why in said
 
 
 def test_a_project_folder_the_base_lacks_counts_every_finding(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -402,6 +592,7 @@ def test_a_base_read_incomplete_is_said_and_what_it_did_not_report_counts(
     assert code == 1
     assert "guides/a.md:1: broken link" in out
     assert "was read incomplete" in err
+    assert "was read incomplete" in _check(repo, capsys, "--json", "--base", "HEAD~1")[2]
 
 
 def test_the_first_agent_file_is_not_held_to_more_than_a_change_is(
