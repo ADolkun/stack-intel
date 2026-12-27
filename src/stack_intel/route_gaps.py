@@ -18,21 +18,21 @@ Constants = Callable[[str], str | None]
 _QUOTES = "'\"`"
 _GAP = "\x00"
 _HOLE_RE = re.compile(r"\$?\{(?:[^{}]|\{[^{}]*\})*\}")
-_NAME_RE = re.compile(r"\$?\{\s*([A-Za-z_$][\w$.]*)\s*\}")
+_NAME_RE = re.compile(r"\$?\{\s*([A-Za-z_$][\w$]*)\s*\}")
 _ORIGIN_RE = re.compile(r"\A(?:[a-z][\w+.-]*:)?//[^/]*", re.IGNORECASE)
-# No path segment holds these, so a URL starts in or after the text that does.
-_NOT_A_SEGMENT_RE = re.compile(r"[\s?=&#'\"`(]")
 _REST_RE = re.compile(r"""(?:\$\{(?:[^{}]|\{[^{}]*\})*\}|\{[^{}\n]*\}|[^\s'"`?#{}$),;\]<>|&*\\])*""")
 _MAX_CONSTANTS = 5
 _SCRIPT_CONSTANT_RE = re.compile(
-    r"^[ \t]*(?:export[ \t]+)?const[ \t]+([A-Za-z_$][\w$]*)(?:[ \t]*:[ \t]*string)?[ \t]*=[ \t]*(.*)$", re.MULTILINE
+    r"^([ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+)([A-Za-z_$][\w$]*)(?:[ \t]*:[ \t]*string)?[ \t]*=[ \t]*(.*)$",
+    re.MULTILINE,
 )
-_PY_CONSTANT_RE = re.compile(r"^([A-Za-z_]\w*)(?:[ \t]*:[ \t]*str)?[ \t]*=(?!=)[ \t]*(.*)$", re.MULTILINE)
+_PY_CONSTANT_RE = re.compile(r"^([ \t]*)([A-Za-z_]\w*)(?:[ \t]*:[ \t]*str)?[ \t]*=(?!=)[ \t]*(.*)$", re.MULTILINE)
+# What opens a definition that holds for its whole file: not indented, and never assigned again.
+_SCRIPT_FILE_WIDE = re.compile(r"(?:export[ \t]+)?const[ \t]+")
 _ITEM = r"""(?:(?:[fr](?=['"]))?(?:'[^'\\\n]*'|"[^"\\\n]*"|`[^`\\\n]*`)|[A-Za-z_$][\w$.]*)"""
 _END = r"""\s*;?\s*(?:(?://|#).*)?\Z"""
-# Strings and names joined by "+", and the string a value falls back to.
+# Strings and names joined by "+".
 _JOINED_RE = re.compile(rf"\A{_ITEM}(?:\s*\+\s*{_ITEM})*(?={_END})")
-_FALLBACK_RE = re.compile(rf"""\A[^'"`;?]*(?:\|\||\?\?|\bor\b)\s*(['"`])((?:(?!\1)[^\\\n])*)\1{_END}""")
 _ITEM_RE = re.compile(_ITEM)
 # Bounded, so that a file of the word "import" costs no more than its length.
 _IMPORT_RE = re.compile(
@@ -44,22 +44,21 @@ _WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
 
 def constants_in(text: str, *, python: bool) -> dict[str, str | None]:
     """The names ``text`` gives a string, ``${name}`` standing for a part that another name holds; None for a name it
-    defines any other way or twice.
+    defines any other way, in one of its blocks, or twice.
     """
     values: dict[str, str | None] = {}
-    for name, written in (_PY_CONSTANT_RE if python else _SCRIPT_CONSTANT_RE).findall(text):
-        values[name] = None if name in values else _value(written)
+    for opening, name, value in (_PY_CONSTANT_RE if python else _SCRIPT_CONSTANT_RE).findall(text):
+        file_wide = not opening if python else _SCRIPT_FILE_WIDE.fullmatch(opening)
+        values[name] = _value(value) if file_wide and name not in values else None
     return values
 
 
-def _value(written: str) -> str | None:
-    joined = _JOINED_RE.match(written)
-    if joined:
-        items = _ITEM_RE.findall(joined.group(0))
-        if any(item[-1] in _QUOTES for item in items):
-            return "".join(item.lstrip("fr")[1:-1] if item[-1] in _QUOTES else f"${{{item}}}" for item in items)
-    fallback = _FALLBACK_RE.match(written)
-    return fallback.group(2) if fallback else None
+def _value(written_as: str) -> str | None:
+    joined = _JOINED_RE.match(written_as)
+    items = _ITEM_RE.findall(joined.group(0)) if joined else []
+    if not any(item[-1] in _QUOTES for item in items):
+        return None
+    return "".join(item.lstrip("fr")[1:-1] if item[-1] in _QUOTES else f"${{{item}}}" for item in items)
 
 
 def imported_names(text: str) -> set[str]:
@@ -83,17 +82,21 @@ def head_before(text: str, slash: int) -> str | None:
     return None
 
 
-def written(text: str, slash: int, head: str, constants: Constants) -> tuple[str, ...]:
-    """The segments of the string that holds ``head`` before the "/" at ``slash``, a gap standing for each hole."""
+def string_at(text: str, slash: int, head: str) -> str:
+    """The string that holds ``head`` before the "/" at ``slash``."""
+    rest = _REST_RE.match(text, slash)
+    return head + (rest.group(0).rstrip("/.") if rest else "")
+
+
+def segments_of(string: str, constants: Constants) -> tuple[str, ...]:
+    """The segments of the path ``string`` writes, a gap standing for each hole."""
     for _ in range(_MAX_CONSTANTS):
-        leading = _NAME_RE.match(head)
+        leading = _NAME_RE.match(string)
         value = constants(leading.group(1)) if leading else None
         if leading is None or value is None:
             break
-        head = value + head[leading.end() :]
-    rest = _REST_RE.match(text, slash)
-    whole = head + (rest.group(0).rstrip("/.") if rest else "")
-    return tuple(_HOLE_RE.sub(_GAP, _ORIGIN_RE.sub("", whole)).split("/"))
+        string = value + string[leading.end() :]
+    return tuple(_HOLE_RE.sub(_GAP, _ORIGIN_RE.sub("", string)).split("/"))
 
 
 def takes(route: Sequence[str], string: Sequence[str]) -> bool:
@@ -101,9 +104,7 @@ def takes(route: Sequence[str], string: Sequence[str]) -> bool:
     left = list(route)
     for at in range(len(string) - 1, -1, -1):
         segment = string[at]
-        if _NOT_A_SEGMENT_RE.search(segment) or not segment or (at == 0 and _GAP in segment):
-            return True
-        if left and ":path}" in left[-1]:
+        if not segment or (at == 0 and _GAP in segment):
             return True
         if not (_fits(segment, left.pop()) if left else _GAP in segment):
             return False
@@ -120,11 +121,7 @@ def spells(route: Sequence[str], string: Sequence[str]) -> bool:
         if not left:
             if _GAP not in segment:
                 return False
-            continue
-        part = left.pop()
-        if ":path}" in part:
-            return False
-        if not (_fits(segment, part) if _GAP in segment and PARAM_RE.search(part) else segment == part):
+        elif segment != (part := left.pop()) and not (_GAP in segment and PARAM_RE.search(part)):
             return False
     return True
 

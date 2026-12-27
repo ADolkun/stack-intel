@@ -434,6 +434,7 @@ def test_outside_the_roots_holes_and_prefixes_count_too(tmp_path: Path, text: st
             "/api/analytics/csv/export",
         ),
         ("fetch(`${API}/knowledge/${id}/export`)", "/api/v1/models/export", "/api/v1/knowledge/{id}/export"),
+        ("fetch(`/users/${id}/status/`)", "/api/setup/status", "/api/users/{id}/status"),
     ],
 )
 def test_a_string_that_spells_another_route_names_no_route_it_only_ends_like(
@@ -464,12 +465,30 @@ def test_a_string_that_spells_another_route_names_no_route_it_only_ends_like(
         ('const API = "/api/";\nfetch(`${API}/auth/login`)', "/api/auth/login", "/auth/login"),
         ('const API = "/api";\nlocation.href = `${API}/auth/${provider}`', "/api/auth/google", "/api/auth"),
         ("const t = f\nconst w = f + 'px'\nfetch(`${w}/teams/${id}`)", "/api/teams/{id}", "/api/{id}"),
+        # A name a block binds, or binds again, holds no one value in the file.
+        (
+            'function a() {\n  const path = "/users";\n}\nfunction b(path: string) {\n  get(`${path}/search`);\n}',
+            "/api/teams/search",
+            "/users/search",
+        ),
+        ('let path = "/users";\npath = other;\nfetch(`${path}/search`)', "/api/teams/search", "/users/search"),
+        (
+            'const API = process.env.API || "/api/v1";\nfetch(`${API}/auth/login`)',
+            "/api/v2/auth/login",
+            "/api/v1/auth/login",
+        ),
     ],
 )
 def test_a_string_no_route_spells_keeps_naming_what_it_ends_like(
     tmp_path: Path, text: str, path: str, other: str
 ) -> None:
     assert path in sites(tmp_path, {"web/a.ts": text + "\n"}, [path, other])
+
+
+def test_a_python_name_assigned_again_in_a_block_is_not_read(tmp_path: Path) -> None:
+    text = 'BASE = "/v1"\nif beta:\n    BASE = "/v2"\nrequests.post(f"{BASE}/jobs/run")\n'
+    found = sites(tmp_path, {"api/app/client.py": text}, ["/v2/jobs/run", "/v1/jobs/run"])
+    assert "/v2/jobs/run" in found
 
 
 @pytest.mark.parametrize(

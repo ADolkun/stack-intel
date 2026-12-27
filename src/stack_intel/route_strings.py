@@ -35,7 +35,16 @@ from stack_intel.code_paths import is_test_path
 from stack_intel.code_words import LOCKFILE_NAMES
 from stack_intel.config import Config
 from stack_intel.file_reads import read_regular_file
-from stack_intel.route_gaps import Constants, constants_in, head_before, imported_names, spells, takes, written
+from stack_intel.route_gaps import (
+    Constants,
+    constants_in,
+    head_before,
+    imported_names,
+    segments_of,
+    spells,
+    string_at,
+    takes,
+)
 from stack_intel.route_paths import PARAM_RE
 
 STAGE = "route strings"
@@ -367,9 +376,7 @@ class _Gapped:
 
     route_path: str
     site: StringSite
-    text: str
-    slash: int
-    head: str
+    string: str
 
 
 @dataclass
@@ -433,7 +440,7 @@ def _search_text(
             if head is None or n.kind != "path":
                 hits.sites.append((n.route_path, site))
             else:
-                hits.gapped.append(_Gapped(n.route_path, site, text, at, head))
+                hits.gapped.append(_Gapped(n.route_path, site, string_at(text, at, head)))
 
 
 def _sends_nothing(rel: str, text: str) -> bool:
@@ -755,7 +762,7 @@ def find(
     for g in gapped:
         file = g.site.file
         known = _constants_of(constants.get(file, {}), imported.get(file, set()), everywhere)
-        string = written(g.text, g.slash, g.head, known)
+        string = segments_of(g.string, known)
         if takes(_segments(g.route_path), string) or not any(spells(route, string) for route in spelled):
             sites.setdefault(g.route_path, set()).add(g.site)
     found.sites = {key: sorted(hits, key=StringSite.sort_key) for key, hits in sites.items()}
