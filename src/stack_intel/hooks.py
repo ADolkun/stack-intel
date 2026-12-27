@@ -31,7 +31,8 @@ not finish sends the agent back.
 
 Only what the session itself did is reported. Its start is a commit of its own,
 ``HEAD`` with the changed docs, code and definition files as they were then (at
-most ``SNAPSHOT_FILES`` files and ``SNAPSHOT_BYTES``; any other file changed then,
+most ``SNAPSHOT_FILES`` files and ``SNAPSHOT_BYTES``, what is left of them going to
+other scripts a file claim can name; any other file changed then,
 and one past that, is left out of every report), written to an object directory
 in the session folder, and every analysis compares the work tree with it, within
 the same limits. A work tree the session has no start for gets
@@ -881,10 +882,13 @@ def _stage(root: Path, paths: Sequence[str]) -> bool:
 
 
 def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str], set[str], set[str]]:
-    """``(staged, past, other)`` of the changed ``paths``: the docs, code and definition files within
-    ``SNAPSHOT_FILES`` and ``SNAPSHOT_BYTES`` (and the deleted paths, which cost nothing to stage), the
-    ones past that, and the other files, which a comparison sees by name only.
+    """``(staged, past, other)`` of the changed ``paths``: the docs, code, definition files and other
+    scripts a file claim can name within ``SNAPSHOT_FILES`` and ``SNAPSHOT_BYTES`` (and the deleted paths,
+    which cost nothing to stage), the docs, code and definition files past that, and the other files, which a
+    comparison sees by name only. Those other scripts get what the rest leaves, so that a tree full of them
+    pushes no doc out.
     """
+    from stack_intel.code_paths import is_claim_file
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance, may_be_read, read_through
 
@@ -896,21 +900,31 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
     staged: list[str] = []
     past: set[str] = set()
     other: set[str] = set()
-    count = size = 0
+    first: list[tuple[str, int]] = []
+    scripts: list[tuple[str, int]] = []
     for path in paths:
         try:
             st = (root / path).lstat()
         except OSError:
             staged.append(path)
             continue
-        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path) or path in read):
-            other.add(path)
-        elif count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
-            past.add(path)
+        if relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path) or path in read:
+            first.append((path, st.st_size))
+        elif is_claim_file(path):
+            scripts.append((path, st.st_size))
         else:
-            count += 1
-            size += st.st_size
-            staged.append(path)
+            other.add(path)
+    count = size = 0
+    # A change touching a file ``past`` the limits is not reported; a script with no room is still
+    # compared by name, as ``other``, so that its move is seen.
+    for files, left_out in ((first, past), (scripts, other)):
+        for path, length in files:
+            if count + 1 > SNAPSHOT_FILES or size + length > SNAPSHOT_BYTES:
+                left_out.add(path)
+            else:
+                count += 1
+                size += length
+                staged.append(path)
     return staged, past, other
 
 
@@ -1349,6 +1363,7 @@ def _tell_left(
 
 
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
+    from stack_intel.code_paths import is_claim_file
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance, may_be_read, read_through
     from stack_intel.terminal import printable
@@ -1374,7 +1389,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     relevance = Relevance(config)
     # An edit through a link changes the file it points at.
     written = {rel, _relative(session.root, session.root, os.path.realpath(session.root / rel)) or rel}
-    checked = relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)
+    checked = relevance.is_doc(rel) or relevance.is_code(rel) or is_claim_file(rel) or is_definition_file(rel)
     if not checked:
         read, unlisted = read_through(session.root, config, relevance, written)
         checked = not written.isdisjoint(read) or (unlisted is not None and any(map(may_be_read, written)))

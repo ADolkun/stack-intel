@@ -48,6 +48,7 @@ import codecs
 import contextlib
 import json
 import os
+import posixpath
 import re
 import stat
 import sys
@@ -564,18 +565,76 @@ def budget_warnings(config: Config, *, python: bool | None, protocols: bool | No
     return out
 
 
+_CODE_SEARCH = re.compile(
+    r"code (search|navigation|exploration|intelligence)( (and|&) (search|navigation|exploration|intelligence))?"
+)
+# A paragraph that names one of these tools and speaks of finding something sends the agent to it for that.
+_CODE_TOOL = re.compile(
+    # Not \b before a name: an MCP tool's full name joins the server's to it with "__".
+    r"(?<![A-Za-z0-9])(route_match|route_unmatched|symbol_refs|symbol_resolve|doc_refs|protocol_implementers|di_reverse"
+    r"|jsx_usage|registry_lookup|find_symbol|find_referencing_symbols|LSP|language servers?|serena|ast-grep|codegraph"
+    r"|(code|symbol)[- ]search (tools?|servers?))\b",
+    re.IGNORECASE,
+)
+_FINDING = re.compile(
+    r"\b(grep\w*|find(s|ing)?|search(es|ing)?|look(s|ing)? (up|for)|locat(e|es|ing)|who calls|callers?|references?"
+    r"|definitions?)\b",
+    re.IGNORECASE,
+)
+
+
 def own_routing(rel: str, text: str) -> int | None:
     """The line of a section ``rel`` writes itself under the routing block's title, outside the block."""
+    title = _plain_title(agent_card.ROUTING_TITLE.lstrip("# "))
+    found = _own_heading(rel, text, lambda heading: heading == title)
+    return None if found is None else found[0]
+
+
+def code_search_section(rel: str, text: str) -> tuple[int, str] | None:
+    """The line and title of a section of ``rel`` on how to search the code, outside the routing block: one so
+    titled, or one that sends the agent to a tool for it.
+    """
+    # A first-level heading of an instruction file names the project, which may be a code search.
+    least = 2 if posixpath.basename(rel) in ("AGENTS.md", "CLAUDE.md") else 1
+    titled = _own_heading(rel, text, lambda heading: _CODE_SEARCH.fullmatch(heading) is not None, least)
+    return titled or _section_sending_to_a_tool(rel, text, least)
+
+
+def _section_sending_to_a_tool(rel: str, text: str, least: int) -> tuple[int, str] | None:
+    text = text.removeprefix("\ufeff")
+    facts, _ = markdown_facts.doc_facts_from_text(rel, text)
+    if facts is None:
+        return None
+    lines = text.splitlines()
+    for region in facts.regions:
+        if region.kind == agent_card.ROUTING_KIND:
+            lines[region.begin - 1 : region.end] = [""] * (region.end - region.begin + 1)
+    # A file tree or a sample names tools without sending the agent to one.
+    for fence in facts.fences:
+        lines[fence.content_line - 1 : fence.content_line - 1 + len(fence.lines)] = [""] * len(fence.lines)
+    headings = [h for h in facts.headings if lines[h.line - 1] != ""]
+    for at, heading in enumerate(headings):
+        end = headings[at + 1].line - 1 if at + 1 < len(headings) else len(lines)
+        section = "\n".join(lines[heading.line : end])
+        if heading.level >= least and any(
+            # The tool's own name is not the paragraph speaking of finding: ast-grep, a search server.
+            _CODE_TOOL.search(part) and _FINDING.search(_CODE_TOOL.sub(" ", part))
+            for part in re.split(r"\n\s*\n", section)
+        ):
+            return heading.line, heading.text
+    return None
+
+
+def _own_heading(rel: str, text: str, wanted: Callable[[str], bool], least: int = 1) -> tuple[int, str] | None:
     facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
     if facts is None:
         return None
     blocks = [(r.begin, r.end) for r in facts.regions if r.kind == agent_card.ROUTING_KIND]
-    title = _plain_title(agent_card.ROUTING_TITLE.lstrip("# "))
     return next(
         (
-            h.line
+            (h.line, h.text)
             for h in facts.headings
-            if _plain_title(h.text) == title and not any(a < h.line < b for a, b in blocks)
+            if h.level >= least and wanted(_plain_title(h.text)) and not any(a < h.line < b for a, b in blocks)
         ),
         None,
     )

@@ -81,6 +81,10 @@ class History(Protocol):
 
     def renamed_paths(self, paths: Iterable[str]) -> None: ...
 
+    def moved_from(
+        self, folder: str, exists: Callable[[str], bool]
+    ) -> tuple[list[str], dict[str, Rename | None]] | None: ...
+
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
     ) -> None: ...
@@ -93,6 +97,10 @@ class History(Protocol):
 FactsReader = Callable[[str], "DocFacts | None"]
 WordsReader = Callable[[], CodeWords]
 ModulesReader = Callable[[], ModuleBindings]
+
+
+# Not a year: last year's report is not this year's under a new number.
+_NUMBERED = re.compile(r"^(?!(?:19|20)\d\d(?!\d))\d+(?=[_-])")
 
 
 def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list[str]:
@@ -334,12 +342,37 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
+        if (numbered := self._renumbered(path, draft.doc)) is not None:
+            return f"{self._written_path(draft, numbered)} is there now; check, then point the mention at it"
         if draft.kind == "path" and not same and self.paths.unheard_of(draft):
             self._no_sign(draft)
         if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
             also = ", ".join(elsewhere)
-            return f"remove the mention, or restore {self._under_alias(draft, path)} (the check also tried {also})"
-        return f"remove the mention, or restore {self._under_alias(draft, path)}"
+            return f"remove the mention, or {self._bring_back(draft, path)} (the check also tried {also})"
+        return f"remove the mention, or {self._bring_back(draft, path)}"
+
+    def _bring_back(self, draft: Draft, path: str) -> str:
+        """``restore`` only where history deleted the path, or is not known."""
+        history = self.paths.history()
+        deleted = history is None or self.paths.deleted_by_tail(draft, history, path)
+        return f"{'restore' if deleted else 'add'} {self._under_alias(draft, path)}"
+
+    def _renumbered(self, path: str, doc: str) -> str | None:
+        """The one file beside ``path`` named as it is but for the number its name starts with."""
+        folder, name = posixpath.split(path)
+        if not (rest := _NUMBERED.sub("", name)) or rest == name:
+            return None
+        found = self._numbered.get((folder, rest), [])
+        return found[0] if len(found) == 1 and found[0] != doc else None
+
+    @functools.cached_property
+    def _numbered(self) -> dict[tuple[str, str], list[str]]:
+        out: dict[tuple[str, str], list[str]] = {}
+        for path in self.ctx.repo.files:
+            folder, name = posixpath.split(path)
+            if (rest := _NUMBERED.sub("", name)) != name:
+                out.setdefault((folder, rest), []).append(path)
+        return out
 
     def _linked(self, draft: Draft, path: str) -> str | None:
         """The link to the file a tracked directory symlink leads to, its query and fragment kept:
@@ -384,6 +417,8 @@ class FixBuilder:
                 timings.count("renames", 1)
             with timings.span("renames"):
                 rename = self._uncommitted_renames.get(current) or self.history.renamed_path(current)
+            if rename is None and current == path:
+                return self._follow_folder(path)
             if rename is None or not rename.sure or rename.new in seen:
                 return None
             similarity = min(similarity, rename.similarity)
@@ -393,12 +428,39 @@ class FixBuilder:
             current = rename.new
         return None
 
+    def _follow_folder(self, folder: str) -> Rename | None:
+        """Where the folder ``folder``, gone now, went (``git_history.folder_destination``). None where history
+        is not known in full.
+        """
+        files = self.ctx.repo.files
+        if (history := self.history.moved_from(folder, files.__contains__)) is None:
+            return None
+        held, past = history
+        now = past
+        if staged := [old for old in self._uncommitted_renames if old.startswith(f"{folder}/")]:
+            held = git_history.folder_files(self.ctx.repo.repo_root, "HEAD", folder)
+            now = {
+                old: rename for old in staged if (rename := self._uncommitted_renames[old]).sure and rename.new in files
+            }
+        new = git_history.folder_destination(
+            held,
+            {old: moved.new for old, moved in now.items() if moved is not None},
+            folder,
+            {old: None if moved is None else moved.new for old, moved in past.items()},
+        )
+        if new is None:
+            return None
+        moves = [moved for old in held if (moved := now.get(old)) is not None]
+        return Rename(folder, new, moves[0].sha, min(moved.similarity for moved in moves), folder=True)
+
     @functools.cached_property
     def _uncommitted_renames(self) -> dict[str, Rename]:
         return git_history.uncommitted_renames(self.ctx.repo.repo_root)
 
     def _written(self, draft: Draft, rename: Rename) -> str:
         new = self._written_path(draft, rename.new)
+        if rename.folder and (draft.raw_text or draft.text).split("#")[0].endswith("/"):
+            new += "/"
         where = f" in {rename.sha}" if rename.sha else ", not committed yet"
         if rename.similarity == IDENTICAL:
             return f"renamed to {new}{where}; point the mention at {new}"

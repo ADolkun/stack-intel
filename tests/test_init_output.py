@@ -685,16 +685,16 @@ Wrote 10 files
   .pre-commit-config.yaml  stack-intel's git hooks added
 
 Docs check: 12 problems (3 docs, 2 agent files)
-  docs/guide.md:3: broken link: ./m1.md (docs/m1.md does not exist). Fix: remove the mention, or restore docs/m1.md
-  docs/guide.md:4: broken link: ./m2.md (docs/m2.md does not exist). Fix: remove the mention, or restore docs/m2.md
-  docs/guide.md:5: broken link: ./m3.md (docs/m3.md does not exist). Fix: remove the mention, or restore docs/m3.md
-  docs/guide.md:6: broken link: ./m4.md (docs/m4.md does not exist). Fix: remove the mention, or restore docs/m4.md
-  docs/guide.md:7: broken link: ./m5.md (docs/m5.md does not exist). Fix: remove the mention, or restore docs/m5.md
-  docs/guide.md:8: broken link: ./m6.md (docs/m6.md does not exist). Fix: remove the mention, or restore docs/m6.md
-  docs/guide.md:9: broken link: ./m7.md (docs/m7.md does not exist). Fix: remove the mention, or restore docs/m7.md
-  docs/guide.md:10: broken link: ./m8.md (docs/m8.md does not exist). Fix: remove the mention, or restore docs/m8.md
-  docs/guide.md:11: broken link: ./m9.md (docs/m9.md does not exist). Fix: remove the mention, or restore docs/m9.md
-  docs/guide.md:12: broken link: ./m10.md (docs/m10.md does not exist). Fix: remove the mention, or restore docs/m10.md
+  docs/guide.md:3: broken link: ./m1.md (docs/m1.md does not exist). Fix: remove the mention, or add docs/m1.md
+  docs/guide.md:4: broken link: ./m2.md (docs/m2.md does not exist). Fix: remove the mention, or add docs/m2.md
+  docs/guide.md:5: broken link: ./m3.md (docs/m3.md does not exist). Fix: remove the mention, or add docs/m3.md
+  docs/guide.md:6: broken link: ./m4.md (docs/m4.md does not exist). Fix: remove the mention, or add docs/m4.md
+  docs/guide.md:7: broken link: ./m5.md (docs/m5.md does not exist). Fix: remove the mention, or add docs/m5.md
+  docs/guide.md:8: broken link: ./m6.md (docs/m6.md does not exist). Fix: remove the mention, or add docs/m6.md
+  docs/guide.md:9: broken link: ./m7.md (docs/m7.md does not exist). Fix: remove the mention, or add docs/m7.md
+  docs/guide.md:10: broken link: ./m8.md (docs/m8.md does not exist). Fix: remove the mention, or add docs/m8.md
+  docs/guide.md:11: broken link: ./m9.md (docs/m9.md does not exist). Fix: remove the mention, or add docs/m9.md
+  docs/guide.md:12: broken link: ./m10.md (docs/m10.md does not exist). Fix: remove the mention, or add docs/m10.md
   … and 2 more.
 
 Next
@@ -880,7 +880,7 @@ Using .stack-intel/config.toml
   clients   fetch
 
 Left as it is
-  CI workflow  left out with --skip
+  CI workflow  left out with --skip, which removes nothing: .github/workflows/stack-intel.yml stays
 
 Already set up: routing block, MCP server, agent hooks. Nothing to write.
 
