@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -95,13 +96,13 @@ def _move_off_the_start(repo: Path) -> None:
 # Whose record it is, what it holds and what happened since; what is said of it.
 OWN_UNFINISHED = "did not finish, so backend/svc/models.py were not compared yet (docs). The Stop"
 EARLIER_UNCOMPARED = "was not compared with the docs: backend/svc/models.py"
+MAY_BE_FIXED = 'Some may be fixed by now: "stack-intel doc-impact --base '
 ROWS: list[tuple[str, str, str, Callable[[Path], None], list[str]]] = [
     ("this session", "s1", "finding", _leave_it, ["found when that turn ended", "docs/api.md:4"]),
-    ("this session", "s1", "finding", _change_a_file, ["found when that turn ended", "docs/api.md:4"]),
     ("this session", "s1", "unanswered", _leave_it, [OWN_UNFINISHED]),
     ("this session", "s1", "reason", _leave_it, ["were not compared (docs)", '(the listing failed). Run "stack-intel']),
-    ("another session", "new", "finding", _leave_it, ["an earlier session here left", "docs/api.md:4"]),
-    ("another session", "new", "finding", _change_a_file, [EARLIER_UNCOMPARED]),
+    ("another session", "new", "finding", _leave_it, ["an earlier session here left", MAY_BE_FIXED, "docs/api.md:4"]),
+    ("another session", "new", "finding", _change_a_file, [MAY_BE_FIXED, "docs/api.md:4"]),
     ("another session", "new", "unanswered", _leave_it, [EARLIER_UNCOMPARED, '"stack-intel doc-impact --base ']),
     ("another session", "new", "reason", _leave_it, [f"{EARLIER_UNCOMPARED} (the listing failed)."]),
     ("another start", "s1", "finding", _move_off_the_start, ["an earlier session here left", "docs/api.md:4"]),
@@ -304,3 +305,74 @@ def test_an_edit_with_nothing_left_still_reports_its_own_break(repo: Path) -> No
 
     assert out is not None
     assert "render_page" in out["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("event", ["session-start", "post-edit"])
+def test_a_finding_in_files_changed_since_is_left_to_the_sessions_own_stop(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    _left(repo, "finding", monkeypatch)
+    _change_a_file(repo)
+
+    assert _told(repo, event, session="s1") is None
+
+    out = stop(repo)
+    assert out is not None
+    assert "render_page" in out["reason"]
+
+
+@pytest.mark.parametrize("what", ["finding", "unanswered", "reason"])
+def test_changes_taken_back_leave_nothing_to_tell(repo: Path, monkeypatch: pytest.MonkeyPatch, what: str) -> None:
+    _begin(repo, "s1")
+    assert stop(repo) is None
+    _left(repo, what, monkeypatch, begin=False)
+
+    _git(repo, "checkout", "-q", ".")
+
+    assert stop(repo) is None
+    assert _told(repo, "post-edit", session="s1") is None
+    assert _told(repo) is None
+
+
+@pytest.mark.parametrize("what", ["unanswered", "reason"])
+def test_another_sessions_unfinished_check_is_said_once_to_each_that_asks(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    _begin(repo, "new")
+    _left(repo, what, monkeypatch)
+    assert _told(repo, "post-edit") is not None
+
+    # The other session is still at work, and its next turn ends the same way.
+    _put(repo, "docs/other.md", "# Other\n\nA later turn.\n")
+    _left(repo, what, monkeypatch, begin=False)
+
+    assert _told(repo, "post-edit") is None
+    assert _told(repo, session="third") is not None
+
+
+def test_a_stop_that_looks_while_a_hook_tells_the_finding_says_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _left(repo, "finding", monkeypatch)
+    (path,) = _session(repo).checks.glob("*.jsonl")
+    record = stop_record.read(path)
+    assert record is not None
+    said: list[dict[str, Any]] = []
+    looked = threading.Event()
+
+    def look() -> None:
+        hooks._tell_stop(path, record.header["id"], said.append, ended=False)
+        looked.set()
+
+    looking = threading.Thread(target=look)
+
+    def tell(_: dict[str, Any]) -> None:
+        looking.start()
+        # It waits for this one to be done, so it cannot have looked yet.
+        looked.wait(1)
+
+    payload = {"session_id": "s1", "cwd": str(repo), "tool_name": "Edit"}
+    hooks.respond("post-edit", payload | {"tool_input": {"file_path": str(repo / "notes.txt")}}, emit=tell)
+    looking.join()
+
+    assert said == []

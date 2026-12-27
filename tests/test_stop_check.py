@@ -24,7 +24,7 @@ from test_hooks import (
     stop,
 )
 
-from stack_intel import hooks, stop_record
+from stack_intel import hook_calls, hooks, stop_record
 
 pytestmark = pytest.mark.os_dependent
 
@@ -293,3 +293,63 @@ def test_what_follows_a_start_taken_by_a_stop_is_checked(repo: Path) -> None:
 
     assert out is not None
     assert "render_page" in out["reason"]
+
+
+FRONTEND = """
+[frontend]
+root = "frontend"
+
+[[frontend.clients]]
+kind = "global"
+name = "fetch"
+url_arg = 0
+init_arg = 1
+"""
+
+# A changed path, whether git tracked it before, and whether writing it once more is another state of the changes.
+READ = [
+    ("a-new-log", "dev.log", False, False),
+    ("a-log", "dev.log", True, False),
+    ("a-database", "data/app.sqlite", True, False),
+    ("data-outside-the-frontend", "data/app.json", True, False),
+    ("a-doc", "docs/other.md", True, True),
+    ("a-module", "backend/svc/other.py", True, True),
+    ("a-new-module", "backend/svc/other.py", False, True),
+    ("a-definition-file", "Makefile", True, True),
+    ("a-go-file", "cmd/main.go", True, True),
+    ("project-settings", "pyproject.toml", True, True),
+    ("the-backends-lock", "backend/uv.lock", True, True),
+    ("how-calls-resolve", "frontend/tsconfig.json", True, True),
+]
+
+
+@pytest.mark.parametrize(("name", "rel", "tracked", "again"), READ, ids=[case[0] for case in READ])
+def test_a_file_written_again_is_compared_again_only_where_a_comparison_reads_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, name: str, rel: str, *, tracked: bool, again: bool
+) -> None:
+    del name
+    config = repo / ".stack-intel" / "config.toml"
+    locked = config.read_text(encoding="utf-8").replace("[backend]\n", '[backend]\nlock = "backend/uv.lock"\n')
+    config.write_text(locked + FRONTEND, encoding="utf-8")
+    if tracked:
+        _put(repo, rel, "A = 0\n")
+    _commit(repo, "frontend")
+    monkeypatch.setattr(hooks, "_read_ahead", lambda *_: None)
+    monkeypatch.setattr(hook_calls, "reads_frontend", lambda *_: False)
+    monkeypatch.setattr(hooks._Comparison, "_calls", lambda *_: (None, [], None, [], set()))
+    start(repo)
+    ran = _during_the_first_analysis(monkeypatch, lambda: None)
+
+    for text in ("A = 1\n", "A = 222\n"):
+        _put(repo, rel, text)
+        assert stop(repo) is None
+
+    assert len(ran) == (2 if again else 1)
+
+
+def test_the_checks_copy_of_the_index_is_where_it_gets_swept(repo: Path) -> None:
+    start(repo)
+    session = _session(repo)
+
+    with hooks.view(session):
+        assert list((session.folder / "scratch").glob("stack-intel-hook-*/index"))

@@ -6,7 +6,8 @@ holds a lock on the file while it runs, which the kernel frees at any death. A f
 has an owed part unanswered, or a finding or a reason untold, is something nobody was told.
 
 A newer check replaces the file (a rename), and a told one is emptied, never deleted: a delete could take away
-the record a newer check has just put at that name.
+the record a newer check has just put at that name. Whoever tells holds the checkout's lock (``telling``), so
+that a record another holds meanwhile is a check that runs.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import json
 import os
 import time
 from collections.abc import Generator, Iterable, Mapping
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import IO, Any, cast
@@ -171,6 +172,26 @@ def begin(folder: Path, name: str, header: Mapping[str, Any]) -> Check | None:
         temporary, handle, ident = _temporary(folder, name, header)
         temporary.replace(path)
     return Check(path, handle, ident)
+
+
+def forget(folder: Path, name: str, digest: str) -> None:
+    """Put an empty record in the place of the name's one of other changes than ``digest``."""
+    path = folder / f"{name}.jsonl"
+    if not path.exists():
+        return
+    with setup.exclusive(_lock_file(folder)):
+        record = read(path)
+        if record is None or record.header["digest"] == digest:
+            return
+        # A rename, as for a newer check: the one that may still run there ends at once.
+        temporary = folder / f".{name}.{os.urandom(8).hex()}.tmp"
+        temporary.touch()
+        temporary.replace(path)
+
+
+def telling(folder: Path) -> AbstractContextManager[None]:
+    """One teller at a time in the checkout folder ``folder``, until the block ends."""
+    return setup.exclusive(_lock_file(folder))
 
 
 def note(folder: Path, name: str, header: Mapping[str, Any]) -> None:

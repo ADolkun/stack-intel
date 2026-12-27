@@ -19,9 +19,9 @@ standard input and prints nothing, or one JSON object the harness reads:
   no backend route, each told once; anything less certain says nothing. The
   check runs in a worker of its own, which writes what it finds into a record
   (``stop_record``). With ``--rewake`` the hook runs in the background and ends
-  with ``launcher.WAKE_CODE`` for a finding; without it, or in Copilot CLI,
-  which waits for the hook, it blocks (``decision: block``) with what the parts
-  done by its limit found.
+  with ``launcher.WAKE_CODE`` for a finding; without it, or for a client that
+  sends no ``permission_mode`` and may wait for the hook (Copilot), it blocks
+  (``decision: block``) with what the parts done by its limit found.
 - ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
   handler and the frontend call sites of a route path the search names.
 
@@ -203,9 +203,10 @@ def _stop_hook(*, rewake: bool) -> int:
     worker is forked twice with ``setsid`` between: a client that ends everything it started (Claude Code at
     ``/exit``) then does not reach it.
 
-    Waited for (Copilot CLI, and settings written before ``--rewake``), the hook tells at its limit what the
-    parts done by then found. In the background (``rewake``) it waits for the whole check, at most until a part
-    has found something once its limit has passed, and wakes the agent only for what was found.
+    Waited for (a client that sends no ``permission_mode``, and settings written before ``--rewake``), the hook
+    tells at its limit what the parts done by then found. In the background (``rewake``) it waits for the whole
+    check, at most until a part has found something once its limit has passed, and wakes the agent only for what
+    was found.
     """
     data = sys.stdin.buffer.read()
     report, say = os.pipe()
@@ -228,10 +229,9 @@ def _stop_hook(*, rewake: bool) -> int:
     signal.pthread_sigmask(signal.SIG_SETMASK, before)
     with _never_failing():
         payload = _read_payload(data)
-        # Copilot CLI waits for the hook whatever its settings say. A Claude Code started from a Copilot shell
-        # inherits its variable, and sends `permission_mode`.
-        copilot = "COPILOT_CLI" in os.environ and "permission_mode" not in (payload or {})
-        return _tell_when_due(report, woken, payload, background=rewake and not copilot)
+        # Copilot, on the command line and in VS Code, reads the same settings and waits for the hook whatever
+        # they say. Claude Code alone sends `permission_mode`.
+        return _tell_when_due(report, woken, payload, background=rewake and "permission_mode" in (payload or {}))
     return 0
 
 
@@ -346,7 +346,7 @@ def _wake(payload: Mapping[str, Any], at: Mapping[str, str], *, ended: bool) -> 
     if start is None or path.stem != f"{session.folder.name}-{start.commit[:12]}" or _moved(session.repo, start):
         return False
     with view(session):
-        digest = _changes_digest(session.root, start, session_changes(session, opened[1], start))
+        digest = _changes_digest(session.root, start, *session_changes(session, opened[1], start))
 
     def wake(out: dict[str, Any]) -> None:
         # Claude Code takes a run that printed nothing and names a missing file on standard error for a
@@ -819,25 +819,27 @@ def view(session: Session) -> Generator[None]:
 
     objects = session.folder / "objects"
     objects.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix="stack-intel-hook-"))
-    try:
-        index = scratch / "index"
-        with suppress(FileNotFoundError):
-            # No newer than the original, or git trusts the stat of a file changed in the second it was staged.
-            # Read before the copy: too old only makes git read more.
-            staged = session.repo.index.stat().st_mtime_ns
-            shutil.copyfile(session.repo.index, index)
-            os.utime(index, ns=(staged, staged))
-        env = {
-            "GIT_INDEX_FILE": str(index),
-            "GIT_OBJECT_DIRECTORY": str(objects),
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(session.repo.objects),
-            "GIT_OPTIONAL_LOCKS": "0",
-        }
-        with git_history.environment(env):
-            yield
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+    # A worker a newer check ends removes nothing: its copies are where they get swept.
+    with _scratch(session):
+        scratch = Path(tempfile.mkdtemp(prefix="stack-intel-hook-"))
+        try:
+            index = scratch / "index"
+            with suppress(FileNotFoundError):
+                # No newer than the original, or git trusts the stat of a file changed in the second it was
+                # staged. Read before the copy: too old only makes git read more.
+                staged = session.repo.index.stat().st_mtime_ns
+                shutil.copyfile(session.repo.index, index)
+                os.utime(index, ns=(staged, staged))
+            env = {
+                "GIT_INDEX_FILE": str(index),
+                "GIT_OBJECT_DIRECTORY": str(objects),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(session.repo.objects),
+                "GIT_OPTIONAL_LOCKS": "0",
+            }
+            with git_history.environment(env):
+                yield
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _worktree_changes(root: Path) -> tuple[list[str], list[str]] | None:
@@ -1079,11 +1081,12 @@ def _made_since(repo: Repo, start: Start) -> dict[str, str] | None:
     return made
 
 
-def session_changes(session: Session, config: Config, start: Start) -> list[FileChange]:
+def session_changes(session: Session, config: Config, start: Start) -> tuple[list[FileChange], frozenset[str]]:
     """What the session changed since ``start`` (committed, staged, unstaged and untracked), less every
     change that touches a file the start left out or one past the snapshot's limits now. Only docs, code
-    and definition files are staged; the others are compared by name. Runs inside ``view``. Raises when
-    git cannot say, so that the check is said unfinished rather than pass for a clean one.
+    and definition files are staged; the others are compared by name. With them the paths of which no
+    comparison reads the text either. Runs inside ``view``. Raises when git cannot say, so that the check
+    is said unfinished rather than pass for a clean one.
     """
     from stack_intel import git_history
 
@@ -1092,14 +1095,36 @@ def session_changes(session: Session, config: Config, start: Start) -> list[File
     if listed is None:
         raise RuntimeError(unsaid)
     changed, untracked = listed
-    staged, past, _ = _select(session.root, config, {*changed, *untracked} - start.out)
+    staged, past, other = _select(session.root, config, {*changed, *untracked} - start.out)
     if not _stage(session.root, staged):
         raise RuntimeError(unsaid)
     found = git_history.changed_files(session.root, git_history.Scope("base", start.commit))
     if found is None:
         raise RuntimeError(unsaid)
     out = start.out | past
-    return [change for change in found if not out.intersection(change.paths)]
+    changes = [change for change in found if not out.intersection(change.paths)]
+    return changes, _unread(config, changes, other)
+
+
+def _unread(config: Config, changes: Sequence[FileChange], other: set[str]) -> frozenset[str]:
+    """The paths of ``changes`` among ``other`` whose text no comparison reads: a log or a database that
+    something writes all the time would otherwise never leave the changes at rest.
+    """
+    from stack_intel import route_judgement
+    from stack_intel.doc_impact import Relevance
+
+    relevance = Relevance(config)
+    compares = route_judgement.compares(config)
+    return frozenset(
+        path
+        for change in changes
+        for path in change.paths
+        if path in other
+        and not relevance.relevant(change)
+        # Settings both comparisons are made by.
+        and not path.endswith(".toml")
+        and not (compares and route_judgement.compared_from(config, path))
+    )
 
 
 def _stamp(root: Path, path: str) -> list[int] | None:
@@ -1111,11 +1136,13 @@ def _stamp(root: Path, path: str) -> list[int] | None:
     return [st.st_size, st.st_mtime_ns]
 
 
-def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange]) -> str:
+def _changes_digest(root: Path, start: Start, changes: Sequence[FileChange], unread: frozenset[str]) -> str:
+    """Which state of the changes this is: an ``unread`` path by its status alone."""
     digest = hashlib.sha256(start.commit.encode())
     for change in changes:
         for path in change.paths:
-            digest.update(json.dumps([change.status, path, _stamp(root, path)]).encode())
+            stamp = None if path in unread else _stamp(root, path)
+            digest.update(json.dumps([change.status, path, stamp]).encode())
     return digest.hexdigest()
 
 
@@ -1209,13 +1236,15 @@ _LEFT = {"docs": "these doc references broken", "calls": "these frontend calls w
 @dataclass(frozen=True)
 class _Told:
     """What one reply says of one record. ``findings``: the parts whose findings it tells; ``whole``: it says
-    all the record holds; ``events``: what the record's session notes once it is said.
+    all the record holds; ``events``: what the record's session notes once it is said; ``uncompared``: it says
+    that something was not compared.
     """
 
     text: str
     findings: list[str]
     whole: bool
     events: list[list[Any]]
+    uncompared: bool = False
 
 
 def _files(changed: object) -> str | None:
@@ -1235,10 +1264,11 @@ def _moment(at: float, *, today: bool) -> str:
 
 
 def _say_record(
-    root: Path, record: stop_record.Record, *, late: bool, mine: bool, current: bool, due: bool
+    root: Path, record: stop_record.Record, *, late: bool, mine: bool, current: bool, due: bool, heard: bool
 ) -> _Told | None:
     """What to say of a record. ``mine``: of this session; ``current``: and of its start as it is now;
-    ``due``: the session may be told of its own unfinished check.
+    ``due``: the session may be told of its own unfinished check; ``heard``: the asking session was told that
+    this other one's check left something uncompared.
     """
     header = record.header
     at = header["at"]
@@ -1250,30 +1280,37 @@ def _say_record(
         )
         return _Told(text, findings=[], whole=True, events=[])
     found = sorted(record.found, key=lambda part: part.part != "docs")
-    stale: list[str] = []
-    if not current:
-        # A finding made at another state of the tree may be gone by now.
-        stale = [part.part for part in found if any(_stamp(root, path) != was for path, was in part.files.items())]
+    changed: list[str] = []
+    if current:
+        # What changed since may have fixed it: the Stop of the turn under way compares again.
+        changed = [part.part for part in found if any(_stamp(root, path) != was for path, was in part.files.items())]
     blocks: list[str] = []
     events: list[list[Any]] = []
-    told = [part for part in found if part.part not in stale]
+    told = [part for part in found if part.part not in changed]
     for part in told:
-        head = (
-            f"stack-intel: found when that turn ended, at {_moment(at, today=True)}, {_WERE[part.part]}."
-            if current
-            else f"stack-intel: an earlier session here left {_LEFT[part.part]}, as of {_moment(at, today=False)}."
-        )
         lines = str(part.text).partition("\n")[2]
-        blocks.append(f"{head} Fix each, or tell the user why it stays:\n{lines}")
+        if current:
+            head = (
+                f"stack-intel: found when that turn ended, at {_moment(at, today=True)}, {_WERE[part.part]}. "
+                "Fix each, or tell the user why it stays:"
+            )
+        else:
+            head = (
+                f"stack-intel: an earlier session here left {_LEFT[part.part]}, as of {_moment(at, today=False)}. "
+                f'Some may be fixed by now: "{header["commands"][part.part]}" says which stand. Fix each of those, '
+                "or tell the user why it stays:"
+            )
+        blocks.append(f"{head}\n{lines}")
         events += part.events
     reasons = record.reasons
-    names = {*record.unanswered, *(part.part for part in reasons), *stale}
+    names = {*record.unanswered, *(part.part for part in reasons)}
     uncompared = [name for name in ("docs", "calls") if name in names]
-    whole = True
-    if uncompared and header["changed"] != []:
+    whole, said = not changed, False
+    if uncompared and header["changed"] != [] and not heard:
         if current and not due:
             whole = False
         else:
+            said = True
             blocks.append(_uncompared(header, uncompared, reasons, current=current))
             for part in reasons:
                 events += part.events
@@ -1281,7 +1318,7 @@ def _say_record(
                 events.append(["unfinished_told", True])
     if not blocks:
         return None
-    return _Told("\n\n".join(blocks), [part.part for part in told], whole, events)
+    return _Told("\n\n".join(blocks), [part.part for part in told], whole, events, said)
 
 
 def _uncompared(
@@ -1319,7 +1356,9 @@ def _tell_left(
     # use a line up unread.
     if "agent_id" in payload or (event == "session-start" and payload.get("source") not in ("startup", "clear", "new")):
         return None
-    with stop_record.left(session.checks) as records:
+    if not session.checks.is_dir():
+        return None
+    with stop_record.telling(session.checks), stop_record.left(session.checks) as records:
         if not records:
             return None
         start = session.read_start()
@@ -1334,7 +1373,8 @@ def _tell_left(
             mine = one.record.header["session"] == name
             current = start is not None and one.path.stem == f"{name}-{start.commit[:12]}"
             late = one.path.stem.endswith("-late")
-            told = _say_record(session.root, one.record, late=late, mine=mine, current=current, due=due)
+            heard = not mine and one.path.stem in session.events("uncompared_told", every_tree=True)
+            told = _say_record(session.root, one.record, late=late, mine=mine, current=current, due=due, heard=heard)
             if told is None:
                 continue
             if len(said) == LEFT_SAID:
@@ -1355,6 +1395,9 @@ def _tell_left(
                 # Another session's events are its own: it may still be running.
                 for kind, value in told.events if mine else ():
                     session.append(kind, value)
+                # Still running, it leaves the same at each turn's end: this one hears it once.
+                if told.uncompared and not mine:
+                    session.append("uncompared_told", one.path.stem)
                 if told.whole:
                     one.told()
                 else:
@@ -1404,7 +1447,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     if start is None or start.head_only or rel in start.out:
         return None
     with view(session):
-        changes = session_changes(session, config, start)
+        changes, _ = session_changes(session, config, start)
         edited = [change for change in changes if written.intersection(change.paths)]
         if not edited:
             return None
@@ -1481,17 +1524,21 @@ def _check_stop(config: Config, session: Session, reached: Callable[[Path, str],
     check, told = None, dict[str, set[str]]()
     with view(session):
         try:
-            changes = session_changes(session, config, start)
-            digest = _changes_digest(session.root, start, changes)
+            changes, unread = session_changes(session, config, start)
+            digest = _changes_digest(session.root, start, changes, unread)
         except Exception:
             _leave_uncompared(config, session, start)
             raise
         done = session.events("stop_digest")
         # The same changes as the last Stop that was told all of it.
         if done and done[-1] == digest:
+            # Changed back to them: a record of another state is over.
+            stop_record.forget(session.checks, name, digest)
             return
         # Held by the comparison alone, which frees it before a recheck builds the next.
-        comparison = _Comparison(config, session, start, changes, digest, doc_impact.RuntimeHead(session.root, None))
+        comparison = _Comparison(
+            config, session, start, changes, unread, digest, doc_impact.RuntimeHead(session.root, None)
+        )
         header = _record_header(config, session, start, calls=comparison.compares_calls, changes=changes, digest=digest)
         check = stop_record.begin(session.checks, name, header)
         if check is not None:
@@ -1572,6 +1619,7 @@ class _Comparison:
     session: Session
     start: Start
     changes: list[FileChange]
+    unread: frozenset[str]
     digest: str
     head: RuntimeHead
 
@@ -1615,12 +1663,12 @@ class _Comparison:
         if not untold or check.superseded():
             return
         with view(self.session):
-            changes = session_changes(self.session, self.config, self.start)
-            digest = _changes_digest(self.session.root, self.start, changes)
+            changes, unread = session_changes(self.session, self.config, self.start)
+            digest = _changes_digest(self.session.root, self.start, changes, unread)
             # Moved off its start, the session has nothing to compare with.
             if digest == self.digest or _moved(self.session.repo, self.start):
                 return
-            self.changes, self.digest = changes, digest
+            self.changes, self.unread, self.digest = changes, unread, digest
             # The first analysis is freed before the second is built, so that the worker never holds both.
             self.head = doc_impact.RuntimeHead(self.session.root, None)
             gc.collect()
@@ -1632,7 +1680,7 @@ class _Comparison:
     def answer(self, check: stop_record.Check, part: str, before: set[str] | None) -> set[str]:
         compare = self._calls if part == "calls" else self._docs
         text, events, unchecked, named, keys = compare(before)
-        files = sorted({*named, *(path for change in self.changes for path in change.paths)})
+        files = sorted({*named, *(path for change in self.changes for path in change.paths)} - self.unread)
         stamps = {path: _stamp(self.session.root, path) for path in files}
         clean = text is None and unchecked is None
         kept: list[list[Any]] = [] if clean else [list(event) for event in events]
@@ -1646,15 +1694,14 @@ class _Comparison:
     def _calls(self, before: set[str] | None) -> _Answer:
         from stack_intel import hook_calls
 
-        with _scratch(self.session):
-            found = hook_calls.compare(
-                self.session.root,
-                self.config,
-                self.start.commit,
-                self.start.out,
-                self.changes,
-                self.head.runtime,
-            )
+        found = hook_calls.compare(
+            self.session.root,
+            self.config,
+            self.start.commit,
+            self.start.out,
+            self.changes,
+            self.head.runtime,
+        )
         keys = _call_keys(found.calls)
         found = replace(found, calls=tuple(_among(found.calls, keys, before)))
         text, events, unchecked = _calls_block(self.config, self.session, self.start, found)
@@ -1684,14 +1731,14 @@ def _tell_stop(
 ) -> dict[str, Any] | None:
     """What a Stop says of the check ``ident``'s record at ``path``: each finished part that found something
     and was not told, with ``digest``, only of those compared at it. Nothing where a newer check has the record.
-
-    Once the check's worker has ``ended``, the record's lock is waited for: two Stops of the same changes then
-    tell one after the other, and the second finds it told. While the worker runs, it holds the lock.
     """
     running = stop_record.read(path)
     if running is None or running.header["id"] != ident:
         return None
-    with stop_record.taken(path, wait=ended) as left:
+    # A worker that ``ended`` may not have freed the record yet.
+    if ended:
+        stop_record.wait(path.parent, path.stem)
+    with stop_record.telling(path.parent), stop_record.taken(path) as left:
         record = left.record if left is not None else stop_record.read(path)
         if record is None or record.header["id"] != ident:
             return None

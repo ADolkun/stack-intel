@@ -116,6 +116,8 @@ class Uv:
     def hook(self, event: str, session: str, file: str | None = None) -> subprocess.CompletedProcess[str]:
         line = next(hook for hook in wiring_json.HOOKS if hook.event == event).command(self.at)
         payload: dict[str, object] = {"session_id": session, "cwd": str(self.repo), "hook_event_name": event}
+        # As Claude Code sends it, which is what lets a Stop run in the background.
+        payload["permission_mode"] = "default"
         if file is not None:
             payload |= {"tool_name": "Edit", "tool_input": {"file_path": str(self.repo / file)}}
         if event == "SessionStart":

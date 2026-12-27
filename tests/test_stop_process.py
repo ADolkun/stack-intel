@@ -22,6 +22,7 @@ import pytest
 from hook_runs import BUDGET_S
 from test_hooks import (
     _assert_gone,
+    _commit,
     _gone,
     _payload,
     _put,
@@ -113,6 +114,17 @@ hooks._Comparison._calls = edits
 """
 
 
+# Something writes in the checkout all the time: each look at the changes finds its file longer.
+GROWING = """
+real_changes = hooks.session_changes
+def growing(session, *args):
+    with open(session.root / 'dev.log', 'a') as log:
+        log.write('tick\\n')
+    return real_changes(session, *args)
+hooks.session_changes = growing
+"""
+
+
 class Run:
     def __init__(
         self,
@@ -125,7 +137,7 @@ class Run:
         clock: str | None = None,
         rewake: bool = False,
         copilot: bool = False,
-        permission_mode: str | None = None,
+        permission_mode: str | None = "default",
     ) -> None:
         self.gate = tmp_path / f"{name}-gate"
         self.pids = tmp_path / f"{name}-pids"
@@ -416,12 +428,26 @@ def test_only_a_finding_wakes_the_agent(repo: Path, runs: Any, *, broken: bool) 
     assert bool(run.woken()) is broken
 
 
+@pytest.mark.parametrize("tracked", [False, True], ids=["untracked", "tracked"])
+def test_a_file_written_all_the_time_leaves_a_finding_to_be_told(repo: Path, runs: Any, *, tracked: bool) -> None:
+    if tracked:
+        _put(repo, "dev.log", "")
+        _commit(repo, "log")
+    start(repo)
+    _remove_render_page(repo)
+    run = runs("a", GROWING, rewake=True)
+    run.release()
+
+    assert "render_page" in run.woken()
+
+
 @pytest.mark.parametrize(
     ("rewake", "copilot", "permission_mode", "wakes"),
     [
         (False, False, None, False),
         (False, False, "default", False),
-        (True, False, None, True),
+        # Copilot in VS Code: the settings of a new ``init``, and nothing in its environment says what it is.
+        (True, False, None, False),
         (True, False, "default", True),
         (True, True, None, False),
         (True, True, "default", True),

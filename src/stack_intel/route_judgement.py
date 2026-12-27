@@ -100,6 +100,15 @@ def call_read_from(config: Config, path: str) -> bool:
     return path.endswith(read) and any(within(path, root) for root in map(posixpath.normpath, roots))
 
 
+def compared_from(config: Config, path: str) -> bool:
+    """Whether comparing calls with routes reads the text of ``path``, beside the Python files."""
+    backend = config.backend
+    assert backend is not None
+    capture = backend.capture.file if backend.capture is not None else None
+    settings = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
+    return path in settings or call_read_from(config, path)
+
+
 def added_text(repo_root: Path, base: str, added: Sequence[str], backend: BackendConfig) -> str:
     """The lines the change adds to what a mount could read: the backend's own modules and config
     files, the ``added`` ones whole.
