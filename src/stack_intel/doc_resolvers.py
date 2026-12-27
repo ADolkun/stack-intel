@@ -188,6 +188,7 @@ MAY_BE_GENERATED = "so it may be generated"
 NO_FIRST_DIRECTORY = "its first directory is not in the repository"
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
 _PATTERN_NAME = "it reads as a pattern, and the repository never had it"
+_LINK_NAME = "it names the target of the link it is the text of"
 _IMPORTED = "an import in its sentence names it, relative to the importing module rather than the doc"
 _QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
 _INNER_SPACE_RE = re.compile(r"\S\s")
@@ -1221,6 +1222,14 @@ class PathResolver:
                     elif draft.status in BROKEN_STATUSES:
                         imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
                         self._doubt(draft, name, _IMPORTED if imported else doubt, span)
+                        if (
+                            form == "span"
+                            and draft.status in BROKEN_STATUSES
+                            and span is not None
+                            and self._names_its_link(draft, name, span.link)
+                        ):
+                            draft.pending = ()
+                            draft.set("not_checked", _LINK_NAME, checked=False)
                     out.append(draft)
             offset += len(part)
         return out
@@ -1291,6 +1300,26 @@ class PathResolver:
         ):
             draft.pending = ()
             draft.set("not_checked", _SAID_REMOVED, checked=False)
+
+    def _names_its_link(self, draft: Draft, name: str, link: str | None) -> bool:
+        """``name`` is a short name for the file or folder that the relative link ``link``, whose text holds it,
+        leads to, and never was a path of its own here: a moved file's old path stays a finding, as does every
+        such path where history cannot be read.
+        """
+        if link is None or is_external_href(link):
+            return False
+        target = unquote(link.partition("#")[0].partition("?")[0])
+        if not target:
+            return False
+        base = "" if target.startswith("/") else posixpath.dirname(draft.doc)
+        landed = normalize_repo_path(posixpath.join(base, target.lstrip("/")))
+        return (
+            landed is not None
+            and posixpath.basename(landed) == posixpath.basename(name.rstrip("/"))
+            and self.ctx.repo.exists(landed)
+            and self.history() is not None
+            and not self._removed_here(draft, name)
+        )
 
     @staticmethod
     def spread_removals(drafts: Sequence[Draft]) -> None:
