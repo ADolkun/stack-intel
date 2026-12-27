@@ -3309,6 +3309,7 @@ def test_a_work_tree_the_hook_names_is_not_a_submodule_s(
     assert (cli.main(argv), *capsys.readouterr()) == outside
 
 
+@pytest.mark.parametrize("work_tree", [None, "."])
 @pytest.mark.parametrize("index", ["absolute", "relative"])
 @pytest.mark.parametrize("checkout", ["main", "linked"])
 def test_a_superproject_s_hook_checks_its_submodule(
@@ -3318,6 +3319,7 @@ def test_a_superproject_s_hook_checks_its_submodule(
     capsys: pytest.CaptureFixture[str],
     checkout: str,
     index: str,
+    work_tree: str | None,
 ) -> None:
     library = git_init(tmp_path / "library")
     _put(library, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
@@ -3341,12 +3343,69 @@ def test_a_superproject_s_hook_checks_its_submodule(
     exported = ".git/index" if index == "relative" and checkout == "main" else f"{git_dir}/index"
     monkeypatch.setenv("GIT_INDEX_FILE", exported)
     monkeypatch.chdir(top / "docs" if index == "relative" else top)
+    # Under ``git --work-tree=.`` it gets both, from the top of the work tree.
+    if work_tree is not None:
+        monkeypatch.setenv("GIT_WORK_TREE", work_tree)
+        monkeypatch.setenv("GIT_DIR", ".git" if checkout == "main" else git_dir)
+        monkeypatch.chdir(top)
 
     inside = (cli.main(argv), *capsys.readouterr())
 
     assert outside[0] == 1, outside
     assert inside == outside
     assert os.environ["GIT_INDEX_FILE"] == exported
+
+
+@pytest.mark.parametrize("spelled", ["absolute", "relative"])
+@pytest.mark.parametrize("store", ["bare", "separate"])
+def test_a_hook_of_a_store_kept_elsewhere_checks_its_submodule(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    store: str,
+    spelled: str,
+) -> None:
+    library = git_init(tmp_path / "library")
+    _put(library, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    _put(library, "app/rules.py", "def helper():\n    return 1\n")
+    _put(library, "docs/a.md", "See `app/rules.py`.\n")
+    _commit(library)
+    home = tmp_path / "home-tree"
+    home.mkdir()
+    git_dir = home / ".dotfiles" if store == "bare" else tmp_path / "separate.git"
+    if store == "bare":
+        subprocess.run(["git", "init", "-q", "--bare", str(git_dir)], check=True)
+    else:
+        subprocess.run(["git", "init", "-q", "--separate-git-dir", str(git_dir), str(home)], check=True)
+    at = (f"--git-dir={git_dir}", f"--work-tree={home}")
+    _git(home, *at, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
+    _git(home, *at, "commit", "-q", "-m", "a submodule")
+    _git(home / "vendor", "mv", "app/rules.py", "app/limits.py")
+    argv = ["doc-impact", "--repo-root", str(home / "vendor"), "--staged", "--fail-on-broken"]
+    outside = (cli.main(argv), *capsys.readouterr())
+    # What git exports to the store's pre-commit hook under ``--git-dir`` and ``--work-tree``.
+    exported = str(git_dir) if spelled == "absolute" else os.path.relpath(git_dir, home)
+    monkeypatch.setenv("GIT_DIR", exported)
+    monkeypatch.setenv("GIT_WORK_TREE", ".")
+    monkeypatch.setenv("GIT_INDEX_FILE", f"{exported}/index")
+    monkeypatch.chdir(home)
+
+    assert outside[0] == 1, outside
+    assert (cli.main(argv), *capsys.readouterr()) == outside
+
+
+def test_an_overlay_s_store_stays_for_the_work_tree_it_is_laid_over(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "overlay.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(store)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(store))
+    monkeypatch.setenv("GIT_WORK_TREE", ".")
+    monkeypatch.chdir(repo)
+    for folder in (repo, repo / "backend"):
+        with code_paths.hook_git_variables(folder):
+            assert (os.environ["GIT_DIR"], os.environ["GIT_WORK_TREE"]) == (str(store), str(Path.cwd()))
 
 
 def test_a_removed_current_folder_is_no_traceback(

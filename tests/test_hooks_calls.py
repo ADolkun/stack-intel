@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import fact_store, hooks, read_ahead, route_map, setup, ts_bridge
+from stack_intel import fact_store, hooks, read_ahead, reading_turns, route_map, setup, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
@@ -462,10 +463,10 @@ def test_nothing_of_a_reader_is_left_after_its_limit(
     # One state, one reading: a second reader leaves it to the first.
     second = START_READER(repo, backend=True)
     assert second is not None
-    assert second.wait(8) == 0
+    assert second.wait(8) == 1
     assert _marked(mark) == 2
 
-    assert reader.wait(20) == 0
+    assert reader.wait(20) == 1
     _wait_for(lambda: _marked(mark) == 0, 5)
 
 
@@ -487,6 +488,84 @@ def test_a_reader_whose_reading_could_not_be_kept_reads_nothing(
     monkeypatch.setattr(route_map, "scan_frontend", lambda *_, **__: pytest.fail("read for nothing"))
 
     read_ahead._read(repo, backend=True)
+
+
+def test_a_hook_reads_the_frontend_as_one_nobody_asked_for(
+    repo: Path, session: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, asked = route_map.scan_frontend, list[bool]()
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        asked.append(not reading_turns._unasked)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(route_map, "scan_frontend", spy)
+    _rename_route(repo)
+    _stop(repo, session)
+
+    assert asked
+    assert not any(asked)
+
+
+@pytest.mark.usefixtures("kept_toolchain")
+def test_a_reader_waits_for_a_place(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started = _started(monkeypatch)
+    short = read_ahead.start
+    monkeypatch.setattr(read_ahead, "start", lambda root, **kwargs: short(root, limit_s=10, **kwargs))
+    places = ts_bridge.cache_dir({}) / "places"
+    with contextlib.ExitStack() as held:
+        for number in range(reading_turns.AT_ONCE):
+            held.enter_context(setup.exclusive(places / f"reading-place-{number}.lock", wait=False))
+        _hook(repo, "session-start", "s", source="startup")
+        (reader,) = started
+        assert reader.wait(30) == 1
+    ran = _helper_runs(monkeypatch, repo)
+    _rename_route(repo)
+
+    assert "download.ts:4" in _stop(repo, "s")
+    assert ran == [True]
+
+
+@pytest.mark.parametrize(
+    ("queued", "compared_again"), [pytest.param(True, True, id="queued"), pytest.param(False, False, id="read")]
+)
+def test_two_cuts_are_the_last_word_only_once_the_reader_is_done(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued: bool, compared_again: bool
+) -> None:
+    class Reader:
+        def wait(self) -> int:
+            if queued:
+                time.sleep(60)
+            return 0
+
+    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
+    _rename_route(repo)
+    with monkeypatch.context() as patch:
+        patch.setattr(read_ahead, "start", lambda *_, **__: Reader())
+        _cut_stop(repo, session, tmp_path, monkeypatch)
+        _cut_stop(repo, session, tmp_path, monkeypatch)
+
+    assert ("download.ts:4" in _stop(repo, session)) is compared_again
+
+
+@pytest.mark.parametrize(
+    ("cuts", "compared_again"), [pytest.param(2, True, id="two"), pytest.param(hooks.STOP_CUTS, False, id="the-last")]
+)
+def test_a_reader_that_gave_way_leaves_the_changes_open_until_the_last_cut(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuts: int, compared_again: bool
+) -> None:
+    class GaveWay:
+        def wait(self) -> int:
+            return 1
+
+    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
+    _rename_route(repo)
+    with monkeypatch.context() as patch:
+        patch.setattr(read_ahead, "start", lambda *_, **__: GaveWay())
+        for _ in range(cuts):
+            _cut_stop(repo, session, tmp_path, monkeypatch)
+
+    assert ("download.ts:4" in _stop(repo, session)) is compared_again
 
 
 def test_a_change_of_the_same_size_in_the_second_it_was_staged_is_seen(repo: Path) -> None:
