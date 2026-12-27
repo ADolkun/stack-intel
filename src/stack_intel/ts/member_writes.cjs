@@ -412,7 +412,11 @@ class Origins {
     if (out) return out;
     if (this.pushed === null) this.pushed = this.readStores();
     out = [];
-    for (const { target, call, method } of this.pushed.get(d.name.text) || []) {
+    let stores = this.pushed.get(d.name.text) || [];
+    // What a function declares is named in its own file only.
+    if (this.ts.findAncestor(d, this.ts.isFunctionLike)) stores = stores.filter((store) => store.call.getSourceFile() === d.getSourceFile());
+    await this.a.checker.prefetchSymbols(stores.map((store) => store.target));
+    for (const { target, call, method } of stores) {
       if ((await this.a.declsOf(target))[0] === d) out.push(...call.arguments.slice(method === "set" ? 1 : 0));
     }
     this.added.set(d, out);
