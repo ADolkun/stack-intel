@@ -2,14 +2,15 @@
 
 A Protocol of the application becomes an entry when it declares a ``str`` member named like a name, and the
 registry analysis (``registries``) reads, from at least two of the application's classes implementing it, a
-string each that no other class holds. A binding the analysis cannot read does not stop the entry:
-``registry_lookup`` lists it with the reason, and the row says how many there are.
+string each that no other class holds. A Protocol of that member alone also needs a class that names it as a
+base, since any class with such a member meets it. A binding the analysis cannot read does not stop the entry:
+``registry_lookup`` lists it with the reason, and the row says how many there are. Where they far outnumber
+the classes read, the entry is left to a person.
 """
 
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -31,6 +32,9 @@ LABEL = "registries"
 _KEY_WORDS = ("name", "key", "id", "code", "slug", "label", "kind", "type", "format")
 # A string with a space in it is a title or a description, not a name.
 _NAME_VALUE = re.compile(r"[\w.:/+-]+")
+# Unread bindings per class read, above which an entry answers mostly with what it cannot prove. On the
+# repositories measured, the entries that read as right stayed under 7 and the one that did not reached 217.
+_MOST_UNREAD = 10
 _VENDORED_DIRS = NOT_RUN_DIRS | {"vendors", "vendored", "_vendor", "_vendored"}
 _PROTOCOL_CLASS = re.compile(rb"\bclass\s+\w+\s*(?:\[[^\]]*\]\s*)?\([^)]*\bProtocol\b")
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -112,6 +116,7 @@ def _read(resolver: Registries, protocol: ClassRec, key: str, submodules: tuple[
 def _entry(resolver: Registries, protocol: ClassRec, submodules: tuple[str, ...]) -> _Entry | str | None:
     """The entry for ``protocol``; why none is written where two members would serve; else None."""
     spec = resolver.matcher.spec(protocol)
+    alone = len(spec.members) == 1
     ranked = sorted(
         (rank, member.name)
         for member in spec.members
@@ -125,7 +130,8 @@ def _entry(resolver: Registries, protocol: ClassRec, submodules: tuple[str, ...]
         if fits and rank != best:
             break
         implementers, _ = resolver.providers(protocol, key)
-        if sum(1 for verdict in implementers if _ours(verdict.cls.file, submodules)) < 2:
+        ours = [verdict for verdict in implementers if _ours(verdict.cls.file, submodules)]
+        if len(ours) < 2 or (alone and all(verdict.match != "explicit" for verdict in ours)):
             continue
         if (entry := _read(resolver, protocol, key, submodules)) is not None:
             best = rank
@@ -144,21 +150,26 @@ def _kebab(name: str) -> str:
 
 
 def _named(entries: list[_Entry]) -> list[_Entry]:
-    """Each entry under its Protocol's name in kebab case, with as much of its module before it as it takes
-    to tell two apart.
+    """Each entry under its Protocol's qualified name in kebab case, with as much of its module before it as
+    tells it from one of another module, and numbered where that does not tell them apart.
     """
-    names = {id(entry): _kebab(entry.protocol.name) for entry in entries}
-    depth = 1
-    while True:
-        shared = {name for name, count in Counter(names.values()).items() if count > 1}
-        clashing = [entry for entry in entries if names[id(entry)] in shared]
-        if not clashing or all(depth > len(entry.protocol.module.split(".")) for entry in clashing):
-            break
-        for entry in clashing:
-            parts = entry.protocol.module.split(".")[-depth:]
-            names[id(entry)] = "-".join(_kebab(part) for part in (*parts, entry.protocol.name))
-        depth += 1
-    return [replace(entry, registry=replace(entry.registry, name=names[id(entry)])) for entry in entries]
+    names = [_kebab(entry.protocol.qualname) for entry in entries]
+    paths = [tuple(_kebab(part) for part in entry.protocol.module.split(".")) for entry in entries]
+    taken: set[str] = set()
+    out: list[_Entry] = []
+    for entry, name, path in zip(entries, names, paths, strict=True):
+        others = [p for other, p in zip(names, paths, strict=True) if other == name and p != path]
+        depth = 0
+        if others:
+            depth = next((d for d in range(1, len(path)) if all(p[-d:] != path[-d:] for p in others)), len(path))
+        stem = "-".join((*path[len(path) - depth :], name))
+        unique, number = stem, 1
+        while unique in taken:
+            number += 1
+            unique = f"{stem}-{number}"
+        taken.add(unique)
+        out.append(replace(entry, registry=replace(entry.registry, name=unique)))
+    return out
 
 
 def _no_toolchain() -> NoReturn:
@@ -194,6 +205,12 @@ def _find(survey: Survey) -> tuple[list[_Entry], list[str]]:
         match _entry(resolver, protocol, submodules):
             case str(note):
                 notes.append(note)
+            case _Entry() as entry if entry.unread > _MOST_UNREAD * len(entry.classes):
+                notes.append(
+                    f"{protocol.name} ({protocol.file}:{protocol.line}): {entry.registry.key} is read for "
+                    f"{len(entry.classes)} classes and {entry.unread} bindings are not proven, so no [[registries]] "
+                    "entry is proposed; add it by hand if it is one."
+                )
             case _Entry() as entry:
                 entries.append(entry)
     # A Protocol that narrows one with an entry by the same member names only classes that entry has.

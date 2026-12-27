@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -188,6 +189,8 @@ NOTHING = {
     "not-a-string": {"app/bells.py": PLAIN.replace("name: str", "name: object")},
     "not-named-like-a-name": {"app/bells.py": PLAIN.replace("name", "greeting")},
     "a-method": {"app/bells.py": _bells("def name(self) -> str: ...", _values('    name = "{}"\n'))},
+    # A Protocol of its key alone is met by every class that happens to hold such a member.
+    "only-the-key": {"app/bells.py": PLAIN.replace("\n\n    def fire(self) -> None: ...", "")},
 }
 
 
@@ -289,3 +292,68 @@ def test_a_protocol_that_only_resembles_another_keeps_its_own_entry(isolated: Pa
     repo = scratch_repo(isolated / "r", {"app/bells.py": PLAIN + loud + horns})
     assert init(repo, "--yes") == 0
     assert [(r.name, r.target) for r in registries_of(repo)] == [("bell", "Bell"), ("loud", "Loud")]
+
+
+def test_a_protocol_of_its_key_alone_needs_a_class_that_names_it(isolated: Path) -> None:
+    text = PLAIN.replace("\n\n    def fire(self) -> None: ...", "").replace("class Gong:", "class Gong(Bell):")
+    repo = scratch_repo(isolated / "r", {"app/bells.py": text})
+    assert init(repo, "--yes") == 0
+    assert registries_of(repo) == BELL
+
+
+def _protocols(*names: str) -> str:
+    return "from typing import Protocol\n\n\n" + "".join(
+        f"class {name}(Protocol):\n    name: str\n\n    def fire(self) -> None: ...\n\n\n" for name in names
+    )
+
+
+BELLS = _implementer("Gong", '    name = "gong"\n') + _implementer("Chime", '    name = "chime"\n')
+NESTED = "from typing import Protocol\n\n\n" + "".join(
+    f"class {outer}:\n    class Spec(Protocol):\n        name: str\n\n        def fire(self) -> None: ...\n\n\n"
+    for outer in ("Brass", "Glass")
+)
+ONE_NAME = {
+    "private-and-public": ({"app/bells.py": _protocols("Bell", "_Bell") + BELLS}, ["bell", "bell-2"]),
+    "nested": ({"app/bells.py": NESTED + BELLS}, ["brass-spec", "glass-spec"]),
+    "cased-apart": ({"app/bells.py": _protocols("SQLStep", "SqlStep") + BELLS}, ["sql-step", "sql-step-2"]),
+    "modules-named-alike": (
+        {"press/__init__.py": "", "press/_bells.py": PIPES, "press/bells.py": PLAIN},
+        ["bell", "bell-2"],
+    ),
+}
+
+
+@pytest.mark.parametrize("place", ["new-config", "kept-config"])
+@pytest.mark.parametrize(("files", "names"), ONE_NAME.values(), ids=ONE_NAME)
+def test_protocols_whose_names_read_alike_get_entries_of_their_own(
+    isolated: Path, capsys: pytest.CaptureFixture[str], files: Mapping[str, str], names: list[str], place: str
+) -> None:
+    kept = {CONFIG_REL: OTHER_CONFIG} if place == "kept-config" else {}
+    repo = scratch_repo(isolated / "r", {**files, **kept})
+    assert init(repo, "--yes") == 0
+    out = flat(capsys.readouterr().out)
+    if place == "new-config":
+        assert sorted(r.name for r in registries_of(repo)) == names
+        assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
+    else:
+        assert sorted(re.findall(r'\[\[registries\]\] name = "([^"]+)"', out)) == names
+
+
+@pytest.mark.parametrize("place", ["new-config", "kept-config"])
+@pytest.mark.parametrize("unread", [20, 21])
+def test_an_entry_whose_bindings_are_mostly_unread_is_left_out(
+    isolated: Path, capsys: pytest.CaptureFixture[str], unread: int, place: str
+) -> None:
+    text = PLAIN + "".join(_implementer(f"Siren{number}", "    name = make()\n") for number in range(unread))
+    kept = {CONFIG_REL: OTHER_CONFIG} if place == "kept-config" else {}
+    repo = scratch_repo(isolated / "r", {"app/bells.py": text, **kept})
+    assert init(repo, "--yes") == 0
+    out = flat(capsys.readouterr().out)
+    note = f"Bell (app/bells.py:4): name is read for 2 classes and {unread} bindings are not proven"
+    if unread > 20:
+        assert note in out
+        assert "bell (Bell by name)" not in out
+        assert registries_of(repo) == ()
+    else:
+        assert note not in out
+        assert "bell (Bell by name)" in out
