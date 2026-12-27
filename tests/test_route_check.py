@@ -1322,6 +1322,52 @@ def test_the_base_reads_a_config_through_a_tracked_link(
     assert (found, "/api/gone" in out) == (code, bool(code)), out
 
 
+GONE = 'export const gone = () => fetch("/api/gone", { method: "POST" });\n'
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("linked", ["node_modules", "frontend/e2e/node_modules"])
+def test_a_tracked_link_to_installed_packages_leaves_them_linked(
+    repo: Path, capsys: pytest.CaptureFixture[str], linked: str
+) -> None:
+    _put(repo, "frontend/node_modules/pkg/index.js", "")
+    _put(repo, "frontend/e2e/spec.ts", "export const spec = 1;\n")
+    _put(repo, ".gitignore", "node_modules/\n")
+    link = repo / linked
+    link.symlink_to(os.path.relpath(repo / "frontend" / "node_modules", link.parent), target_is_directory=True)
+    _commit(repo, "a linked install")
+    _put(repo, API_FILE, API + GONE)
+    assert _calls(repo, capsys) == (1, [("new", "POST", "/api/gone")])
+
+
+@pytest.mark.os_dependent
+def test_odd_tracked_links_leave_the_base_read(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    links = {
+        "absolute": str(repo / "frontend"),
+        "outside": "../elsewhere",
+        "dangling": "nowhere",
+        "loop": "loop",
+        "here": ".",
+        "line\nbreak": "frontend",
+    }
+    for name, target in links.items():
+        (repo / name).symlink_to(target)
+    _commit(repo, "odd links")
+    _put(repo, API_FILE, API + GONE)
+    assert _calls(repo, capsys) == (1, [("new", "POST", "/api/gone")])
+
+
+@pytest.mark.os_dependent
+def test_no_package_is_linked_through_a_link_that_leaves_the_copy(tmp_path: Path) -> None:
+    project, copy, outside = tmp_path / "project", tmp_path / "copy", tmp_path / "outside"
+    (project / "web" / "node_modules" / "pkg").mkdir(parents=True)
+    copy.mkdir()
+    outside.mkdir()
+    (copy / "web").symlink_to(outside, target_is_directory=True)
+    route_check.link_packages(project, copy, ["web"])
+    assert list(outside.iterdir()) == []
+
+
 PROJECT = "apps/one/frontend"
 LAYOUTS = {
     "a-package-s-own-dependency": (

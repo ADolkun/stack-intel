@@ -989,6 +989,24 @@ def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
     assert (repo / "backend/.venv/pyvenv.cfg").is_file()
 
 
+@pytest.mark.os_dependent
+def test_a_tracked_link_to_the_capture_environment_leaves_the_base_read(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
+    (repo / "backend" / ".venv").rename(repo / ".venv")
+    (repo / "backend" / ".venv").symlink_to("../.venv", target_is_directory=True)
+    frontend = '[frontend]\nroot = "web"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\nurl_arg = 0\n'
+    write(repo, ".stack-intel/config.toml", CONFIG + frontend)
+    write(repo, "web/api.ts", 'export const items = () => fetch("/api/items");\n')
+    test_verify.git(repo, "add", "-A")
+    capture_and_commit(repo)
+    test_verify.git(repo, "commit", "-q", "-m", "routes")
+    write(repo, "web/api.ts", 'export const items = () => fetch("/api/gone");\n')
+    code, out, err = run_cli("route-check", "--repo-root", str(repo), "--base", "HEAD")
+    assert code == 1, out + err
+
+
 def test_a_file_whose_name_starts_with_a_quote_is_hashed_as_itself(repo: Path) -> None:
     write(repo, "backend/pkg/x.txt", "a\n")
     write(repo, 'backend/pkg/"x.txt', "b\n")
