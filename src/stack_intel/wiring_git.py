@@ -245,9 +245,14 @@ def _jobs(group: object) -> Iterator[dict[object, object]]:
 
 def _skipped_check(rel: str, text: str) -> bool:
     """Whether the config runs ``doc-check`` before a push as a ``run:``, which lefthook can skip."""
+    return bool(_check_runs(rel, text))
+
+
+def _check_runs(rel: str, text: str) -> list[str]:
+    """The ``run:`` commands of the config that run ``doc-check`` before a push."""
     data = _config_data(rel, text)
     group = data.get("pre-push") if isinstance(data, dict) else None
-    return any(isinstance(run := job.get("run"), str) and _CHECK_WORD.search(run) for job in _jobs(group))
+    return [run for job in _jobs(group) if isinstance(run := job.get("run"), str) and _CHECK_WORD.search(run)]
 
 
 _SKIPPED = "lefthook skips its pre-push run: when another branch or a tag is pushed"
@@ -900,19 +905,23 @@ def _own_files(setup: Setup) -> list[Change]:
     ]
 
 
-def checks_before_push(setup: Setup) -> bool:
-    """Whether the hooks the run leaves run the whole docs check before a push."""
+def checks_before_push(setup: Setup) -> list[str]:
+    """The commands by which the hooks the run leaves run the docs check before a push."""
     if _uses_pre_commit(setup):
         data = _pre_commit_data(setup.text(PRE_COMMIT_REL)) or {}
-        return any(
-            hook.get("id") == SCRIPT_NAME or _runs(_command(hook), "doc-check")
+        return [
+            _command(hook)
             for item in _repos(data)
             for hook in _hooks(item)
             if "pre-push" in str(hook.get("stages"))
-        )
+            and (hook.get("id") == SCRIPT_NAME or _runs(_command(hook), "doc-check"))
+        ]
     main = _main_config(setup)
     text = setup.text(main) if main is not None else None
-    return main is not None and text is not None and (_extends_ours(main, text) or _skipped_check(main, text))
+    if main is None or text is None:
+        return []
+    ours = [CHECK_PUSH_ARGS] if _extends_ours(main, text) else []
+    return ours + _check_runs(main, text)
 
 
 @dataclass

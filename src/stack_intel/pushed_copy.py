@@ -84,9 +84,9 @@ def link_interpreter(source: Path, root: Path, config: Config) -> None:
 
 
 @contextmanager
-def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
-    """``repo_root`` as ``HEAD`` holds it, while the block runs, or None where the work tree is that already.
-    ``needed``: a file, from ``repo_root``, the copy has to hold to be checked at all.
+def at_head(repo_root: Path) -> Generator[str]:
+    """``HEAD`` of the repository that holds ``repo_root``, with the git hook's variables off while the block runs.
+    ``CopyFailed`` where that is not sure to be the commit the hook runs for.
     """
     # As git read it for the hook, whose variables may be all that names its repository.
     named = git_history.head_commit(repo_root)
@@ -99,7 +99,16 @@ def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
             repo_root, "rev-parse", "--show-superproject-working-tree"
         ):
             raise CopyFailed("git reads another repository's HEAD from this folder")
-        if _work_tree_is_head(repo_root):
+        yield head
+
+
+@contextmanager
+def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
+    """``repo_root`` as ``HEAD`` holds it, while the block runs, or None where the work tree is that already.
+    ``needed``: a file, from ``repo_root``, the copy has to hold to be checked at all.
+    """
+    with at_head(repo_root) as head:
+        if work_tree_is_head(repo_root):
             yield None
             return
         with _checked_out(repo_root, head) as root:
@@ -134,7 +143,7 @@ def _checked_out(repo_root: Path, commit: str, side: str = "") -> Generator[Path
         yield tree / prefix.removesuffix("\n")
 
 
-def _work_tree_is_head(repo_root: Path) -> bool:
+def work_tree_is_head(repo_root: Path) -> bool:
     """Whether nothing differs, the settings and flags that hide a change included."""
     status = git_history.run_git(
         repo_root,

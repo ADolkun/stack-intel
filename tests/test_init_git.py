@@ -1957,3 +1957,48 @@ def test_a_push_is_said_to_be_refused_only_where_a_hook_checks_it(
         out = " ".join(capsys.readouterr().out.split())
         assert "Fix each problem in its doc" in out
         assert (_HOOK_SENTENCE in out) is said
+
+
+_EVERY = "it refuses every push until these are fixed, whatever the change."
+_EVERY_CI = "it refuses every push and the CI job fails every pull request until these are fixed, whatever the change."
+_BROUGHT = "it refuses a push only for problems the push brings, not for ones a remote branch already has."
+_BROUGHT_CI = f"{_BROUGHT} The CI job fails every pull request until they are fixed, whatever the change."
+_ON_GITHUB = {".github/workflows/lint.yml": "on: push\n"}
+_OWN_LEFTHOOK = "pre-push:\n  commands:\n    docs:\n      run: stack-intel doc-check{flag}\n"
+_OWN_PRE_COMMIT = (
+    "repos:\n  - repo: local\n    hooks:\n      - id: docs\n        name: docs\n"
+    "        entry: stack-intel doc-check{flag}\n        language: system\n        stages: [pre-push]\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("own", "said"),
+    [
+        ({}, _BROUGHT),
+        (_ON_GITHUB, _BROUGHT_CI),
+        ({"lefthook.yml": _OWN_LEFTHOOK.format(flag="")}, _EVERY),
+        ({**_ON_GITHUB, "lefthook.yml": _OWN_LEFTHOOK.format(flag="")}, _EVERY_CI),
+        ({"lefthook.yml": _OWN_LEFTHOOK.format(flag=" --pushed")}, _BROUGHT),
+        ({PRE_COMMIT: _OWN_PRE_COMMIT.format(flag="")}, _EVERY),
+        ({PRE_COMMIT: _OWN_PRE_COMMIT.format(flag=" --pushed")}, _BROUGHT),
+    ],
+    ids=[
+        "inits-own-hooks",
+        "inits-own-hooks-and-ci",
+        "own-lefthook-run",
+        "own-lefthook-run-and-ci",
+        "own-lefthook-run-pushed",
+        "own-pre-commit-hook",
+        "own-pre-commit-hook-pushed",
+    ],
+)
+def test_a_push_is_said_to_be_refused_for_what_its_command_fails_on(
+    machine: Machine,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    own: dict[str, str],
+    said: str,
+) -> None:
+    repo = repo_with(tmp_path, {**own, **_STALE})
+    assert init(repo) == 0
+    assert f"{_HOOK_SENTENCE}: once the hooks are on, {said}" in " ".join(capsys.readouterr().out.split())

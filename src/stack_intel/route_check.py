@@ -217,7 +217,7 @@ def _run(args: argparse.Namespace, repo_root: Path, config: Config, source: Path
         print(f"{PROG}: --base {args.base!r} is not a revision", file=sys.stderr)
         return EXIT_USAGE
     if args.pushed:
-        bases = _pushed_bases(source)
+        bases = git_history.pushed_bases(source)
     else:
         bases = [at] if (at := git_history.resolve_base(repo_root, args.base or "HEAD")) is not None else []
     if not bases:
@@ -288,27 +288,6 @@ def _compare(repo_root: Path, config: Config, bases: Sequence[str], config_arg: 
         others=tuple(report.base for report in reports[1:]),
         whole=all(report.whole for report in reports),
     )
-
-
-def _pushed_bases(repo_root: Path) -> list[str]:
-    """The newest commits under ``HEAD`` that a remote branch holds, one per merged side, the nearest first."""
-    if not git_history.run_git(repo_root, "for-each-ref", "--count=1", "refs/remotes"):
-        return []
-    listed = git_history.run_git(repo_root, "rev-list", "--boundary", "HEAD", "--not", "--remotes")
-    if listed is None:
-        return []
-    if not listed:
-        head = git_history.head_commit(repo_root)
-        return [head] if head is not None else []
-    edges = [line[1:] for line in listed.split() if line.startswith("-")]
-    if len(edges) > 1:
-        # A side that another one contains, such as an old fork point, says nothing the newer one does not.
-        edges = (git_history.run_git(repo_root, "merge-base", "--independent", *edges) or "").split() or edges
-
-    def behind(commit: str) -> int:
-        return int(git_history.run_git(repo_root, "rev-list", "--count", f"{commit}..HEAD") or 0)
-
-    return sorted(edges, key=behind)
 
 
 def analyze(

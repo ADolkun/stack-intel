@@ -61,10 +61,12 @@ def passing_lines(compared: Compared) -> list[str]:
     return [printable(f"{_finding_line(f)}. Does not fail") for f in compared.passing if f.evidence]
 
 
-def compared_notes(compared: Compared) -> list[str]:
-    """What ``doc-check --base`` says beside the findings it prints, so that none is left unsaid."""
+def compared_notes(compared: Compared, flag: str) -> list[str]:
+    """What ``doc-check`` with ``flag``, ``--base`` or ``--pushed``, says beside the findings it prints, so that
+    none is left unsaid.
+    """
     notes = list(compared.notes)
-    listed = "run doc-check without --base to list"
+    listed = f"run doc-check without {flag} to list"
     if unseen := sum(not f.evidence for f in compared.passing):
         other = (
             "finding, with no rename, removal or similar name, does"

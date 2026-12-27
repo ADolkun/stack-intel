@@ -1699,6 +1699,27 @@ def head_commit(repo_root: Path, *, budget: Budget | None = None) -> str | None:
     return sha if code == 0 and sha else None
 
 
+def pushed_bases(repo_root: Path) -> list[str]:
+    """The newest commits under ``HEAD`` that a remote branch holds, one per merged side, the nearest first."""
+    if not run_git(repo_root, "for-each-ref", "--count=1", "refs/remotes"):
+        return []
+    listed = run_git(repo_root, "rev-list", "--boundary", "HEAD", "--not", "--remotes")
+    if listed is None:
+        return []
+    if not listed:
+        head = head_commit(repo_root)
+        return [head] if head is not None else []
+    edges = [line[1:] for line in listed.split() if line.startswith("-")]
+    if len(edges) > 1:
+        # A side that another one contains, such as an old fork point, says nothing the newer one does not.
+        edges = (run_git(repo_root, "merge-base", "--independent", *edges) or "").split() or edges
+
+    def behind(commit: str) -> int:
+        return int(run_git(repo_root, "rev-list", "--count", f"{commit}..HEAD") or 0)
+
+    return sorted(edges, key=behind)
+
+
 def _split_paths(data: bytes) -> list[str]:
     return [item.decode("utf-8", "surrogateescape") for item in data.split(b"\0") if item]
 
