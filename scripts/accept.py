@@ -28,7 +28,7 @@ from accept_lib import Broken, Side, git, run
 CHECKOUT = Path(__file__).resolve().parent.parent
 CACHE = Path.home() / ".cache" / "stack-intel-accept"
 # Importing a module registers its cases.
-MODULES = ("accept_routes", "accept_docs", "accept_noise", "accept_hooks", "accept_mono", "accept_init")
+MODULES = ("accept_routes", "accept_docs", "accept_noise", "accept_hooks", "accept_mono", "accept_init", "accept_large")
 WORKERS = 4
 
 
@@ -95,20 +95,21 @@ def judged(case: Case, env: Env) -> Result:
     started = time.monotonic()
     try:
         said = case.check(env)
+        state = "right" if said is None else "WRONG"
     except Broken as failure:
-        return Result(case, "ERROR", time.monotonic() - started, str(failure))
+        state, said = "ERROR", str(failure)
     except Exception:  # noqa: BLE001 -- one broken case must not hide the rest of the table
-        return Result(case, "ERROR", time.monotonic() - started, traceback.format_exc(limit=-3))
-    seconds = time.monotonic() - started
-    return Result(case, "right" if said is None else "WRONG", seconds, said or "")
+        state, said = "ERROR", traceback.format_exc(limit=-3)
+    seconds = env.took.get(case.id, time.monotonic() - started)
+    return Result(case, state, seconds, said or "")
 
 
 def table(results: list[Result], name: str) -> int:
-    print(f"\nacceptance of {name}\n{'case':5}{'result':7}{'s':>6}  fault; what it did")
+    print(f"\nacceptance of {name}\n{'case':8}{'result':7}{'s':>6}  fault; what it did")
     for r in results:
-        note = f" -- {' '.join(r.said.split())[:200]}" if r.said else ""
+        note = f" -- {' '.join(r.said.split())[:300]}" if r.said else ""
         issue = f" [{r.case.issue}]" if r.state == "WRONG" and r.case.issue else ""
-        print(f"{r.case.id:5}{r.state:7}{r.seconds:6.1f}  {r.case.wrong}{issue}{note}")
+        print(f"{r.case.id:8}{r.state:7}{r.seconds:6.1f}  {r.case.wrong}{issue}{note}")
     states = [r.state for r in results]
     print(f"{states.count('right')} right, {states.count('WRONG')} wrong, {states.count('ERROR')} not run")
     return 2 if "ERROR" in states else 1 if "WRONG" in states else 0
@@ -120,7 +121,8 @@ def chosen(only: list[str]) -> list[Case]:
     if unknown := sorted(set(only) - {c.id for c in CASES}):
         raise ValueError(f"no case {', '.join(unknown)}")
     return sorted(
-        (c for c in CASES if not only or c.id in only), key=lambda c: (MODULES.index(c.check.__module__), c.id)
+        (c for c in CASES if not only or c.id in only),
+        key=lambda c: (MODULES.index(c.check.__module__), c.id),
     )
 
 
