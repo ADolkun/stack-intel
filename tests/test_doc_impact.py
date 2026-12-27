@@ -4145,6 +4145,21 @@ def test_a_main_that_left_the_file_its_line_names_is_listed(repo: Path, run: Run
     assert any("docs/api.md:3: changed: `main`" in line for line in _lines(out)), out
 
 
+def test_a_route_moved_into_a_test_is_said_removed_from_the_file_it_left(repo: Path, run: Run) -> None:
+    main = "from fastapi import FastAPI\nfrom svc import auth\n\napp = FastAPI()\napp.include_router(auth.router, prefix='/api/auth')\n"
+    _put(repo, "backend/svc/auth.py", AUTH)
+    _put(repo, "backend/svc/main.py", main)
+    _put(repo, "docs/auth.md", "The client calls `POST /api/auth/reset`.\n")
+    _commit(repo)
+    (repo / "backend/svc/auth.py").unlink()
+    _put(repo, "tests/auth.py", AUTH)
+    _put(repo, "backend/svc/main.py", "from fastapi import FastAPI\n\napp = FastAPI()\n")
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/auth.md:1: broken: ")]
+    assert "tests/auth.py" not in line, out
+
+
 @pytest.mark.parametrize(
     ("moved_to", "imported", "broken"),
     [

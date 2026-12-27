@@ -624,7 +624,7 @@ def _removed_fragments(
             if _under_root(was, backend):
                 wired += held.wiring
             for fragment in found:
-                first.setdefault(fragment, change.path)
+                first.setdefault(fragment, was)
         if change.status != "D" and _is_app_python(change.path):
             try:
                 now = python.of(change.path, read_file_bytes(repo_root / change.path))
