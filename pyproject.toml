@@ -212,6 +212,7 @@ external = ["C90", "E501", "PLR09"]
 "src/stack_intel/doc_rules.py" = ["PLC0415"]  # cycle
 "src/stack_intel/py_sources.py" = ["PLC0415"]  # cycle
 "src/stack_intel/shape_frontend.py" = ["PLC0415"]  # cycle
+"src/stack_intel/shape_registries.py" = ["PLC0415"]  # cycle
 
 # The convention the shared rules use.
 [tool.ruff.lint.pydocstyle]

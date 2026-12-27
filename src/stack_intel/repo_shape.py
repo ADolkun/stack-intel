@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from stack_intel import agent_files, code_paths, doc_sites, shape_backend, shape_frontend
+from stack_intel import agent_files, code_paths, doc_sites, shape_backend, shape_frontend, shape_registries
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.config import CONFIG_REL, AgentsConfig, Config, DocsConfig, SymbolsConfig
 from stack_intel.doc_rules import is_markdown, matches_any
@@ -27,6 +27,7 @@ from stack_intel.init_text import Item
 from stack_intel.repo_files import RepoFiles, one_listing
 from stack_intel.shape_backend import detect_backend
 from stack_intel.shape_frontend import detect_clients, detect_frontend
+from stack_intel.shape_registries import detect_registries
 
 
 @dataclass(frozen=True)
@@ -248,7 +249,7 @@ def describe_docs(config: Config) -> str | None:
     return ", ".join(config.docs.scope) or "no scope, so only the agent files are checked"
 
 
-DETECTORS: tuple[Detector, ...] = (detect_docs, detect_backend, detect_frontend, detect_clients)
+DETECTORS: tuple[Detector, ...] = (detect_docs, detect_backend, detect_frontend, detect_clients, detect_registries)
 
 TABLES: tuple[tuple[str, Callable[[Config], str | None]], ...] = (
     ("docs", describe_docs),
@@ -256,6 +257,7 @@ TABLES: tuple[tuple[str, Callable[[Config], str | None]], ...] = (
     (shape_backend.PREFIXES_LABEL, shape_backend.describe_prefixes),
     (shape_frontend.LABEL, shape_frontend.describe),
     (shape_frontend.CLIENTS_LABEL, shape_frontend.describe_clients),
+    (shape_registries.LABEL, shape_registries.describe),
 )
 
 

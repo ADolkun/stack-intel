@@ -507,6 +507,16 @@ def _check_map(
     )
 
 
+def _hiding_mcp_json(repo_root: Path, files: RepoFiles) -> str | None:
+    """The text of the ``.mcp.json`` that hides ``.github/mcp.json`` ("" when it cannot be read), None when
+    none does. A read failure is ``.mcp.json``'s own finding, so it is dropped here.
+    """
+    rel = agent_json.CLAUDE_MCP
+    if not agent_json.hides_copilot_mcp(repo_root, claude_mcp_visible=rel in files.files or rel in files.dirs):
+        return None
+    return read_text(repo_root, rel, []) or ""
+
+
 def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentReport:
     """Every agent-file finding in ``files``' checkout."""
     visible = files.files
@@ -551,13 +561,7 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
         (agent_json.CLAUDE_MCP, agent_json.check_claude_mcp),
         (
             agent_json.COPILOT_MCP,
-            functools.partial(
-                agent_json.check_copilot_mcp,
-                hidden=agent_json.hides_copilot_mcp(
-                    repo_root,
-                    claude_mcp_visible=agent_json.CLAUDE_MCP in visible or agent_json.CLAUDE_MCP in files.dirs,
-                ),
-            ),
+            functools.partial(agent_json.check_copilot_mcp, beside=_hiding_mcp_json(repo_root, files)),
         ),
         (agent_json.VSCODE_MCP, agent_json.check_vscode_mcp),
     )
