@@ -4515,6 +4515,76 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
 
 
+SKILL_DOC = ".claude/skills/use/SKILL.md"
+SKILL_TEXT = "---\nname: use\ndescription: Use\n---\n"
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_a_file_a_skill_named_is_broken_by_the_change_that_takes_it_away(repo: Path, run: Run, move: bool) -> None:
+    _put(repo, SKILL_DOC, SKILL_TEXT + "- `svc/util.py` holds the helper (under `backend/`)\n")
+    _commit(repo, "skill")
+    if move:
+        _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    else:
+        _git(repo, "rm", "-q", "backend/svc/util.py")
+    code, out, _ = run("--fail-on-broken")
+    said = "renamed to backend/svc/helpers.py" if move else "deleted"
+    assert [row.split(". Fix:")[0] for row in _lines(out) if row.startswith(SKILL_DOC)] == [
+        f"{SKILL_DOC}:5: broken: `svc/util.py` (backend/svc/util.py was {said})"
+    ]
+    assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Nothing yet.\n", "- `backend/svc/util.py` was here\n"),
+        ("- `docs/adr/` holds the decisions\n", "- `docs/adr/` holds the decisions\n"),
+        ("- `util.py` is a helper\n", "- `util.py` is a helper\n"),
+        ("- `scripts/test.sh` runs the tests\n", "- `scripts/test.sh` runs the tests\n"),
+    ],
+)
+def test_a_skill_line_that_named_no_file_taken_away_says_nothing(repo: Path, run: Run, before: str, after: str) -> None:
+    _put(repo, "docs/adr/0001.md", "# One\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + before)
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", "-r", "docs/adr", "backend/svc/util.py")
+    _put(repo, SKILL_DOC, SKILL_TEXT + after)
+    _, out, _ = run()
+    assert [row for row in _lines(out) if row.startswith(SKILL_DOC)] == []
+
+
+@pytest.mark.parametrize(
+    ("file", "written", "listed"),
+    [
+        (".github/lsp.json", ".github/lsp.json", 0),
+        (".claude/skills/other/plugin.json", ".claude/skills/other/plugin.json", 0),
+        (".claude/skills/use/scripts/run.py", ".claude/skills/use/scripts/run.py", 1),
+    ],
+)
+def test_a_tools_own_place_named_by_a_skill_is_not_this_projects(
+    repo: Path, run: Run, file: str, written: str, listed: int
+) -> None:
+    _put(repo, file, "{}\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + f"Another tool reads `{written}`.\n")
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", file)
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if row.startswith(f"{SKILL_DOC}:5: broken:")]) == listed, out
+
+
+def test_a_file_a_change_untracks_and_ignores_is_not_broken_for_a_skill(repo: Path, run: Run) -> None:
+    _put(repo, "scripts/local.sh", "true\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + "Put your settings in `scripts/local.sh`.\n")
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", "--cached", "scripts/local.sh")
+    _put(repo, ".gitignore", "scripts/local.sh\n")
+    (repo / "scripts/local.sh").unlink()
+    _git(repo, "add", ".gitignore")
+    _, out, _ = run()
+    assert [row for row in _lines(out) if row.startswith(f"{SKILL_DOC}:5: broken:")] == [], out
+
+
 def test_a_folder_whose_files_all_moved_together_is_renamed_not_deleted(repo: Path, run: Run) -> None:
     _put(repo, "docs/specs/a.json", '{"a": 1}\n')
     _put(repo, "docs/specs/b.json", '{"b": 2}\n')
