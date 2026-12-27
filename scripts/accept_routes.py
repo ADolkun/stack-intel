@@ -51,7 +51,7 @@ def wrapper_fetch(env: Env) -> str | None:
     "R2",
     "A template gap is matched across several segments, so a string names routes it can never call",
     "a route no call reaches is listed as uncalled, with no other call's line as evidence",
-    "",
+    "#694",
 )
 def gap_over_segments(env: Env) -> str | None:
     wrong = [
@@ -66,7 +66,7 @@ def gap_over_segments(env: Env) -> str | None:
     "R3",
     "`${CONST}/export?` with CONST known is evidence for exports under other paths",
     "only the export under the constant's path is named by it",
-    "",
+    "#694",
 )
 def known_constant(env: Env) -> str | None:
     repo = unmatched(env, "app")[0]
@@ -84,7 +84,7 @@ def export_match(env: Env, path: str) -> list[dict[str, Any]]:
     "R4",
     "A POST export whose method sits in `request.method` is read as GET",
     "the POST route is matched, or the call's method is UNKNOWN, never GET",
-    "",
+    "#695",
 )
 def nested_method(env: Env) -> str | None:
     rows = export_match(env, "/holiday-certifications/export")

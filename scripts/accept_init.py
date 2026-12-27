@@ -179,7 +179,12 @@ def ignored_script(env: Env) -> str | None:
     return "mcp.sh stays untracked and no command is given"
 
 
-@case("I15", "A second run leaves the old routing block and does not say why", "the block is the new release's", "")
+@case(
+    "I15",
+    "A second run leaves the old routing block and does not say why (never reproduced)",
+    "the block is the new release's",
+    "",
+)
 def refreshed(env: Env) -> str | None:
     repo = clone_of(env, "small-unset", {})
     old = Repo(env.older(), repo.root)

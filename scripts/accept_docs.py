@@ -136,7 +136,7 @@ def skill_path(env: Env) -> str | None:
     "D8",
     "A common word such as `router` is tied to the one module whose variable changed",
     "no skill line is listed for `router`",
-    "",
+    "#696",
 )
 def common_word(env: Env) -> str | None:
     repo = env.repo("app")
@@ -151,7 +151,7 @@ def common_word(env: Env) -> str | None:
     "D9",
     "The summary's doc and checked counts cannot be told from the scope or from --json",
     "the line counts the docs in scope, or says what else it counts, and --json holds the checked count",
-    "",
+    "#697",
 )
 def counts(env: Env) -> str | None:
     repo = env.repo("app")
