@@ -8,7 +8,7 @@ from stack_intel.doc_listings import diagram_paths, listings
 from stack_intel.markdown_facts import Fence, doc_facts_from_text
 
 
-def _fences(info: str, block: str) -> list[Fence]:
+def _fences(info: str, block: str) -> tuple[Fence, ...]:
     facts, _ = doc_facts_from_text("docs/a.md", f"```{info}\n{block}\n```\n")
     assert facts is not None
     return facts.fences

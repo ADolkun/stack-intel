@@ -7,10 +7,11 @@ references in docs and agent files that the change touches:
 
 - ``broken``: a reference that fails at the work tree and is touched, because it
   sits on a line the change wrote, names a file the change deleted or renamed,
-  names a definition, route path or script the change removed, or points into
-  a file the change edited, and that either resolved at the base (read from the
-  base commit) or is text no doc or agent file held at the base. It carries the
-  fix ``doc-check`` gives it, or the rename git paired.
+  names a definition, route path or script the change removed, puts a name in a
+  file the change took it from, or points into a file the change edited, and that
+  either resolved at the base (read from the base commit) or is text no doc or
+  agent file held at the base. It carries the fix ``doc-check`` gives it, or the
+  rename git paired.
 - ``changed``: a reference that does not fail but names a definition whose
   declaration the change wrote, or one the change removed (a name docs do not
   check, or a script ``bun run`` may still find elsewhere). Advisory.
@@ -20,12 +21,13 @@ Standard output holds one line per impact, broken first, capped at 20 lines (or
 base git cannot find, a file that was not read) go to standard error and, with
 ``--json``, to ``limitations``. The exit code is 0 unless ``--fail-on-broken``
 is given and an impact is ``broken``: then 1, except that ``--staged`` does not
-fail while unstaged or untracked changes under the docs or code roots exist,
-because the work tree is then not what the commit will hold. 2 is a usage error.
+fail while unstaged or untracked changes under the docs or code roots, or to a
+file a broken file claim names, exist, because the work tree is then not what the
+commit will hold. 2 is a usage error.
 
-When no changed file is a doc, an agent file, a Python file, a script under
-``frontend.root``, a command definition file or a path that was deleted or
-renamed, nothing else is loaded or analyzed. The docs
+When no changed file is a doc, an agent file, a Python, TypeScript or JavaScript
+file, a command definition file or a path that was deleted or renamed, nothing
+else is loaded or analyzed. The docs
 that go through the analysis are the changed ones and the ones whose text holds
 a name, path or route path the change touched (one ``git grep``).
 """
@@ -41,6 +43,7 @@ import posixpath
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -49,7 +52,15 @@ from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
 
 from stack_intel import git_history, problems, route_judgement
 from stack_intel.agent_globs import path_glob
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, in_dot_dir, is_test_path, is_under
+from stack_intel.code_paths import (
+    PY_SUFFIXES,
+    TS_SUFFIXES,
+    held_names,
+    in_dot_dir,
+    is_claim_file,
+    is_test_path,
+    is_under,
+)
 from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
 from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE, diagnostic_text, why_no_app
@@ -102,7 +113,9 @@ def is_agent_file(path: str) -> bool:
 
 @dataclass(frozen=True)
 class Impact:
-    """``cls`` is ``broken`` or ``changed``; ``kind`` is the reference's kind (link, path, route, symbol, command)."""
+    """``cls`` is ``broken`` or ``changed``; ``kind`` is the reference's kind (link, path, route, symbol, command).
+    ``claimed_file``: the file a ``file_claim`` puts its name in.
+    """
 
     doc: str
     line: int
@@ -112,6 +125,7 @@ class Impact:
     cause: str
     fix: str | None
     agent_file: bool
+    claimed_file: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -342,7 +356,13 @@ def run(args: argparse.Namespace, context: Context) -> int:
     head = RuntimeHead(context.repo_root, args.config, whole_reads=True)
     kind = "staged" if args.staged else "base"
     report = analyze(context.repo_root, context.config, kind, args.base, head, focus=True)
-    if args.staged and args.fail_on_broken and report.broken and unstaged_changes(context.repo_root, context.config):
+    claimed = {i.claimed_file for i in report.impacts if i.cls == "broken" and i.claimed_file is not None}
+    if (
+        args.staged
+        and args.fail_on_broken
+        and report.broken
+        and unstaged_changes(context.repo_root, context.config, claimed)
+    ):
         report = ImpactReport(
             report.scope,
             report.base,
@@ -354,15 +374,19 @@ def run(args: argparse.Namespace, context: Context) -> int:
     return EXIT_BROKEN if args.fail_on_broken and report.broken and not report.unstaged_present else EXIT_OK
 
 
-def unstaged_changes(repo_root: Path, config: Config) -> bool:
+def unstaged_changes(repo_root: Path, config: Config, claimed: AbstractSet[str] = frozenset()) -> bool:
     """Whether the work tree holds a change under the docs or the code roots that the index lacks, or (for a
     captured app) to the lock, which can make the captured table stale: so ``--staged --fail-on-broken``
-    does not fail while the lock has an unstaged edit.
+    does not fail while the lock has an unstaged edit. Outside those roots only the files of ``claimed``, which a
+    broken file claim names, count.
     """
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
     read, unlisted = read_through(repo_root, config, relevance, (change.path for change in changes or ()))
-    return unlisted is not None or any(relevance.relevant(change) or change.path in read for change in changes or ())
+    return unlisted is not None or any(
+        relevance.relevant(change) or change.path in read or not claimed.isdisjoint(change.paths)
+        for change in changes or ()
+    )
 
 
 def _base_routes_unavailable(why: str) -> dict[str, Any]:
@@ -463,7 +487,12 @@ def analyze(
     relevance = Relevance(config)
     read, why = read_through(repo_root, config, relevance, (change.path for change in listed))
     unlisted = () if why is None else (_note("analysis_unavailable", why),)
-    relevant = [change for change in listed if relevance.relevant(change) or change.path in read]
+    # A code file anywhere may have lost a name a doc puts in it; an added one had none.
+    relevant = [
+        change
+        for change in listed
+        if relevance.relevant(change) or change.path in read or (change.status != "A" and is_claim_file(change.path))
+    ]
     if not relevant:
         return ImpactReport(kind, scope.base, limitations=unlisted)
     analysis = _Analysis(
@@ -613,7 +642,36 @@ class _Analysis:
         self.focused = focused
         self.read_through = read_through or {}
         self.limitations: list[dict[str, Any]] = []
+        self.claiming: dict[str, dict[tuple[int, str], str]] = {}
         self._unnamed: list[tuple[str, str]] | None = None
+
+    @functools.cached_property
+    def claimed(self) -> dict[str, tuple[str, set[str]]]:
+        """``{file: (its path at the base, the names it held there and holds no longer)}`` of the changed files a
+        doc may put a name in that lost one, by their current path. Left out: an added file, a rename git may have
+        paired by chance, whose old path is not known to be its own, and a deleted file, whose path fails by
+        itself unless it was written short and now leads to another file (a blind spot).
+        """
+        from stack_intel.file_reads import read_regular_text
+
+        changed = {
+            change.old_path or change.path: change
+            for change in self.changes
+            if change.status not in ("A", "D") and is_claim_file(change.path)
+        }
+        found: dict[str, tuple[str, set[str]]] = {}
+        for old, data in git_history.blob_contents(self.repo_root, self.scope.base or "", sorted(changed)).items():
+            change = changed[old]
+            if change.chance:
+                continue
+            path = change.path
+            try:
+                now = read_regular_text(self.repo_root / path, self.repo_root, errors="replace")
+            except OSError:
+                continue
+            if lost := held_names(data.decode("utf-8", "replace")) - held_names(now):
+                found[path] = (old, lost)
+        return found
 
     @functools.cached_property
     def base_routes(self) -> BaseRoutes | None:
@@ -699,7 +757,7 @@ class _Analysis:
         it fails on a line the change wrote (``_on_changed_line``), or it is a link whose anchor an edited
         doc lost (``_through_target``). The head report need resolve only those lines and the links.
         """
-        if source or any(change.status in ("D", "R") for change in self.changes):
+        if source or self.claiming or any(change.status in ("D", "R") for change in self.changes):
             return None
         return {change.path: lines.get(change.path, ()) for change in docs}
 
@@ -756,7 +814,7 @@ class _Analysis:
             or any(not _route_terms((path,)) for path in (*delta.fragments, *edited))
         )
         found = set(changed_docs)
-        if not words and not literals and not handlers and not wordless:
+        if not words and not literals and not handlers and not wordless and not self.claimed:
             return sorted(found)
         from stack_intel.repo_files import RepoFilesError
 
@@ -775,7 +833,36 @@ class _Analysis:
             for path in files if matched is None else matched:
                 # `git grep` also names the files under a doc that a directory replaced on disk.
                 found.update(files.get(path, ()))
-        return sorted(found)
+            self.claiming.update(self._claiming(self.repo_root / owner, files))
+        return sorted(found.union(self.claiming))
+
+    def _claiming(self, repository: Path, files: Mapping[str, Sequence[str]]) -> dict[str, dict[tuple[int, str], str]]:
+        """``{doc: {(line, text): path as written}}`` of the strong file claims in ``files`` of a name that left a
+        file of the base name the claim writes: the only claims the change can have made false.
+        """
+        if not self.claimed:
+            return {}
+        gone = {(posixpath.basename(path), name) for path, (_, lost) in self.claimed.items() for name in lost}
+        bases, names = {base for base, _ in gone}, {name for _, name in gone}
+        holding = self._matching(set(), bases, set(), repository, sorted(files), wordless=False)
+        if holding is not None and len(names) <= _MAX_TERMS:
+            holding = self._matching(names, set(), set(), repository, sorted(holding), wordless=False)
+        if holding is not None and not holding:
+            return {}
+        from stack_intel.doc_claims import STRONG_FORMS, last_identifier
+        from stack_intel.markdown_facts import read_doc_facts
+
+        claiming: dict[str, dict[tuple[int, str], str]] = {}
+        for file in files if holding is None else holding:
+            facts = read_doc_facts(repository / file, file)[0]
+            claims = {
+                (claim.line, claim.text): claim.path
+                for claim in (facts.file_claims if facts is not None else ())
+                if claim.form in STRONG_FORMS and (posixpath.basename(claim.path), last_identifier(claim.name)) in gone
+            }
+            if claims:
+                claiming.update(dict.fromkeys(files.get(file, ()), claims))
+        return claiming
 
     def _matching(
         self,
@@ -937,14 +1024,14 @@ class _Analysis:
                 return True
         return False
 
-    @staticmethod
     def _may_break_a_symbol(
-        candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
+        self, candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
     ) -> bool:
-        """Whether ``_Classifier._impact`` can find a symbol reference ``broken``: only through ``_removal``,
-        which needs a removed definition, or on a line the change wrote (``_on_changed_line``).
+        """Whether ``_Classifier._impact`` can find a symbol reference or a file claim ``broken``: only through
+        ``_removal``, which needs a removed definition, through ``_dropped_claim``, which needs a doc in
+        ``claiming``, or on a line the change wrote (``_on_changed_line``).
         """
-        return bool(delta.removed) or any(lines.get(doc) for doc in candidates)
+        return bool(delta.removed or self.claiming) or any(lines.get(doc) for doc in candidates)
 
     def _captured_stale(self) -> str | None:
         """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:
@@ -1048,6 +1135,13 @@ def _preferred_makefiles(makefile: str) -> list[str]:
     directory, name = posixpath.split(makefile)
     preferred = MAKEFILE_NAMES[: MAKEFILE_NAMES.index(name)] if name in MAKEFILE_NAMES else ()
     return [posixpath.join(directory, other) for other in preferred]
+
+
+def _leads_to(doc: str, written: str, path: str) -> bool:
+    """Whether ``written`` in ``doc`` can mean ``path``: it is the path, its end, or leads there from the doc."""
+    written = posixpath.normpath(written)
+    from_doc = posixpath.normpath(posixpath.join(posixpath.dirname(doc), written))
+    return path in (written, from_doc) or path.endswith(f"/{written}")
 
 
 @dataclass
@@ -1186,6 +1280,7 @@ class _Classifier:
             lambda: self._vanished_path(ref),
             lambda: self._removed_command(ref),
             lambda: self._link_of_moved_doc(ref),
+            lambda: self._dropped_claim(ref),
         )
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
@@ -1234,7 +1329,8 @@ class _Classifier:
 
     @staticmethod
     def _make(ref: Reference, cls: str, cause: str, fix: str | None) -> Impact:
-        return Impact(ref.doc, ref.line, ref.kind, ref.text, cls, cause, fix, is_agent_file(ref.doc))
+        claimed = (ref.target or "").rpartition("::")[0] or None if ref.kind == "file_claim" else None
+        return Impact(ref.doc, ref.line, ref.kind, ref.text, cls, cause, fix, is_agent_file(ref.doc), claimed)
 
     def _line_of(self, doc: str, line: int) -> str | None:
         if doc not in self._doc_lines:
@@ -1341,6 +1437,18 @@ class _Classifier:
             if link in imported or relevance.is_doc(link) or f"{link}/".startswith(".claude/rules/")
         )
         return {path for path in paths if any(path == t or path.startswith(f"{t}/") for t in targets)}
+
+    def _dropped_claim(self, ref: Reference) -> _Cause | None:
+        """A claim that a name is in a file that held it at the base and holds it no longer."""
+        written = self.analysis.claiming.get(ref.doc, {}).get((ref.line, ref.text))
+        if written is None or ref.kind != "file_claim" or not ref.broken:
+            return None
+        path, _, name = (ref.target or "").rpartition("::")
+        old, lost = self.analysis.claimed.get(path, (path, set()))
+        # A renamed file held the name at the base for this claim only if the written path led to its old path.
+        if name not in lost or (old != path and not _leads_to(ref.doc, written, old)):
+            return None
+        return _Cause(f"{name} is no longer in {path}", None, _settled(value=True))
 
     def _removal(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
         from stack_intel.doc_rules import qualifiers_match
