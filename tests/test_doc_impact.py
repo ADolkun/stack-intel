@@ -4262,3 +4262,18 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     _git(repo, "add", "-A")
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
+
+
+@pytest.mark.parametrize(
+    ("line", "listed"), [("`router` lists every route.", 0), ("`router` of `a.py` lists them.", 1)]
+)
+def test_a_name_many_files_define_is_not_tied_to_the_one_that_changed(
+    repo: Path, run: Run, line: str, listed: int
+) -> None:
+    for name in "abc":
+        _put(repo, f"backend/svc/{name}.py", f'router = object("{name}")\n')
+    _put(repo, "docs/api.md", DOC + f"\n{line}\n")
+    _commit(repo, "routers")
+    _put(repo, "backend/svc/a.py", 'router = object("changed")\n')
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`router`" in row]) == listed
