@@ -1539,7 +1539,7 @@ class _Classifier:
             moved = self.gone[target]
         else:
             root = self.analysis.repo_root
-            if not any(is_under(p, target) for p in self.gone) or (root / target).exists():
+            if not any(is_under(p, target) for p in self.gone) or _holds_a_file(root / target):
                 return None
             moved, sure = self._moved_folder(target) or (None, True)
         if moved is None:
@@ -1585,10 +1585,12 @@ class _Classifier:
             for entry, path in self._taken(doc, facts.fences):
                 if (doc, entry.line) in told or written[entry.line - 1] not in held:
                     continue
-                moved = self.gone[path] if path in self.gone else self._moved_folder(path)
+                moved, sure = (self.gone[path], True) if path in self.gone else self._moved_folder(path) or (None, True)
                 gone = "holds no file now" if entry.folder else "was deleted"
                 said = f"{path} {gone}" if moved is None else f"{path} was renamed to {moved}"
                 fix = None if moved is None else f"renamed to {moved}; point the mention at {moved}"
+                if not sure:
+                    fix = f"possibly renamed to {moved}; check, then point the mention there"
                 out.append(Impact(doc, entry.line, "path", entry.text, "broken", said, fix, is_agent_file(doc)))
         return out
 
