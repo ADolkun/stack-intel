@@ -1905,3 +1905,44 @@ def test_a_kept_agents_table_is_told_of_a_skill_folder(
     out = capsys.readouterr().out
     assert "Not checked as skills: skills/" in flat(out)
     assert 'skill_dirs = ["skills"]' in out
+
+
+@pytest.mark.parametrize("held", [None, "*.log\n"], ids=["none", "own"])
+def test_a_script_an_ignore_rule_names_is_taken_back(release: Release, tmp_path: Path, held: str | None) -> None:
+    files = {".gitignore": "mcp*.*\n"} | ({".stack-intel/.gitignore": held} if held else {})
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    assert read(repo, ".stack-intel/.gitignore") == (f"{held}\n" if held else "") + "!mcp.sh\n"
+    listed = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo, capture_output=True, text=True, check=True
+    )
+    assert wiring_json.MCP_SCRIPT_REL in listed.stdout.splitlines()
+
+
+def test_a_script_in_an_ignored_folder_asks_to_stop_ignoring_the_folder(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".gitignore": ".*\n"})
+    assert init(repo) == 0
+    out = flat(capsys.readouterr().out)
+    assert "git ignores .stack-intel/, so a teammate's clone has neither the config nor the server's script" in out
+    assert "git add -f" not in out
+
+    (repo / ".stack-intel" / "agent-card.md").touch()
+    subprocess.run(["git", "add", "-f", ".stack-intel/agent-card.md"], cwd=repo, check=True)
+    assert init(repo) == 0
+    assert "git add -f" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("held", ["ignored", "not-text"])
+def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    top = repo_with(tmp_path, {"sub/.gitignore": "mcp*.*\n" + (".gitignore\n" if held == "ignored" else "")})
+    rules = top / "sub" / ".stack-intel" / ".gitignore"
+    if held == "not-text":
+        rules.parent.mkdir()
+        rules.write_bytes(b"# f\xfcr\n")
+    assert init(top / "sub") == 0
+    assert f"git add -f sub/{wiring_json.MCP_SCRIPT_REL}" in capsys.readouterr().out
+    assert rules.read_bytes() == b"# f\xfcr\n" if held == "not-text" else not rules.exists()
