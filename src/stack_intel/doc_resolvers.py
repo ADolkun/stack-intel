@@ -1153,6 +1153,25 @@ def _protoc_language(suffix: str) -> str:
     return _PROTOC_LANGUAGES.get(extension, extension)
 
 
+def command_parts(text: str) -> list[list[Any]]:
+    """What the path check reads from ``text`` alone, a command span or a fence line, in lists a fact store can
+    hold. The text is cut where a ``cd`` earlier on the line moves the commands after it, and each part is
+    ``[part, directory or None, the words that are names there, [[start, word]]]``.
+    """
+    cuts = command_directories(text)
+    parts: list[tuple[str, str | None]] = [(text, None)]
+    if any(cwd is not None for _, cwd in cuts):
+        ends = [start for start, _ in cuts[1:]] + [len(text)]
+        parts = [
+            (text[: cuts[0][0]], None),
+            *((text[start:end], cwd) for (start, cwd), end in zip(cuts, ends, strict=True)),
+        ]
+    return [
+        [part, cwd, sorted(name_words(part)), [[start, word] for start, word in shell_words(part)]]
+        for part, cwd in parts
+    ]
+
+
 class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
     fence line. A file inside a skill directory may also name a path relative
@@ -1188,75 +1207,91 @@ class PathResolver:
         *,
         command: bool = True,
         doubt: str | None = None,
-        payload: Sequence[range] = (),
+        payload: Callable[[], Sequence[range]] = tuple,
+        read_command: Callable[[str], list[list[Any]]] = command_parts,
     ) -> list[Draft]:
         """The paths in ``text``: a code ``span`` (its prose is read for a cue
         that the path is another repository's, an example, conditional, generated
         or removed) or one line of a fence. ``command``: ``text``'s first word is a
         command that runs where the doc's reader is (``command_lines``). ``doubt``:
         why the fence may show another project's file rather than this one's.
-        ``payload``: the columns of ``text`` that are data (``json_payloads``).
+        ``payload``: the columns of ``text`` that are data (``json_payloads``). ``read_command``:
+        ``command_parts``, or what was kept of it.
         """
         if span is not None and doc in self.ctx.config.agent_files and _COMMENT_SPAN.match(text):
             return []
-        if span is not None:
-            if other_repository(span.lead, span.links_before, self.remotes):
-                doubt = "the sentence places it in another repository"
-            else:
-                doubt = span_doubt(span.text, span.lead, span.trail, span.sentence)
         out: list[Draft] = []
-        # A span is read as a command only when it runs one the check knows: `a.py > b.py` may be a rename.
+        # Most lines name no path, and most paths exist: what only a path token or a failing draft
+        # needs is read when the first one does.
+        written: frozenset[int] | None = None
+        doubted = False
+        offset = 0
+        parts = [(text, None, (), ())] if form == "span" else read_command(text)
+        for part, cwd, names, part_words in parts:
+            spaced, read = self._spaced(doc, part, form, line, context, cwd)
+            out += spaced
+            words = [(0, read)] if form == "span" else part_words if read == part else shell_words(read)
+            tokens = [(start, word, token) for start, word in words for token in path_tokens(word, form)]
+            head = self._command_word(part) if tokens and command else None
+            for start, word, token in tokens:
+                if token in names:
+                    continue
+                draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
+                if draft is None:
+                    continue
+                name, draft = self._literal_alone(draft, token, word, form, cwd)
+                out.append(draft)
+                if draft.status not in BROKEN_STATUSES:
+                    continue
+                if any(offset + start + max(word.find(token), 0) in r for r in payload()):
+                    draft.pending = ()
+                    draft.set("not_checked", "a value in a JSON payload", checked=False)
+                    continue
+                if written is None:
+                    written = self._written_to(text, form, command=command)
+                if offset + start in written:
+                    draft.set("skipped", "the command writes it", checked=False)
+                elif self._reads_as_pattern(draft, name):
+                    draft.pending = ()
+                    draft.set("not_checked", _PATTERN_NAME, checked=False)
+                else:
+                    if span is not None and not doubted:
+                        doubt, doubted = self._span_doubt(span), True
+                    self._explain_away(draft, name, doubt, span, form)
+            offset += len(part)
+        return out
+
+    @staticmethod
+    def _written_to(text: str, form: PathForm, *, command: bool) -> frozenset[int]:
+        """``written_words`` of ``text`` where it is a command. A span is read as one only when it runs
+        one the check knows: `a.py > b.py` may be a rename.
+        """
         commands = (form == "fence" and command) or (
             form == "command" and any(m.prose_span is None for m in command_mentions(text, span=True))
         )
-        written = written_words(text) if commands else frozenset()
-        offset = 0
-        for part, cwd in self._parts(text, form):
-            head = self._command_word(part) if command else None
-            names = name_words(part) if form != "span" else frozenset()
-            spaced, read = self._spaced(doc, part, form, line, context, cwd)
-            out += spaced
-            words = [(0, read)] if form == "span" else shell_words(read)
-            for start, word in words:
-                for token in path_tokens(word, form):
-                    if token in names:
-                        continue
-                    draft = self.path(doc, token, form, line, context, cwd, command_word=token == head)
-                    if draft is None:
-                        continue
-                    name, draft = self._literal_alone(draft, token, word, form, cwd)
-                    if draft.status in BROKEN_STATUSES and any(
-                        offset + start + max(word.find(token), 0) in r for r in payload
-                    ):
-                        draft.pending = ()
-                        draft.set("not_checked", "a value in a JSON payload", checked=False)
-                    elif draft.status in BROKEN_STATUSES and offset + start in written:
-                        draft.set("skipped", "the command writes it", checked=False)
-                    elif draft.status in BROKEN_STATUSES and self._reads_as_pattern(draft, name):
-                        draft.pending = ()
-                        draft.set("not_checked", _PATTERN_NAME, checked=False)
-                    elif draft.status in BROKEN_STATUSES:
-                        imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
-                        self._doubt(draft, name, _IMPORTED if imported else doubt, span)
-                        # After the removal cue, whose reason covers the line's other mentions too.
-                        if (
-                            draft.status in BROKEN_STATUSES
-                            and span is not None
-                            and denial_cue(span.sentence, span.text)
-                        ):
-                            draft.pending = ()
-                            draft.set("not_checked", _DENIED, checked=False)
-                        if (
-                            form == "span"
-                            and draft.status in BROKEN_STATUSES
-                            and span is not None
-                            and self._names_its_link(draft, name, span.link)
-                        ):
-                            draft.pending = ()
-                            draft.set("not_checked", _LINK_NAME, checked=False)
-                    out.append(draft)
-            offset += len(part)
-        return out
+        return written_words(text) if commands else frozenset()
+
+    def _span_doubt(self, span: CodeSpan) -> str | None:
+        if other_repository(span.lead, span.links_before, self.remotes):
+            return "the sentence places it in another repository"
+        return span_doubt(span.text, span.lead, span.trail, span.sentence)
+
+    def _explain_away(self, draft: Draft, name: str, doubt: str | None, span: CodeSpan | None, form: PathForm) -> None:
+        """``not_checked`` for a failing path that the prose around it keeps from being a claim."""
+        imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
+        self._doubt(draft, name, _IMPORTED if imported else doubt, span)
+        # After the removal cue, whose reason covers the line's other mentions too.
+        if draft.status in BROKEN_STATUSES and span is not None and denial_cue(span.sentence, span.text):
+            draft.pending = ()
+            draft.set("not_checked", _DENIED, checked=False)
+        if (
+            form == "span"
+            and draft.status in BROKEN_STATUSES
+            and span is not None
+            and self._names_its_link(draft, name, span.link)
+        ):
+            draft.pending = ()
+            draft.set("not_checked", _LINK_NAME, checked=False)
 
     def _reads_as_pattern(self, draft: Draft, token: str) -> bool:
         """``token``'s path is written as a pattern for the reader: nothing here has the name of its pattern part,
@@ -1568,22 +1603,6 @@ class PathResolver:
                 continue
             return None if word.startswith("#") else word
         return None
-
-    @staticmethod
-    def _parts(text: str, form: PathForm) -> list[tuple[str, str | None]]:
-        """``text`` cut where a ``cd`` earlier on the line moves the commands
-        after it, each part with that directory (None: no ``cd``).
-        """
-        if form == "span":
-            return [(text, None)]
-        cuts = command_directories(text)
-        if all(cwd is None for _, cwd in cuts):
-            return [(text, None)]
-        ends = [start for start, _ in cuts[1:]] + [len(text)]
-        return [
-            (text[: cuts[0][0]], None),
-            *((text[start:end], cwd) for (start, cwd), end in zip(cuts, ends, strict=True)),
-        ]
 
     def classify(self, doc: str, path: str, *, relative: bool, form: PathForm) -> tuple[str | None, list[str]]:
         """``(class, base directories)``; class None means "not a path to check here".
