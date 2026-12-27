@@ -4397,12 +4397,22 @@ def test_a_row_left_out_still_names_a_client_nothing_calls(with_toolchain: Path)
 
 
 def app_serving(*paths: str) -> str:
-    routes = "".join(f'\n\n@app.get("/{path}")\ndef route_{path}():\n    return []\n' for path in paths)
+    routes = "".join(
+        f'\n\n@app.get("/{path}")\ndef route_{path.replace("/", "_")}():\n    return []\n' for path in paths
+    )
     return f"from fastapi import FastAPI\n\napp = FastAPI()\n{routes}"
 
 
 SIX = ("items", "users", "orders", "teams", "files", "jobs")
 CALLS_SIX = "".join(f'export const {path} = () => fetch("/{path}");\n' for path in SIX)
+
+
+def instance_calls(base: str) -> str:
+    calls = "".join(f'export const {path} = () => api.get("/{path}");\n' for path in SIX)
+    return f'import axios from "axios";\nconst api = axios.create({{ baseURL: {base} }});\n{calls}'
+
+
+API_SIX = tuple(f"api/{path}" for path in SIX)
 # case: (routes of the first app, routes of the second, frontend calls, the app written and its numbers)
 ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str] | None]] = {
     "one-answers-all": (SIX, ("health",), CALLS_SIX, ("first", "answers 6 of 6 frontend calls, the others none")),
@@ -4412,6 +4422,9 @@ ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str
     "half": (SIX[:3], (), CALLS_SIX, None),
     "too-few-calls": (SIX[:4], ("health",), "".join(CALLS_SIX.splitlines(keepends=True)[:4]), None),
     "no-frontend": (SIX, ("health",), "", None),
+    # Where the address is not read, the calls are not matched at the instance's own paths.
+    "an-environment-instance": (API_SIX, SIX, instance_calls("`${import.meta.env.VITE_URL}/api`"), None),
+    "another-hosts-instance": (SIX, ("health",), instance_calls('"https://api.stripe.example"'), None),
 }
 
 
@@ -4699,20 +4712,66 @@ def test_a_base_url_set_after_what_looks_like_a_comment_is_still_seen(isolated: 
     assert "Found baseURL set outside axios.create in web/src/api.tsx:3, the base a call gets is not known" in lines
 
 
+# Each gives a request another base than its instance was made with.
+_WRITES_BASE = {
+    "returned-shorthand": (
+        "export const f = (c: object) => {\n  const baseURL = window.name;\n  return { ...c, baseURL };\n};\n"
+    ),
+    "a-call-option": 'export const f = (baseURL: string) => api.get("/x", { params: { a: 1 }, baseURL });\n',
+    "held-options": "export const f = (baseURL: string) => {\n  const o = { params: { a: 1 }, baseURL };\n};\n",
+    "a-key": 'export const f = () => api.get("/x", { "baseURL": "/v2" });\n',
+    "set": 'api.defaults.baseURL = "/v2";\n',
+    "added-to": 'api.defaults.baseURL += "/v2";\n',
+    "added-to-asserted": 'api.defaults.baseURL! += "/v2";\n',
+    "defaulted": 'api.defaults.baseURL ||= "/v2";\n',
+    "set-by-name": 'api.defaults["baseURL"] = "/v2";\n',
+    "deleted": "delete api.defaults.baseURL;\n",
+    "destructured-into": '[api.defaults.baseURL] = ["/v2"];\n',
+    "reassigned": 'let base = "";\nexport const f = (baseURL: string) => {\n  baseURL = "/v2";\n};\n',
+}
+
+
+@pytest.mark.parametrize("beside", [True, False], ids=["its-module", "another-file"])
+@pytest.mark.parametrize("write", _WRITES_BASE)
+def test_a_base_url_set_outside_the_instance_is_seen(isolated: Path, write: str, beside: bool) -> None:
+    code = _WRITES_BASE[write]
+    other = 'import { api } from "./api";\n' + code
+    sources = {"src/api.ts": _INSTANCE + code} if beside else {"src/api.ts": _INSTANCE, "src/other.ts": other}
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**sources)})
+    _, lines = left_out_clients(repo)
+    assert any(line.startswith("Found baseURL set outside axios.create in web/src/") for line in lines), lines
+
+
+def test_a_base_url_that_is_only_read_leaves_the_instance_written(with_toolchain: Path) -> None:
+    api = (
+        'import axios from "axios";\n'
+        "const baseURL: string = import.meta.env.VITE_URL;\n"
+        "export const api = axios.create({ baseURL });\n"
+        "export const home = `${baseURL}/docs`;\n"
+        "export const other = `${ api.defaults.baseURL }/docs`;\n"
+        'export const link = api.defaults.baseURL ?? "";\n'
+        'export const unset = api.defaults.baseURL === "" || api.defaults.baseURL !== undefined;\n'
+        'export const items = () => api.get("/items");\n'
+    )
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})}))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [(spec.export, spec.base_path) for spec in row.finding.value] == [("api", "")]
+
+
 # Each ``baseURL`` value an instance may take its server from, with the path its calls then get and the environment
 # variables init names for it.
 _SERVERS = [
     ('import.meta.env.VITE_URL || "http://localhost:8000"', "", ("VITE_URL",)),
-    ('process.env.API_URL ?? ""', "", ("API_URL",)),
+    ('process.env.VITE_URL ?? ""', "", ("VITE_URL",)),
     ('import.meta.env.VITE_URL ?? "http://localhost:8000/api"', "/api", ("VITE_URL",)),
     ("import.meta.env.VITE_URL", "", ("VITE_URL",)),
-    ('process.env["API_URL"] || "http://127.0.0.1:8000/"', "", ("API_URL",)),
+    ('process.env["VITE_URL"] || "http://127.0.0.1:8000/"', "", ("VITE_URL",)),
     ("`${import.meta.env.VITE_URL}/api`", "/api", ("VITE_URL",)),
-    ('(process.env.API_URL || "") + "/api"', "/api", ("API_URL",)),
+    ('(process.env.VITE_URL || "") + "/api"', "/api", ("VITE_URL",)),
     ("import.meta.env.VITE_URL || `${window.location.origin}/api`", "/api", ("VITE_URL",)),
-    ('process.env.API_URL !== undefined ? process.env.API_URL : "http://localhost:8000"', "", ("API_URL",)),
+    ('process.env.VITE_URL !== undefined ? process.env.VITE_URL : "http://localhost:8000"', "", ("VITE_URL",)),
     ('import.meta.env.VITE_URL?.replace(/\\/$/, "") ?? ""', "", ("VITE_URL",)),
-    ('process.env.A || process.env.B || "http://localhost:8000"', "", ("A", "B")),
+    ('process.env.VITE_URL || process.env.B || "http://localhost:8000"', "", ("VITE_URL", "B")),
     ('"http://localhost:8000"', "", ()),
     ('import.meta.env.VITE_URL || "/api"', "/api", ("VITE_URL",)),
 ]
@@ -4796,6 +4855,36 @@ def test_instances_of_two_written_addresses_are_not_written(with_toolchain: Path
     assert reason == (
         "api = axios.create(…) and other = axios.create(…) send to different addresses, localhost:11434 and "
         "localhost:8000, and init cannot tell which is the backend"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "apart"),
+    [
+        ("import.meta.env.VITE_API_URL", "import.meta.env.VITE_ML_URL", "VITE_API_URL and VITE_ML_URL"),
+        ('process.env.A_URL ?? "http://localhost:8000"', "process.env.B_URL", "A_URL and B_URL"),
+        ('process.env.A_URL ?? "http://localhost:8000"', 'process.env.B_URL ?? "http://localhost:8000"', ""),
+        ("process.env.A_URL", "process.env.A_URL || process.env.B_URL", ""),
+        ("process.env.A_URL", '"http://localhost:8000"', ""),
+    ],
+    ids=["two-variables", "one-with-a-fallback", "one-fallback", "a-shared-variable", "one-written"],
+)
+def test_instances_of_different_environment_variables_are_not_written(
+    with_toolchain: Path, first: str, second: str, apart: str
+) -> None:
+    api = 'import axios from "axios";\n'
+    api += f"export const api = axios.create({{ baseURL: {first} }});\n"
+    api += f"export const ml = axios.create({{ baseURL: {second} }});\n"
+    api += 'export const items = () => api.get("/items");\nexport const tags = () => ml.get("/items");\n'
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})}))
+    if not apart:
+        assert isinstance(row.finding, Proven), (row.finding, row.lines)
+        assert [spec.export for spec in row.finding.value] == ["api", "ml"]
+        return
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert row.finding.reason == (
+        f"api = axios.create(…) and ml = axios.create(…) send to different addresses, {apart}, and init cannot "
+        "tell which is the backend"
     )
 
 

@@ -12,27 +12,28 @@ lockfile is the one in the nearest directory at or above it that has any (above 
 holds it), and the one ``packageManager`` names when it names one. Next.js ``app/`` pages (``next`` in
 ``dependencies``) and a ``public/`` directory a framework serves go into ``[frontend.pages]``.
 
-Clients are proposed only beside a proven ``[backend]`` and ``[frontend]``, or the ones an existing config
-has (an existing ``[frontend]`` with clients gets none), with a JavaScript runtime to confirm them. From the
-source text: the global ``fetch``, bare ``axios`` and each top-level ``axios.create`` instance whose ``baseURL``
-is a path literal or absent, or names a server the route helper reads: a value of the environment, taken to hold an
-origin, or an address of this machine, and the path after it, which becomes ``base_path``. Then the route helper proves the wrappers of those: top-level functions that pass their URL
-parameter on to one unchanged, directly or through another wrapper, each proposed as a ``call`` client when it has
-calls of its own (the outermost wrapper of a chain); a function that passes a parameter on in a form no config
-expresses leaves every client out. Any request a config cannot express (another library or browser API, an instance
-whose ``baseURL`` is computed or set elsewhere, a generated client, Svelte, Vue or Astro components the route
-analysis does not read) leaves every client out, since a partial list would show the routes the missing client
-reaches as unreached, as do instances of two different written addresses. The rest go through the route analysis against the backend model, which must read every
-call. Counting calls in tracked files only, a client is written when one matches a route exactly (not only a
-catch-all or path parameters), at least 90% do, and each of the rest fetches a file under ``public_dir``,
-possibly matches, or has no route that the route tools keep unconfirmed because of a gap in the backend
-analysis. A global ``fetch`` or bare ``axios`` whose calls match nothing is dropped; any other leaves every
-client out. So does an instance
-whose calls match as well without its ``baseURL`` (a proxy that strips it).
+Clients are proposed only beside a proven ``[backend]`` and ``[frontend]``, or the ones an existing config has (an
+existing ``[frontend]`` with clients gets none), with a JavaScript runtime to confirm them. From the source text:
+the global ``fetch``, bare ``axios`` and each top-level ``axios.create`` instance whose ``baseURL`` is a path
+literal or absent, or names a server the route helper reads: a value of the environment, taken to hold an origin,
+or an address of this machine, and the path after it, which becomes ``base_path``. Then the route helper proves the
+wrappers of those: top-level functions that pass their URL parameter on to one unchanged, directly or through
+another wrapper, each proposed as a ``call`` client when it has calls of its own (the outermost wrapper of a
+chain); a function that passes a parameter on in a form no config expresses leaves every client out. Any request a
+config cannot express (another library or browser API, an instance whose ``baseURL`` is computed or set elsewhere,
+a generated client, Svelte, Vue or Astro components the route analysis does not read) leaves every client out,
+since a partial list would show the routes the missing client reaches as unreached, as do instances of two
+different addresses or environment variables. The rest go through the route analysis against the backend model,
+which must read every call. Counting calls in tracked files only, a client is written when one matches a route
+exactly (not only a catch-all or path parameters), at least 90% do, and each of the rest fetches a file under
+``public_dir``, possibly matches, or has no route that the route tools keep unconfirmed because of a gap in the
+backend analysis. A global ``fetch`` or bare ``axios`` whose calls match nothing is dropped; any other leaves every
+client out. So does an instance whose calls match as well without its ``baseURL`` (a proxy that strips it).
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import posixpath
 import re
@@ -138,10 +139,14 @@ _AXIOS_DEFAULT = re.compile(
 _AXIOS_NAMESPACE = re.compile(r"""\bimport\s+\*\s+as\s+[\w$]+\s+from\s*['"]axios['"]""")
 _INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request|postForm|putForm|patchForm"
 _BASE_URL = re.compile(r"\bbaseURL\b")
-# What gives a request another base than its client was made with: a write of the member, or an option of the name.
-_SETS_BASE_URL = re.compile(
-    r"""\.\s*baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))|\[\s*['"]baseURL['"]\s*\]\s*=(?![=>])"""
-    r"""|[{,]\s*['"]?baseURL['"]?\s*:|[(,]\s*\{[^{}]*?(?<=[{,\s])baseURL\s*[,}]"""
+# The mentions of ``baseURL`` that give no request another base, each in a capture group: the declaration of a variable
+# of the name, its value put into a template, and a member read. The first alternative consumes a `delete`, so that the
+# member it removes is no read.
+_READS_BASE_URL = re.compile(
+    r"\bdelete\s+[\w$.?!]*baseURL\b"
+    r"|\b(?:const|let|var)\s+(baseURL)\b"
+    r"|\$\{\s*(baseURL)\b"
+    r"|\.\s*(baseURL)\b(?!\s*(?:!(?!=)\s*)?(?:[-+*/%&|^<>?]*=(?![=>])|\+\+|--|[\]}]\s*=(?![=>])))"
 )
 _READ_BY_HELPER = "baseURL is not a path literal, an environment value or an address of this machine"
 _THIS_MACHINE = re.compile(r"(?:[^@]*@)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?P<port>:\d*)?", re.IGNORECASE)
@@ -953,9 +958,10 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
         parts = rel.split("/")[:-1]
         if any(part.lower() in _GENERATED_DIRS for part in parts) and "export" in text and _REQUESTS.search(text):
             add(_Client(f"generated client {_dir(rel)}/", rel, None, "a generated client init does not write"))
-        for match in _SETS_BASE_URL.finditer(text):
-            at = match.start() + match.group().rindex("baseURL")
-            base_urls.append((rel, at, _line(text, at)))
+        read_at = {m.start(m.lastindex) for m in _READS_BASE_URL.finditer(text) if m.lastindex}
+        base_urls.extend(
+            (rel, m.start(), _line(text, m.start())) for m in _BASE_URL.finditer(text) if m.start() not in read_at
+        )
     if any(client.spec is not None and client.spec.kind == "instance" for client in found.values()):
         for rel, pos, line in base_urls:
             if (rel, pos) not in accounted:
@@ -993,22 +999,37 @@ def _read_servers(
     return clients, read
 
 
-def _other_addresses(read: Mapping[ClientSpec, route_map.InstanceServer], names: Mapping[ClientSpec, str]) -> str:
-    """Why the instances ``names`` names, which all match routes, cannot all be the backend's: they write different
-    addresses of this machine; empty when they do not.
+def _other_addresses(
+    read: Mapping[ClientSpec, route_map.InstanceServer], names: Mapping[ClientSpec, str]
+) -> tuple[str, list[ClientSpec]]:
+    """Why the instances ``names`` names, which all match routes, cannot all be the backend's, and which of them the
+    reason is about: they write different addresses of this machine, or rest on different environment variables and
+    write no address in common. Empty when neither holds.
     """
-    ports: dict[str, list[str]] = {}
-    for spec, name in names.items():
-        for host in read[spec].hosts if spec in read else ():
-            if match := _THIS_MACHINE.fullmatch(host):
-                ports.setdefault(f"localhost{match['port'] or ''}", []).append(name)
-    if len(ports) < 2:
-        return ""
-    clients = dict.fromkeys(name for each in ports.values() for name in each)
+    sends: dict[ClientSpec, set[str]] = {}
+    for spec in names:
+        matches = (_THIS_MACHINE.fullmatch(host) for host in (read[spec].hosts if spec in read else ()))
+        sends[spec] = {f"localhost{match['port'] or ''}" for match in matches if match}
+    apart: dict[str, list[ClientSpec]] = {}
+    for spec, ports in sends.items():
+        for port in ports:
+            apart.setdefault(port, []).append(spec)
+    if len(apart) < 2:
+        apart = {}
+        for (a, a_ports), (b, b_ports) in itertools.combinations(sends.items(), 2):
+            a_variables, b_variables = (set(read[spec].variables) if spec in read else set() for spec in (a, b))
+            if a_ports & b_ports or not a_variables or not b_variables or a_variables & b_variables:
+                continue
+            for spec in (a, b):
+                for variable in read[spec].variables:
+                    apart.setdefault(variable, []).append(spec)
+    if not apart:
+        return "", []
+    specs = list(dict.fromkeys(spec for each in apart.values() for spec in each))
     return (
-        f"{_names(clients)} send to different addresses, {_names(sorted(ports))}, and init cannot tell which is the "
-        "backend"
-    )
+        f"{_names(dict.fromkeys(names[spec] for spec in specs))} send to different addresses, {_names(sorted(apart))}, "
+        "and init cannot tell which is the backend"
+    ), specs
 
 
 def _address_notes(read: Mapping[ClientSpec, route_map.InstanceServer], reached: Iterable[ClientSpec]) -> list[Item]:
@@ -1303,7 +1324,10 @@ def answered_calls(survey: Survey, models: Sequence[BackendModel]) -> tuple[list
         if not isinstance(finding, Proven):
             return None
         frontend = finding.value
-    specs = [client.spec for client in _found_clients(survey, frontend) if client.spec is not None]
+    # A pending instance's address is not read here, so its calls would be matched at its own paths, wherever it sends.
+    specs = [
+        client.spec for client in _found_clients(survey, frontend) if client.spec is not None and not client.pending
+    ]
     toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
     if not specs or not toolchain.available:
         return None
@@ -1492,7 +1516,8 @@ def _clients_row(
     kept = [spec for spec in specs if spec in kept or spec in linked]
     under = {wrappers[spec].via[-1] for spec in kept if spec in wrappers}
     reached = [spec for spec in specs if spec in kept or proposing.get(spec) in under]
-    if why := _other_addresses(read, {spec: named[spec] for spec in reached}):
+    why, _ = _other_addresses(read, {spec: named[spec] for spec in reached})
+    if why:
         return left_out(why, *dropped)
     if not kept:
         certain = " for certain" if any(tally.possible for tally in tallies.values()) else ""
