@@ -7166,6 +7166,7 @@ class RoutesAnalyzer {
       default_method: w.spec.defaultMethod,
       base_path: w.spec.basePath,
       via: w.spec.wrapper.via,
+      inners: proven.filter((o) => o !== w && w.spec.wrapper.fns.includes(o.fn)).map((o) => [o.file, o.cls || o.name, o.cls ? o.name : null]),
       file: w.file,
       line: w.line,
       endpoint_calls: endpointCalls(w).length,

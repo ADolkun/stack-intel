@@ -6544,7 +6544,16 @@ def test_a_chain_proposes_the_outermost_wrapper_that_still_takes_a_url(
         propose_tree({"lib/chain.ts": CHAIN.replace("async function apiRequest", "export async function apiRequest")})
     )
     assert wrappers["apiJson"] == route_map.Wrapper(
-        "frontend/lib/chain.ts", "apiJson", 0, 1, "GET", "", ("apiRequest", "fetch"), 4, 2
+        "frontend/lib/chain.ts",
+        "apiJson",
+        0,
+        1,
+        "GET",
+        "",
+        ("apiRequest", "fetch"),
+        4,
+        2,
+        inners=(("frontend/lib/chain.ts", "apiRequest", None),),
     )
     assert wrappers["apiRequest"].endpoint_calls == 0
 
@@ -8453,7 +8462,16 @@ def test_a_wrapper_over_an_injected_fetch_is_proposed(propose_tree: Callable[...
     assert scan.refused_wrappers == ()
     wrappers = _wrappers(scan)
     assert wrappers["apiJson"] == route_map.Wrapper(
-        "frontend/lib/api.ts", "apiJson", 0, 1, "GET", "", ("apiRequest", "fetch"), 6, 2
+        "frontend/lib/api.ts",
+        "apiJson",
+        0,
+        1,
+        "GET",
+        "",
+        ("apiRequest", "fetch"),
+        6,
+        2,
+        inners=(("frontend/lib/api.ts", "apiRequest", None),),
     )
     assert wrappers["apiRequest"].endpoint_calls == 0
 

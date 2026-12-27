@@ -640,6 +640,7 @@ class RoutesWrapperJson(TypedDict):
     default_method: str
     base_path: str
     via: list[str]
+    inners: list[tuple[str, str, str | None]]  # file, export and member of each wrapper it goes through
     line: int
     endpoint_calls: int
     where_missing: bool  # ``base_path`` is added only to a URL that lacks it
