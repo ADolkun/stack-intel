@@ -64,7 +64,7 @@ def section(heading: str, lines: Sequence[str]) -> list[str]:
     return ["", heading, *lines]
 
 
-_MARKER = re.compile(r"<!--.*?-->")
+_MARKER = re.compile(r"<!-- stack-intel:(?:begin|end) [\w-]+ -->")
 
 
 def wrap(text: str, first: str, indent: int) -> list[str]:
