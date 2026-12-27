@@ -864,11 +864,29 @@ def test_skipping_pieces_of_an_earlier_run_names_the_files_that_stay(
 ) -> None:
     repo = repo_with(tmp_path, {".github/workflows/ci.yml": "on: push\njobs: {}\n"})
     assert init(repo) == 0
+    write(repo / wiring_git.PRE_COMMIT_REL, "repos: []\n")
     capsys.readouterr()
-    assert init(repo, "--skip", "git-hooks,ci") == 0
+    assert init(repo, "--skip", "mcp,git-hooks,ci") == 0
     out = flat(capsys.readouterr().out)
-    for rel in (wiring_git.LEFTHOOK_REL, wiring_git.WORKFLOW_REL):
-        assert f"which removes nothing: {rel} stays and runs as before" in out
+    said = "left out with --skip, which removes nothing"
+    assert f"MCP server {said} " in f"{out} "
+    assert f"git hooks {said}: {wiring_git.LEFTHOOK_REL} stays " in f"{out} "
+    assert f"CI workflow {said}: {wiring_git.WORKFLOW_REL} stays " in f"{out} "
+    assert wiring_git.PRE_COMMIT_REL not in out
+
+
+def test_skipping_a_hook_file_another_manager_replaced_keeps_the_managers_reason(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    (repo / wiring_git.LEFTHOOK_MAIN).unlink()
+    write(repo / ".husky" / "pre-commit", "npm test\n")
+    capsys.readouterr()
+    assert init(repo, "--skip", "git-hooks") == 0
+    out = flat(capsys.readouterr().out)
+    assert "runs this repository's git hooks" in out
+    assert "removes nothing" not in out
 
 
 def test_a_dry_run_prints_no_copilot_step_and_a_run_that_writes_does(

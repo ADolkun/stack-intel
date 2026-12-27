@@ -881,7 +881,6 @@ Using .stack-intel/config.toml
 
 Left as it is
   CI workflow  left out with --skip, which removes nothing: .github/workflows/stack-intel.yml stays
-               and runs as before
 
 Already set up: routing block, MCP server, agent hooks. Nothing to write.
 
