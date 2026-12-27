@@ -198,7 +198,7 @@ def _hand_written_routing(setup: Setup) -> bool:
         if (line := doc_sync.own_routing(rel, text)) is not None:
             own.setdefault(os.path.realpath(setup.root / rel), (rel, line))
     if not own:
-        return False
+        return not _region_files(setup) and _code_search_noted(setup, claude)
     where = " and ".join(f"{rel}:{line}" for rel, line in own.values())
     says = "say" if len(own) > 1 else "says"
     begin, end = _MARKERS
@@ -224,6 +224,29 @@ def _hand_written_routing(setup: Setup) -> bool:
         )
     )
     return True
+
+
+def _code_search_noted(setup: Setup, claude: Sequence[str]) -> bool:
+    """Whether an instruction file already has a section on searching the code, noted with how to add the block."""
+    for rel in (AGENTS_REL, *_claude_loads(setup, claude)):
+        if not _seen(setup, rel) or (text := setup.text(rel)) is None:
+            continue
+        if (found := doc_sync.code_search_section(rel, text)) is None:
+            continue
+        line, title = found
+        begin, end = _MARKERS
+        setup.notes.append(
+            Item(
+                f'{rel}:{line} has its own section on searching the code ("{title}"), so init adds no routing '
+                "block beside it.",
+                after=(
+                    f"For stack-intel's as well, put `{begin}` and `{end}` on lines of their own where it "
+                    "should stand, then run init again."
+                ),
+            )
+        )
+        return True
+    return False
 
 
 def _other_servers(setup: Setup) -> list[str]:

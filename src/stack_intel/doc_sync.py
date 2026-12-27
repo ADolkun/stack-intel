@@ -564,18 +564,31 @@ def budget_warnings(config: Config, *, python: bool | None, protocols: bool | No
     return out
 
 
+_CODE_SEARCH = re.compile(r"code (search|navigation|exploration)( (and|&) (search|navigation|exploration))?")
+
+
 def own_routing(rel: str, text: str) -> int | None:
     """The line of a section ``rel`` writes itself under the routing block's title, outside the block."""
+    title = _plain_title(agent_card.ROUTING_TITLE.lstrip("# "))
+    found = _own_heading(rel, text, lambda heading: heading == title)
+    return None if found is None else found[0]
+
+
+def code_search_section(rel: str, text: str) -> tuple[int, str] | None:
+    """The line and title of a section of ``rel`` on how to search the code, outside the routing block."""
+    return _own_heading(rel, text, lambda heading: _CODE_SEARCH.fullmatch(heading) is not None)
+
+
+def _own_heading(rel: str, text: str, wanted: Callable[[str], bool]) -> tuple[int, str] | None:
     facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
     if facts is None:
         return None
     blocks = [(r.begin, r.end) for r in facts.regions if r.kind == agent_card.ROUTING_KIND]
-    title = _plain_title(agent_card.ROUTING_TITLE.lstrip("# "))
     return next(
         (
-            h.line
+            (h.line, h.text)
             for h in facts.headings
-            if _plain_title(h.text) == title and not any(a < h.line < b for a, b in blocks)
+            if wanted(_plain_title(h.text)) and not any(a < h.line < b for a, b in blocks)
         ),
         None,
     )
@@ -592,7 +605,7 @@ def _routes_by_hand(root: Path, config: Config) -> bool:
             text = (root / rel).read_text(encoding="utf-8")
         except OSError, UnicodeDecodeError:
             continue
-        if own_routing(rel, text) is not None:
+        if own_routing(rel, text) is not None or code_search_section(rel, text) is not None:
             return True
     return False
 

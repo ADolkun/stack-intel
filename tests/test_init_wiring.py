@@ -1905,3 +1905,28 @@ def test_a_kept_agents_table_is_told_of_a_skill_folder(
     out = capsys.readouterr().out
     assert "Not checked as skills: skills/" in flat(out)
     assert 'skill_dirs = ["skills"]' in out
+
+
+CODE_SEARCH = "# Agent instructions\n\n## Code search\n\n- Anything: `rg`.\n"
+
+
+@pytest.mark.parametrize("title", ["Code search", "Code Search & Navigation", "Code navigation"])
+def test_a_section_on_searching_the_code_gets_no_block_until_its_markers_are_there(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], title: str
+) -> None:
+    text = CODE_SEARCH.replace("Code search", title)
+    repo = repo_with(tmp_path, {"AGENTS.md": text})
+    out = set_up_twice(repo, capsys, "--yes")
+    assert read(repo, "AGENTS.md") == text
+    assert f'AGENTS.md:3 has its own section on searching the code ("{title}")' in flat(out)
+
+    write(repo / "AGENTS.md", f"{text}\n{BLOCK}")
+    assert init(repo) == 0
+    assert "## Which tool answers what" in read(repo, "AGENTS.md")
+    assert "has its own section" not in capsys.readouterr().out
+
+
+def test_a_heading_that_only_names_code_search_in_passing_gets_the_block(release: Release, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": CODE_SEARCH.replace("Code search", "Code search service")})
+    assert init(repo) == 0
+    assert "## Which tool answers what" in read(repo, "AGENTS.md")
