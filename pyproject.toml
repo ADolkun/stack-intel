@@ -61,6 +61,8 @@ dev = [
     "rich>=15.0.0",
     "shellcheck-py>=0.12.0.1",
     "shfmt-py>=4.3.0",
+    "psutil>=7.2.2",
+    "types-psutil>=7.2.2.20261223",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).
@@ -310,6 +312,6 @@ forbidden_modules = ["stack_intel"]
 # `combinations` and the two matrices are the test helpers that scripts/combine-wrappers.py puts on its path.
 known_first_party = ["stack_intel", "combinations", "caller_matrix", "held_matrix"]
 # The oracle runs in the analyzed app's interpreter and imports that app's FastAPI and Starlette, not the tool's.
-# readme-demo.py imports rich, a tool of the dev group.
+# readme-demo.py imports rich and compare-release.py psutil, tools of the dev group.
 # tests/ stays out by deptry's default: it would report every test tool of the dev group as misplaced.
-extend_exclude = ["src/stack_intel/oracles/fastapi_oracle\\.py", "scripts/readme-demo\\.py", "\\.standards/"]
+extend_exclude = ["src/stack_intel/oracles/fastapi_oracle\\.py", "scripts/readme-demo\\.py", "scripts/compare-release\\.py", "\\.standards/"]
