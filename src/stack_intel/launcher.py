@@ -340,18 +340,24 @@ class Launcher:
             f'one online run records it{end}"; fi'
         )
 
-    def hook(self, args: str) -> str:
+    def hook(self, args: str, *, rewake: bool = False) -> str:
         """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first record;
         it never goes online. A Stop that fails says so, whatever stopped it: silence there would read as a
-        session checked and clean.
+        session checked and clean. ``rewake``: the Stop's line for a hook run in the background
+        (``asyncRewake``), which wakes the agent by ending with 2: ``WAKE_CODE`` alone becomes that, as
+        uv itself can end with 2.
         """
         failed = (
             ' || printf \'{"systemMessage":"stack-intel %s could not run, so what changed since the last check '
             'was not checked"}\\n\' "$_si_v"'
         )
+        if rewake:
+            run = f"{args} --rewake; _si_rc=$?; [ $_si_rc -eq {WAKE_CODE} ] && exit 2; [ $_si_rc -eq 0 ]{failed}"
+        else:
+            run = f"{args}{failed if args == 'hook stop' else ''}"
         return (
-            f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {args}'
-            f"{failed if args == 'hook stop' else ''}; exit 0"
+            f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {run}'
+            "; exit 0"
         )
 
     def session_start(self, args: str) -> str:

@@ -47,8 +47,9 @@
     "hooks": [
       {
         "type": "command",
-        "command": "command -v uvx >/dev/null 2>&1 || exit 0; _si_d=\"$STACK_INTEL_CACHE_DIR\"; [ -n \"$_si_d\" ] || _si_d=\"$HOME/.cache/stack-intel\"; _si_m=\"$_si_d/latest-3.14\"; _si_v= _si_how=; { read -r _si_v _si_how <\"$_si_m\"; } 2>/dev/null; case $_si_how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$_si_v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$_si_v\";; *) _si_v=; false;; esac || exit 0; [ \"$_si_how\" != unlocked ] || echo \"stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook stop || printf '{\"systemMessage\":\"stack-intel %s could not run, so what changed since the last check was not checked\"}\\n' \"$_si_v\"; exit 0",
-        "timeout": 10
+        "command": "command -v uvx >/dev/null 2>&1 || exit 0; _si_d=\"$STACK_INTEL_CACHE_DIR\"; [ -n \"$_si_d\" ] || _si_d=\"$HOME/.cache/stack-intel\"; _si_m=\"$_si_d/latest-3.14\"; _si_v= _si_how=; { read -r _si_v _si_how <\"$_si_m\"; } 2>/dev/null; case $_si_how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$_si_v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$_si_v\";; *) _si_v=; false;; esac || exit 0; [ \"$_si_how\" != unlocked ] || echo \"stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook stop --rewake; _si_rc=$?; [ $_si_rc -eq 42 ] && exit 2; [ $_si_rc -eq 0 ] || printf '{\"systemMessage\":\"stack-intel %s could not run, so what changed since the last check was not checked\"}\\n' \"$_si_v\"; exit 0",
+        "asyncRewake": true,
+        "timeout": 130
       }
     ]
   },

@@ -173,8 +173,9 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 || exit 0; _si_d=\"$STACK_INTEL_CACHE_DIR\"; [ -n \"$_si_d\" ] || _si_d=\"$HOME/.cache/stack-intel\"; _si_m=\"$_si_d/latest-3.14\"; _si_v= _si_how=; { read -r _si_v _si_how <\"$_si_m\"; } 2>/dev/null; case $_si_how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$_si_v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$_si_v\";; *) _si_v=; false;; esac || exit 0; [ \"$_si_how\" != unlocked ] || echo \"stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook stop || printf '{\"systemMessage\":\"stack-intel %s could not run, so what changed since the last check was not checked\"}\\n' \"$_si_v\"; exit 0",
-            "timeout": 10
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; _si_d=\"$STACK_INTEL_CACHE_DIR\"; [ -n \"$_si_d\" ] || _si_d=\"$HOME/.cache/stack-intel\"; _si_m=\"$_si_d/latest-3.14\"; _si_v= _si_how=; { read -r _si_v _si_how <\"$_si_m\"; } 2>/dev/null; case $_si_how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$_si_v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$_si_v\";; *) _si_v=; false;; esac || exit 0; [ \"$_si_how\" != unlocked ] || echo \"stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook stop --rewake; _si_rc=$?; [ $_si_rc -eq 42 ] && exit 2; [ $_si_rc -eq 0 ] || printf '{\"systemMessage\":\"stack-intel %s could not run, so what changed since the last check was not checked\"}\\n' \"$_si_v\"; exit 0",
+            "asyncRewake": true,
+            "timeout": 130
           }
         ]
       }
@@ -200,7 +201,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
 ```sh
 b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook session-start; exit 0
 b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook post-edit; exit 0
-b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook stop; exit 0
+b="$CLAUDE_PROJECT_DIR/tools/stack-intel/.venv/bin/stack-intel"; [ -x "$b" ] || b="$CLAUDE_PROJECT_DIR/.venv/bin/stack-intel"; [ -x "$b" ] && "$b" hook stop --rewake; [ $? -eq 42 ] && exit 2; exit 0
 ```
 
 A repository that pins in `.stack-intel/requirements.txt` has neither environment, so those lines never run; its fallback is a global tool install of the pinned version, `uv tool install "$(cat .stack-intel/requirements.txt)"`, with these lines. A tool install is shared by every repository on the machine and the last install wins, so install it again after each bump of the pin.
@@ -208,7 +209,7 @@ A repository that pins in `.stack-intel/requirements.txt` has neither environmen
 ```sh
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook session-start; exit 0
 command -v stack-intel >/dev/null 2>&1 && stack-intel hook post-edit; exit 0
-command -v stack-intel >/dev/null 2>&1 && stack-intel hook stop; exit 0
+command -v stack-intel >/dev/null 2>&1 && stack-intel hook stop --rewake; [ $? -eq 42 ] && exit 2; exit 0
 ```
 
 The `uv run --with-requirements` launcher of [a requirements file](install.md#a-requirements-file) is not used for hooks: the first run after the pin changes installs stack-intel, which can take longer than the hook's `timeout`, and it has no file a guard can test, so a hook cannot tell a missing tool from a failing one.

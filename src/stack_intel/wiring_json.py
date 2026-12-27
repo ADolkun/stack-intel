@@ -26,7 +26,7 @@ import os
 import re
 import shlex
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -49,6 +49,8 @@ CARD_COMMAND = f'cat "$CLAUDE_PROJECT_DIR/{CARD_SUBAGENT}" 2>/dev/null; exit 0'
 # Every launcher in an entry is moved to this one before entries are compared, so its ``-p``, and the release
 # an earlier one named, do not make it differ from a template.
 _REFERENCE = Launcher()
+# The waited-for Stop timeout of every entry before the background one.
+_WAITED_STOP_S = 10
 _ADDED = "the stack-intel MCP server"
 _COMMAND_UPDATED = "stack-intel command updated"
 # The command named in a server's command line; not a path such as ``.stack-intel/requirements.txt``.
@@ -116,16 +118,19 @@ class Hook:
     matcher: str | None
     args: str | None
     timeout: int
+    # Run in the background, and waking the agent only for what it found (``asyncRewake``).
+    rewake: bool = False
 
     def command(self, at: Launcher) -> str:
         if self.args is None:
             return CARD_COMMAND
         if self.event == "SessionStart":
             return at.session_start(self.args)
-        return at.hook(self.args)
+        return at.hook(self.args, rewake=self.rewake)
 
     def group(self, at: Launcher) -> dict[str, object]:
-        handler = {"type": "command", "command": self.command(at), "timeout": self.timeout}
+        background = {"asyncRewake": True} if self.rewake else {}
+        handler = {"type": "command", "command": self.command(at), **background, "timeout": self.timeout}
         return {**({"matcher": self.matcher} if self.matcher else {}), "hooks": [handler]}
 
     def runs(self, command: str) -> bool:
@@ -136,12 +141,13 @@ class Hook:
         return "stack-intel" in command and re.search(rf"(?<![\w-]){words}(?![\w-])", command) is not None
 
 
-# The timeouts leave room for uv's start over each hook's own limit (``hooks.GIVE_UP_S``).
+# The timeouts leave room for uv's start over each hook's own limit (``hooks.GIVE_UP_S``; for Stop, which runs in
+# the background, ``hooks.CHECK_S``).
 HOOKS = (
     Hook("SessionStart", None, "hook session-start", 5),
     Hook("SubagentStart", "Explore|Plan", None, 5),
     Hook("PostToolUse", "Write|Edit", "hook post-edit", 10),
-    Hook("Stop", None, "hook stop", 10),
+    Hook("Stop", None, "hook stop", 130, rewake=True),
 )
 
 # The current template of each kind of entry ``init`` writes. The forms earlier releases wrote are data
@@ -203,6 +209,9 @@ def template_state(kind: str, value: object, here: object = None) -> str | None:
     if seen == _normalised(TEMPLATES[kind](_REFERENCE) if here is None else here):
         return "current"
     if _unplaced(seen) == TEMPLATES[kind](_REFERENCE):
+        return "earlier"
+    # Main's builds wrote this one before the Stop ran in the background; no release, so no snapshot, holds it.
+    if kind == "Stop" and seen == Hook("Stop", None, "hook stop", _WAITED_STOP_S).group(_REFERENCE):
         return "earlier"
     if any(seen == _normalised(form) for form in template_snapshots.entries(kind)):
         return "earlier"
@@ -273,6 +282,15 @@ def _moved(rel: str, before: str | None, at: Launcher) -> _Edit:
     return _Edit(rel, before, new, [_COMMAND_UPDATED] if new != text else [])
 
 
+def _rewakes(group: object) -> bool:
+    """Whether a handler of the hook group runs in the background."""
+    handlers = cast("dict[str, object]", group).get("hooks") if isinstance(group, dict) else None
+    return isinstance(handlers, list) and any(
+        isinstance(handler, dict) and cast("dict[str, object]", handler).get("asyncRewake") is True
+        for handler in cast("list[object]", handlers)
+    )
+
+
 def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kind: str, label: str) -> None:
     """Bring ``init``'s entry at ``path`` up to date: replaced when it is an earlier template; when someone
     edited it, its launcher moves, a command an earlier template wrote is replaced by the current one, the
@@ -289,6 +307,9 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
             setup.notes.append(Item(f"{edit.rel}: {label} not updated: {exc}"))
     elif state is None:
         replaced = False
+        if kind == "Stop" and not _rewakes(value):
+            # `--rewake` in a hook that is waited for would hold the turn until the check ends.
+            current = replace(next(hook for hook in HOOKS if hook.event == kind), rewake=False).group(at)
         try:
             for inner, command in _stale_commands(kind, value, current):
                 edit.text = json_splice.replace(edit.text, (*path, *inner), command)
