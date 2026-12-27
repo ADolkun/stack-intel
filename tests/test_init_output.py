@@ -223,8 +223,8 @@ def test_the_breakdown_has_one_plain_label_for_each_status() -> None:
         "40 references, 13 checked; the others: 5 could not be checked (reason in --json), "
         "6 mentions not found in this repository (not proven missing), 4 skipped by design (external links, "
         "placeholders, examples, commands for another directory or project), "
-        "3 in history or proposal text (changelogs, superseded ADRs, options an ADR considered), 2 ignored by "
-        "config, 7 names found in the code"
+        "3 in history or proposal text (changelogs, records of past work, superseded ADRs, options an ADR considered), "
+        "2 ignored by config, 7 names found in the code"
     )
     assert doc_check.references_text(result) == "40 references, 13 checked, 5 could not be checked"
     assert doc_check.references_text(replace(result, unchecked={"skipped": 3})) == "40 references, 13 checked"
