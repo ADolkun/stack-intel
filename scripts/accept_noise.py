@@ -1,0 +1,173 @@
+"""Cases on findings that are no fault of the doc, and on fixes that would make a doc worse.
+
+The noise is measured as the reports measured it: under the config of the repository, hand edits included.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from accept_case import Env, case
+from accept_fixtures import mono_converted
+from accept_lib import Broken, Repo, named
+
+VENDORED = "docs/vendor/tallykit/sessions.md"
+RECORD = "docs/plans/2025-09-17-bait-boxes.md"
+MANUAL = "docs/from-word/hive-manual.md"
+NOTES = "docs/meeting-notes.md"
+LINKS = "docs/broken-links.md"
+# A finding every run has to make, so that a quiet line is a checked one and not a check that did not run.
+CONTROL = "docs/canary.md"
+
+
+def app_noise() -> dict[str, str]:
+    return {
+        VENDORED: (
+            "# Sessions\n\nTallyKit counts in a `CloudTallySheet`; offline it takes a `DiskTallySheet`, and both"
+            " report to an `EventRelay`.\n"
+        ),
+        RECORD: (
+            "# Bait boxes\n\nThe roster was to live in `service/honeyhouse/bait_roster.py`, as a"
+            " `SwarmTrapRoster` that keepers sign.\n"
+        ),
+        LINKS: (
+            "# Links\n\n- [label printing](../labels/print_run.py)\n"
+            "- [the colour column](../service/migrations/0027_hive_colour.py)\n"
+        ),
+        "service/honeyhouse/tally.py": "class TallySheet:\n    pass\n",
+        "service/migrations/0028_hive_colour.py": "def paint_lids():\n    return 'amber'\n",
+    }
+
+
+def fresh(env: Env, name: str) -> tuple[Repo, list[dict[str, Any]]]:
+    planted: dict[str, dict[str, str]] = {"app": app_noise(), "mono": mono_converted(), "agents": {}}
+    extra = planted[name] | {CONTROL: "# Canary\n\n[a page nobody wrote](no-such-canary.md)\n"}
+
+    def make() -> tuple[Repo, list[dict[str, Any]]]:
+        repo = env.repo(name, extra)
+        findings = repo.findings()
+        if not any(f["file"] == CONTROL for f in findings):
+            raise Broken(f"the config of {name} does not check {CONTROL}")
+        return repo, findings
+
+    return env.once(f"findings {name}", make)
+
+
+def on_line(env: Env, name: str, path: str, holds: str) -> list[dict[str, Any]]:
+    repo, findings = fresh(env, name)
+    line = repo.line(path, holds)
+    return [f for f in findings if f["file"] == path and f["line"] == line]
+
+
+def quiet(env: Env, name: str, path: str, holds: str) -> str | None:
+    """None when no finding names the line."""
+    wrong = on_line(env, name, path, holds)
+    return f"fails: {named(wrong)}" if wrong else None
+
+
+@case("N1", "Another product's manual, copied into the docs, fails on its own class names", "it passes", "#574")
+def vendored(env: Env) -> str | None:
+    return quiet(env, "app", VENDORED, "CloudTallySheet")
+
+
+@case("N2", "A dated plan fails for code it only planned", "a record of past work is held to its links alone")
+def records(env: Env) -> str | None:
+    return quiet(env, "app", RECORD, "SwarmTrapRoster")
+
+
+@case("N3", "Anchors a Word converter left behind count as broken", "no finding for a _Toc bookmark", "#573")
+def bookmarks(env: Env) -> str | None:
+    return quiet(env, "mono", MANUAL, "#_Toc55820341")
+
+
+@case("N4", "A vendor's status codes are reported as symbols that do not exist", "their names pass", "#574")
+def vendor_names(env: Env) -> str | None:
+    return quiet(env, "mono", "docs/scale-vendor.md", "TareNotEstablished")
+
+
+@case("N5", "A route only the second app serves is called unmounted", "the mention passes")
+def second_app_route(env: Env) -> str | None:
+    return quiet(env, "mono", NOTES, "`POST /queries`")
+
+
+@case("N6", "Two abbreviations with a slash between them are read as the root route", "prose is not read as a route")
+def prose_slash(env: Env) -> str | None:
+    return quiet(env, "mono", NOTES, "Stands marked WS / NE")
+
+
+@case("N7", "A slash-separated table cell ending in WS is checked as a websocket route", "the cell passes", "#698")
+def table_slash(env: Env) -> str | None:
+    return quiet(env, "mono", NOTES, "CAP&WS")
+
+
+@case(
+    "N8",
+    "A sentence saying an endpoint is not there yet fails for that endpoint being missing",
+    "the sentence passes",
+    "#698",
+)
+def says_not_there(env: Env) -> str | None:
+    return quiet(env, "mono", NOTES, "there is no such endpoint yet")
+
+
+@case(
+    "N9",
+    "A dropped proposal is reported as using the wrong method, and the fix would rewrite history",
+    "the sentence passes",
+    "#698",
+)
+def never_built(env: Env) -> str | None:
+    return quiet(env, "mono", NOTES, "nobody ever built it")
+
+
+@case("N10", "`POST`/`PATCH` before one path fails for whichever is not served", "the shorthand passes", "#698")
+def shorthand(env: Env) -> str | None:
+    return quiet(env, "mono", NOTES, "`POST`/`PATCH /stock/jars`")
+
+
+@case("N11", "Keys that macOS defines for a launchd job are reported as missing code", "the keys pass", "#574")
+def plist_keys(env: Env) -> str | None:
+    return quiet(env, "agents", ".claude/swarm-alerts/job-file.md", "ThrottleInterval")
+
+
+@case("N12", "A flag file that is there only while alerts are muted counts as a dead path", "the path passes")
+def runtime_marker(env: Env) -> str | None:
+    return quiet(env, "agents", ".claude/swarm-alerts/README.md", "SNOOZE")
+
+
+@case("N13", "Notes an agent remembered about another project are checked against this one", "the note passes")
+def memory_note(env: Env) -> str | None:
+    return quiet(env, "agents", ".claude/memory/orchard-bot.md", "prune_schedule")
+
+
+def fix_of(env: Env, holds: str) -> str | None:
+    """The fix of the finding on the broken link's line; None when the link is not reported."""
+    found = on_line(env, "app", LINKS, holds)
+    return str(found[0]["fix"]) if found else None
+
+
+@case("N14", "The fix offers to restore a file that was never there", "the link is reported, with no offer to restore")
+def restore_never_existed(env: Env) -> str | None:
+    fix = fix_of(env, "../labels/print_run.py")
+    if fix is None:
+        return "the broken link is not reported"
+    return f"fix: {fix}" if "restore" in fix else None
+
+
+@case(
+    "N15",
+    "A mistyped migration number is answered with restoring it, though its neighbour is on disk",
+    "the link is reported, and the fix points at the file that is there",
+)
+def next_number(env: Env) -> str | None:
+    fix = fix_of(env, "0027_hive_colour.py")
+    if fix is None:
+        return "the broken link is not reported"
+    return None if "0028_hive_colour" in fix else f"fix: {fix}"
+
+
+@case("N16", "A name from someone else's library is answered with a guess at one of ours", "no `did you mean` for it")
+def did_you_mean(env: Env) -> str | None:
+    fixes = [str(f["fix"]) for f in on_line(env, "app", VENDORED, "CloudTallySheet")]
+    wrong = [fix for fix in fixes if "did you mean" in fix]
+    return f"fix: {wrong[0]}" if wrong else None
