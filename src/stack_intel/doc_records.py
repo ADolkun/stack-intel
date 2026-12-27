@@ -13,7 +13,7 @@ from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES
 from stack_intel.doc_rules import is_instruction_file
 
 RECORD = "a record of past work"
-_RECORD_DIRS = frozenset({"archive", "archived", "plan", "plans"})
+_RECORD_DIRS = frozenset({"archive", "archived", "completed", "daily-logs", "plan", "plans"})
 _DATED_NAME = re.compile(r"(19|20)\d\d-(0[1-9]|1[0-2])-[0-3]\d")
 # Read by one tool each, so no instruction file of the built-in rules.
 _OTHER_AGENT_NAMES = frozenset({"gemini.md", "claude.local.md"})
