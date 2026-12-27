@@ -1307,11 +1307,14 @@ def removed_definitions(
     cache_dir: Path | None = None,
     budget: Budget | None = None,
     capped: bool = False,
+    searched: set[str] | None = None,
 ) -> dict[str, Change]:
     r"""The latest commit that removed a definition of each name (a ``def``,
     ``class``, ``function``, ``const``… line, or a constant assigned at the
     start of a line) without defining it again in the same commit. A name no
     commit removed is absent; so is every name the budget or git cut short.
+    ``searched`` is filled with the names whose history was read to its end,
+    which tells the two apart.
 
     All names go through one ``git log`` pass, because a scan of the whole
     history costs seconds. ``-E`` with an explicit boundary class is the form
@@ -1340,10 +1343,13 @@ def removed_definitions(
     descends: dict[str, bool] = {}
     searched_from: dict[str | None, list[str]] = {}
     answers: dict[str, Change | None] = {}
+    read_whole: set[str] = set()
     for name in wanted:
         entry = cached.get(name)
         if entry is not None and entry.sha == head and (capped or not entry.capped):
             answers[name] = entry.change
+            if not entry.partial:
+                read_whole.add(name)
             continue
         if entry is not None and not entry.partial:
             if entry.sha not in descends:
@@ -1367,6 +1373,7 @@ def removed_definitions(
                 if name not in defined:
                     answers[name] = None
                     updated[name] = _Cached(head, None)
+                    read_whole.add(name)
             roots = [name for name in roots if name in defined]
     if roots:
         searched_from[None] = roots
@@ -1374,6 +1381,8 @@ def removed_definitions(
         found, complete = _scan(repo_root, group, since, head, pathspecs, budget, every if since is None else None)
         if since is None and complete and every is not None and defined_file is not None:
             _save_defined(defined_file, head, every)
+        if complete:
+            read_whole.update(group)
         for name in group:
             kept = cached[name] if since is not None else None
             change, walked = _latest(found.get(name), kept)
@@ -1385,6 +1394,8 @@ def removed_definitions(
                 updated[name] = _Cached(head, change, partial=True, capped=capped, walked=walked)
     if updated != cached:
         _save_cache(cache_file, updated)
+    if searched is not None:
+        searched.update(read_whole)
     return {name: change for name, change in answers.items() if change is not None}
 
 
@@ -1447,6 +1458,7 @@ class HistoryReader:
         self.budget = budget if budget is not None else Budget(10.0)
         self._full: bool | None = None
         self._removed: dict[str, Change] = {}
+        self._never_removed: set[str] = set()
         self._renames: Renames | None = None
         self._lookups: Budget | None = None
         self._short: dict[str, str] = {}
@@ -1579,24 +1591,41 @@ class HistoryReader:
             remaining = budget.remaining()
             budget = Budget(seconds if remaining is None else min(seconds, remaining))
         pending = set(names)
+        cut_short: set[str] = set()
         for index, pathspecs in enumerate(groups if self.full else ()):
+            searched: set[str] = set()
             found = removed_definitions(
-                self.repo_root, pending, pathspecs, cache_dir=self.cache_dir, budget=budget, capped=seconds is not None
+                self.repo_root,
+                pending,
+                pathspecs,
+                cache_dir=self.cache_dir,
+                budget=budget,
+                capped=seconds is not None,
+                searched=searched,
             )
             self._removed.update(found)
+            cut_short |= pending - searched
             pending -= found.keys()
             if not pending:
-                return
+                break
             if budget.expired:
+                if index + 1 < len(groups):
+                    cut_short |= pending
                 # A capped search gets one try per HEAD: without the marks the groups it did not reach
                 # would each cost a capped pass in the runs after it.
                 if seconds is not None:
                     for rest in groups[index:]:
                         _mark_capped(self.repo_root, pending, rest, cache_dir=self.cache_dir)
-                return
+                break
+        if self.full:
+            self._never_removed |= pending - cut_short
 
     def removed(self, name: str) -> Change | None:
         return self._removed.get(name)
+
+    def never_removed(self, name: str) -> bool:
+        """Whether a ``find_removed`` read every group to its end for ``name`` and found no removal."""
+        return name in self._never_removed and name not in self._removed
 
 
 ScopeKind = Literal["base", "staged", "unstaged"]

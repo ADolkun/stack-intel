@@ -30,6 +30,8 @@ MAKEFILE = ".PHONY: lint format\nlint:\n\techo lint\nformat:\n\techo format\n"
 class FakeHistory:
     """The git reader a report asks, answering from fixed tables and recording what it was asked."""
 
+    full = True
+
     def __init__(self, renames: dict[str, Rename] | None = None, removals: dict[str, Change] | None = None) -> None:
         self.renames = renames or {}
         self.removals = removals or {}
@@ -51,6 +53,9 @@ class FakeHistory:
 
     def removed(self, name: str) -> Change | None:
         return self.removals.get(name)
+
+    def never_removed(self, name: str) -> bool:
+        return name not in self.removals
 
 
 @pytest.fixture
@@ -457,7 +462,7 @@ def test_an_orphan_is_fixed_by_linking_it(tmp_path: Path) -> None:
 
 def test_every_broken_status_has_a_fix_row() -> None:
     unused: Any = None
-    builder = FixBuilder(unused, unused, unused, unused, unused, unused)
+    builder = FixBuilder(unused, unused, unused, unused, unused, unused, unused, unused)
     assert {status for _, status in builder.rows} >= BROKEN_STATUSES
 
 

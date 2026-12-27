@@ -1822,7 +1822,16 @@ class _Run:
             config_findings = self._apply_ignores(drafts)
         with timings.span("fixes"):
             history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
-            fixes = FixBuilder(self.ctx, routes, self.commands, self.facts, self.strict_words, history)
+            fixes = FixBuilder(
+                self.ctx,
+                self.paths,
+                routes,
+                self.commands,
+                self.facts,
+                self.strict_words,
+                self.modules,
+                history,
+            )
             fixes.apply(every, hints=hints, history_for=history_for)
 
         docs: dict[str, DocEntry] = {}

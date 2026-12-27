@@ -19,13 +19,14 @@ from typing import Protocol
 from urllib.parse import quote, unquote
 
 from stack_intel import git_history, timings
-from stack_intel.code_words import CodeWords
+from stack_intel.code_words import CodeWords, ModuleBindings
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
 from stack_intel.doc_resolvers import (
     NO_DEFINITION,
     CommandResolver,
     Draft,
+    PathResolver,
     ResolutionContext,
     RouteResolver,
     through_directory_link,
@@ -73,6 +74,9 @@ _REMOVE_OR_IGNORE = "remove the mention, or ignore it with a reason in [[docs.ig
 class History(Protocol):
     """What a fix asks git (``git_history.HistoryReader``)."""
 
+    @property
+    def full(self) -> bool: ...
+
     def renamed_path(self, path: str) -> Rename | None: ...
 
     def renamed_paths(self, paths: Iterable[str]) -> None: ...
@@ -83,9 +87,12 @@ class History(Protocol):
 
     def removed(self, name: str) -> Change | None: ...
 
+    def never_removed(self, name: str) -> bool: ...
+
 
 FactsReader = Callable[[str], "DocFacts | None"]
 WordsReader = Callable[[], CodeWords]
+ModulesReader = Callable[[], ModuleBindings]
 
 
 def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list[str]:
@@ -161,25 +168,35 @@ class Typos:
 
 class FixBuilder:
     """Sets ``Draft.fix`` on the failing drafts of one report, and a removal
-    hint on the names that pass (``apply``). ``routes`` and ``commands`` are
-    the report's own resolvers, so a fix reads the sets the verdict was
-    reached with.
+    hint on the names that pass (``apply``). ``paths``, ``routes`` and
+    ``commands`` are the report's own resolvers, so a fix reads the sets the
+    verdict was reached with.
+
+    Where no place a fix looks in knows a path, symbol or route, it also
+    clears ``Draft.evidence``: no rename, removal or similar name was found.
+    That is no proof that there was none, so the mark may order or sum up
+    findings, never pass one. It stays set where history was not searched for
+    the draft or not read whole.
     """
 
     def __init__(
         self,
         ctx: ResolutionContext,
+        paths: PathResolver,
         routes: RouteResolver,
         commands: CommandResolver,
         facts: FactsReader,
         words: WordsReader,
+        modules: ModulesReader,
         history: History,
     ) -> None:
         self.ctx = ctx
+        self.paths = paths
         self.routes = routes
         self.commands = commands
         self.facts = facts
         self.words = words
+        self.modules = modules
         self.history = history
         self._moved: dict[str, Rename | None] = {}
         self._renames_asked: set[str] = set()
@@ -253,6 +270,10 @@ class FixBuilder:
     def _traced(self, draft: Draft) -> bool:
         return self._history_for is None or self._history_for(draft)
 
+    def _no_sign(self, draft: Draft) -> None:
+        if self._traced(draft) and self.history.full:
+            draft.evidence = False
+
     def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> Typos:
         """The typo pool of ``kind``, built on first use."""
         if kind not in self._pools:
@@ -313,6 +334,8 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
+        if draft.kind == "path" and not same and self.paths.unheard_of(draft):
+            self._no_sign(draft)
         if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
             also = ", ".join(elsewhere)
             return f"remove the mention, or restore {self._under_alias(draft, path)} (the check also tried {also})"
@@ -451,6 +474,8 @@ class FixBuilder:
             return f"live {noun}: {', '.join(found[:_SHOWN_ROUTES])}"
         if catching := self.routes.catching(path):
             return f"only the catch-all {catching[0].display} takes it"
+        if self.routes.foreign_root(path):
+            self._no_sign(draft)
         return "remove the mention, or add the route"
 
     def _method_differs(self, draft: Draft) -> str:
@@ -527,7 +552,20 @@ class FixBuilder:
         # A name the code spells somewhere is not misspelled: its owner or its kind is what differs.
         if names and name not in self.ctx.by_name and name not in self.words().words:
             return f"did you mean {' or '.join(names)}?"
+        # The name, defined under another owner or spelled by code, may be a definition that moved.
+        if (
+            name not in self.ctx.by_name
+            and name not in self.words().words
+            and not self._owner_known(draft)
+            and self.history.never_removed(name)
+        ):
+            self._no_sign(draft)
         return _REMOVE_OR_IGNORE
+
+    def _owner_known(self, draft: Draft) -> bool:
+        """Whether the class or module a dotted name puts its last part in is one of this repository."""
+        owners = tuple((draft.target or draft.text).split(".")[:-1])
+        return bool(owners) and (owners[-1] in self.ctx.by_name or bool(self.modules().get(owners)))
 
     @staticmethod
     def _wrong_file(draft: Draft) -> str:
