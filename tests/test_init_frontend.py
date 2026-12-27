@@ -3685,7 +3685,11 @@ def test_a_refused_method_is_shown_as_toml_beside_a_proven_one(with_toolchain: P
     changed = {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/base.ts": BASE_CLIENT})}
     row = clients(committed_repo(with_toolchain / "changed", changed))
     assert row.finding == Proven((ITEMS_CLIENT_SPEC,)), row.lines
-    assert unread_clients(row) == (UnreadClient("BaseClient.response", "web/src/base.ts"),)
+    # The method's own request is a `fetch` the scan cannot read, and no written client covers it.
+    assert unread_clients(row) == (
+        UnreadClient("fetch", "web/src/base.ts"),
+        UnreadClient("BaseClient.response", "web/src/base.ts"),
+    )
     [named] = [line for line in row.lines if line.startswith("Found BaseClient.response in web/src/base.ts:7, ")]
     assert "builds its URL from `this.base`" in named
     assert not named.endswith("hand-written entry can name it")
