@@ -396,7 +396,7 @@ The tool itself requires Python 3.14 or newer, so this refusal applies when the 
 
 The caches above live in one process. What a file's parse produced is also kept between processes, so the command line, the hooks and a newly started server do not parse an unchanged file again. It is one SQLite file, `facts-v3.sqlite`, in the cache directory (`~/.cache/stack-intel`, or `STACK_INTEL_CACHE_DIR`), and every checkout and worktree of the user shares it. It is never in the repository being analyzed: when the cache directory resolves to a place inside that repository, the store is off for the run, because its files would be the repository's own untracked files. The same rule holds for every writer under the cache directory: the git history answers of the docs check are not kept, the hooks keep their session state in the default `~/.cache/stack-intel` instead (and do nothing when that is inside the repository too), and neither the automatic TypeScript install nor the TypeScript already in it is used (`cache_dir_inside_repository`). The default `~/.cache/stack-intel` counts too when `~` is itself a git repository. A store file that is a symlink is not opened either. `status` gives the reason for the store in both cases (`cache.fact_store.reason`).
 
-A row is the result of one reader on one file's bytes. Its key is:
+A row is the result of one reader on one file's bytes, except the rows of words by group of files, described below the table. Its key is:
 
 - the reader's name, with everything else its result depends on: the Markdown parser's version for doc facts; for TypeScript facts the runtime's kind and version, the TypeScript version, the stamps of the compiler file and of the runtime binary (so a patched or reinstalled one of the same version starts from nothing), a digest of the helper scripts, the snippet and signature lengths, the configured tags, and the part of the file's name the helper reads: its extension, or everything from `.d.` on for a declaration file (`a.d.ts` is read as declarations, where a function without a body is a definition, so `mod.ts` and `mod.d.ts` never share a row). Python and other files have separate word readers, so the same bytes under `.py` and under `.ts` are two rows;
 - a digest of every module of the installed stack-intel package and of its version, so any release or local edit starts from nothing;
@@ -408,7 +408,7 @@ No absolute path is in the key or in the value: the same bytes at two paths, in 
 | Kept | Reader |
 | --- | --- |
 | Identifier words of every tracked file | Python tokens and `ast`, or the text scan |
-| Those words again by group of files, for files that are not Python, Rust or Go, under the group's file stamps: a docs check of a large repository then reads none of the files that are as they were | the same |
+| Those words again by group of files, for files that are not Python, Rust or Go, with the group's file stamps: a docs check of a large repository then reads none of the files of a group whose stamps are as they were. A group has one row in each checkout, keyed by a digest of the checkout's path and the group's number, so a change replaces the row | the same |
 | Python definitions and imports of each file | `ast` |
 | Each doc's Markdown facts | markdown-it-py |
 | JSX elements and declarations of each frontend file | the TypeScript helper's `facts` mode, only with the pinned TypeScript of the cache install |

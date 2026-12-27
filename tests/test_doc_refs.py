@@ -5,8 +5,11 @@ orphans and the per-file caches, over fixture repositories in tmp dirs.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import posixpath
+import shutil
+import sqlite3
 import subprocess
 import textwrap
 import time
@@ -4252,9 +4255,13 @@ class _Cut(BaseException):
 class _Grouped:
     """A repository whose words are read through a fact store, with the code files each report read."""
 
-    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **more: str) -> None:
         files = {**BASE_FILES, "src/Widget.cs": "class GrommetSpinner {}", "src/other.ts": "const flangeCount = 1;"}
-        self.repo = make_repo(tmp_path / "repo", {**files, "docs/a.md": "`GrommetSpinner` `flangeCount`\n"})
+        files["docs/a.md"] = "`GrommetSpinner` `flangeCount`\n"
+        self.repo = make_repo(
+            tmp_path / "repo", {**files, **{name.replace("__", "/"): text for name, text in more.items()}}
+        )
+        self.config = doc_config()
         self.store = fact_store.FactStore(tmp_path / "facts.sqlite")
         self.read: list[str] = []
         self.failing: set[str] = set()
@@ -4276,11 +4283,15 @@ class _Grouped:
 
         monkeypatch.setattr(doc_refs, "read_bytes_with_digest", read)
 
-    def statuses(self, clock: Callable[[], int] = lambda: 2**62) -> list[str]:
+    def index(self, clock: Callable[[], int] = lambda: 2**62) -> DocIndex:
+        return DocIndex(self.repo.repo_root, clock=clock, store=self.store)
+
+    def report(self, clock: Callable[[], int] = lambda: 2**62) -> doc_refs.DocReport:
         self.read.clear()
-        index = DocIndex(self.repo.repo_root, clock=clock, store=self.store)
-        report = index.report(self.repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
-        return [r.status for r in refs(report, "docs/a.md", kind="symbol")]
+        return self.index(clock).report(self.repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=self.config)
+
+    def statuses(self, clock: Callable[[], int] = lambda: 2**62) -> list[str]:
+        return [r.status for r in refs(self.report(clock), "docs/a.md", kind="symbol")]
 
 
 def test_unchanged_files_are_not_read_for_their_words_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4307,6 +4318,59 @@ def test_a_report_cut_while_reading_keeps_the_groups_it_had_read(
 
     index = DocIndex(grouped.repo.repo_root, clock=lambda: 2**62, store=grouped.store)
     assert "src/Widget.cs" in index.word_groups(["src/Widget.cs"]).covered
+
+
+def test_a_checked_doc_that_is_also_a_code_file_is_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch, **{"docs__openapi.yaml": "name: flangeCount\n"})
+    grouped.config = doc_config({"scope": ["docs/**"]})
+
+    assert grouped.statuses() == ["ok", "ok"]
+
+
+@pytest.mark.os_dependent
+def test_words_read_from_another_file_than_the_one_stamped_are_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+    root, rel = grouped.repo.repo_root, "src/Widget.cs"
+    index = grouped.index()
+    groups = index.word_groups([rel])
+    (root / "src").rename(root / "aside")
+    (root / "src").mkdir()
+    (root / rel).write_text("class Elsewhere {}", encoding="utf-8")
+    index.keep_words(groups.unkept, {rel: index.code_words(rel, [])})
+    shutil.rmtree(root / "src")
+    (root / "aside").rename(root / "src")
+
+    assert rel not in grouped.index().word_groups([rel]).covered
+
+
+def test_a_kept_file_that_cannot_be_read_for_a_member_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch, **{"src__GrommetSpinner.cs": "class GrommetSpinner {}"})
+    (grouped.repo.repo_root / "docs/a.md").write_text("`GrommetSpinner.SprocketCount`\n", encoding="utf-8")
+    grouped.report()
+    grouped.failing.add("src/GrommetSpinner.cs")
+
+    assert "read_failed" in {problem.kind for problem in grouped.report().diagnostics}
+
+
+def test_a_group_has_one_row_however_often_it_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = _Grouped(tmp_path, monkeypatch)
+
+    def rows() -> int:
+        with contextlib.closing(sqlite3.connect(tmp_path / "facts.sqlite")) as db:
+            found = db.execute("SELECT count(*) FROM facts WHERE extractor = ?", (doc_refs.GROUP_WORDS.extractor,))
+            return found.fetchone()[0]
+
+    grouped.report()
+    first = rows()
+    for name in ("Renamed", "RenamedAgain"):
+        (grouped.repo.repo_root / "src/Widget.cs").write_text(f"class {name} {{}}", encoding="utf-8")
+        grouped.report()
+
+    assert rows() == first
 
 
 @pytest.mark.os_dependent
