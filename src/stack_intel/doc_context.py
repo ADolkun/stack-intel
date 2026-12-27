@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable, Collection, Iterable
 from typing import NamedTuple
 
-from stack_intel.doc_rules import ROUTE_METHODS, is_shell_fence
+from stack_intel.doc_rules import ROUTE_METHODS, is_shell_fence, method_route_mentions
 from stack_intel.git_history import repository_slug
 
 _LOCAL_NAMES = frozenset({"localhost"})
@@ -329,10 +329,26 @@ _ROUTE_GONE_RE = re.compile(
 _ROUTE_END_RE = re.compile(rf"^{_ROUTE_NOUN}{_CLAUSE_END}", re.IGNORECASE)
 
 
+# Said of the one route a sentence names, wherever in it: there is none, or it was not built.
+_NOT_BUILT_RE = re.compile(
+    r"\bno\s+such\s+(?:route|endpoint)\b"
+    r"|\b(?:but|is|was|are|were|been)\s+(?:never|not)\s+(?:yet\s+)?(?:been\s+)?(?:implemented|built|added)\b",
+    re.IGNORECASE,
+)
+
+
 def route_gone_cue(sentence: str, written: str) -> bool:
     """The sentence says, each time it writes the route ``written`` (with its backticks in a code span),
-    that it is gone or not there.
+    that it is gone or not there; or it names that one route and says there is no such thing.
     """
+    prose = _CODE_SPAN_RE.sub(" ", sentence)
+    if (
+        written in sentence
+        and len(method_route_mentions(sentence, code=True)) == 1
+        and _NOT_BUILT_RE.search(prose)
+        and not _CONDITION_RE.search(prose)
+    ):
+        return True
     said = []
     for match in re.finditer(rf"{re.escape(written)}(?![\w/{{-])", sentence):
         before, rest = sentence[: match.start()], sentence[match.end() :]

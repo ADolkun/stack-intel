@@ -2439,6 +2439,11 @@ class RouteResolver:
         One that still fails with them keeps its verdict.
         """
         draft = self._of_any_app(doc, mention, line, context, bare=bare, external_host=external_host)
+        for method in mention.also if draft.status == "method_differs" else ():
+            shared = replace(mention, method=method, also=())
+            other = self._of_any_app(doc, shared, line, context, bare=bare, external_host=external_host)
+            if other.status not in BROKEN_STATUSES:
+                return other
         ctx = self.ctx
         if mention.gone and draft.status in BROKEN_STATUSES:
             return draft.set("not_checked", "the sentence says the route is gone", checked=False)

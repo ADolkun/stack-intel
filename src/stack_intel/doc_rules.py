@@ -338,6 +338,9 @@ _R1_CODE_RE = re.compile(_R1_RE.pattern, re.IGNORECASE)
 _NO_PATH_NEXT = r"(?![\w/]|[ \t]+(?:\.\.\.|…)?/(?:\S|\s*\Z))"
 _NEXT_METHOD_RE = re.compile(rf"[ \t]+({_METHOD_ALT}){_NO_PATH_NEXT}")
 _NEXT_ACRONYM_RE = re.compile(rf"[ \t]+[A-Z]{{2,}}{_NO_PATH_NEXT}")
+_METHOD_SLASH_RE = re.compile(rf"`({_METHOD_ALT})`\s*/\s*\Z")
+# Longer than any method in backticks with its slash.
+_METHOD_SLASH = 20
 _ROUTE_TEXT_RE = re.compile(r"(?:([A-Za-z]+)\s+)?(/\S*)")
 _CLOSERS = {")": "(", "]": "[", ">": "<", "}": "{"}
 _SENTENCE_END = ".:!?"
@@ -403,6 +406,8 @@ class RouteMention:
     path: str
     gated: bool = False
     gone: bool = False
+    # The methods written before a slash that share this mention's path (`POST`/`PATCH /items`).
+    also: tuple[str, ...] = ()
 
 
 def _between_names(method: str, text: str, end: int) -> bool:
@@ -425,11 +430,23 @@ def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention
             continue
         word = match.group(1)
         # `GET / POST` and `WS / SS` in prose are two names either side of a slash, not the root route.
-        if not code and match.group(2) == "/" and _between_names(word, text, match.end()):
+        # So is the method glued into a name (`BOLT&WS / 0.04`).
+        glued = match.start() > 0 and text[match.start() - 1] not in " \t(["
+        if not code and match.group(2) == "/" and (glued or _between_names(word, text, match.end())):
             continue
         gated = word not in ROUTE_METHODS and not word.isupper()
         out.append(RouteMention(f"{word} {path}", canonical_method(word), path, gated))
     return out
+
+
+def shared_methods(sentence: str, written: str) -> tuple[str, ...]:
+    """The methods a sentence writes before a slash for the path of the code span ``written``."""
+    at = sentence.find(f"`{written}`")
+    found: list[str] = []
+    while at >= 0 and (before := _METHOD_SLASH_RE.search(sentence, max(0, at - _METHOD_SLASH), at)):
+        found.append(_CANONICAL_METHODS[before[1].upper()])
+        at = before.start()
+    return tuple(found)
 
 
 def bare_route_mention(span: str) -> RouteMention | None:
