@@ -18053,6 +18053,12 @@ _NESTED_METHOD_OPTIONS = {
     "no-request": ('{ url: "/a", request: undefined }', "GET"),
     "a-field-of-the-body": ('{ url: "/a", body: { method: "card" } }', "GET"),
     "a-name": ('{ url: "/a", filename: given }', "GET"),
+    "a-spread-that-holds-one": ('{ url: "/a", ...{ request: POSTED } }', "UNKNOWN"),
+    "a-spread-on-a-condition": ('{ url: "/a", ...(given && { request: { method: "POST" } }) }', "UNKNOWN"),
+    "a-spread-without-one": ('{ url: "/a", ...{ request: { cache: "no-store" } } }', "GET"),
+    "a-spread-inside-a-field": ('{ url: "/a", toast: { ...given, title: "x" } }', "GET"),
+    "a-field-named-method": ('{ url: "/a", payment: { method: "card" } }', "GET"),
+    "an-unread-method-elsewhere": ('{ url: "/a", http: { method: given } }', "UNKNOWN"),
 }
 
 

@@ -83,8 +83,9 @@ const URL_RESHAPERS = new Set(["replace", "replaceAll", "trim", "trimStart", "tr
 const MENTIONS_FETCH = /\bfetch\b/;
 // The options that hold what a request carries, where `method` is a payment's or a delivery's; and those that are the
 // request's own init.
-const DATA_OPTIONS = new Set(["body", "data", "json", "params", "query", "payload", "headers", "variables", "form", "meta", "method"]);
+const DATA_OPTIONS = new Set(["body", "data", "formData", "input", "json", "params", "path", "query", "payload", "headers", "variables", "form", "meta", "method"]);
 const REQUEST_OPTIONS = new Set(["request", "init", "requestInit", "requestOptions", "fetchOptions", "fetchInit"]);
+const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"]);
 // How many writes may be applied while reading what one write of a URL adds to it. A query built in another variable
 // has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
 // many for each.
@@ -5173,9 +5174,21 @@ class RoutesAnalyzer {
 
   // The option that hands an `options` client a method inside it: an object that names one, or a request's options that
   // nobody can read. Null where none does.
-  async optionNamingMethod({ object, env }, spec) {
+  async optionNamingMethod({ object, env }, spec, depth = 0) {
     const ts = this.ts;
     for (const prop of object.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        const spread = depth < this.req.limits.max_eval_depth ? await this.objectLiteralOf(prop.expression, env, 0) : null;
+        if (spread) {
+          const named = await this.optionNamingMethod(spread, spec, depth + 1);
+          if (named !== null) return named;
+        } else {
+          for (const name of REQUEST_OPTIONS) {
+            if (await this.spreadMayDefine(prop.expression, name, env, 0)) return name;
+          }
+        }
+        continue;
+      }
       const value = ts.isPropertyAssignment(prop) ? prop.initializer : ts.isShorthandPropertyAssignment(prop) ? prop.name : null;
       if (!value) continue;
       const name = await this.propertyName(prop, env);
@@ -5183,7 +5196,17 @@ class RoutesAnalyzer {
       const literal = await this.objectLiteralOf(value, env, 0);
       if (literal) {
         const set = await this.propertyValue(literal.object, "method", literal.env);
-        if (set.value !== null || set.ambiguous) return name;
+        if (REQUEST_OPTIONS.has(name)) {
+          if (set.value !== null || set.ambiguous) return name;
+          continue;
+        }
+        // Under any other name only a method written there counts, and a text that is no HTTP method is a field.
+        let written = false;
+        for (const own of literal.object.properties) {
+          if (!ts.isSpreadAssignment(own) && (await this.propertyName(own, literal.env)) === "method") written = true;
+        }
+        const text = set.value && unwrap(ts, set.value);
+        if (written && !(text && ts.isStringLiteralLike(text) && !HTTP_METHODS.has(text.text.toUpperCase()))) return name;
       } else if (REQUEST_OPTIONS.has(name) && !isUndefinedValue(ts, unwrap(ts, value))) return name;
     }
     return null;
