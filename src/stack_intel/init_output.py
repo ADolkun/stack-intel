@@ -411,12 +411,12 @@ def check_lines(
     incomplete = notes[: 1 + len(result.diagnostics)] if not result.complete else []
     limitations = notes[len(incomplete) :]
     lines += _notes_lines(incomplete, scratch)
+    if result.in_records:
+        lines.append(f"  {plural(result.in_records, 'reference')} passed as records of past work")
     if verbose:
         lines += _notes_lines(limitations, scratch)
         if result.default_rule_docs:
             lines.append(f"  {plural(result.default_rule_docs, 'doc')} under default rules")
-        if result.in_records:
-            lines.append(f"  {plural(result.in_records, 'reference')} passed as records of past work")
     return ["", *lines]
 
 

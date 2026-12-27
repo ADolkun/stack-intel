@@ -5376,3 +5376,11 @@ def test_the_check_counts_what_passed_as_a_record(tmp_path: Path) -> None:
         repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config(rules=[])
     )
     assert doc_queries.doc_check(report).in_records == 2
+
+
+def test_a_reference_that_would_not_fail_is_not_counted_as_passed(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo", {**BASE_FILES, "docs/plans/a.md": "`fetch_nothing_rows` `GoneService`\n"})
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config(rules=[])
+    )
+    assert doc_queries.doc_check(report).in_records == 1

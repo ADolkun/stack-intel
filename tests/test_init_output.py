@@ -1372,3 +1372,15 @@ def test_the_docs_check_of_init_says_that_routes_went_unchecked() -> None:
     text = " ".join(line.strip() for line in lines)
     assert "Docs check: no problems, 2 route references not checked (" in text
     assert "opaque_router_call at main.py:9" in text
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_init_says_how_many_references_passed_as_records(verbose: bool) -> None:
+    found = doc_check.Checked(replace(checked().result, in_records=12))
+    lines = init_output.check_lines(found, proposed=True, verbose=verbose)
+    assert "  12 references passed as records of past work" in lines
+
+
+def test_the_summary_says_how_many_references_passed_as_records() -> None:
+    assert "; 12 passed as records of past work" in doc_check.summary(replace(checked().result, in_records=12))
+    assert "records" not in doc_check.summary(checked().result)

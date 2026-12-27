@@ -2305,7 +2305,7 @@ class _Run:
             if draft.kind in _HISTORY_KINDS and (context := history_context(draft.doc, facts, draft.line)) is not None:
                 draft.set("historical", context.reason, checked=False)
             elif not is_adr(draft.doc, facts.adr) and (reason := records.reason(draft.doc)) is not None:
-                draft.recorded = True
+                draft.recorded = draft.status in BROKEN_STATUSES
                 draft.set("historical", reason, checked=False)
 
     def _reader_paths(self, drafts: Sequence[Draft]) -> None:

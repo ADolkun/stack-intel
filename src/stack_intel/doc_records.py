@@ -40,7 +40,8 @@ class Records:
         for rel in self.files:
             lowered = f"/{rel.lower()}"
             if any(mark in lowered for mark in marks) and (
-                rel.endswith(_CODE_SUFFIXES) or PurePosixPath(rel).name.startswith("Dockerfile")
+                rel.endswith(_CODE_SUFFIXES)
+                or (PurePosixPath(rel).name.startswith("Dockerfile") and not rel.endswith(".md"))
             ):
                 found.update(PurePosixPath(rel).parents)
         return frozenset(found)
