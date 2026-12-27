@@ -11,7 +11,7 @@ import subprocess
 import sys
 import textwrap
 from ast import Module
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Never, Unpack
 
@@ -20,6 +20,7 @@ from typing_extensions import TypedDict
 
 from stack_intel import code_paths, problems, py_escapes, py_sources
 from stack_intel.backend_model import Binding, PyModule
+from stack_intel.module_changes import ChangesElsewhere
 from stack_intel.py_sources import ModuleScope, PySources, module_name_for, resolve_relative, static_names
 
 
@@ -1120,6 +1121,78 @@ def test_a_change_made_through_another_modules_import_is_found(tmp_path: Path) -
     assert sources.changed_elsewhere("pkg.guards", "OTHER")
     assert sources.changed_elsewhere("pkg.guards", "SETTING")
     assert not sources.changed_elsewhere("pkg.guards", "UNTOUCHED")
+
+
+def test_the_changes_of_a_module_are_read_from_its_tree_once_however_often_it_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = ["PREFIX", "OTHER", "THIRD", "UNTOUCHED"]
+    sources = load(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/consts.py": "".join(f"{name} = '/x'\n" for name in names),
+            "pkg/a.py": "from pkg import consts\nconsts.PREFIX = '/a'\nsetattr(consts, 'OTHER', '/a')\n",
+            "pkg/b.py": "def f():\n    from pkg import consts\n    consts.THIRD = '/b'\n",
+        },
+    )
+
+    def answers() -> list[tuple[str | None, bool]]:
+        return [(sources.changed_elsewhere("pkg.consts", n), sources.escaped_elsewhere("pkg.consts", n)) for n in names]
+
+    first = answers()
+    changed = "changed in place by another module (pkg/{})"
+    assert [reason for reason, _ in first] == [
+        changed.format("a.py:2"),
+        changed.format("a.py:2"),
+        changed.format("b.py:3"),
+        "handed on by another module (pkg/a.py:2)",
+    ]
+    walked: list[ast.Module] = []
+    walk = ast.walk
+
+    def counted(node: ast.AST) -> Iterator[ast.AST]:
+        if isinstance(node, Module):
+            walked.append(node)
+        return walk(node)
+
+    monkeypatch.setattr(ast, "walk", counted)
+    # A load after which no file changed keeps each module, and what was read from its tree.
+    sources.load()
+
+    assert answers() == first
+    assert walked == []
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("from pkg import consts\n", None),
+        ("from pkg import consts\nlog(consts)\n", "handed on by another module (pkg/m0.py:2)"),
+    ],
+    ids=["read", "handed_on"],
+)
+def test_the_importers_of_a_module_are_not_gone_through_again_for_each_of_its_names(
+    tmp_path: Path, body: str, reason: str | None
+) -> None:
+    """A module that 1,000 modules import has a name in each. Asking about 1,600 of its names costs about
+    what asking about 2 does, which is indexing the files; going through the importers, or through what
+    they do with it, for each name made it many times as much.
+    """
+    import scaling_check
+
+    files = {"pkg/__init__.py": "", "pkg/consts.py": "".join(f"A{i} = '/x'\n" for i in range(1600))}
+    files |= {f"pkg/m{i}.py": body for i in range(1000)}
+    sources = load(tmp_path, files)
+
+    def ask(names: int) -> None:
+        changes = ChangesElsewhere(sources)
+        for i in range(names):
+            assert changes.changed_elsewhere("pkg.consts", f"A{i}") == reason
+
+    ask(2)
+    scaling_check.assert_costs_like(1600, 2, ask, max_ratio=4.0)
 
 
 @pytest.mark.scaling
