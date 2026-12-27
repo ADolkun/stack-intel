@@ -91,10 +91,14 @@ _HOLE = r"(?:\$\{(?:[^{}\n]|\{[^{}\n]*\})*\}|\{(?:[^{}\n]|\{[^{}\n]*\})*\})"
 _PARAM = rf"(?:{_HOLE}|[^/'\"`\s?#{{}}]+)"
 # A path ends at a quote, a query or fragment, whitespace, punctuation, a shell
 # pipe or redirect, or a sentence-ending ".".
-# A hole glued to the last segment is taken for a query or a suffix that may be empty.
-_PATH_END = r"(?:/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)|(?=\$?\{))"
+# A hole glued to the end of a string is taken for a query or a suffix that may be empty.
+_PATH_END = (
+    r"(?:/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)"
+    rf"|(?=(?:{_HOLE})+(?:['\"`?#\s]|\Z)))"
+)
 # A name a string is added to.
-_ADDED_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.]*)[ \t]*\+[ \t]*['\"`]\Z")
+_ADDED_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.]*)\s*\+\s*[fr]?['\"`]\Z")
+_ADDED_TO_RE = re.compile(r"[\w$.]+\s*\+\s*\Z")
 _PREFIX_END = rf"(?:['\"`]|{_HOLE}['\"`])"
 _HOLE_END = rf"{_HOLE}(?=['\"`?#])"
 _URL_FOR_RE = re.compile(r"\burl(?:_path)?_for\(\s*(?:request\s*,\s*)?['\"]([\w.:-]+)['\"]")
@@ -286,7 +290,7 @@ def _inner_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
 def _defines_route(text: str, quote: int) -> bool:
     """Whether the Python string opening at ``quote`` is a route definition's path."""
     before = text[max(0, quote - _LOOKBEHIND) : quote]
-    before = _STRING_PREFIX_RE.sub("", before).rstrip()
+    before = _ADDED_TO_RE.sub("", _STRING_PREFIX_RE.sub("", before)).rstrip()
     if _PREFIX_ARG_RE.search(before):
         return any(_still_open(before, call.end()) for call in _ROUTER_CALL_RE.finditer(before))
     return bool(_DECORATOR_CALL_RE.search(before) or _REGISTER_CALL_RE.search(before))
@@ -438,8 +442,9 @@ def _search_text(
         found = [n for n in dict.fromkeys(candidates) if n.regex.match(text, pos)]
         if not found:
             continue
-        opening = at - 1 if start == _QUOTE else at
-        quote_at = _opening_quote(text, opening, start) if python else -1
+        kind = _QUOTE if added_to else start
+        opening = at - 1 if kind == _QUOTE else at
+        quote_at = _opening_quote(text, opening, kind) if python else -1
         if quote_at >= 0 and _defines_route(text, quote_at):
             continue
         where = joined.original(opening) if joined else opening

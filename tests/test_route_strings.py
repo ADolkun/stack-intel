@@ -497,8 +497,18 @@ def test_a_string_no_route_spells_keeps_naming_what_it_ends_like(
         ("web/a.ts", 'fetch(`${BASE}/authors/export${q ? `?${q}` : ""}`)', "/api/authors/export"),
         ("web/a.ts", "fetch(`/api/authors/export${query}`)", "/api/authors/export"),
         ("api/app/client.py", 'requests.get(f"{base}/authors/export{query}")', "/api/authors/export"),
+        ("web/a.ts", 'const d = prefix +\n  "/books/bulk/delete";', "/api/books/bulk/delete"),
+        ("api/app/client.py", 'requests.get(base + f"/jobs/{id}/run")', "/api/jobs/{id}/run"),
     ],
-    ids=["added-to-a-name", "added-to-a-member", "glued-after-a-tail", "glued-after-a-path", "glued-in-python"],
+    ids=[
+        "added-to-a-name",
+        "added-to-a-member",
+        "glued-after-a-tail",
+        "glued-after-a-path",
+        "glued-in-python",
+        "added-on-the-next-line",
+        "added-f-string",
+    ],
 )
 def test_a_tail_added_to_a_name_or_ending_at_a_glued_hole_names_the_route(
     tmp_path: Path, rel: str, text: str, path: str
@@ -517,6 +527,38 @@ def test_a_glued_or_added_tail_of_another_route_names_only_that_one(tmp_path: Pa
     found = sites(tmp_path, {"web/a.ts": text + "\n"}, ["/api/v1/models/export", "/api/v1/knowledge/{id}/export"])
     assert "/api/v1/models/export" not in found
     assert "/api/v1/knowledge/{id}/export" in found
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '@app.get(API + "/reports/unused")',
+        '@app.get(settings.API_V1_STR + "/reports/unused")',
+        '@router.get(\n    API + "/reports/unused",\n)',
+        'app.add_api_route(PREFIX + "/reports/unused", unused)',
+        'app.include_router(router, prefix=API + "/reports/unused")',
+    ],
+    ids=["a-name", "a-member", "multi-line", "add-api-route", "include-router"],
+)
+def test_a_route_defined_by_adding_to_a_name_does_not_name_itself(tmp_path: Path, line: str) -> None:
+    assert named(tmp_path, {"api/app/main.py": line + "\n"}, "/api/v1/reports/unused") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ('window.open(`/api/chats${folder ? `/${folder}` : ""}/list`)', "/api/chats"),
+        ("fetch(`/api/reports${n}.pdf`)", "/api/reports"),
+        ("fetch(`/api/users/${id}-${v}/raw`)", "/api/users/{id}"),
+    ],
+)
+def test_a_glued_hole_with_more_path_after_it_does_not_end_the_path(tmp_path: Path, text: str, path: str) -> None:
+    assert named(tmp_path, {"web/a.ts": text + "\n"}, path) == []
+
+
+def test_an_added_string_is_one_string_to_the_method_check(tmp_path: Path) -> None:
+    text = 'const prefix = "/api";\nfetch(prefix + "/budgets/" + id, { method: "DELETE" });\n'
+    assert len(named(tmp_path, {"web/a.ts": text}, "/api/budgets/copy-month")) == 1
 
 
 def test_a_python_name_assigned_again_in_a_block_is_not_read(tmp_path: Path) -> None:
