@@ -188,6 +188,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - An ignored file that a `/// <reference>` written with backslashes names, and that appears after the first routes call, is read on the next one.
 - So is a call of a client that hands its URL to a second sender that is spelled out, beside the request the scan reads or in place of it: `XMLHttpRequest`, `navigator.sendBeacon`, a form's `action`, jQuery, a `method` written as text in a function of the program or in an object handed out, or a verb call of `axios`, `ky`, `got`, `superagent`, `ofetch`, `umi-request` or Angular's `HttpClient`. The limitation names the line. Any other use of the URL, such as `queue.push(url)`, leaves the method as before ([#280](https://github.com/ADolkun/stack-intel/issues/280)).
 - `doc-impact` no longer lists a doc as changed for a plain word such as `ruff` that a script in a dot directory defines, or for a bare `main`, which mostly means the branch, unless its line names the file. No check can now fail where it passed ([#597](https://github.com/ADolkun/stack-intel/issues/597)).
+- An `actions/github-script` module under `.github/` that can only ask GitHub is no longer named as a possible caller of the backend, which left every backend-only list unconfirmed (#598).
 
 ## 0.3.0rc11 - 2026-12-25
 
