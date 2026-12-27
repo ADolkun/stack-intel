@@ -552,8 +552,13 @@ class FixBuilder:
         # A name the code spells somewhere is not misspelled: its owner or its kind is what differs.
         if names and name not in self.ctx.by_name and name not in self.words().words:
             return f"did you mean {' or '.join(names)}?"
-        # The name, defined under another owner, is what a definition that moved leaves behind.
-        if name not in self.ctx.by_name and not self._owner_known(draft) and self.history.never_removed(name):
+        # The name, defined under another owner or spelled by code, may be a definition that moved.
+        if (
+            name not in self.ctx.by_name
+            and name not in self.words().words
+            and not self._owner_known(draft)
+            and self.history.never_removed(name)
+        ):
             self._no_sign(draft)
         return _REMOVE_OR_IGNORE
 

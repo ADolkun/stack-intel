@@ -1,5 +1,5 @@
-"""``doc-check`` prints first the findings the repository or its history says something about, and under one
-heading those nothing in either names.
+"""``doc-check`` prints first the findings with a sign of what happened, and under one heading those for which
+no rename, removal or similar name was found.
 """
 
 from __future__ import annotations
@@ -73,6 +73,7 @@ def repo(tmp_path: Path) -> Path:
     _put(root, ".stack-intel/config.toml", CONFIG)
     _put(root, "backend/main.py", MAIN)
     _put(root, "app/money.py", MONEY + "\n\ndef apply_discount():\n    return 1\n")
+    _put(root, "app/rows.py", "from vendor import rows\n\nrows.HeldLedger\n")
     _put(root, "app/retired_rules.py", "LIMIT = 1\n")
     _put(root, "src/pkg/helpers.py", "STEP = 2\n")
     _put(root, "src/pkg/limits.py", "CAP = 3\n")
@@ -127,6 +128,7 @@ EVIDENCE = {
     "a type of an unknown owner": ("`partners.gateway.RemoteLedger`", False),
     "a removed definition": ("`apply_discount()`", True),
     "one letter off": ("`compute_totl()`", True),
+    "a name the code spells": ("`partners.gateway.HeldLedger`", True),
     "a member of a class here": ("`Order.settle_partner()`", True),
     "a type of a module here": ("`app.money.CurrencyTable`", True),
     "a class defined under another module": ("`billing.ledger.InvoiceLine`", True),

@@ -41,8 +41,8 @@ class Reference:
     ``fix``: for a failing reference, the one change that makes it pass, built
     from facts the check proved (``doc_fixes``); None otherwise. ``unread``: for a
     route that is ``not_checked`` because the analysis did not read every route,
-    what it did not read. ``evidence``: False for a failing reference that nothing in
-    the repository or its history names (``doc_fixes``).
+    what it did not read. ``evidence``: False for a failing reference that no rename,
+    removal or similar name was found for (``doc_fixes``).
     """
 
     doc: str
