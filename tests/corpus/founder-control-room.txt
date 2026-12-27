@@ -393,7 +393,7 @@ docs/strategy/FOUNDER_OS_ROADMAP_2026.md:22 path missing supabase/migrations/000
 
 [docs diagnostics: 0]
 
-[docs references: 25]
+[docs references: 27]
 agent files files 418
 agent files findings 14
 agent files references 4909
@@ -406,16 +406,18 @@ link anchor_missing 10
 link missing 3
 link ok 1177
 link skipped 1263
+path historical 1
 path missing 21
 path not_checked 57
 path ok 1107
 path skipped 52
-path unresolved 8
+path unresolved 7
 route not_checked 488
 route skipped 400
 rule_docs []
+symbol historical 2
 symbol missing 6
 symbol not_checked 6
 symbol ok 4640
 symbol skipped 434
-symbol unresolved 1398
+symbol unresolved 1396

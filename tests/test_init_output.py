@@ -7,7 +7,6 @@ from __future__ import annotations
 import builtins
 import re
 import subprocess
-import tomllib
 from dataclasses import replace
 from pathlib import Path
 
@@ -188,22 +187,6 @@ def test_only_the_first_ten_findings_are_shown() -> None:
     assert lines[2:] == [f"  docs/a.md:{n}: broken link {n}" for n in range(1, 11)] + ["  … and 4 more."]
 
 
-@pytest.mark.parametrize(
-    ("unwritten", "where"),
-    [
-        (False, "add at the end of .stack-intel/config.toml:"),
-        (True, "once init has written .stack-intel/config.toml, add at its end:"),
-    ],
-)
-def test_the_first_check_gives_the_records_rule_unwrapped_and_says_where(*, unwritten: bool, where: str) -> None:
-    block = ("[[docs.rules]]", 'paths = ["docs/a long folder name that would wrap/plans/**"]', 'checks = ["links"]')
-    records = ("10 of 14 findings are in records.", "Add at the end of /tmp/x/config.toml:", *block)
-    found = doc_check.Checked(checked(14).result, records=records)
-    lines = init_output.check_lines(found, proposed=True, verbose=False, unwritten=unwritten)
-    assert tomllib.loads("\n".join(lines[-3:]))["docs"]["rules"][0]["checks"] == ["links"]
-    assert " ".join(line.strip() for line in lines[12:-3]).endswith(where)
-
-
 def test_an_incomplete_check_says_so_and_why() -> None:
     lines = init_output.check_lines(checked(2, complete=False), proposed=False, verbose=False)
     assert lines[1] == "Docs check: incomplete, 2 problems so far (3 docs, 2 agent files)"
@@ -240,8 +223,8 @@ def test_the_breakdown_has_one_plain_label_for_each_status() -> None:
         "40 references, 13 checked; the others: 5 could not be checked (reason in --json), "
         "6 mentions not found in this repository (not proven missing), 4 skipped by design (external links, "
         "placeholders, examples, commands for another directory or project), "
-        "3 in history or proposal text (changelogs, superseded ADRs, options an ADR considered), 2 ignored by "
-        "config, 7 names found in the code"
+        "3 in history or proposal text (changelogs, records of past work, superseded ADRs, options an ADR considered), "
+        "2 ignored by config, 7 names found in the code"
     )
     assert doc_check.references_text(result) == "40 references, 13 checked, 5 could not be checked"
     assert doc_check.references_text(replace(result, unchecked={"skipped": 3})) == "40 references, 13 checked"
@@ -1389,3 +1372,15 @@ def test_the_docs_check_of_init_says_that_routes_went_unchecked() -> None:
     text = " ".join(line.strip() for line in lines)
     assert "Docs check: no problems, 2 route references not checked (" in text
     assert "opaque_router_call at main.py:9" in text
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_init_says_how_many_references_passed_as_records(verbose: bool) -> None:
+    found = doc_check.Checked(replace(checked().result, in_records=12))
+    lines = init_output.check_lines(found, proposed=True, verbose=verbose)
+    assert "  12 references passed as records of past work" in lines
+
+
+def test_the_summary_says_how_many_references_passed_as_records() -> None:
+    assert "; 12 passed as records of past work" in doc_check.summary(replace(checked().result, in_records=12))
+    assert "records" not in doc_check.summary(checked().result)
