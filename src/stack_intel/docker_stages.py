@@ -128,6 +128,7 @@ class Image:
         self.env_unread = False  # an ENV or ARG that may set what an install or an import reads
         self.path_unread = False  # one of them may set what is installed, or what a command or an import finds
         self.installs: list[Install | None] = []  # None: a RUN that installs in a way init cannot read
+        self.unread_at: int | None = None  # the line of the first instruction init could not read
         self.adds: list[tuple[list[str], str]] = []  # each local ADD: its sources and destination
         self._rules: dict[str, list[re.Pattern[str] | None]] = {}  # the ignore rules of each build context
         self._unpacks: dict[str, bool] = {}  # whether ADD may unpack each source
@@ -346,8 +347,29 @@ class Image:
         project = next(install.project for install in reversed(stage.installs) if install and install.venv == venv)
         root, why = installed_root(checkout, project or "", self._lands)
         if why is None and (None in stage.installs or stage.env_unread or self.env_unread):
-            return replace(env, why=_UNREAD, unread_root=root)
+            return replace(env, why=self._unread_why(stage), unread=True)
         return replace(env, root=root, why=why)
+
+    def copied(self) -> tuple[str, ...]:
+        """The repository paths, as COPY patterns, that this stage or an earlier one copies in."""
+        joined = (
+            posixpath.normpath(posixpath.join(context, source.lstrip("/")))
+            for stage in (*self.earlier, self)
+            for context in stage.contexts
+            for sources, _, _ in stage.copies
+            for source in sources
+            if "$" not in source
+        )
+        return tuple(dict.fromkeys("" if path == "." else path for path in joined))
+
+    def unread(self) -> tuple[bool, bool, int]:
+        """What of this stage init could not read."""
+        return self.env_unread, self.path_unread, self.installs.count(None)
+
+    def _unread_why(self, stage: Image) -> str:
+        """Why the environment is unread, with the first instruction that made it so."""
+        line = stage.unread_at or self.unread_at
+        return _UNREAD if line is None else f"{_UNREAD} ({self.dockerfile}:{line})"
 
     def _not_installed(self, stage: Image, venv: str) -> str | None:
         names = {str(index) for index in range(len(self.earlier))} | {s.name.lower() for s in self.earlier if s.name}
@@ -358,7 +380,7 @@ class Image:
             return "a stage it uses builds on another stage, whose files init does not follow"
         # Without an install init can read, or with a path it cannot, the other checks have nothing to check.
         if not into or stage.path_unread or self.path_unread:
-            return _UNREAD
+            return self._unread_why(stage)
         if into[-1].editable:
             return f"{venv} holds the project installed editable, from a source the runtime stage does not hold"
         if len({install.project for install in into}) != 1 or into[-1].project is None:
@@ -789,6 +811,7 @@ def dockerfile_stages(
     for number, line in logical_lines(text):
         keyword, _, argument = line.partition(" ")
         keyword, argument = keyword.upper(), argument.strip()
+        read = image.unread()
         if keyword == "FROM":
             yield (), None, image
             if started:
@@ -812,6 +835,8 @@ def dockerfile_stages(
             image.entry = (number, exec_words(argument))
         elif keyword == "CMD":
             image.cmd = (number, exec_words(argument))
+        if image.unread_at is None and keyword != "FROM" and image.unread() != read:
+            image.unread_at = number[0]
     yield (), None, image
 
 

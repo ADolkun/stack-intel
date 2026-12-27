@@ -219,7 +219,8 @@ def test_the_copy_reads_the_repositorys_own_remotes(repo: Path, capsys: pytest.C
     link = "[`GoneWidget`](https://github.com/acme/shop/blob/main/app/money.py)"
     _clean_commit_with_work_beside_it(repo, "docs/widgets.md", f"# Widgets\n\nSee {link}.\n")
     code, out = _check(repo, capsys, "--pushed")
-    assert code == 1
+    # No code ever held the name, so it is listed and passes.
+    assert code == 0
     assert "symbol not found: GoneWidget" in out
 
 
