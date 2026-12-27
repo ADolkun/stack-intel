@@ -1206,6 +1206,7 @@ def test_route_in_fence_line(tmp_path: Path) -> None:
         ("`HEAD /health`", [("HEAD /health", "HEAD", "ok")]),
         ("You get /health in prose, and post /x too.", []),
         ("The WS / SS teams agreed, and WebSocket / REST too.", []),
+        ("| P-100 / P-200 / BOLT&WS / 0.04 / kg |", []),
         ("Both roots: GET / POST /", [("GET /", "GET", "missing"), ("POST /", "POST", "missing")]),
         ("Routes: GET / POST /items", [("GET /", "GET", "missing"), ("POST /items", "POST", "missing")]),
         ("**WS /** **GET /health**", [("GET /health", "GET", "ok"), ("WS /", "WS", "missing")]),
@@ -1215,6 +1216,7 @@ def test_route_in_fence_line(tmp_path: Path) -> None:
         ("Public (GET /) Need no login.", [("GET /", "GET", "missing")]),
         ("GET /: Returns the page.", [("GET /", "GET", "missing")]),
         ("Send GET / HTTP/1.1 to it.", [("GET /", "GET", "missing")]),
+        ('Then "GET /" returns it.', [("GET /", "GET", "missing")]),
         ("### GET / Home page", [("GET /", "GET", "missing")]),
         ("- GET / API index", [("GET /", "GET", "missing")]),
         ("`GET / POST`", [("GET /", "GET", "missing")]),
@@ -5224,11 +5226,36 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
         ("`POST /api/members` is not available in v1.", 0),
         ("`POST /api/members` does not exist in v1 clients.", 0),
         ("`POST /api/members` was removed in v2 clients only.", 0),
+        ("A planned approval route, `POST /api/members`, is next (no such route exists today).", 1),
+        ("`POST /api/members` was proposed but never implemented.", 1),
+        ("`POST /api/members` is not yet implemented.", 1),
+        ("`POST /api/members` returns 501 Not Implemented.", 0),
+        ("`POST /api/members` (not yet implemented).", 1),
+        ("We floated `POST /api/members` for bulk adds, and nobody ever built it.", 1),
+        ("It would go through `POST /api/members`; there is no such endpoint yet.", 1),
+        ("`POST /api/members` feeds the report, and nobody ever built it a page.", 0),
+        ("`POST /api/members` accepts a `dry_run` flag, but it is not implemented.", 0),
+        ("`POST /api/members` has a bulk mode in the spec, but it was never implemented.", 0),
+        ("The settings page was meant to call `POST /api/members`, but it was never built.", 0),
+        ("An admin page for `POST /api/members` was planned, but nobody built it.", 0),
+        ("`POST /api/members` should send an invite email, but nobody ever implemented it.", 0),
+        ("Rate limiting on `POST /api/members` was planned; it has not been built.", 0),
+        ("`POST /api/members` has not yet been built.", 1),
+        ("The `POST /api/members` endpoint isn't implemented yet.", 1),
+        ("`POST /api/members` returns 409 and the member is not added.", 0),
+        ("`POST /api/members` sends email invites, which are not implemented.", 0),
+        ("Rate limiting on `POST /api/members` is not yet implemented.", 0),
+        ("`POST /api/members` answers 404 (no such route) for unknown tenants.", 0),
+        ("`POST /api/members` is not added to the sidebar.", 0),
+        ("No such route exists for `POST /api/members` or `/api/other`.", 0),
+        ("If `POST /api/members` is not implemented, the client skips it.", 0),
+        ("`GET /api/a` is live, but there is no such route as `POST /api/members`.", 0),
+        ("`POST /api/members` was never documented.", 0),
     ],
 )
 def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, markdown: str, gone: int) -> None:
     found = [r for r in build(tmp_path, {"docs/a.md": f"{markdown}\n"}).references() if r.kind == "route"]
-    assert {r.status for r in found} <= {"missing", "method_differs", "not_checked"}, found
+    assert {r.status for r in found} <= {"missing", "method_differs", "not_checked", "skipped"}, found
     assert sum(r.detail == "the sentence says the route is gone" for r in found) == gone, found
 
 
@@ -5812,3 +5839,18 @@ def test_a_wrong_path_is_no_pattern_for_a_real_folder_or_a_test_id(tmp_path: Pat
 def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, path: str) -> None:
     report = build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n", "docs/prd/b.md": "#\n"})
     assert one(report, "path").status == "missing"
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        ("`POST`/`PATCH /appointments/{id}/checkout` take a body.", "not_checked"),
+        ("`PATCH`/`POST /appointments/{id}/checkout` take a body.", "not_checked"),
+        ("`POST`/`POST /appointments/{id}/checkout` take a body.", "ok"),
+        ("`PATCH`/`PUT /appointments/{id}/checkout` take a body.", "method_differs"),
+        ("`POST` and `PATCH /appointments/{id}/checkout` differ.", "method_differs"),
+    ],
+)
+def test_a_method_written_before_a_slash_shares_the_path(tmp_path: Path, markdown: str, status: str) -> None:
+    found = [r for r in build(tmp_path, {"docs/a.md": f"{markdown}\n"}).references() if r.kind == "route"]
+    assert [r.status for r in found] == [status], found
