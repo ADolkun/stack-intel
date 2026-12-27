@@ -160,7 +160,7 @@ What the symbol check reads of each language:
 | TypeScript and JavaScript | The helper, where Node.js or Bun and TypeScript are installed | Every identifier-shaped word |
 | C and C++ (`.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx`, `.inl`) | None | Identifiers and string and char literals (`#include "scandir.h"` names `scandir`), not comments (one that never closes runs to the end of the file, as a compiler reads it); code under `#if 0` counts |
 | Rust (`.rs`) and Go (`.go`) | A lexer: Rust `fn`, `struct`, `enum` and its variants, `union`, `trait`, `type`, `const`, `static`, `mod` and `macro_rules!`, with the `fn`, `const` and `type` of an `impl` or `trait` under its type; Go `func` and methods under their receiver's type, `type` (grouped too) with struct fields and interface methods, `var` and `const` | Identifiers and string, char and raw literals, not comments; a Rust path also counts as a dotted name |
-| Other code files (`.sql`, `.yml`, `.toml`, `.json`, `.sh`, `.proto`, `.css`, …) | None | Every identifier-shaped word |
+| Other code files (`.sql`, `.tf`, `.kql`, `.prisma`, `.yml`, `.toml`, `.json`, `.sh`, `.proto`, `.css`, …) | None | Every identifier-shaped word |
 
 A Rust or Go file the lexer cannot read (an unterminated comment or string) gives every word of its text, as other code files do; one the check cannot read at all (not a regular file) gives none. `Cargo.lock` and `go.sum` list packages, not code, and are left out. The comment before a Go `import "C"` is C code (cgo), so its words count.
 
