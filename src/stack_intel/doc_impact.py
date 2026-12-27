@@ -55,6 +55,7 @@ from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import (
     PY_SUFFIXES,
     TS_SUFFIXES,
+    directories_of,
     held_names,
     in_dot_dir,
     is_claim_file,
@@ -1881,7 +1882,8 @@ class _Classifier:
 
     def _still_failing(self, drawn: Mapping[str, _Drawn], taken: Sequence[tuple[str, Entry, str]]) -> list[Draft]:
         """``taken`` as failing path references: without the folders git still tracks a file under, the paths
-        it ignores now, the whole paths some file or folder still ends with, and what the docs' own rules excuse.
+        it ignores now, the whole paths some file or folder the change did not move still ends with, and what the
+        docs' own rules excuse.
         """
         from stack_intel.doc_refs import failing_paths
         from stack_intel.doc_resolvers import Draft
@@ -1890,7 +1892,10 @@ class _Classifier:
         # A sparse checkout and a folder of links leave no file on disk under a folder git still tracks.
         left = repo.tracked - self.gone.keys()
         ignored = repo.ignored({asked for _, _, path in taken for asked in (path, f"{path}/")})
-        standing = repo.files | repo.dirs
+        # What this change moved into place is the removed path itself, not another one a doc may mean. The last
+        # term: submodules and nested repositories, folders with no listed file.
+        stayed = repo.files - set(self.gone.values())
+        standing = stayed | directories_of(stayed) | (repo.dirs - directories_of(repo.files))
         drafts = [
             Draft(
                 doc,

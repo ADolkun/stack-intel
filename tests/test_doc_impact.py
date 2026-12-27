@@ -4966,3 +4966,24 @@ def test_listings_add_git_processes_by_the_run_not_by_the_doc(
     few, many = added(2), added(6)
     assert few == many
     assert found or few == 0
+
+
+@pytest.mark.parametrize(
+    ("block", "folder", "found"),
+    [
+        ("```mermaid\nflowchart LR\n  A[app/main.py]\n```\n", "app", "app/main.py"),
+        ("```mermaid\nflowchart LR\n  A[specs/]\n```\n", "specs", "specs/"),
+        ("```\napp/main.py\napp/db.py\n```\n", "app", "app/main.py"),
+    ],
+    ids=["a-label", "a-folder-label", "a-whole-path"],
+)
+def test_a_path_moved_below_another_folder_is_broken(repo: Path, run: Run, block: str, folder: str, found: str) -> None:
+    # No backend table: `backend/` is no path root, which `app/main.py` would still be read from.
+    _put(repo, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    for name in ("app/main.py", "app/db.py", "specs/a.json"):
+        _put(repo, name, f"{name}\n")
+    _put(repo, "docs/layout.md", block)
+    _commit(repo, "layout")
+    _git(repo, "mv", folder, f"backend/{folder}")
+    _, out, _ = run()
+    assert any(f"broken: `{found}`" in line for line in _lines(out) if line.startswith("docs/layout.md:")), out
