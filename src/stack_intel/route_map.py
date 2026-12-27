@@ -287,6 +287,19 @@ def _link_target(real: str, real_root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+def _same_link(kept: str | None, now: str) -> bool:
+    """Whether a link that read as ``kept`` reads the same as ``now``. Where the way ``kept`` records stays in the
+    root, the digest is enough: a copy of a base revision reaches the packages of its work tree by another way, and
+    each file read there is checked through the copy.
+    """
+    if kept == now:
+        return True
+    if kept is None or not kept.startswith("/"):
+        return False
+    digest, _, way = kept[1:].partition("/")
+    return now.startswith(f"/{digest}/") and way != ".." and not way.startswith("../")
+
+
 def _folded(path: str) -> str:
     return unicodedata.normalize("NFC", path).casefold()
 
@@ -314,7 +327,7 @@ class ScanReads:
                 return False
         real_root = self.root.resolve()
         for path, target in (link for reads in recorded for link in reads.links):
-            if _link_target(os.path.realpath(path), real_root) != target:
+            if not _same_link(target, _link_target(os.path.realpath(path), real_root)):
                 return False
         files = [file for reads in recorded for file in reads.files]
         stamps = [(path, code_paths.path_stamp(path)) for path, _ in files]

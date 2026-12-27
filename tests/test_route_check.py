@@ -955,6 +955,9 @@ def test_the_base_takes_the_reading_made_before_a_frontend_edit(
     _put(
         repo, "frontend/src/one.ts", 'import { BASE } from "./base";\n\nexport const one = () => fetch(`${BASE}/1`);\n'
     )
+    _put(repo, ".gitignore", "node_modules\n")
+    _put(repo, "node_modules/lib/index.d.ts", "export declare const A: string;\n")
+    _put(repo, "frontend/src/use.ts", 'import { A } from "lib";\n\nexport const used = A;\n')
     _commit(repo, "a constant another file reads")
     _edit(repo, ITEMS_FILE, "return 1", "return 2")
     scans = _scans(monkeypatch)
@@ -1499,13 +1502,64 @@ def test_a_moved_submodule_whose_base_commit_the_clone_lacks_proves_nothing(
     _commit(repo, "a package that is a submodule")
     _put(library, "README.md", "x\n")
     _commit(library, "a readme")
-    mounted = repo / "packages" / "shared"
-    shutil.rmtree(mounted)
-    shutil.rmtree(repo / ".git" / "modules" / "packages" / "shared")
-    allow = ("-c", "protocol.file.allow=always")
-    _git(repo, *allow, "clone", "-q", "--depth", "1", library.as_uri(), str(mounted))
+    _shallow(repo, "packages/shared", library)
     code, out = _check(project, capsys)
-    assert (code, "the submodule packages/shared lacks the commit" in out) == (0, True), out
+    assert (code, "what the base held in the submodule packages/shared" in out) == (0, True), out
+
+
+def _shallow(repo: Path, at: str, library: Path) -> None:
+    """``at`` of ``repo`` checked out again with the newest commit of ``library`` alone."""
+    mounted = repo / at
+    shutil.rmtree(mounted)
+    shutil.rmtree(repo / ".git" / "modules" / at)
+    _git(repo, "-c", "protocol.file.allow=always", "clone", "-q", "--depth", "1", library.as_uri(), str(mounted))
+
+
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_a_submodule_whose_base_commit_the_clone_lacks_leaves_a_lost_call_failing(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    project = _below(repo) if subfolder else repo
+    library = git_init(tmp_path / "library")
+    _put(library, "theme.css", "a {}\n")
+    _commit(library)
+    _submodule(repo, "theme", library)
+    _commit(repo, "a theme")
+    _put(library, "theme.css", "b {}\n")
+    _commit(library, "another colour")
+    _shallow(repo, "theme", library)
+    _edit(project, MAIN_FILE, INCLUDE, "")
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    assert _calls(project, capsys) == (1, [LOST_READ, LOST_CREATE])
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+@pytest.mark.parametrize("held", ["a-submodule-in-it", "a-link-in-it"])
+def test_a_moved_submodule_gives_the_base_what_it_holds_by_way_of(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str, subfolder: bool
+) -> None:
+    inner = held == "a-submodule-in-it"
+    project = _with_tsconfig(repo, subfolder, f"@acme/shared/{'in/' if inner else ''}base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    library = git_init(tmp_path / "library")
+    if inner:
+        nested = git_init(tmp_path / "nested")
+        _put(nested, "base.json", SUFFIXES)
+        _commit(nested)
+        _submodule(library, "in", nested)
+    else:
+        _put(library, "real.json", SUFFIXES)
+        (library / "base.json").symlink_to("real.json")
+    _commit(library)
+    _submodule(repo, "packages/shared", library)
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "--recursive")
+    link_package(repo, "packages/shared")
+    _commit(repo, "a package that is a submodule")
+    _put(repo / "packages" / "shared", "README.md", "x\n")
+    _commit(repo / "packages" / "shared", "a readme")
+    code, out = _check(project, capsys)
+    assert (code, "none lost" in out) == (0, True), out
 
 
 @pytest.mark.os_dependent

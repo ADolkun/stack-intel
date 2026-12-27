@@ -121,6 +121,8 @@ class _Base:
 
     routes: Result
     gaps: frozenset[tuple[object, ...]]
+    # A checked out submodule some of which the copy lacks, as the clone does.
+    unread: str | None = None
 
 
 @dataclass(frozen=True)
@@ -614,6 +616,7 @@ class _Judge:
         # Requests the base could not read, gone from a file the change touched, may have moved anywhere.
         self.read_since = any(f in change.touched and n > now_unread[f] for f, n in self.base_unread.items())
         self.lacking = _overlapping(_gitlinks(repo_root, base), _frontend_roots(config))
+        self.unread = before.unread
         self.base_lacks_module = any(
             d["kind"] == "frontend_client_module_missing" for d in before.routes["diagnostics"]
         )
@@ -672,6 +675,8 @@ class _Judge:
             return "the base could not read a request in a file the change touched, so it may not be new"
         if self.lacking:
             return f"the base copy lacks the submodule {self.lacking[0]}, so it may not be new"
+        if self.unread:
+            return f"the clone lacks some of what the base held in the submodule {self.unread}, so it may not be new"
         if self.base_lacks_module:
             return "the base lacks a configured client module, so it may not be new"
         return None
@@ -886,9 +891,7 @@ def _base_of(
         root.mkdir(parents=True, exist_ok=True)
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
         # Before any package is linked, as a link into a submodule leads to what is written here.
-        mounted = _write_submodule_configs(repo_top, submodules, top) if scan is None else []
-        if isinstance(mounted, str):
-            return mounted
+        mounted, unread = _write_submodule_configs(repo_top, submodules, top, links) if scan is None else ([], None)
         if prefix:
             frontend = config.frontend
             assert frontend is not None
@@ -915,7 +918,7 @@ def _base_of(
         return "its frontend could not be analyzed"
     if not result["frontend_calls"] or not result["backend_routes"]:
         return "it holds no frontend call or no backend route where the config looks"
-    return _Base(result, gaps)
+    return _Base(result, gaps, unread)
 
 
 def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories: Sequence[str]) -> str | None:
@@ -941,29 +944,40 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     return _link_ignored(repo_top, prefix, top)
 
 
-def _write_submodule_configs(repo_top: Path, submodules: Mapping[str, str], top: Path) -> list[str] | str:
-    """Write to the copy ``top`` the configs that ``submodules``, each path with its commit, held: the frontend
-    may extend one, by its path or through a package linked there. The folders written to, or why those of a
-    checked out submodule could not be read; one that is not checked out stays absent, as in the work tree.
+def _write_submodule_configs(
+    repo_top: Path, submodules: Mapping[str, str], top: Path, links: dict[str, bytes]
+) -> tuple[list[str], str | None]:
+    """Write to the copy ``top`` the configs that ``submodules``, each path with its commit, held, with those of the
+    submodules in them: the frontend may extend one, by its path or through a package linked there. Their tracked
+    links are added to ``links``. The folders written to, and a checked out submodule some of which the clone lacks;
+    one that is not checked out stays absent, as in the work tree.
     """
     from stack_intel.doc_impact_facts import write_inside
 
     folders: list[str] = []
-    for folder, commit in submodules.items():
+    unread = None
+    pending = dict(submodules)
+    while pending:
+        folder, commit = pending.popitem()
         inside = repo_top / folder
         if not (inside / ".git").exists():
             continue
         listed = git_history.tree_files(inside, commit, needed=lambda _: False)
-        if listed is None:
-            return f"the submodule {folder} lacks the commit the base has, whose configs the frontend may extend"
+        nested = git_history.tree_entries(inside, commit, "160000")
+        tracked = _tracked_links(inside, commit, None)
+        if listed is None or nested is None or isinstance(tracked, str):
+            unread = folder
+            continue
         configs = [path for path in listed if path.endswith(_CONFIGS)]
         contents = git_history.blob_contents(inside, commit, configs)
         if len(contents) != len(configs):
-            return f"this clone lacks {len(configs) - len(contents)} of the files of the submodule {folder}"
+            unread = folder
         for path, data in contents.items():
             write_inside(top, f"{folder}/{path}", data)
+        links |= {f"{folder}/{path}": data for path, data in tracked.items()}
+        pending |= {f"{folder}/{path}": held for path, held in nested.items()}
         folders += [folder, *(posixpath.dirname(f"{folder}/{path}") for path in contents)]
-    return folders
+    return folders, unread
 
 
 def _environment(prefix: str, interpreter: str | None) -> str | None:
