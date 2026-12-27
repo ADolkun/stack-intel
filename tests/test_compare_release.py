@@ -34,6 +34,7 @@ time.sleep(0.3)
 """
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(sys.platform == "win32", reason="os.wait4")
 def test_a_process_that_outlives_the_command_is_counted(tmp_path: Path) -> None:
     cost, said = compare.measure([sys.executable, "-c", LEFT_BEHIND], tmp_path, dict(os.environ))
