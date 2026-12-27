@@ -23,10 +23,16 @@ that carries a problem (a problem names its file) or a node outside its
 module's tree, are a miss and never stored.
 
 ``ModuleCache`` is one builder's modules by content. A module whose summary
-it holds is not parsed when it is loaded but on the first read of its tree,
-once for every load of the same bytes, under a lock: the graph keys nodes by
-``id()``, so a module that had two trees would lose them. If such a parse
-fails, the builder builds again without this cache (``failures``).
+it holds is not parsed when it is loaded but on the first read of its tree.
+The tree then held is one for every load of the same bytes, parsed under a
+lock: the graph keys nodes by ``id()``, so a module that had two trees would
+lose them. If such a parse fails, the builder builds again without this cache
+(``failures``).
+
+Trees are most of what a build holds, so a module parsed to be summarized has
+its words taken from that tree and then drops it, unless its summary says the
+build will analyze it. A reader that keeps no node (``borrow_tree``) gets a
+tree of its own where none is held, so that nothing holds it afterwards.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ import json
 import threading
 import types
 import typing
+import warnings
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Literal, cast
@@ -63,6 +70,11 @@ ANALYSIS = "router_facts.module_analysis"
 WORDS = "router_facts.module_words"
 USES = "router_facts.module_uses"
 
+# Names the parse of a module met before, so that it does not warn about the source a second time. Registered
+# once: `warnings.catch_warnings` is not safe beside the server's threads.
+_AGAIN = "<parsed again>"
+warnings.filterwarnings("ignore", category=SyntaxWarning, module=_AGAIN)
+
 
 @dataclasses.dataclass(frozen=True)
 class ModuleSummary:
@@ -84,9 +96,9 @@ class ModuleSummary:
         return self.runs_lazy if lazy_modules else self.runs_eager
 
 
-def summarize(mod: PyModule, scope: ModuleScope) -> ModuleSummary:
+def summarize(mod: PyModule, scope: ModuleScope, nodes: Iterable[ast.AST] | None = None) -> ModuleSummary:
     return ModuleSummary(
-        prefilter=router_bases.prefilter_facts(mod),
+        prefilter=router_bases.prefilter_facts(mod, nodes),
         body=len(mod.tree.body),
         runs_lazy=tuple(scope.import_targets(lazy_modules=True)),
         runs_eager=tuple(scope.import_targets(lazy_modules=False)),
@@ -137,13 +149,22 @@ class ModuleRecord:
             return tree
         with self._lock:
             if self._tree is None:
-                try:
-                    self._tree = parse_python(self.text)
-                except Exception:
-                    self._cache.failures += 1
-                    raise
-                self._cache.stats.parsed_lazily += 1
+                self._tree = self._parse()
             return self._tree
+
+    def borrow(self) -> ast.Module:
+        """The tree held, else one the caller alone holds: for a reader that keeps none of its nodes."""
+        tree = self._tree
+        return tree if tree is not None else self._parse()
+
+    def _parse(self) -> ast.Module:
+        try:
+            tree = parse_python(self.text, _AGAIN)
+        except Exception:
+            self._cache.failures += 1
+            raise
+        self._cache.stats.parsed_lazily += 1
+        return tree
 
     def scope(self) -> ModuleScope:
         scope = self._scope
@@ -158,7 +179,13 @@ class ModuleRecord:
                 )
             return self._scope
 
-    def summary(self, mod: CachedModule) -> ModuleSummary | None:
+    def release(self) -> None:
+        """Drops the tree; the next read parses the text again."""
+        with self._lock:
+            self._tree = None
+            self._scope = None
+
+    def summary(self, mod: CachedModule, nodes: Iterable[ast.AST] | None = None) -> ModuleSummary | None:
         """The stored summary, else one worked out on the first call and stored.
         One that cannot be worked out is None: its readers then ask the module.
         """
@@ -168,7 +195,7 @@ class ModuleRecord:
             if self._summarized:
                 return self._summary
             try:
-                summary = summarize(mod, self.scope())
+                summary = summarize(mod, self.scope(), nodes)
             except Exception as exc:  # noqa: BLE001 - the readers compute it without the summary
                 summary = None
                 self.problem = diagnostic(
@@ -209,6 +236,11 @@ class CachedModule(PyModule):
 
     __eq__ = object.__eq__
     __hash__ = object.__hash__
+
+
+def borrow_tree(mod: PyModule) -> ast.Module:
+    """``mod``'s tree for a reader that keeps none of its nodes: see ``ModuleRecord.borrow``."""
+    return mod.record.borrow() if isinstance(mod, CachedModule) else mod.tree
 
 
 @dataclasses.dataclass
@@ -254,9 +286,27 @@ class ModuleCache:
                 self.stats.summaries_loaded += 1
             with self._lock:
                 record = self._by_key.setdefault(key, ModuleRecord(self, key, text, tree, summary))
+            if tree is not None:
+                self._read_loaded(CachedModule(record, file.path, file.rel, file.stamp))
         else:
             self.stats.shared += 1
         return CachedModule(record, file.path, file.rel, file.stamp)
+
+    def _read_loaded(self, mod: CachedModule) -> None:
+        """Takes what a build reads of every module from the tree the module loaded with, then drops the tree
+        of one the build will not analyze. ``mod`` is an instance of its own, so the one returned holds none.
+        One walk gives the words and the nodes the summary looks through: two would cost a build that never
+        asks for words a third more time.
+        """
+        record = mod.record
+        nodes: list[ast.AST] = []
+        words = python_tree_words(mod.tree, nodes).words
+        summary = record.summary(mod, nodes)
+        if summary is None:
+            return
+        record.words = self._kept(record, WORDS, frozenset[str], lambda: words)
+        if not summary.prefilter.direct:
+            record.release()
 
     def scope(self, mod: PyModule) -> ModuleScope | None:
         return mod.record.scope() if isinstance(mod, CachedModule) else None
@@ -266,7 +316,7 @@ class ModuleCache:
             return None
         record = mod.record
         if record.words is None:
-            record.words = self._kept(record, WORDS, frozenset[str], lambda: python_tree_words(mod.tree).words)
+            record.words = self._kept(record, WORDS, frozenset[str], lambda: python_tree_words(record.borrow()).words)
         return record.words
 
     def uses(self, mod: PyModule) -> ModuleUses | None:
@@ -278,11 +328,16 @@ class ModuleCache:
         return record.uses
 
     def _kept[T](self, record: ModuleRecord, reader: str, tp: type[T], read: Callable[[], T]) -> T:
-        """The fact of ``record`` in the store, else ``read`` from its tree and stored."""
+        """The fact of ``record`` in the store, else ``read`` from its tree and stored. A tree parsed only
+        for this is dropped.
+        """
         fact = fact_store.Fact(extractor(reader, record.name, is_package=record.is_package), tp)
         found = fact.load(self.store, record.digest)
         if found is None:
+            parsed = record.parsed
             found = read()
+            if not parsed:
+                record.release()
             fact.save(self.store, record.digest, found)
         return found
 
