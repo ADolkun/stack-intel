@@ -373,13 +373,23 @@ def test_a_config_that_copies_what_another_held_does_not_fail(
     assert _impact(repo, capsys, "--fail-on-broken") == (0, "")
 
 
-# The sentence about what our side removed, and who wrote it in a merge: the branches merged, each adding a doc.
-MERGES = {"one branch": ("theirs",), "the second branch of an octopus": ("first", "theirs")}
+# The sentence about what our side removed, and who wrote it in a merge: the branches merged, each with a doc, and
+# whether our side renamed the doc the last one edits (git's octopus strategy merges no rename).
+MERGES = {
+    "one branch": (("theirs",), False),
+    "the second branch of an octopus": (("first", "theirs"), False),
+    "a doc we renamed": (("theirs",), True),
+}
 GONE = "See `backend/svc/wires.py`."
 
 
-def _merging(repo: Path, branches: tuple[str, ...], sentence: str) -> None:
-    """Our side removed the file the last of ``branches`` writes ``sentence`` about; a merge of them waits."""
+def _merging(repo: Path, branches: tuple[str, ...], renamed: bool, sentence: str) -> str:
+    """Our side removed the file the last of ``branches`` writes ``sentence`` about; a merge of them waits.
+    With ``renamed`` that branch edits a doc our side renamed. The doc the sentence ends up in.
+    """
+    if renamed:
+        _base(repo, f"docs/{branches[-1]}.md")
+    doc = "docs/ours.md" if renamed else f"docs/{branches[-1]}.md"
     ours = subprocess.run(
         ["git", "branch", "--show-current"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
@@ -389,8 +399,11 @@ def _merging(repo: Path, branches: tuple[str, ...], sentence: str) -> None:
         _commit(repo)
     _git(repo, "checkout", "-q", ours)
     _put(repo, "backend/svc/wires.py", None)
+    if renamed:
+        _git(repo, "mv", f"docs/{branches[-1]}.md", doc)
     _commit(repo)
     _git(repo, "merge", "-q", "--no-commit", "--no-ff", *branches)
+    return doc
 
 
 @pytest.mark.parametrize("scope", ["worktree", "staged"])
@@ -398,10 +411,10 @@ def _merging(repo: Path, branches: tuple[str, ...], sentence: str) -> None:
 def test_a_line_the_other_side_of_a_merge_wrote_fails(
     repo: Path, capsys: pytest.CaptureFixture[str], merge: str, scope: str
 ) -> None:
-    _merging(repo, MERGES[merge], GONE)
+    doc = _merging(repo, *MERGES[merge], sentence=GONE)
     code, out = _impact(repo, capsys, "--fail-on-broken", *(["--staged"] if scope == "staged" else []))
     (line,) = out.splitlines()
-    assert line.startswith("docs/theirs.md:5: broken: ")
+    assert line.startswith(f"{doc}:5: broken: ")
     assert SPARED not in line
     assert code == 1
 
@@ -411,8 +424,8 @@ def test_a_line_the_other_side_of_a_merge_wrote_fails(
 def test_a_line_written_while_merging_does_not_fail(
     repo: Path, capsys: pytest.CaptureFixture[str], merge: str, scope: str
 ) -> None:
-    _merging(repo, MERGES[merge], "Nothing about it.")
-    _put(repo, "docs/theirs.md", _page(f"Read this: {GONE}"))
+    doc = _merging(repo, *MERGES[merge], sentence="Nothing about it.")
+    _put(repo, doc, _page(f"Read this: {GONE}"))
     if scope == "staged":
         _git(repo, "add", "-A")
     code, out = _impact(repo, capsys, "--fail-on-broken", *(["--staged"] if scope == "staged" else []))
@@ -437,19 +450,40 @@ def test_a_doc_linked_to_a_written_doc_does_not_fail_either(
     assert code == 0
 
 
+SKILLS_CHECKED = """
+[agents]
+skill_dirs = ["tools/skills"]
+
+[[docs.rules]]
+paths = [".claude/skills/**", "tools/skills/**"]
+checks = ["commands"]
+reason = "these skills describe this project"
+"""
+
+
 @pytest.mark.parametrize(
     ("file", "sentence", "fails"),
     [
         (".claude/commands/lamps.md", "- State: !`make polish`", True),
+        (".claude/skills/lamps/SKILL.md", "!`make polish`", True),
+        ("tools/skills/lamps/SKILL.md", "!`make polish`", True),
         (".claude/commands/lamps.md", "Run `make polish` first.", False),
         (".claude/commands/lamps.md", "Not!`make polish`", False),
         ("docs/lamps.md", "- State: !`make polish`", False),
     ],
-    ids=["a command", "a span that is read", "no run without a space", "no command file"],
+    ids=[
+        "a command",
+        "a checked skill",
+        "a checked skill of a configured root",
+        "a span that is read",
+        "no run without a space",
+        "no command file",
+    ],
 )
 def test_a_span_a_slash_command_runs_fails_on_a_written_line(
     repo: Path, capsys: pytest.CaptureFixture[str], file: str, sentence: str, fails: bool
 ) -> None:
+    _put(repo, ".stack-intel/config.toml", CONFIG + SKILLS_CHECKED)
     _put(repo, "Makefile", "build:\n\techo build\n")
     _put(repo, file, _page(sentence))
     code, out = _impact(repo, capsys, "--fail-on-broken")

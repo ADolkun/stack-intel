@@ -31,7 +31,7 @@ the side of a move that git shows as added counts; while a merge waits for its
 commit, only a line no merged side had. A link and an anchor fail on any line, and
 so does a name an agent runs instead of reading: one in a JSON file it takes
 commands or permissions from (``agent_json.reference_files``), or in a
-``!`command``` span of a slash command.
+``!`command``` span of a slash command or a skill.
 
 When no changed file is a doc, an agent file, a Python file, a script under
 ``frontend.root``, a command definition file or a path that was deleted or
@@ -88,7 +88,7 @@ _GREP_CHUNK = 100
 _PATH_CHUNK = 500
 _READ_SUFFIXES = frozenset({"", ".md", ".mdc", ".mdx", ".markdown", ".txt", ".rst", ".adoc"})
 _MIN_SEGMENT = 3
-# A span a slash command runs before an agent reads the file.
+# A span a slash command or a skill runs before an agent reads the file.
 _RUN_SPAN = re.compile(r"(?<!\S)!`([^`]+)`")
 
 NAME_KINDS = frozenset({"path", "symbol", "route", "command", "file_claim"})
@@ -697,7 +697,7 @@ class _Analysis:
         lines: dict[str, tuple[range, ...]] = {}
         try:
             lines = git_history.changed_lines(self.repo_root, self.scope, [*written, *source])
-            self.wrote = lines if self.broken_only else self._own_lines(written, lines)
+            self.wrote = dict(lines) if self.broken_only else self._own_lines(written, lines)
         except git_history.GitError as exc:
             self.limitations.append(_note("analysis_unavailable", str(exc)))
         docs: list[FileChange] = []
@@ -732,8 +732,13 @@ class _Analysis:
         against ``HEAD`` also where a merged side wrote it, and that side's copy tells.
         """
         own = dict(lines)
+        paths = {change.path for change in docs}
         for commit in git_history.merge_heads(self.repo_root):
-            theirs = git_history.changed_lines(self.repo_root, replace(self.scope, base=commit), docs)
+            # Listed against that side: a doc this side renamed has another name there.
+            scope = replace(self.scope, base=commit)
+            if (listed := git_history.changed_files(self.repo_root, scope)) is None:
+                raise git_history.GitError("git could not say which lines changed")
+            theirs = git_history.changed_lines(self.repo_root, scope, [c for c in listed if c.path in paths])
             own = {
                 path: tuple(
                     shared
@@ -1275,12 +1280,14 @@ class _Classifier:
 
     def _runs(self, ref: Reference) -> bool:
         """Whether an agent runs what ``ref`` names instead of reading it, so that it is no sentence."""
-        from stack_intel.agent_files import COMMANDS_DIR
+        from stack_intel.agent_files import COMMANDS_DIR, skill_roots
         from stack_intel.agent_json import is_reference_file
+        from stack_intel.config import AgentsConfig
 
         if is_reference_file(ref.doc):
             return True
-        if not ref.doc.startswith(f"{COMMANDS_DIR}/"):
+        roots = (COMMANDS_DIR, *skill_roots(self.analysis.config.agents or AgentsConfig()))
+        if not ref.doc.startswith(tuple(f"{posixpath.normpath(root)}/" for root in roots)):
             return False
         return any(ref.text in span for span in _RUN_SPAN.findall(self._line_of(ref.doc, ref.line) or ""))
 

@@ -1855,7 +1855,7 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
     alike) and pairs an unstaged move by content; ``staged`` is the index against
     ``scope.base``. None when git cannot say.
     """
-    argv = ["diff", "--name-status", "-M", "-l0", "-z", "--no-ext-diff", "--relative"]
+    argv = ["diff", "--name-status", "-M", "-l1000", "-z", "--no-ext-diff", "--relative"]
     if scope.kind == "staged":
         argv.append("--cached")
     if scope.kind != "unstaged" and scope.base is not None:
@@ -2071,8 +2071,9 @@ def changed_lines(
         # `diff.interHunkContext` would put the unchanged lines between two hunks into one of them.
         "--inter-hunk-context=0",
         "-M",
-        # A low `diff.renameLimit` would read a renamed file as a new one.
-        "-l0",
+        # A low `diff.renameLimit` would read a renamed file as a new one. Git's default: with no limit a
+        # large change outlasts the time git has here.
+        "-l1000",
         "--no-color",
         "--no-ext-diff",
         "--relative",
