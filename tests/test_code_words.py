@@ -202,6 +202,10 @@ def test_python_bytes_follow_the_coding_cookie() -> None:
         ("frontend/a.tsx", "// commentWord\nexport const fetchArticles = () => api.get('/x')", "commentWord"),
         ("backend/schema.sql", "CREATE TABLE article_appointments (id int);", "article_appointments"),
         ("deploy/app.yaml", "env:\n  FEATURE_FLAG_KEY: x\n", "FEATURE_FLAG_KEY"),
+        ("src/IProviderHosts.cs", "public interface IProviderHosts {}\n", "IProviderHosts"),
+        ("app/HomeScreen.kt", "@Composable\nfun HomeScreen() {}\n", "HomeScreen"),
+        ("app/MainActivity.java", "class MainActivity extends Activity {}\n", "MainActivity"),
+        ("App/Info.plist", "<key>CFBundleIconFile</key>\n", "CFBundleIconFile"),
     ],
 )
 def test_non_python_files_give_plain_words(rel: str, text: str, word: str) -> None:
@@ -537,3 +541,47 @@ def test_definition_names_are_what_a_line_may_bind_and_not_what_it_only_uses() -
 def test_definition_names_of_text_that_does_not_tokenize_are_every_word() -> None:
     # Since Python 3.12 the tokenizer rejects a control character such as ESC.
     assert definition_names("used_name \x1b[0m\n") == {"used_name", "m"}
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "a.cs",
+        "a.cshtml",
+        "a.vb",
+        "a.resx",
+        "a.razor",
+        "a.java",
+        "a.kt",
+        "a.kts",
+        "a.swift",
+        "a.rb",
+        "a.php",
+        "a.scala",
+        "a.dart",
+        "a.m",
+        "a.mm",
+        "a.ex",
+        "a.exs",
+        "a.ps1",
+        "a.fs",
+        "a.vue",
+        "a.svelte",
+        "a.astro",
+        "a.xml",
+        "a.xaml",
+        "a.csproj",
+        "Directory.Build.props",
+        "a.targets",
+        "Info.plist",
+    ],
+)
+def test_the_words_of_a_language_with_no_definition_reader_count(rel: str) -> None:
+    assert is_code_file(rel)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_a_utf16_file_spells_its_words(encoding: str) -> None:
+    words, problems = code_words_from_bytes("a.ps1", "\ufefffunction Get-Widget {}".encode(encoding))
+    assert problems == []
+    assert "Widget" in words.words
