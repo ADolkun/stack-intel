@@ -1475,8 +1475,8 @@ def _check_stop(config: Config, session: Session, reached: Callable[[Path, str],
         # The same changes as the last Stop that was told all of it.
         if done and done[-1] == digest:
             return
-        head = doc_impact.RuntimeHead(session.root, None)
-        comparison = _Comparison(config, session, start, changes, digest, head)
+        # Held by the comparison alone, which frees it before a recheck builds the next.
+        comparison = _Comparison(config, session, start, changes, digest, doc_impact.RuntimeHead(session.root, None))
         header = _record_header(config, session, start, calls=comparison.compares_calls, changes=changes, digest=digest)
         check = stop_record.begin(session.checks, name, header)
         if check is not None:
