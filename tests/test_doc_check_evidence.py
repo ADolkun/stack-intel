@@ -16,7 +16,10 @@ from stack_intel import cli, git_history, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
-HEADING = "No rename, removal or similar name was found for these; they may be another system's names:"
+HEADING = (
+    "No rename, removal or similar name was found for these; they may be another system's names, "
+    "and a missing symbol among them does not fail the check:"
+)
 CONFIG = '[backend]\nroot = "backend"\napp = "main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
 MAIN = """from fastapi import APIRouter, FastAPI
 
@@ -204,3 +207,48 @@ def test_a_definition_search_cut_short_leaves_a_symbol_in_its_place(
         assert [f["evidence"] for f in _findings(repo, capsys)] == [True]
     # The answer kept at this HEAD still says the search did not end.
     assert [f["evidence"] for f in _findings(repo, capsys)] == [True]
+
+
+def test_a_name_history_never_removed_is_listed_and_passes(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write_doc(repo, "`mirror_partner_rows()`")
+    code = cli.main(["doc-check", "--repo-root", str(repo)])
+    printed = capsys.readouterr()
+    assert (code, _places(printed.out)) == (0, ["docs/billing.md:3"])
+    assert "1 finding (1 does not fail the check)" in printed.err
+    assert [f["fails"] for f in _findings(repo, capsys)] == [False]
+
+
+@pytest.mark.parametrize("mention", ["`apply_discount()`", "`app/partner_sync.py`", "`GET /partners/rows`"])
+def test_a_removed_name_and_a_path_or_route_without_a_sign_still_fail(
+    repo: Path, capsys: pytest.CaptureFixture[str], mention: str
+) -> None:
+    _write_doc(repo, mention, "`mirror_partner_rows()`")
+    assert _run(repo, capsys)[0] == 1
+
+
+def test_a_shallow_clone_fails_a_name_it_cannot_trace(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_doc(repo, "`mirror_partner_rows()`")
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", repo.as_uri(), str(shallow))
+    assert _run(shallow, capsys)[0] == 1
+
+
+@pytest.mark.parametrize(
+    ("file", "source", "name"),
+    [
+        ("lib/engine.rb", "class MomentumEngine\nend\n", "MomentumEngine"),
+        ("src/Sync.cs", "public sealed class PartnerSync { }\n", "PartnerSync"),
+        ("src/Rows.java", "class Rows {\n    public List<Row> mirrorRows(int a) { return null; }\n}\n", "mirrorRows()"),
+    ],
+)
+def test_a_name_removed_from_another_language_still_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], file: str, source: str, name: str
+) -> None:
+    _put(repo, file, source)
+    _commit(repo)
+    _git(repo, "rm", "-q", file)
+    _write_doc(repo, f"`{name}`")
+    (finding,) = _findings(repo, capsys)
+    assert finding["fails"], finding

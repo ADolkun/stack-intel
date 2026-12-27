@@ -24,7 +24,10 @@ def _finding_line(finding: Finding) -> str:
     return f"{finding.file}:{finding.line}: {finding.message}{fix}"
 
 
-UNSEEN_HEADING = "No rename, removal or similar name was found for these; they may be another system's names:"
+UNSEEN_HEADING = (
+    "No rename, removal or similar name was found for these; they may be another system's names, "
+    "and a missing symbol among them does not fail the check:"
+)
 
 
 def unread_routes_line(result: doc_queries.DocCheck) -> str | None:
@@ -70,6 +73,7 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
                 "message": f.message,
                 "fix": f.fix,
                 "evidence": f.evidence,
+                "fails": f.fails,
             }
             for f in result.findings
         ],

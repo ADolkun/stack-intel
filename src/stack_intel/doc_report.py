@@ -109,6 +109,13 @@ class Finding(NamedTuple):
     fix: str | None = None
     evidence: bool = True
 
+    @property
+    def fails(self) -> bool:
+        """A missing name that history never removed and that no name is close to is listed, and passes:
+        most are another system's.
+        """
+        return self.evidence or self.kind != "symbol"
+
 
 @dataclass(frozen=True)
 class RouteRow:

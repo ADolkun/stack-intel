@@ -29,8 +29,8 @@ read are named before the findings and in the summary, and the JSON reads
 
 Exit codes:
 
-- 0: no findings (limitations do not count, a missing JavaScript runtime or TypeScript included);
-- 1: findings;
+- 0: no finding that fails (limitations do not count, a missing JavaScript runtime or TypeScript included);
+- 1: findings, other than missing symbols with no sign of what happened;
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
   report is incomplete (a diagnostic: a file could not be read, a doc or a
@@ -162,6 +162,8 @@ def references_text(result: doc_queries.DocCheck, *, breakdown: bool = False) ->
 
 def summary(result: doc_queries.DocCheck) -> str:
     findings = _count(len(result.findings), "finding")
+    if passing := sum(not f.fails for f in result.findings):
+        findings += f" ({passing} {'does' if passing == 1 else 'do'} not fail the check)"
     references = references_text(result)
     covered = result.agent_files
     state = "" if result.complete else "; INCOMPLETE"
@@ -369,7 +371,7 @@ def check(
     print(summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
-    return EXIT_FINDINGS if result.findings else EXIT_OK
+    return EXIT_FINDINGS if any(f.fails for f in result.findings) else EXIT_OK
 
 
 def run(args: argparse.Namespace, context: Context) -> int:

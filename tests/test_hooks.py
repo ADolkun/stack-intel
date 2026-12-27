@@ -2044,3 +2044,11 @@ def test_an_unrelated_edit_ends_early_beside_an_imported_file(repo: Path, monkey
 
     assert edit(repo, "LICENSE") is None
     assert not checked
+
+
+def test_stop_names_a_symbol_the_session_wrote_that_the_code_does_not_have(repo: Path) -> None:
+    start(repo)
+    _put(repo, "docs/api.md", DOC + "\nCall `mirror_partner_rows()` first.\n")
+    out = stop(repo)
+    assert out is not None
+    assert "`mirror_partner_rows()`" in out["reason"]

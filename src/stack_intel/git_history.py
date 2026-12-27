@@ -996,25 +996,30 @@ class Change:
 
 _NAME_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _MODIFIERS = (
-    r"(?:(?:export|default|declare|abstract|async|pub|public|private|protected|static|final|unsafe|extern)\s+)*"
+    r"(?:(?:export|default|declare|abstract|async|pub|public|private|protected|internal|static|final|sealed|partial"
+    r"|virtual|override|readonly|open|data|unsafe|extern)\s+)*"
 )
-_KEYWORDS = r"(?:def|class|function|interface|type|enum|const|let|var|fn|struct|trait|func)"
+_KEYWORDS = r"(?:def|class|function|interface|type|enum|const|let|var|fn|fun|struct|record|trait|protocol|module|func)"
 _HEADER = "\x01"
-_CACHE_VERSION = 4
+_CACHE_VERSION = 5
 _WORD_RE = re.compile(rb"[A-Za-z0-9_]+")
 
 
-def _definition_patterns(name: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+def _definition_patterns(name: str) -> tuple[re.Pattern[str], ...]:
     """A line that defines ``name`` (a regex group): after a keyword (``def``,
-    ``class``, ``function``, ``const``…), or assigned at the start of a line
-    (a module or class constant, never a local deeper in).
+    ``class``, ``function``, ``const``…), assigned at the start of a line
+    (a module or class constant, never a local deeper in), or a C# or Java
+    method after a modifier.
     """
     keyword = re.compile(rf"\s*{_MODIFIERS}{_KEYWORDS}\s+\*?\s*({name})(?![A-Za-z0-9_$])")
     assigned = re.compile(rf"(?: {{0,4}}|\t)({name})\s*(?::[^=\n]+)?=(?![=>])")
-    return keyword, assigned
+    member = re.compile(
+        rf"\s*(?:public|private|protected|internal|static)\s+{_MODIFIERS}[\w$<>\[\],.?]+\s+({name})\s*[(<{{]"
+    )
+    return keyword, assigned, member
 
 
-def _defined_names(patterns: tuple[re.Pattern[str], re.Pattern[str]], line: str) -> list[str]:
+def _defined_names(patterns: tuple[re.Pattern[str], ...], line: str) -> list[str]:
     return [match.group(1) for pattern in patterns if (match := pattern.match(line)) is not None]
 
 
@@ -1282,7 +1287,7 @@ def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
     _save_json(path, data)
 
 
-_DEFINED_VERSION = 2
+_DEFINED_VERSION = 3
 # A history of committed bundles removes a local in nearly every line: 2.3 million names, a 29 MB list.
 # 100,000 names load in about 10 ms (12 MB); the histories measured removed 3,000 at most.
 MAX_DEFINED_NAMES = 100_000

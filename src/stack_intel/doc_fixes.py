@@ -57,6 +57,7 @@ CODE_PATHSPEC_GROUPS: tuple[tuple[str, ...], ...] = (
     ("*.ts", "*.tsx", "*.mts", "*.cts"),
     ("*.rs", "*.go"),
     ("*.js", "*.jsx", "*.cjs", "*.mjs"),
+    ("*.rb", "*.cs", "*.java", "*.kt", "*.swift", "*.php"),
 )
 
 # Hints cover every unresolved single name, far more names than the failures a fix covers. On a long
@@ -178,8 +179,8 @@ class FixBuilder:
 
     Where no place a fix looks in knows a path, symbol or route, it also
     clears ``Draft.evidence``: no rename, removal or similar name was found.
-    That is no proof that there was none, so the mark may order or sum up
-    findings, never pass one. It stays set where history was not searched for
+    That is no proof that there was none: the mark orders and sums up findings,
+    and passes only a missing symbol (``Finding.fails``). It stays set where history was not searched for
     the draft or not read whole.
     """
 
