@@ -70,6 +70,7 @@ EXIT_USAGE = 2
 SCHEMA_VERSION = 1
 _READ_AT_BASE = (*TS_SUFFIXES, ".json")
 _BATCH = 5000
+_INSTALLED = ("node_modules", ".venv", "venv")
 _UNREAD_CALLS = frozenset({"unparsed_frontend_callsite", "unresolved_frontend_path"})
 _CONDITIONAL = ("conditional", "deferred")
 _FILE_ROUTE_DIRS = frozenset({"app", "pages", "routes", "server"})
@@ -863,6 +864,12 @@ def _base_of(
     contents = git_history.blob_contents(repo_root, base, wanted)
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
+    repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1] if prefix else repo_root
+    # Read here, as the files are: a hook's base is in objects that only its own git settings reach.
+    interpreter = backend.capture.python if captured and backend.capture is not None else None
+    links = _tracked_links(repo_top, base, _environment(prefix, interpreter))
+    if isinstance(links, str):
+        return links
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
         top = Path(scratch).resolve()
         root = top / prefix
@@ -871,11 +878,12 @@ def _base_of(
         if prefix:
             frontend = config.frontend
             assert frontend is not None
-            repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1]
             folders = ["", frontend.root, *(posixpath.dirname(path) for path in written)]
             directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in folders]
             if lacking := _write_around(repo_top, base, prefix, top, directories):
                 return lacking
+        # After every file, so that none is written through a link.
+        _write_links(links, top)
         if scan is None:
             # A kept scan of the whole repository's copy may be another work tree's, with other packages installed.
             store = fact_store.NO_STORE if prefix else fact_store.shared(repo_root)
@@ -917,6 +925,44 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     return _link_ignored(repo_top, prefix, top)
 
 
+def _environment(prefix: str, interpreter: str | None) -> str | None:
+    """The folder of the capture ``interpreter``'s environment, from the top of the git repository."""
+    if interpreter is None:
+        return None
+    return posixpath.normpath(posixpath.join(prefix, posixpath.dirname(posixpath.dirname(interpreter))))
+
+
+def _tracked_links(repo_top: Path, base: str, environment: str | None) -> dict[str, bytes] | str:
+    """The symbolic links ``base`` tracked, each with its target, or why they could not be listed. A link to
+    what is installed is left out, as the work tree's is linked in its place; so is one that cannot be read.
+    """
+    listed = git_history.tree_links(repo_top, base)
+    if listed is None:
+        return "git could not list its symbolic links"
+    links = [path for path in listed if path != environment and not set(path.split("/")) & set(_INSTALLED)]
+    return git_history.blob_contents(repo_top, base, links)
+
+
+def _is_itself(path: Path) -> bool:
+    """Whether no symbolic link is on the way to the resolved ``path``."""
+    return Path(os.path.realpath(path)) == path
+
+
+def _write_links(links: Mapping[str, bytes], top: Path) -> None:
+    """Write to the copy ``top`` each of ``links`` that leads to a place inside it, such as a config the
+    frontend reads.
+    """
+    for path, data in links.items():
+        target = data.decode("utf-8", "surrogateescape")
+        led = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+        link = top / path
+        if posixpath.isabs(target) or led == ".." or led.startswith("../") or not _is_itself(link.parent):
+            continue
+        with suppress(OSError):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target, target_is_directory=(link.parent / target).is_dir())
+
+
 def _link_ignored(repo_top: Path, prefix: str, top: Path) -> str | None:
     """Link what git ignores outside ``prefix``, such as a config a workspace package builds. Why it could not
     be listed, else None.
@@ -954,7 +1000,7 @@ def _whole_copy(
     ):
         return "git could not set up a scratch copy"
     (root / ".git" / "info").mkdir(exist_ok=True)
-    (root / ".git" / "info" / "exclude").write_text("node_modules\n.venv\nvenv\n", encoding="utf-8")
+    (root / ".git" / "info" / "exclude").write_text("".join(f"{name}\n" for name in _INSTALLED), encoding="utf-8")
     link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
     captured = backend.source == "capture"
     if captured and backend.capture is not None:
@@ -976,11 +1022,23 @@ def link_interpreter(repo_root: Path, root: Path, python: str) -> Path | None:
     """
     environment = posixpath.dirname(posixpath.dirname(python))
     installed, link = repo_root / environment, root / environment
-    if environment and git_history.safe_path(environment) and installed.is_dir() and not link.exists():
-        link.parent.mkdir(parents=True, exist_ok=True)
+    if (
+        environment
+        and git_history.safe_path(environment)
+        and installed.is_dir()
+        and not link.exists()
+        and _stays_inside(root, link.parent)
+    ):
+        # A tracked link above may lead to a folder the copy lacks, which `mkdir` does not make through it.
+        Path(os.path.realpath(link.parent)).mkdir(parents=True, exist_ok=True)
         link.symlink_to(installed, target_is_directory=True)
         return link
     return None
+
+
+def _stays_inside(root: Path, folder: Path) -> bool:
+    """Whether no link leads ``folder`` out of the copy at ``root``, so that nothing made in it lands elsewhere."""
+    return Path(os.path.realpath(folder)).is_relative_to(os.path.realpath(root))
 
 
 def link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> None:
@@ -988,7 +1046,7 @@ def link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> No
     for directory in {"", *directories}:
         installed = repo_root / directory / "node_modules"
         link = root / directory / "node_modules"
-        if installed.is_dir() and link.parent.is_dir() and not link.exists():
+        if installed.is_dir() and link.parent.is_dir() and not link.exists() and _stays_inside(root, link.parent):
             _link_each(repo_root.resolve(), root, installed, link)
 
 
