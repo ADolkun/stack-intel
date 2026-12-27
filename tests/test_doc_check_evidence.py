@@ -19,6 +19,8 @@ from stack_intel import cli, doc_refs, git_history, tool_answers, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
 
+pytestmark = pytest.mark.os_dependent
+
 HEADING = "No sign of these in this repository or its history; they may be another system's names:"
 CONFIG = '[backend]\nroot = "backend"\napp = "main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
 MAIN = """from fastapi import APIRouter, FastAPI
