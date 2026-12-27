@@ -470,3 +470,67 @@ def test_a_stop_that_fails_once_there_is_a_record_leaves_what_it_holds(
 
     (record,) = _records(repo)
     assert [part.part for part in record.found] == ["docs"]
+
+
+BROKEN = "[backend\n"
+EDIT: dict[str, Any] = {"tool_name": "Edit", "tool_input": {"file_path": "notes.txt"}}
+COPILOT_EDIT: dict[str, Any] = {"tool_name": "edit", "tool_input": {"path": "notes.txt"}}
+
+
+def _hook(repo: Path, event: str, session: str, fields: dict[str, Any]) -> str | None:
+    out = hooks.respond(event, {"session_id": session, "cwd": str(repo), **fields})
+    if out is None:
+        return None
+    return str(out.get("additionalContext") or out["hookSpecificOutput"]["additionalContext"])
+
+
+@pytest.mark.parametrize(
+    ("event", "fields"),
+    [
+        ("session-start", {"source": "startup"}),
+        ("session-start", {"source": "clear"}),
+        ("session-start", {"source": "new"}),
+        ("post-edit", EDIT),
+        ("post-edit", COPILOT_EDIT),
+    ],
+    ids=["startup", "clear", "copilot-new", "edit", "copilot-edit"],
+)
+def test_a_refused_config_is_said_once_a_session(repo: Path, event: str, fields: dict[str, Any]) -> None:
+    _put(repo, ".stack-intel/config.toml", BROKEN)
+
+    text = _hook(repo, event, "s1", fields)
+
+    assert text is not None
+    assert "nothing here is checked" in text
+    assert ".stack-intel/config.toml: " in text
+    assert "\n" not in text
+    assert _hook(repo, event, "s1", fields) is None
+    assert _hook(repo, "post-edit", "s1", EDIT) is None
+    assert _hook(repo, event, "s2", fields) is not None
+
+
+@pytest.mark.parametrize(
+    ("event", "fields"),
+    [
+        ("stop", {}),
+        ("session-start", {"source": "resume"}),
+        ("session-start", {"source": "compact"}),
+        ("post-edit", EDIT | {"agent_id": "a1"}),
+        ("route-context", EDIT),
+    ],
+    ids=["stop", "resume", "compact", "subagent", "search"],
+)
+def test_a_refused_config_is_not_said_where_nobody_would_read_it(
+    repo: Path, event: str, fields: dict[str, Any]
+) -> None:
+    _put(repo, ".stack-intel/config.toml", BROKEN)
+
+    assert _hook(repo, event, "s1", fields) is None
+    assert _hook(repo, "post-edit", "s1", EDIT) is not None
+
+
+@pytest.mark.parametrize(("event", "fields"), [("session-start", {"source": "startup"}), ("post-edit", EDIT)])
+def test_a_repository_without_a_config_gets_nothing(repo: Path, event: str, fields: dict[str, Any]) -> None:
+    (repo / ".stack-intel/config.toml").unlink()
+
+    assert _hook(repo, event, "s1", fields) is None

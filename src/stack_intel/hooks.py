@@ -27,7 +27,8 @@ standard input and prints nothing, or one JSON object the harness reads:
 
 What a check found, or did not compare, and nobody was told, the next
 ``post-edit`` or ``session-start`` of the checkout says, once. Nothing that did
-not finish sends the agent back.
+not finish sends the agent back. Where the config is refused, those two say
+that instead, once a session.
 
 Only what the session itself did is reported. Its start is a commit of its own,
 ``HEAD`` with the changed docs, code and definition files as they were then (at
@@ -534,7 +535,7 @@ def respond(
     """
     opened = _open(payload)
     if opened is None:
-        return None
+        return _say_refused(payload, event, emit) if event in ("session-start", "post-edit") else None
     repo, config, session = opened
     if event == "stop":
         return None if session is None else _stop(config, session, emit)
@@ -1357,11 +1358,7 @@ def _tell_left(
     """Say what a check of this checkout found, or left uncompared, that nobody was told: at an edit of the
     agent's own, and as a session begins.
     """
-    # A subagent's edit, and the launcher's run after a fetch (sent as a resume, its output thrown away), would
-    # use a line up unread.
-    if "agent_id" in payload or (event == "session-start" and payload.get("source") not in ("startup", "clear", "new")):
-        return None
-    if not session.checks.is_dir():
+    if _unread_reply(payload, event) or not session.checks.is_dir():
         return None
     with stop_record.telling(session.checks), stop_record.left(session.checks) as records:
         if not records:
@@ -1407,6 +1404,45 @@ def _tell_left(
                     one.told()
                 else:
                     one.said(told.findings)
+    return out
+
+
+def _unread_reply(payload: Mapping[str, Any], event: str) -> bool:
+    """Whether a line said now would be used up unread: a subagent's edit, and the launcher's run after a fetch
+    (sent as a resume, its output thrown away).
+    """
+    return "agent_id" in payload or (
+        event == "session-start" and payload.get("source") not in ("startup", "clear", "new")
+    )
+
+
+def _say_refused(
+    payload: Mapping[str, Any], event: str, emit: Callable[[dict[str, Any]], None] | None
+) -> dict[str, Any] | None:
+    """Say once a session that the config is refused: every hook is silent then, which reads as checked and
+    clean. A repository without the file gets nothing.
+    """
+    from stack_intel.config import CONFIG_REL, ConfigError, load_config
+    from stack_intel.terminal import printable
+
+    repo = None if _unread_reply(payload, event) else Repo.find(payload.get("cwd"))
+    if repo is None or not (repo.root / CONFIG_REL).exists():
+        return None
+    session = Session.open(payload.get("session_id"), repo)
+    if session is None or session.events("config_refused_told"):
+        return None
+    try:
+        load_config(repo.root)
+    except ConfigError as exc:
+        why = printable(" ".join(str(exc).split()))
+    else:
+        return None
+    text = f"stack-intel: nothing here is checked until the config is fixed: {why}"
+    out = _context_reply(payload, event, text)
+    with _uninterrupted():
+        if emit is not None:
+            emit(out)
+        session.append("config_refused_told", True)
     return out
 
 
