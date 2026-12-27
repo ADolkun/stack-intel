@@ -172,6 +172,18 @@ def test_a_script_outside_the_frontend_that_drops_a_claimed_name_is_reported(rep
     assert "bundle is no longer in tools/build.mjs" in json.dumps(out)
 
 
+@pytest.mark.parametrize(("limit", "room"), [("SNAPSHOT_FILES", 1), ("SNAPSHOT_BYTES", 4_100)])
+def test_scripts_outside_the_frontend_leave_the_snapshot_to_the_docs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, limit: str, room: int
+) -> None:
+    monkeypatch.setattr(hooks, limit, room)
+    _put(repo, "assets/app.js", "x".ljust(4_000) + "\n")
+    _put(repo, "docs/api.md", DOC + "- More to come.\n")
+    start(repo)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    assert stop(repo) is not None
+
+
 def test_a_new_broken_path_on_an_edited_doc_line_is_reported(repo: Path) -> None:
     start(repo)
     _put(repo, "docs/api.md", DOC + "- Settings are read in `backend/svc/settings.py`.\n")
