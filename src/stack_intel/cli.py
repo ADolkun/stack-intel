@@ -39,6 +39,7 @@ from stack_intel.code_paths import (
     GIT_CREATIONFLAGS,
     GIT_ERRORS,
     GIT_TIMEOUT_S,
+    HookRepositoryUnknown,
     git_environment,
     hook_git_variables,
     keep_descriptors_from_children,
@@ -318,8 +319,12 @@ def _no_default_config(repo_root: Path, config_path: Path | None) -> bool:
 
 
 def _run(args: argparse.Namespace) -> int:
-    with hook_git_variables((getattr(args, "repo_root", None) or Path()).expanduser()):
-        return _dispatch(args)
+    try:
+        with hook_git_variables((getattr(args, "repo_root", None) or Path()).expanduser()):
+            return _dispatch(args)
+    except HookRepositoryUnknown as exc:
+        print(f"stack-intel: {args.command}: {exc}", file=sys.stderr)
+        return 2
 
 
 def _dispatch(args: argparse.Namespace) -> int:

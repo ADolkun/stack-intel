@@ -2,6 +2,8 @@
 
 Every command takes `--repo-root PATH` (default: the git work tree containing the current directory) and `--config PATH` (default: `<repo-root>/.stack-intel/config.toml`), except `init`, which takes `--repo-root` only, since it writes the config at its default place, `setup`, which needs neither, and `hook`, which reads its repository from the hook's input.
 
+In a git hook the commands read the repository git ran the hook for, also after the hook has changed folder. Under `git --git-dir` with a relative work tree or git directory, a hook that left that work tree leaves nothing to tell where it is: the command says it could not tell which repository the hook is for, and exits 2. Set `GIT_DIR` and `GIT_WORK_TREE` to absolute paths before the `cd`.
+
 Without a config file, a command that needs one says so, keeps its exit code and names `init`: `stack-intel: .stack-intel/config.toml: there is none in this repository; run uvx stack-intel@latest init to set it up (--dry-run shows what it would write)`. `doc-impact` prints a note that names `init` and exits 0, and the hooks print nothing.
 
 | Command | Does | Exit codes |

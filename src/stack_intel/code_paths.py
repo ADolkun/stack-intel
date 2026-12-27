@@ -16,7 +16,7 @@ import re
 import shutil
 import subprocess
 import tokenize
-from collections.abc import Generator, Iterable, Mapping
+from collections.abc import Generator, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -113,6 +113,17 @@ def spawn_git(
     return run("git")
 
 
+class HookRepositoryUnknown(Exception):
+    """A hook's environment names its repository by a path that leads nowhere from the folder it runs in."""
+
+    def __init__(self, name: str, value: str) -> None:
+        super().__init__(
+            f"could not tell which repository this git hook is for: git gave it `{name}={value}`, from the folder it "
+            f"ran the hook in, and that leads nowhere from {Path.cwd()}. In the hook, before it changes folder, set "
+            "GIT_DIR and GIT_WORK_TREE to absolute paths."
+        )
+
+
 @contextmanager
 def hook_git_variables(directory: Path) -> Generator[None]:
     """While the block runs, what a git hook exports holds for a git command started in ``directory``.
@@ -126,7 +137,11 @@ def hook_git_variables(directory: Path) -> Generator[None]:
     exported = {name: os.environ[name] for name in names if name in os.environ}
     try:
         if exported:
-            _leave_out_hook_variables(directory, exported)
+            placed = _placed(exported)
+            for name in exported.keys() - placed.keys():
+                del os.environ[name]
+            os.environ.update(placed)
+            _leave_out_hook_variables(directory, placed)
         yield
     finally:
         os.environ.update(exported)
@@ -141,10 +156,18 @@ def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> N
     if not work_tree and asked is not None and asked == named:
         return
     here = _git_path(Path(), "rev-parse", "--absolute-git-dir")
-    hooked = named or here
+    # git exports the index of the repository it runs a hook for: where it names no ``GIT_DIR``, that tells which.
+    owner = named or _index_owner(exported.get("GIT_INDEX_FILE"))
+    hooked = owner or here
     if asked is not None and asked != hooked:
         tree = _named_work_tree(work_tree, hooked)
-        if here == hooked or (tree is not None and _is_apart(directory, tree)):
+        other = named is None and owner is not None and _git_path(directory, "rev-parse", "--git-common-dir") != owner
+        if (
+            here == hooked
+            or other
+            or (hooked is not None and asked.is_relative_to(hooked / "modules"))
+            or (tree is not None and _is_apart(directory, tree))
+        ):
             # The hook's repository is not the one asked about, so its index is not either.
             index = exported.get("GIT_INDEX_FILE")
             # git reads a relative one from the top of the work tree.
@@ -155,6 +178,80 @@ def _leave_out_hook_variables(directory: Path, exported: Mapping[str, str]) -> N
     for name in ("GIT_DIR", "GIT_WORK_TREE"):
         if value := exported.get(name):
             os.environ[name] = str(Path(value).absolute())
+
+
+def _placed(exported: Mapping[str, str]) -> dict[str, str]:
+    """``exported`` with each path git gave from the folder it ran the hook in made absolute, since a hook may have
+    changed folder. Raises ``HookRepositoryUnknown`` where that folder cannot be found.
+    """
+    placed = dict(exported)
+    git_dir = placed.get("GIT_DIR")
+    if git_dir is None:
+        # git's own default, from the top of whichever repository is read: in a submodule it names nothing.
+        if placed.get("GIT_INDEX_FILE") == ".git/index":
+            del placed["GIT_INDEX_FILE"]
+        return placed
+    if not Path(git_dir).is_absolute() and not Path(git_dir).exists():
+        started = next((folder for folder in Path.cwd().parents if (folder / git_dir / "HEAD").is_file()), None)
+        if started is None:
+            raise HookRepositoryUnknown("GIT_DIR", git_dir)
+        for name in ("GIT_DIR", "GIT_INDEX_FILE"):
+            if name in placed:
+                placed[name] = str(started / placed[name])
+    work_tree = placed.get("GIT_WORK_TREE")
+    if work_tree and not Path(work_tree).is_absolute():
+        index = placed.get("GIT_INDEX_FILE")
+        found = _index_work_tree(Path(placed["GIT_DIR"]).resolve(), Path(work_tree).resolve(), index)
+        if found is None:
+            raise HookRepositoryUnknown("GIT_WORK_TREE", work_tree)
+        placed["GIT_WORK_TREE"] = str(found)
+    return placed
+
+
+def _index_work_tree(store: Path, named: Path, index: str | None) -> Path | None:
+    """The work tree the index of ``store`` describes: ``named``, else the folder above it that holds the very files
+    the index recorded, which a hook left for ``named``. None when ``named`` holds no file of the index at all.
+    """
+    env = {"GIT_INDEX_FILE": str(Path(index).resolve())} if index else None
+    args = (f"--git-dir={store}", f"--work-tree={named}", "ls-files", "-t", "-z", "--debug")
+    try:
+        listed = spawn_git(named, *args, env=env, timeout=GIT_TIMEOUT_S)
+    except GIT_ERRORS:
+        return named
+    entries = list(_index_entries(listed.stdout)) if listed.returncode == 0 else []
+    for folder in (named, *named.parents):
+        if any(inode and _inode(folder / path) == inode for _, path, inode in entries):
+            return folder
+    # Files copied or checked out again keep no inode; a work tree still holds some file under its name.
+    kept = [named / path for tag, path, _ in entries if tag != "S"]
+    return named if not kept or any(os.path.lexists(path) for path in kept) else None
+
+
+def _index_entries(listed: bytes) -> Iterator[tuple[str, str, int]]:
+    """The tag, path and inode of each entry of ``git ls-files -t -z --debug``: each name ends with NUL, and the
+    five lines on the file's state follow it.
+    """
+    header, *chunks = listed.split(b"\0")
+    for chunk in chunks:
+        *state, after = chunk.split(b"\n", 5)
+        inode = next((int(line.rsplit(b" ", 1)[1]) for line in state if line.startswith(b"  dev: ")), 0)
+        yield os.fsdecode(header[:1]), os.fsdecode(header[2:]), inode
+        header = after
+
+
+def _inode(path: Path) -> int | None:
+    """The inode of ``path`` as git's index records one, its low 32 bits."""
+    with suppress(OSError):
+        return path.lstat().st_ino & 0xFFFFFFFF
+    return None
+
+
+def _index_owner(index: str | None) -> Path | None:
+    """The git directory ``index`` lies in, None for one kept anywhere else."""
+    if not index or not Path(index).is_absolute():
+        return None
+    folder = Path(index).parent.resolve()
+    return folder if (folder / "HEAD").is_file() else None
 
 
 def _named_work_tree(work_tree: str | None, store: Path | None) -> Path | None:
