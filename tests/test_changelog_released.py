@@ -154,7 +154,7 @@ def test_a_release_branch_may_add_to_its_release(
         monkeypatch.setenv("GITHUB_HEAD_REF", head_ref)
     else:
         git(repo, "checkout", "-qb", "chore/release-1.1.0-fix")
-    commit(repo, RELEASED.replace(FIRST, FIRST + MINE), "fix")
+    commit(repo, RELEASED.replace("- A flag (#2).\n", f"- A flag (#2).\n{MINE}"), "fix")
 
     assert check(repo) == (0, "")
 
