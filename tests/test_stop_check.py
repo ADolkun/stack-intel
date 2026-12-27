@@ -257,6 +257,8 @@ def test_a_start_taken_as_the_session_begins_is_not_noted(repo: Path, source: st
 def test_what_follows_a_start_taken_by_a_stop_is_checked(repo: Path) -> None:
     assert stop(repo) is None
     _remove_render_page(repo)
+    # The first edit says that the start was not recorded, and leaves its own check to the Stop.
+    assert "no record of this session's start" in _context(edit(repo, "backend/svc/models.py"))
     assert "render_page" in _context(edit(repo, "backend/svc/models.py"))
 
     out = stop(repo, active=True)

@@ -118,6 +118,8 @@ STOP_LINES = 8
 STOP_CHARS = 1_500
 ROUTE_CHARS = 600
 SESSION_DAYS = 7
+# Records one reply speaks of; the rest wait on file.
+LEFT_SAID = 3
 # Longer than any run lasts, so that no check removes the files of one that still runs.
 SCRATCH_S = 180
 # The changed files a session's start keeps: docs, code and command definition files first.
@@ -462,25 +464,36 @@ def respond(
     if opened is None:
         return None
     repo, config, session = opened
+    if event == "stop":
+        return None if session is None else _stop(config, session, emit)
     out = None
     if event == "route-context":
         out = route_context(payload, repo.root, config) if experimental else None
         session = None
     if session is not None:
         if event == "session-start":
+            # Before any is told: a record past its days is of a tree long gone.
+            stop_record.expire(session.checks.parent, SESSION_DAYS)
+        # First, before any analysis or snapshot, so that this run's limit cannot swallow it.
+        out = _tell_left(payload, event, session, emit)
+        if event == "session-start":
             session.start(config, payload.get("source"))
             _read_ahead(config, session.root)
-        elif event == "post-edit":
+            return out
+        if out is not None:
+            # One reply a run: the Stop compares this edit anyway. A missing start is taken after the reply.
+            session.start_after_reply = session.read_start() is None
+        else:
             out = post_edit(payload, config, session)
-        elif event == "stop":
-            return _stop(config, session, emit)
-    with _uninterrupted():
-        if out is not None and emit is not None:
-            emit(out)
-        if session is not None:
-            session.flush()
+            with _uninterrupted():
+                if out is not None and emit is not None:
+                    emit(out)
+                session.flush()
+    elif out is not None and emit is not None:
+        emit(out)
     if session is not None and session.start_after_reply:
         # After the reply: a run cut here loses the snapshot, not what it had to say.
+        session.never_started(config)
         session.record_in_two_steps(config, late=True)
     return out
 
@@ -1092,6 +1105,178 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, comman
     return text[:max_chars], len(shown)
 
 
+def _context_reply(payload: Mapping[str, Any], event: str, text: str) -> dict[str, Any]:
+    if event == "session-start":
+        # Its payload has nothing that tells the clients apart: each takes its own key.
+        inside = {"hookEventName": "SessionStart", "additionalContext": text}
+        return {"hookSpecificOutput": inside, "additionalContext": text}
+    tool_input = payload.get("tool_input")
+    if not (isinstance(tool_input, dict) and "file_path" in tool_input):
+        return {"additionalContext": text}
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
+
+
+_PARTS = {"docs": "docs", "calls": "frontend calls"}
+_WERE = {"docs": "these doc references were broken", "calls": "these frontend calls had no backend route"}
+_LEFT = {"docs": "these doc references broken", "calls": "these frontend calls with no backend route"}
+
+
+@dataclass(frozen=True)
+class _Told:
+    """What one reply says of one record. ``findings``: the parts whose findings it tells; ``whole``: it says
+    all the record holds; ``events``: what the record's session notes once it is said.
+    """
+
+    text: str
+    findings: list[str]
+    whole: bool
+    events: list[list[Any]]
+
+
+def _files(changed: object) -> str | None:
+    """The changed files a line names: two, and the number of the others."""
+    from stack_intel.terminal import printable
+
+    if not isinstance(changed, list):
+        return None
+    paths = [printable(str(path)) for path in cast("list[object]", changed)]
+    shown = ", ".join(paths[:2])
+    return f"{shown} and {len(paths) - 2} more" if len(paths) > 2 else shown
+
+
+def _moment(at: float, *, today: bool) -> str:
+    when = time.localtime(at)
+    return time.strftime("%H:%M", when) if today else f"{when.tm_mday} {time.strftime('%b %H:%M', when)}"
+
+
+def _say_record(
+    root: Path, record: stop_record.Record, *, late: bool, mine: bool, current: bool, due: bool
+) -> _Told | None:
+    """What to say of a record. ``mine``: of this session; ``current``: and of its start as it is now;
+    ``due``: the session may be told of its own unfinished check.
+    """
+    header = record.header
+    at = header["at"]
+    if late:
+        whose = "this session's start" if mine else "the start of an earlier session here"
+        text = (
+            f"stack-intel: there is no record of {whose}, so what it changed before {_moment(at, today=mine)} was not "
+            f'compared. "{header["commands"]["docs"]}" checks the docs as they are now.'
+        )
+        return _Told(text, findings=[], whole=True, events=[])
+    found = sorted(record.found, key=lambda part: part.part != "docs")
+    stale: list[str] = []
+    if not current:
+        # A finding made at another state of the tree may be gone by now.
+        stale = [part.part for part in found if any(_stamp(root, path) != was for path, was in part.files.items())]
+    blocks: list[str] = []
+    events: list[list[Any]] = []
+    told = [part for part in found if part.part not in stale]
+    for part in told:
+        head = (
+            f"stack-intel: found when that turn ended, at {_moment(at, today=True)}, {_WERE[part.part]}."
+            if current
+            else f"stack-intel: an earlier session here left {_LEFT[part.part]}, as of {_moment(at, today=False)}."
+        )
+        lines = str(part.text).partition("\n")[2]
+        blocks.append(f"{head} Fix each, or tell the user why it stays:\n{lines}")
+        events += part.events
+    reasons = record.reasons
+    names = {*record.unanswered, *(part.part for part in reasons), *stale}
+    uncompared = [name for name in ("docs", "calls") if name in names]
+    whole = True
+    if uncompared and header["changed"] != []:
+        if current and not due:
+            whole = False
+        else:
+            blocks.append(_uncompared(header, uncompared, reasons, current=current))
+            for part in reasons:
+                events += part.events
+            if current:
+                events.append(["unfinished_told", True])
+    if not blocks:
+        return None
+    return _Told("\n\n".join(blocks), [part.part for part in told], whole, events)
+
+
+def _uncompared(
+    header: Mapping[str, Any], parts: Sequence[str], reasons: Sequence[stop_record.Part], *, current: bool
+) -> str:
+    """One line: which changes were not compared, and what compares them."""
+    files = _files(header["changed"])
+    why = "; ".join(dict.fromkeys(str(part.unchecked) for part in reasons))
+    why = f" ({why})" if why else ""
+    commands = [f'"{header["commands"][name]}"' for name in parts]
+    of = f": {files}" if files else ""
+    if current:
+        named = ", ".join(_PARTS[name] for name in parts)
+        since = f"your changes up to {_moment(header['at'], today=True)}"
+        if why:
+            return f"stack-intel: {since} were not compared ({named}){of}{why}. Run {' and '.join(commands)}."
+        return (
+            f"stack-intel: the check of {since} did not finish, so {files or 'they'} were not compared yet "
+            f"({named}). The Stop at the end of this turn compares them again; there is nothing to do now."
+        )
+    named = " and ".join(f"the {_PARTS[name]}" for name in parts)
+    return (
+        f"stack-intel: what an earlier session here changed up to {_moment(header['at'], today=False)} was not "
+        f"compared with {named}{of}{why}. {' and '.join(commands)} {'do' if len(commands) > 1 else 'does'} it."
+    )
+
+
+def _tell_left(
+    payload: Mapping[str, Any], event: str, session: Session, emit: Callable[[dict[str, Any]], None] | None
+) -> dict[str, Any] | None:
+    """Say what a check of this checkout found, or left uncompared, that nobody was told: at an edit of the
+    agent's own, and as a session begins.
+    """
+    # A subagent's edit, and the launcher's run after a fetch (sent as a resume, its output thrown away), would
+    # use a line up unread.
+    if "agent_id" in payload or (event == "session-start" and payload.get("source") not in ("startup", "clear", "new")):
+        return None
+    with stop_record.left(session.checks) as records:
+        if not records:
+            return None
+        start = session.read_start()
+        if start is not None and _moved(session.repo, start):
+            start = None
+        name = session.folder.name
+        records.sort(key=lambda one: (one.record.header["session"] != name, -one.record.header["at"]))
+        due = event == "session-start" or not session.events("unfinished_told", every_tree=True)
+        said: list[tuple[stop_record.Left, _Told, bool]] = []
+        more = 0
+        for one in records:
+            mine = one.record.header["session"] == name
+            current = start is not None and one.path.stem == f"{name}-{start.commit[:12]}"
+            late = one.path.stem.endswith("-late")
+            told = _say_record(session.root, one.record, late=late, mine=mine, current=current, due=due)
+            if told is None:
+                continue
+            if len(said) == LEFT_SAID:
+                more += 1
+                continue
+            said.append((one, told, mine))
+            due = due and (event == "session-start" or ["unfinished_told", True] not in told.events)
+        if not said:
+            return None
+        text = "\n\n".join(told.text for _, told, _ in said)
+        if more:
+            text += f"\n\nstack-intel: {more} more such check{'s are' if more != 1 else ' is'} kept for later."
+        out = _context_reply(payload, event, text)
+        with _uninterrupted():
+            if emit is not None:
+                emit(out)
+            for one, told, mine in said:
+                # Another session's events are its own: it may still be running.
+                for kind, value in told.events if mine else ():
+                    session.append(kind, value)
+                if told.whole:
+                    one.told()
+                else:
+                    one.said(told.findings)
+    return out
+
+
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance, may_be_read, read_through
@@ -1149,9 +1334,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     text, _ = _fit(
         head, [_finding(impact) for impact, _ in new], POST_EDIT_FINDINGS + 1, POST_EDIT_CHARS, _doc_impact(config)
     )
-    if copilot:
-        return {"additionalContext": text}
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
+    return _context_reply(payload, "post-edit", text)
 
 
 def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
