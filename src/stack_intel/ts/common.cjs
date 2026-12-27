@@ -449,6 +449,101 @@ function memberNameText(ts, n) {
   return n && ts.isPrivateIdentifier(n) ? n.text : nameText(ts, n);
 }
 
+// How far a reader of one value goes through its branches and names, or calls around a method; the walk over an init's
+// copies has MAX_COPY_LINKS.
+const MAX_COPY_HOPS = 8;
+// The packages whose instances take a request as `(url, config)` as well as one object.
+const URL_FIRST_PACKAGES = new Set(["axios", "ky"]);
+// The members of an `instance` client that make a request, each to the method it
+// sends; axios's `…Form` ones send a form body. `request` reads its method from
+// its config object and is not listed.
+const INSTANCE_VERBS = new Map([
+  ...["get", "post", "put", "patch", "delete", "head", "options"].map((verb) => [verb, verb.toUpperCase()]),
+  ...["post", "put", "patch"].map((verb) => [`${verb}Form`, verb.toUpperCase()]),
+]);
+const INSTANCE_REQUEST = "request";
+// The member of an instance that a call names by a key nobody can read: `api[method](url)`. Written as the method it
+// sends, since every reader takes a member's name for that.
+const UNREAD_MEMBER = "unknown";
+const URL_WRAPPERS = new Set(["URL", "Request", "String", "encodeURI"]);
+// What a replacement of `fetch` does to its caller's method, worst last: the two above UNPROVEN are certain.
+const [KEPT, UNPROVEN, FORCED, DROPPED] = [0, 1, 2, 3];
+// A callee whose name may denote a client but whose declaration the checker
+// cannot find: reported, never silently skipped.
+const UNRESOLVED = Symbol("unresolved client");
+// A computed property key the evaluator cannot read: it may be any name.
+const UNKNOWN_KEY = Symbol("unknown key");
+
+// The calls written in the function `fn`.
+function callsInside(ts, fn) {
+  const calls = [];
+  walkNodes(ts, fn, (node) => {
+    if (ts.isCallExpression(node)) calls.push(node);
+    return true;
+  });
+  return calls;
+}
+
+// Source text quoted as Markdown code; a template literal is quoted already.
+function codeSpan(text) {
+  return text.startsWith("`") ? text : `\`${text}\``;
+}
+
+function isUndefinedValue(ts, expr) {
+  return expr.kind === ts.SyntaxKind.VoidExpression || (ts.isIdentifier(expr) && expr.text === "undefined");
+}
+
+function compress(parts) {
+  const out = [];
+  for (const p of parts) {
+    if (p.text !== undefined) {
+      if (p.text === "") continue;
+      const last = out[out.length - 1];
+      if (last && last.text !== undefined) out[out.length - 1] = { text: last.text + p.text };
+      else out.push({ text: p.text });
+    } else out.push(p);
+  }
+  return out;
+}
+
+function isWithin(node, outer) {
+  return node.getSourceFile() === outer.getSourceFile() && node.pos >= outer.pos && node.end <= outer.end;
+}
+
+// Whether a part of a URL that stands after another one only adds a query or a fragment to it.
+function addsNoPath(part) {
+  return /^[?#&]/.test(part?.text ?? "");
+}
+
+// Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.
+function isWriteTarget(ts, id) {
+  let node = id;
+  let parent = node.parent;
+  while (
+    parent &&
+    (ts.isArrayLiteralExpression(parent) || ts.isObjectLiteralExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isParenthesizedExpression(parent) || (ts.isPropertyAssignment(parent) && parent.initializer === node))
+  ) {
+    node = parent;
+    parent = node.parent;
+  }
+  if (!parent) return false;
+  const K = ts.SyntaxKind;
+  if (ts.isBinaryExpression(parent)) return parent.left === node && parent.operatorToken.kind >= K.FirstAssignment && parent.operatorToken.kind <= K.LastAssignment;
+  if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) return parent.operator === K.PlusPlusToken || parent.operator === K.MinusMinusToken;
+  return (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node;
+}
+
+// The node and its nearest ancestor that is not a transparent wrapper.
+function parentThroughTransparent(ts, node) {
+  let c = node;
+  let p = node.parent;
+  while (isTransparent(ts, p)) {
+    c = p;
+    p = p.parent;
+  }
+  return p ? { node: c, parent: p } : null;
+}
+
 module.exports = {
   ProtocolError,
   loadTypeScript,
@@ -482,4 +577,24 @@ module.exports = {
   truncate,
   nameText,
   memberNameText,
+  MAX_COPY_HOPS,
+  URL_FIRST_PACKAGES,
+  INSTANCE_VERBS,
+  INSTANCE_REQUEST,
+  UNREAD_MEMBER,
+  URL_WRAPPERS,
+  UNRESOLVED,
+  UNKNOWN_KEY,
+  callsInside,
+  codeSpan,
+  isUndefinedValue,
+  compress,
+  isWithin,
+  addsNoPath,
+  isWriteTarget,
+  parentThroughTransparent,
+  KEPT,
+  UNPROVEN,
+  FORCED,
+  DROPPED,
 };
