@@ -1091,6 +1091,10 @@ def _holds_a_file(path: Path) -> bool:
     return path.is_file() or any(found.is_file() for found in path.rglob("*"))
 
 
+def _ends_as(path: str, tails: Sequence[str]) -> bool:
+    return any(path == tail or path.endswith(f"/{tail}") for tail in tails)
+
+
 class _Block(NamedTuple):
     """A listing or one diagram label: the folder its first line names, the folders it may be read from and
     how many of its entries the base must hold.
@@ -1752,7 +1756,8 @@ class _Classifier:
             for block in blocks
             if any(_read(start, block.top, entry) in lost for start in block.starts for entry in block.entries)
         ]
-        return _Drawn(before, new.splitlines(), facts, roots, named) if named else None
+        stands_under = (*roots, *map(str, PurePosixPath(doc).parents))
+        return _Drawn(before, new.splitlines(), facts, stands_under, named) if named else None
 
     def _load_drawn(self, drawn: Mapping[str, _Drawn]) -> None:
         """The docs of ``drawn`` as they were and what their entries name there, each in one git process."""
@@ -1805,7 +1810,7 @@ class _Classifier:
 
     def _still_failing(self, drawn: Mapping[str, _Drawn], taken: Sequence[tuple[str, Entry, str]]) -> list[Draft]:
         """``taken`` as failing path references: without the folders git still tracks a file under, the paths
-        it ignores now, and what the docs' own rules excuse.
+        it ignores now, the whole paths some file or folder still ends with, and what the docs' own rules excuse.
         """
         from stack_intel.doc_refs import failing_paths
         from stack_intel.doc_resolvers import Draft
@@ -1815,11 +1820,14 @@ class _Classifier:
         # A sparse checkout and a folder of links leave no file on disk under a folder git still tracks.
         left = repo.tracked - self.gone.keys()
         ignored = repo.ignored({asked for _, _, path in taken for asked in (path, f"{path}/")})
+        standing = repo.files | repo.dirs
         drafts = [
             Draft(doc, entry.line, "path", entry.text, "fence", target=path, status="missing")
             for doc, entry, path in taken
             if not (self._types[path] == "tree" and any(is_under(file, path) for file in left))
             and ignored.isdisjoint((path, f"{path}/"))
+            # A doc may write a path from a package it does not sit in.
+            and not (entry.whole and any(_ends_as(found, (posixpath.normpath(entry.path),)) for found in standing))
         ]
         return failing_paths(drafts, self.result.report.config, repo.files, lambda doc: drawn[doc].facts)
 

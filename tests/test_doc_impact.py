@@ -4663,6 +4663,39 @@ _UTIL_GONE = "git rm -q backend/svc/util.py"
             "",
             "git mv svc elsewhere",
         ),
+        # The path still stands in the package the doc is about, wherever in the repository the doc sits.
+        (
+            {
+                ".stack-intel/config.toml": CONFIG.replace('"docs/**/*.md"', '"docs/**/*.md", "packages/**/*.md"'),
+                **{
+                    f"{at}{name}": f"{at}{name}\n"
+                    for at in ("", "packages/web/")
+                    for name in ("src/a.py", "tests/t.py", "pyproject.toml")
+                },
+                "packages/web/docs/layout.md": "```\nsrc/\ntests/\npyproject.toml\n```\n",
+            },
+            "",
+            "git mv tests e2e",
+        ),
+        (
+            {
+                "src/index.ts": "a\n",
+                "services/api/src/index.ts": "b\n",
+                "docs/arch.md": "```mermaid\nflowchart LR\n  A[src/index.ts]\n```\n",
+            },
+            "",
+            "git mv src/index.ts src/main.ts",
+        ),
+        (
+            {
+                "src/index.ts": "a\n",
+                "src/db.ts": "d\n",
+                "services/api/src/index.ts": "b\n",
+                "docs/layout.md": "```\nsrc/index.ts\nsrc/db.ts\n```\n",
+            },
+            "",
+            "git mv src/index.ts src/main.ts",
+        ),
         # A tree drawn under a first line that is no folder of this repository.
         *(
             (
@@ -4752,6 +4785,9 @@ _UTIL_GONE = "git rm -q backend/svc/util.py"
     ids=[
         "in-the-doc-folder",
         "under-a-path-root",
+        "above-the-doc",
+        "a-label-of-another-package",
+        "a-whole-path-of-another-package",
         "under-home",
         "under-an-absolute-folder",
         "under-a-placeholder",
