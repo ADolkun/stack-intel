@@ -4273,3 +4273,16 @@ def test_a_folder_whose_files_all_moved_together_is_renamed_not_deleted(repo: Pa
     _, out, _ = run()
     (line,) = [line for line in _lines(out) if "specs" in line]
     assert "(docs/specs was renamed to specs). Fix: renamed to ../specs/; point the mention at ../specs/" in line
+
+
+def test_a_folder_whose_only_file_differs_is_not_called_renamed(repo: Path, run: Run) -> None:
+    text = "".join(f"line {n}\n" for n in range(20))
+    _put(repo, "old/package.json", text)
+    _put(repo, "docs/api.md", DOC + "\nSee [old](../old/).\n")
+    _commit(repo, "old")
+    _git(repo, "mv", "old", "new")
+    _put(repo, "new/package.json", text.replace("line 3", "other"))
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "old/" in line]
+    assert "(old was deleted)" in line

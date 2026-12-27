@@ -46,6 +46,9 @@ class FakeHistory:
     def renamed_paths(self, paths: Iterable[str]) -> None:
         self.prepared.extend(paths)
 
+    def moved_from(self, folder: str) -> tuple[list[str], dict[str, str]] | None:
+        return None
+
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
     ) -> None:
@@ -804,4 +807,77 @@ def test_a_folder_that_did_not_move_as_one_names_no_new_folder(checkout: Path, s
         subprocess.run(["git", "mv", "specs/a.json", "other/a.json"], cwd=checkout, check=True)
     if committed:
         _commit(checkout, "move")
+    assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
+
+
+def _write(checkout: Path, *paths: str) -> None:
+    for path in paths:
+        (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / path).write_text(f"{path}\n", encoding="utf-8")
+
+
+def _move(checkout: Path, *moves: tuple[str, str]) -> None:
+    for old, new in moves:
+        (checkout / new).parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "mv", old, new], cwd=checkout, check=True)
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_the_last_file_to_leave_a_folder_does_not_say_where_it_went(checkout: Path, committed: bool) -> None:
+    _folder_checkout(checkout)
+    _write(checkout, "docs/specs/c.json", "docs/specs/d.json")
+    _commit(checkout, "more")
+    _move(checkout, *((f"docs/specs/{name}", f"contracts/{name}") for name in ("a.json", "c.json", "d.json")))
+    _move(checkout, ("docs/specs/api/b.json", "contracts/api/b.json"))
+    subprocess.run(["git", "rm", "-q", "-f", "contracts/api/b.json"], cwd=checkout, check=True)
+    _write(checkout, "docs/specs/z.json")
+    _commit(checkout, "most")
+    _move(checkout, ("docs/specs/z.json", "archive/z.json"))
+    if committed:
+        _commit(checkout, "straggler")
+    assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
+
+
+def test_a_folder_that_left_an_older_file_elsewhere_is_still_followed(checkout: Path) -> None:
+    _folder_checkout(checkout)
+    _write(checkout, "docs/specs/old.json")
+    _commit(checkout, "old")
+    _move(checkout, ("docs/specs/old.json", "archive/old.json"))
+    _commit(checkout, "archive one")
+    _move(checkout, ("docs/specs", "specs"))
+    sha = _commit(checkout, "move")
+    assert _fix_texts(_real_report(checkout)) == [f"renamed to ../specs/ in {sha}; point the mention at ../specs/"]
+
+
+def test_a_folder_moved_through_an_existing_one_is_followed_to_where_its_files_are(checkout: Path) -> None:
+    _folder_checkout(checkout)
+    _write(checkout, "lib/other.json")
+    _commit(checkout, "lib")
+    _move(checkout, ("docs/specs/a.json", "lib/a.json"), ("docs/specs/api/b.json", "lib/api/b.json"))
+    _commit(checkout, "into lib")
+    _move(checkout, ("lib/a.json", "contracts/a.json"), ("lib/api/b.json", "contracts/api/b.json"))
+    sha = _commit(checkout, "on again")
+    assert _fix_texts(_real_report(checkout)) == [
+        f"renamed to ../contracts/ in {sha}; point the mention at ../contracts/"
+    ]
+
+
+def test_a_file_chain_does_not_end_at_a_folder_of_the_same_name(checkout: Path) -> None:
+    _write(checkout, "bin/run")
+    (checkout / "docs" / "a.md").write_text("Run [it](../bin/run).\n", encoding="utf-8")
+    _commit(checkout, "run")
+    _move(checkout, ("bin/run", "bin/cli"))
+    _commit(checkout, "cli")
+    _move(checkout, ("bin/cli", "bin/main"))
+    _move(checkout, ("bin/main", "bin/cli/main"))
+    sha = _commit(checkout, "package")
+    assert _fix_texts(_real_report(checkout)) == [
+        f"renamed to ../bin/cli/main in {sha}; point the mention at ../bin/cli/main"
+    ]
+
+
+def test_a_folder_emptied_into_its_parent_is_not_called_renamed(checkout: Path) -> None:
+    _folder_checkout(checkout)
+    _move(checkout, ("docs/specs/a.json", "docs/a.json"), ("docs/specs/api/b.json", "docs/api/b.json"))
+    _commit(checkout, "flatten")
     assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []
