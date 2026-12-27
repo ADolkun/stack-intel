@@ -37,6 +37,8 @@ from urllib.parse import urlsplit
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment, spawn_git
 
 _GIT_TIMEOUT_S = 10
+# Why ``pushed_bases`` gives None.
+PUSHED_UNLISTED = "git rev-list failed, so what the remote branches hold of HEAD is unknown"
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
 _SCP_URL_RE = re.compile(r"[\w.-]+@([\w.-]+):(.+)")
 
@@ -1699,23 +1701,26 @@ def head_commit(repo_root: Path, *, budget: Budget | None = None) -> str | None:
     return sha if code == 0 and sha else None
 
 
-def pushed_bases(repo_root: Path) -> list[str]:
-    """The newest commits under ``HEAD`` that a remote branch holds, one per merged side, the nearest first."""
-    if not run_git(repo_root, "for-each-ref", "--count=1", "refs/remotes"):
+def pushed_bases(repo_root: Path, commit: str) -> list[str] | None:
+    """The newest commits under ``commit`` that a remote branch holds, one per merged side, the nearest first;
+    None when git could not list them.
+    """
+    # Names alone: the default format reads each ref's object, so a ref to a missing one would read as no ref.
+    refs = run_git(repo_root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes")
+    if refs == "":
         return []
-    listed = run_git(repo_root, "rev-list", "--boundary", "HEAD", "--not", "--remotes")
+    listed = None if refs is None else run_git(repo_root, "rev-list", "--boundary", commit, "--not", "--remotes")
     if listed is None:
-        return []
+        return None
     if not listed:
-        head = head_commit(repo_root)
-        return [head] if head is not None else []
+        return [commit]
     edges = [line[1:] for line in listed.split() if line.startswith("-")]
     if len(edges) > 1:
         # A side that another one contains, such as an old fork point, says nothing the newer one does not.
         edges = (run_git(repo_root, "merge-base", "--independent", *edges) or "").split() or edges
 
-    def behind(commit: str) -> int:
-        return int(run_git(repo_root, "rev-list", "--count", f"{commit}..HEAD") or 0)
+    def behind(edge: str) -> int:
+        return int(run_git(repo_root, "rev-list", "--count", f"{edge}..{commit}") or 0)
 
     return sorted(edges, key=behind)
 

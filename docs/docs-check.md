@@ -237,7 +237,7 @@ Two findings are the same when their file, kind and text are, and for an agent f
 
 `doc-impact` does not list a script a doc names after `cd web &&` on one line when the change removes it, so `--base` prints or counts that finding and does not fail for it, and neither does the commit hook.
 
-Every finding counts, and the run says why (`every finding counts: …`), where the base cannot be read: an unknown revision (an empty or all-zero one too), no commit yet, a shallow or partial clone without the commit or its files (in CI, check out with `fetch-depth: 0`), a project folder the base lacks, or a check of the base that could not run; with `--pushed` also no remote branch to compare with, and a `HEAD` git cannot tell for sure in the hook. Where the base was read incomplete, what it did not report counts as new, and the run says so.
+Every finding counts, and the run says why (`every finding counts: …`), where the base cannot be read: an unknown revision (an empty or all-zero one too), no commit yet, a shallow or partial clone without the commit or its files (in CI, check out with `fetch-depth: 0`), a project folder the base lacks, or a check of the base that could not run; with `--pushed` also no remote branch to compare with, a failing `git rev-list`, a `HEAD` git cannot tell for sure in the hook, and a `HEAD` that moved while the work tree was checked in place. Where the base was read incomplete, what it did not report counts as new, and the run says so.
 
 The base is checked out under `pushed/` in the cache directory, one checkout per repository that is kept, so a later run moves it and its caches stay warm. A clean repository pays nothing; one with findings pays for a second check, of which only the files that differ are parsed again.
 

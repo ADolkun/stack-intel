@@ -130,6 +130,8 @@ _NOTE = (
     '[ "$_si_how" != unlocked ] || '
     'echo "stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked" >&2'
 )
+# What a pre-push line runs on a release without ``doc-check --pushed``: the work tree, as its own hooks did.
+OLDER_PUSH = 'case $_si_rc:$_si_out in 2:*"unrecognized arguments: --pushed"*) _si_out=$("$@" doc-check 2>&1); _si_rc=$?;; esac; '
 # The line every release since 0.3.0rc7 prints for a config error, and the reasons after it that no newer
 # release can change: these texts are the same in all of them.
 _CONFIG_REFUSED = f"stack-intel: {CONFIG_REL}: "
@@ -433,13 +435,7 @@ class Launcher:
             f"case $_si_rc:$_si_out in 2:*\"invalid choice: '{command}'\"*) "
             f'echo "stack-intel: $_si_v has no {command}; skipped"; exit 0;; esac; '
         )
-        # Releases without `doc-check --pushed` check the work tree, as their own hooks did.
-        older = (
-            f'case $_si_rc:$_si_out in 2:*"unrecognized arguments: --pushed"*) '
-            f'_si_out=$("$@" {command} 2>&1); _si_rc=$?;; esac; '
-            if args == "doc-check --pushed"
-            else ""
-        )
+        older = OLDER_PUSH if args == "doc-check --pushed" else ""
         succeeded = "[ $_si_rc -eq 0 ] && exit 0; "
         if args == "doc-check --pushed":
             # A push that passed on the work tree alone says so, though a clean run is quiet.

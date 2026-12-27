@@ -19,6 +19,7 @@ with the current one; an edited one keeps its shape and only its launchers move.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import posixpath
@@ -34,7 +35,7 @@ from typing import cast
 import yaml
 from packaging.version import InvalidVersion, Version
 
-from stack_intel import agent_json, git_history, launcher, template_snapshots
+from stack_intel import agent_json, git_history, launcher, shell_words, template_snapshots
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 from stack_intel.wiring_plan import CURRENT_TEMPLATE, Change, Setup, appended
@@ -81,6 +82,8 @@ _EXTENDS_LINES = ("extends:", f"  - {LEFTHOOK_REL}")
 _MAIN_TEXT = "\n".join(_EXTENDS_LINES) + "\noutput: [failure, execution_out]\n"
 _RUNS = re.compile(r"(?<![\w./-])stack-intel\S*\s+(doc-impact|doc-check)\b")
 _CHECK_WORD = re.compile(r"(?<![\w-])doc-check(?![\w-])")
+# The flag after which a shell takes its script: `-c`, `-lc`, `-ec`.
+_SCRIPT_FLAG = re.compile(r"-[a-z]*c")
 _PLAIN_BRANCH = re.compile(r"[\w./-]+")
 _GIT_HOOKS = frozenset(
     """applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg
@@ -905,12 +908,32 @@ def _own_files(setup: Setup) -> list[Change]:
     ]
 
 
-def checks_before_push(setup: Setup) -> list[str]:
-    """The commands by which the hooks the run leaves run the docs check before a push."""
+def _check_arguments(script: str) -> Iterator[list[str]]:
+    """The arguments of each ``doc-check`` that the shell script ``script`` runs."""
+    for _, line in shell_words.logical_lines(script):
+        for words in shell_words.command_items(shell_words.shell_tokens(line)):
+            if isinstance(words, str):
+                continue
+            if "doc-check" in words:
+                at = words.index("doc-check")
+                if not {"echo", "printf"}.intersection(words[:at]):
+                    yield words[at + 1 :]
+            for flag, word in itertools.pairwise(words):
+                if _SCRIPT_FLAG.fullmatch(flag):
+                    yield from _check_arguments(word)
+
+
+def checks_before_push(setup: Setup) -> list[list[str]]:
+    """The arguments of each ``doc-check`` that the hooks the run leaves run before a push."""
+    return [args for command in _push_checks(setup) for args in _check_arguments(command)]
+
+
+def _push_checks(setup: Setup) -> list[str]:
+    """The commands by which those hooks run the docs check."""
     if _uses_pre_commit(setup):
         data = _pre_commit_data(setup.text(PRE_COMMIT_REL)) or {}
         return [
-            _command(hook)
+            _command(hook).replace(launcher.OLDER_PUSH, "")
             for item in _repos(data)
             for hook in _hooks(item)
             if "pre-push" in str(hook.get("stages"))

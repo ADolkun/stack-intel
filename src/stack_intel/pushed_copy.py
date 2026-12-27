@@ -31,9 +31,12 @@ class CopyFailed(Exception):
     """What ``HEAD`` holds could not be told apart from the work tree, or could not be checked out."""
 
 
-def run_on_head(repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None], int]) -> int:
-    """``run(root, config)`` on what ``HEAD`` holds, for ``prog``'s ``--pushed``: on a copy where the work
+def run_on_head(
+    repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None, str | None], int]
+) -> int:
+    """``run(root, config, head)`` on what ``HEAD`` holds, for ``prog``'s ``--pushed``: on a copy where the work
     tree differs, else, or when no copy can be made, on the work tree, which the last line on stderr says.
+    ``head``: the commit, read once before the run; None where no ``HEAD`` is sure.
     """
     in_copy = config
     needed = ConfigFile.locate(repo_root, config).display
@@ -42,18 +45,18 @@ def run_on_head(repo_root: Path, config: Path | None, prog: str, run: Callable[[
         if given.is_relative_to(top):
             needed = given.relative_to(top).as_posix()
             in_copy = Path(needed)
+    head = None
     try:
-        with of_head(repo_root, needed) as copy:
+        with at_head(repo_root) as head, of_head(repo_root, head, needed) as copy:
             if copy is not None:
                 # A version manager's pin is often ignored by git, so no copy holds it.
                 with ts_bridge.probing_in(repo_root):
-                    code = run(copy, None if in_copy is None else copy / in_copy)
-                head = git_history.head_commit(copy) or ""
+                    code = run(copy, None if in_copy is None else copy / in_copy, head)
                 sys.stderr.write(f"{prog}: checked commit {head[:12]}, not the uncommitted changes\n")
                 return code
     except CopyFailed as exc:
         sys.stderr.write(f"{printable(f'{prog}: checked the work tree, uncommitted changes included: {exc}')}\n")
-    return run(repo_root, config)
+    return run(repo_root, config, head)
 
 
 def link_interpreter(source: Path, root: Path, config: Config) -> None:
@@ -103,18 +106,17 @@ def at_head(repo_root: Path) -> Generator[str]:
 
 
 @contextmanager
-def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
-    """``repo_root`` as ``HEAD`` holds it, while the block runs, or None where the work tree is that already.
-    ``needed``: a file, from ``repo_root``, the copy has to hold to be checked at all.
+def of_head(repo_root: Path, head: str, needed: str) -> Generator[Path | None]:
+    """``repo_root`` as ``head``, its ``HEAD``, holds it, while the block runs, or None where the work tree is that
+    already. ``needed``: a file, from ``repo_root``, the copy has to hold to be checked at all.
     """
-    with at_head(repo_root) as head:
-        if work_tree_is_head(repo_root):
-            yield None
-            return
-        with _checked_out(repo_root, head) as root:
-            if not (root / needed).is_file():
-                raise CopyFailed(f"commit {head[:12]} holds no {needed}")
-            yield root
+    if work_tree_is_head(repo_root):
+        yield None
+        return
+    with _checked_out(repo_root, head) as root:
+        if not (root / needed).is_file():
+            raise CopyFailed(f"commit {head[:12]} holds no {needed}")
+        yield root
 
 
 @contextmanager

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, ts_bridge
+from stack_intel import cli, doc_check, doc_compare, pushed_copy, ts_bridge
 
 CONFIG = '[docs]\nscope = ["docs/**/*.md"]\n'
 
@@ -588,3 +588,66 @@ def test_without_a_remote_branch_every_finding_counts(
     assert out.startswith("docs/taxes.md:3: stale path: app/tax_rules.py")
     assert "doc-check: every finding counts: no remote branch to compare the push with\n" in err
     assert "already at" not in err
+
+
+# Where a run is when ``HEAD`` moves under it: the function then called, and its module.
+MOMENTS = {
+    "before the check": (doc_check, "evaluate"),
+    "before the comparison": (doc_compare, "against_pushed"),
+    "while the base is read": (pushed_copy, "of_commit"),
+}
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+@IN_PLACE_OR_COPY
+def test_a_head_that_moves_while_the_hook_runs_does_not_pass_the_push(
+    repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    dirty: bool,
+    moment: str,
+) -> None:
+    _published_with_a_stale_doc(repo, tmp_path)
+    pushed = _git(repo, "branch", "--show-current")
+    _git(repo, "checkout", "-q", "-b", "feat")
+    _git(repo, "mv", "app/billing_rules.py", "app/billing_limits.py")
+    _commit(repo)
+    if dirty:
+        _put(repo, "scratch.txt", "x\n")
+    module, name = MOMENTS[moment]
+    real = getattr(module, name)
+    moved: list[str] = []
+
+    def move_first(*args: object, **kwargs: object) -> object:
+        if not moved:
+            moved.append(_git(repo, "checkout", "-q", pushed))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, move_first)
+
+    code, out, err = _streams(repo, capsys)
+
+    assert moved
+    assert code == 1, err
+    if dirty:
+        # The copy holds the commit the run started with, so it says what it would have said.
+        assert [line.split(": ")[0] for line in out.splitlines()] == ["docs/billing.md:3"]
+    else:
+        assert out
+        assert "doc-check: every finding counts: HEAD moved while the check ran\n" in err
+
+
+def test_remote_branches_git_cannot_compare_with_are_not_called_absent(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _published_with_a_stale_doc(repo, tmp_path)
+    _unrelated_commit(repo)
+    _put(repo, ".git/refs/remotes/origin/lost", f"{'1' * 40}\n")
+
+    code, out, err = _streams(repo, capsys)
+
+    assert code == 1, err
+    assert out.startswith("docs/taxes.md:3: stale path: app/tax_rules.py")
+    said = "git rev-list failed, so what the remote branches hold of HEAD is unknown"
+    assert f"doc-check: every finding counts: {said}\n" in err

@@ -87,22 +87,32 @@ def against(findings: Sequence[Finding], runtime: AnalysisRuntime, rev: str) -> 
         return _every(findings, exc)
 
 
-def against_pushed(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path) -> Compared:
+def against_pushed(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path, head: str | None) -> Compared:
     """``findings``, those of ``runtime``'s checkout of ``source``, against what the remote branches of ``source``
-    hold of ``HEAD``.
+    hold of ``head``, the commit read before the check; None where no ``HEAD`` was sure.
     """
     try:
-        with pushed_copy.at_head(source) as head:
-            commits = git_history.pushed_bases(source)
-            # A copy holds `HEAD`, and so does a clean work tree; where it was checked with work beside it, the
-            # work is new against `HEAD` too.
-            if commits == [head] and (runtime.repo_root != source or pushed_copy.work_tree_is_head(source)):
-                return Compared(head, (), older=len(findings))
-            if commits:
-                return _compare(findings, runtime, source, commits)
-        return _every(findings, "no remote branch to compare the push with")
+        with pushed_copy.at_head(source) as now:
+            compared = _against_held(findings, runtime, source, head or now)
+            # The work tree checked in place follows HEAD, so the findings and the bases read from it are another
+            # commit's once it moved. A copy keeps the commit it was made of.
+            if runtime.repo_root == source and git_history.head_commit(source) != head:
+                return _every(findings, "HEAD moved while the check ran")
+            return compared
     except (_Unread, pushed_copy.CopyFailed) as exc:
         return _every(findings, exc)
+
+
+def _against_held(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path, head: str) -> Compared:
+    commits = git_history.pushed_bases(source, head)
+    if not commits:
+        why = git_history.PUSHED_UNLISTED if commits is None else "no remote branch to compare the push with"
+        return _every(findings, why)
+    # A copy holds `head`, and so does a clean work tree; where it was checked with work beside it, the work is
+    # new against `head` too.
+    if commits == [head] and (runtime.repo_root != source or pushed_copy.work_tree_is_head(source)):
+        return Compared(head, (), older=len(findings))
+    return _compare(findings, runtime, source, commits)
 
 
 def _every(findings: Sequence[Finding], why: Exception | str) -> Compared:

@@ -367,12 +367,13 @@ def check(
     as_json: bool = False,
     files: Sequence[str] | None = None,
     base: str | None = None,
-    pushed_from: Path | None = None,
+    pushed: tuple[Path, str | None] | None = None,
 ) -> int:
     """Run the check on ``runtime``'s checkout and print it; returns the exit
     code. ``files``: the repo-relative docs and agent files to check, None for all.
-    ``base``: the revision whose findings do not fail it (``doc_compare``). ``pushed_from``: with ``--pushed``,
-    the repository whose remote branches hold what does not fail it.
+    ``base``: the revision whose findings do not fail it (``doc_compare``). ``pushed``: with ``--pushed``, the
+    repository whose remote branches hold what does not fail it, and its ``HEAD`` as read before the check, None
+    where none was sure.
     """
     checked = evaluate(runtime, files)
     if isinstance(checked, CannotRun):
@@ -385,15 +386,15 @@ def check(
     result = checked.result
     compared = None
     # With no finding there is nothing a base could excuse, so none is looked up.
-    if (base is not None or pushed_from is not None) and result.findings:
+    if (base is not None or pushed is not None) and result.findings:
         from stack_intel import doc_compare
 
         with timings.span("base"):
-            if pushed_from is not None:
-                compared = doc_compare.against_pushed(result.findings, runtime, pushed_from)
+            if pushed is not None:
+                compared = doc_compare.against_pushed(result.findings, runtime, *pushed)
             elif base is not None:
                 compared = doc_compare.against(result.findings, runtime, base)
-    flag = "--base" if pushed_from is None else "--pushed"
+    flag = "--base" if pushed is None else "--pushed"
     said = [] if compared is None else doc_presenters.compared_notes(compared, flag)
     if as_json:
         body = doc_presenters.doc_check(result, compared)
@@ -428,14 +429,16 @@ def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
     """``--pushed``: ``HEAD``'s config, docs and code. Raises ``ConfigError`` as a plain run does."""
     from stack_intel import pushed_copy
 
-    def at(root: Path, config: Path | None) -> int:
+    def at(root: Path, config: Path | None, head: str | None) -> int:
         pushed_copy.link_interpreter(repo_root, root, load_config(root, config))
-        return _run_at(args, root, config, pushed_from=repo_root)
+        return _run_at(args, root, config, pushed=(repo_root, head))
 
     return pushed_copy.run_on_head(repo_root, args.config, PROG, at)
 
 
-def _run_at(args: argparse.Namespace, repo_root: Path, config: Path | None, pushed_from: Path | None = None) -> int:
+def _run_at(
+    args: argparse.Namespace, repo_root: Path, config: Path | None, pushed: tuple[Path, str | None] | None = None
+) -> int:
     if args.base is not None and args.base.startswith("-"):
         sys.stderr.write(f"{PROG}: --base {args.base!r} is not a revision\n")
         return EXIT_CANNOT_RUN
@@ -443,7 +446,7 @@ def _run_at(args: argparse.Namespace, repo_root: Path, config: Path | None, push
     runtime = AnalysisRuntime(repo_root, config_file, [])
     files = None if args.files is None else repo_relative(args.files, repo_root, Path.cwd())
     run_check = partial(
-        check, runtime, sys.stdout, sys.stderr, as_json=args.json, files=files, base=args.base, pushed_from=pushed_from
+        check, runtime, sys.stdout, sys.stderr, as_json=args.json, files=files, base=args.base, pushed=pushed
     )
     if not args.timings:
         return run_check()
