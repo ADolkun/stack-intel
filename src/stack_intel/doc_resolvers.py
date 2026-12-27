@@ -2400,12 +2400,14 @@ class RouteResolver:
     def _root(self, path: str) -> str | None:
         return route_root(mention_segments(path), self.ctx.config.route_prefixes)
 
-    def foreign_root(self, path: str) -> bool:
-        """``path`` starts where no route or page of this repository does. A ``.../tail`` and a path that
-        starts with a parameter say nothing of where they start.
+    def foreign_root(self, path: str) -> str | None:
+        """The first literal segment of ``path`` where no route or page of this repository starts with it, else
+        None. A ``.../tail``, a wildcard and a path that starts with a parameter give no segment to compare.
         """
-        root = None if route_tail(path) is not None else self._root(path)
-        return root is not None and root not in self.ctx.gate_roots
+        if route_tail(path) is not None or has_segment_glob(path):
+            return None
+        root = self._root(path)
+        return None if root in self.ctx.gate_roots else root
 
     def _missing(self, draft: Draft, method: str | None, detail: str) -> Draft:
         """``missing``, unless the frontend pages could not be read and a page

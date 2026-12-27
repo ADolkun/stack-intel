@@ -38,6 +38,7 @@ DOC_CHECK_SPANS = [
     "renames",
     "removed definitions",
     "close names",
+    "history words",
     "agent report",
 ]
 
@@ -212,3 +213,4 @@ def test_every_span_of_a_stale_doc_appears_once_in_order_with_its_counts(
     assert phases["renames"] == ["6"]
     assert phases["removed definitions"] == ["4"]
     assert phases["close names"] == ["3"]
+    assert phases["history words"] == ["2"]

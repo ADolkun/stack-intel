@@ -19,7 +19,7 @@ from typing import Protocol
 from urllib.parse import quote, unquote
 
 from stack_intel import git_history, timings
-from stack_intel.code_words import CodeWords, ModuleBindings
+from stack_intel.code_words import CODE_PATHSPECS, CodeWords, ModuleBindings
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
 from stack_intel.doc_resolvers import (
@@ -87,7 +87,7 @@ class History(Protocol):
 
     def removed(self, name: str) -> Change | None: ...
 
-    def never_removed(self, name: str) -> bool: ...
+    def never_held(self, words: Collection[str], pathspecs: Collection[str]) -> Collection[str]: ...
 
 
 FactsReader = Callable[[str], "DocFacts | None"]
@@ -174,8 +174,9 @@ class FixBuilder:
 
     Where no place a fix looks in knows a path, symbol or route, it also
     clears ``Draft.evidence``. That says git history never had it, so it is
-    left set unless history was searched for the draft and read whole. Git
-    history is not searched for routes.
+    left set unless history was searched for the draft and read whole: for a
+    path the deleted paths, for a symbol or route every line of code history
+    added or removed, asked for its word.
     """
 
     def __init__(
@@ -199,6 +200,8 @@ class FixBuilder:
         self.history = history
         self._moved: dict[str, Rename | None] = {}
         self._renames_asked: set[str] = set()
+        # The drafts that have no sign unless history held the word, by that word.
+        self._unheld: dict[str, list[Draft]] = {}
         self._history_for: Callable[[Draft], bool] | None = None
         self._pools: dict[str, Typos] = {}
         self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
@@ -257,6 +260,13 @@ class FixBuilder:
                 self.history.find_removed(names, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
+        # Before the hints, which are information and may have what is left.
+        if self._unheld:
+            timings.count("history words", len(self._unheld))
+            with timings.span("history words"):
+                for word in self.history.never_held(tuple(self._unheld), CODE_PATHSPECS):
+                    for draft in self._unheld[word]:
+                        draft.evidence = False
         hinted = [draft for draft in drafts if self._hinted(draft)] if hints else []
         if hinted:
             names = {self._symbol_name(draft) for draft in hinted}
@@ -269,9 +279,9 @@ class FixBuilder:
     def _traced(self, draft: Draft) -> bool:
         return self._history_for is None or self._history_for(draft)
 
-    def _no_sign(self, draft: Draft) -> None:
-        if self._traced(draft) and self.history.full:
-            draft.evidence = False
+    def _unless_held(self, draft: Draft, word: str) -> None:
+        if self._traced(draft):
+            self._unheld.setdefault(word, []).append(draft)
 
     def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> Typos:
         """The typo pool of ``kind``, built on first use."""
@@ -333,8 +343,8 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
-        if draft.kind == "path" and not same and self.paths.unheard_of(draft):
-            self._no_sign(draft)
+        if draft.kind == "path" and not same and self._traced(draft) and self.history.full:
+            draft.evidence = not self.paths.unheard_of(draft)
         if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
             also = ", ".join(elsewhere)
             return f"remove the mention, or restore {self._under_alias(draft, path)} (the check also tried {also})"
@@ -473,8 +483,8 @@ class FixBuilder:
             return f"live {noun}: {', '.join(found[:_SHOWN_ROUTES])}"
         if catching := self.routes.catching(path):
             return f"only the catch-all {catching[0].display} takes it"
-        if self.routes.foreign_root(path):
-            self._no_sign(draft)
+        if root := self.routes.foreign_root(path):
+            self._unless_held(draft, root)
         return "remove the mention, or add the route"
 
     def _method_differs(self, draft: Draft) -> str:
@@ -552,8 +562,8 @@ class FixBuilder:
         if names and name not in self.ctx.by_name and name not in self.words().words:
             return f"did you mean {' or '.join(names)}?"
         # The name, defined under another owner, is what a definition that moved leaves behind.
-        if name not in self.ctx.by_name and not self._owner_known(draft) and self.history.never_removed(name):
-            self._no_sign(draft)
+        if name not in self.ctx.by_name and not self._owner_known(draft):
+            self._unless_held(draft, name)
         return _REMOVE_OR_IGNORE
 
     def _owner_known(self, draft: Draft) -> bool:

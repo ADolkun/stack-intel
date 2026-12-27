@@ -186,6 +186,15 @@ class CodeWords:
 EMPTY = CodeWords(frozenset(), frozenset())
 
 
+# ``is_code_file`` as git pathspecs, for a search of history.
+CODE_PATHSPECS: tuple[str, ...] = (
+    *(f"*{suffix}" for suffix in CODE_SUFFIXES),
+    *(f"*{name}" for name in sorted(CODE_FILE_NAMES)),
+    *(f"*{prefix}*" for prefix in CODE_FILE_PREFIXES),
+    *(f":(exclude)*{name}" for name in sorted(LOCKFILE_NAMES)),
+)
+
+
 def is_code_file(rel: str) -> bool:
     """Whether a repo-relative path's identifiers feed the word table."""
     name = posixpath.basename(rel)

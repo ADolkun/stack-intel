@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, NamedTuple, cast
+from typing import IO, Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment, spawn_git
@@ -832,31 +832,11 @@ def _read_deletions(
         "--",
     ]
     try:
-        proc = subprocess.Popen(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=git_environment(_OVERRIDES),
-            creationflags=GIT_CREATIONFLAGS,
-        )
+        with _streamed(argv, budget) as (proc, stdout):
+            out = stdout.read()
     except GIT_ERRORS:
         return {}, None, False
-    assert proc.stdout is not None
-    remaining = None if budget is None else budget.remaining()
-    watchdog = None if remaining is None else threading.Timer(remaining, proc.kill)
-    if watchdog is not None:
-        watchdog.start()
-    try:
-        out = proc.stdout.read()
-    finally:
-        if watchdog is not None:
-            watchdog.cancel()
-            watchdog.join()
-        if proc.poll() is None:
-            proc.kill()
-        proc.stdout.close()
-        returncode = proc.wait()
-    complete = returncode == 0
+    complete = proc.returncode == 0
     commits: list[tuple[str, int, list[str]]] = []
     for token in out.decode("utf-8", "replace").split("\0"):
         if token.startswith(_HEADER):
@@ -981,6 +961,36 @@ def defines_at_head(repo_root: Path, name: str, pathspecs: Sequence[str]) -> boo
     return any(_defined_names(patterns, line) for line in out.decode("utf-8", "replace").splitlines())
 
 
+@contextmanager
+def _streamed(argv: Sequence[str], budget: Budget | None) -> Generator[tuple[subprocess.Popen[bytes], IO[bytes]]]:
+    """Run ``argv``, a git command, and give the block its process and output, read as it comes; raises
+    ``GIT_ERRORS`` when it cannot start. git is killed when ``budget`` runs out, or if it still runs when the block
+    ends, and ``returncode`` is set after the block.
+    """
+    proc = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=git_environment(_OVERRIDES),
+        creationflags=GIT_CREATIONFLAGS,
+    )
+    assert proc.stdout is not None
+    remaining = None if budget is None else budget.remaining()
+    watchdog = None if remaining is None else threading.Timer(remaining, proc.kill)
+    if watchdog is not None:
+        watchdog.start()
+    try:
+        yield proc, proc.stdout
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+            watchdog.join()
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        proc.wait()
+
+
 def _mentions(names: Collection[str]) -> Callable[[bytes], set[str]]:
     """The reader of which ``names`` a changed line holds, by the rule of the ``-G`` pattern of ``_scan``
     for one name: the name with no ``[A-Za-z0-9_]`` on either side. Git reads bytes (every git here runs
@@ -1052,17 +1062,6 @@ def _scan(
     ]
     if budget is not None and budget.expired:
         return {}, False
-    try:
-        proc = subprocess.Popen(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=git_environment(_OVERRIDES),
-            creationflags=GIT_CREATIONFLAGS,
-        )
-    except GIT_ERRORS:
-        return {}, False
-    assert proc.stdout is not None
     wanted = _definition_patterns("|".join(re.escape(name) for name in names)) if names else None
     anything = _definition_patterns(r"[A-Za-z_$][A-Za-z0-9_$]*")
     mentioned = _mentions(names)
@@ -1092,54 +1091,45 @@ def _scan(
     order_job = None if listings is None else listings.submit(listing, "--full-history")
 
     # git can run for minutes before its first line, so the budget is a deadline on the process.
-    remaining = None if budget is None else budget.remaining()
-    watchdog = None if remaining is None else threading.Timer(remaining, proc.kill)
-    if watchdog is not None:
-        watchdog.start()
     try:
-        for raw in proc.stdout:
-            line = raw.decode("utf-8", "replace").rstrip("\n")
-            if line.startswith(_HEADER):
-                finish()
-                sha, _, rest = line[1:].partition("\t")
-                date, _, full = rest.partition("\t")
-                commit, removed, files, in_header = (
-                    (sha, date, full),
-                    cast("set[str]", set()),
-                    cast("list[tuple[set[str], list[str]]]", []),
-                    False,
-                )
-            elif line.startswith("diff --git"):
-                in_header = True
-                files.append((set(), []))
-            elif line.startswith("@@ "):
-                in_header = False
-            elif in_header or commit is None:
-                continue
-            elif line.startswith(("-", "+")):
-                if not files:
+        with _streamed(argv, budget) as (proc, stdout):
+            for raw in stdout:
+                line = raw.decode("utf-8", "replace").rstrip("\n")
+                if line.startswith(_HEADER):
+                    finish()
+                    sha, _, rest = line[1:].partition("\t")
+                    date, _, full = rest.partition("\t")
+                    commit, removed, files, in_header = (
+                        (sha, date, full),
+                        cast("set[str]", set()),
+                        cast("list[tuple[set[str], list[str]]]", []),
+                        False,
+                    )
+                elif line.startswith("diff --git"):
+                    in_header = True
+                    files.append((set(), []))
+                elif line.startswith("@@ "):
+                    in_header = False
+                elif in_header or commit is None:
                     continue
-                held, defined = files[-1]
-                if len(held) < len(names):
-                    held.update(mentioned(raw[1:].rstrip(b"\n")))
-                if line.startswith("-"):
-                    if wanted is not None:
-                        removed.update(_defined_names(wanted, line[1:]))
-                    if every is not None and len(every) <= MAX_DEFINED_NAMES:
-                        every.update(_defined_names(anything, line[1:]))
-                elif names:
-                    defined.extend(_defined_names(anything, line[1:]))
-    finally:
-        if watchdog is not None:
-            watchdog.cancel()
-            watchdog.join()
-        if proc.poll() is None:
-            proc.kill()
-        proc.stdout.close()
-        returncode = proc.wait()
+                elif line.startswith(("-", "+")):
+                    if not files:
+                        continue
+                    held, defined = files[-1]
+                    if len(held) < len(names):
+                        held.update(mentioned(raw[1:].rstrip(b"\n")))
+                    if line.startswith("-"):
+                        if wanted is not None:
+                            removed.update(_defined_names(wanted, line[1:]))
+                        if every is not None and len(every) <= MAX_DEFINED_NAMES:
+                            every.update(_defined_names(anything, line[1:]))
+                    elif names:
+                        defined.extend(_defined_names(anything, line[1:]))
+    except GIT_ERRORS:
+        return {}, False
     # The last commit is whole only when git ended by itself. One the budget's kill cut short may
     # define the name again in a file git had not printed yet, so it is no removal.
-    complete = returncode == 0
+    complete = proc.returncode == 0
     if complete:
         finish()
     if listings is None or walk_job is None or order_job is None:
@@ -1172,6 +1162,93 @@ def _scan(
         for name, change in beside.items():
             found.setdefault(name, (change, False))
     return found, complete
+
+
+_WORDS_VERSION = 1
+# 3,000 commits of code held 41,000 words (1 MB, 4 ms to load); committed bundles and data files hold millions.
+MAX_HISTORY_WORDS = 1_000_000
+
+
+def _read_words(repo_root: Path, revision: str, pathspecs: Collection[str], budget: Budget | None) -> set[str] | None:
+    """Every word of a line that a commit of ``revision`` added or removed under ``pathspecs``, the file names its
+    diffs head included; None when git did not read them all.
+    """
+    argv = [
+        "git",
+        "-C",
+        str(repo_root),
+        "log",
+        "--full-history",
+        "--no-merges",
+        "--root",
+        "-p",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-show-signature",
+        "--format=",
+        revision,
+        "--",
+        *pathspecs,
+    ]
+    words: set[bytes] = set()
+    try:
+        with _streamed(argv, budget) as (proc, stdout):
+            for line in stdout:
+                if line.startswith((b"-", b"+")):
+                    words.update(_WORD_RE.findall(line))
+    except GIT_ERRORS:
+        return None
+    return {word.decode("ascii") for word in words} if proc.returncode == 0 else None
+
+
+def _load_words(path: Path) -> tuple[str, frozenset[str] | None] | None:
+    """``(HEAD, its history's words)``, the words None where reading them ran out of time."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["version"] != _WORDS_VERSION or not isinstance(data["sha"], str):
+            return None
+        return data["sha"], None if data["words"] is None else frozenset(data["words"])
+    except OSError, ValueError, KeyError, TypeError:
+        return None
+
+
+def never_held(
+    repo_root: Path,
+    words: Collection[str],
+    pathspecs: Collection[str],
+    *,
+    cache_dir: Path | None = None,
+    budget: Budget | None = None,
+) -> frozenset[str]:
+    """Those of ``words`` with a part (``cold`` or ``chain`` of ``cold-chain``) that no line a commit reachable
+    from HEAD added or removed under ``pathspecs`` holds as a whole word. None of them unless that history was read
+    to its end, now or by an earlier run.
+
+    One ``git log`` pass reads the words of all of history, whatever is asked, and ``cache_dir`` keeps them with
+    their HEAD, so that a later HEAD reads only the commits since. A first pass that ran out of ``budget`` is not
+    repeated until HEAD moves.
+    """
+    head = (run_git(repo_root, "rev-parse", "HEAD", budget=budget) or "").strip()
+    if not words or not head:
+        return frozenset()
+    cache_file = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs, "words")
+    kept = None if cache_file is None else _load_words(cache_file)
+    sha, held = (None, None) if kept is None else kept
+    if sha != head:
+        since = None if held is None else _read_words(repo_root, f"{sha}..{head}", pathspecs, budget)
+        whole = since if since is not None else _read_words(repo_root, head, pathspecs, budget)
+        if whole is not None and since is not None and held is not None:
+            whole |= held
+        out_of_time = whole is None and held is None and budget is not None and budget.expired
+        if cache_file is not None and (out_of_time or (whole is not None and len(whole) <= MAX_HISTORY_WORDS)):
+            listed = None if whole is None else sorted(whole)
+            _save_json(cache_file, {"version": _WORDS_VERSION, "sha": head, "words": listed})
+        held = None if whole is None else frozenset(whole)
+    if held is None:
+        return frozenset()
+    return frozenset(word for word in words if not held.issuperset(re.findall(r"[A-Za-z0-9_]+", word)))
 
 
 def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str], kind: str = "removed") -> Path:
@@ -1307,14 +1384,11 @@ def removed_definitions(
     cache_dir: Path | None = None,
     budget: Budget | None = None,
     capped: bool = False,
-    searched: set[str] | None = None,
 ) -> dict[str, Change]:
     r"""The latest commit that removed a definition of each name (a ``def``,
     ``class``, ``function``, ``const``… line, or a constant assigned at the
     start of a line) without defining it again in the same commit. A name no
     commit removed is absent; so is every name the budget or git cut short.
-    ``searched`` is filled with the names whose history was read to its end,
-    which tells the two apart.
 
     All names go through one ``git log`` pass, because a scan of the whole
     history costs seconds. ``-E`` with an explicit boundary class is the form
@@ -1343,13 +1417,10 @@ def removed_definitions(
     descends: dict[str, bool] = {}
     searched_from: dict[str | None, list[str]] = {}
     answers: dict[str, Change | None] = {}
-    read_whole: set[str] = set()
     for name in wanted:
         entry = cached.get(name)
         if entry is not None and entry.sha == head and (capped or not entry.capped):
             answers[name] = entry.change
-            if not entry.partial:
-                read_whole.add(name)
             continue
         if entry is not None and not entry.partial:
             if entry.sha not in descends:
@@ -1373,7 +1444,6 @@ def removed_definitions(
                 if name not in defined:
                     answers[name] = None
                     updated[name] = _Cached(head, None)
-                    read_whole.add(name)
             roots = [name for name in roots if name in defined]
     if roots:
         searched_from[None] = roots
@@ -1381,8 +1451,6 @@ def removed_definitions(
         found, complete = _scan(repo_root, group, since, head, pathspecs, budget, every if since is None else None)
         if since is None and complete and every is not None and defined_file is not None:
             _save_defined(defined_file, head, every)
-        if complete:
-            read_whole.update(group)
         for name in group:
             kept = cached[name] if since is not None else None
             change, walked = _latest(found.get(name), kept)
@@ -1394,8 +1462,6 @@ def removed_definitions(
                 updated[name] = _Cached(head, change, partial=True, capped=capped, walked=walked)
     if updated != cached:
         _save_cache(cache_file, updated)
-    if searched is not None:
-        searched.update(read_whole)
     return {name: change for name, change in answers.items() if change is not None}
 
 
@@ -1458,7 +1524,6 @@ class HistoryReader:
         self.budget = budget if budget is not None else Budget(10.0)
         self._full: bool | None = None
         self._removed: dict[str, Change] = {}
-        self._never_removed: set[str] = set()
         self._renames: Renames | None = None
         self._lookups: Budget | None = None
         self._short: dict[str, str] = {}
@@ -1591,41 +1656,30 @@ class HistoryReader:
             remaining = budget.remaining()
             budget = Budget(seconds if remaining is None else min(seconds, remaining))
         pending = set(names)
-        cut_short: set[str] = set()
         for index, pathspecs in enumerate(groups if self.full else ()):
-            searched: set[str] = set()
             found = removed_definitions(
-                self.repo_root,
-                pending,
-                pathspecs,
-                cache_dir=self.cache_dir,
-                budget=budget,
-                capped=seconds is not None,
-                searched=searched,
+                self.repo_root, pending, pathspecs, cache_dir=self.cache_dir, budget=budget, capped=seconds is not None
             )
             self._removed.update(found)
-            cut_short |= pending - searched
             pending -= found.keys()
             if not pending:
-                break
+                return
             if budget.expired:
-                if index + 1 < len(groups):
-                    cut_short |= pending
                 # A capped search gets one try per HEAD: without the marks the groups it did not reach
                 # would each cost a capped pass in the runs after it.
                 if seconds is not None:
                     for rest in groups[index:]:
                         _mark_capped(self.repo_root, pending, rest, cache_dir=self.cache_dir)
-                break
-        if self.full:
-            self._never_removed |= pending - cut_short
+                return
 
     def removed(self, name: str) -> Change | None:
         return self._removed.get(name)
 
-    def never_removed(self, name: str) -> bool:
-        """Whether a ``find_removed`` read every group to its end for ``name`` and found no removal."""
-        return name in self._never_removed and name not in self._removed
+    def never_held(self, words: Collection[str], pathspecs: Collection[str]) -> frozenset[str]:
+        """``never_held`` within the run's budget; none of ``words`` without full history, which may have held it."""
+        if not self.full:
+            return frozenset()
+        return never_held(self.repo_root, words, pathspecs, cache_dir=self.cache_dir, budget=self.budget)
 
 
 ScopeKind = Literal["base", "staged", "unstaged"]
