@@ -12,7 +12,7 @@ from accept_fixtures import text
 from accept_lib import Broken, Repo, git
 
 ROUTING = "## Which tool answers what"
-OWN_HEADING = "Finding your way around"
+OWN_HEADING = "Code navigation"
 
 # Both installs read their index from a build argument, so init cannot read what they install.
 DOCKERFILE = text("""
@@ -186,7 +186,7 @@ def local_fetch(env: Env) -> str | None:
     "I11",
     "init appends its tool guide to a file that already has one under another heading",
     "one guide, or a word about the other",
-    "#685",
+    "",
 )
 def second_section(env: Env) -> str | None:
     repo, said = proven(env)
@@ -248,7 +248,7 @@ def refreshed(env: Env) -> str | None:
     "I16",
     "Skipping the git hooks and CI on a later run says nothing about the copies already committed",
     "the run names the hook file and the workflow file that stay",
-    "#713",
+    "",
 )
 def skipped_pieces(env: Env) -> str | None:
     repo = clone_of(env, "small-unset", SMALL_EXTRA)

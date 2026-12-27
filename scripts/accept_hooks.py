@@ -53,7 +53,7 @@ def move_folder(env: Env) -> tuple[Repo, str, Session]:
     return env.once("moved folder", lambda: stop_after(env, lambda r: r.move(OLD_FOLDER, NEW_FOLDER)))
 
 
-@case("H4", "A folder that only moved is announced as deleted", "Stop says where it went", "#684", alone=True)
+@case("H4", "A folder that only moved is announced as deleted", "Stop says where it went", "", alone=True)
 def moved_folder(env: Env) -> str | None:
     repo, said, _ = move_folder(env)
     line = f"README.md:{repo.line('README.md', f']({OLD_FOLDER}/)')}"
