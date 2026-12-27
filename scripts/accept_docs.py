@@ -122,6 +122,7 @@ def renamed_under_opaque(env: Env) -> str | None:
     "D5",
     "After a module rename, the `import` line inside a Python code block is passed over",
     "doc-impact lists that line",
+    "#718",
 )
 def fenced_import(env: Env) -> str | None:
     return missed(env, moved(env), LAYOUT, "from honeyhouse.access.gatekeeping import")

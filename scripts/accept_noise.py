@@ -130,12 +130,12 @@ def plist_keys(env: Env) -> str | None:
     return quiet(env, "agents", ".claude/swarm-alerts/job-file.md", "ThrottleInterval")
 
 
-@case("N12", "A flag file that is there only while alerts are muted counts as a dead path", "the path passes")
+@case("N12", "A flag file that is there only while alerts are muted counts as a dead path", "the path passes", "#719")
 def runtime_marker(env: Env) -> str | None:
     return quiet(env, "agents", ".claude/swarm-alerts/README.md", "SNOOZE")
 
 
-@case("N13", "Notes an agent remembered about another project are checked against this one", "the note passes")
+@case("N13", "Notes an agent remembered about another project are checked against this one", "the note passes", "#719")
 def memory_note(env: Env) -> str | None:
     return quiet(env, "agents", ".claude/memory/orchard-bot.md", "prune_schedule")
 
@@ -146,7 +146,12 @@ def fix_of(env: Env, holds: str) -> str | None:
     return str(found[0]["fix"]) if found else None
 
 
-@case("N14", "The fix offers to restore a file that was never there", "the link is reported, with no offer to restore")
+@case(
+    "N14",
+    "The fix offers to restore a file that was never there",
+    "the link is reported, with no offer to restore",
+    "#715",
+)
 def restore_never_existed(env: Env) -> str | None:
     fix = fix_of(env, "../labels/print_run.py")
     if fix is None:
@@ -158,6 +163,7 @@ def restore_never_existed(env: Env) -> str | None:
     "N15",
     "A mistyped migration number is answered with restoring it, though its neighbour is on disk",
     "the link is reported, and the fix points at the file that is there",
+    "#715",
 )
 def next_number(env: Env) -> str | None:
     fix = fix_of(env, "0027_hive_colour.py")
