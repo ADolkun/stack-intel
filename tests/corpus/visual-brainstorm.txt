@@ -137,7 +137,7 @@ agent files references 1276
 command not_checked 3
 command ok 46
 command skipped 1
-doc_count 62
+doc_count 1
 file_claim not_checked 3
 home_outside 0
 link ok 102

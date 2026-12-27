@@ -60,15 +60,20 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
 
 
 def passing_lines(compared: Compared) -> list[str]:
-    """The lines of the new findings a change does not fail for that have evidence; the others are counted."""
-    return [printable(f"{_finding_line(f)}. Does not fail") for f in compared.passing if f.evidence]
+    """The lines of the new findings a change does not fail for that have evidence; the others are counted.
+    With no base read nothing is known to be new, and every one is listed.
+    """
+    listed = [f for f in compared.passing if f.evidence or compared.base is None]
+    return [printable(f"{_finding_line(f)}. Does not fail") for f in listed]
 
 
-def compared_notes(compared: Compared) -> list[str]:
-    """What ``doc-check --base`` says beside the findings it prints, so that none is left unsaid."""
+def compared_notes(compared: Compared, flag: str) -> list[str]:
+    """What ``doc-check`` with ``flag``, ``--base`` or ``--pushed``, says beside the findings it prints, so that
+    none is left unsaid.
+    """
     notes = list(compared.notes)
-    listed = "run doc-check without --base to list"
-    if unseen := sum(not f.evidence for f in compared.passing):
+    listed = f"run doc-check without {flag} to list"
+    if unseen := 0 if compared.base is None else sum(not f.evidence for f in compared.passing):
         other = (
             "finding, with no rename, removal or similar name, does"
             if unseen == 1
@@ -110,7 +115,10 @@ def doc_check(result: doc_queries.DocCheck, compared: Compared | None = None) ->
         "older_count": None if compared is None or compared.base is None else compared.older,
         "notes": result.notes,
         "doc_count": result.doc_count,
+        "reference_count": result.reference_count,
+        "checked_count": result.checked_count,
         "reference_counts": result.reference_counts,
+        "in_records": result.in_records,
         "routes_not_checked": (
             {"references": result.unread_routes, "reasons": list(result.unread_reasons)}
             if result.unread_routes

@@ -22,6 +22,9 @@ and then, ending ``Does not fail``, those that do not and have evidence; the oth
 and the ones the base had are counted on standard error, with ``--json`` too.
 With no findings no base is looked up.
 
+``--pushed`` checks what ``HEAD`` holds (``pushed_copy``) and fails in the same way on what the push brought,
+against the newest commits a remote branch holds.
+
 ``--timings`` prints the wall time of each phase to standard error after the
 summary (`timings`).
 
@@ -36,7 +39,7 @@ read are named before the findings and in the summary, and the JSON reads
 Exit codes:
 
 - 0: no finding that fails (limitations do not count, a missing JavaScript runtime or TypeScript included), or
-  with ``--base`` none that fails;
+  with ``--base`` or ``--pushed`` none that fails;
 - 1: findings, other than missing symbols whose name the code never held;
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
@@ -59,6 +62,7 @@ import sys
 import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, cast
 
@@ -94,7 +98,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     scope.add_argument(
         "--pushed",
         action="store_true",
-        help="check what HEAD holds, not the uncommitted changes beside it (the pre-push hook)",
+        help="check what HEAD holds and fail only on what no remote branch had (the pre-push hook)",
     )
     scope.add_argument(
         "--base",
@@ -172,9 +176,10 @@ def references_text(result: doc_queries.DocCheck, *, breakdown: bool = False) ->
     return f"{text}; the others: {', '.join(parts)}" if parts else text
 
 
-def summary(result: doc_queries.DocCheck) -> str:
+def summary(result: doc_queries.DocCheck, *, compared: bool = False) -> str:
+    """``compared``: a base was read, so the lines before this one already say what does not fail."""
     findings = _count(len(result.findings), "finding")
-    if passing := sum(not f.fails for f in result.findings):
+    if not compared and (passing := sum(not f.fails for f in result.findings)):
         findings += f" ({passing} {'does' if passing == 1 else 'do'} not fail the check)"
     references = references_text(result)
     covered = result.agent_files
@@ -187,12 +192,12 @@ def summary(result: doc_queries.DocCheck) -> str:
     if not result.docs_configured:
         files = _count(covered.files, "agent file")
         return f"{PROG}: {findings} in {files} ({references}){defaults}{state}; docs not configured"
-    agents = (
-        f"{_count(covered.files, 'agent file')} "
-        f"({_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')})"
-    )
     docs = _count(result.doc_count, "doc")
-    return f"{PROG}: {findings} in {docs} ({references}); {agents}{defaults}{state}"
+    agents = ""
+    if covered.files:
+        docs += f" and {_count(covered.files, 'agent file')}"
+        agents = f"; in agent files: {_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')}"
+    return f"{PROG}: {findings} in {docs} ({references}){agents}{defaults}{state}"
 
 
 def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]:
@@ -365,10 +370,13 @@ def check(
     as_json: bool = False,
     files: Sequence[str] | None = None,
     base: str | None = None,
+    pushed: tuple[Path, str | None] | None = None,
 ) -> int:
     """Run the check on ``runtime``'s checkout and print it; returns the exit
     code. ``files``: the repo-relative docs and agent files to check, None for all.
-    ``base``: the revision whose findings do not fail it (``doc_compare``).
+    ``base``: the revision whose findings do not fail it (``doc_compare``). ``pushed``: with ``--pushed``, the
+    repository whose remote branches hold what does not fail it, and its ``HEAD`` as read before the check, None
+    where none was sure.
     """
     checked = evaluate(runtime, files)
     if isinstance(checked, CannotRun):
@@ -381,12 +389,16 @@ def check(
     result = checked.result
     compared = None
     # With no finding there is nothing a base could excuse, so none is looked up.
-    if base is not None and result.findings:
+    if (base is not None or pushed is not None) and result.findings:
         from stack_intel import doc_compare
 
         with timings.span("base"):
-            compared = doc_compare.against(result.findings, runtime, base)
-    said = [] if compared is None else doc_presenters.compared_notes(compared)
+            if pushed is not None:
+                compared = doc_compare.against_pushed(result.findings, runtime, *pushed)
+            elif base is not None:
+                compared = doc_compare.against(result.findings, runtime, base)
+    flag = "--base" if pushed is None else "--pushed"
+    said = [] if compared is None else doc_presenters.compared_notes(compared, flag)
     if as_json:
         body = doc_presenters.doc_check(result, compared)
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
@@ -406,7 +418,7 @@ def check(
             print(line, file=out)
         for line in [*(printable(note) for note in result.notes), *notes, *said]:
             print(line, file=err)
-    print(summary(result), file=err)
+    print(summary(result, compared=compared is not None and compared.base is not None), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
     failing = [f for f in result.findings if f.fails] if compared is None else compared.failing
@@ -421,24 +433,29 @@ def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
     """``--pushed``: ``HEAD``'s config, docs and code. Raises ``ConfigError`` as a plain run does."""
     from stack_intel import pushed_copy
 
-    def at(root: Path, config: Path | None) -> int:
+    def at(root: Path, config: Path | None, head: str | None) -> int:
         pushed_copy.link_interpreter(repo_root, root, load_config(root, config))
-        return _run_at(args, root, config)
+        return _run_at(args, root, config, pushed=(repo_root, head))
 
     return pushed_copy.run_on_head(repo_root, args.config, PROG, at)
 
 
-def _run_at(args: argparse.Namespace, repo_root: Path, config: Path | None) -> int:
+def _run_at(
+    args: argparse.Namespace, repo_root: Path, config: Path | None, pushed: tuple[Path, str | None] | None = None
+) -> int:
     if args.base is not None and args.base.startswith("-"):
         sys.stderr.write(f"{PROG}: --base {args.base!r} is not a revision\n")
         return EXIT_CANNOT_RUN
     config_file = ConfigFile.locate(repo_root, config)
     runtime = AnalysisRuntime(repo_root, config_file, [])
     files = None if args.files is None else repo_relative(args.files, repo_root, Path.cwd())
+    run_check = partial(
+        check, runtime, sys.stdout, sys.stderr, as_json=args.json, files=files, base=args.base, pushed=pushed
+    )
     if not args.timings:
-        return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files, base=args.base)
+        return run_check()
     timings.enable()
     try:
-        return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files, base=args.base)
+        return run_check()
     finally:
         timings.report(sys.stderr)
