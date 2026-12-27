@@ -36,15 +36,17 @@ def _staged_impact(corpus: Checkout, capsys: pytest.CaptureFixture[str]) -> tupl
 
 
 @pytest.mark.parametrize("part", ["_doc_symbols", "_doc_di"])
-def test_the_command_fails_a_commit_on_a_broken_path_though_an_analysis_its_docs_do_not_read_fails(
+def test_the_command_fails_a_commit_on_a_broken_link_though_an_analysis_its_docs_do_not_read_fails(
     corpus: Checkout, analysis_fails: Callable[..., None], capsys: pytest.CaptureFixture[str], part: str
 ) -> None:
     """The edited doc names no symbol and no route, and the change removes no definition."""
     analysis_fails(part)
-    corpus.write(NOTES, CORPUS[NOTES] + f"\n{BROKEN_PATH}\n")
+    corpus.write(NOTES, CORPUS[NOTES] + f"\n{BROKEN_PATH}\n\n[more](never_there.md)\n")
     code, out, err = _staged_impact(corpus, capsys)
     assert code == 1
-    assert out.startswith(f"{NOTES}:{len(CORPUS[NOTES].splitlines()) + 2}: broken: `backend/never_there.py`")
+    link, path = out.splitlines()
+    assert link.startswith(f"{NOTES}:{len(CORPUS[NOTES].splitlines()) + 4}: broken: never_there.md")
+    assert path.startswith(f"{NOTES}:{len(CORPUS[NOTES].splitlines()) + 2}: broken: `backend/never_there.py`")
     assert "analysis_unavailable" not in err
 
 
@@ -79,7 +81,7 @@ def test_the_command_resolves_only_the_edited_lines_and_reads_what_the_whole_doc
     monkeypatch.setattr(analysis_runtime.AnalysisRuntime, "get_doc_report", spy)
     corpus.write(FORMS, FORMS_MD.replace("Paths: ", f"{BROKEN_PATH} Paths: "))
     code, out, _ = _staged_impact(corpus, capsys)
-    assert code == 1
+    assert code == 0
     assert "backend/never_there.py" in out
     assert asked == [({FORMS: (range(27, 28),)}, True)]
 
