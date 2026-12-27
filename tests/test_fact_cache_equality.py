@@ -100,6 +100,8 @@ def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: C
         "code_words.group_words",
         "code_words.plain_words",
         "code_words.python_words",
+        "doc_refs.command_parts",
+        "doc_refs.commands",
         "markdown_facts.doc_facts",
         "router_facts.module_analysis",
         "router_facts.module_summary",

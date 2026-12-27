@@ -1273,6 +1273,8 @@ def _strip_path_suffix(token: str) -> str:
     return token[: len(token) - longest]
 
 
+# A doc set names the same paths over and over, and one report splits each name several times.
+@functools.lru_cache(maxsize=1 << 16)
 def split_path_token(
     token: str, extensions: frozenset[str] = KNOWN_EXTENSIONS, file_names: frozenset[str] = KNOWN_FILE_NAMES
 ) -> PathToken | None:
