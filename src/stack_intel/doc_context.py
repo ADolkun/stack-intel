@@ -241,6 +241,21 @@ def _space_before(text: str, at: int) -> int:
     return at
 
 
+_PINNED_RE = re.compile(r"/(?:tree|blob)/[0-9a-f]{40}/")
+
+
+def names_link_target(path: str, link: str | None) -> bool:
+    """``path`` is a short name for where ``link``, whose text it is, leads: it ends the link's destination
+    with the same file or folder name. Only a link that the link check reads, or one pinned to a commit.
+    """
+    if link is None:
+        return False
+    target = link.split("#")[0].split("?")[0].rstrip("/")
+    if "://" in target and not _PINNED_RE.search(target):
+        return False
+    return posixpath.basename(target) == posixpath.basename(path.rstrip("/"))
+
+
 def span_doubt(text: str, lead: str, trail: str, sentence: str) -> str | None:
     """Why the prose around a code span makes the path it names something other than a claim
     that this repository has it: an example ("a file like `x`", "e.g. `x`"), a condition

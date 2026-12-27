@@ -36,7 +36,7 @@ satori-web/scripts/smoke.mjs:75 unresolved_frontend_path fetch call not matched:
 [proposed wrappers: 1]
 satori-web/public/app.js api (url_arg 0, init_arg 1, default GET)
 
-[docs findings: 31]
+[docs findings: 30]
 .agents/skills/satori/SKILL.md:15 link missing ./references/SOUL.md broken link: ./references/SOUL.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/SOUL.md)
 .agents/skills/satori/SKILL.md:15 link missing ./references/clinical-spine.md broken link: ./references/clinical-spine.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/clinical-spine.md)
 .agents/skills/satori/SKILL.md:16 link missing ./references/traditions-african-sufi.md broken link: ./references/traditions-african-sufi.md (GitHub does not follow a directory symlink in a link (.agents/skills/satori/references -> ../../../references); the file is at references/traditions-african-sufi.md)
@@ -66,7 +66,6 @@ docs/designs/satori-v6.6.0-overhaul.md:393 symbol missing FAQPage symbol not fou
 docs/designs/satori-v6.6.0-overhaul.md:579 symbol missing _call_stage2_llm_judge_single symbol not found: _call_stage2_llm_judge_single (no definition in the symbol index and no use in tracked code)
 docs/designs/satori-v6.6.0-overhaul.md:588 path missing docs/sitemap.xml stale path: docs/sitemap.xml (not found under the repository root)
 docs/designs/satori-v6.6.0-overhaul.md:643 link missing ../sitemap.xml broken link: ../sitemap.xml (docs/sitemap.xml does not exist)
-docs/designs/satori-v6.6.0-overhaul.md:643 path missing docs/sitemap.xml stale path: docs/sitemap.xml (not found under the repository root)
 docs/designs/satori-v6.6.0-overhaul.md:70 path missing docs/css stale path: docs/css (not found under the repository root)
 
 [docs diagnostics: 0]
@@ -84,8 +83,8 @@ link missing 18
 link ok 236
 link skipped 59
 path local_only 7
-path missing 6
-path not_checked 2
+path missing 5
+path not_checked 3
 path ok 428
 route not_checked 10
 route skipped 23

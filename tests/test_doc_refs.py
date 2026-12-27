@@ -5278,3 +5278,42 @@ def test_what_a_second_apps_route_serves(written: str, route: str, *, serves: bo
 )
 def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expected: set[str]) -> None:
     assert other_apps(routers) == expected
+
+
+_PINNED = f"https://github.com/o/r/tree/{'a' * 40}"
+LINK_NAME = "it names the target of the link it is the text of"
+
+
+def _link_text_statuses(tmp_path: Path, markdown: str) -> dict[str, tuple[str, str | None]]:
+    report = build(tmp_path, {"docs/a.md": f"# Setup\n\n{markdown}\n", "docs/how-to/guide.md": "# Guide\n"})
+    return {ref.kind: (ref.status, ref.detail) for ref in refs(report) if ref.kind in ("path", "link")}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "See [`docs/guide.md`](how-to/guide.md).",
+        "See [the `docs/guide.md` file](how-to/guide.md#top).",
+        f"Retired: [`backend/old_tool/`]({_PINNED}/backend/old_tool).",
+    ],
+)
+def test_a_link_text_that_names_its_target_is_no_path_of_its_own(tmp_path: Path, markdown: str) -> None:
+    assert _link_text_statuses(tmp_path, markdown)["path"] == ("not_checked", LINK_NAME)
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "See [`docs/guide.md`](how-to/other.md).",
+        "See [`docs/guide.md`](#setup).",
+        "See [`backend/old_tool`](https://github.com/o/r/tree/main/backend/old_tool).",
+        f"See [`backend/old_tool`]({_PINNED}/backend/new_tool).",
+    ],
+)
+def test_a_path_in_the_text_of_a_link_elsewhere_still_fails(tmp_path: Path, markdown: str) -> None:
+    assert _link_text_statuses(tmp_path, markdown)["path"][0] == "missing"
+
+
+def test_a_broken_link_still_fails_under_a_text_that_names_it(tmp_path: Path) -> None:
+    statuses = _link_text_statuses(tmp_path, "See [`docs/guide.md`](gone/guide.md).")
+    assert statuses["link"][0] == "missing"
