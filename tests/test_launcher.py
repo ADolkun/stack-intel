@@ -97,23 +97,26 @@ def test_the_lines_per_site_kind() -> None:
     )
     pick = f'_si_v= _si_how=; {{ read -r _si_v _si_how <"$_si_m"; }} 2>/dev/null; {use}'
     assert L.pick == pick
-    unstarted = (
-        '|| "$@" --version >/dev/null 2>&1 || printf \'{"systemMessage":"stack-intel: this session was not checked, '
-        'because stack-intel %s does not start from the uv cache"}\\n\' "$_si_v"'
+    failed = (
+        '|| printf \'{"systemMessage":"stack-intel %s could not run, so what changed since the last check was not '
+        'checked"}\\n\' "$_si_v"'
     )
     edit = f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick} || exit 0; {NOTE}; "$@"'
     assert L.hook("hook post-edit") == f"{edit} hook post-edit; exit 0"
-    assert L.hook("hook stop") == f"{edit} hook stop {unstarted}; exit 0"
+    assert L.hook("hook stop") == f"{edit} hook stop {failed}; exit 0"
     payload = "printf '%s\\n' \"$_si_in\""
-    late = (
-        'echo "stack-intel $_si_late does not start from the uv cache, so the start of this session is recorded once '
-        f'a release has been fetched"; ({{ {L.fetch}; {pick} && {payload} | '
-        'sed \'s/"source": *"[a-z]*"/"source":"resume"/\' | "$@" hook session-start; } </dev/null >/dev/null 2>&1 &)'
+    said = (
+        '[ -z "$_si_v" ] || echo "stack-intel $_si_v could not run; the start of this session, where not yet '
+        'recorded, is taken once a release has been fetched"'
+    )
+    retry = (
+        f'[ -z "$_si_late" ] || {{ {pick} && {payload} | sed \'$s/}}[[:space:]]*$/,"source":"resume"}}/\' | '
+        '"$@" hook session-start; }'
     )
     assert L.session_start("hook session-start") == (
         f"command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; _si_in=$(cat); _si_late=; {pick} && {{ {NOTE}; "
-        f'{payload} | "$@" hook session-start || "$@" --version >/dev/null 2>&1 || _si_late=$_si_v; }}; '
-        f'if [ -n "$_si_late" ]; then {late}; else {L.refresh}; fi; exit 0'
+        f'{payload} | "$@" hook session-start; }} || {{ _si_late=1; {said}; }}; '
+        f"({{ {L.fetch}; {retry}; }} </dev/null >/dev/null 2>&1 &); exit 0"
     )
     probe = '"$@" --version >/dev/null 2>&1'
     ready = (
@@ -474,7 +477,7 @@ def test_before_the_first_record_a_hook_is_silent_and_runs_no_cached_release(
     fake_uvx: Path, tmp_path: Path, cached: tuple[str, ...]
 ) -> None:
     """uv's cache can hold any older release, which wrote no record (0.3.0rc6 and earlier), so a hook runs
-    nothing; SessionStart only fetches, in the background.
+    nothing; SessionStart fetches in the background and takes the start with what it fetched.
     """
     log, record = tmp_path / "uvx.log", tmp_path / "cache" / "latest-3.14"
     fake_uvx_script.cache(log, *cached)
@@ -484,7 +487,13 @@ def test_before_the_first_record_a_hook_is_silent_and_runs_no_cached_release(
     start = sh(L.session_start("hook session-start"), fake_uvx, tmp_path)
     assert (start.returncode, start.stdout, start.stderr) == (0, "", "")
     wait_for(record, "1.0.1 locked\n")
-    assert fake_uvx_script.calls(log) == [fake_uvx_script.learn_call(), "-p 3.14 stack-intel[locked]==1.0.1 --version"]
+    late = "--offline -p 3.14 stack-intel[locked]==1.0.1 hook session-start"
+    wait_for_call(log, late)
+    assert fake_uvx_script.calls(log) == [
+        fake_uvx_script.learn_call(),
+        "-p 3.14 stack-intel[locked]==1.0.1 --version",
+        late,
+    ]
 
 
 def test_when_uvs_cache_no_longer_holds_the_recorded_release(fake_uvx: Path, tmp_path: Path) -> None:
@@ -541,6 +550,7 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
     start = sh(L.session_start("hook session-start"), fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert (start.stdout, start.stderr) == ("", ""), "no record yet, and 1.0.0 is older than the newest"
     wait_for(record, "1.0.1 unlocked\n")
+    wait_for_call(log, "--offline -p 3.14 stack-intel==1.0.1 hook session-start")
     edit = sh(L.hook("hook post-edit"), fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert (edit.stdout, edit.stderr) == (
         "ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 hook post-edit\n",
@@ -552,14 +562,23 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
     assert server.stderr == NOTE_101
     replaced(record, before)
     assert record.read_text() == "1.0.1 unlocked\n", "the server's own refresh has finished"
-    assert len(fake_uvx_script.calls(log)) == 9
+    assert len(fake_uvx_script.calls(log)) == 10
     fixed = sh(L.session_start("hook session-start"), fake_uvx, tmp_path)
     assert fixed.stdout.startswith("ran unlocked 1.0.1:"), "the record holds until a refresh finds the locked set"
     wait_for(record, "1.0.1 locked\n")
-    assert len(fake_uvx_script.calls(log)) == 12
+    assert len(fake_uvx_script.calls(log)) == 13
     assert sh(L.hook("hook stop"), fake_uvx, tmp_path).stdout == (
         "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 hook stop\n"
     )
+
+
+def wait_for_call(log: Path, call: str) -> None:
+    """``call`` made: a detached line makes it after what it writes first."""
+    for _ in range(200):
+        if call in fake_uvx_script.calls(log):
+            return
+        subprocess.run(["sleep", "0.05"], check=True)
+    raise AssertionError(f"{call} was never made")
 
 
 def replaced(path: Path, inode: int) -> None:

@@ -826,19 +826,48 @@ def test_agent_hooks_whose_recorded_release_left_uvs_cache_say_so_and_record_the
     log = tmp_path / "log"
     stand_in.env["STANDIN_LOG"] = str(log)
     at = Launcher()
-    start = stand_in.run(at.session_start("hook session-start"), stdin='{"source": "startup"}')
+    payload = '{\n  "session_id": "s"\n}'
+    start = stand_in.run(at.session_start("hook session-start"), stdin=payload)
     assert start.returncode == 0
-    assert start.stdout.startswith("stack-intel 1.0.0 does not start from the uv cache, "), start.stdout
-    _wait_for(log, 'hook session-start {"source":"resume"}\n')
+    assert start.stdout.startswith("stack-intel 1.0.0 could not run; "), start.stdout
+    _wait_for(log, 'hook session-start {\n  "session_id": "s"\n,"source":"resume"}\n')
 
     log.unlink()
-    again = stand_in.run(at.session_start("hook session-start"), stdin='{"source": "startup"}')
+    again = stand_in.run(at.session_start("hook session-start"), stdin=payload)
     assert again.stdout == "stack-intel 1.0.0\n", "a release in the cache starts at once"
-    assert log.read_text(encoding="utf-8") == 'hook session-start {"source": "startup"}\n'
+    assert log.read_text(encoding="utf-8") == f"hook session-start {payload}\n"
 
     stand_in.env |= {"UV_CACHE_DIR": str(tmp_path / "empty"), "UV_OFFLINE": "1"}
     stop = stand_in.run(at.hook("hook stop"), stdin="{}")
     assert stop.returncode == 0
     said = json.loads(stop.stdout)["systemMessage"]
-    assert said.startswith("stack-intel: this session was not checked, because stack-intel 1.0.0 does not start")
+    assert said.startswith("stack-intel 1.0.0 could not run, "), said
     assert stand_in.run(at.hook("hook post-edit"), stdin="{}").stdout == ""
+
+
+@needs_uv
+def test_a_session_start_before_the_first_record_takes_the_start_after_the_fetch_in_silence(
+    stand_in: _StandIn, tmp_path: Path
+) -> None:
+    files = stand_in.root / "files"
+    _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    _list(stand_in.root, "stack-intel", [_standin_release(files, "1.0.0").name])
+    log = tmp_path / "log"
+    stand_in.env["STANDIN_LOG"] = str(log)
+    start = stand_in.run(Launcher().session_start("hook session-start"), stdin='{"session_id": "s"}')
+
+    assert (start.returncode, start.stdout) == (0, ""), start.stderr
+    _wait_for(log, 'hook session-start {"session_id": "s","source":"resume"}\n')
+
+
+@needs_uv
+def test_a_stop_that_fails_says_so_though_the_release_runs(stand_in: _StandIn, tmp_path: Path) -> None:
+    files = stand_in.root / "files"
+    _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    _list(stand_in.root, "stack-intel", [_standin_release(files, "1.0.0", refuses=True).name])
+    assert stand_in.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version").stdout == "stack-intel 1.0.0\n"
+    write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
+
+    stop = stand_in.run(Launcher().hook("hook stop"), stdin="{}")
+
+    assert "could not run" in json.loads(stop.stdout)["systemMessage"]
