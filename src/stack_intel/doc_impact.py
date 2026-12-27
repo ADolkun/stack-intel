@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
 
 from stack_intel import git_history, problems, route_judgement
 from stack_intel.agent_globs import path_glob
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_test_path, is_under
+from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, in_dot_dir, is_test_path, is_under
 from stack_intel.definition_files import is_definition_file
 from stack_intel.git_history import FileChange, Scope
 from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE, diagnostic_text, why_no_app
@@ -1198,6 +1198,8 @@ class _Classifier:
             for definition in removed:
                 if parts[-1] != definition.name or not (ref.broken or definition.indexed):
                     continue
+                if not ref.broken and self._names_a_tool(ref, definition.file):
+                    continue
                 if len(parts) == 1:
                     if by_name.get(definition.name):
                         continue
@@ -1772,7 +1774,7 @@ class _Classifier:
             return None
         for loc in ref.defined_in:
             file, _, number = loc.rpartition(":")
-            if not number.isdigit() or file not in self.delta.head:
+            if not number.isdigit() or file not in self.delta.head or self._names_a_tool(ref, file):
                 continue
             at = int(number)
             for definition in self._changed_by_file.get(file, ()):
@@ -1803,14 +1805,15 @@ class _Classifier:
         return frozenset(d.key for definitions in self.delta.base.values() for d in definitions)
 
     @functools.cached_property
-    def _left_a_file(self) -> frozenset[str]:
-        """Names of a definition that a compared file no longer has."""
+    def _left_a_file(self) -> Mapping[str, Sequence[str]]:
+        """Each name with a definition that a compared file no longer has, and those files."""
         # Not `delta.removed`: that leaves out a name another changed file still defines, as if it moved there.
-        out: set[str] = set()
+        out: dict[str, list[str]] = {}
         for file, definitions in self.delta.base.items():
             kept = {d.key for d in self.delta.head.get(file, ())}
-            out.update(d.name for d in definitions if d.key not in kept)
-        return frozenset(out)
+            for name in {d.name for d in definitions if d.key not in kept}:
+                out.setdefault(name, []).append(file)
+        return out
 
     @functools.cached_property
     def _base_at(self) -> Mapping[_At, Sequence[Definition]]:
@@ -1826,6 +1829,23 @@ class _Classifier:
         for definition in self.changed:
             out.setdefault(definition.file, []).append(definition)
         return out
+
+    def _names_a_tool(self, ref: Reference, file: str) -> bool:
+        """Whether ``ref`` is a plain word that more likely names a tool or a branch than the definition in
+        ``file``: ``main``, or any lower-case word for a script under a dot directory, on a line that does
+        not name the file.
+        """
+        if ref.kind != "symbol" or not (ref.text.isalpha() and ref.text.islower()):
+            return False
+        hidden = in_dot_dir(file)
+        if not hidden and ref.text != "main":
+            return False
+        left = self._left_a_file.get(ref.text, ())
+        line = self._line_of(ref.doc, ref.line) or ""
+        if any(posixpath.basename(path) in line for path in (file, *left)):
+            return False
+        # One of that name that left application code may be what a line about a tool's word meant.
+        return ref.text == "main" or not any(not in_dot_dir(path) for path in left)
 
     def _meant_an_older(self, ref: Reference, name: str) -> bool:
         """Whether the mention already meant a definition that is still there, so a new one of its name is

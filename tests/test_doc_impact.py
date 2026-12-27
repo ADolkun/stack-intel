@@ -3863,3 +3863,95 @@ def test_a_tracked_file_deleted_from_an_ignored_directory_is_listed_and_never_fa
     found = [(impact.doc, impact.text, impact.cls, impact.cause) for impact in report.impacts]
     assert found == ([] if cause is None else [("docs/gen.md", "gen/table.py", "changed", cause)])
     assert doc_impact.analyze(repo, config, "base", "HEAD", head, broken_only=True).impacts == ()
+
+
+@pytest.mark.parametrize(
+    ("script", "name", "mention", "listed"),
+    [
+        (".standards/new_lines.py", "ruff", "ruff", False),
+        (".standards/new_lines.py", "ruff", "ruff()", True),
+        (".standards/new_lines.py", "bump_version", "bump_version", True),
+        ("scripts/new_lines.py", "ruff", "ruff", True),
+        ("scripts/new_lines.py", "main", "main", False),
+        ("scripts/new_lines.py", "main", "main()", True),
+        (".standards/new_lines.py", "publish", "publish` in `.standards/new_lines.py`, and `publish", True),
+        ("app/cli.py", "main", "main` in `app/cli.py` as `main", True),
+    ],
+    ids=[
+        "a tool's word",
+        "a call of it",
+        "a name prose would not use",
+        "a script outside a dot directory",
+        "the branch",
+        "the entry point",
+        "the line names the file",
+        "main with its file",
+    ],
+)
+@pytest.mark.parametrize("change", ["signature", "renamed"])
+def test_a_plain_word_is_not_a_helper_of_a_tooling_script(
+    repo: Path, run: Run, script: str, name: str, mention: str, listed: bool, change: str
+) -> None:
+    _put(repo, script, f"def {name}(files):\n    return files\n")
+    _put(repo, "docs/api.md", f"# CI\n\nCI runs `{mention}`.\n")
+    _commit(repo)
+    changed = f"def {name}(files, old=None):" if change == "signature" else f"def {name}_all(files):"
+    _put(repo, script, f"{changed}\n    return files\n")
+
+    _, out, _ = run()
+
+    assert any("docs/api.md:3:" in line for line in _lines(out)) is listed, out
+
+
+@pytest.mark.parametrize(("edited", "listed"), [("app", True), (".standards", False)])
+def test_a_word_a_tooling_script_shares_with_the_app_follows_the_apps_definition(
+    repo: Path, run: Run, edited: str, listed: bool
+) -> None:
+    for folder in ("app", ".standards"):
+        _put(repo, f"{folder}/render.py", "def render(a):\n    return a\n")
+    _put(repo, "docs/api.md", "# CI\n\nPages are built by `render`.\n")
+    _commit(repo)
+    _put(repo, f"{edited}/render.py", "def render(a, b=None):\n    return a\n")
+
+    _, out, _ = run()
+
+    assert any("docs/api.md:3:" in line for line in _lines(out)) is listed, out
+
+
+def test_a_name_moved_from_the_app_into_a_dot_directory_is_still_listed(repo: Path, run: Run) -> None:
+    _put(repo, "app/render.py", "def render(a):\n    return a\n")
+    _put(repo, "docs/api.md", "# CI\n\nPages are built by `render`.\n")
+    _commit(repo)
+    (repo / "app/render.py").unlink()
+    _put(repo, ".standards/render.py", "def render(a, b):\n    return a\n")
+    _git(repo, "add", "-A")
+
+    _, out, _ = run()
+
+    assert any("docs/api.md:3:" in line for line in _lines(out)), out
+
+
+def test_a_deleted_script_does_not_bring_back_the_rows_for_the_branch(repo: Path, run: Run) -> None:
+    for name in ("a", "b"):
+        _put(repo, f"scripts/{name}.py", "def main(argv):\n    return argv\n")
+    _put(repo, "docs/api.md", "# CI\n\nPush to `main`.\n")
+    _commit(repo)
+    (repo / "scripts/b.py").unlink()
+    _put(repo, "scripts/a.py", "def main(argv, env=None):\n    return argv\n")
+
+    _, out, _ = run()
+
+    assert not any("docs/api.md:3:" in line for line in _lines(out)), out
+
+
+def test_a_main_that_left_the_file_its_line_names_is_listed(repo: Path, run: Run) -> None:
+    _put(repo, "app/cli.py", "def main(argv):\n    return argv\n")
+    _put(repo, "app/run.py", "VALUE = 1\n")
+    _put(repo, "docs/api.md", "# CLI\n\nThe `main` function in `app/cli.py` starts it.\n")
+    _commit(repo)
+    _put(repo, "app/cli.py", "VALUE = 2\n")
+    _put(repo, "app/run.py", "def main(argv, env=None):\n    return argv\n")
+
+    _, out, _ = run()
+
+    assert any("docs/api.md:3: changed: `main`" in line for line in _lines(out)), out
