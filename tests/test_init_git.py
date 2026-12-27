@@ -1075,6 +1075,45 @@ def test_a_push_checked_on_the_work_tree_alone_says_so_though_it_passes(uvx: Pat
     assert (out.returncode, out.stdout) == (0, note + "\n"), out.stdout + out.stderr
 
 
+_OLDER_ONE = "doc-check: 1 finding was already at 1a2b3c4d5e6f; run doc-check without --pushed to list it"
+_OLDER_MANY = "doc-check: 12 findings were already at 1a2b3c4d5e6f; run doc-check without --pushed to list them"
+_WORK_TREE = "doc-check: checked the work tree, uncommitted changes included: git checkout failed"
+# What else a passing run prints, a line that only quotes the words among it.
+_UNSEEN = (
+    "doc-check: 2 other new findings, with no rename, removal or similar name, do not fail; run doc-check "
+    "without --pushed to list them"
+)
+_HELD_BACK = (
+    _UNSEEN,
+    "docs/a.md:3: stale path: it was already at app/x.py. Does not fail",
+    "doc-check: 14 findings in 2 docs (14 references, 14 checked); 0 agent files (0 references, 0 findings)",
+)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [(_OLDER_ONE,), (_OLDER_MANY,), (_WORK_TREE, _OLDER_MANY)],
+    ids=["one older", "several older", "older, from the work tree"],
+)
+@pytest.mark.parametrize("hook", ["lefthook script", "pre-commit entry"])
+def test_a_push_that_passes_says_how_many_findings_are_older(
+    uvx: Path, tmp_path: Path, hook: str, said: tuple[str, ...]
+) -> None:
+    line = wiring_git.script_text(L)
+    if hook == "pre-commit entry":
+        line = yaml.safe_load(wiring_git.pre_commit_text(L))[0]["hooks"][1]["args"][0]
+    out = run_line(
+        line,
+        uvx,
+        tmp_path,
+        REFUSES="1.0.1",
+        REFUSES_ARG="doc-check --pushed",
+        REFUSE_EXIT="0",
+        REFUSAL="\n".join((*_HELD_BACK, *said)),
+    )
+    assert (out.returncode, out.stdout.splitlines()) == (0, list(said)), out.stdout + out.stderr
+
+
 def test_the_pre_push_script_skips_a_recorded_release_without_route_check(uvx: Path, tmp_path: Path) -> None:
     refusal = "stack-intel: error: argument command: invalid choice: 'route-check' (choose from 'doc-check')"
     out = run_line(
@@ -1246,7 +1285,7 @@ def test_without_github_the_piece_is_skipped_with_the_command(
     assert not (repo / ".github").exists()
     assert (
         "CI workflow not a GitHub repository (no .github/workflows/ and no github.com remote). In another CI, run: "
-        f"{L.text} doc-check"
+        f"{L.text} doc-check --base origin/<target branch> It needs the full history: without it every finding counts."
     ) in flat(capsys.readouterr().out)
 
 
@@ -1269,7 +1308,7 @@ def test_the_workflow_is_safe(branch: str | None) -> None:
     steps = data["jobs"]["docs"]["steps"]
     assert steps[0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     runs = [step["run"] for step in steps if "run" in step]
-    assert runs[0] == L.ci("doc-check") + "\n"
+    assert runs[0] == L.ci(wiring_git.CHECK_CI_ARGS) + "\n"
     assert not any("${{" in run for run in runs)
     assert launcher.move(text, NEW) == wiring_git.workflow_text(NEW, branch), "every launcher in it moves"
 
@@ -1287,15 +1326,17 @@ def test_the_check_step_runs_the_newest_release_and_gives_the_checks_exit_code(u
     fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.0")
     step = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"][2]
     assert step["name"] == "Docs check"
-    out = run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1", CHECK_EXIT="1")
+    env = {"GITHUB_BASE_REF": "main"}
+    out = run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1", CHECK_EXIT="1", **env)
     assert out.returncode == 1
     assert out.stdout.splitlines() == [
         "::warning::stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked",
-        "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 doc-check",
+        "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 doc-check --base origin/main",
     ]
     assert run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1").returncode == 0
-    locked = run_line(step["run"], uvx, tmp_path, CHECK_EXIT="1")
-    assert (locked.returncode, locked.stdout) == (1, "ran locked 1.0.1: -p 3.14 stack-intel[locked]==1.0.1 doc-check\n")
+    locked = run_line(step["run"], uvx, tmp_path, CHECK_EXIT="1", **env)
+    ran = "ran locked 1.0.1: -p 3.14 stack-intel[locked]==1.0.1 doc-check --base origin/main\n"
+    assert (locked.returncode, locked.stdout) == (1, ran)
     assert run_line(step["run"], uvx, tmp_path, FAILS="1").returncode == 1, "no version learned fails the step"
 
 
@@ -1365,15 +1406,17 @@ def test_a_workflow_an_earlier_release_wrote_unchanged_is_replaced_and_gains_the
     assert ".github/workflows/stack-intel.yml updated to the current template" in flat(capsys.readouterr().out)
 
 
-def test_an_edited_earlier_workflow_keeps_its_text_and_gets_no_concurrency_group(
+def test_an_edited_earlier_workflow_keeps_its_shape_and_gets_no_concurrency_group(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     old = (template_snapshots.DIRECTORY / "0.3.0rc7" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
     edited = old.replace("runs-on: ubuntu-latest", "runs-on: self-hosted")
     repo = repo_with(tmp_path, {WORKFLOW: edited})
     assert init(repo) == 0
-    assert read(repo, WORKFLOW) == edited
-    assert "concurrency:" not in read(repo, WORKFLOW)
+    now = read(repo, WORKFLOW)
+    assert "runs-on: self-hosted" in now
+    assert "concurrency:" not in now
+    assert yaml.safe_load(now)["jobs"]["docs"]["steps"][2]["run"] == todays_runs()[0]
     assert "updated to the current template" not in flat(capsys.readouterr().out)
 
 
@@ -1965,8 +2008,88 @@ _BROUGHT = (
     "it refuses a push only for problems the push brings, not for ones a remote branch already has; with no remote "
     "branch yet, the first push fails on every finding."
 )
-_BROUGHT_CI = f"{_BROUGHT} The CI job fails every pull request until they are fixed, whatever the change."
+_BROUGHT_CI = f"{_BROUGHT} The CI job fails a pull request only for problems it brings."
+_BROUGHT_PLAIN_CI = f"{_BROUGHT} The CI job fails every pull request until they are fixed, whatever the change."
+_EVERY_BROUGHT_CI = f"{_EVERY} The CI job fails a pull request only for problems it brings."
 _ON_GITHUB = {".github/workflows/lint.yml": "on: push\n"}
+
+
+def _own_workflow(*checks: str, depth: str | None = "0") -> str:
+    """A workflow with a job for each of ``checks``, the arguments of its ``stack-intel``."""
+    checkout = "      - uses: actions/checkout@v4\n" + (
+        "" if depth is None else f"        with: {{fetch-depth: {depth}}}\n"
+    )
+    jobs = "".join(
+        f"  job{number}:\n    runs-on: ubuntu-latest\n    steps:\n{checkout}      - run: uv run stack-intel {check}\n"
+        for number, check in enumerate(checks)
+    )
+    return f"on: pull_request\njobs:\n{jobs}"
+
+
+_CI_EVERY = (
+    "The CI job runs the whole docs check, so it fails every pull request until these are fixed, whatever the change."
+)
+_CI_BROUGHT = (
+    "The CI job runs the whole docs check and fails a pull request only for problems it brings, not for ones its "
+    "target branch already has."
+)
+
+
+@pytest.mark.parametrize(
+    ("workflow", "said"),
+    [
+        (_own_workflow('doc-check --base "origin/$GITHUB_BASE_REF"'), _CI_BROUGHT),
+        (_own_workflow("doc-check --base=origin/main --json"), _CI_BROUGHT),
+        (_own_workflow("doc-check --pushed"), _CI_BROUGHT),
+        (_own_workflow("doc-check --base origin/main", depth='"0"'), _CI_BROUGHT),
+        (_own_workflow("doc-check"), _CI_EVERY),
+        (_own_workflow("doc-check --base origin/main", "doc-check"), _CI_EVERY),
+        (_own_workflow("doc-check --base origin/main", depth=None), _CI_EVERY),
+        (_own_workflow("doc-check --base origin/main", depth="1"), _CI_EVERY),
+        ("on: push\n# run: stack-intel doc-check --base x\njobs: {}\n", _CI_EVERY),
+        ("jobs: [ # stack-intel doc-check --base x\n", _CI_EVERY),
+    ],
+    ids=[
+        "base",
+        "base-with-equals",
+        "pushed",
+        "depth-as-text",
+        "plain",
+        "one-plain-job-of-two",
+        "shallow-checkout",
+        "depth-one",
+        "no-step-to-read",
+        "unreadable",
+    ],
+)
+def test_a_pull_request_is_said_to_fail_for_what_the_workflows_check_fails_on(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], workflow: str, said: str
+) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/docs.yml": workflow, **_STALE})
+    assert init(repo, "--skip", "git-hooks") == 0
+    assert said in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize(
+    ("edit", "said"),
+    [
+        (("runs-on: ubuntu-latest", "runs-on: self-hosted"), _CI_BROUGHT),
+        (("          fetch-depth: 0\n", ""), _CI_EVERY),
+    ],
+    ids=["edited", "edited-to-a-shallow-checkout"],
+)
+def test_what_is_said_of_inits_workflow_follows_the_edit(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], edit: tuple[str, str], said: str
+) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/build.yml": "on: push\njobs: {}\n", **_STALE})
+    for change in (None, edit):
+        if change is not None:
+            write(repo / WORKFLOW, read(repo, WORKFLOW).replace(*change))
+        capsys.readouterr()
+        assert init(repo, "--skip", "git-hooks") == 0
+        assert (_CI_BROUGHT if change is None else said) in " ".join(capsys.readouterr().out.split())
+
+
 _OWN_LEFTHOOK = "pre-push:\n  commands:\n    docs:\n      run: stack-intel doc-check{flag}\n"
 _OWN_PRE_COMMIT = (
     "repos:\n  - repo: local\n    hooks:\n      - id: docs\n        name: docs\n"
@@ -1980,7 +2103,12 @@ _OWN_PRE_COMMIT = (
         ({}, _BROUGHT),
         (_ON_GITHUB, _BROUGHT_CI),
         ({"lefthook.yml": _OWN_LEFTHOOK.format(flag="")}, _EVERY),
-        ({**_ON_GITHUB, "lefthook.yml": _OWN_LEFTHOOK.format(flag="")}, _EVERY_CI),
+        ({**_ON_GITHUB, "lefthook.yml": _OWN_LEFTHOOK.format(flag="")}, _EVERY_BROUGHT_CI),
+        ({".github/workflows/own.yml": _own_workflow("doc-check")}, _BROUGHT_PLAIN_CI),
+        (
+            {".github/workflows/own.yml": _own_workflow("doc-check"), "lefthook.yml": _OWN_LEFTHOOK.format(flag="")},
+            _EVERY_CI,
+        ),
         ({"lefthook.yml": _OWN_LEFTHOOK.format(flag=" --pushed")}, _BROUGHT),
         ({PRE_COMMIT: _OWN_PRE_COMMIT.format(flag="")}, _EVERY),
         ({PRE_COMMIT: _OWN_PRE_COMMIT.format(flag=" --pushed")}, _BROUGHT),
@@ -1990,6 +2118,8 @@ _OWN_PRE_COMMIT = (
         "inits-own-hooks-and-ci",
         "own-lefthook-run",
         "own-lefthook-run-and-ci",
+        "inits-own-hooks-and-own-plain-ci",
+        "own-lefthook-run-and-own-plain-ci",
         "own-lefthook-run-pushed",
         "own-pre-commit-hook",
         "own-pre-commit-hook-pushed",
@@ -2044,3 +2174,101 @@ def test_the_arguments_of_the_docs_check_itself_say_what_a_hook_refuses(
     repo = repo_with(tmp_path, {rel: config.format(script=json.dumps(script)), **_STALE})
     assert init(repo, "--skip", "ci") == 0
     assert f"{_HOOK_SENTENCE}: once the hooks are on, {said}" in " ".join(capsys.readouterr().out.split())
+
+
+def _local_release(bin_dir: Path) -> Path:
+    """``uvx`` and ``uv`` whose one release is the stack-intel under test."""
+    here = shlex.quote(sys.executable)
+    fake(
+        bin_dir / "uvx",
+        "for a; do shift; case $a in stack-intel*) break;; esac; done\n"
+        '[ "$1" != --version ] || { echo "stack-intel 1.0.1"; exit 0; }\n'
+        f'exec {here} -m stack_intel.cli "$@"\n',
+    )
+    fake(bin_dir / "uv", 'cat >/dev/null\necho "stack-intel==1.0.1"\n')
+    return bin_dir
+
+
+def test_a_wired_repository_with_an_old_finding_is_red_only_for_a_break(machine: Machine, tmp_path: Path) -> None:
+    files = {**_STALE, "docs/money.md": "# Money\n\nSee `app/money.py`.\n", "app/money.py": "UNIT = 1\n"}
+    repo = repo_with(tmp_path, {**files, ".github/workflows/build.yml": "on: push\njobs: {}\n"})
+    assert init(repo) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "set up")
+    git(tmp_path, "init", "-q", "--bare", "origin.git")
+    git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    git(repo, "push", "-q", "origin", "HEAD:main")
+    before = git(repo, "rev-parse", "HEAD").strip()
+    bin_dir = _local_release(tmp_path / "release")
+    step = yaml.safe_load(read(repo, WORKFLOW))["jobs"]["docs"]["steps"][2]
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "HOME": os.environ["HOME"],
+        "STACK_INTEL_CACHE_DIR": str(tmp_path / "user-cache"),
+    }
+
+    def run(command: list[str], **event: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(command, cwd=repo, env={**env, **event}, capture_output=True, text=True, check=False)
+
+    def checks() -> list[subprocess.CompletedProcess[str]]:
+        """The pre-push script, then the Docs check step of a push and of a pull request."""
+        docs = ["bash", "-e", "-c", step["run"]]
+        return [run(["sh", SCRIPT]), run(docs, BASE=before), run(docs, BASE="", GITHUB_BASE_REF="main")]
+
+    write(repo / "app" / "other.py", "Y = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "unrelated")
+    hook, push, pull = checks()
+    assert [done.returncode for done in (hook, push, pull)] == [0, 0, 0], hook.stdout + push.stdout + pull.stdout
+    assert hook.stdout == (
+        f"doc-check: 1 finding was already at {before[:12]}; run doc-check without --pushed to list it\n"
+    )
+    assert f"1 finding was already at {before[:12]}" in push.stderr
+
+    git(repo, "rm", "-q", "app/money.py")
+    git(repo, "commit", "-q", "-m", "break")
+    broke = checks()
+    assert [done.returncode for done in broke] == [1, 1, 1], [done.stdout + done.stderr for done in broke]
+    for done in broke:
+        assert "stale path: app/money.py" in done.stdout
+        assert "docs/gone.md does not exist" not in done.stdout
+
+
+def _rc12(name: str) -> str:
+    return (template_snapshots.DIRECTORY / "0.3.0rc12" / name).read_text(encoding="utf-8")
+
+
+def test_a_repository_rc12_set_up_takes_todays_commands(machine: Machine, tmp_path: Path) -> None:
+    installed = {
+        "lefthook.yml": EXTENDS,
+        OURS: _rc12(template_snapshots.LEFTHOOK),
+        SCRIPT: _rc12(template_snapshots.SCRIPT),
+        WORKFLOW: _rc12(template_snapshots.WORKFLOW),
+    }
+    repo = repo_with(tmp_path, installed)
+    assert init(repo) == 0
+    assert read(repo, SCRIPT) == wiring_git.script_text(L)
+    assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, "main")
+    assert "already at /p'" in read(repo, SCRIPT)
+    assert 'doc-check --base "${BASE:-origin/$GITHUB_BASE_REF}"' in read(repo, WORKFLOW)
+
+
+def test_the_pre_commit_entry_rc12_wrote_takes_todays_commands(machine: Machine, tmp_path: Path) -> None:
+    entry = json.loads(_rc12(template_snapshots.ENTRIES))[wiring_git.PRE_COMMIT_KIND]
+    repo = repo_with(tmp_path, {PRE_COMMIT: yaml.safe_dump({"repos": [entry]}, sort_keys=False, width=100_000)})
+    assert init(repo) == 0
+    assert "already at /p'" in read(repo, PRE_COMMIT)
+
+
+def test_an_edited_rc12_workflow_takes_todays_check_without_its_env(machine: Machine, tmp_path: Path) -> None:
+    edited = _rc12(template_snapshots.WORKFLOW).replace("runs-on: ubuntu-latest", "runs-on: self-hosted")
+    repo = repo_with(tmp_path, {WORKFLOW: edited})
+    assert init(repo) == 0
+    now = read(repo, WORKFLOW)
+    step = yaml.safe_load(now)["jobs"]["docs"]["steps"][2]
+    assert step["run"] == todays_runs()[0]
+    assert "env" not in step
+    assert "runs-on: self-hosted" in now
+    assert "|| github.ref }}" in now
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == now, "a second run writes nothing"

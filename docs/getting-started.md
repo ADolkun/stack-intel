@@ -95,7 +95,7 @@ Review the changes with `git status` and commit them.
 docs/api.md:6: route not found: GET /api/orders (not in the analyzed backend routes). Fix: remove the mention, or add the route
 ```
 
-Fix each problem in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. Never silence a problem that is true. Old findings do not stop a push: the pre-push hook fails only on what the push brings, though a CI job still fails on each. With no remote branch yet, the first push fails on every finding. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run the check again with the launcher `init` wrote into `[agents] launcher` until it exits 0:
+Fix each problem in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. Never silence a problem that is true. Old findings do not stop a push or a pull request: the pre-push hook and the CI job fail only on what [the push or the pull request brought](docs-check.md#what-a-change-brought), so you can fix the old ones when you like. With no remote branch yet, the first push fails on every finding. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run the check again with the launcher `init` wrote into `[agents] launcher` until it exits 0:
 
 ```sh
 uvx -p 3.14 'stack-intel[locked]@latest' doc-check

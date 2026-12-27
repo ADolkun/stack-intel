@@ -66,6 +66,9 @@ SCRIPT_ACCEPTS = (
 )
 CHECK_PUSH_ARGS = "doc-check --pushed"
 ROUTE_PUSH_ARGS = "route-check --pushed"
+# `BASE` is the tip before a push and empty on a pull request. Without it, as in a workflow someone edited, where
+# `init` replaces only this command, a pull request still names its target and a push counts every finding.
+CHECK_CI_ARGS = 'doc-check --base "${BASE:-origin/$GITHUB_BASE_REF}"'
 ROUTE_CI_ARGS = 'route-check --base "origin/$BASE_REF"'
 IMPACT_SUMMARY = 'doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"'
 # The refs of this repository's own CI (`.github/workflows/ci.yml`); a test keeps them equal.
@@ -1084,8 +1087,10 @@ def _branches(branch: str | None) -> str:
 
 
 def workflow_text(value: Launcher, branch: str | None) -> str:
-    """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``), ``route-check``
-    gates every pull request, and the change's doc impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``.
+    """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``) on what it brought,
+    ``route-check`` gates every pull request, and the change's doc impacts go to the job summary. A push has a
+    concurrency group of its own: each is judged against the one before it, and GitHub drops the waiting run of a
+    group when another arrives. No ``${{ }}`` in a ``run:`` line: a base comes in through ``env``.
     """
     return (
         f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
@@ -1101,7 +1106,7 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "\n"
         "concurrency:\n"
         "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
-        "github.event.pull_request.number || github.ref }}\n"
+        "github.event.pull_request.number || github.sha }}\n"
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
         "\n"
         "jobs:\n"
@@ -1115,8 +1120,10 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "          persist-credentials: false\n"
         f"      - uses: {SETUP_UV}\n"
         "      - name: Docs check\n"
+        "        env:\n"
+        "          BASE: ${{ github.event_name == 'push' && github.event.before || '' }}\n"
         "        run: |\n"
-        f"{_script(value.ci(CHECK_ARGS))}"
+        f"{_script(value.ci(CHECK_CI_ARGS))}"
         "      - name: Route check\n"
         "        if: ${{ !cancelled() && github.event_name == 'pull_request' }}\n"
         "        env:\n"
@@ -1276,20 +1283,62 @@ def _file_branch(text: str) -> str | None:
     return None
 
 
-def _other_workflow(setup: Setup) -> str | None:
-    """A workflow of another name that already runs ``stack-intel doc-check``."""
+def _other_workflows(setup: Setup) -> Iterator[str]:
+    """The workflows of other names that already run ``stack-intel doc-check``."""
     for rel in sorted(setup.files.files):
         if posixpath.dirname(rel) != WORKFLOWS_DIR or rel == WORKFLOW_REL or not rel.endswith((".yml", ".yaml")):
             continue
         if (text := setup.text(rel)) is not None and _runs(text, "doc-check"):
-            return rel
-    return None
+            yield rel
+
+
+def _other_workflow(setup: Setup) -> str | None:
+    return next(_other_workflows(setup), None)
 
 
 def ci_checks(setup: Setup) -> bool:
     """Whether a workflow the run leaves runs the whole docs check."""
     text = setup.text(WORKFLOW_REL)
     return _other_workflow(setup) is not None or (text is not None and _runs(text, "doc-check"))
+
+
+def names_base(args: Sequence[str]) -> bool:
+    """Whether a ``doc-check`` with ``args`` fails only on what a change brought."""
+    return any(arg.partition("=")[0] in ("--pushed", "--base") for arg in args)
+
+
+def ci_compares(setup: Setup) -> bool:
+    """Whether every docs check the run's workflows leave fails a pull request only on what it brought."""
+    texts = (setup.text(rel) or "" for rel in (WORKFLOW_REL, *_other_workflows(setup)))
+    return all(_compares(text) for text in texts if _runs(text, "doc-check"))
+
+
+def _compares(text: str) -> bool:
+    """Whether each job of the workflow ``text`` that runs ``doc-check`` names a base and checks out the full
+    history, without which the base is not there and every finding counts. False where no such step can be read.
+    """
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return False
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    found = False
+    for job in jobs.values() if isinstance(jobs, dict) else []:
+        listed = job.get("steps") if isinstance(job, dict) else None
+        steps = [step for step in listed if isinstance(step, dict)] if isinstance(listed, list) else []
+        calls = [args for step in steps if isinstance(run := step.get("run"), str) for args in _check_arguments(run)]
+        if not calls:
+            continue
+        if not all(map(names_base, calls)) or not any(map(_full_history, steps)):
+            return False
+        found = True
+    return found
+
+
+def _full_history(step: dict[object, object]) -> bool:
+    options = step.get("with")
+    checkout = str(step.get("uses", "")).startswith("actions/checkout@")
+    return checkout and isinstance(options, dict) and str(options.get("fetch-depth")) == "0"
 
 
 @dataclass
@@ -1306,7 +1355,8 @@ class CiPiece:
             return None
         return Item(
             f"not a GitHub repository (no {WORKFLOWS_DIR}/ and no github.com remote). In another CI, run:",
-            block=(f"{_shown(setup.launcher)} {CHECK_ARGS}",),
+            block=(f"{_shown(setup.launcher)} {CHECK_ARGS} --base origin/<target branch>",),
+            after="It needs the full history: without it every finding counts.",
         )
 
     def present(self, setup: Setup) -> bool:

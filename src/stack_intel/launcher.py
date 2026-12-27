@@ -438,10 +438,11 @@ class Launcher:
         older = OLDER_PUSH if args == "doc-check --pushed" else ""
         succeeded = "[ $_si_rc -eq 0 ] && exit 0; "
         if args == "doc-check --pushed":
-            # A push that passed on the work tree alone says so, though a clean run is quiet.
+            # A push that passed on the work tree alone says so, and one that left findings behind says how many,
+            # though a clean run is quiet.
             succeeded = (
-                "[ $_si_rc -eq 0 ] && { printf '%s\\n' \"$_si_out\" | "
-                "sed -n '/^doc-check: checked the work tree/p'; exit 0; }; "
+                "[ $_si_rc -eq 0 ] && { printf '%s\\n' \"$_si_out\" | sed -n "
+                "'/^doc-check: checked the work tree/p; /^doc-check: [0-9]* findings* w[a-z]* already at /p'; exit 0; }; "
             )
         leave = succeeded + shown if quiet else '[ -z "$_si_out" ] || ' + shown + succeeded
         return (

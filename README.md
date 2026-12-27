@@ -22,7 +22,7 @@
 
 ![stack-intel doc-check on a small repository whose docs drifted from its code: a broken link, a stale path in AGENTS.md, a renamed symbol, an npm script and a make target that do not exist, and a dead anchor, each finding ending with its fix](https://raw.githubusercontent.com/ADolkun/stack-intel/main/docs/assets/doc-check-demo.svg)
 
-<sub>Real `doc-check` output on a small demo repository, trimmed to the summary and the findings. Every finding ends with its fix; a rename that git remembers is named in it. The command exits 1, so CI fails.</sub>
+<sub>Real `doc-check` output on a small demo repository, trimmed to the summary and the findings. Every finding ends with its fix; a rename that git remembers is named in it. The command exits 1; the CI job `init` writes fails only for what a change brought.</sub>
 
 ## Get started
 
@@ -40,7 +40,7 @@ uvx stack-intel@latest init             # set it up
 - **Your team.** Git hooks through lefthook, or through pre-commit when the repository uses it, and a GitHub Actions job.
 - **One check of the app itself.** With a FastAPI backend and a `[[frontend.clients]]` entry, a push or pull request that leaves a frontend call with no backend route fails ([`route-check`](https://github.com/ADolkun/stack-intel/blob/main/docs/commands.md#route-check)). It runs by itself, compares with the base branch, fails only on what the analysis proves, and takes a reason for a call you accept.
 
-Then it runs the first `doc-check` and prints `Docs check:` with the first 10 problems, each with its fix, and Next gives the command that lists them all. Fix them and commit. Each teammate runs `lefthook install` once per clone (with pre-commit, `pre-commit install --hook-type pre-commit --hook-type pre-push`), and Claude Code asks each of you to approve the MCP server the first time.
+Then it runs the first `doc-check` and prints `Docs check:` with the first 10 problems, each with its fix, and Next gives the command that lists them all. Fix them and commit; the old ones do not stop a push or a pull request meanwhile, since the git hook and the CI job `init` writes [fail only on what a change brings](https://github.com/ADolkun/stack-intel/blob/main/docs/docs-check.md#what-a-change-brought). Each teammate runs `lefthook install` once per clone (with pre-commit, `pre-commit install --hook-type pre-commit --hook-type pre-push`), and Claude Code asks each of you to approve the MCP server the first time.
 
 - **Agents and scripts:** `uvx stack-intel@latest init --yes` asks nothing. What it could not decide alone, it leaves out; the config it writes holds the candidates as comments.
 - **Leave pieces out:** `--skip agents,mcp,hooks,git-hooks,ci`, any of them.
