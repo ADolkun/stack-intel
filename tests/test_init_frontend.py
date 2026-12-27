@@ -4776,27 +4776,22 @@ def test_a_base_url_that_is_only_read_leaves_the_instance_written(with_toolchain
 
 
 # Each ``baseURL`` value an instance may take its server from, with the path its calls then get and the environment
-# variables init names for it. An instance that stays with the page speaks against a written address beside it, so the
-# two kinds stand apart.
-_SERVERS = {
-    "a-written-address": [
-        ('import.meta.env.VITE_URL || "http://localhost:8000"', "", ("VITE_URL",)),
-        ('import.meta.env.VITE_URL ?? "http://localhost:8000/api"', "/api", ("VITE_URL",)),
-        ("import.meta.env.VITE_URL", "", ("VITE_URL",)),
-        ('process.env["VITE_URL"] || "http://127.0.0.1:8000/"', "", ("VITE_URL",)),
-        ("`${import.meta.env.VITE_URL}/api`", "/api", ("VITE_URL",)),
-        ('process.env.VITE_URL !== undefined ? process.env.VITE_URL : "http://localhost:8000"', "", ("VITE_URL",)),
-        ('process.env.VITE_URL || process.env.B || "http://localhost:8000"', "", ("VITE_URL", "B")),
-        ('"http://localhost:8000"', "", ()),
-    ],
-    "the-page": [
-        ('process.env.VITE_URL ?? ""', "", ("VITE_URL",)),
-        ('(process.env.VITE_URL || "") + "/api"', "/api", ("VITE_URL",)),
-        ("import.meta.env.VITE_URL || `${window.location.origin}/api`", "/api", ("VITE_URL",)),
-        ('import.meta.env.VITE_URL?.replace(/\\/$/, "") ?? ""', "", ("VITE_URL",)),
-        ('import.meta.env.VITE_URL || "/api"', "/api", ("VITE_URL",)),
-    ],
-}
+# variables init names for it.
+_SERVERS = [
+    ('import.meta.env.VITE_URL || "http://localhost:8000"', "", ("VITE_URL",)),
+    ('process.env.VITE_URL ?? ""', "", ("VITE_URL",)),
+    ('import.meta.env.VITE_URL ?? "http://localhost:8000/api"', "/api", ("VITE_URL",)),
+    ("import.meta.env.VITE_URL", "", ("VITE_URL",)),
+    ('process.env["VITE_URL"] || "http://127.0.0.1:8000/"', "", ("VITE_URL",)),
+    ("`${import.meta.env.VITE_URL}/api`", "/api", ("VITE_URL",)),
+    ('(process.env.VITE_URL || "") + "/api"', "/api", ("VITE_URL",)),
+    ("import.meta.env.VITE_URL || `${window.location.origin}/api`", "/api", ("VITE_URL",)),
+    ('process.env.VITE_URL !== undefined ? process.env.VITE_URL : "http://localhost:8000"', "", ("VITE_URL",)),
+    ('import.meta.env.VITE_URL?.replace(/\\/$/, "") ?? ""', "", ("VITE_URL",)),
+    ('process.env.VITE_URL || process.env.B || "http://localhost:8000"', "", ("VITE_URL", "B")),
+    ('"http://localhost:8000"', "", ()),
+    ('import.meta.env.VITE_URL || "/api"', "/api", ("VITE_URL",)),
+]
 # Where the value may stand, as the module of one instance.
 _PLACES = {
     "in-create": "export const api{n} = axios.create({{ baseURL: {value} }});\n",
@@ -4812,13 +4807,12 @@ _PLACES = {
 _TWO_ROUTES = BACKEND_FILES["app/main.py"] + '\n\n@app.get("/api/things")\ndef things():\n    return []\n'
 
 
-@pytest.mark.parametrize("servers", _SERVERS.values(), ids=_SERVERS)
 @pytest.mark.parametrize("place", _PLACES)
 def test_an_instance_whose_base_url_is_an_environment_value_is_written_where_its_calls_match(
-    with_toolchain: Path, place: str, servers: list[tuple[str, str, tuple[str, ...]]]
+    with_toolchain: Path, place: str
 ) -> None:
     sources = {}
-    for n, (value, base, _) in enumerate(servers):
+    for n, (value, base, _) in enumerate(_SERVERS):
         module = 'import axios from "axios";\n' + _PLACES[place].format(n=n, value=value)
         called = "/things" if base else "/items"
         sources[f"src/api{n}.ts"] = module + f'export const call{n} = () => api{n}.get("{called}");\n'
@@ -4827,12 +4821,12 @@ def test_an_instance_whose_base_url_is_an_environment_value_is_written_where_its
     row = clients(committed_repo(with_toolchain / "repo", files))
     assert isinstance(row.finding, Proven), (row.finding, row.lines)
     assert {spec.module: spec.base_path for spec in row.finding.value} == {
-        f"web/src/api{n}.ts": base for n, (_, base, _) in enumerate(servers)
+        f"web/src/api{n}.ts": base for n, (_, base, _) in enumerate(_SERVERS)
     }
     assert sorted(note_texts(row)) == sorted(
         f"api{n} (web/src/api{n}.ts): its address comes from {' and '.join(names)}, which init took to hold an "
         f'origin, so it has base_path = "{base}".'
-        for n, (_, base, names) in enumerate(servers)
+        for n, (_, base, names) in enumerate(_SERVERS)
         if names
     )
 
@@ -5344,10 +5338,15 @@ ADDRESSES: dict[str, tuple[str, list[str], list[str]]] = {
     ),
     "one variable, the page beside a fallback": (
         _instance("api", _PAGE, "/api/orders") + _instance("other", _ENV_APP, "/health"),
-        ["api"],
-        ["other"],
+        ["api", "other"],
+        [],
     ),
-    "a fallback beside relative calls": (_instance("api", _ENV_APP, "/api/orders") + _RELATIVE, ["fetch"], ["api"]),
+    # An instance's own direct `fetch` of its address is a call that names no server too.
+    "a fallback beside relative calls": (
+        _instance("api", _ENV_APP, "/api/orders") + _RELATIVE,
+        ["fetch", "api"],
+        [],
+    ),
     "no fallback beside relative calls": (_instance("api", _BARE, "/api/orders") + _RELATIVE, ["fetch", "api"], []),
     "an instance beside a wrapper of another variable": (
         _instance("api", _BARE, "/api/orders") + _service("ml", _ENV_ML, "/health"),
@@ -5360,8 +5359,8 @@ ADDRESSES: dict[str, tuple[str, list[str], list[str]]] = {
         [],
     ),
     "a wrapper through an instance left out": (
-        _instance("api", _ENV_ML, "/api/orders") + _OVER_API + _MORE_RELATIVE,
-        ["fetch"],
+        _instance("api", _ENV_ML, "/api/orders") + _OVER_API + _instance("other", _PAGE, "/health") + _MORE_RELATIVE,
+        ["fetch", "other"],
         ["api", "load"],
     ),
 }
@@ -5380,11 +5379,12 @@ def test_instances_and_wrappers_are_judged_by_one_server_rule(
 
 
 def test_an_instance_left_out_is_named_with_its_address_and_variable(with_toolchain: Path) -> None:
-    api = 'import axios from "axios";\n' + _instance("api", _ENV_ML, "/api/orders") + _RELATIVE
+    api = 'import axios from "axios";\n' + _instance("api", _ENV_ML, "/api/orders")
+    api += _instance("other", _PAGE, "/health") + _MORE_RELATIVE
     row = _served(with_toolchain / "repo", api)
     line = (
-        "api = axios.create(…) left out: it sends to http://localhost:8001 where ML_URL is not set, and other calls "
-        "that match routes name no server, so it may be another service"
+        "api = axios.create(…) left out: it sends to http://localhost:8001 where ML_URL is not set, and the frontend "
+        "names more than one server, so it may be another service"
     )
     assert line in row.lines, row.lines
 
