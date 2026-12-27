@@ -2014,8 +2014,9 @@ def test_a_block_in_one_file_is_not_added_beside_a_section_in_another(
         "# Code search",
         "## Route tests\n\nThe `route_match` tests are slow.",
         "## Lint\n\nCI runs ast-grep.",
+        "## Architecture\n\n```\nsrc/server/        # LSP server\n    references.ts  # Find references\n```",
     ],
-    ids=["passing", "title", "tool-as-subject", "linter"],
+    ids=["passing", "title", "tool-as-subject", "linter", "fenced-file-tree"],
 )
 def test_a_heading_that_is_no_section_on_searching_the_code_gets_the_block(
     release: Release, tmp_path: Path, heading: str

@@ -609,6 +609,9 @@ def _section_sending_to_a_tool(rel: str, text: str, least: int) -> tuple[int, st
     for region in facts.regions:
         if region.kind == agent_card.ROUTING_KIND:
             lines[region.begin - 1 : region.end] = [""] * (region.end - region.begin + 1)
+    # A file tree or a sample names tools without sending the agent to one.
+    for fence in facts.fences:
+        lines[fence.content_line - 1 : fence.content_line - 1 + len(fence.lines)] = [""] * len(fence.lines)
     headings = [h for h in facts.headings if lines[h.line - 1] != ""]
     for at, heading in enumerate(headings):
         end = headings[at + 1].line - 1 if at + 1 < len(headings) else len(lines)
