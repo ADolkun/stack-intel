@@ -30,7 +30,15 @@ from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_direct
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.bun_declared import BUN_VERSION_FILES, BunDeclaration, era_of
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, directories_of, in_dot_dir, is_under
+from stack_intel.code_paths import (
+    PY_SUFFIXES,
+    TS_SUFFIXES,
+    directories_of,
+    holds_word,
+    in_dot_dir,
+    is_claim_file,
+    is_under,
+)
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     EMPTY,
@@ -47,9 +55,7 @@ from stack_intel.doc_claims import (
     STRONG_FORMS,
     calls_at_import,
     history_doc,
-    holds_word,
     implicit_member,
-    is_claim_file,
     last_identifier,
     opens_names,
     qualifier_open,
