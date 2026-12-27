@@ -64,6 +64,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-impact` and the hooks read folder listings in code blocks, path labels of Mermaid diagrams and the dotted imports of Python blocks, and list a line as broken when the change takes away what it names. They were not read, so they stayed wrong after a move. `--fail-on-broken` can now fail where it passed; `doc-check` reads them as before.
 - `init` proposes the backend where a Dockerfile or a compose service starts a `module:app` that only one file of the repository can be and the image copies that file in, and, of several apps, the one a command or a README starts. An image it cannot follow is named by the line of the instruction ([#347](https://github.com/ADolkun/stack-intel/issues/347), [#735](https://github.com/ADolkun/stack-intel/issues/735)).
 - `route-unmatched` now finds the string for a route whose path is added to a name (`prefix + "/books/bulk/delete"`) or ends at a glued hole (`` `/authors/export${query}` ``). **Such routes move from uncalled to named by a string** ([#725](https://github.com/ADolkun/stack-intel/issues/725)).
+- An `options` client's call that passes a method inside another option (`request: { method: "POST" }`) is `UNKNOWN`, where it was listed as the `default_method`: the POST route had no caller and a `GET` call no route ([#695](https://github.com/ADolkun/stack-intel/issues/695)).
 
 ## 0.3.0rc12 - 2026-12-26
 
