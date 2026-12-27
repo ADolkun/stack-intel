@@ -55,10 +55,10 @@ _LEFTHOOK_HEADER = (
 )
 IMPACT_ARGS = "doc-impact --staged --fail-on-broken"
 CHECK_ARGS = "doc-check"
-# `script_source` for a launcher on `-p __PYTHON__`, laid out by shfmt: scripts/pre_push.py writes it.
+# `script_source` for a launcher on `-p __PYTHON__`, laid out by shfmt: scripts/shell_scripts.py writes it.
 PRE_PUSH = Path(__file__).with_name("pre_push.sh")
 # Each is what the launcher's lines mean to do.
-_SCRIPT_ACCEPTS = (
+SCRIPT_ACCEPTS = (
     "# SC1007: `a= b=` empties both. SC2015: in `a && b || c`, c removes the file whichever step failed.\n"
     "# SC2030, SC2031: the background refresh sets variables for the next run, in a subshell of its own.\n"
     "# shellcheck disable=SC1007,SC2015,SC2030,SC2031"
@@ -126,12 +126,19 @@ def script_text(value: Launcher) -> str:
     return PRE_PUSH.read_text(encoding="utf-8").replace("__PYTHON__", value.python or launcher.BASE)
 
 
+def broken_for_shfmt(source: str) -> str:
+    """``source`` with its lines broken where shfmt before 3.15 breaks them and 3.15 takes either form, so that a
+    repository that checks with an older one passes too.
+    """
+    return source.replace("; exit ", "\nexit ").replace("esac; }", "esac\n}")
+
+
 def script_source(value: Launcher) -> str:
     """The pre-push script before shfmt lays it out. Each check runs in its own shell, since its line exits, and
     both run before either fails the push.
     """
     return (
-        f"#!/bin/sh\n{_LEFTHOOK_HEADER}\n{_SCRIPT_ACCEPTS}\n"
+        f"#!/bin/sh\n{_LEFTHOOK_HEADER}\n{SCRIPT_ACCEPTS}\n"
         f"( {value.git_hook(CHECK_PUSH_ARGS, quiet=True)} ); _si_docs=$?\n"
         f"( {value.git_hook(ROUTE_PUSH_ARGS, quiet=True, added=True)} ) || exit $?\n"
         "exit $_si_docs\n"

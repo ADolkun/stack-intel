@@ -27,6 +27,7 @@ import re
 import shlex
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import cast
 
 from stack_intel import agent_json, json_splice, launcher, template_snapshots, wiring_git
@@ -56,6 +57,8 @@ _COMMAND = re.compile(r"(?<![\w./-])stack-intel(?![\w/-])")
 
 
 MCP_SCRIPT_REL = ".stack-intel/mcp.sh"
+# `mcp_script_source` for a launcher on `-p __PYTHON__`, laid out by shfmt: scripts/shell_scripts.py writes it.
+MCP_START = Path(__file__).with_name("mcp_start.sh")
 _TOPLEVEL = '"$(git rev-parse --show-toplevel)/'
 # A root below the work tree's top has its path between the two.
 _BELOW_TOP = re.compile(rf'(?<={re.escape(_TOPLEVEL[1:])})[^"\n]*/(?={re.escape(MCP_SCRIPT_REL)}")')
@@ -67,10 +70,16 @@ def mcp_entry(at: Launcher) -> dict[str, object]:  # noqa: ARG001 -- a template 
 
 
 def mcp_script_text(at: Launcher) -> str:
+    return MCP_START.read_text(encoding="utf-8").replace("__PYTHON__", at.python or launcher.BASE)
+
+
+def mcp_script_source(at: Launcher) -> str:
+    """``mcp.sh`` before shfmt lays it out."""
     return (
         "#!/bin/sh\n"
         f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
         "Once edited, init keeps your edits and updates only its stack-intel commands.\n"
+        f"{wiring_git.SCRIPT_ACCEPTS}\n"
         f"{at.mcp_script()}\n"
     )
 
