@@ -5,8 +5,9 @@
 Measures doc-check, doc-impact over a large merge, and a Stop after a backend edit and after a frontend edit, each cold
 and warm, as CPU seconds, wall seconds and peak memory of every process the command starts, a reader that outlives it
 included. Cold starts on an empty cache; warm runs again on the same one, a Stop in a session of its own. The hooks run
-without their time limits, so that a slow one costs what it takes. The two sides alternate and each step's best of ``--runs`` counts, since the machine may be busy: CPU time
-and memory are judged, wall time is only shown. The repository is copied first, so nothing in it changes.
+without their time limits, so that a slow one costs what it takes. The two sides alternate and each step's best of
+``--runs`` counts, since the machine may be busy: CPU time and memory are judged, wall time is only shown. The repository
+is copied first, so nothing in it changes.
 
 Exit status: 1 when a step is clearly worse than the release, 2 when something could not be measured, else 0.
 """
@@ -163,7 +164,7 @@ def measure(argv: list[str], cwd: Path, env: dict[str, str], stdin: str = "") ->
         started = time.monotonic()
         root = subprocess.Popen(argv, cwd=cwd, env=env | {MARK: mark}, stdin=given, stdout=out, stderr=out)
         tree = Tree(mark, {psutil.Process(root.pid): 0.0})
-        status, wall, reaped, left = None, 0.0, 0.0, set[psutil.Process]()
+        status, wall, reaped, ended = None, 0.0, 0.0, set[int]()
         while True:
             alive = tree.sample()
             if status is None:
@@ -171,7 +172,7 @@ def measure(argv: list[str], cwd: Path, env: dict[str, str], stdin: str = "") ->
                 if pid:
                     status, wall = os.waitstatus_to_exitcode(code), time.monotonic() - started
                     reaped = usage.ru_utime + usage.ru_stime
-                    left = {process for process in tree.seen if process.pid != root.pid and process.is_running()}
+                    ended = {root.pid} | {process.pid for process in tree.seen if not process.is_running()}
                     root.returncode = status
             elif not alive:
                 break
@@ -187,7 +188,8 @@ def measure(argv: list[str], cwd: Path, env: dict[str, str], stdin: str = "") ->
         raise CannotMeasureError(f"{' '.join(argv)} exited {status}: {said[-2000:]}")
     # wait4 has the short children the samples miss, but not the processes that outlived the command, and not one that
     # ended without being waited for, such as the compiler the helper kills. Each sum is a floor, so the larger counts.
-    cpu = max(reaped + sum(tree.seen[process] for process in left), sum(tree.seen.values()))
+    later = sum(used for process, used in tree.seen.items() if process.pid not in ended)
+    cpu = max(reaped + later, sum(tree.seen.values()))
     return Cost(cpu, wall, tree.peak / 1e6), said
 
 
