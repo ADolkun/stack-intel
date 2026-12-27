@@ -4,7 +4,8 @@
 
 Measures doc-check, doc-impact over a large merge, and a Stop after a backend edit and after a frontend edit, each cold
 and warm, as CPU seconds, wall seconds and peak memory of every process the command starts, a reader that outlives it
-included. The two sides alternate and each step's best of ``--runs`` counts, since the machine may be busy: CPU time
+included. Cold starts on an empty cache; warm runs again on the same one, a Stop in a session of its own. The hooks run
+without their time limits, so that a slow one costs what it takes. The two sides alternate and each step's best of ``--runs`` counts, since the machine may be busy: CPU time
 and memory are judged, wall time is only shown. The repository is copied first, so nothing in it changes.
 
 Exit status: 1 when a step is clearly worse than the release, 2 when something could not be measured, else 0.
@@ -22,9 +23,11 @@ import sys
 import tempfile
 import time
 import tomllib
+import traceback
 import urllib.request
 import uuid
 from collections.abc import Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,8 +41,8 @@ CACHE = Path.home() / ".cache" / "stack-intel-compare"
 # large one of its own.
 CORPUS_URL = "https://github.com/mealie-recipes/mealie.git"
 CORPUS_COMMIT = "cdc5fca567a6022faa0c7a6f7ea6d9e3310fbbbd"
-# Enough history for a merge of MERGE_FILES files.
-CORPUS_DEPTH = 300
+# Commits fetched: enough for a merge of MERGE_FILES files.
+CORPUS_DEPTH = 1000
 CORPUS_CONFIG = """\
 [backend]
 root = "."
@@ -77,6 +80,16 @@ MERGE_FILES = 1000
 SAMPLE_S = 0.05
 STEP_LIMIT_S = 900
 MARK = "STACK_INTEL_COMPARE"
+# `stack-intel hook EVENT` with no limit on its time. Exit 3: this version keeps its limits elsewhere.
+HOOK = """\
+import sys
+from stack_intel import cli, hooks
+limits = getattr(hooks, "GIVE_UP_S", None)
+if not isinstance(limits, dict) or "stop" not in limits:
+    sys.exit(3)
+limits.update(dict.fromkeys(limits, 600.0))
+sys.exit(cli.main(["hook", sys.argv[1]]))
+"""
 
 ROUTE_RE = re.compile(r"""@\w+\.(?:get|post|put|delete|patch)\(\s*["']/[^"'\n]*""")
 CALL_RE = re.compile(r"""["'`]/(?:api|v1)/""")
@@ -91,12 +104,9 @@ class Cost:
     cpu: float
     wall: float
     memory: float
-    cut: bool = False
 
     def best(self, other: Cost) -> Cost:
-        return Cost(
-            min(self.cpu, other.cpu), min(self.wall, other.wall), min(self.memory, other.memory), self.cut or other.cut
-        )
+        return Cost(min(self.cpu, other.cpu), min(self.wall, other.wall), min(self.memory, other.memory))
 
 
 @dataclass
@@ -135,7 +145,7 @@ class Tree:
 
     def _orphan(self, process: psutil.Process) -> bool:
         """A reader whose parent ended before a sample saw it: it carries the command's mark."""
-        if process.info["ppid"] != 1 or process.pid in self.looked:
+        if process.pid in self.looked:
             return False
         self.looked.add(process.pid)
         try:
@@ -153,7 +163,7 @@ def measure(argv: list[str], cwd: Path, env: dict[str, str], stdin: str = "") ->
         started = time.monotonic()
         root = subprocess.Popen(argv, cwd=cwd, env=env | {MARK: mark}, stdin=given, stdout=out, stderr=out)
         tree = Tree(mark, {psutil.Process(root.pid): 0.0})
-        status, wall, reaped = None, 0.0, 0.0
+        status, wall, reaped, left = None, 0.0, 0.0, set[psutil.Process]()
         while True:
             alive = tree.sample()
             if status is None:
@@ -161,12 +171,13 @@ def measure(argv: list[str], cwd: Path, env: dict[str, str], stdin: str = "") ->
                 if pid:
                     status, wall = os.waitstatus_to_exitcode(code), time.monotonic() - started
                     reaped = usage.ru_utime + usage.ru_stime
+                    left = {process for process in tree.seen if process.pid != root.pid and process.is_running()}
                     root.returncode = status
             elif not alive:
                 break
             if time.monotonic() - started > STEP_LIMIT_S:
                 for process in tree.seen:
-                    if process.is_running():
+                    with suppress(psutil.Error):
                         process.kill()
                 raise CannotMeasureError(f"{' '.join(argv)} ran over {STEP_LIMIT_S} s")
             time.sleep(SAMPLE_S)
@@ -174,10 +185,10 @@ def measure(argv: list[str], cwd: Path, env: dict[str, str], stdin: str = "") ->
         said = out.read()
     if status not in (0, 1):
         raise CannotMeasureError(f"{' '.join(argv)} exited {status}: {said[-2000:]}")
-    # wait4 counts the children the command waited for, the samples those it did not.
-    cpu = max(reaped, sum(tree.seen.values()))
-    cut = argv[-1] == "stop" and ("not checked" in said or "did not finish" in said)
-    return Cost(cpu, wall, tree.peak / 1e6, cut), said
+    # wait4 has the short children the samples miss, but not the processes that outlived the command, and not one that
+    # ended without being waited for, such as the compiler the helper kills. Each sum is a floor, so the larger counts.
+    cpu = max(reaped + sum(tree.seen[process] for process in left), sum(tree.seen.values()))
+    return Cost(cpu, wall, tree.peak / 1e6), said
 
 
 def run(*argv: str | Path, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
@@ -194,9 +205,17 @@ def git(repo: Path, *args: str) -> str:
 @dataclass
 class Side:
     name: str
-    command: Path
+    # The environment stack-intel is installed in.
+    venv: Path
     # Holds the TypeScript `setup` installed, which each cold cache borrows.
     tools: Path
+
+    @property
+    def command(self) -> Path:
+        return self.venv / "bin" / "stack-intel"
+
+    def hook(self, event: str) -> list[str]:
+        return [str(self.venv / "bin" / "python"), "-I", "-c", HOOK, event]
 
     def env(self, cache: Path) -> dict[str, str]:
         if not (cache / "ts").exists():
@@ -217,36 +236,28 @@ def latest_release() -> str:
     return max(uploads, key=uploads.__getitem__)
 
 
-def side(name: str, command: Path, work: Path) -> Side:
-    made = Side(name, command, work / f"tools-{name}")
+def side(name: str, venv: Path, work: Path) -> Side:
+    made = Side(name, venv, work / f"tools-{name}")
     made.tools.mkdir()
     # From outside `work`: setup installs nothing into a cache inside the repository it is run in.
-    run(command, "setup", cwd=command.parent, env=os.environ | {"STACK_INTEL_CACHE_DIR": str(made.tools)})
+    run(made.command, "setup", cwd=venv, env=os.environ | {"STACK_INTEL_CACHE_DIR": str(made.tools)})
     return made
 
 
 def release_side(version: str, work: Path) -> Side:
-    venv = CACHE / f"release-{version}"
-    if not (venv / "bin" / "stack-intel").exists():
-        run("uv", "venv", "--quiet", "--python", "3.14", venv)
-        python = venv / "bin" / "python"
-        run(
-            "uv",
-            "pip",
-            "install",
-            "--quiet",
-            "--compile-bytecode",
-            "--python",
-            python,
-            f"stack-intel[locked]=={version}",
-        )
-    return side(version, venv / "bin" / "stack-intel", work)
+    venv = work / "release"
+    run("uv", "venv", "--quiet", "--python", "3.14", venv)
+    options = ("--quiet", "--compile-bytecode", "--python", venv / "bin" / "python")
+    run("uv", "pip", "install", *options, f"stack-intel[locked]=={version}")
+    return side(version, venv, work)
 
 
 def head_side(checkout: Path, work: Path) -> Side:
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    venv = work / "head"
+    # An environment of its own: an exact sync of the checkout's would take the tools out of it.
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"} | {"UV_PROJECT_ENVIRONMENT": str(venv)}
     run("uv", "sync", "--quiet", "--locked", "--no-default-groups", "--compile-bytecode", cwd=checkout, env=env)
-    return side("head", checkout / ".venv" / "bin" / "stack-intel", work)
+    return side("head", venv, work)
 
 
 def corpus_clone() -> Path:
@@ -294,6 +305,8 @@ def copy_of(source: Path, config: str | None, work: Path) -> Path:
 def merge_base(repo: Path) -> str:
     """The nearest first-parent ancestor whose difference to HEAD is a large merge, else the oldest."""
     commits = git(repo, "rev-list", "--first-parent", "HEAD").split()
+    if len(commits) < 2:
+        raise CannotMeasureError("doc-impact needs a commit before HEAD: this repository has one")
     at = 1
     while (
         at < len(commits) - 1 and len(git(repo, "diff", "--name-only", commits[at], "HEAD").splitlines()) < MERGE_FILES
@@ -334,21 +347,29 @@ def plan(repo: Path, base: str | None) -> Plan:
     )
 
 
+def stopped(cache: Path, session: str) -> bool:
+    """Whether the Stop of ``session`` finished its comparison, as it records it."""
+    events = cache / "hooks" / session / "events.jsonl"
+    return events.is_file() and '"stop_digest"' in events.read_text(encoding="utf-8")
+
+
 def stop_steps(side: Side, plan: Plan, cache: Path, edit: str) -> Iterator[tuple[str, Cost]]:
     path, at = plan.backend if edit == "backend" else plan.frontend
     env = side.env(cache)
     before = path.read_text(encoding="utf-8")
     for number, warmth in enumerate(("cold", "warm"), 1):
-        session = json.dumps({"session_id": uuid.uuid4().hex, "cwd": str(plan.repo), "source": "startup"})
-        hook = [str(side.command), "hook"]
-        cost, _ = measure([*hook, "session-start"], plan.repo, env, session)
-        if warmth == "cold":
-            yield f"session-start before the {edit} edit, cold", cost
+        session = uuid.uuid4().hex
+        given = json.dumps({"session_id": session, "cwd": str(plan.repo), "source": "startup"})
+        cost, _ = measure(side.hook("session-start"), plan.repo, env, given)
+        yield f"session-start before the {edit} edit, {warmth}", cost
         try:
             path.write_text(f"{before[:at]}-compare{number}{before[at:]}", encoding="utf-8")
-            cost, _ = measure([*hook, "stop"], plan.repo, env, session)
+            cost, said = measure(side.hook("stop"), plan.repo, env, given)
         finally:
             path.write_text(before, encoding="utf-8")
+        # A hook exits 0 whatever happens to it, and one that did nothing is cheap.
+        if not stopped(cache, session) or "not checked" in said:
+            raise CannotMeasureError(f"{side.name}: the Stop after the {edit} edit did not check it: {said[-1000:]}")
         yield f"stop after a {edit} edit, {warmth}", cost
 
 
@@ -375,7 +396,7 @@ def measured(sides: tuple[Side, Side], plan: Plan, work: Path, runs: int) -> dic
                     best[one.name] = cost.best(best[one.name]) if one.name in best else cost
                     print(
                         f"run {number + 1}: {one.name}: {step}: {cost.cpu:.1f} cpu s, {cost.wall:.1f} s, "
-                        f"{cost.memory:.0f} MB{', cut' if cost.cut else ''}",
+                        f"{cost.memory:.0f} MB",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -400,10 +421,9 @@ def report(costs: dict[str, dict[str, Cost]], release: str) -> int:
     print(f"{'step':44}{'cpu s  wall s     MB':>24}{'cpu s  wall s     MB':>24}")
     failures: list[str] = []
     for step, by in costs.items():
-        cells = [f"{c.cpu:7.1f}{c.wall:8.1f}{c.memory:7.0f}{'*' if c.cut else ' '}" for c in (by[release], by["head"])]
+        cells = [f"{c.cpu:7.1f}{c.wall:8.1f}{c.memory:7.0f}" for c in (by[release], by["head"])]
         print(f"{step:44}{cells[0]:>24}{cells[1]:>24}")
         failures += [f"{step}: {said}" for said in worse(by[release], by["head"])]
-    print("* the hook stopped at its time limit, so its cost is capped")
     for failure in failures:
         print(f"WORSE: {failure}")
     if not failures:
@@ -432,6 +452,9 @@ def main(argv: list[str] | None = None) -> int:
             return report(measured(sides, plan(repo, args.base), work, args.runs), release)
     except (CannotMeasureError, OSError) as failure:
         print(f"compare-release: {failure}", file=sys.stderr)
+        return 2
+    except Exception:  # noqa: BLE001 -- exit 2, not the 1 an uncaught exception gives, which says "worse"
+        traceback.print_exc()
         return 2
 
 

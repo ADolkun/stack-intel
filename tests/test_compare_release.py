@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -71,3 +74,79 @@ def test_the_report_exits_1_and_names_the_step(capsys: pytest.CaptureFixture[str
 
     assert compare.report(costs, "1.0") == 1
     assert "WORSE: doc-impact, cold: CPU 10.0 s -> 40.0 s" in capsys.readouterr().out
+
+
+def _commit(repo: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", f"core.hooksPath={os.devnull}"]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "c", "--allow-empty"], check=True)
+
+
+def _repo(tmp_path: Path) -> Path:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    return tmp_path
+
+
+def test_the_edited_file_is_the_one_with_the_most_matches_outside_tests(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    route = '@router.get("/items")\ndef f(): ...\n'
+    _commit(repo, {"app/a.py": route, "app/b.py": route * 2, "app/tests/c.py": route * 3, "app/d.py": "x = 1\n"})
+
+    path, at = compare.edited(repo, "app", (".py",), compare.ROUTE_RE)
+
+    assert path == repo / "app/b.py"
+    assert path.read_text(encoding="utf-8")[:at] == '@router.get("/items'
+
+
+def test_the_merge_base_is_the_nearest_ancestor_a_large_merge_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(compare, "MERGE_FILES", 3)
+    repo = _repo(tmp_path)
+    for number in range(6):
+        _commit(repo, {f"{number}.txt": "x"})
+
+    changed = compare.git(repo, "diff", "--name-only", compare.merge_base(repo), "HEAD").splitlines()
+
+    assert len(changed) == 4
+
+
+def test_a_repository_of_one_commit_cannot_be_measured(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _commit(repo, {"a.txt": "x"})
+
+    with pytest.raises(compare.CannotMeasureError):
+        compare.merge_base(repo)
+
+
+def test_the_release_is_the_last_upload_that_is_not_yanked(monkeypatch: pytest.MonkeyPatch) -> None:
+    def files(day: int, *, yanked: bool = False) -> list[dict[str, object]]:
+        return [{"upload_time_iso_8601": f"2026-01-0{day}T00:00:00Z", "yanked": yanked}]
+
+    releases = {
+        "0.2.0": files(2),
+        "0.3.0rc1": files(3),
+        "0.3.0rc2": files(4, yanked=True),
+        "0.4.0": list[dict[str, object]](),
+    }
+    monkeypatch.setattr(
+        compare.urllib.request, "urlopen", lambda *_, **__: io.StringIO(json.dumps({"releases": releases}))
+    )
+
+    assert compare.latest_release() == "0.3.0rc1"
+
+
+def test_the_hooks_of_this_version_let_their_limits_be_lifted(tmp_path: Path) -> None:
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", compare.HOOK, "stop"],
+        input="{}",
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (done.returncode, done.stdout) == (0, "")

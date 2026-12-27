@@ -53,7 +53,8 @@ jobs:
           cat result.txt
           { echo '```'; cat result.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           if [ "$status" = 1 ] && printf '%s\n' "$BODY" | grep -q '^Costs more: .'; then
-            echo "::warning::worse than the release, as the description says it is meant to be"
+            # Each step in the warning: the one line of the description may have meant only one of them.
+            grep '^WORSE: ' result.txt | while read -r line; do echo "::warning::$line, meant by the description"; done
             exit 0
           fi
           exit "$status"
