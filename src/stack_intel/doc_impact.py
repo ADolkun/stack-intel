@@ -1209,7 +1209,8 @@ class _Classifier:
 
     def _skill_path(self, ref: Reference) -> Impact | None:
         """A skill may describe another project, so the docs check passes its missing paths. A file the change
-        itself takes away, on a line the doc held while the file was there, was this repository's.
+        itself takes away, on a line the doc held while the file was there, was this repository's. Not so under
+        a dot directory outside the skill's folder: a tool keeps its files at the same place in every project.
         """
         if ref.status != "not_checked" or ref.kind not in ("path", "link") or "/" not in ref.text:
             return None
@@ -1226,7 +1227,14 @@ class _Classifier:
             paths = [posixpath.normpath(posixpath.join(base, parsed.path)) for base in bases]
         if any((root / path).exists() for path in paths):
             return None
+        own = re.match(r"(?:.*/)?skills/[^/]+/", ref.doc)
+        paths = [path for path in paths if not in_dot_dir(path) or (own and path.startswith(own[0]))]
         if (path := next((path for path in paths if path in self.gone), None)) is None:
+            return None
+        from stack_intel.repo_files import list_repo_files
+
+        # One untracked and ignored is still in this checkout's reach, only not in another's.
+        if list_repo_files(root).ignored([path]):
             return None
         before = self._doc_at_base(ref.doc)
         held = None if before is None else self._blob(before)

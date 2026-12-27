@@ -4301,3 +4301,34 @@ def test_a_skill_line_that_named_no_file_taken_away_says_nothing(repo: Path, run
     _put(repo, SKILL_DOC, SKILL_TEXT + after)
     _, out, _ = run()
     assert [row for row in _lines(out) if row.startswith(SKILL_DOC)] == []
+
+
+@pytest.mark.parametrize(
+    ("file", "written", "listed"),
+    [
+        (".github/lsp.json", ".github/lsp.json", 0),
+        (".claude/skills/other/plugin.json", ".claude/skills/other/plugin.json", 0),
+        (".claude/skills/use/scripts/run.py", ".claude/skills/use/scripts/run.py", 1),
+    ],
+)
+def test_a_tools_own_place_named_by_a_skill_is_not_this_projects(
+    repo: Path, run: Run, file: str, written: str, listed: int
+) -> None:
+    _put(repo, file, "{}\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + f"Another tool reads `{written}`.\n")
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", file)
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if row.startswith(f"{SKILL_DOC}:5: broken:")]) == listed, out
+
+
+def test_a_file_a_change_untracks_and_ignores_is_not_broken_for_a_skill(repo: Path, run: Run) -> None:
+    _put(repo, "scripts/local.sh", "true\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + "Put your settings in `scripts/local.sh`.\n")
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", "--cached", "scripts/local.sh")
+    _put(repo, ".gitignore", "scripts/local.sh\n")
+    (repo / "scripts/local.sh").unlink()
+    _git(repo, "add", ".gitignore")
+    _, out, _ = run()
+    assert [row for row in _lines(out) if row.startswith(f"{SKILL_DOC}:5: broken:")] == [], out

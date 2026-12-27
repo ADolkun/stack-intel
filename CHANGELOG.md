@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- `doc-impact` and the hooks list a skill's line as broken when the change moves or deletes a file that line named. A path in a skill was never checked. `--fail-on-broken` can now fail where it passed; `doc-check` answers as before.
+- `doc-impact` and the hooks list a skill's line as broken when the change moves or deletes a file that line named; not a file git now ignores, or one under a dot directory outside the skill's folder. A path in a skill was never checked. `--fail-on-broken` can now fail where it passed; `doc-check` answers as before.
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
 - `route-check` of a project in a subfolder of its git repository fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
