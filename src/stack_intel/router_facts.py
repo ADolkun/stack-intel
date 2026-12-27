@@ -27,6 +27,11 @@ it holds is not parsed when it is loaded but on the first read of its tree,
 once for every load of the same bytes, under a lock: the graph keys nodes by
 ``id()``, so a module that had two trees would lose them. If such a parse
 fails, the builder builds again without this cache (``failures``).
+
+Trees are most of what a build holds, so a module parsed to be summarized has
+its words taken from that tree and then drops it, unless its summary says the
+build will analyze it. A reader that keeps no node (``borrow_tree``) gets a
+tree of its own where none is held, so that nothing holds it afterwards.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ import json
 import threading
 import types
 import typing
+import warnings
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Literal, cast
@@ -62,6 +68,11 @@ SUMMARY = "router_facts.module_summary"
 ANALYSIS = "router_facts.module_analysis"
 WORDS = "router_facts.module_words"
 USES = "router_facts.module_uses"
+
+# Names the parse of a module met before, so that it does not warn about the source a second time. Registered
+# once: `warnings.catch_warnings` is not safe beside the server's threads.
+_AGAIN = "<parsed again>"
+warnings.filterwarnings("ignore", category=SyntaxWarning, module=_AGAIN)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -137,13 +148,22 @@ class ModuleRecord:
             return tree
         with self._lock:
             if self._tree is None:
-                try:
-                    self._tree = parse_python(self.text)
-                except Exception:
-                    self._cache.failures += 1
-                    raise
-                self._cache.stats.parsed_lazily += 1
+                self._tree = self._parse()
             return self._tree
+
+    def borrow(self) -> ast.Module:
+        """The tree held, else one the caller alone holds: for a reader that keeps none of its nodes."""
+        tree = self._tree
+        return tree if tree is not None else self._parse()
+
+    def _parse(self) -> ast.Module:
+        try:
+            tree = parse_python(self.text, _AGAIN)
+        except Exception:
+            self._cache.failures += 1
+            raise
+        self._cache.stats.parsed_lazily += 1
+        return tree
 
     def scope(self) -> ModuleScope:
         scope = self._scope
@@ -217,6 +237,11 @@ class CachedModule(PyModule):
     __hash__ = object.__hash__
 
 
+def borrow_tree(mod: PyModule) -> ast.Module:
+    """``mod``'s tree for a reader that keeps none of its nodes: see ``ModuleRecord.borrow``."""
+    return mod.record.borrow() if isinstance(mod, CachedModule) else mod.tree
+
+
 @dataclasses.dataclass
 class Stats:
     shared: int = 0
@@ -260,14 +285,22 @@ class ModuleCache:
                 self.stats.summaries_loaded += 1
             with self._lock:
                 record = self._by_key.setdefault(key, ModuleRecord(self, key, text, tree, summary))
-            # The summary is worked out while the tree the module loaded with is at hand, and the tree dropped:
-            # a build holds the trees of the modules it analyzes, not of all. An instance of its own works it
-            # out, so the one returned holds no tree.
-            if tree is not None and self.summary(CachedModule(record, file.path, file.rel, file.stamp)) is not None:
-                record.release()
+            if tree is not None:
+                self._read_loaded(CachedModule(record, file.path, file.rel, file.stamp))
         else:
             self.stats.shared += 1
         return CachedModule(record, file.path, file.rel, file.stamp)
+
+    def _read_loaded(self, mod: CachedModule) -> None:
+        """Takes what a build reads of every module from the tree the module loaded with, then drops the tree
+        of one the build will not analyze. ``mod`` is an instance of its own, so the one returned holds none.
+        """
+        summary = self.summary(mod)
+        if summary is None:
+            return
+        self.words(mod)
+        if not summary.prefilter.direct:
+            mod.record.release()
 
     def scope(self, mod: PyModule) -> ModuleScope | None:
         return mod.record.scope() if isinstance(mod, CachedModule) else None
@@ -277,7 +310,7 @@ class ModuleCache:
             return None
         record = mod.record
         if record.words is None:
-            record.words = self._kept(record, WORDS, frozenset[str], lambda: python_tree_words(record.tree).words)
+            record.words = self._kept(record, WORDS, frozenset[str], lambda: python_tree_words(record.borrow()).words)
         return record.words
 
     def uses(self, mod: PyModule) -> ModuleUses | None:
