@@ -570,8 +570,10 @@ _CODE_SEARCH = re.compile(
 )
 # A paragraph that names one of these tools and speaks of finding something sends the agent to it for that.
 _CODE_TOOL = re.compile(
-    r"\b(route_match|route_unmatched|symbol_refs|symbol_resolve|doc_refs|protocol_implementers|di_reverse|jsx_usage"
-    r"|registry_lookup|LSP|language server|serena|ast-grep|codegraph|(code|symbol)[- ]search (tool|server))\b",
+    # Not \b before a name: an MCP tool's full name joins the server's to it with "__".
+    r"(?<![A-Za-z0-9])(route_match|route_unmatched|symbol_refs|symbol_resolve|doc_refs|protocol_implementers|di_reverse"
+    r"|jsx_usage|registry_lookup|find_symbol|find_referencing_symbols|LSP|language servers?|serena|ast-grep|codegraph"
+    r"|(code|symbol)[- ]search (tools?|servers?))\b",
     re.IGNORECASE,
 )
 _FINDING = re.compile(
@@ -612,7 +614,9 @@ def _section_sending_to_a_tool(rel: str, text: str, least: int) -> tuple[int, st
         end = headings[at + 1].line - 1 if at + 1 < len(headings) else len(lines)
         section = "\n".join(lines[heading.line : end])
         if heading.level >= least and any(
-            _CODE_TOOL.search(part) and _FINDING.search(part) for part in re.split(r"\n\s*\n", section)
+            # The tool's own name is not the paragraph speaking of finding: ast-grep, a search server.
+            _CODE_TOOL.search(part) and _FINDING.search(_CODE_TOOL.sub(" ", part))
+            for part in re.split(r"\n\s*\n", section)
         ):
             return heading.line, heading.text
     return None

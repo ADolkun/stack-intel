@@ -1926,6 +1926,7 @@ CODE_SEARCH = "# Agent instructions\n\n## Code search\n\n- Anything: `rg`.\n"
             "AGENTS.md",
         ),
         ({"CLAUDE.md": "# C\n\n## Tools\n\nUse LSP to find the callers of a function.\n"}, "CLAUDE.md"),
+        ({"AGENTS.md": "# A\n\n## Tools\n\n`mcp__serena__find_symbol` finds a definition.\n"}, "AGENTS.md"),
         ({"CLAUDE.md": CODE_SEARCH}, "CLAUDE.md"),
         ({"CLAUDE.md": "@docs/search.md\n", "docs/search.md": CODE_SEARCH}, "docs/search.md"),
         ({"CLAUDE.md": "# C\n", ".claude/rules/tools.md": "# Code search\n\n- `rg`.\n"}, ".claude/rules/tools.md"),
@@ -1938,6 +1939,7 @@ CODE_SEARCH = "# Agent instructions\n\n## Code search\n\n- Anything: `rg`.\n"
         "intelligence",
         "names-a-tool",
         "names-lsp",
+        "names-a-full-tool-name",
         "claude",
         "imported-file",
         "rule",
@@ -1976,8 +1978,13 @@ def test_a_block_in_one_file_is_not_added_beside_a_section_in_another(
 
 @pytest.mark.parametrize(
     "heading",
-    ["## Code search service", "# Code search", "## Route tests\n\nThe `route_match` tests are slow."],
-    ids=["passing", "title", "tool-as-subject"],
+    [
+        "## Code search service",
+        "# Code search",
+        "## Route tests\n\nThe `route_match` tests are slow.",
+        "## Lint\n\nCI runs ast-grep.",
+    ],
+    ids=["passing", "title", "tool-as-subject", "linter"],
 )
 def test_a_heading_that_is_no_section_on_searching_the_code_gets_the_block(
     release: Release, tmp_path: Path, heading: str
