@@ -4293,3 +4293,34 @@ def test_a_member_several_files_define_is_listed_where_the_line_names_its_class(
     )
     _, out, _ = run()
     assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "tests/test_svc.py",
+        ".claude/scripts/fake.py",
+        "backend/svc/fake.py",
+    ],
+)
+def test_a_fake_or_a_local_of_the_same_name_does_not_make_a_name_common(repo: Path, run: Run, other: str) -> None:
+    inner = "def build():\n    def healthcheck():\n        return 1\n    return healthcheck\n"
+    fake = "class Fake:\n    def healthcheck(self):\n        return True\n"
+    _put(repo, "backend/svc/a.py", "def healthcheck():\n    return True\n")
+    _put(repo, other, inner if other == "backend/svc/fake.py" else fake)
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "fakes")
+    _put(repo, "backend/svc/a.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
+
+
+def test_a_common_name_is_listed_when_every_file_that_defines_it_changed_it(repo: Path, run: Run) -> None:
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck():\n    return True\n")
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "both")
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
