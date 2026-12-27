@@ -16,6 +16,12 @@ findings the full check gives it, but nothing that is a verdict over every doc
 docs' checks read is analyzed. A named file that is not a checked doc is noted
 on standard error and skipped, so a hook may pass whatever file was edited.
 
+``--base REV`` fails only on what the change brought since the branch forked
+from ``REV`` (``doc_compare``): standard output holds the new findings that fail
+and, ending ``Does not fail``, those that do not and have evidence; the others
+and the ones the base had are counted on standard error. With no findings no
+base is looked up.
+
 ``--timings`` prints the wall time of each phase to standard error after the
 summary (`timings`).
 
@@ -29,7 +35,8 @@ read are named before the findings and in the summary, and the JSON reads
 
 Exit codes:
 
-- 0: no findings (limitations do not count, a missing JavaScript runtime or TypeScript included);
+- 0: no findings (limitations do not count, a missing JavaScript runtime or TypeScript included), or with
+  ``--base`` none that fails;
 - 1: findings;
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
@@ -88,6 +95,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--pushed",
         action="store_true",
         help="check what HEAD holds, not the uncommitted changes beside it (the pre-push hook)",
+    )
+    scope.add_argument(
+        "--base",
+        metavar="REV",
+        help="fail only on what the change brought since this branch forked from REV",
     )
     scope.add_argument(
         "--files",
@@ -283,8 +295,13 @@ def _name_empty_patterns(
     return dataclasses.replace(result, notes=[*result.notes, *notes])
 
 
-def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Checked | CannotRun:
-    """Run the check and return its result as data, or why it could not run."""
+def evaluate(
+    runtime: AnalysisRuntime, files: Sequence[str] | None = None, *, at_base: bool = False
+) -> Checked | CannotRun:
+    """Run the check and return its result as data, or why it could not run. ``at_base``: the checkout a change
+    started from, whose findings are only compared with: no removal is searched for, and having nothing to check
+    is no finding.
+    """
     try:
         if not runtime.runtime_compatible():
             running, required = runtime.runtime_versions()
@@ -296,7 +313,12 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
         with repo_files.one_listing():
             try:
                 # A check of named files prints findings only, which hold nothing of a removal hint.
-                found = runtime.get_doc_report() if files is None else runtime.get_doc_report(files, hints=False)
+                if at_base:
+                    found = runtime.get_doc_report(hints=False, history_for=lambda _draft: False)
+                elif files is None:
+                    found = runtime.get_doc_report()
+                else:
+                    found = runtime.get_doc_report(files, hints=False)
                 report = found.report
             except NotConfigured as exc:
                 if exc.tables != ("docs",):
@@ -318,7 +340,7 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
                 if name not in agents.files and (report is None or name not in report.docs) and name not in generated:
                     skipped_names.append(name)
             skipped = tuple(skipped_names)
-        elif report is None and not agents.files:
+        elif report is None and not agents.files and not at_base:
             return CannotRun(f"{config_path} has no [docs] table and there are no agent files to check")
         result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
         if files is None:
@@ -340,9 +362,11 @@ def check(
     *,
     as_json: bool = False,
     files: Sequence[str] | None = None,
+    base: str | None = None,
 ) -> int:
     """Run the check on ``runtime``'s checkout and print it; returns the exit
     code. ``files``: the repo-relative docs and agent files to check, None for all.
+    ``base``: the revision whose findings do not fail it (``doc_compare``).
     """
     checked = evaluate(runtime, files)
     if isinstance(checked, CannotRun):
@@ -353,12 +377,26 @@ def check(
     for name in checked.skipped:
         print(printable(f"{PROG}: {name} is not a checked doc or agent file; skipped"), file=err)
     result = checked.result
+    compared = None
+    # With no finding there is nothing a base could excuse, so none is looked up.
+    if base is not None and result.findings:
+        from stack_intel import doc_compare
+
+        with timings.span("base"):
+            compared = doc_compare.against(result.findings, runtime, base)
     if as_json:
-        body = doc_presenters.doc_check(result)
+        body = doc_presenters.doc_check(result, compared)
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
     else:
-        findings, notes = doc_presenters.doc_check_lines(result)
-        if 0 < (evidenced := sum(f.evidence for f in result.findings)) < len(findings):
+        failing = result.findings if compared is None else list(compared.failing)
+        findings, notes = doc_presenters.doc_check_lines(dataclasses.replace(result, findings=failing))
+        evidenced = sum(f.evidence for f in failing)
+        if compared is not None:
+            shown = doc_presenters.passing_lines(compared)
+            findings[evidenced:evidenced] = shown
+            evidenced += len(shown)
+            notes += doc_presenters.compared_notes(compared)
+        if 0 < evidenced < len(findings):
             findings.insert(evidenced, doc_presenters.UNSEEN_HEADING)
         if unread := doc_presenters.unread_routes_line(result):
             print(printable(f"{PROG}: {unread}"), file=err)
@@ -369,7 +407,7 @@ def check(
     print(summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
-    return EXIT_FINDINGS if result.findings else EXIT_OK
+    return EXIT_FINDINGS if (result.findings if compared is None else compared.failing) else EXIT_OK
 
 
 def run(args: argparse.Namespace, context: Context) -> int:
@@ -388,13 +426,16 @@ def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
 
 
 def _run_at(args: argparse.Namespace, repo_root: Path, config: Path | None) -> int:
+    if args.base is not None and args.base.startswith("-"):
+        sys.stderr.write(f"{PROG}: --base {args.base!r} is not a revision\n")
+        return EXIT_CANNOT_RUN
     config_file = ConfigFile.locate(repo_root, config)
     runtime = AnalysisRuntime(repo_root, config_file, [])
     files = None if args.files is None else repo_relative(args.files, repo_root, Path.cwd())
     if not args.timings:
-        return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files)
+        return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files, base=args.base)
     timings.enable()
     try:
-        return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files)
+        return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files, base=args.base)
     finally:
         timings.report(sys.stderr)

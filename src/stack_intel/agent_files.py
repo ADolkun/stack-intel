@@ -202,12 +202,21 @@ def _any_piece_may_match(pieces: Iterable[tuple[str, bool]], checkout: _Checkout
     )
 
 
+def _unmatched_glob(key: str, text: str) -> str:
+    return f"{key} glob {text!r} matches no git-visible file"
+
+
+def is_unmatched_apply_to(found: Finding) -> bool:
+    """Whether ``found`` is an ``applyTo`` glob that matches no file."""
+    return found.message == _unmatched_glob("applyTo", found.text)
+
+
 def _check_globs(
     rel: str, key: str, globs: list[tuple[GlobGroup, int]], checkout: _Checkout, findings: list[Finding]
 ) -> None:
     for (text, pieces), line in globs:
         if not _any_piece_may_match(pieces, checkout):
-            findings.append(finding(rel, line, text, f"{key} glob {text!r} matches no git-visible file"))
+            findings.append(finding(rel, line, text, _unmatched_glob(key, text)))
 
 
 def _check_rule(

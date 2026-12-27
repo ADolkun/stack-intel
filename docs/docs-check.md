@@ -218,6 +218,25 @@ In a history or proposal section, a symbol, path, route or command that fails or
 
 To check a history section or a record in full anyway, give the doc a `[[docs.rules]]` entry listing every check (`checks = ["links", "paths", "symbols", "commands", "routes"]`); to check less of an ADR, list fewer (`checks = ["links"]` for an archive of old decisions). An ignore entry covers one reference.
 
+## What a change brought
+
+`doc-check --base REV` checks the work tree as `doc-check` does and fails only on what the change since the branch forked from `REV` brought (`--base HEAD` for the uncommitted work, `--base origin/main` for a branch). Nothing is hidden and there is no baseline file: a finding the commit `REV` forked at already had is counted in one line, and every finding it did not have is new.
+
+| New finding | Exit 1 |
+| --- | --- |
+| A broken link or anchor, an orphaned doc, a generated region, an unused `[[docs.ignore]]` entry, a structure problem of an agent file | yes |
+| A path, symbol, route, command or file claim that [`doc-impact --base REV`](#docs-impact) calls `broken` on a line the change did not write or rewrite | yes |
+| Any other path, symbol, route, command or file claim: one on [a line the change wrote](#names-on-lines-the-change-wrote), or one the change did not break as `doc-impact` reads it | no |
+| An `applyTo` glob that matches no file | no |
+
+The exit code is 1 when a finding fails, 0 when none does, and 2 as without `--base`. Standard output holds the new findings that fail, then those that do not and come with a rename, a removal or a similar name, each line ending `Does not fail`. Standard error holds the other counts: `N other new findings, with no rename, removal or similar name, do not fail; run doc-check without --base to list them` and `N findings were already at <commit>; run doc-check without --base to list them`. `--json` lists every new finding with `fails`, and gives the commit compared with as `base` and the number it had as `older_count`. A repository with no findings looks up no base and prints what `doc-check` prints.
+
+Two findings are the same when their file, kind and text are: a line that moved is the same finding, while the same mention in another doc, or in a renamed one, is new. The base is checked with its history and with this run's config and release, so a wider `[docs] scope`, a new table or a new rule of a release brings nothing new. An unused ignore entry is the base's only where the base's own config file holds its text.
+
+Every finding counts, and the run says why (`every finding counts: …`), where the base cannot be read: an unknown revision (an empty or all-zero one too), no commit yet, a shallow or partial clone without the commit or its files (in CI, check out with `fetch-depth: 0`), a project folder the base lacks, or a check of the base that could not run. Where the base was read incomplete, what it did not report counts as new, and the run says so.
+
+The base is checked out under `pushed/` in the cache directory, one checkout per repository that is kept, so a later run moves it and its caches stay warm. A clean repository pays nothing; one with findings pays for a second check, of which only the files that differ are parsed again.
+
 ## Docs impact
 
 `stack-intel doc-impact` lists the docs and agent-file references a change touches, so a pull request or a pre-commit hook sees the casualties of the change in front of it, not the whole repository's findings.
@@ -254,7 +273,7 @@ The docs are read from the work tree, also under `--staged`, so with unstaged ed
 
 With `--fail-on-broken`, a `broken` name (a path, symbol, route, command or file claim) on a line the change wrote or rewrote does not fail. It is listed all the same, after the impacts that fail, and its line ends `Does not fail: this change wrote the line` (in the Markdown table, its cause ends so). Such a sentence is far more often right than wrong: it speaks of something just removed, of another system or of a local file. A broken link or anchor, and every other impact that is not a name, fails on any line, and a name on a line the change left as it was fails.
 
-Git's diff says which lines the change wrote: a line it shows as added. So a re-indented line is written, as is one whose line ends changed, and of a block that moved within a doc the side git shows as added is, while the lines git keeps as context are not. A doc that git sees renamed, or an unstaged move matched by content, wrote only the lines that differ from before, and every line of a new doc is written. The [hooks](agents.md) of an agent session do not follow this rule: they tell the agent of every `broken` reference. `doc-check` does not either: it fails on each of them.
+Git's diff says which lines the change wrote: a line it shows as added. So a re-indented line is written, as is one whose line ends changed, and of a block that moved within a doc the side git shows as added is, while the lines git keeps as context are not. A doc that git sees renamed, or an unstaged move matched by content, wrote only the lines that differ from before, and every line of a new doc is written. The [hooks](agents.md) of an agent session do not follow this rule: they tell the agent of every `broken` reference. Nor does a plain `doc-check`, which fails on each of them; [`doc-check --base`](#what-a-change-brought) does.
 
 ## Generated regions
 
