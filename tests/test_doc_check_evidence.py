@@ -18,7 +18,7 @@ pytestmark = pytest.mark.os_dependent
 
 HEADING = (
     "No rename, removal or similar name was found for these; they may be another system's names, "
-    "and a missing symbol among them does not fail the check:"
+    "and a missing symbol whose name no code ever held does not fail the check:"
 )
 CONFIG = '[backend]\nroot = "backend"\napp = "main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
 MAIN = """from fastapi import APIRouter, FastAPI
@@ -239,16 +239,46 @@ def test_a_shallow_clone_fails_a_name_it_cannot_trace(
     ("file", "source", "name"),
     [
         ("lib/engine.rb", "class MomentumEngine\nend\n", "MomentumEngine"),
-        ("src/Sync.cs", "public sealed class PartnerSync { }\n", "PartnerSync"),
-        ("src/Rows.java", "class Rows {\n    public List<Row> mirrorRows(int a) { return null; }\n}\n", "mirrorRows()"),
+        ("lib/rows.rb", "class A\n  def self.mirror_rows\n  end\nend\n", "mirror_rows()"),
+        (
+            "src/Rows.java",
+            "class Rows {\n    public Map<String, Row> mirrorRows(int a) { return null; }\n}\n",
+            "mirrorRows()",
+        ),
+        ("web/rows.ts", "class Rows {\n  mirrorRows() {}\n}\n", "mirrorRows()"),
+        ("cmd/rows.go", "func (s *Store) MirrorRows() {}\n", "MirrorRows()"),
+        ("src/lib.rs", "pub(crate) fn mirror_rows() {}\n", "mirror_rows()"),
+        ("db/rows.sql", "CREATE TABLE mirror_rows (id int);\n", "mirror_rows()"),
     ],
 )
-def test_a_name_removed_from_another_language_still_fails(
-    repo: Path, capsys: pytest.CaptureFixture[str], file: str, source: str, name: str
+@pytest.mark.parametrize("removal", ["committed", "staged", "unstaged", "renamed"])
+def test_a_name_the_code_ever_held_still_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], file: str, source: str, name: str, removal: str
 ) -> None:
+    if removal == "renamed" and file.endswith((".go", ".rs")):
+        pytest.skip("a Go or Rust file that stays leaves the mention unchecked")
     _put(repo, file, source)
     _commit(repo)
-    _git(repo, "rm", "-q", file)
+    if removal in ("committed", "staged"):
+        _git(repo, "rm", "-q", file)
+        if removal == "committed":
+            _commit(repo)
+    elif removal == "unstaged":
+        (repo / file).unlink()
+    else:
+        (repo / file).write_text(source.replace(name.removesuffix("()"), "renamed_entry"), encoding="utf-8")
     _write_doc(repo, f"`{name}`")
     (finding,) = _findings(repo, capsys)
     assert finding["fails"], finding
+
+
+def test_an_answer_kept_from_an_earlier_commit_reads_the_commits_since(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_doc(repo, "`mirror_partner_rows()`")
+    assert _run(repo, capsys)[0] == 0
+    _put(repo, "lib/rows.rb", "def mirror_partner_rows\nend\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "lib/rows.rb")
+    _commit(repo)
+    assert _run(repo, capsys)[0] == 1

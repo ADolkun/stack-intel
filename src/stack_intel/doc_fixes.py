@@ -19,7 +19,7 @@ from typing import Protocol
 from urllib.parse import quote, unquote
 
 from stack_intel import git_history, timings
-from stack_intel.code_words import CodeWords, ModuleBindings
+from stack_intel.code_words import CODE_SUFFIXES, CodeWords, ModuleBindings
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
 from stack_intel.doc_resolvers import (
@@ -57,8 +57,9 @@ CODE_PATHSPEC_GROUPS: tuple[tuple[str, ...], ...] = (
     ("*.ts", "*.tsx", "*.mts", "*.cts"),
     ("*.rs", "*.go"),
     ("*.js", "*.jsx", "*.cjs", "*.mjs"),
-    ("*.rb", "*.cs", "*.java", "*.kt", "*.swift", "*.php"),
 )
+
+_ALL_CODE = (*(f"*{suffix}" for suffix in CODE_SUFFIXES), "*Dockerfile*", "*.env.example")
 
 # Hints cover every unresolved single name, far more names than the failures a fix covers. On a long
 # history that search does not finish and starts over at each new HEAD, so it gets a small share.
@@ -93,6 +94,8 @@ class History(Protocol):
     def removed(self, name: str) -> Change | None: ...
 
     def never_removed(self, name: str) -> bool: ...
+
+    def never_in_code(self, names: Collection[str], pathspecs: Sequence[str]) -> set[str]: ...
 
 
 FactsReader = Callable[[str], "DocFacts | None"]
@@ -179,9 +182,10 @@ class FixBuilder:
 
     Where no place a fix looks in knows a path, symbol or route, it also
     clears ``Draft.evidence``: no rename, removal or similar name was found.
-    That is no proof that there was none: the mark orders and sums up findings,
-    and passes only a missing symbol (``Finding.fails``). It stays set where history was not searched for
-    the draft or not read whole.
+    That is no proof that there was none, so the mark may order or sum up
+    findings, never pass one. It stays set where history was not searched for
+    the draft or not read whole. Only ``Draft.absent`` passes one: a symbol
+    without evidence whose name no line of code ever held.
     """
 
     def __init__(
@@ -263,6 +267,11 @@ class FixBuilder:
                 self.history.find_removed(names, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
+        if unseen := [draft for draft in symbols if not draft.evidence]:
+            with timings.span("names never in code"):
+                absent = self.history.never_in_code({self._symbol_name(draft) for draft in unseen}, _ALL_CODE)
+            for draft in unseen:
+                draft.absent = self._symbol_name(draft) in absent
         hinted = [draft for draft in drafts if self._hinted(draft)] if hints else []
         if hinted:
             names = {self._symbol_name(draft) for draft in hinted}

@@ -996,30 +996,25 @@ class Change:
 
 _NAME_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _MODIFIERS = (
-    r"(?:(?:export|default|declare|abstract|async|pub|public|private|protected|internal|static|final|sealed|partial"
-    r"|virtual|override|readonly|open|data|unsafe|extern)\s+)*"
+    r"(?:(?:export|default|declare|abstract|async|pub|public|private|protected|static|final|unsafe|extern)\s+)*"
 )
-_KEYWORDS = r"(?:def|class|function|interface|type|enum|const|let|var|fn|fun|struct|record|trait|protocol|module|func)"
+_KEYWORDS = r"(?:def|class|function|interface|type|enum|const|let|var|fn|struct|trait|func)"
 _HEADER = "\x01"
-_CACHE_VERSION = 5
+_CACHE_VERSION = 4
 _WORD_RE = re.compile(rb"[A-Za-z0-9_]+")
 
 
-def _definition_patterns(name: str) -> tuple[re.Pattern[str], ...]:
+def _definition_patterns(name: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
     """A line that defines ``name`` (a regex group): after a keyword (``def``,
-    ``class``, ``function``, ``const``…), assigned at the start of a line
-    (a module or class constant, never a local deeper in), or a C# or Java
-    method after a modifier.
+    ``class``, ``function``, ``const``…), or assigned at the start of a line
+    (a module or class constant, never a local deeper in).
     """
     keyword = re.compile(rf"\s*{_MODIFIERS}{_KEYWORDS}\s+\*?\s*({name})(?![A-Za-z0-9_$])")
     assigned = re.compile(rf"(?: {{0,4}}|\t)({name})\s*(?::[^=\n]+)?=(?![=>])")
-    member = re.compile(
-        rf"\s*(?:public|private|protected|internal|static)\s+{_MODIFIERS}[\w$<>\[\],.?]+\s+({name})\s*[(<{{]"
-    )
-    return keyword, assigned, member
+    return keyword, assigned
 
 
-def _defined_names(patterns: tuple[re.Pattern[str], ...], line: str) -> list[str]:
+def _defined_names(patterns: tuple[re.Pattern[str], re.Pattern[str]], line: str) -> list[str]:
     return [match.group(1) for pattern in patterns if (match := pattern.match(line)) is not None]
 
 
@@ -1225,6 +1220,107 @@ def _scan(
     return found, complete
 
 
+_WORDS_VERSION = 1
+
+
+def names_never_in_code(
+    repo_root: Path, names: Collection[str], pathspecs: Sequence[str], *, cache_dir: Path | None, budget: Budget | None
+) -> set[str]:
+    """The ``names`` that no line of ``pathspecs`` holds in ``HEAD`` or the index, and none held in a commit
+    ``HEAD`` reaches. None of them where git did not run or was cut short: only a whole read says so.
+    """
+    code, out = git(repo_root, "rev-parse", "--verify", "-q", "HEAD^{commit}", budget=budget)
+    if code != 0 or not names:
+        return set()
+    head = out.strip()
+    mentioned = _mentions(names)
+    words = [argument for name in sorted(names) for argument in ("-e", name)]
+    wanted = set(names)
+    for tree in ((head,), ()):
+        options = ("--no-color", "-h", "-I", "-w", "-F", *(() if tree else ("--cached",)))
+        code, lines = git_bytes(repo_root, "grep", *options, *words, *tree, "--", *pathspecs, budget=budget)
+        if code not in (0, 1):
+            return set()
+        for line in lines.splitlines():
+            wanted -= mentioned(line)
+
+    path = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs, "words")
+    # Per name: the commit at which history held no line with it, or None once one did.
+    known: dict[str, str | None] = {}
+    if path is not None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data["version"] == _WORDS_VERSION:
+                known = dict(data["names"])
+        except OSError, ValueError, KeyError, TypeError:
+            pass
+    wanted = {name for name in wanted if known.get(name, "") is not None}
+    since: dict[str, set[str]] = {}
+    for name in wanted:
+        since.setdefault(known.get(name) or "", set()).add(name)
+    absent: set[str] = set()
+    for old, group in since.items():
+        unheld = group
+        if old != head:
+            kept = old and git(repo_root, "cat-file", "-e", f"{old}^{{commit}}", budget=budget)[0] == 0
+            held, whole = _history_holds(repo_root, group, f"{old}..{head}" if kept else head, pathspecs, budget)
+            known.update(dict.fromkeys(held))
+            if not whole:
+                continue
+            unheld = group - held
+        absent |= unheld
+        known.update(dict.fromkeys(unheld, head))
+    if path is not None and since:
+        _save_json(path, {"version": _WORDS_VERSION, "names": known})
+    return absent
+
+
+def _history_holds(
+    repo_root: Path, names: Collection[str], revision: str, pathspecs: Sequence[str], budget: Budget | None
+) -> tuple[set[str], bool]:
+    """The ``names`` a line of a diff in ``revision`` holds, and whether that answers for all of them:
+    every name was found, or the range was read to its end.
+    """
+    if budget is not None and budget.expired:
+        return set(), False
+    alternatives = "|".join(re.escape(name) for name in names)
+    argv = ["git", "-C", str(repo_root), "log", "--full-history", "-E"]
+    argv += ["-G", f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)", "-p", "-U0", "--diff-algorithm=myers"]
+    argv += ["--no-color", "--no-ext-diff", "--no-textconv", "--format=", revision, "--", *pathspecs]
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=git_environment(_OVERRIDES),
+            creationflags=GIT_CREATIONFLAGS,
+        )
+    except GIT_ERRORS:
+        return set(), False
+    assert proc.stdout is not None
+    remaining = None if budget is None else budget.remaining()
+    watchdog = None if remaining is None else threading.Timer(remaining, proc.kill)
+    if watchdog is not None:
+        watchdog.start()
+    mentioned = _mentions(names)
+    held: set[str] = set()
+    try:
+        for line in proc.stdout:
+            if line.startswith((b"-", b"+")):
+                held |= mentioned(line[1:].rstrip(b"\n"))
+                if len(held) == len(names):
+                    break
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+            watchdog.join()
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        returncode = proc.wait()
+    return held, len(held) == len(names) or returncode == 0
+
+
 def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str], kind: str = "removed") -> Path:
     key = hashlib.sha256("\0".join([str(repo_root.resolve()), *sorted(pathspecs)]).encode()).hexdigest()[:24]
     return cache_dir / f"{kind}-{key}.json"
@@ -1287,7 +1383,7 @@ def _save_cache(path: Path | None, entries: Mapping[str, _Cached]) -> None:
     _save_json(path, data)
 
 
-_DEFINED_VERSION = 3
+_DEFINED_VERSION = 2
 # A history of committed bundles removes a local in nearly every line: 2.3 million names, a 29 MB list.
 # 100,000 names load in about 10 ms (12 MB); the histories measured removed 3,000 at most.
 MAX_DEFINED_NAMES = 100_000
@@ -1707,6 +1803,12 @@ class HistoryReader:
     def never_removed(self, name: str) -> bool:
         """Whether a ``find_removed`` read every group to its end for ``name`` and found no removal."""
         return name in self._never_removed and name not in self._removed
+
+    def never_in_code(self, names: Collection[str], pathspecs: Sequence[str]) -> set[str]:
+        """``names_never_in_code`` within the run's budget; none of them without full history."""
+        if not self.full:
+            return set()
+        return names_never_in_code(self.repo_root, names, pathspecs, cache_dir=self.cache_dir, budget=self.budget)
 
 
 ScopeKind = Literal["base", "staged", "unstaged"]

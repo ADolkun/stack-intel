@@ -61,6 +61,7 @@ class Reference:
     # Fails but for its doc being a record of past work.
     in_record: bool = False
     evidence: bool = True
+    absent: bool = False
 
     @property
     def broken(self) -> bool:
@@ -108,13 +109,14 @@ class Finding(NamedTuple):
     message: str
     fix: str | None = None
     evidence: bool = True
+    absent: bool = False
 
     @property
     def fails(self) -> bool:
-        """A missing name that history never removed and that no name is close to is listed, and passes:
-        most are another system's.
+        """A missing name that no line of code holds or held is listed, and passes: most are another
+        system's.
         """
-        return self.evidence or self.kind != "symbol"
+        return not self.absent
 
 
 @dataclass(frozen=True)
@@ -230,7 +232,17 @@ class DocReport:
         sorted by file, line, kind and text.
         """
         out = [
-            Finding(ref.doc, ref.line, ref.kind, ref.status, ref.text, reference_message(ref), ref.fix, ref.evidence)
+            Finding(
+                ref.doc,
+                ref.line,
+                ref.kind,
+                ref.status,
+                ref.text,
+                reference_message(ref),
+                ref.fix,
+                ref.evidence,
+                ref.absent,
+            )
             for ref in self.references()
             if ref.broken
         ]

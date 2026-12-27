@@ -30,7 +30,7 @@ read are named before the findings and in the summary, and the JSON reads
 Exit codes:
 
 - 0: no finding that fails (limitations do not count, a missing JavaScript runtime or TypeScript included);
-- 1: findings, other than missing symbols with no sign of what happened;
+- 1: findings, other than missing symbols whose name the code never held;
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
   report is incomplete (a diagnostic: a file could not be read, a doc or a

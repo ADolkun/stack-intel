@@ -62,6 +62,9 @@ class FakeHistory:
     def never_removed(self, name: str) -> bool:
         return name not in self.removals
 
+    def never_in_code(self, names: Collection[str], pathspecs: Sequence[str]) -> set[str]:
+        return set(names) - set(self.removals)
+
 
 @pytest.fixture
 def history(monkeypatch: pytest.MonkeyPatch) -> Callable[..., FakeHistory]:

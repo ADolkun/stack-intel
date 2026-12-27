@@ -407,6 +407,8 @@ class Draft:
     recorded: bool = False
     # False for a failing reference that no rename, removal or similar name was found for (``doc_fixes``).
     evidence: bool = True
+    # A missing name that no line of code holds or held (``doc_fixes``).
+    absent: bool = False
 
     def set_untracked(self, files: Iterable[str], verb: str) -> Draft:
         self.untracked = tuple(sorted(set(files)))
@@ -437,6 +439,7 @@ class Draft:
             unread=self.unread,
             in_record=self.recorded,
             evidence=self.evidence,
+            absent=self.absent,
         )
 
 

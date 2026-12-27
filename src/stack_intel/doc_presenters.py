@@ -26,7 +26,7 @@ def _finding_line(finding: Finding) -> str:
 
 UNSEEN_HEADING = (
     "No rename, removal or similar name was found for these; they may be another system's names, "
-    "and a missing symbol among them does not fail the check:"
+    "and a missing symbol whose name no code ever held does not fail the check:"
 )
 
 
