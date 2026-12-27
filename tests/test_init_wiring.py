@@ -28,6 +28,7 @@ from stack_intel import (
     repo_wiring,
     template_snapshots,
     ts_bridge,
+    wiring_git,
     wiring_json,
 )
 from stack_intel.config import CONFIG_REL, AgentsConfig, parse_config
@@ -856,6 +857,18 @@ def test_a_piece_whose_plan_adds_a_note_is_not_listed_as_set_up(
     out = flat(capsys.readouterr().out)
     assert "Already set up: routing block, MCP server. Nothing to write." in out
     assert f"Worth a look The Stop hook is in {LOCAL}, which is yours only" in out
+
+
+def test_skipping_pieces_of_an_earlier_run_names_the_files_that_stay(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/ci.yml": "on: push\njobs: {}\n"})
+    assert init(repo) == 0
+    capsys.readouterr()
+    assert init(repo, "--skip", "git-hooks,ci") == 0
+    out = flat(capsys.readouterr().out)
+    for rel in (wiring_git.LEFTHOOK_REL, wiring_git.WORKFLOW_REL):
+        assert f"which removes nothing: {rel} stays and runs as before" in out
 
 
 def test_a_dry_run_prints_no_copilot_step_and_a_run_that_writes_does(
