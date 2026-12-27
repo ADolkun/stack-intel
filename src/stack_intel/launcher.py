@@ -62,6 +62,9 @@ _PROG = "stack-intel init"
 # The record of the release that last ran ``init``. A file of its own, not a table of the config: a
 # repository that pins an older release would otherwise give that release's parser a key it refuses.
 RECORD_REL = ".stack-intel/init.toml"
+# The server's arguments in ``mcp.sh``. The script's folder is under the project's, which may be below the
+# repository's top; ``cd`` drops ``..`` by name, so a linked folder still leads to the project.
+SCRIPT_SERVER = 'mcp --repo-root "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"'
 # The first line of every file ``init`` wholly generates: every launcher in such a file is ``init``'s, on
 # whatever line someone's editor or formatter left it.
 HEADER = "# Written by stack-intel init"
@@ -132,6 +135,24 @@ _NOTE = (
     '[ "$_si_how" != unlocked ] || '
     'echo "stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked" >&2'
 )
+# What a passing pre-push line prints of ``doc-check --pushed``: that it read the work tree, the new findings that
+# fail nothing (listed, or counted where nothing says what happened) and the count of the older ones.
+_SAID_ON_A_PASS = "; ".join(
+    f"/{line}/p"
+    for line in (
+        "^doc-check: checked the work tree",
+        r"\. Does not fail$",
+        "^doc-check: [0-9]* other new findings*, ",
+        "^doc-check: [0-9]* findings* w[a-z]* already at ",
+    )
+)
+SUCCESS_FILTER = f"sed -n '{_SAID_ON_A_PASS}'"
+# rc12's, which printed none of the new findings; `init` moves it in a hook someone edited.
+_RC12_SUCCESS_FILTER = "sed -n '/^doc-check: checked the work tree/p'"
+# What a pre-push line runs on a release without ``doc-check --pushed``: the work tree, as its own hooks did.
+OLDER_PUSH = 'case $_si_rc:$_si_out in 2:*"unrecognized arguments: --pushed"*) _si_out=$("$@" doc-check 2>&1); _si_rc=$?;; esac; '
+# ``OLDER_PUSH`` as a line holds it, also once shfmt has laid it out.
+_FALLBACK = re.compile(r'case \$_si_rc:\$_si_out in\s+2:\*"unrecognized arguments: --pushed"\*\).*?\besac\b', re.DOTALL)
 # The line every release since 0.3.0rc7 prints for a config error, and the reasons after it that no newer
 # release can change: these texts are the same in all of them.
 _CONFIG_REFUSED = f"stack-intel: {CONFIG_REL}: "
@@ -391,7 +412,7 @@ class Launcher:
 
     def mcp_script(self) -> str:
         """``mcp``'s program, a command to a line, for the script the entry starts."""
-        return "\n".join(self._mcp_commands("mcp"))
+        return "\n".join(self._mcp_commands(SCRIPT_SERVER))
 
     def _mcp_commands(self, args: str) -> tuple[str, ...]:
         return (
@@ -441,20 +462,10 @@ class Launcher:
             f"case $_si_rc:$_si_out in 2:*\"invalid choice: '{command}'\"*) "
             f'echo "stack-intel: $_si_v has no {command}; skipped"; exit 0;; esac; '
         )
-        # Releases without `doc-check --pushed` check the work tree, as their own hooks did.
-        older = (
-            f'case $_si_rc:$_si_out in 2:*"unrecognized arguments: --pushed"*) '
-            f'_si_out=$("$@" {command} 2>&1); _si_rc=$?;; esac; '
-            if args == "doc-check --pushed"
-            else ""
-        )
+        older = OLDER_PUSH if args == "doc-check --pushed" else ""
         succeeded = "[ $_si_rc -eq 0 ] && exit 0; "
         if args == "doc-check --pushed":
-            # A push that passed on the work tree alone says so, though a clean run is quiet.
-            succeeded = (
-                "[ $_si_rc -eq 0 ] && { printf '%s\\n' \"$_si_out\" | "
-                "sed -n '/^doc-check: checked the work tree/p'; exit 0; }; "
-            )
+            succeeded = f"[ $_si_rc -eq 0 ] && {{ printf '%s\\n' \"$_si_out\" | {SUCCESS_FILTER}; exit 0; }}; "
         leave = succeeded + shown if quiet else '[ -z "$_si_out" ] || ' + shown + succeeded
         return (
             "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
@@ -491,6 +502,16 @@ class Launcher:
             f"  {self.learned(locked=False, own='')} {args}\n"
             "fi"
         )
+
+
+def move_success_filter(text: str) -> str:
+    """``text`` with rc12's filter of a passing push's output, where it is still there, replaced by today's."""
+    return text.replace(_RC12_SUCCESS_FILTER, SUCCESS_FILTER)
+
+
+def without_fallback(command: str) -> str:
+    """A pre-push command without what it runs on a release too old for ``--pushed``."""
+    return _FALLBACK.sub("", command)
 
 
 def parse(text: str) -> Launcher | None:

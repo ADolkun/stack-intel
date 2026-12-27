@@ -577,15 +577,32 @@ def _gated(state: _Run, setup: repo_wiring.Setup) -> str:
     from stack_intel import wiring_git
 
     planned = {piece.name for piece in state.planned}
-    hook = "git-hooks" in planned and wiring_git.checks_before_push(setup)
-    ci = "ci" in planned and wiring_git.ci_checks(setup)
-    if hook:
-        also = " and the CI job fails every pull request" if ci else ""
+    hooks = wiring_git.checks_before_push(setup) if "git-hooks" in planned else []
+    ci = wiring_git.ci_fails_on(setup) if "ci" in planned else None
+    brought = ci == "brought"
+    on_brought = " The CI job fails a pull request only for problems it brings." if brought else ""
+    # A hook of the repository's own may run the check without either flag, which fails on every finding.
+    if not all(map(wiring_git.names_base, hooks)):
+        also = " and the CI job fails every pull request" if ci == "every" else ""
         return (
             "The pre-push hook runs the whole docs check: once the hooks are on, it refuses every push"
-            f"{also} until these are fixed, whatever the change."
+            f"{also} until these are fixed, whatever the change.{on_brought}"
         )
-    if ci:
+    if hooks:
+        every = (
+            " The CI job fails every pull request until they are fixed, whatever the change." if ci == "every" else ""
+        )
+        return (
+            "The pre-push hook runs the whole docs check: once the hooks are on, it refuses a push only for "
+            "problems the push brings, not for ones a remote branch already has; with no remote branch yet, the first "
+            f"push fails on every finding.{on_brought or every}"
+        )
+    if brought:
+        return (
+            "The CI job runs the whole docs check and fails a pull request only for problems it brings, not for ones "
+            "its target branch already has."
+        )
+    if ci == "every":
         return (
             "The CI job runs the whole docs check, so it fails every pull request until these are fixed, "
             "whatever the change."

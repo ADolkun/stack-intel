@@ -15,7 +15,7 @@ extensions/update-check/index.ts:131 unresolved_frontend_path fetch call not mat
 .github/instructions/node.instructions.md:3 agent invalid **/*.cjs applyTo glob '**/*.cjs' matches no git-visible file
 .github/instructions/pi.instructions.md:29 path missing .pi/skills/ stale path: .pi/skills/ (not found under the repository root)
 .github/instructions/typescript.instructions.md:3 agent invalid **/*.tsx applyTo glob '**/*.tsx' matches no git-visible file
-.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read
 docs/howto/configure-provider-keys.md:134 path missing docs/providers.md stale path: docs/providers.md (not found under the repository root)
 docs/howto/update-integrations.md:108 symbol missing generateSummary() symbol not found: generateSummary() (no definition in the symbol index and no use in tracked code)
 docs/howto/update-integrations.md:117 symbol missing KeybindingHints symbol not found: KeybindingHints (no definition in the symbol index and no use in tracked code)

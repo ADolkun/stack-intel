@@ -1,4 +1,4 @@
-"""``doc-check --base``: which of a check's findings a change fails for.
+"""``doc-check --base`` and ``--pushed``: which of a check's findings a change fails for.
 
 A finding is the base's when the commit the branch forked from reports it too, by file, kind and text, and
 for an agent file, a region and a command by its message; the line and the status are left out, so a moved line
@@ -8,9 +8,13 @@ change's config and this release, so that neither a new rule nor a wider scope i
 change brought. An ignore entry that matches nothing is the base's only where the base's own config file holds
 the entry.
 
+``--pushed`` compares in the same way with the newest commits under ``HEAD`` that a remote branch holds, one per
+merged side. The repository pushed from knows its remotes, and the copy the check may have read does not.
+
 Of the others, a name (``doc_impact.NAME_KINDS``) fails only where ``doc-impact --base`` fails for it
 (`doc_impact.Impact.fails`), and an ``applyTo`` glob that matches
-no file does not fail. Everything else fails. Where the base cannot be read, every finding fails, with the reason.
+no file does not fail. Everything else fails. Where the base cannot be read, every finding counts, with the reason.
+A finding whose own ``fails`` is false never fails.
 """
 
 from __future__ import annotations
@@ -79,12 +83,50 @@ def _key(found: Finding) -> tuple[str, ...]:
 def against(findings: Sequence[Finding], runtime: AnalysisRuntime, rev: str) -> Compared:
     """``findings``, those of ``runtime``'s checkout, against where its branch forked from ``rev``."""
     try:
-        bases = _read_bases(runtime, rev, findings)
-        new = [f for f in findings if all(_key(f) not in base.held for base in bases)]
-        broken, notes = _broken_names(runtime, [base.commit for base in bases], new)
+        return _compare(findings, runtime, runtime.repo_root, _forks(runtime.repo_root, rev))
     except _Unread as exc:
-        failing, never = tuple(f for f in findings if f.fails), tuple(f for f in findings if not f.fails)
-        return Compared(None, failing, never, notes=(f"every finding counts: {exc}",))
+        return _every(findings, exc)
+
+
+def against_pushed(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path, head: str | None) -> Compared:
+    """``findings``, those of ``runtime``'s checkout of ``source``, against what the remote branches of ``source``
+    hold of ``head``, the commit read before the check; None where no ``HEAD`` was sure.
+    """
+    try:
+        with pushed_copy.at_head(source) as now:
+            compared = _against_held(findings, runtime, source, head or now)
+            # The work tree checked in place follows HEAD, so the findings and the bases read from it are another
+            # commit's once it moved. A copy keeps the commit it was made of.
+            if runtime.repo_root == source and git_history.head_commit(source) != head:
+                return _every(findings, "HEAD moved while the check ran")
+            return compared
+    except (_Unread, pushed_copy.CopyFailed) as exc:
+        return _every(findings, exc)
+
+
+def _against_held(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path, head: str) -> Compared:
+    commits = git_history.pushed_bases(source, head)
+    if not commits:
+        why = git_history.PUSHED_UNLISTED if commits is None else "no remote branch to compare the push with"
+        return _every(findings, why)
+    # A copy holds `head`, and so does a clean work tree; where it was checked with work beside it, the work is
+    # new against `head` too.
+    if commits == [head] and (runtime.repo_root != source or pushed_copy.work_tree_is_head(source)):
+        return Compared(head, (), older=len(findings))
+    return _compare(findings, runtime, source, commits)
+
+
+def _every(findings: Sequence[Finding], why: Exception | str) -> Compared:
+    passing = tuple(f for f in findings if not f.fails)
+    failing = tuple(f for f in findings if f.fails)
+    return Compared(None, failing, passing, notes=(f"every finding counts: {why}",))
+
+
+def _compare(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path, commits: Sequence[str]) -> Compared:
+    """``findings`` against ``commits``, the bases, checked out from the repository ``source``."""
+    bases = _read_bases(runtime, source, commits, findings)
+    new = [f for f in findings if all(_key(f) not in base.held for base in bases)]
+    broken, notes = _broken_names(runtime, [base.commit for base in bases], new)
 
     def passes(found: Finding) -> bool:
         if not found.fails:
@@ -99,34 +141,40 @@ def against(findings: Sequence[Finding], runtime: AnalysisRuntime, rev: str) -> 
     return Compared(bases[0].commit, failing, passing, len(findings) - len(new), said)
 
 
-def _read_bases(runtime: AnalysisRuntime, rev: str, findings: Sequence[Finding]) -> list[_Base]:
-    """The merge bases of ``rev`` and ``HEAD``, as many of them as it takes to tell which ``findings`` are old."""
-    scope, missing = doc_impact.resolve_scope(runtime.repo_root, "base", rev)
+def _forks(repo_root: Path, rev: str) -> list[str]:
+    """The merge bases of ``rev`` and ``HEAD``, the one ``git merge-base`` gives first."""
+    scope, missing = doc_impact.resolve_scope(repo_root, "base", rev)
     first = None if scope is None else scope.base
     if first is None:
         raise _Unread(missing["message"] if missing else f"no commit of {rev!r} was found")
-    others = [commit for commit in git_history.merge_bases(runtime.repo_root, rev) if commit != first]
+    return [first, *(commit for commit in git_history.merge_bases(repo_root, rev) if commit != first)]
+
+
+def _read_bases(
+    runtime: AnalysisRuntime, source: Path, commits: Sequence[str], findings: Sequence[Finding]
+) -> list[_Base]:
+    """As many of ``commits`` as it takes to tell which ``findings`` are old."""
     left = set(map(_key, findings))
     bases: list[_Base] = []
-    for commit in (first, *others):
-        bases.append(_read_base(runtime, commit))
+    for commit in commits:
+        bases.append(_read_base(runtime, source, commit))
         left -= bases[-1].held
         if not left:
             break
     return bases
 
 
-def _read_base(runtime: AnalysisRuntime, commit: str) -> _Base:
+def _read_base(runtime: AnalysisRuntime, source: Path, commit: str) -> _Base:
     """What ``commit`` is found to say."""
-    repo_root, config_file = runtime.repo_root, runtime.config_file
+    config_file = runtime.config_file
     try:
-        with pushed_copy.of_commit(repo_root, commit) as root:
-            pushed_copy.link_interpreter(repo_root, root, runtime.config())
+        with pushed_copy.of_commit(source, commit) as root:
+            pushed_copy.link_interpreter(source, root, runtime.config())
             shared = ConfigFile(config_file.path, config_file.display)
             # A version manager's pin is often ignored by git, so no copy holds it.
-            with ts_bridge.probing_in(repo_root):
+            with ts_bridge.probing_in(source):
                 checked = evaluate(AnalysisRuntime(root, shared, []), at_base=True)
-            own = _own_ignores(root, repo_root, config_file.path)
+            own = _own_ignores(root, (runtime.repo_root, source), config_file.path)
     except pushed_copy.CopyFailed as exc:
         raise _Unread(str(exc)) from exc
     if isinstance(checked, CannotRun):
@@ -140,19 +188,23 @@ def _read_base(runtime: AnalysisRuntime, commit: str) -> _Base:
     return _Base(commit, held, notes)
 
 
-def _own_ignores(root: Path, repo_root: Path, config: Path) -> frozenset[str]:
+def _own_ignores(root: Path, folders: Sequence[Path], config: Path) -> frozenset[str]:
     """The messages the ignore entries of the base's own config would give, unused: the file as the checkout
-    at ``root`` holds it, none where the repository holds no config there.
+    at ``root`` holds it, none where the repository holds no config there. ``folders``: what is ``root`` in the
+    checkout that was checked and in the repository itself; a config outside the project's folder is read from the
+    second where a copy was checked.
     """
-    top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")
-    if top is None or not config.is_relative_to(Path(top.removesuffix("\n")).resolve()):
-        return frozenset()
-    try:
-        text = (root / os.path.relpath(config, repo_root.resolve())).read_text(encoding="utf-8-sig", errors="replace")
-        docs = parse_config(text).docs
-    except OSError, ConfigError:
-        return frozenset()
-    return frozenset(map(unused_ignore_message, docs.ignore if docs is not None else ()))
+    for folder in folders:
+        top = git_history.run_git(folder, "rev-parse", "--show-toplevel")
+        if top is None or not config.is_relative_to(Path(top.removesuffix("\n")).resolve()):
+            continue
+        try:
+            text = (root / os.path.relpath(config, folder.resolve())).read_text(encoding="utf-8-sig", errors="replace")
+            docs = parse_config(text).docs
+        except OSError, ConfigError:
+            break
+        return frozenset(map(unused_ignore_message, docs.ignore if docs is not None else ()))
+    return frozenset()
 
 
 def _broken_names(

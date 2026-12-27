@@ -722,9 +722,9 @@ def test_only_a_module_whose_bytes_are_new_is_read_for_the_changes_it_makes(
         read.append(scope.module.name)
         return real_uses(scope)
 
-    def words(tree: ast.Module) -> Any:
+    def words(tree: ast.Module, *walked: list[ast.AST]) -> Any:
         spelled.append("a module")
-        return real_words(tree)
+        return real_words(tree, *walked)
 
     monkeypatch.setattr(module_changes, "module_uses", uses)
     monkeypatch.setattr(router_facts, "python_tree_words", words)
@@ -905,10 +905,10 @@ def test_a_summary_that_fails_leaves_its_module_to_the_path_without_one_and_says
 ) -> None:
     real = router_facts.summarize
 
-    def failing(mod: Any, scope: Any) -> Any:
+    def failing(mod: Any, scope: Any, *nodes: Any) -> Any:
         if mod.name.endswith(".prefixes"):
             raise TypeError("planted")
-        return real(mod, scope)
+        return real(mod, scope, *nodes)
 
     monkeypatch.setattr(router_facts, "summarize", failing)
     empty_store()
@@ -968,15 +968,106 @@ def test_a_build_keeps_only_the_records_of_its_own_modules(tmp_path: Path) -> No
     fact_store.close_shared()
 
 
+MOUNTED = (
+    MAIN
+    + 'from fastapi.staticfiles import StaticFiles\napp.mount("/static", StaticFiles(directory="/tmp"), name="static")\n'
+)
+# A function that registers routes and that nothing calls: the build asks every module how it may be run.
+FACTORY = 'def add_routes():\n    app.include_router(items_router, prefix="/again")\n'
+FACTORY_MAIN = MAIN + FACTORY
+UNUSED = "backend/service_backend/unused.py"
+
+
+@pytest.mark.parametrize("main", [MAIN, MOUNTED, FACTORY_MAIN], ids=["plain", "static-mount", "factory"])
+def test_a_build_parses_a_module_nothing_reads_again_once_and_holds_no_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main: str
+) -> None:
+    empty_store()
+    unused_text = "def helper():\n    return 1\n"
+    files = {**BASE, "backend/service_backend/main.py": main, UNUSED: unused_text}
+    root = write_tree(tmp_path / "tree", files)
+    parses: list[str] = []
+    real = router_facts.parse_python
+    monkeypatch.setattr(router_facts, "parse_python", lambda text, *a: (parses.append(text), real(text, *a))[1])
+
+    model = BACKEND.builder(root, fact_store.shared(root)).build()
+    modules = {m.name: m for m in model.sources.modules.values() if isinstance(m, router_facts.CachedModule)}
+
+    assert modules["service_backend.main"].record.parsed, "a module with routes is analyzed"
+    unused = modules["service_backend.unused"]
+    assert unused.record.words, "read for its words, which the changes made elsewhere are looked up in"
+    assert not unused.record.parsed
+    assert "tree" not in vars(unused)
+    # The factory asks every module how the function may be called, the one reader that needs the tree again.
+    assert parses.count(unused_text) == (2 if main is FACTORY_MAIN else 1)
+    assert parses.count(main) == 1
+    assert signature(model) == BACKEND.fresh(root)
+    fact_store.close_shared()
+
+
+DISPATCH_FORMS = {
+    "assign": ("files.get_response = str\n", True),
+    "delete": ("del files.__call__\n", True),
+    "setattr": ('setattr(files, "get_response", str)\n', True),
+    "object-setattr": ('object.__setattr__(files, "__call__", str)\n', True),
+    "escaped-name": ('setattr(files, "get\\x5fresponse", str)\n', True),
+    "joined-name": ('setattr(files, "get_" "response", str)\n', True),
+    "fullwidth-attribute": ("files.\uff47et_response = str\n", True),
+    "function": ("def install(self):\n    self.get_response = str\n", True),
+    "own-method": ("class A:\n    def __init__(self, f):\n        self.get_response = f\n", False),
+    "read": ("files.get_response\n", False),
+    "string": ('"""get_response"""\nNAME = "__call__"\n', False),
+}
+
+
+@pytest.mark.parametrize("where", [UNUSED, "backend/service_backend/main.py"], ids=["unimported", "app-module"])
+@pytest.mark.parametrize("form", DISPATCH_FORMS)
+def test_a_dispatch_override_in_any_module_leaves_no_mount_static(tmp_path: Path, form: str, where: str) -> None:
+    code, overrides = DISPATCH_FORMS[form]
+    empty_store()
+    files = {**BASE, "backend/service_backend/main.py": MOUNTED}
+    files[where] = files.get(where, "") + code
+    root = write_tree(tmp_path / "tree", files)
+
+    for _ in ("cold", "from the store"):
+        model = BACKEND.builder(root, fact_store.shared(root)).build()
+        [mount] = [p for p in model.limitations if p.kind == "asgi_mount"]
+        assert mount.static_files is not overrides
+        assert signature(model) == BACKEND.fresh(root)
+        fact_store.close_shared()
+
+
+def test_a_module_parsed_again_does_not_warn_about_its_source_again(tmp_path: Path) -> None:
+    files = {**BASE, "backend/service_backend/main.py": MOUNTED, UNUSED: 'def __call__():\n    return "\\d"\n'}
+    root = write_tree(tmp_path / "tree", files)
+    script = (
+        "from pathlib import Path\n"
+        "from stack_intel import fact_store\n"
+        "from stack_intel.router_graph import build_backend_model\n"
+        f"root = Path({str(root)!r})\n"
+        "build_backend_model(root / 'backend', 'service_backend', 'service_backend.main:app', root,"
+        " store=fact_store.shared(root))\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-W", "default::SyntaxWarning", "-c", script],
+        env={**os.environ, "STACK_INTEL_CACHE_DIR": str(tmp_path / "cache")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert ran.stderr.count("SyntaxWarning") == 1
+    assert "unused.py" in ran.stderr
+
+
 def test_a_module_that_does_not_parse_when_read_is_built_without_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, expected = _cold(tmp_path)
     real = router_facts.parse_python
 
-    # Only the parse of a module loaded from its stored facts names no file.
+    # Only the parse of a module loaded from its stored facts is one of bytes met before.
     def failing(text: str, filename: str = "<unknown>") -> ast.Module:
-        if filename == "<unknown>" and "APIRouter(prefix=PREFIX)" in text:
+        if filename == router_facts._AGAIN and "APIRouter(prefix=PREFIX)" in text:
             raise RecursionError("too deep")
         return real(text, filename)
 

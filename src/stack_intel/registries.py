@@ -4,12 +4,12 @@ A ``constructor`` registry names a class: each call of it, of an in-repo subclas
 either (``Spec = PluginSpec``, ``import ... as``), is a binding, and its key is the argument passed for
 ``key``: by keyword, by position (through the ``__init__`` parameters, or the fields of a dataclass or
 NamedTuple, nearest in the lineage), through ``**mapping``, else the parameter's default. A ``protocol``
-registry names a Protocol: its implementers (``protocol_match``) are the providers, and the key is the
-value of the ``key`` member nearest in the lineage (a class attribute, a property returning one
-expression, ``self.<key> = ...`` in ``__init__``); when that value is an ``__init__`` parameter or a
-dataclass field, each instantiation of the class is a binding of its own, read as for a constructor
-registry. A class whose key member has no value and that has in-repo subclasses is a base, not a
-provider.
+registry names a Protocol: the providers are its implementers (``protocol_match``) and each class that fails
+it only by holding ``key`` as a property, and the key is the value of the ``key`` member nearest in the lineage
+(a class attribute, a property returning one expression, ``self.<key> = ...`` in ``__init__``); when that
+value is an ``__init__`` parameter or a dataclass field, each instantiation of the class is a binding of its
+own, read as for a constructor registry. A class whose key member has no value and that has in-repo
+subclasses is a base, not a provider.
 
 A key is reported only when ``py_values`` proves its string: literals, module constants through imports,
 re-exports and ``import *``, names a function binds once at the top of its body, and a parameter of a
@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
-from stack_intel import router_bases
+from stack_intel import py_types, router_bases
 from stack_intel.backend_model import Def, External, Located, Unknown, Value
 from stack_intel.code_paths import in_dot_dir, is_test_path
 from stack_intel.config import RegistryConfig
@@ -1877,6 +1877,41 @@ class Registries:
             self._callers[key] = (sites, not escapes, frozenset(files))
         return self._callers[key]
 
+    def providers(self, protocol: ClassRec, key: str) -> tuple[list[ProtocolVerdict], list[ProtocolVerdict]]:
+        """The classes whose ``key`` a registry of ``protocol`` reads, and those that may implement it. A class
+        that fails the Protocol only by holding ``key`` as a property, where the Protocol declares an attribute,
+        provides it too: a type checker rejects it, but its key reads the same.
+        """
+        lists = self.matcher.implementers(protocol)
+        reading = [verdict for verdict in lists.near_misses if self._holds_as_property(protocol, verdict, key)]
+        return [*lists.implementers, *reading], lists.undecided
+
+    def _holds_as_property(self, protocol: ClassRec, verdict: ProtocolVerdict, key: str) -> bool:
+        """Whether only ``key`` fails, and it is a property that returns what ``protocol`` declares or says
+        nothing of what it returns.
+        """
+        if [check.member for check in verdict.failed] != [key]:
+            return False
+        owner = next((rec for rec in self.table.lineage(verdict.cls) if key in rec.members), None)
+        shape = self.matcher.shape(owner) if owner is not None else None
+        member = shape.members.get(key) if shape is not None else None
+        if owner is None or shape is None or member is None or member.property is None:
+            return False
+        if member.property.returns is None:
+            return True
+        spec = self.matcher.spec(protocol)
+        wanted = next(found for found in spec.members if found.name == key)
+        if wanted.member.property is not None:
+            declared = wanted.member.property.returns
+        elif wanted.member.attribute is not None:
+            declared = wanted.member.attribute.annotation
+        else:
+            return False
+        given = self.matcher.class_side(owner, shape).term(member.property.returns)
+        expected = self.matcher.protocol_side(spec, wanted).term(declared)
+        self_id = None if verdict.cls.local else verdict.cls.id
+        return py_types.assignable(given, expected, self.matcher.world, self_id).answer is py_types.Answer.YES
+
     def _unfollowed_writes(self, registry: RegistryConfig, target: ClassRec, found: _Found) -> list[Unresolved]:
         """A binding for each write of the key on an object that is not followed, so any instance may be
         the one it changes; writes on ``self``, through a parameter annotated with an unrelated class, or in a
@@ -1884,8 +1919,8 @@ class Registries:
         module are left out.
         """
         if registry.kind == "protocol":
-            lists = self.matcher.implementers(target)
-            seeds = [target, *(v.cls for v in lists.implementers), *(v.cls for v in lists.undecided)]
+            implementers, undecided = self.providers(target, registry.key)
+            seeds = [target, *(v.cls for v in (*implementers, *undecided))]
         else:
             seeds = [target]
         targets = self.table.with_subclasses(seeds)
@@ -1921,10 +1956,10 @@ class Registries:
 
     def _protocol(self, registry: RegistryConfig, protocol: ClassRec) -> _Found:
         out = _Found()
-        found = self.matcher.implementers(protocol)
-        for verdict in found.implementers:
+        implementers, undecided = self.providers(protocol, registry.key)
+        for verdict in implementers:
             out.extend(self._provider_class(registry, verdict.cls, None))
-        for verdict in found.undecided:
+        for verdict in undecided:
             out.extend(self._provider_class(registry, verdict.cls, _undecided_reason(verdict, protocol)))
         return out
 

@@ -69,7 +69,7 @@ scripts/translate-with-libretranslate.mjs:38 unresolved_frontend_path fetch call
 .agents/skills/vercel-react-best-practices/AGENTS.md:116 link missing ./async-defer-await.md broken link: ./async-defer-await.md (.agents/skills/vercel-react-best-practices/async-defer-await.md does not exist)
 .agents/skills/vercel-react-best-practices/AGENTS.md:219 link missing ./async-cheap-condition-before-await.md broken link: ./async-cheap-condition-before-await.md (.agents/skills/vercel-react-best-practices/async-cheap-condition-before-await.md does not exist)
 .agents/skills/vercel-react-best-practices/AGENTS.md:892 link missing ./server-hoist-static-io.md broken link: ./server-hoist-static-io.md (.agents/skills/vercel-react-best-practices/server-hoist-static-io.md does not exist)
-.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read
 README.md:12 link missing ./CHANGELOG.html broken link: ./CHANGELOG.html (CHANGELOG.html does not exist)
 docs/agent-policy-details.md:228 path missing app/not-found.tsx stale path: app/not-found.tsx (not found under the repository root)
 docs/architecture.md:134 path missing app/components/PublicHtmlFragment.tsx stale path: app/components/PublicHtmlFragment.tsx (not found under the repository root)

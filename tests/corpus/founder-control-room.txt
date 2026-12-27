@@ -1,6 +1,6 @@
 # https://github.com/jussray/founder-control-room at f4d98439ce7146d42699ffd4f19ec0593041c3f1
 
-[route rows: 140]
+[route rows: 148]
 e2e/friend-intake.spec.ts:202 POST /friend-intake/run (fetch)
 e2e/friend-intake.spec.ts:237 POST /friend-intake/run (fetch)
 e2e/friend-intake.spec.ts:272 POST /friend-intake/run (fetch)
@@ -138,6 +138,14 @@ public/control-room/truth-console.js:475 GET /dashboard/truth/continuity (api (p
 public/member/member.js:34 POST /auth/member/logout (fetch)
 public/member/member.js:7 GET /auth/member/me (fetch)
 public/member/projects.js:30 UNKNOWN /auth/member/projects{path} (fetch)
+scripts/import-preview-evidence.mjs:351 GET /rest/v1/projects?slug=eq.{encodeURIComponent(value)}&select=id,slug,name,repo_provider,repo_identifier&limit=1 (api (scripts/import-preview-evidence.mjs))
+scripts/import-preview-evidence.mjs:367 PATCH /rest/v1/project_manifests?project_id=eq.{encodeURIComponent(value)}&superseded_at=is.null (api (scripts/import-preview-evidence.mjs))
+scripts/import-preview-evidence.mjs:374 POST /rest/v1/project_manifests?on_conflict=project_id,commit_sha,content_hash (api (scripts/import-preview-evidence.mjs))
+scripts/import-preview-evidence.mjs:403 POST /rest/v1/repository_verification_runs?on_conflict=project_id,source,delivery_id&select=id (api (scripts/import-preview-evidence.mjs))
+scripts/import-preview-evidence.mjs:436 POST /rest/v1/repository_capability_evidence?on_conflict=project_id,capability_id (api (scripts/import-preview-evidence.mjs))
+scripts/import-preview-evidence.mjs:462 POST /rest/v1/repository_findings?on_conflict=project_id,fingerprint (api (scripts/import-preview-evidence.mjs))
+scripts/import-preview-evidence.mjs:485 PATCH /rest/v1/repository_findings?project_id=eq.{encodeURIComponent(value)}&fingerprint=eq.{encodeURIComponent(value)}&status=eq.open (api (scripts/import-preview-evidence.mjs))
+scripts/import-preview-evidence.mjs:498 POST /rest/v1/project_events?on_conflict=project_id,source_event_id (api (scripts/import-preview-evidence.mjs))
 scripts/sync-jussco-portfolio-evidence.mjs:479 GET /data/worlds.json?proof={Date.now()} (fetch)
 scripts/sync-jussco-portfolio-evidence.mjs:480 GET /data/systems.json?proof={Date.now()} (fetch)
 src/app/control-room/reconciliation/page.tsx:47 GET /api/reconciliation/events (fetch)
@@ -333,7 +341,7 @@ tools/zapier/test-buffer-provider-contract.cjs:33 unparsed_frontend_callsite cou
 tools/zapier/test-buffer-provider-contract.cjs:34 unparsed_frontend_callsite could not resolve callee api: the type checker cannot tell what value it holds, so whether it is an API client is unknown (client_not_resolved): api
 tools/zapier/test-buffer-provider-contract.cjs:35 unparsed_frontend_callsite could not resolve callee api: the type checker cannot tell what value it holds, so whether it is an API client is unknown (client_not_resolved): api
 
-[proposed wrappers: 13]
+[proposed wrappers: 14]
 public/control-room/app.js api (url_arg 0, init_arg 1, default GET)
 public/control-room/five-screen-shell.js apiJson (url_arg 0, init_arg 1, default GET)
 public/control-room/futureyou-v8.js api (url_arg 0, init_arg 1, default GET)
@@ -345,6 +353,7 @@ public/control-room/security.js api (url_arg 0, init_arg 1, default GET)
 public/control-room/switchboard.js api (url_arg 0, init_arg 1, default GET)
 public/control-room/truth-console.js api (url_arg 0, init_arg 1, default GET, base /dashboard/truth)
 scripts/deploy-cloudflare-pages.mjs triggerDeployHook (url_arg 0, init_arg 1, default POST)
+scripts/import-preview-evidence.mjs api (url_arg 0, init_arg 1, default GET, base /rest/v1)
 src/lib/productBuildFederation.ts defaultFetch (url_arg 0, init_arg 1, default GET)
 src/terminal/spriteReadOnlyRunner.ts defaultTransport (url_arg 0, init_arg 1, default GET)
 
@@ -362,7 +371,7 @@ src/terminal/spriteReadOnlyRunner.ts defaultTransport (url_arg 0, init_arg 1, de
 .agents/skills/cloudflare/references/tunnel/README.md:128 link missing ../access/ broken link: ../access/ (.agents/skills/cloudflare/references/access does not exist)
 .agents/skills/cloudflare/references/tunnel/README.md:129 link missing ../warp/ broken link: ../warp/ (.agents/skills/cloudflare/references/warp does not exist)
 .agents/skills/turnstile-spin/README.md:41 link anchor_missing ./SKILL.md#step-11--persist-the-skill broken anchor: ./SKILL.md#step-11--persist-the-skill (no heading or id in .agents/skills/turnstile-spin/SKILL.md)
-.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read
 README.md:1156 path missing docs/FRONT_DOOR_VARIANTS.md stale path: docs/FRONT_DOOR_VARIANTS.md (not found under the repository root)
 docs/ARCHITECTURE.md:83 symbol missing ForgejoProvider symbol not found: ForgejoProvider (no definition in the symbol index and no use in tracked code)
 docs/ARCHITECTURE.md:83 symbol missing InternalGitProvider symbol not found: InternalGitProvider (no definition in the symbol index and no use in tracked code)

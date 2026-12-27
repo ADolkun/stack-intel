@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -599,8 +600,16 @@ def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Pa
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
     reason, _ = left_out_clients(repo)
     assert reason == (
-        "api = axios.create(…): without its base_path /api, 1 of its calls match a route, against 0 with it; "
-        "a proxy that strips the base is not something a client expresses"
+        "api = axios.create(…): without its base_path /api, 1 of its calls match a route, against 0 with it, "
+        "which is right only where a proxy removes /api"
+    )
+    (offer,) = clients(repo).blocks
+    assert offer.block == (
+        "[[frontend.clients]]",
+        'kind = "instance"',
+        'module = "web/src/api.ts"',
+        'export = "api"',
+        'base_path = ""',
     )
 
 
@@ -4006,7 +4015,7 @@ def test_init_writes_the_frontend_and_its_client_beside_a_proven_backend(
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
     labels = [row.label for row in repo_shape.detect(repo, list_repo_files(repo))]
-    assert labels == ["docs", "backend", "route prefixes", "frontend", "clients"]
+    assert labels == ["docs", "backend", "route prefixes", "frontend", "clients", "registries"]
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     written = load_config(repo)
     assert written.frontend == FrontendConfig(
@@ -4286,7 +4295,8 @@ def test_fetch_is_named_where_most_of_its_requests_are_not_at_the_first_word_lik
     named = "Found fetch in web/src/c.ts:1, not proposed: its calls were not matched to routes"
     assert [line for line in clients(repo, backend).lines if "fetch" in line] == [named]
     alone = committed_repo(with_toolchain / "alone", {**BACKEND_FILES, **frontend_files(**{"src/a.ts": mention})})
-    assert not [line for line in clients(alone, backend).lines if "fetch" in line]
+    row = detect(alone, backend).get(shape_frontend.CLIENTS_LABEL)
+    assert not [line for line in (row.lines if row else ()) if "fetch" in line]
 
 
 MAYBE = (
@@ -4414,6 +4424,16 @@ ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str
     "half": (SIX[:3], (), CALLS_SIX, None),
     "too-few-calls": (SIX[:4], ("health",), "".join(CALLS_SIX.splitlines(keepends=True)[:4]), None),
     "no-frontend": (SIX, ("health",), "", None),
+    "through-a-server-address": (
+        SIX,
+        ("health",),
+        (
+            'const BASE = process.env.API_URL ?? "";\n'
+            "export function request(path: string) {\n  return fetch(`${BASE}${path}`);\n}\n"
+            + CALLS_SIX.replace("fetch(", "request(")
+        ),
+        ("first", "answers 6 of 6 frontend calls, the others none"),
+    ),
 }
 
 
@@ -4654,3 +4674,693 @@ def test_the_calls_do_not_pick_an_app_that_may_not_be_the_backend(with_toolchain
     repo = committed_repo(with_toolchain / "repo", {**files, **frontend_files(**{"src/api.ts": CALLS_SIX})})
     row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
     assert isinstance(row.finding, LeftOut), row.finding
+
+
+_INSTANCE = 'import axios from "axios";\nexport const api = axios.create({ baseURL: "/api" });\n'
+_COMMENTS = {
+    "line": "// {}\n",
+    "trailing": "export const x = 1; // {}\n",
+    "block": "export const y = /* {} */ 2;\n",
+    "jsdoc": "/**\n * {}\n */\nexport const z = 3;\n",
+    "jsx": "export const P = () => <div>{{/* {} */}}</div>;\n",
+}
+_IN_COMMENT = {
+    "baseURL": "baseURL flips /api -> /api/v1",
+    "written baseURL": 'api.defaults.baseURL = "/v2"',
+    "create": 'export const old = () => axios.create({ baseURL: "/old" });',
+    "browser API": "const x = new XMLHttpRequest();",
+}
+
+
+@pytest.mark.parametrize("fixture", ["isolated", "with_toolchain"])
+@pytest.mark.parametrize("comment", _COMMENTS)
+@pytest.mark.parametrize("mentioned", _IN_COMMENT)
+def test_a_comment_is_not_code(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, fixture: str, comment: str, mentioned: str
+) -> None:
+    home: Path = request.getfixturevalue(fixture)
+    if fixture == "isolated":
+        monkeypatch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
+    source = _INSTANCE + _COMMENTS[comment].format(_IN_COMMENT[mentioned])
+    repo = scratch_repo(home / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
+    _, lines = left_out_clients(repo)
+    # Why the instance is not written depends on the toolchain; that it is all that was found does not.
+    found = [line for line in lines if line.startswith("Found ")]
+    assert len(found) == 1, lines
+    assert found[0].startswith("Found api = axios.create(…) in web/src/api.tsx:2"), lines
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        'export const home = "http://example.test"; ',
+        "export const home = `${scheme}//${host}`; ",
+        'export const trim = (p: string) => p.replace(/\\/*$/, ""); ',
+        "export const half = total / 2; /* note */ ",
+        "export const P = () => <p>it's at https://example.test</p>; ",
+    ],
+    ids=["a-string", "a-template", "a-regular-expression", "a-division", "a-jsx-text"],
+)
+def test_a_base_url_set_after_what_looks_like_a_comment_is_still_seen(isolated: Path, before: str) -> None:
+    source = _INSTANCE + before + 'api.defaults.baseURL = "/v2";\n'
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
+    _, lines = left_out_clients(repo)
+    assert "Found baseURL set outside axios.create in web/src/api.tsx:3, the base a call gets is not known" in lines
+
+
+_API_BACKEND = (
+    "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+    '@app.get("/api/orders")\ndef orders():\n    return []\n\n\n'
+    '@app.post("/api/orders")\ndef place():\n    return {}\n'
+)
+_ORDER_CALLS = (
+    'export const list = () => request("/orders");\n'
+    'export const place = () => request("/orders", { method: "POST" });\n'
+)
+_FULL_CALLS = _ORDER_CALLS.replace('"/orders"', '"/api/orders"')
+
+
+def _wrapper(url: str, head: str = "") -> str:
+    return f"{head}export function request(path: string, init?: RequestInit) {{\n  return fetch({url}, init);\n}}\n"
+
+
+def _request_repo(where: Path, api: str, calls: str, main: str = _API_BACKEND) -> Path:
+    files = {**backend_files(main), **frontend_files(**{"src/api.ts": api + calls})}
+    return committed_repo(where, files)
+
+
+_BASED = "`${BASE}${path}`"
+# The server's address as a frontend writes it, before a URL it takes as it is given, and the variable it is read from.
+SERVERS = {
+    "empty fallback": ('const BASE = process.env.API_URL ?? "";\n', _BASED, "API_URL"),
+    "empty fallback by or": ('const BASE = process.env.API_URL || "";\n', _BASED, "API_URL"),
+    "no fallback": ("const BASE = process.env.API_URL;\n", _BASED, "API_URL"),
+    "loopback fallback": ('const BASE = process.env.API_URL ?? "http://localhost:8000";\n', _BASED, "API_URL"),
+    "vite fallback": ('const BASE = import.meta.env.VITE_URL || "http://127.0.0.1:8000";\n', _BASED, "VITE_URL"),
+    "fallback of two": ('const BASE = process.env.A || process.env.B || "http://0.0.0.0:80";\n', _BASED, "A"),
+    "slash replaced": ('const BASE = (process.env.API_URL || "").replace(/\\/$/, "");\n', _BASED, "API_URL"),
+    "slashes replaced": ('const BASE = (process.env.API_URL ?? "").replace(/\\/+$/, "");\n', _BASED, "API_URL"),
+    "fallback slash replaced": (
+        'const BASE = (process.env.API_URL || "http://localhost:8000/").replace(/\\/$/, "");\n',
+        _BASED,
+        "API_URL",
+    ),
+    "concatenated": ('const BASE = process.env.API_URL ?? "";\n', "BASE + path", "API_URL"),
+    "written in place": ("", "`${process.env.API_URL}${path}`", "API_URL"),
+}
+
+
+@pytest.mark.parametrize(("head", "url", "env"), SERVERS.values(), ids=SERVERS)
+def test_a_wrapper_behind_the_servers_address_is_a_call_client(
+    with_toolchain: Path, head: str, url: str, env: str
+) -> None:
+    repo = _request_repo(with_toolchain / "repo", _wrapper(url, head), _FULL_CALLS)
+    row = clients(repo)
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, export="request"),)), (row.finding, row.lines)
+    assert row.detail == ("request (web/src/api.ts, via fetch): 2 calls, 2 match a route",)
+    line = 1 + head.count("\n") + 1
+    [said] = [note for note in note_texts(row) if "behind a server address" in note]
+    # `fetch` is not written, so no route answer names the line.
+    assert (
+        said
+        == f"web/src/api.ts:{line} requests behind a server address read from {env}, which may name another service."
+    )
+
+
+@pytest.mark.parametrize(
+    ("head", "url"),
+    [
+        ('const BASE = process.env.API_URL ?? "http://localhost:8000/api";\n', _BASED),
+        ('const BASE = process.env.API_URL ?? "";\n', "`${BASE}/api${path}`"),
+        ('const ROOT = process.env.API_URL ?? "";\nconst BASE = `${ROOT}/api`;\n', _BASED),
+    ],
+    ids=["loopback fallback", "after the address", "in the const"],
+)
+def test_a_path_in_the_servers_address_or_after_it_is_the_base_path(with_toolchain: Path, head: str, url: str) -> None:
+    row = clients(_request_repo(with_toolchain / "repo", _wrapper(url, head), _ORDER_CALLS))
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, export="request", base_path="/api"),)), row.lines
+    assert row.detail == ("request (web/src/api.ts, /api, via fetch): 2 calls, 2 match a route",)
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        'const BASE = process.env.API_URL || "/api";\n',
+        'const BASE = process.env.API_URL ?? "https://api.example.com";\n',
+        "const BASE = settings.url;\n",
+        "const BASE = window.base;\n",
+        # A path that starts with "/" is sent behind two of them.
+        'const BASE = process.env.API_URL || "http://127.0.0.1:8000/";\n',
+        'const BASE = process.env.API_URL ?? "http://localhost:8000/api/";\n',
+    ],
+    ids=["a path as fallback", "another host as fallback", "a member", "a global", "root slash", "path slash"],
+)
+def test_a_wrapper_behind_what_is_no_server_address_is_refused(with_toolchain: Path, head: str) -> None:
+    row = clients(_request_repo(with_toolchain / "repo", _wrapper(_BASED, head), _FULL_CALLS))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert any("a URL that starts with a value init cannot read" in line for line in row.lines), row.lines
+
+
+_ENV = 'const BASE = process.env.API_URL ?? "";\n'
+_TERNARY = 'const apiPath = (p: string) => (p.startsWith("/api") ? p : `/api${p}`);\n'
+_PATHED = "`${BASE}${apiPath(path)}`"
+# A wrapper that adds `/api` only to a URL that lacks it, as it may be written.
+ADDS_WHERE_MISSING = {
+    "helper": (_ENV + _TERNARY, _PATHED),
+    "negated": (
+        _ENV + 'const apiPath = (p: string) => (!p.startsWith("/api") ? `/api${p}` : p);\n',
+        _PATHED,
+    ),
+    "two returns": (
+        _ENV + 'function apiPath(p: string) {\n  if (p.startsWith("/api")) return p;\n  return `/api${p}`;\n}\n',
+        _PATHED,
+    ),
+    "in place": (_ENV, '`${BASE}${path.startsWith("/api") ? path : `/api${path}`}`'),
+    "with no address": (_TERNARY, "apiPath(path)"),
+    "a slash after it": (_ENV + _TERNARY.replace('("/api")', '("/api/")'), _PATHED),
+    "negated with a slash": (
+        _ENV + 'const apiPath = (p: string) => (!p.startsWith("/api/") ? `/api${p}` : p);\n',
+        _PATHED,
+    ),
+    "a test held in a const": (
+        _ENV + 'const UNDER = "/api/";\nconst apiPath = (p: string) => (p.startsWith(UNDER) ? p : `/api${p}`);\n',
+        _PATHED,
+    ),
+}
+
+
+@pytest.mark.parametrize(("head", "url"), ADDS_WHERE_MISSING.values(), ids=ADDS_WHERE_MISSING)
+@pytest.mark.parametrize("calls", [_ORDER_CALLS, _FULL_CALLS], ids=["calls without it", "calls with it"])
+def test_a_path_added_only_where_missing_is_the_base_path(
+    with_toolchain: Path, head: str, url: str, calls: str
+) -> None:
+    row = clients(_request_repo(with_toolchain / "repo", _wrapper(url, head), calls))
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, export="request", base_path="/api"),)), row.lines
+    assert row.detail == ("request (web/src/api.ts, /api, via fetch): 2 calls, 2 match a route",)
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        _ENV + 'const apiPath = (p: string) => (p.startsWith("/api//") ? p : `/api${p}`);\n',
+        _ENV + 'const apiPath = (p: string) => (p.startsWith("/api") ? p : `/v2${p}`);\n',
+        _ENV + 'const apiPath = (p: string) => (p.startsWith("http") ? p : `/api${p}`);\n',
+        _ENV + "const apiPath = (p: string) => (p.length > 3 ? p : `/api${p}`);\n",
+        # Behind a fallback that is written out, the route analysis reads `base_path` as added to every URL.
+        'const BASE = "http://localhost:8000";\n' + _TERNARY,
+        'const BASE = process.env.API_URL ?? "http://localhost:8000";\n' + _TERNARY,
+    ],
+    ids=[
+        "another test",
+        "another prefix",
+        "an absolute URL passed on",
+        "no test of the prefix",
+        "a written address",
+        "a written fallback",
+    ],
+)
+def test_another_choice_of_prefix_is_refused(with_toolchain: Path, head: str) -> None:
+    row = clients(_request_repo(with_toolchain / "repo", _wrapper(_PATHED, head), _FULL_CALLS))
+    assert isinstance(row.finding, LeftOut), row.finding
+
+
+@pytest.mark.parametrize(("test", "route"), [("/api", "/apiary"), ("/api/", "/api/apiary")], ids=["as-is", "slashed"])
+def test_a_call_the_two_forms_of_the_test_read_differently_follows_the_wrappers(
+    with_toolchain: Path, test: str, route: str
+) -> None:
+    head = _ENV + _TERNARY.replace('("/api")', f'("{test}")')
+    calls = 'export const list = () => request("/orders");\nexport const hives = () => request("/apiary");\n'
+    main = _API_BACKEND + f'\n\n@app.get("{route}")\ndef apiary():\n    return []\n'
+    row = clients(_request_repo(with_toolchain / "repo", _wrapper(_PATHED, head), calls, main))
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, export="request", base_path="/api"),)), row.lines
+    assert row.detail == ("request (web/src/api.ts, /api, via fetch): 2 calls, 2 match a route",)
+
+
+_BOTH_MAIN = BACKEND_FILES["app/main.py"].replace('"/items"', '"/orders"')
+
+
+@pytest.mark.parametrize(
+    "main",
+    [_BOTH_MAIN, _BOTH_MAIN + '\n\n@app.get("/api/health")\ndef health():\n    return {}\n'],
+    ids=["no route under it", "one call carries it"],
+)
+def test_a_path_added_where_missing_that_a_proxy_strips_is_not_written(with_toolchain: Path, main: str) -> None:
+    calls = _ORDER_CALLS + ('export const up = () => request("/api/health");\n' if "health" in main else "")
+    row = clients(_request_repo(with_toolchain / "repo", _wrapper(_PATHED, _ENV + _TERNARY), calls, main))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert row.finding.reason.startswith("request: without its base_path /api, ")
+
+
+_CHAIN_HEAD = _wrapper(_PATHED, _ENV + _TERNARY).replace("function request", "function send")
+
+
+@pytest.mark.parametrize("inner", [_CHAIN_HEAD, _CHAIN_HEAD.replace('("/api")', '("/api/")')], ids=["as-is", "slashed"])
+@pytest.mark.parametrize(
+    ("passed", "calls", "base_path"),
+    [
+        ("path", _ORDER_CALLS, "/api"),
+        ("path", _FULL_CALLS, "/api"),
+        ("`/v1${path}`", _ORDER_CALLS, "/api/v1"),
+    ],
+    ids=["passed on", "passed on, calls with it", "another path"],
+)
+def test_a_wrapper_over_one_that_adds_a_path_where_missing(
+    with_toolchain: Path, inner: str, passed: str, calls: str, base_path: str
+) -> None:
+    outer = f"export function request(path: string, init?: RequestInit) {{\n  return send({passed}, init);\n}}\n"
+    main = _API_BACKEND.replace("/api/", f"{base_path}/")
+    row = clients(_request_repo(with_toolchain / "repo", inner + outer, calls, main))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert replace(APIFETCH_CLIENT, export="request", base_path=base_path) in row.finding.value
+
+
+_INNER_ADDS_ALWAYS = _wrapper("`/v1${path}`", _TERNARY).replace("function request", "function send")
+
+
+@pytest.mark.parametrize(
+    ("inner", "passed", "why"),
+    [
+        (_INNER_ADDS_ALWAYS, "apiPath(path)", "builds the URL it passes to send from its parameter `path`"),
+        (_CHAIN_HEAD, "`/api${path}`", "only where that is missing"),
+        (_CHAIN_HEAD, "`/a${path}`", "only where that is missing"),
+    ],
+    ids=["where missing over an added path", "the prefix over where missing", "what may start the prefix"],
+)
+def test_paths_one_base_path_cannot_say_are_refused(with_toolchain: Path, inner: str, passed: str, why: str) -> None:
+    outer = f"export function request(path: string, init?: RequestInit) {{\n  return send({passed}, init);\n}}\n"
+    row = clients(_request_repo(with_toolchain / "repo", inner + outer, _ORDER_CALLS))
+    assert isinstance(row.finding, LeftOut), row.finding
+    [found] = [line for line in row.lines if line.startswith("Found request in ")]
+    assert why in found
+
+
+def test_init_writes_a_wrapper_chain_whose_routes_read_cleanly(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = (
+        'const BASE = process.env.API_URL ?? "";\n'
+        'function apiPath(path: string) {\n  return path.startsWith("/api") ? path : `/api${path}`;\n}\n'
+        "export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {\n"
+        "  const url = `${BASE}${apiPath(path)}`;\n  const response = await fetch(url, init);\n  return response;\n}\n"
+        "async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {\n"
+        "  const response = await apiFetch(path, init);\n  return response.json() as Promise<T>;\n}\n"
+        'export const list = () => apiJson("/api/items");\n'
+        'export const add = () => apiJson("/items", { method: "POST" });\n'
+        'export const raw = () => apiFetch("/api/items");\n'
+    )
+    routes_file = (
+        "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n"
+        '@router.get("/items")\ndef items():\n    return []\n\n\n'
+        '@router.post("/items")\ndef add():\n    return {}\n'
+    )
+    repo = package_backend(
+        with_toolchain / "repo",
+        **{"backend/app/api/items.py": routes_file},
+        **frontend_files("frontend", **{"src/api.ts": api}),
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    said = capsys.readouterr().out
+    assert "add it too" not in said
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert 'export = "apiFetch"\nbase_path = "/api"\n' in text
+    assert 'export = "apiJson"\nbase_path = "/api"\n' in text
+    cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
+    routes = json.loads(capsys.readouterr().out)
+    assert routes["summary"]["matched_calls"] == 3
+    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend routes"]
+
+
+_UNEXPRESSED = (
+    "export function save(options: { url: string }) {\n  return request(options.url);\n}\n"
+    'export const s = () => save({ url: "/orders" });\n'
+    "export function json(path: string) {\n  return request(path);\n}\n"
+    'export const j = () => json("/orders");\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("main", "offered"), [(_API_BACKEND, True), (_BOTH_MAIN, False)], ids=["routes under it", "a proxy strips it"]
+)
+def test_beside_a_refusal_the_inner_fetch_is_not_asked_for_and_a_stripped_path_is_not_offered(
+    with_toolchain: Path, main: str, offered: bool
+) -> None:
+    api = _wrapper(_PATHED, _ENV + _TERNARY) + _ORDER_CALLS + _UNEXPRESSED
+    row = refused_clients(
+        committed_repo(with_toolchain / "repo", {**backend_files(main), **frontend_files(**{"src/api.ts": api})})
+    )
+    assert not [line for line in row.lines if "add it too" in line], row.lines
+    (block,) = row.blocks
+    if offered:
+        assert block.text == "Add request and json, which init proved:"
+        return
+    assert block.text == (
+        "request and json: without /api, 3 of 4 calls match a route, against 0 with it. init writes nothing, since "
+        "only a proxy that removes /api before the backend makes that right: where one does, add this to "
+        ".stack-intel/config.toml:"
+    )
+    assert block.block.count('base_path = ""') == 2
+
+
+_SERVED = _API_BACKEND + '\n\n@app.get("/health")\ndef health():\n    return {}\n'
+_RELATIVE = 'export const list = () => fetch("/api/orders");\n'
+
+
+def _service(name: str, address: str, called: str) -> str:
+    const = f"{name.upper()}_BASE"
+    return (
+        f"const {const} = {address};\n"
+        f"export function {name}(path: string, init?: RequestInit) {{\n  return fetch(`${{{const}}}${{path}}`, init);\n}}\n"
+        f'export const use_{name} = () => {name}("{called}");\n'
+    )
+
+
+def _served(where: Path, api: str) -> Row[tuple[ClientSpec, ...]]:
+    return clients(_request_repo(where, api, "", _SERVED))
+
+
+def _proposed(row: Row[tuple[ClientSpec, ...]]) -> list[str]:
+    return [spec.label for spec in row.finding.value] if isinstance(row.finding, Proven) else []
+
+
+_ML = ("ml", "/health")
+_APP = ("request", "/api/orders")
+_ENV_APP = 'process.env.API_URL ?? "http://localhost:8000"'
+_ENV_ML = 'process.env.ML_URL ?? "http://localhost:8001"'
+# The wrappers, whether a relative `fetch` stands beside them, the clients proposed, and those named as left out.
+SERVICES: dict[str, tuple[list[tuple[tuple[str, str], str]], bool, list[str], list[str]]] = {
+    "a written address beside relative calls": ([(_ML, '"http://localhost:11434"')], True, ["fetch"], []),
+    "a written payments address": ([(("pay", "/health"), '"http://localhost:9000"')], True, ["fetch"], []),
+    "two written ports": ([(_APP, '"http://localhost:8000"'), (_ML, '"http://localhost:8001"')], False, [], []),
+    "a fallback beside relative calls": ([(_ML, _ENV_ML)], True, ["fetch"], ["ml"]),
+    "a fallback beside a wrapper of the page's own": (
+        [(_APP, 'process.env.API_URL ?? ""'), (_ML, _ENV_ML)],
+        False,
+        ["request"],
+        ["ml"],
+    ),
+    "two fallback ports": ([(_APP, _ENV_APP), (_ML, _ENV_ML)], False, [], ["request", "ml"]),
+    "one port by two variables": (
+        [(_APP, _ENV_APP), (_ML, 'process.env.ML_URL || "http://127.0.0.1:8000"')],
+        False,
+        ["request", "ml"],
+        [],
+    ),
+    "a variable without a fallback": ([(_ML, "process.env.PAYMENTS_URL")], True, ["fetch", "ml"], []),
+    "no fallback beside a fallback port": (
+        [(_APP, "process.env.API_URL"), (_ML, _ENV_ML)],
+        False,
+        [],
+        ["request", "ml"],
+    ),
+    "two without a fallback": (
+        [(_APP, "process.env.API_URL"), (_ML, "process.env.ML_URL")],
+        False,
+        [],
+        ["request", "ml"],
+    ),
+    "a fallback port beside no fallback": (
+        [(_APP, _ENV_APP), (_ML, "process.env.ML_URL")],
+        False,
+        [],
+        ["request", "ml"],
+    ),
+    "no fallback beside the page's own": (
+        [(_APP, 'process.env.API_URL ?? ""'), (_ML, "process.env.ML_URL")],
+        False,
+        ["request"],
+        ["ml"],
+    ),
+    "two variables falling back to the page": (
+        [(_APP, 'process.env.API_URL ?? ""'), (_ML, 'process.env.ML_URL || ""')],
+        False,
+        ["request", "ml"],
+        [],
+    ),
+    "one variable with and without a fallback": (
+        [(_APP, _ENV_APP), (_ML, "process.env.API_URL")],
+        False,
+        ["request", "ml"],
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(("wrappers", "relative", "proposed", "left"), SERVICES.values(), ids=SERVICES)
+def test_a_wrapper_that_may_reach_another_service_is_left_out(
+    with_toolchain: Path,
+    wrappers: list[tuple[tuple[str, str], str]],
+    relative: bool,
+    proposed: list[str],
+    left: list[str],
+) -> None:
+    api = "".join(_service(name, address, called) for (name, called), address in wrappers)
+    row = _served(with_toolchain / "repo", api + (_RELATIVE if relative else ""))
+    assert _proposed(row) == proposed, (row.finding, row.lines)
+    named = [line.partition(" left out: ")[0] for line in row.lines if " left out: it sends to " in line]
+    assert named == left, row.lines
+
+
+def test_a_service_left_out_is_named_with_its_address_and_variable(with_toolchain: Path) -> None:
+    row = _served(with_toolchain / "repo", _service("ml", _ENV_ML, "/health") + _RELATIVE)
+    line = (
+        "ml left out: it sends to http://localhost:8001 where ML_URL is not set, and other calls that match routes "
+        "name no server, so it may be another service"
+    )
+    assert line in row.lines, row.lines
+    [note] = [note for note in note_texts(row) if "read from ML_URL" in note]
+    assert "which may name another service" in note
+    assert "route answers name the line" in note
+
+
+_ML_RAW = (
+    _service("mlRaw", _ENV_ML, "/health").partition("export const use_")[0]
+    + "export async function ml(path: string, init?: RequestInit) {\n"
+    "  const r = await mlRaw(path, init);\n  return r.json();\n}\n"
+    'export const g = () => ml("/health");\n'
+)
+
+
+def test_a_wrapper_under_one_left_out_is_not_written(with_toolchain: Path) -> None:
+    row = _served(with_toolchain / "repo", _ML_RAW + _RELATIVE)
+    assert _proposed(row) == ["fetch"], (row.finding, row.lines)
+    assert [line for line in row.lines if line.startswith("ml left out: ")], row.lines
+
+
+def test_beside_a_refusal_a_wrapper_under_one_left_out_is_not_offered(with_toolchain: Path) -> None:
+    api = _wrapper(_PATHED, _ENV + _TERNARY) + _ORDER_CALLS + _UNEXPRESSED + _ML_RAW
+    row = refused_clients(
+        committed_repo(with_toolchain / "repo", {**backend_files(_SERVED), **frontend_files(**{"src/api.ts": api})})
+    )
+    [block] = row.blocks
+    assert block.text == "Add request and json, which init proved:", row.lines
+    assert not [line for line in block.block if "mlRaw" in line], block.block
+
+
+def _pair(address: str, outer: str, path: str) -> str:
+    return (
+        f"const BASE = {address};\n"
+        "export function apiFetch(path: string, init?: RequestInit) {\n  return fetch(`${BASE}${path}`, init);\n}\n"
+        f"export async function {outer}(path: string, init?: RequestInit) {{\n"
+        "  const r = await apiFetch(path, init);\n  return r.json();\n}\n"
+        f'export const {outer}Use = () => {outer}("{path}");\n'
+    )
+
+
+@pytest.mark.parametrize("outer", ["mlJson", "apiJson"], ids=["its own outer name", "both names shared"])
+def test_an_inner_wrapper_named_as_a_kept_one_stays_left_out(with_toolchain: Path, outer: str) -> None:
+    files = {
+        "src/api.ts": _pair('process.env.API_URL ?? ""', "apiJson", "/api/orders") + _RELATIVE,
+        "src/ml.ts": _pair(_ENV_ML, outer, "/health"),
+    }
+    repo = committed_repo(with_toolchain / "repo", {**backend_files(_SERVED), **frontend_files(**files)})
+    row = clients(repo)
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [(spec.module, spec.label) for spec in row.finding.value] == [
+        (None, "fetch"),
+        ("web/src/api.ts", "apiFetch"),
+        ("web/src/api.ts", "apiJson"),
+    ], row.lines
+
+
+_ML_UNDER = (
+    "const ML = process.env.ML_URL;\n"
+    "export function ml(path: string) {\n  return fetch(`${ML}/api${path}`);\n}\n"
+    'export const up = () => ml("/orders");\n'
+)
+# The frontend, and the line and variable of the one note about a server address it gets.
+NOTED = {
+    "a path after the address": (_ML_UNDER, 3, "ML_URL"),
+    "a path after the address, beside relative calls": (_ML_UNDER + _RELATIVE, 3, "ML_URL"),
+    "a path after a variable that is empty by default": (
+        _ML_UNDER.replace("ML_URL;", 'ML_URL ?? "";'),
+        3,
+        "ML_URL",
+    ),
+    "under the wrapper written": (_pair("process.env.API_URL", "apiJson", "/api/orders"), 3, "API_URL"),
+}
+
+
+@pytest.mark.parametrize(("api", "line", "env"), NOTED.values(), ids=NOTED)
+def test_every_wrapper_written_behind_a_variable_is_noted(with_toolchain: Path, api: str, line: int, env: str) -> None:
+    row = _served(with_toolchain / "repo", api)
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [note for note in note_texts(row) if "server address" in note] == [
+        f"web/src/api.ts:{line} requests behind a server address read from {env}, which may name another service."
+    ]
+
+
+_THREE = (
+    f"const BASE = {_ENV_APP};\n"
+    "export function request(path: string) {\n  return fetch(`${BASE}${path}`);\n}\n"
+    + "".join(f'export const list{n} = () => request("/api/orders");\n' for n in range(2))
+)
+_MOST = {
+    "a stray relative fetch": _THREE + 'export const h = () => fetch("/health");\n',
+    "two fallback ports": _service("request", _ENV_APP, "/api/orders") + _service("ml", _ENV_ML, "/health"),
+    "two variables": (
+        _service("request", "process.env.API_URL", "/api/orders") + _service("ml", "process.env.ML_URL", "/health")
+    ),
+}
+
+
+@pytest.mark.parametrize("api", _MOST.values(), ids=_MOST)
+def test_no_client_is_written_without_the_wrapper_most_calls_go_through(with_toolchain: Path, api: str) -> None:
+    row = _served(with_toolchain / "repo", api)
+    assert isinstance(row.finding, LeftOut), (row.finding, row.lines)
+    assert row.finding.reason.startswith("most of the calls that match routes go through a client that may reach ")
+    assert [line for line in row.lines if line.startswith("request left out: it sends to ")], row.lines
+
+
+_CHAIN_USES = {
+    "an error that holds it": "const r = await send(path, init);\n  if (!r.ok) throw new ApiError(path);\n  return r;",
+    "kept in a list": "seen.push(path);\n  return send(path, init);",
+}
+_CHAIN_KEPT = {
+    "logged": "console.log(path);\n  return send(path, init);",
+    "awaited": "const r = await send(path, init);\n  return r.json();",
+}
+
+
+def _chained(body: str) -> str:
+    return (
+        _CHAIN_HEAD
+        + "class ApiError extends Error {\n  constructor(readonly url: string) {\n    super(url);\n  }\n}\n"
+        + "const seen: string[] = [];\n"
+        + f"export async function request(path: string, init?: RequestInit) {{\n  {body}\n}}\n"
+    )
+
+
+@pytest.mark.parametrize("body", _CHAIN_USES.values(), ids=_CHAIN_USES)
+def test_an_outer_wrapper_that_uses_the_url_beside_sending_it_is_refused(with_toolchain: Path, body: str) -> None:
+    row = clients(_request_repo(with_toolchain / "repo", _chained(body), _FULL_CALLS))
+    assert isinstance(row.finding, LeftOut), (row.finding, row.lines)
+    [found] = [line for line in row.lines if line.startswith("Found request in ")]
+    assert "which adds /api only where that is missing, and uses it in other ways" in found
+
+
+@pytest.mark.parametrize("body", _CHAIN_KEPT.values(), ids=_CHAIN_KEPT)
+def test_an_outer_wrapper_that_only_reads_the_url_beside_sending_it_keeps_the_path(
+    with_toolchain: Path, body: str
+) -> None:
+    row = clients(_request_repo(with_toolchain / "repo", _chained(body), _FULL_CALLS))
+    assert replace(APIFETCH_CLIENT, export="request", base_path="/api") in getattr(row.finding, "value", ()), row.lines
+
+
+_IMPORT_AXIOS = 'import axios from "axios";\n'
+_OWN_SEND = "function send(url: string) {\n  return fetch(url);\n}\n"
+_OVER = "export function request(path: string) {\n  return SEND(`${BASE}${path}`);\n}\n"
+# What an absolute URL is given to, and whether `request` is proposed over it.
+UNDER = {
+    "an instance with a base": (_IMPORT_AXIOS + 'const api = axios.create({ baseURL: "/api" });\n', "api.get", False),
+    "an instance without one": (_IMPORT_AXIOS + "const api = axios.create();\n", "api.get", True),
+    "a wrapper that adds nothing": (_OWN_SEND, "send", True),
+    "a wrapper that adds a path": (_OWN_SEND.replace("fetch(url)", "fetch(`/v1${url}`)"), "send", False),
+    "a wrapper with its own address": (_OWN_SEND.replace("fetch(url)", "fetch(`${BASE}${url}`)"), "send", False),
+}
+
+
+@pytest.mark.parametrize(("head", "send", "proposed"), UNDER.values(), ids=UNDER)
+def test_a_server_address_is_put_only_before_what_adds_nothing(
+    with_toolchain: Path, head: str, send: str, proposed: bool
+) -> None:
+    api = _ENV + head + _OVER.replace("SEND", send)
+    calls = 'export const list = () => request("/api/orders");\n'
+    row = clients(_request_repo(with_toolchain / "repo", api, calls))
+    assert ("request" in _proposed(row)) is proposed, (row.finding, row.lines)
+    if not proposed:
+        assert any("puts a server address before the URL it gives " in line for line in row.lines), row.lines
+
+
+_JARS = (
+    "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+    '@app.get("/orders")\ndef orders():\n    return []\n\n\n'
+    '@app.get("/jars")\ndef jars():\n    return []\n\n\n'
+    '@app.get("/v1/bees")\ndef bees():\n    return []\n'
+)
+_PROXIED = (
+    "export function request(path: string) {\n  return fetch(`/proxy${path}`);\n}\n"
+    'export const list = () => request("/orders");\n'
+    'export const jars = () => request("/jars");\n'
+)
+BESIDE_A_STRIPPED_PATH = {
+    "another base": (
+        'export function v1(path: string) {\n  return fetch(`/v1${path}`);\n}\nexport const b = () => v1("/bees");\n',
+        {"request": "", "v1": "/v1"},
+    ),
+    "a plain fetch": ('export const b = () => fetch("/v1/bees");\n', {"request": "", "fetch": None}),
+}
+
+
+@pytest.mark.parametrize(("other", "offered"), BESIDE_A_STRIPPED_PATH.values(), ids=BESIDE_A_STRIPPED_PATH)
+def test_the_offered_list_keeps_the_clients_beside_a_stripped_path(
+    with_toolchain: Path, other: str, offered: dict[str, str | None]
+) -> None:
+    repo = _request_repo(with_toolchain / "repo", _PROXIED, other, _JARS)
+    row = clients(repo)
+    assert isinstance(row.finding, LeftOut), row.finding
+    (block,) = row.blocks
+    entries = tomllib.loads("\n".join(block.block))["frontend"]["clients"]
+    assert {entry.get("export", entry.get("name")): entry.get("base_path") for entry in entries} == offered
+
+
+def test_no_list_is_offered_where_a_call_would_lose_its_route(with_toolchain: Path) -> None:
+    api = _PROXIED.replace("`/proxy${path}`", 'path.startsWith("/proxy") ? path : `/proxy${path}`')
+    row = clients(
+        _request_repo(with_toolchain / "repo", api, 'export const p = () => request("/proxy/jars");\n', _JARS)
+    )
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert not row.blocks
+    assert [line for line in row.lines if "init would still write no client" in line], row.lines
+
+
+def _get(path: str) -> str:
+    name = path.strip("/").replace("/", "_")
+    return f'\n\n@app.get("{path}")\ndef {name}():\n    return {{}}\n'
+
+
+def test_the_offered_list_says_which_client_it_leaves_out(with_toolchain: Path) -> None:
+    api = _service("request", 'process.env.API_URL ?? ""', "/orders").replace("${path}", "/proxy${path}") + _service(
+        "v2", "process.env.V2_URL", "/v1/bees"
+    ).replace("${path}", "/v2${path}")
+    row = clients(_request_repo(with_toolchain / "repo", api, "", _JARS.replace('"/v1/bees"', '"/v2/v1/bees"')))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert row.blocks
+    assert [line for line in row.lines if line.startswith("v2 left out")], row.lines
+
+
+def test_two_paths_that_only_speak_against_each_other_in_turn_end(with_toolchain: Path) -> None:
+    api = (
+        _service("ra", "process.env.API_URL", "/orders").replace("${path}", "/proxy${path}")
+        + _service("rb", 'process.env.API_URL ?? "http://localhost:8000"', "/jars").replace("${path}", "/gate${path}")
+        + _service("rc", '""', "/health").replace("${path}", "/proxy${path}")
+    )
+    row = clients(_request_repo(with_toolchain / "repo", api, "", _JARS + _get("/proxy/health")))
+    assert isinstance(row.finding, LeftOut), row.finding
+
+
+def test_beside_a_refusal_a_call_to_nothing_does_not_withhold_the_entry(with_toolchain: Path) -> None:
+    calls = 'export const n = () => request("/nowhere");\n' + _UNEXPRESSED.replace("request(", "fetch(")
+    row = refused_clients(_request_repo(with_toolchain / "repo", _PROXIED, calls, _JARS))
+    assert [block for block in row.blocks if 'base_path = ""' in block.block], row.blocks

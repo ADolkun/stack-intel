@@ -22,7 +22,7 @@ components/site-menu.tsx:61 POST /api/auth/logout (fetch)
 [proposed wrappers: 0]
 
 [docs findings: 2]
-.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read
 .mcp.json:2 agent invalid servers Claude Code and Copilot CLI load no server from this file: its servers are under VS Code's 'servers' key (rename it to 'mcpServers')
 
 [docs diagnostics: 0]

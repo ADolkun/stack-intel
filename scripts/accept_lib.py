@@ -47,6 +47,10 @@ class Broken(Exception):
     """The case could not be run, which says nothing about the fault."""
 
 
+class Killed(Broken):
+    """A command ran into its limit."""
+
+
 @dataclass(frozen=True)
 class Done:
     code: int
@@ -162,7 +166,8 @@ class Repo:
     def cli(self, *args: str, limit: float = 600, cache: Path | None = None) -> Done:
         done = run([str(self.side.command), *args], self.root, self.side.env(cache), limit=limit)
         if done.code not in (0, 1):
-            raise Broken(f"stack-intel {' '.join(args)} exited {done.code}: {(done.err or done.out)[-600:]}")
+            failure = Killed if done.code == 124 else Broken
+            raise failure(f"stack-intel {' '.join(args)} exited {done.code}: {(done.err or done.out)[-600:]}")
         return done
 
     def line(self, path: str, holds: str) -> int:
@@ -220,6 +225,9 @@ class Session:
                 if time.monotonic() > until:
                     raise Broken("SessionStart never recorded the session")
                 time.sleep(0.05)
+        if done.code == 2:
+            # Exit 2 hands the model stderr, not stdout.
+            return json.dumps({"decision": "block", "reason": done.err}) + "\n" + done.out
         return done.out + (done.err if done.code == 124 else "")
 
     def start(self) -> None:

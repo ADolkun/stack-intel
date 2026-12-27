@@ -6423,8 +6423,8 @@ export const client = {
 export function apiPost(url: string, body: unknown) {
   return fetch(url, { method: "POST", body: JSON.stringify(body) });
 }
-export function envFetch(path: string) {
-  return fetch(`${import.meta.env.VITE_API}${path}`);
+export function hostFetch(path: string) {
+  return fetch(`${window.API}${path}`);
 }
 export function request(opts: { url: string }) {
   return fetch(opts.url);
@@ -6544,7 +6544,16 @@ def test_a_chain_proposes_the_outermost_wrapper_that_still_takes_a_url(
         propose_tree({"lib/chain.ts": CHAIN.replace("async function apiRequest", "export async function apiRequest")})
     )
     assert wrappers["apiJson"] == route_map.Wrapper(
-        "frontend/lib/chain.ts", "apiJson", 0, 1, "GET", "", ("apiRequest", "fetch"), 4, 2
+        "frontend/lib/chain.ts",
+        "apiJson",
+        0,
+        1,
+        "GET",
+        "",
+        ("apiRequest", "fetch"),
+        4,
+        2,
+        inners=(("frontend/lib/chain.ts", "apiRequest", None),),
     )
     assert wrappers["apiRequest"].endpoint_calls == 0
 
@@ -6646,10 +6655,7 @@ def test_wrappers_no_config_expresses_are_refused_with_their_call(
                 "as the init object"
             ),
         ),
-        "envFetch": (
-            13,
-            "passes `${import.meta.env.VITE_API}${path}` to fetch, a URL that starts with a value init cannot read",
-        ),
+        "hostFetch": (13, "passes `${window.API}${path}` to fetch, a URL that starts with a value init cannot read"),
         "request": (16, "takes its URL inside an object (`opts.url`), which a call client does not express"),
         "moved": (20, "assigns to its parameter `url` before passing it on"),
         "an unnamed function": (
@@ -7577,7 +7583,15 @@ _PREFIXED_ALWAYS = {
     ),
     "another-string": ("", 'return fetch(location.pathname.startsWith("/api") ? path : `/api${path}`, init);'),
     "another-prefix": ("", 'return fetch(path.startsWith("/apis") ? path : `/api${path}`, init);'),
-    "a-slash-after-the-prefix": ("", 'return fetch(path.startsWith("/api/") ? path : `/api${path}`, init);'),
+    "two-slashes-after-the-prefix": ("", 'return fetch(path.startsWith("/api//") ? path : `/api${path}`, init);'),
+    "less-than-the-prefix": ("", 'return fetch(path.startsWith("/ap") ? path : `/api${path}`, init);'),
+    "both-tests": (
+        "",
+        (
+            'if (init?.signal) return fetch(path.startsWith("/api") ? path : `/api${path}`, init);\n'
+            '  return fetch(path.startsWith("/api/") ? path : `/api${path}`, init);'
+        ),
+    ),
     "another-test": ("", 'return fetch(path.includes("/api") ? path : `/api${path}`, init);'),
     "from-a-position": ("", 'return fetch(path.startsWith("/api", 1) ? path : `/api${path}`, init);'),
     "branches-swapped": ("", 'return fetch(path.startsWith("/api") ? `/api${path}` : path, init);'),
@@ -7678,6 +7692,59 @@ def test_a_base_path_added_only_where_missing_is_listed_once(
     assert [render(u) for c in scan.calls if c["file"] == "frontend/lib/use.ts" for u in c["urls"]] == listed
 
 
+# A wrapper that tests TEST before it adds `/api`: what stands before it, its body and the body of one over it.
+_TESTED_FORMS = {
+    "ternary": ("", 'return fetch(path.startsWith("TEST") ? path : `/api${path}`, init);'),
+    "negated": ("", 'return fetch(!path.startsWith("TEST") ? `/api${path}` : path, init);'),
+    "constant-test": (
+        'const BENEATH = "TEST";\n',
+        "return fetch(path.startsWith(BENEATH) ? path : `/api${path}`, init);",
+    ),
+    "helper-behind-a-base": (
+        (
+            'const base = process.env.BASE ?? "";\n'
+            'const apiPath = (p: string) => (p.startsWith("TEST") ? p : "/api" + p);\n'
+        ),
+        "return fetch(`${base}${apiPath(path)}`, init);",
+    ),
+    "two-returns": (
+        'function apiPath(p: string) { if (p.startsWith("TEST")) return p; return `/api${p}`; }\n',
+        "return fetch(apiPath(path), init);",
+    ),
+    "a-client-over": (
+        'function send(u: string, i?: RequestInit) { return fetch(u.startsWith("TEST") ? u : `/api${u}`, i); }\n',
+        "return send(path, init);",
+    ),
+}
+# Each URL a caller passes, and what each test makes of it: `${id}` after `/api` leaves a test of `/api/` open.
+_TESTED_CALLERS = {
+    "/api": (["/api"], ["/api/api"]),
+    "/api?x=1": (["/api?x=1"], ["/api/api?x=1"]),
+    "/apiary": (["/apiary"], ["/api/apiary"]),
+    "/api/": (["/api/"], ["/api/"]),
+    "/api/report": (["/api/report"], ["/api/report"]),
+    "/items": (["/api/items"], ["/api/items"]),
+    "/${id}": (["/api/{param:id}"], ["/api/{param:id}"]),
+    "/api${id}": (["/api{unknown:id}"], ["/api{unknown:id}", "/api/api{unknown:id}"]),
+}
+
+
+@pytest.mark.parametrize(("prelude", "body"), _TESTED_FORMS.values(), ids=_TESTED_FORMS)
+@pytest.mark.parametrize(("test", "of"), [("/api", 0), ("/api/", 1)], ids=["the-base-path", "a-slash-after"])
+def test_the_wrappers_own_test_decides_which_callers_are_prefixed(
+    scan_tree: Callable[..., Scan], prelude: str, body: str, test: str, of: int
+) -> None:
+    api = f"{prelude}export function apiFetch(path: string, init?: RequestInit) {{\n  {body}\n}}\n"
+    use = 'import { apiFetch } from "./api";\n' + "".join(
+        f"export const c{i} = (id: string) => apiFetch(`{url}`);\n" for i, url in enumerate(_TESTED_CALLERS)
+    )
+    frontend = replace(FRONTEND, clients=(FETCH_SPEC, _prefix_client("apiFetch")))
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api.replace("TEST", test), "lib/use.ts": use}
+    scan = scan_tree(tree, frontend)
+    listed = {c["line"]: sorted(map(render, c["urls"])) for c in scan.calls if c["file"] == "frontend/lib/use.ts"}
+    assert listed == {line: sorted(urls[of]) for line, urls in enumerate(_TESTED_CALLERS.values(), start=2)}
+
+
 @pytest.mark.parametrize(
     ("under", "listed"),
     [
@@ -7708,11 +7775,13 @@ def test_a_client_over_one_that_adds_the_base_path_where_missing_lists_it_once(
     ],
     ids=["as-given", "behind-a-base"],
 )
+@pytest.mark.parametrize("test", ["/api", "/api/"], ids=["the-base-path", "a-slash-after"])
 def test_a_method_clients_own_request_adds_no_row_without_its_base_path(
-    scan_tree: Callable[..., Scan], member: str, body: str, reported: tuple[list[int], list[int]]
+    scan_tree: Callable[..., Scan], member: str, body: str, reported: tuple[list[int], list[int]], test: str
 ) -> None:
+    helper = _API_PATH.replace('startsWith("/api")', f'startsWith("{test}")')
     api = (
-        f"{_API_PATH}export class Api {{\n"
+        f"{helper}export class Api {{\n"
         f'  a() {{ return this.{member}("/items"); }}\n'
         f'  b() {{ return this.{member}("/api/items"); }}\n'
         f"  {member}(path: string) {{ {body} }}\n"
@@ -8393,7 +8462,16 @@ def test_a_wrapper_over_an_injected_fetch_is_proposed(propose_tree: Callable[...
     assert scan.refused_wrappers == ()
     wrappers = _wrappers(scan)
     assert wrappers["apiJson"] == route_map.Wrapper(
-        "frontend/lib/api.ts", "apiJson", 0, 1, "GET", "", ("apiRequest", "fetch"), 6, 2
+        "frontend/lib/api.ts",
+        "apiJson",
+        0,
+        1,
+        "GET",
+        "",
+        ("apiRequest", "fetch"),
+        6,
+        2,
+        inners=(("frontend/lib/api.ts", "apiRequest", None),),
     )
     assert wrappers["apiRequest"].endpoint_calls == 0
 

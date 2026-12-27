@@ -393,6 +393,15 @@ def _evaluated_names(text: str) -> set[str]:
     }
 
 
+# (module, line, column, end line, end column)
+_CallSite = tuple[str, int, int, int | None, int | None]
+
+
+def _call_site(module: str, call: ast.Call) -> _CallSite:
+    """A call's place, which a tree parsed again keeps, unlike its ``id``."""
+    return (module, call.lineno, call.col_offset, call.end_lineno, call.end_col_offset)
+
+
 @dataclass
 class _NameUses:
     """Every way a module-level function object can be reached in the package,
@@ -401,10 +410,10 @@ class _NameUses:
     object used as a value, and lookups that read names dynamically.
     """
 
-    # name -> (file:line, id(call) when the use is that call's callee, else None),
+    # name -> (file:line, the call's place when the use is that call's callee, else None),
     # for a name read, an attribute of that name, or a string whose last
     # dotted or ``module:name`` part is the name.
-    names: dict[str, list[tuple[str, int | None]]]
+    names: dict[str, list[tuple[str, _CallSite | None]]]
     route_decorators: set[int]
     # A use that may reach any module's names (getattr with a computed name,
     # sys.modules, import_module(name), inspect.getmembers(...), ...).
@@ -430,12 +439,13 @@ class _NameUses:
         return out
 
     def _scan_module(self, sources: PySources, module: str, mod: PyModule) -> None:
-        aliases = self._aliases(sources, module, mod.tree)
-        callees: dict[int, int] = {}
+        tree = router_facts.borrow_tree(mod)
+        aliases = self._aliases(sources, module, tree)
+        callees: dict[int, _CallSite] = {}
         bases: set[int] = set()
-        for node in ast.walk(mod.tree):
+        for node in ast.walk(tree):
             if isinstance(node, ast.Call):
-                callees[id(node.func)] = id(node)
+                callees[id(node.func)] = _call_site(module, node)
             elif isinstance(node, ast.Attribute):
                 bases.add(id(node.value))
 
@@ -447,7 +457,7 @@ class _NameUses:
                 return f"{base}.{expr.attr}" if base is not None else None
             return None
 
-        for node in ast.walk(mod.tree):
+        for node in ast.walk(tree):
             where = f"{mod.rel}:{getattr(node, 'lineno', '?')}"
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 self.names.setdefault(node.id, []).append((where, callees.get(id(node))))
@@ -541,13 +551,13 @@ class _Builder:
         self._ids: set[str] = set()
         self._sites: dict[tuple[str, str], dict[_FrameKey, _Frame]] = {}
         self._frames: dict[_FrameKey, _Frame] = {}
-        self._calls_run: dict[int, set[tuple[str, str]]] = {}
+        self._calls_run: dict[_CallSite, set[tuple[str, str]]] = {}
         self._refused_sites: dict[_FrameKey, str] = {}
         # Functions called through a call the analysis does not follow (too deep,
         # past the budget, recursive): when their code runs is unknown.
         self._refused_targets: set[tuple[str, str]] = set()
-        # id() of the calls refused, which their own limitation reports.
-        self._refused_calls: set[int] = set()
+        # The calls refused, which their own limitation reports.
+        self._refused_calls: set[_CallSite] = set()
         self._unplaced_functions: set[tuple[str, str]] | None = None
         # Why a function may run at import other than through a call the
         # analysis follows (None: it cannot), by (module, qualname).
@@ -1023,7 +1033,7 @@ class _Builder:
         for module, mod in self.sources.modules.items() if tests else ():
             if not any(word in mod.text for word in words):
                 continue
-            for node in ast.walk(mod.tree):
+            for node in ast.walk(router_facts.borrow_tree(mod)):
                 if isinstance(node, ast.Import):
                     found.update(alias.name for alias in node.names)
                 elif isinstance(node, ast.ImportFrom):
@@ -1265,8 +1275,8 @@ class _Builder:
         kinds = self.ev.resolve_expr(Located(ctor.module, ctor.node.func, ctor.at))
         return len(kinds) == 1 and isinstance(kinds[0], External) and kinds[0].dotted in _FASTAPI_CTORS
 
-    def _resolved_calls(self) -> Mapping[int, AbstractSet[tuple[str, str]]]:
-        """id(call) -> the functions the analysis runs from that call."""
+    def _resolved_calls(self) -> Mapping[_CallSite, AbstractSet[tuple[str, str]]]:
+        """A call's place -> the functions the analysis runs from that call."""
         return self._calls_run
 
     def _uses(self) -> _NameUses:
@@ -1548,6 +1558,7 @@ class _Builder:
         or why the analysis does not run it (reported as a limitation).
         """
         call = loc.node
+        assert isinstance(call, ast.Call)
         parent = frame if frame is not None and owner == frame.qualname else None
         key = (id(call), *(parent.key if parent else ()))
         found = self._frames.get(key)
@@ -1560,7 +1571,7 @@ class _Builder:
         if refusal is not None:
             self._refused_sites[key] = refusal[1]
             self._refused_targets.add((target.module, target.qualname))
-            self._refused_calls.add(id(call))
+            self._refused_calls.add(_call_site(loc.module, call))
             self._unplaced_functions = None
             self._escapes = {}
             self._refuse(*refusal, target, loc, owner)
@@ -1568,7 +1579,7 @@ class _Builder:
         state = self._site_state(call, owner, parent)
         site = _Frame(target.module, target.qualname, loc, parent, state, key)
         self._frames[key] = site
-        self._calls_run.setdefault(id(call), set()).add((target.module, target.qualname))
+        self._calls_run.setdefault(_call_site(loc.module, call), set()).add((target.module, target.qualname))
         self._unplaced_functions = None
         self._escapes = {}
         self._sites.setdefault((target.module, target.qualname), {})[key] = site
@@ -2015,8 +2026,12 @@ class _Builder:
         out = []
         # An override made outside a class body can reach any StaticFiles instance or class, so none is proven.
         static_mounts = self.static_mounts
-        if static_mounts and any(_sets_dispatch_attribute(mod.tree) for mod in self.sources.modules.values()):
-            static_mounts = set()
+        if static_mounts:
+            # An override spells the name it binds, so only those modules' trees are read.
+            spelling = {file.name for name in _STATIC_FILES_DISPATCH for file in self.sources.word_spellers(name)}
+            modules = self.sources.modules
+            if any(_sets_dispatch_attribute(router_facts.borrow_tree(modules[name])) for name in spelling):
+                static_mounts = set()
         for found in self.problems:
             problem = found
             prefixes = self.include_prefixes.get((problem.kind, problem.file, problem.line, problem.message))
