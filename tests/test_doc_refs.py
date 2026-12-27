@@ -5329,6 +5329,7 @@ def test_a_removed_member_of_a_python_class_fails_beside_a_file_of_its_name(tmp_
 
 _PATTERN_DETAIL = "it reads as a pattern, and the repository never had it"
 _NAMED_LIKE_PATTERNS = [
+    "docs/prd/prd-[feature-name].md",
     "docs/prd/prd-[slug].md",
     "backend/[name]_service.py",
     "tools/xxx.py",

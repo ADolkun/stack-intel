@@ -1226,10 +1226,11 @@ class PathResolver:
         """``token``'s path is written as a pattern for the reader: nothing here has the name of its pattern part,
         and history, which must be readable, deleted no file the path may stand for.
         """
-        written = self._written(draft, token)
-        patterns = {part for path in written for part in path.split("/") if is_written_pattern(part)}
-        repo = self.ctx.repo
-        if not patterns or any(posixpath.basename(p) in patterns for paths in (repo.files, repo.dirs) for p in paths):
+        parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
+        # Not ``_written``: it drops ``[feature-name]``, which reads as a character class too.
+        written = posixpath.normpath(parsed.path if parsed is not None else token)
+        patterns = {part for part in written.split("/") if is_written_pattern(part)}
+        if not patterns or any(part in self.ctx.by_basename for part in patterns):
             return False
         history = self.history()
         return (
@@ -1237,7 +1238,7 @@ class PathResolver:
             and not self._removed_here(draft, token)
             and not any(
                 history.ended(variant)
-                for path in (*written, *draft.tried)
+                for path in (written, *draft.tried)
                 for variant in path_variants(path, self.ctx.extensions)
             )
         )
