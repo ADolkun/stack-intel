@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, hermetic_git, write
 
-from stack_intel import code_paths
+from stack_intel import cli, code_paths, server, setup
 
 pytestmark = pytest.mark.os_dependent
 
@@ -46,13 +46,13 @@ def _repository(folder: Path) -> Path:
     return root
 
 
-def _command(root: str) -> list[str]:
-    return [sys.executable, "-P", "-m", "stack_intel.cli", *IMPACT, "--repo-root", root]
+def _command(root: str | None, asked: Sequence[str] = IMPACT) -> list[str]:
+    return [sys.executable, "-P", "-m", "stack_intel.cli", *asked, *(["--repo-root", root] if root else [])]
 
 
-def _outside(folder: Path, env: dict[str, str] | None = None) -> Answer:
+def _outside(folder: Path, env: dict[str, str] | None = None, asked: Sequence[str] = IMPACT) -> Answer:
     done = subprocess.run(
-        _command(str(folder)),
+        _command(str(folder), asked),
         cwd=folder,
         env={**os.environ, **(env or {})},
         capture_output=True,
@@ -62,11 +62,13 @@ def _outside(folder: Path, env: dict[str, str] | None = None) -> Answer:
     return done.returncode, done.stdout
 
 
-def _in_hook(hooks: Path, cwd: Path, commit: Sequence[str], folder: str, root: str) -> tuple[Answer, str]:
+def _in_hook(
+    hooks: Path, cwd: Path, commit: Sequence[str], folder: str, root: str | None, asked: Sequence[str] = IMPACT
+) -> tuple[Answer, str]:
     """What the pre-commit hook of ``git <commit>`` answers after ``cd <folder>``, and its standard error."""
     out = hooks.parent / "answer"
     out.mkdir(exist_ok=True)
-    lines = shlex.join(_command(root))
+    lines = shlex.join(_command(root, asked))
     write(
         hooks / "pre-commit",
         f"#!/bin/sh\ncd {shlex.quote(folder)} || exit 9\n{lines} >{out}/o 2>{out}/e\necho $? >{out}/c\nexit 1\n",
@@ -203,10 +205,44 @@ def test_a_hook_that_left_a_relative_work_tree_without_a_trace_says_it_cannot_te
     (tmp_path / "elsewhere").mkdir()
     commit = (f"--git-dir={git_dir.format(top=top)}", "--work-tree=.", "commit", "-q", "-m", "m")
 
-    inside, error = _in_hook(top / ".store" / "hooks", top, commit, folder, ".")
+    for root in (str(top), None):
+        inside, error = _in_hook(top / ".store" / "hooks", top, commit, folder, root)
 
-    assert inside == (2, ""), error
-    assert "could not tell which repository this git hook is for" in error, error
+        assert inside == (2, ""), error
+        assert "could not tell which repository this git hook is for" in error, error
+
+
+@pytest.mark.parametrize(
+    ("asked", "config"),
+    [(IMPACT, False), (("route-check",), True)],
+    ids=["impact-without-a-config", "route-check-off"],
+)
+def test_a_command_that_reads_no_repository_answers_where_none_can_be_told(
+    tmp_path: Path, asked: tuple[str, ...], config: bool
+) -> None:
+    top, env = _store(tmp_path)
+    if not config:
+        (top / ".stack-intel" / "config.toml").unlink()
+    at = (f"--git-dir={top / '.store'}", "--work-tree=.")
+    outside = _outside(top, env, asked)
+
+    inside, error = _in_hook(top / ".store" / "hooks", top, (*at, "commit", "-q", "-m", "m"), "tools", str(top), asked)
+
+    assert outside[0] == 0, outside
+    assert inside == outside, error
+
+
+@pytest.mark.parametrize("command", [["setup"], ["mcp"], ["config-check"]], ids=["setup", "mcp", "config-check"])
+def test_a_command_no_git_hook_reads_with_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    write(tmp_path / ".stack-intel" / "config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    for module in (setup, server):
+        monkeypatch.setattr(module, "run", lambda _args, _context: 0)
+    monkeypatch.setenv("GIT_DIR", ".store")
+    monkeypatch.chdir(tmp_path)
+
+    assert cli.main([*command, "--repo-root", str(tmp_path)] if command != ["setup"] else command) == 0
 
 
 @pytest.mark.parametrize("mode", ["plain", "all"])

@@ -319,18 +319,11 @@ def _no_default_config(repo_root: Path, config_path: Path | None) -> bool:
 
 
 def _run(args: argparse.Namespace) -> int:
-    try:
-        with hook_git_variables((getattr(args, "repo_root", None) or Path()).expanduser()):
-            return _dispatch(args)
-    except HookRepositoryUnknown as exc:
-        if args.command in ("config-check", "hook", "mcp"):
-            # No git hook asks these, and exit 2 blocks an agent's own hook.
-            return _dispatch(args)
-        print(f"stack-intel: {args.command}: {exc}", file=sys.stderr)
-        return 2
+    with hook_git_variables((getattr(args, "repo_root", None) or Path()).expanduser()) as unknown:
+        return _dispatch(args, unknown)
 
 
-def _dispatch(args: argparse.Namespace) -> int:
+def _dispatch(args: argparse.Namespace, unknown: HookRepositoryUnknown | None) -> int:
     handler = None if args.command == "config-check" else importlib.import_module(f"stack_intel.{args.handler}")
     if handler is not None and not getattr(handler, "NEEDS_CONFIG", True):
         return handler.run(args, None)
@@ -348,7 +341,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             return handler.run_pushed(args, repo_root)
         config = load_config(repo_root, args.config)
     except UsageError as exc:
-        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
+        # Without the hook's variables there may be no repository to resolve a root from.
+        print(printable(f"stack-intel: {unknown or exc}"), file=sys.stderr)
         return 2
     except ConfigError as exc:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)
@@ -356,6 +350,11 @@ def _dispatch(args: argparse.Namespace) -> int:
     context = Context(repo_root, config)
     if handler is None:
         return _config_check(context)
+    # Refused only here: what answered above reads no repository. An agent starts ``mcp``, not a git hook.
+    reads = getattr(handler, "reads_repository", None)
+    if unknown is not None and args.command != "mcp" and (reads is None or reads(config)):
+        print(f"stack-intel: {args.command}: {unknown}", file=sys.stderr)
+        return 2
     return handler.run(args, context)
 
 

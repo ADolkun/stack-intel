@@ -125,24 +125,31 @@ class HookRepositoryUnknown(Exception):
 
 
 @contextmanager
-def hook_git_variables(directory: Path) -> Generator[None]:
+def hook_git_variables(directory: Path) -> Generator[HookRepositoryUnknown | None]:
     """While the block runs, what a git hook exports holds for a git command started in ``directory``.
 
     A hook of a linked worktree gets ``GIT_DIR`` with no ``GIT_WORK_TREE``, and a git command started below the
     top of the work tree then takes its own folder for the top: ``GIT_DIR`` is taken out where git finds the
     same repository without it. Under ``git --work-tree`` both are given and may be relative to the hook's folder.
     And what a superproject's hook exports, its index included, is taken out for a ``directory`` in a submodule.
+
+    Yields why no repository can be told from the variables, where none can: the block then runs without them.
     """
     names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
     exported = {name: os.environ[name] for name in names if name in os.environ}
+    unknown = None
     try:
         if exported:
             for name in exported:
                 del os.environ[name]
-            placed = _placed(exported, directory.resolve())
-            os.environ.update(placed)
-            _leave_out_hook_variables(directory, placed)
-        yield
+            try:
+                placed = _placed(exported, directory.resolve())
+            except HookRepositoryUnknown as exc:
+                unknown = exc
+            else:
+                os.environ.update(placed)
+                _leave_out_hook_variables(directory, placed)
+        yield unknown
     finally:
         os.environ.update(exported)
 
