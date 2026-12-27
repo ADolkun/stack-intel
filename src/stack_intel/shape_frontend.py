@@ -1304,23 +1304,47 @@ def _other_servers(
     return said | {spec: gone[wrapper.via[-1]] for spec, wrapper in wrappers.items() if wrapper.via[-1] in gone}
 
 
+def _unread_clients(
+    found: Sequence[_Client], unwritten: Iterable[ClientSpec], refused: Iterable[route_map.RefusedWrapper]
+) -> tuple[UnreadClient, ...]:
+    """The ``[[frontend.unread]]`` entries for what no client entry reads. ``found``: every client, with ``fetch``
+    placed. ``unwritten``: those of them not written. ``refused``: the functions no entry names.
+    """
+    where = {client.spec: client for client in found if client.spec is not None}
+    # A `fetch` with no call read and handed to nothing is another function of the name, or none.
+    places = {spec: client.where or client.handed for spec, client in where.items()}
+    return tuple(
+        dict.fromkeys(
+            (
+                *(UnreadClient(c.what, _file(c.where)) for c in found if c.spec is None and not c.outside and c.where),
+                *(UnreadClient(where[spec].what, _file(places[spec])) for spec in unwritten if places[spec]),
+                *(UnreadClient(r.name, r.file) for r in refused),
+            )
+        )
+    )
+
+
 def _stripped_offer(
-    clients: Sequence[tuple[str, str, _Tally, _Tally]], entries: Sequence[ClientSpec], *, beside_written: bool
+    clients: Sequence[tuple[str, str, _Tally, _Tally]],
+    entries: Sequence[ClientSpec],
+    unread: Sequence[UnreadClient],
+    *,
+    beside_written: bool,
 ) -> Item:
     """``entries`` to paste where a proxy removes a path before the backend. ``clients``: each that adds it, by name,
     with that ``base_path`` and its calls read with and without it. The calls alone do not show a proxy, so ``init``
-    does not write them.
+    does not write them. ``unread``: to paste with them where the config does not hold it.
     """
     bases = _names(sorted({base for _name, base, _given, _bare in clients}))
     calls = sum(bare.calls for *_, bare in clients)
     with_base = sum(given.exact for _name, _base, given, _bare in clients)
     without = sum(bare.exact for *_, bare in clients)
-    unread = " and take the same clients out of [[frontend.unread]]" if beside_written else ""
+    remove = " and take the same clients out of [[frontend.unread]]" if beside_written else ""
     return Item(
         f"{_names(name for name, *_ in clients)}: without {bases}, {without} of {calls} calls match a route, against "
         f"{with_base} with it. init does not write this, since only a proxy that removes {bases} before the backend "
-        f"makes that right: where one does, add this to {CONFIG_REL}{unread}:",
-        block=tuple(config_text.render_clients(entries).splitlines()),
+        f"makes that right: where one does, add this to {CONFIG_REL}{remove}:",
+        block=tuple(config_text.render_clients(entries, unread).splitlines()),
     )
 
 
@@ -1337,7 +1361,9 @@ def _refusal_reason(refused: Sequence[route_map.RefusedWrapper]) -> str:
     return "a function passes its parameter to a client in a way no client config expresses"
 
 
-def _refusal_blocks(refused: Sequence[route_map.RefusedWrapper]) -> tuple[Item, ...]:
+def _refusal_blocks(
+    refused: Sequence[route_map.RefusedWrapper], unread: Sequence[UnreadClient] = ()
+) -> tuple[Item, ...]:
     """The TOML of each refused method that only lacks its ``base_path``, for a person to fill in."""
     entries = [r for r in refused if r.entry is not None]
     if not entries:
@@ -1356,6 +1382,8 @@ def _refusal_blocks(refused: Sequence[route_map.RefusedWrapper]) -> tuple[Item, 
         )
         toml += [*([""] if toml else []), *config_text.render_clients([spec]).splitlines()]
         toml.append(f"base_path = <the prefix {r.entry.field} holds>")
+    if unread:
+        toml += ["", *config_text.render_clients([], unread).splitlines()]
     by_hand = ", ".join(dict.fromkeys(r.name for r in refused if r.hand and r.entry is None))
     see = f"See {docs_url('configuration.md#frontendclients')}"
     after = f"Add {by_hand} by hand beside it. {see}" if by_hand else see
@@ -1478,9 +1506,8 @@ class _Proposal:
     def by_hand(self) -> list[route_map.RefusedWrapper]:
         return [refused for refused in self.refused if not refused.replaced]
 
-    @property
-    def blocks(self) -> tuple[Item, ...]:
-        return () if self.replaced else _refusal_blocks(self.by_hand)
+    def blocks(self, unread: Sequence[UnreadClient] = ()) -> tuple[Item, ...]:
+        return () if self.replaced else _refusal_blocks(self.by_hand, unread)
 
 
 def _propose(
@@ -1585,9 +1612,11 @@ def _judge(
     toolchain: ts_bridge.Toolchain,
     clients: Sequence[_Client],
     proposal: _Proposal,
+    callers: dict[ClientSpec, list[str]],
 ) -> _Judged | str:
     """Each of ``clients`` judged by the calls the route analysis reads with all of them configured, or why it
-    did not read them.
+    did not read them. ``callers``, added to: the wrappers over each client that counted no call of its own, whose
+    requests count as its calls once they are refused.
     """
     specs = [client.spec for client in clients if client.spec is not None]
     scan = _scan(survey, frontend, specs, toolchain)
@@ -1634,12 +1663,13 @@ def _judge(
                 f"against {tally.exact} with it, which is right only where a proxy removes {spec.base_path}"
             )
         elif why := _refusal(spec, tally):
-            judged.refused[spec] = f"{what}: {why}"
+            over = callers.get(spec)
+            judged.refused[spec] = f"{what}: called through {_names(over)}" if over else f"{what}: {why}"
         elif not tally.calls and label in {client for client, _file, _line in scan.unresolved_reads}:
             judged.dropped.append(f"{what}: the route analysis cannot read its calls, so init does not propose it")
         elif not tally.calls:
             # A wrapper's own request is not counted, so a client may have calls only inside wrappers.
-            over = [
+            over = callers[spec] = [
                 name
                 for other, name in zip(specs, labels, strict=True)
                 if (outer := wrappers.get(other)) and outer.via[-1] == proposing.get(spec)
@@ -1699,8 +1729,9 @@ def _settled(
     """
     left: dict[ClientSpec, str] = {}
     as_given: dict[ClientSpec, tuple[str, _Tally, _Tally]] = {}
+    callers: dict[ClientSpec, list[str]] = {}
     while clients := [client for client in proposal.found if client.spec is not None and client.spec not in left]:
-        judged = _judge(survey, frontend, model, toolchain, clients, proposal)
+        judged = _judge(survey, frontend, model, toolchain, clients, proposal, callers)
         if isinstance(judged, str):
             return judged
         as_given.update(judged.as_given)
@@ -1766,7 +1797,12 @@ def _offer(
     if judged is None or not clients or not set(written) <= set(kept):
         return _Offer(lines=lines)
     notes = (*_server_notes(removed, entries, set()), *_address_notes(removed.read, judged.reached))
-    return _Offer((_stripped_offer(clients, entries, beside_written=bool(written)),), lines, notes)
+    # Where clients are written, the config already lists what is unread.
+    unread: tuple[UnreadClient, ...] = ()
+    if not written:
+        found = _placed_fetch(survey, frontend, removed.found, toolchain)
+        unread = _unread_clients(found, (*left, *judged.hidden), removed.by_hand)
+    return _Offer((_stripped_offer(clients, entries, unread, beside_written=bool(written)),), lines, notes)
 
 
 def _file(where: str) -> str:
@@ -1822,9 +1858,15 @@ def _clients_row(
         possible = judged is not None and any(tally.possible for tally in judged.tallies.values())
         reason = f"no client's calls match a backend route{' for certain' if possible else ''}"
     dropped = judged.dropped if judged is not None else []
-    see = (f"See {docs_url('configuration.md#frontendclients')}",) if proposal.refused and not proposal.blocks else ()
+    blocks = proposal.blocks()
+    see = (f"See {docs_url('configuration.md#frontendclients')}",) if proposal.refused and not blocks else ()
     more = (*refusals, *offer.lines, *dropped, *map(_refused_line, proposal.refused), *see)
-    blocks = (*proposal.blocks, *offer.blocks)
+    if blocks:
+        unwritten = (*left, *((*judged.hidden, *judged.kept) if judged is not None else ()))
+        by_hand = [refused for refused in proposal.by_hand if refused.entry is None]
+        placed = _placed_fetch(survey, frontend, proposal.found, toolchain)
+        blocks = proposal.blocks(_unread_clients(placed, unwritten, by_hand))
+    blocks = (*blocks, *offer.blocks)
     return replace(none_written(proposal.found, reason, *more, line=_Client.text, blocks=blocks), notes=offer.notes)
 
 
@@ -1864,18 +1906,8 @@ def _written_row(
     from stack_intel.repo_shape import Proven, Row
 
     found = _placed_fetch(survey, frontend, proposal.found, toolchain)
-    where = {client.spec: client for client in found if client.spec is not None}
-    # A `fetch` with no call read and handed to nothing is another function of the name, or none.
-    places = {spec: client.where or client.handed for spec, client in where.items()}
-    unexpressed = [client for client in found if client.spec is None and not client.outside and client.where]
-    unread = dict.fromkeys(
-        (
-            *(UnreadClient(client.what, _file(client.where)) for client in unexpressed),
-            *(UnreadClient(where[spec].what, _file(places[spec])) for spec in (*left, *judged.hidden) if places[spec]),
-            *(UnreadClient(refused.name, refused.file) for refused in proposal.by_hand),
-        )
-    )
-    lines = [client.text() for client in unexpressed]
+    unread = _unread_clients(found, (*left, *judged.hidden), proposal.by_hand)
+    lines = [client.text() for client in found if client.spec is None and not client.outside and client.where]
     lines += [*dict.fromkeys(left.values()), *offer.lines, *judged.dropped, *map(_refused_line, proposal.refused)]
     if any(client.outside for client in found):
         sites = unread_sites(survey, frontend)
@@ -1914,7 +1946,7 @@ def _written_row(
     )
     said = (*patched, *_server_notes(proposal, judged.kept, own), *_address_notes(proposal.read, judged.reached))
     notes = tuple(dict.fromkeys((*said, *offer.notes)))
-    place = partial(_place_clients, unread=tuple(unread))
+    place = partial(_place_clients, unread=unread)
     shown = tuple(_proven_line(spec, judged, proposal.wrappers.get(spec)) for spec in judged.kept)
     return Row(
         CLIENTS_LABEL,
@@ -1923,7 +1955,7 @@ def _written_row(
         shown,
         notes=notes,
         lines=tuple(lines),
-        blocks=(*proposal.blocks, *offer.blocks),
+        blocks=(*proposal.blocks(), *offer.blocks),
     )
 
 

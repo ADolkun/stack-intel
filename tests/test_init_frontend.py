@@ -10,6 +10,7 @@ import json
 import posixpath
 import subprocess
 import tomllib
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -3767,9 +3768,10 @@ def test_a_refused_method_alone_gets_an_entry_to_complete(with_toolchain: Path) 
     )
     [entry] = row.blocks
     assert entry.text == "Add BaseClient.response once its base_path is filled in:"
-    assert entry.block[-1] == "base_path = <the prefix this.base holds>"
     assert entry.block[0] == "[[frontend.clients]]"
-    assert 'member = "response"' in entry.block
+    member = entry.block.index('member = "response"')
+    assert entry.block[member + 1] == "base_path = <the prefix this.base holds>"
+    assert entry.block[member + 2 :] == ("", "[[frontend.unread]]", 'client = "fetch"', 'file = "web/src/base.ts"')
 
 
 _REPLACED = (
@@ -5113,6 +5115,71 @@ def test_route_answers_and_route_check_say_what_an_unwritten_client_may_call(
     (repo / "web/src/api.ts").write_text(FETCH + 'export const more = () => fetch("/items");\n')
     assert cli.main(["route-check", "--repo-root", str(repo)]) == 0
     assert "not checked: the calls of ky in web/src/other.ts" in capsys.readouterr().out
+
+
+_STRIPPED_API = (
+    'import axios from "axios";\nexport const api = axios.create({ baseURL: "/api" });\n'
+    'export const items = () => api.get("/items");\n'
+)
+# Each beside a client that is written only where a proxy strips its path, and no config entry reads it.
+UNREAD_BESIDE_AN_OFFER = {
+    "another library": (
+        'import ky from "ky";\nexport const stale = () => ky.delete("stale");\n',
+        ("ky",),
+    ),
+    "a fetch the scan cannot read": ("export const all = () => fetch(window.name);\n", ("fetch",)),
+    "a wrapper no config expresses": (POST_ONLY, ("fetch", "apiPost")),
+}
+
+
+def _paste(repo: Path, block: Sequence[str]) -> None:
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    config = repo / CONFIG_REL
+    config.write_text(config.read_text(encoding="utf-8") + "\n" + "\n".join(block) + "\n", encoding="utf-8")
+
+
+def _assert_answers_say_unread(repo: Path, names: Sequence[str], capsys: pytest.CaptureFixture[str]) -> None:
+    assert (frontend := load_config(repo).frontend) is not None
+    assert {entry.client for entry in frontend.unread} == set(names)
+    capsys.readouterr()
+    assert cli.main(["route-unmatched", "--repo-root", str(repo), "--json"]) == 0
+    assert "unread_client" in {gap["kind"] for gap in json.loads(capsys.readouterr().out)["backend_only_gaps"]}
+
+
+@pytest.mark.parametrize(("other", "unread"), UNREAD_BESIDE_AN_OFFER.values(), ids=UNREAD_BESIDE_AN_OFFER)
+def test_a_pasted_offer_still_says_what_is_unread(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str], other: str, unread: tuple[str, ...]
+) -> None:
+    files = {"src/api.ts": _STRIPPED_API, "src/other.ts": other}
+    tree = {**BACKEND_FILES, "Procfile": "web: uvicorn app.main:app\n", **frontend_files(**files)}
+    repo = committed_repo(with_toolchain / "repo", tree)
+    (offer,) = [block for block in refused_clients(repo).blocks if 'base_path = ""' in block.block]
+    _paste(repo, offer.block)
+    _assert_answers_say_unread(repo, unread, capsys)
+
+
+def test_a_pasted_method_entry_still_says_what_is_unread(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {"src/base.ts": BASE_CLIENT, "src/other.ts": UNREAD_BESIDE_AN_OFFER["another library"][0]}
+    tree = {**PROJECT_BACKEND, "Procfile": "web: uvicorn app.main:app\n", **frontend_files(**files)}
+    repo = committed_repo(with_toolchain / "repo", tree)
+    [entry] = refused_clients(repo).blocks
+    _paste(repo, [line.replace("<the prefix this.base holds>", '""') for line in entry.block])
+    _assert_answers_say_unread(repo, ("ky", "fetch"), capsys)
+
+
+def test_an_instance_behind_a_wrapper_init_refuses_is_said_to_be_called_through_it(with_toolchain: Path) -> None:
+    api = (
+        'import axios from "axios";\nexport const api = axios.create({ baseURL: "" });\n'
+        "export function get(path: string) {\n  return api.get(`/v9${path}`);\n}\n"
+        'export const items = () => get("/items");\n'
+    )
+    files = {"src/api.ts": api, "src/list.ts": 'export const list = () => fetch("/items");\n'}
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**files)}))
+    assert "api = axios.create(…): called through get" in row.lines, row.lines
+    assert not [line for line in row.lines if line.startswith("api = axios.create(…): none of")], row.lines
+    assert {entry.client for entry in unread_clients(row)} == {"api = axios.create(…)", "get"}
 
 
 def test_a_kept_frontend_gets_the_client_and_what_is_unread_to_paste(
