@@ -1481,7 +1481,7 @@ def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_li
     assert _lines(out) == [
         (
             "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/svc/new.py"
+            "Fix: remove the mention, or add backend/svc/new.py"
         )
     ]
 
