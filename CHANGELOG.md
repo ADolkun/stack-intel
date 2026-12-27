@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Fixed
+
+- A request member taken apart from the instance a module object holds (`const { get } = m.default`) is `client_reference_not_called`, or `client_not_resolved` where that cannot be proven, where it gave no row and no diagnostic ([#608](https://github.com/ADolkun/stack-intel/issues/608)).
+- A client module's own `exports.send = send` is no `client_reference_not_called`, which left `dump routes` incomplete (#604).
+- A module whose `module.exports` literal holds a client as its `default` is reported where it is taken whole (returned, handed to a function, held by a `let`). The calls made there gave no row and no diagnostic (part of #607: the same literal in a TypeScript script file is still silent).
+- A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).
+
 ## 0.3.0rc12 - 2026-12-26
 
 0.3.0rc12 follows 0.3.0rc11. Upgrade: rc11 can take all of a machine's memory on ordinary Python, where a module's aliases loop ([#469](https://github.com/ADolkun/stack-intel/issues/469)). New is a check of frontend calls: `route-check` fails a change that leaves one with no backend route, and the Stop hook says so in a Claude Code session. `doc-check`, `doc-impact` and the route scan get many fixes to what they report. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved.
@@ -89,10 +98,6 @@ Each entry below gives the details of one change.
 
 ### Fixed
 
-- A request member taken apart from the instance a module object holds (`const { get } = m.default`) is `client_reference_not_called`, or `client_not_resolved` where that cannot be proven, where it gave no row and no diagnostic ([#608](https://github.com/ADolkun/stack-intel/issues/608)).
-- A client module's own `exports.send = send` is no `client_reference_not_called`, which left `dump routes` incomplete (#604).
-- A module whose `module.exports` literal holds a client as its `default` is reported where it is taken whole (returned, handed to a function, held by a `let`). The calls made there gave no row and no diagnostic (part of #607: the same literal in a TypeScript script file is still silent).
-- A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
