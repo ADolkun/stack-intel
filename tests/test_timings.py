@@ -38,6 +38,7 @@ DOC_CHECK_SPANS = [
     "renames",
     "removed definitions",
     "close names",
+    "names never in code",
     "agent report",
 ]
 

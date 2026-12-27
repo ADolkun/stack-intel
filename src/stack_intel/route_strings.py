@@ -91,7 +91,14 @@ _HOLE = r"(?:\$\{(?:[^{}\n]|\{[^{}\n]*\})*\}|\{(?:[^{}\n]|\{[^{}\n]*\})*\})"
 _PARAM = rf"(?:{_HOLE}|[^/'\"`\s?#{{}}]+)"
 # A path ends at a quote, a query or fragment, whitespace, punctuation, a shell
 # pipe or redirect, or a sentence-ending ".".
-_PATH_END = r"/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)"
+# A hole glued to the end of a string is taken for a query or a suffix that may be empty.
+_PATH_END = (
+    r"(?:/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)"
+    rf"|(?=(?:{_HOLE})+(?:['\"`?#\s]|\Z)))"
+)
+# A name a string is added to.
+_ADDED_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.]*)\s*\+\s*[fr]?['\"`]\Z")
+_ADDED_TO_RE = re.compile(r"(?:\bpath\s*=\s*)?(?:[\w$.]+\s*\+\s*)*\Z")
 _PREFIX_END = rf"(?:['\"`]|{_HOLE}['\"`])"
 _HOLE_END = rf"{_HOLE}(?=['\"`?#])"
 _URL_FOR_RE = re.compile(r"\burl(?:_path)?_for\(\s*(?:request\s*,\s*)?['\"]([\w.:-]+)['\"]")
@@ -283,7 +290,7 @@ def _inner_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
 def _defines_route(text: str, quote: int) -> bool:
     """Whether the Python string opening at ``quote`` is a route definition's path."""
     before = text[max(0, quote - _LOOKBEHIND) : quote]
-    before = _STRING_PREFIX_RE.sub("", before).rstrip()
+    before = _ADDED_TO_RE.sub("", _STRING_PREFIX_RE.sub("", before)).rstrip()
     if _PREFIX_ARG_RE.search(before):
         return any(_still_open(before, call.end()) for call in _ROUTER_CALL_RE.finditer(before))
     return bool(_DECORATOR_CALL_RE.search(before) or _REGISTER_CALL_RE.search(before))
@@ -415,10 +422,16 @@ def _search_text(
     base: int = 0,
 ) -> None:
     slash, quote = needles.scanners()
-    starts = [(m.start(), m.end(), _opener(text, m.start())) for m in slash.finditer(text)]
+    starts = [(m.start(), m.end(), _opener(text, m.start()), "") for m in slash.finditer(text)]
     if quote is not None:
-        starts += [(m.start(), m.end(), _RELATIVE) for m in quote.finditer(text)]
-    for at, pos, start in starts:
+        starts += [(m.start(), m.end(), _RELATIVE, "") for m in quote.finditer(text)]
+    # `API + "/users"` is a tail after a hole, as `${API}/users` is.
+    starts += [
+        (at, pos, _BRACE, m[1])
+        for at, pos, start, _ in starts
+        if start == _QUOTE and (m := _ADDED_RE.search(text, max(0, at - 100), at))
+    ]
+    for at, pos, start, added_to in starts:
         if start is None or start not in needles.by_start:
             continue
         first = _FIRST_SEGMENT_RE.match(text, pos)
@@ -429,12 +442,13 @@ def _search_text(
         found = [n for n in dict.fromkeys(candidates) if n.regex.match(text, pos)]
         if not found:
             continue
-        opening = at - 1 if start == _QUOTE else at
-        quote_at = _opening_quote(text, opening, start) if python else -1
+        kind = _QUOTE if added_to else start
+        opening = at - 1 if kind == _QUOTE else at
+        quote_at = _opening_quote(text, opening, kind) if python else -1
         if quote_at >= 0 and _defines_route(text, quote_at):
             continue
         where = joined.original(opening) if joined else opening
-        head = head_before(text, at) if start == _BRACE else None
+        head = f"${{{added_to}}}" if added_to else head_before(text, at) if start == _BRACE else None
         for n in found:
             site = StringSite(rel, line_of(where), n.kind, base + where)
             if head is None or n.kind != "path":
