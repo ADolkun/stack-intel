@@ -368,6 +368,20 @@ def moved_folder(moves: Mapping[str, str | None], held: Sequence[str], folder: s
     return None if not found or folder.startswith(f"{found}/") else found
 
 
+def folder_destination(
+    held: Sequence[str], now: Mapping[str, str | None], folder: str, past: Mapping[str, str | None]
+) -> str | None:
+    """Where ``folder`` moved: ``moved_folder`` of ``held`` by ``now``, unless as many of the files that left it
+    before as of ``held`` are not in that folder. ``past``: each path history deleted under it, with where that
+    file is now, None for nowhere.
+    """
+    new = moved_folder(now, held, folder)
+    if new is None:
+        return None
+    elsewhere = sum(at != new + old.removeprefix(folder) for old, at in past.items() if old not in held)
+    return new if elsewhere < len(held) else None
+
+
 class _RawEntry(NamedTuple):
     """One entry of a ``--raw -z`` listing: ``before`` and ``after`` are blob ids, ``new`` is "" except for a
     rename.
@@ -1478,6 +1492,18 @@ _RENAME_PASS_SHARE = 0.4
 _HISTORY_RESERVE_SHARE = 0.4
 
 
+def _followed(found: Renames, path: str, exists: Callable[[str], bool]) -> Rename | None:
+    current, similarity = path, IDENTICAL
+    for _ in range(RENAME_HOPS):
+        deletion = found.lookup(current)[1]
+        if deletion is None or deletion.new is None or not deletion.sure:
+            return None
+        current, similarity = deletion.new, min(similarity, deletion.similarity)
+        if exists(current):
+            return Rename(path, current, deletion.sha, similarity)
+    return None
+
+
 class HistoryReader:
     """The git facts a fix may use, within one run's ``budget``: a rename, and
     the removal of a definition (``find`` the names first, so one pass serves
@@ -1562,15 +1588,23 @@ class HistoryReader:
                 self._asked = _load_asked(self._asked_file, self._renames.key, self._renames.head)
         return self._renames
 
-    def moved_from(self, folder: str) -> tuple[list[str], dict[str, str]] | None:
-        """What the newest commit that deleted from ``folder`` deleted there, and the renames of every deletion
-        under it; None without the whole map, or where nothing under it was deleted.
+    def moved_from(
+        self, folder: str, exists: Callable[[str], bool]
+    ) -> tuple[list[str], dict[str, Rename | None]] | None:
+        """What the newest commit that deleted from ``folder`` deleted there, and where each path any commit
+        deleted under it is now (the first it moved to that ``exists``, None for nowhere). From the map of every
+        deletion alone, so no git call for each file; None without the whole map.
         """
-        if not self.full or not (found := self._rename_map()).complete or not (under := found.under(folder)):
+        if not self.full or not (found := self._rename_map()).complete:
             return None
-        newest = max(under.values(), key=lambda deletion: deletion.time).sha
-        held = [path for path, deletion in under.items() if deletion.sha == newest]
-        return held, {path: deletion.new for path, deletion in under.items() if deletion.new is not None}
+        under = found.under(folder)
+        newest = max(under.values(), key=lambda deletion: deletion.time).sha if under else ""
+        now = {path: _followed(found, path, exists) for path in under}
+        self._abbreviate({moved.sha for moved in now.values() if moved is not None})
+        return [path for path, deletion in under.items() if deletion.sha == newest], {
+            path: None if moved is None else replace(moved, sha=self._short.get(moved.sha, moved.sha))
+            for path, moved in now.items()
+        }
 
     def _has_merges(self) -> bool:
         """True also when git cannot say, which asks the path on its own."""

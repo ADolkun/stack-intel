@@ -717,7 +717,7 @@ class _Analysis:
                 old = change.old_path or change.path
                 literals.update((old, posixpath.basename(old)))
                 parent = posixpath.dirname(old)
-                while parent and not (self.repo_root / parent).exists():
+                while parent and not _holds_a_file(self.repo_root / parent):
                     # A relative link writes a folder by its own name alone.
                     literals.update((parent, posixpath.basename(parent)))
                     parent = posixpath.dirname(parent)
@@ -997,6 +997,11 @@ class _Cause:
     proof: Callable[[], bool]
 
 
+def _holds_a_file(path: Path) -> bool:
+    """A file, or a folder with one in it: ``git mv`` leaves an emptied folder behind."""
+    return path.is_file() or any(found.is_file() for found in path.rglob("*"))
+
+
 def _text(path: Path) -> str | None:
     """A file of the work tree, read as ``_blob`` reads one at the base."""
     try:
@@ -1066,7 +1071,7 @@ class _Classifier:
     _doc_lines: dict[str, list[str] | None] = field(init=False)
     _left_alone: dict[str, Sequence[Definition]] = field(init=False)
     _types: dict[str, str | None] = field(init=False)
-    _folders: dict[str, str | None] = field(init=False)
+    _folders: dict[str, tuple[str, bool] | None] = field(init=False)
     _routes: tuple[_BaseRow, ...] | None = field(init=False)
     _base_gaps: frozenset[tuple[object, ...]] = field(init=False)
 
@@ -1522,14 +1527,14 @@ class _Classifier:
             tail = "/" + target.removeprefix("./")
             target = next((p for p in sorted(self.gone) if p.endswith(tail)), target)
         proof = (lambda: self._link_at_base(ref)) if ref.kind == "link" else (lambda: self._path_at_base(ref, target))
-        folder = target not in self.gone
+        folder, sure = target not in self.gone, True
         if not folder:
             moved = self.gone[target]
         else:
             root = self.analysis.repo_root
-            if not any(is_under(p, target) for p in self.gone) or (root / target).exists():
+            if not any(is_under(p, target) for p in self.gone) or _holds_a_file(root / target):
                 return None
-            moved = self._moved_folder(target)
+            moved, sure = self._moved_folder(target) or (None, True)
         if moved is None:
             return _Cause(f"{target} was deleted", None, proof)
         written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
@@ -1540,23 +1545,37 @@ class _Classifier:
             written = under_home_key(home, moved)
         if folder and ref.text.split("#")[0].endswith("/"):
             written += "/"
-        return _Cause(
-            f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}", proof
-        )
+        fix = f"renamed to {written}; point the mention at {written}"
+        if not sure:
+            fix = f"possibly renamed to {written}; check, then point the mention there"
+        return _Cause(f"{target} was renamed to {moved}", fix, proof)
 
-    def _moved_folder(self, folder: str) -> str | None:
-        """Where the change moved ``folder``, half of its files or more without an edit: with more of them
-        edited it may be another folder of the same boilerplate.
+    def _moved_folder(self, folder: str) -> tuple[str, bool] | None:
+        """Where the change moved ``folder`` (``git_history.folder_destination``), and whether no file of it was
+        edited. None where more than half were: it may be another folder of the same boilerplate.
         """
         if folder not in self._folders:
-            root = self.analysis.repo_root
-            held = git_history.folder_files(root, self._base, folder)
-            new = git_history.moved_folder(self.gone, held, folder)
-            if new is not None:
-                same = sum(self._blob(old) == _text(root / (new + old.removeprefix(folder))) for old in held)
-                new = new if 2 * same >= len(held) else None
-            self._folders[folder] = new
+            self._folders[folder] = self._folder_move(folder)
         return self._folders[folder]
+
+    def _folder_move(self, folder: str) -> tuple[str, bool] | None:
+        root = self.analysis.repo_root
+        held = git_history.folder_files(root, self._base, folder)
+        if git_history.moved_folder(self.gone, held, folder) is None:
+            return None
+        history = git_history.HistoryReader(root, cache_dir=git_history.history_cache_dir(root))
+        if (past := history.moved_from(folder, lambda path: (root / path).is_file())) is None:
+            return None
+        finals = {old: None if moved is None else moved.new for old, moved in past[1].items()}
+        if (new := git_history.folder_destination(held, self.gone, folder, finals)) is None:
+            return None
+        before = git_history.blob_contents(root, self._base, held)
+        same = sum(
+            path in before
+            and before[path].decode("utf-8", "replace") == _text(root / (new + path.removeprefix(folder)))
+            for path in held
+        )
+        return (new, same == len(held)) if 2 * same >= len(held) else None
 
     def _link_of_moved_doc(self, ref: Reference) -> _Cause | None:
         """A relative link that resolved from the doc's old directory at the base and no longer

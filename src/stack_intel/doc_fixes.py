@@ -81,7 +81,9 @@ class History(Protocol):
 
     def renamed_paths(self, paths: Iterable[str]) -> None: ...
 
-    def moved_from(self, folder: str) -> tuple[list[str], dict[str, str]] | None: ...
+    def moved_from(
+        self, folder: str, exists: Callable[[str], bool]
+    ) -> tuple[list[str], dict[str, Rename | None]] | None: ...
 
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
@@ -398,29 +400,29 @@ class FixBuilder:
         return None
 
     def _follow_folder(self, folder: str) -> Rename | None:
-        """Where the folder ``folder``, gone now, went: each file it held last, followed to where it is, is in
-        one other folder at the same place. None where more of the files that left it before went elsewhere.
+        """Where the folder ``folder``, gone now, went (``git_history.folder_destination``). None where history
+        is not known in full.
         """
-        past = self.history.moved_from(folder)
-        prefix = f"{folder}/"
-        if any(old.startswith(prefix) for old in self._uncommitted_renames):
+        files = self.ctx.repo.files
+        if (history := self.history.moved_from(folder, files.__contains__)) is None:
+            return None
+        held, past = history
+        now = past
+        if staged := [old for old in self._uncommitted_renames if old.startswith(f"{folder}/")]:
             held = git_history.folder_files(self.ctx.repo.repo_root, "HEAD", folder)
-        else:
-            held = past[0] if past else []
-        moves: dict[str, Rename] = {}
-        for old in held:
-            if (moved := self._moved_to(old)) is None:
-                return None
-            moves[old] = moved
-        new = git_history.moved_folder({old: moved.new for old, moved in moves.items()}, held, folder)
+            now = {
+                old: rename for old in staged if (rename := self._uncommitted_renames[old]).sure and rename.new in files
+            }
+        new = git_history.folder_destination(
+            held,
+            {old: moved.new for old, moved in now.items() if moved is not None},
+            folder,
+            {old: None if moved is None else moved.new for old, moved in past.items()},
+        )
         if new is None:
             return None
-        earlier = past[1] if past else {}
-        elsewhere = sum(to != new + old.removeprefix(folder) for old, to in earlier.items() if old not in moves)
-        if elsewhere >= len(held):
-            return None
-        similarity = min(moved.similarity for moved in moves.values())
-        return Rename(folder, new, moves[held[0]].sha, similarity, folder=True)
+        moves = [moved for old in held if (moved := now.get(old)) is not None]
+        return Rename(folder, new, moves[0].sha, min(moved.similarity for moved in moves), folder=True)
 
     @functools.cached_property
     def _uncommitted_renames(self) -> dict[str, Rename]:
