@@ -6,6 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- **A check can now fail where it passed.** `doc-impact`, and so the commit hook and the hooks of an agent session, lists as `broken` a file claim, such as `` `name` lives in `path` ``, whose name the change moved, renamed or removed from that file. It was listed only where the change wrote the sentence ([Docs impact](docs/docs-check.md#docs-impact)).
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
 - `route-check` of a project in a subfolder of its git repository fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
