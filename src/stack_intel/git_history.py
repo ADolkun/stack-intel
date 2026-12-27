@@ -39,6 +39,8 @@ from urllib.parse import urlsplit
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment, spawn_git
 
 _GIT_TIMEOUT_S = 10
+# Why ``pushed_bases`` gives None.
+PUSHED_UNLISTED = "git rev-list failed, so what the remote branches hold of HEAD is unknown"
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
 _SCP_URL_RE = re.compile(r"[\w.-]+@([\w.-]+):(.+)")
 
@@ -1225,6 +1227,111 @@ def _scan(
     return found, complete
 
 
+_WORDS_VERSION = 2
+
+
+def names_never_in_code(
+    repo_root: Path, names: Collection[str], pathspecs: Sequence[str], *, cache_dir: Path | None, budget: Budget | None
+) -> set[str]:
+    """The ``names`` that no line of ``pathspecs`` holds in ``HEAD`` or the index, and none held in a commit
+    ``HEAD`` reaches. None of them where git did not run or was cut short: only a whole read says so.
+    """
+    code, out = git(repo_root, "rev-parse", "--verify", "-q", "HEAD^{commit}", budget=budget)
+    if code != 0 or not names:
+        return set()
+    head = out.strip()
+    mentioned = _mentions(names)
+    words = [argument for name in sorted(names) for argument in ("-e", name)]
+    wanted = set(names)
+    for tree in ((head,), ()):
+        options = ("--no-color", "-h", "-I", "-w", "-F", *(() if tree else ("--cached",)))
+        code, lines = git_bytes(repo_root, "grep", *options, *words, *tree, "--", *pathspecs, budget=budget)
+        if code not in (0, 1):
+            return set()
+        for line in lines.splitlines():
+            wanted -= mentioned(line)
+
+    path = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs, "words")
+    # Per name: the commit at which history held no line with it, "?" and that commit where the search of it
+    # was cut short, or None once a line did.
+    known: dict[str, str | None] = {}
+    if path is not None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data["version"] == _WORDS_VERSION:
+                known = dict(data["names"])
+        except OSError, ValueError, KeyError, TypeError:
+            pass
+    wanted = {name for name in wanted if known.get(name, "") not in (None, f"?{head}")}
+    since: dict[str, set[str]] = {}
+    for name in wanted:
+        answered = known.get(name) or ""
+        # A search cut short read an unknown part of history, so at another commit all of it is read again.
+        since.setdefault("" if answered.startswith("?") else answered, set()).add(name)
+    absent: set[str] = set()
+    for old, group in since.items():
+        unheld = group
+        if old != head:
+            kept = old and git(repo_root, "cat-file", "-e", f"{old}^{{commit}}", budget=budget)[0] == 0
+            held, whole = _history_holds(repo_root, group, f"{old}..{head}" if kept else head, pathspecs, budget)
+            known.update(dict.fromkeys(held))
+            if not whole:
+                known.update(dict.fromkeys(group - held, f"?{head}"))
+                continue
+            unheld = group - held
+        absent |= unheld
+        known.update(dict.fromkeys(unheld, head))
+    if path is not None and since:
+        _save_json(path, {"version": _WORDS_VERSION, "names": known})
+    return absent
+
+
+def _history_holds(
+    repo_root: Path, names: Collection[str], revision: str, pathspecs: Sequence[str], budget: Budget | None
+) -> tuple[set[str], bool]:
+    """The ``names`` a line of a diff in ``revision`` holds, and whether that answers for all of them:
+    every name was found, or the range was read to its end.
+    """
+    if budget is not None and budget.expired:
+        return set(), False
+    alternatives = "|".join(re.escape(name) for name in names)
+    argv = ["git", "-C", str(repo_root), "log", "--full-history", "-E"]
+    argv += ["-G", f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)", "-p", "-U0", "--diff-algorithm=myers"]
+    argv += ["--no-color", "--no-ext-diff", "--no-textconv", "--format=", revision, "--", *pathspecs]
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=git_environment(_OVERRIDES),
+            creationflags=GIT_CREATIONFLAGS,
+        )
+    except GIT_ERRORS:
+        return set(), False
+    assert proc.stdout is not None
+    remaining = None if budget is None else budget.remaining()
+    watchdog = None if remaining is None else threading.Timer(remaining, proc.kill)
+    if watchdog is not None:
+        watchdog.start()
+    mentioned = _mentions(names)
+    held: set[str] = set()
+    try:
+        for line in proc.stdout:
+            if line.startswith((b"-", b"+")):
+                held |= mentioned(line[1:].rstrip(b"\n"))
+                if len(held) == len(names):
+                    break
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+            watchdog.join()
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        returncode = proc.wait()
+    return held, len(held) == len(names) or returncode == 0
+
+
 def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str], kind: str = "removed") -> Path:
     key = hashlib.sha256("\0".join([str(repo_root.resolve()), *sorted(pathspecs)]).encode()).hexdigest()[:24]
     return cache_dir / f"{kind}-{key}.json"
@@ -1708,6 +1815,12 @@ class HistoryReader:
         """Whether a ``find_removed`` read every group to its end for ``name`` and found no removal."""
         return name in self._never_removed and name not in self._removed
 
+    def never_in_code(self, names: Collection[str], pathspecs: Sequence[str]) -> set[str]:
+        """``names_never_in_code`` within the run's budget; none of them without full history."""
+        if not self.full:
+            return set()
+        return names_never_in_code(self.repo_root, names, pathspecs, cache_dir=self.cache_dir, budget=self.budget)
+
 
 ScopeKind = Literal["base", "staged", "unstaged"]
 _MAX_PAIRED_CANDIDATES = 100_000
@@ -1763,10 +1876,40 @@ def resolve_base(repo_root: Path, rev: str, *, budget: Budget | None = None) -> 
     return sha if code == 0 and sha else None
 
 
+def merge_bases(repo_root: Path, rev: str, *, budget: Budget | None = None) -> list[str]:
+    """Every commit ``resolve_base`` could give: two or more where ``rev`` and ``HEAD`` merged each other."""
+    code, out = git(repo_root, "merge-base", "--all", rev, "HEAD", budget=budget)
+    return out.split() if code == 0 else []
+
+
 def head_commit(repo_root: Path, *, budget: Budget | None = None) -> str | None:
     code, out = git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", budget=budget)
     sha = out.strip()
     return sha if code == 0 and sha else None
+
+
+def pushed_bases(repo_root: Path, commit: str) -> list[str] | None:
+    """The newest commits under ``commit`` that a remote branch holds, one per merged side, the nearest first;
+    None when git could not list them.
+    """
+    # Names alone: the default format reads each ref's object, so a ref to a missing one would read as no ref.
+    refs = run_git(repo_root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes")
+    if refs == "":
+        return []
+    listed = None if refs is None else run_git(repo_root, "rev-list", "--boundary", commit, "--not", "--remotes")
+    if listed is None:
+        return None
+    if not listed:
+        return [commit]
+    edges = [line[1:] for line in listed.split() if line.startswith("-")]
+    if len(edges) > 1:
+        # A side that another one contains, such as an old fork point, says nothing the newer one does not.
+        edges = (run_git(repo_root, "merge-base", "--independent", *edges) or "").split() or edges
+
+    def behind(edge: str) -> int:
+        return int(run_git(repo_root, "rev-list", "--count", f"{edge}..{commit}") or 0)
+
+    return sorted(edges, key=behind)
 
 
 def _split_paths(data: bytes) -> list[str]:
@@ -2231,18 +2374,15 @@ def object_types(repo_root: Path, rev: str, paths: Sequence[str]) -> dict[str, s
     """``object_type`` of each of ``paths``, none of them the root, in one git process; empty when git cannot say."""
     if not paths:
         return {}
-    code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", *paths)
+    # -t: also the entry of a directory another asked path makes git list the inside of.
+    code, out = git_bytes(repo_root, "ls-tree", "-t", "-z", rev, "--", *paths)
     if code != 0:
         return {}
     found: dict[str, str] = {}
     for entry in _split_paths(out):
         meta, _, name = entry.partition("\t")
         found[name] = meta.split(" ")[1]
-    # git lists what is in a directory when a path in it is asked too, not the directory itself.
-    entered = {path[:at] for path in paths for at, char in enumerate(path) if char == "/"}
-    return {
-        path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths if path not in entered
-    }
+    return {path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths}
 
 
 def tree_files(

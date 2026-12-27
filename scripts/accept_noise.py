@@ -44,6 +44,11 @@ def app_noise() -> dict[str, str]:
     }
 
 
+def failing(finding: dict[str, Any]) -> bool:
+    """A finding can be listed without failing the check."""
+    return finding.get("fails", True)
+
+
 def fresh(env: Env, name: str) -> tuple[Repo, list[dict[str, Any]]]:
     planted: dict[str, dict[str, str]] = {"app": app_noise(), "mono": mono_converted(), "agents": {}}
     extra = planted[name] | {
@@ -60,8 +65,8 @@ def fresh(env: Env, name: str) -> tuple[Repo, list[dict[str, Any]]]:
         findings = reply["findings"]
         for control in CONTROLS[name]:
             line = repo.line(CONTROL, control)
-            if not any(f["file"] == CONTROL and f["line"] == line for f in findings):
-                raise Broken(f"no finding for {control} in {CONTROL} of {name}")
+            if not any(f["file"] == CONTROL and f["line"] == line and failing(f) for f in findings):
+                raise Broken(f"no failing finding for {control} in {CONTROL} of {name}")
         return repo, findings
 
     return env.once(f"findings {name}", make)
@@ -81,12 +86,12 @@ def quiet(env: Env, name: str, path: str, holds: str) -> str | None:
 
 @case("N1", "Another product's manual, copied into the docs, fails on its own class names", "it passes", "#574")
 def vendored(env: Env) -> str | None:
-    return quiet(env, "app", VENDORED, "CloudTallySheet")
+    return passes(env, "app", VENDORED, "CloudTallySheet")
 
 
 @case("N2", "A dated plan fails for code it only planned", "a record of past work is held to its links alone")
 def records(env: Env) -> str | None:
-    return quiet(env, "app", RECORD, "SwarmTrapRoster")
+    return passes(env, "app", RECORD, "SwarmTrapRoster")
 
 
 @case("N3", "Anchors a Word converter left behind count as broken", "no finding for a _Toc bookmark", "#573")
@@ -96,7 +101,7 @@ def bookmarks(env: Env) -> str | None:
 
 @case("N4", "A vendor's status codes are reported as symbols that do not exist", "their names pass", "#574")
 def vendor_names(env: Env) -> str | None:
-    return quiet(env, "mono", "docs/scale-vendor.md", "TareNotEstablished")
+    return passes(env, "mono", "docs/scale-vendor.md", "TareNotEstablished")
 
 
 @case("N5", "A route only the second app serves is called unmounted", "the mention passes")
@@ -141,7 +146,7 @@ def shorthand(env: Env) -> str | None:
 
 @case("N11", "Keys that macOS defines for a launchd job are reported as missing code", "the keys pass", "#574")
 def plist_keys(env: Env) -> str | None:
-    return quiet(env, "agents", ".claude/swarm-alerts/job-file.md", "ThrottleInterval")
+    return passes(env, "agents", ".claude/swarm-alerts/job-file.md", "ThrottleInterval")
 
 
 @case("N12", "A flag file that is there only while alerts are muted counts as a dead path", "the path passes", "#719")
@@ -151,7 +156,13 @@ def runtime_marker(env: Env) -> str | None:
 
 @case("N13", "Notes an agent remembered about another project are checked against this one", "the note passes", "#719")
 def memory_note(env: Env) -> str | None:
-    return quiet(env, "agents", ".claude/memory/orchard-bot.md", "prune_schedule")
+    return passes(env, "agents", ".claude/memory/orchard-bot.md", "prune_schedule")
+
+
+def passes(env: Env, name: str, path: str, holds: str) -> str | None:
+    """None when no finding on the line fails the check."""
+    wrong = [f for f in on_line(env, name, path, holds) if failing(f)]
+    return f"fails: {named(wrong)}" if wrong else None
 
 
 def fix_of(env: Env, holds: str) -> str | None:

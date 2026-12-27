@@ -713,7 +713,7 @@ def test_the_summary_line_counts_the_agent_references_and_findings(tmp_path: Pat
     code, out, err = run(report_repo(tmp_path))
     assert code == 1
     assert err.splitlines()[-1] == (
-        "doc-check: 3 findings in 4 docs (5 references, 5 checked); 4 agent files (4 references, 2 findings)"
+        "doc-check: 3 findings in 1 doc and 4 agent files (5 references, 5 checked); in agent files: 4 references, 2 findings"
     )
     assert [line.split(": ", 1)[0] for line in out] == [".claude/settings.json:1", "AGENTS.md:1", "docs/a.md:1"]
 

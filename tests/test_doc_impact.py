@@ -1481,7 +1481,7 @@ def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_li
     assert _lines(out) == [
         (
             "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/svc/new.py"
+            "Fix: remove the mention, or add backend/svc/new.py"
         )
     ]
 
@@ -4515,6 +4515,68 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
 
 
+@pytest.mark.parametrize(
+    ("line", "listed"), [("`router` lists every route.", 0), ("`router` of `a.py` lists them.", 1)]
+)
+def test_a_name_many_files_define_is_not_tied_to_the_one_that_changed(
+    repo: Path, run: Run, line: str, listed: int
+) -> None:
+    for name in "abc":
+        _put(repo, f"backend/svc/{name}.py", f'router = object("{name}")\n')
+    _put(repo, "docs/api.md", DOC + f"\n{line}\n")
+    _commit(repo, "routers")
+    _put(repo, "backend/svc/a.py", 'router = object("changed")\n')
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`router`" in row]) == listed
+
+
+def test_a_member_several_files_define_is_listed_where_the_line_names_its_class(repo: Path, run: Run) -> None:
+    for name, owner in (("a", "Connector"), ("b", "Other")):
+        _put(
+            repo, f"backend/svc/{name}.py", f"class {owner}:\n    def healthcheck(self) -> bool:\n        return True\n"
+        )
+    _put(repo, "docs/api.md", DOC + "\nEvery `Connector` has `healthcheck()`.\n\nCall `healthcheck()` first.\n")
+    _commit(repo, "members")
+    _put(
+        repo,
+        "backend/svc/a.py",
+        "class Connector:\n    def healthcheck(self, wait: int) -> bool:\n        return True\n",
+    )
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "tests/test_svc.py",
+        ".claude/scripts/fake.py",
+        "backend/svc/fake.py",
+    ],
+)
+def test_a_fake_or_a_local_of_the_same_name_does_not_make_a_name_common(repo: Path, run: Run, other: str) -> None:
+    inner = "def build():\n    def healthcheck():\n        return 1\n    return healthcheck\n"
+    fake = "class Fake:\n    def healthcheck(self):\n        return True\n"
+    _put(repo, "backend/svc/a.py", "def healthcheck():\n    return True\n")
+    _put(repo, other, inner if other == "backend/svc/fake.py" else fake)
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "fakes")
+    _put(repo, "backend/svc/a.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
+
+
+def test_a_common_name_is_listed_when_every_file_that_defines_it_changed_it(repo: Path, run: Run) -> None:
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck():\n    return True\n")
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "both")
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
+
+
 SKILL_DOC = ".claude/skills/use/SKILL.md"
 SKILL_TEXT = "---\nname: use\ndescription: Use\n---\n"
 
@@ -4609,6 +4671,72 @@ def test_a_folder_whose_only_file_differs_is_not_called_renamed(repo: Path, run:
     assert "(old was deleted)" in line
 
 
+LISTED = """
+```text
+backend/    the API
+specs/      shared fixtures
+```
+
+```
+.
+├── backend/
+│   └── svc/
+│       ├── util.py   # helper
+│       └── models.py
+└── specs/
+```
+
+```mermaid
+flowchart LR
+  A["svc/util.py<br/>(helper)"] --> B(backend/svc/models.py)
+```
+"""
+
+
+def _listed_repo(repo: Path) -> None:
+    _put(repo, "specs/a.json", "{}\n")
+    _put(repo, "docs/layout.md", "# Layout\n" + LISTED)
+    _commit(repo, "layout")
+
+
+def test_a_listing_and_a_diagram_label_are_broken_by_the_move_that_takes_their_path(repo: Path, run: Run) -> None:
+    _listed_repo(repo)
+    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    _git(repo, "mv", "specs", "contracts")
+    code, out, _ = run("--fail-on-broken")
+    lines = [line.split(". Fix:")[0] for line in _lines(out) if line.startswith("docs/layout.md")]
+    renamed = "(backend/svc/util.py was renamed to backend/svc/helpers.py)"
+    assert lines == [
+        "docs/layout.md:5: broken: `specs/` (specs was renamed to contracts)",
+        f"docs/layout.md:12: broken: `util.py` {renamed}",
+        "docs/layout.md:14: broken: `specs/` (specs was renamed to contracts)",
+        f"docs/layout.md:19: broken: `svc/util.py` {renamed}",
+    ]
+    assert code == 1
+
+
+def test_a_listing_of_another_tree_and_a_line_written_after_the_move_say_nothing(repo: Path, run: Run) -> None:
+    _put(repo, "docs/layout.md", "```\nmy-app/\n├── specs/\n└── app.py\n```\n")
+    _listed_repo(repo)
+    _put(repo, "docs/layout.md", "```\nmy-app/\n├── specs/\n└── app.py\n```\n")
+    _commit(repo, "other tree")
+    _git(repo, "rm", "-q", "-r", "specs")
+    _put(repo, "docs/new.md", "```mermaid\nflowchart LR\n  A[specs/a.json]\n```\n")
+    _, out, _ = run()
+    assert [line for line in _lines(out) if line.startswith("docs/layout.md")] == []
+    assert [line for line in _lines(out) if "`specs/a.json`" in line] == []
+
+
+def test_a_listed_folder_left_empty_by_the_move_of_all_it_held_is_broken(repo: Path, run: Run) -> None:
+    _put(repo, "docs2/contracts/a.json", "{}\n")
+    _put(repo, "docs/layout.md", "```\nbackend/    the API\ndocs2/      fixtures\n```\n")
+    _commit(repo, "layout")
+    _git(repo, "mv", "docs2/contracts", "contracts")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/layout.md")]
+    assert line.startswith("docs/layout.md:3: broken: `docs2/` (docs2 holds no file now)")
+
+
 def test_a_straggler_does_not_say_where_its_folder_went(repo: Path, run: Run) -> None:
     for name in "abz":
         _put(repo, f"docs2/specs/{name}.json", f"{name}\n")
@@ -4636,3 +4764,380 @@ def test_a_moved_folder_with_an_edited_file_is_only_possibly_renamed(repo: Path,
     _, out, _ = run()
     (line,) = [line for line in _lines(out) if "specs/" in line]
     assert "Fix: possibly renamed to ../specs/; check" in line
+
+
+@pytest.mark.parametrize(
+    ("moved_to", "listed"), [("backend/svc/helpers.py", 1), ("backend/svc/util/__init__.py", 0), ("lib/svc/util.py", 0)]
+)
+def test_an_import_in_a_python_block_is_broken_by_the_move_of_its_module(
+    repo: Path, run: Run, moved_to: str, listed: int
+) -> None:
+    _put(
+        repo,
+        "docs/use.md",
+        "# Use\n\n```python\nfrom svc.util import slug\nimport os.path\nimport requests.util\n```\n",
+    )
+    _commit(repo, "use")
+    (repo / moved_to).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", "backend/svc/util.py", moved_to)
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if row.startswith("docs/use.md:4: broken: `svc.util`")]) == listed, out
+
+
+@pytest.mark.parametrize(
+    ("doc", "block", "lines"),
+    [
+        # From the repository root, the doc's folder, and the folder a first line names.
+        ("docs/l.md", "backend/svc/util.py\nbackend/svc/models.py", [2]),
+        ("backend/CLAUDE.md", "svc/util.py\nsvc/models.py", [2]),
+        ("docs/l.md", "backend/\n└── svc/\n    ├── util.py\n    └── models.py", [4]),
+        ("docs/l.md", "backend/svc/\n├── util.py\n└── models.py", [3]),
+        ("backend/CLAUDE.md", "svc/\n├── util.py\n└── models.py", [3]),
+        # One entry of the repository's, or less than half, is another project's tree.
+        ("docs/l.md", "backend/svc/\n├── util.py\n└── a.py", []),
+        ("docs/l.md", "backend/svc/\n├── util.py\n├── models.py\n├── a.py\n├── b.py\n└── c.py", []),
+        ("docs/l.md", "my-app/\n├── util.py\n└── models.py", []),
+    ],
+)
+def test_where_a_listing_is_read_from(repo: Path, run: Run, doc: str, block: str, lines: list[int]) -> None:
+    _put(repo, doc, f"```\n{block}\n```\n")
+    _commit(repo, "listing")
+    _git(repo, "rm", "-q", "backend/svc/util.py")
+    _, out, _ = run()
+    found = [int(line.split(":")[1]) for line in _lines(out) if line.startswith(f"{doc}:")]
+    assert found == lines
+
+
+_PAIR = "```\nbackend/svc/util.py\nbackend/svc/models.py\n```\n\n```python\nfrom svc.util import util\n```\n"
+
+
+def _imports(module: str) -> str:
+    return f"```python\nfrom {module} import x\n```\n"
+
+
+_UTIL_GONE = "git rm -q backend/svc/util.py"
+
+
+@pytest.mark.parametrize(
+    ("files", "setup", "change"),
+    [
+        # The entry still exists from another starting folder.
+        (
+            {
+                **{f"{at}{name}": f"{at}{name}\n" for at in ("", "docs/web/") for name in ("src/a.py", "tests/t.py")},
+                "docs/web/README.md": "```\nsrc/\ntests/\n```\n",
+            },
+            "",
+            "git mv tests e2e",
+        ),
+        (
+            {"svc/a": "a\n", "specs/b": "b\n", "README.md": "```\nsvc/\nspecs/\n```\n"},
+            "",
+            "git mv svc elsewhere",
+        ),
+        # The path still stands in the package the doc is about, wherever in the repository the doc sits.
+        (
+            {
+                ".stack-intel/config.toml": CONFIG.replace('"docs/**/*.md"', '"docs/**/*.md", "packages/**/*.md"'),
+                **{
+                    f"{at}{name}": f"{at}{name}\n"
+                    for at in ("", "packages/web/")
+                    for name in ("src/a.py", "tests/t.py", "pyproject.toml")
+                },
+                "packages/web/docs/layout.md": "```\nsrc/\ntests/\npyproject.toml\n```\n",
+            },
+            "",
+            "git mv tests e2e",
+        ),
+        (
+            {
+                "src/index.ts": "a\n",
+                "services/api/src/index.ts": "b\n",
+                "docs/arch.md": "```mermaid\nflowchart LR\n  A[src/index.ts]\n```\n",
+            },
+            "",
+            "git mv src/index.ts src/main.ts",
+        ),
+        (
+            {
+                "src/index.ts": "a\n",
+                "src/db.ts": "d\n",
+                "services/api/src/index.ts": "b\n",
+                "docs/layout.md": "```\nsrc/index.ts\nsrc/db.ts\n```\n",
+            },
+            "",
+            "git mv src/index.ts src/main.ts",
+        ),
+        # A tree drawn under a first line that is no folder of this repository.
+        *(
+            (
+                {
+                    "skills/a": "a\n",
+                    "agents/b": "b\n",
+                    "README.md": f"```\n{first}\n├── skills/\n└── agents/\n```\n",
+                },
+                "",
+                "git mv agents workers",
+            )
+            for first in ("~/.claude/", "/app", "<output>/", "$ tree")
+        ),
+        # The change took nothing from the path: a folder of links, a sparse checkout, a tracked link left in it.
+        (
+            {
+                "shared/foo/SKILL.md": "x\n",
+                "tools/x.sh": "x\n",
+                "old.txt": "o\n",
+                "README.md": "old.txt\n\n```\nskills/\ntools/\n```\n",
+            },
+            "mkdir skills && ln -s ../shared/foo skills/foo",
+            "git rm -q old.txt",
+        ),
+        (
+            {
+                "a/x": "x\n",
+                "b/y": "y\n",
+                "c/z": "z\n",
+                "a/old.txt": "o\n",
+                "README.md": "old.txt\n\n```\na/\nb/\nc/\n```\n",
+            },
+            "",
+            "git sparse-checkout set a backend docs .stack-intel && git rm -q a/old.txt",
+        ),
+        (
+            {"specs/a.json": "{}\n", "README.md": "```\nbackend/\nspecs/\n```\n"},
+            "ln -s ../backend specs/link",
+            "git rm -q specs/a.json",
+        ),
+        # Git ignores the path now: a build output that is no longer committed.
+        (
+            {"dist/b.js": "b\n", "README.md": "```\nbackend/    the code\ndist/       the build output\n```\n"},
+            "",
+            "git rm -rq dist && echo dist/ > .gitignore && git add .gitignore",
+        ),
+        (
+            {"out/b.js": "b\n", "README.md": "```\nbackend/svc/util.py\nout/b.js\n```\n"},
+            "",
+            "git rm -q out/b.js && echo b.js > .gitignore && git add .gitignore",
+        ),
+        # A column of a table is no folder.
+        (
+            {
+                "api/a": "a\n",
+                "worker/b": "b\n",
+                "web/c": "c\n",
+                "README.md": "```\napi     8000\nweb     3000\nworker  5555\n```\n",
+            },
+            "",
+            "git mv worker jobs",
+        ),
+        # The rules a path mention of the doc would be under.
+        ({"docs/plans/move.md": _PAIR}, "", _UTIL_GONE),
+        ({"docs/layout.md": f"## History\n\n{_PAIR}"}, "", _UTIL_GONE),
+        ({"docs/CHANGELOG.md": f"# Changelog\n\n## 1.0.0 - 2024-01-01\n\n{_PAIR}"}, "", _UTIL_GONE),
+        (
+            {
+                ".stack-intel/config.toml": CONFIG
+                + '[[docs.rules]]\npaths = ["docs/old/**"]\nchecks = []\nreason = "x"\n',
+                "docs/old/layout.md": _PAIR,
+            },
+            "",
+            _UTIL_GONE,
+        ),
+        (
+            {
+                ".stack-intel/config.toml": CONFIG
+                + "".join(
+                    f'[[docs.ignore]]\nfile = "docs/layout.md"\nkind = "path"\ntext = "{text}"\nreason = "x"\n'
+                    for text in ("backend/svc/util.py", "svc.util")
+                ),
+                "docs/layout.md": _PAIR,
+            },
+            "",
+            _UTIL_GONE,
+        ),
+        (
+            {
+                ".claude/skills/demo/SKILL.md": "---\nname: demo\n---\n\n```\nbackend/svc/\n├── util.py\n└── models.py\n```\n"
+            },
+            "",
+            _UTIL_GONE,
+        ),
+        # The module still imports, or may.
+        (
+            {"app/core/__init__.py": "", "app/core/pol.py": "p = 1\n", "README.md": _imports("app.core")},
+            "",
+            "git rm -q app/core/__init__.py",
+        ),
+        (
+            {"app/_version.py": "v = 1\n", "README.md": _imports("app._version")},
+            "",
+            "git rm -q --cached app/_version.py && echo _version.py > .gitignore && git add .gitignore",
+        ),
+        (
+            {"app/api_pb2.py": "v = 1\n", "README.md": _imports("app.api_pb2")},
+            "",
+            "git rm -q app/api_pb2.py && echo '*_pb2.py' > .gitignore && git add .gitignore",
+        ),
+        ({"app/fast.py": "f = 1\n", "README.md": _imports("app.fast")}, "", "git mv app/fast.py app/fast.pyx"),
+        (
+            {"app/_vendor/requests/utils.py": "u = 1\n", "README.md": _imports("requests.utils")},
+            "",
+            "git rm -rq app/_vendor",
+        ),
+    ],
+    ids=[
+        "in-the-doc-folder",
+        "under-a-path-root",
+        "above-the-doc",
+        "a-label-of-another-package",
+        "a-whole-path-of-another-package",
+        "under-home",
+        "under-an-absolute-folder",
+        "under-a-placeholder",
+        "under-a-command",
+        "a-folder-of-links",
+        "a-sparse-checkout",
+        "a-link-left-in-the-folder",
+        "an-ignored-folder",
+        "an-ignored-file",
+        "a-column-table",
+        "a-record-doc",
+        "a-history-section",
+        "a-changelog",
+        "checks-off",
+        "an-ignore-entry",
+        "a-skill",
+        "a-namespace-package",
+        "an-ignored-module",
+        "a-generated-module",
+        "a-compiled-module",
+        "a-vendored-copy",
+    ],
+)
+def test_a_drawn_line_says_nothing(repo: Path, run: Run, files: dict[str, str], setup: str, change: str) -> None:
+    for name, text in files.items():
+        _put(repo, name, text)
+    subprocess.run(["sh", "-c", setup], cwd=repo, check=True)
+    _commit(repo, "layout")
+    subprocess.run(["sh", "-c", change], cwd=repo, check=True)
+    _, out, _ = run()
+    docs = tuple(f"{name}:" for name in files if name.endswith(".md"))
+    assert [line for line in _lines(out) if line.startswith(docs)] == []
+
+
+@pytest.mark.parametrize(
+    ("block", "old", "new", "fix"),
+    [
+        ("a/\n├── x.py\n└── y.py", "a/x.py", "a/z.py", "renamed to z.py; point the mention at z.py"),
+        ("a/\n├── x.py\n└── y.py", "a/x.py", "b/x.py", "renamed to b/x.py; move the entry there"),
+        ("a/\n├── sub/\n└── y.py", "a/sub", "a/other", "renamed to other/; point the mention at other/"),
+        ("a/x.py\na/y.py", "a/x.py", "b/z.py", "renamed to b/z.py; point the mention at b/z.py"),
+        ("a/sub/\na/y.py", "a/sub", "b/sub", "renamed to b/sub/; point the mention at b/sub/"),
+        ("a/x.py  one\na/y.py  two", "a/x.py", "a/z.py", "renamed to a/z.py; point the mention at a/z.py"),
+    ],
+    ids=["tree-same-folder", "tree-other-folder", "tree-folder", "whole-path", "whole-folder", "columns"],
+)
+def test_the_fix_of_a_listed_entry(repo: Path, run: Run, block: str, old: str, new: str, fix: str) -> None:
+    for name in ("a/x.py", "a/y.py", "a/sub/s.py"):
+        _put(repo, name, f"{name}\n")
+    _put(repo, "docs/layout.md", f"```\n{block}\n```\n")
+    _commit(repo, "layout")
+    (repo / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", old, new)
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/layout.md:")]
+    assert line.partition(". Fix: ")[2] == fix
+
+
+@pytest.mark.parametrize(
+    ("module", "old", "new", "fix"),
+    [
+        ("app.fast", "app/fast.py", "app/quick.py", "renamed to app.quick; point the mention at app.quick"),
+        (
+            "svc.util",
+            "backend/svc/util.py",
+            "backend/svc/text.py",
+            "renamed to svc.text; point the mention at svc.text",
+        ),
+        ("app.core.pol", "app/core", "app/kernel", "renamed to app.kernel.pol; point the mention at app.kernel.pol"),
+        ("app.fast", "app/fast.py", "src/app/quick.py", ""),
+        ("app.fast", "app/fast.py", "app/quick-run.py", ""),
+    ],
+    ids=["beside", "under-the-backend", "a-package-leaving-its-bytecode", "another-import-root", "no-module-name"],
+)
+def test_an_import_of_a_moved_module_is_broken(repo: Path, run: Run, module: str, old: str, new: str, fix: str) -> None:
+    for name in ("app/fast.py", "app/core/__init__.py", "app/core/pol.py"):
+        _put(repo, name, f"# {name}\n")
+    _put(repo, "docs/use.md", _imports(module))
+    _put(repo, ".gitignore", "__pycache__/\n")
+    _commit(repo, "use")
+    _put(repo, "app/core/__pycache__/pol.pyc", "x")
+    (repo / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", old, new)
+    if old == "app/core":
+        _put(repo, "app/core/__pycache__/pol.pyc", "x")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/use.md:2: broken: ")]
+    assert line.partition(". Fix: ")[2] == fix
+
+
+@pytest.mark.parametrize(
+    ("entries", "found"),
+    [("notes.txt\nsetup.cfg", 0), ("backend/svc/util.py\nbackend/svc/models.py", 1)],
+    ids=["no-entry-can-match", "an-entry-matches"],
+)
+def test_listings_add_git_processes_by_the_run_not_by_the_doc(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, entries: str, found: int
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    real = git_history.git_bytes
+
+    def counted(root: Path, *args: str, **kwargs: Any) -> tuple[int | None, bytes]:
+        calls.append(args)
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git_bytes", counted)
+
+    def added(docs: int) -> int:
+        """The git processes the listings of ``docs`` docs add to a run over the same docs without them."""
+        counts = []
+        for block in ("", f"```\n{entries}\n```\n"):
+            for at in range(docs):
+                _put(repo, f"docs/p{at}/README.md", f"Calls `backend/svc/util.py`.\n\n{block}")
+                _put(repo, f"docs/p{at}/notes.txt", "n\n")
+                _put(repo, f"docs/p{at}/setup.cfg", "s\n")
+            _put(repo, "backend/svc/util.py", "def util():\n    return 1\n")
+            _commit(repo, f"{docs} {len(block)}")
+            (repo / "backend/svc/util.py").unlink()
+            calls.clear()
+            _, out, _ = run()
+            listed = sum("docs/p0/README.md:4: broken" in line for line in _lines(out))
+            assert listed == (found if block else 0)
+            counts.append(len(calls))
+            _git(repo, "checkout", "-q", "--", "backend/svc/util.py")
+        return counts[1] - counts[0]
+
+    few, many = added(2), added(6)
+    assert few == many
+    assert found or few == 0
+
+
+@pytest.mark.parametrize(
+    ("block", "folder", "found"),
+    [
+        ("```mermaid\nflowchart LR\n  A[app/main.py]\n```\n", "app", "app/main.py"),
+        ("```mermaid\nflowchart LR\n  A[specs/]\n```\n", "specs", "specs/"),
+        ("```\napp/main.py\napp/db.py\n```\n", "app", "app/main.py"),
+    ],
+    ids=["a-label", "a-folder-label", "a-whole-path"],
+)
+def test_a_path_moved_below_another_folder_is_broken(repo: Path, run: Run, block: str, folder: str, found: str) -> None:
+    # No backend table: `backend/` is no path root, which `app/main.py` would still be read from.
+    _put(repo, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    for name in ("app/main.py", "app/db.py", "specs/a.json"):
+        _put(repo, name, f"{name}\n")
+    _put(repo, "docs/layout.md", block)
+    _commit(repo, "layout")
+    _git(repo, "mv", folder, f"backend/{folder}")
+    _, out, _ = run()
+    assert any(f"broken: `{found}`" in line for line in _lines(out) if line.startswith("docs/layout.md:")), out

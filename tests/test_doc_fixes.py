@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from doc_config import doc_config
 from fixture_repo import hermetic_git, partial_clone
-from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
+from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, one, ref_findings, refs
 
 from stack_intel import doc_queries, doc_refs, git_history, ts_bridge
 from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder, Typos
@@ -61,6 +61,9 @@ class FakeHistory:
 
     def never_removed(self, name: str) -> bool:
         return name not in self.removals
+
+    def never_in_code(self, names: Collection[str], pathspecs: Sequence[str]) -> set[str]:
+        return set(names) - set(self.removals)
 
 
 @pytest.fixture
@@ -766,6 +769,45 @@ def test_a_shallow_clone_cannot_tell_so_the_sentence_still_explains_the_path_awa
     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(clone)], check=True)
     assert _path_statuses(_real_report(clone))["docs/install.md"][0] == "not_checked"
     assert _path_statuses(_real_report(checkout))["docs/install.md"][0] == "missing"
+
+
+def test_a_path_history_never_held_is_not_to_be_restored(checkout: Path) -> None:
+    (checkout / "docs" / "a.md").write_text("[the example](never.py)\n", encoding="utf-8")
+    assert _fix_texts(_real_report(checkout)) == ["remove the mention, or add docs/never.py"]
+
+
+def test_the_one_file_under_the_next_number_is_named(checkout: Path) -> None:
+    (checkout / "docs" / "0114_add_widget.py").write_text("\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=checkout, check=True)
+    (checkout / "docs" / "a.md").write_text("[migration](0113_add_widget.py)\n", encoding="utf-8")
+    assert _fix_texts(_real_report(checkout)) == [
+        "0114_add_widget.py is there now; check, then point the mention at it"
+    ]
+
+
+def test_a_word_bookmark_a_converter_kept_is_not_a_broken_anchor(checkout: Path) -> None:
+    (checkout / "docs" / "a.md").write_text("[scope](#_Toc104357913) and [other](#nope)\n", encoding="utf-8")
+    assert [f.message.split(" (")[0] for f in _real_report(checkout).findings() if f.file == "docs/a.md"] == [
+        "broken anchor: #nope"
+    ]
+
+
+@pytest.mark.parametrize("name", ["roadmap.md", "03-01-weekly.md"])
+def test_a_file_of_another_year_is_not_offered_as_the_renumbered_one(tmp_path: Path, name: str) -> None:
+    report = build(tmp_path, {"docs/a.md": f"[r](2025-{name})\n", f"docs/2024-{name}": "# R\n"})
+    assert "is there now" not in (one(report, "link").fix or "")
+
+
+def test_a_deleted_file_named_by_the_end_of_its_path_is_to_be_restored(checkout: Path) -> None:
+    (checkout / "src" / "pkg" / "utils").mkdir(parents=True)
+    (checkout / "src" / "pkg" / "utils" / "helpers.py").write_text("\n", encoding="utf-8")
+    (checkout / "src" / "pkg" / "kept.py").write_text("\n", encoding="utf-8")
+    _commit(checkout, "add")
+    subprocess.run(["git", "rm", "-q", "src/pkg/utils/helpers.py"], cwd=checkout, check=True)
+    (checkout / "docs" / "a.md").write_text("`pkg/utils/helpers.py`\n", encoding="utf-8")
+    _commit(checkout, "delete")
+    fixes = [fix for fix in _fix_texts(_real_report(checkout)) if fix]
+    assert [fix.split(" (")[0] for fix in fixes] == ["remove the mention, or restore pkg/utils/helpers.py"]
 
 
 def _folder_checkout(checkout: Path) -> None:

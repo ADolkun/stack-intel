@@ -16,7 +16,10 @@ from stack_intel import cli, git_history, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
-HEADING = "No rename, removal or similar name was found for these; they may be another system's names:"
+HEADING = (
+    "No rename, removal or similar name was found for these; they may be another system's names, "
+    "and a missing symbol whose name no code ever held does not fail the check:"
+)
 CONFIG = '[backend]\nroot = "backend"\napp = "main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
 MAIN = """from fastapi import APIRouter, FastAPI
 
@@ -95,8 +98,8 @@ def _run(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> tuple[in
     return code, capsys.readouterr().out
 
 
-def _findings(repo: Path, capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
-    return json.loads(_run(repo, capsys, "--json")[1])["findings"]
+def _findings(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> list[dict[str, Any]]:
+    return json.loads(_run(repo, capsys, "--json", *args)[1])["findings"]
 
 
 def _places(out: str) -> list[str]:
@@ -204,3 +207,114 @@ def test_a_definition_search_cut_short_leaves_a_symbol_in_its_place(
         assert [f["evidence"] for f in _findings(repo, capsys)] == [True]
     # The answer kept at this HEAD still says the search did not end.
     assert [f["evidence"] for f in _findings(repo, capsys)] == [True]
+
+
+def test_a_name_history_never_removed_is_listed_and_passes(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write_doc(repo, "`mirror_partner_rows()`")
+    code = cli.main(["doc-check", "--repo-root", str(repo)])
+    printed = capsys.readouterr()
+    assert (code, _places(printed.out)) == (0, ["docs/billing.md:3"])
+    assert "1 finding (1 does not fail the check)" in printed.err
+    assert [f["fails"] for f in _findings(repo, capsys)] == [False]
+
+
+@pytest.mark.parametrize("base", ["HEAD~1", "no-such-revision"])
+def test_a_name_no_code_ever_held_does_not_fail_against_a_base_either(
+    repo: Path, capsys: pytest.CaptureFixture[str], base: str
+) -> None:
+    _write_doc(repo, "`mirror_partner_rows()`")
+    assert _run(repo, capsys, "--base", base)[0] == 0
+    assert [f["fails"] for f in _findings(repo, capsys, "--base", base)] == [False]
+
+
+def test_a_history_search_cut_short_is_made_again_whole_after_the_next_commit(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(repo, "app/note.py", "# mirror_partner_rows lived here\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "app/note.py")
+    _write_doc(repo, "`mirror_partner_rows()`")
+    with monkeypatch.context() as patched:
+        patched.setattr(git_history, "_history_holds", lambda *_args: (set(), False))
+        assert _run(repo, capsys)[0] == 1
+    _put(repo, "app/unrelated.py", "STEP = 1\n")
+    _commit(repo)
+    assert _run(repo, capsys)[0] == 1
+
+
+@pytest.mark.parametrize("mention", ["`apply_discount()`", "`app/partner_sync.py`", "`GET /partners/rows`"])
+def test_a_removed_name_and_a_path_or_route_without_a_sign_still_fail(
+    repo: Path, capsys: pytest.CaptureFixture[str], mention: str
+) -> None:
+    _write_doc(repo, mention, "`mirror_partner_rows()`")
+    assert _run(repo, capsys)[0] == 1
+
+
+def test_a_shallow_clone_fails_a_name_it_cannot_trace(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_doc(repo, "`mirror_partner_rows()`")
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", repo.as_uri(), str(shallow))
+    assert _run(shallow, capsys)[0] == 1
+
+
+@pytest.mark.parametrize(
+    ("file", "source", "name"),
+    [
+        ("lib/engine.rb", "class MomentumEngine\nend\n", "MomentumEngine"),
+        ("lib/rows.rb", "class A\n  def self.mirror_rows\n  end\nend\n", "mirror_rows()"),
+        (
+            "src/Rows.java",
+            "class Rows {\n    public Map<String, Row> mirrorRows(int a) { return null; }\n}\n",
+            "mirrorRows()",
+        ),
+        ("web/rows.ts", "class Rows {\n  mirrorRows() {}\n}\n", "mirrorRows()"),
+        ("cmd/rows.go", "func (s *Store) MirrorRows() {}\n", "MirrorRows()"),
+        ("src/lib.rs", "pub(crate) fn mirror_rows() {}\n", "mirror_rows()"),
+        ("db/rows.sql", "CREATE TABLE mirror_rows (id int);\n", "mirror_rows()"),
+    ],
+)
+@pytest.mark.parametrize("removal", ["committed", "staged", "unstaged", "renamed"])
+def test_a_name_the_code_ever_held_still_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], file: str, source: str, name: str, removal: str
+) -> None:
+    if removal == "renamed" and file.endswith((".go", ".rs")):
+        pytest.skip("a Go or Rust file that stays leaves the mention unchecked")
+    _put(repo, file, source)
+    _commit(repo)
+    if removal in ("committed", "staged"):
+        _git(repo, "rm", "-q", file)
+        if removal == "committed":
+            _commit(repo)
+    elif removal == "unstaged":
+        (repo / file).unlink()
+    else:
+        (repo / file).write_text(source.replace(name.removesuffix("()"), "renamed_entry"), encoding="utf-8")
+    _write_doc(repo, f"`{name}`")
+    (finding,) = _findings(repo, capsys)
+    assert finding["fails"], finding
+
+
+def test_an_answer_kept_from_an_earlier_commit_reads_the_commits_since(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_doc(repo, "`mirror_partner_rows()`")
+    assert _run(repo, capsys)[0] == 0
+    _put(repo, "lib/rows.rb", "def mirror_partner_rows\nend\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "lib/rows.rb")
+    _commit(repo)
+    assert _run(repo, capsys)[0] == 1
+
+
+@pytest.mark.parametrize("file", ["web/rows.mts", "web/rows.cts", "backend/rows.pyi"])
+def test_a_name_removed_from_a_module_or_stub_file_still_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], file: str
+) -> None:
+    _put(repo, file, "def mirror_rows(): ...\n")
+    _commit(repo)
+    (repo / file).unlink()
+    _write_doc(repo, "`mirror_rows()`")
+    (finding,) = _findings(repo, capsys)
+    assert finding["fails"], finding

@@ -1949,12 +1949,33 @@ CODE_SEARCH = "# Agent instructions\n\n## Code search\n\n- Anything: `rg`.\n"
         ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code Search & Navigation")}, "AGENTS.md"),
         ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code navigation")}, "AGENTS.md"),
         ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code intelligence")}, "AGENTS.md"),
+        (
+            {
+                "AGENTS.md": "# Notes\n\n## Finding your way in the code\n\n"
+                "Before grepping, ask `route_match` who calls an endpoint.\n"
+            },
+            "AGENTS.md",
+        ),
+        ({"CLAUDE.md": "# C\n\n## Tools\n\nUse LSP to find the callers of a function.\n"}, "CLAUDE.md"),
+        ({"AGENTS.md": "# A\n\n## Tools\n\n`mcp__serena__find_symbol` finds a definition.\n"}, "AGENTS.md"),
         ({"CLAUDE.md": CODE_SEARCH}, "CLAUDE.md"),
         ({"CLAUDE.md": "@docs/search.md\n", "docs/search.md": CODE_SEARCH}, "docs/search.md"),
         ({"CLAUDE.md": "# C\n", ".claude/rules/tools.md": "# Code search\n\n- `rg`.\n"}, ".claude/rules/tools.md"),
         ({"AGENTS.md": CODE_SEARCH, "pkg/AGENTS.md": BLOCK}, "AGENTS.md"),
     ],
-    ids=["agents", "and-navigation", "navigation", "intelligence", "claude", "imported-file", "rule", "nested-block"],
+    ids=[
+        "agents",
+        "and-navigation",
+        "navigation",
+        "intelligence",
+        "names-a-tool",
+        "names-lsp",
+        "names-a-full-tool-name",
+        "claude",
+        "imported-file",
+        "rule",
+        "nested-block",
+    ],
 )
 def test_a_section_on_searching_the_code_gets_no_block_until_it_is_asked_for(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], held: str
@@ -1986,7 +2007,17 @@ def test_a_block_in_one_file_is_not_added_beside_a_section_in_another(
     assert 'CLAUDE.md:3 ("Code search") has its own section' in flat(capsys.readouterr().out)
 
 
-@pytest.mark.parametrize("heading", ["## Code search service", "# Code search"], ids=["passing", "title"])
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## Code search service",
+        "# Code search",
+        "## Route tests\n\nThe `route_match` tests are slow.",
+        "## Lint\n\nCI runs ast-grep.",
+        "## Architecture\n\n```\nsrc/server/        # LSP server\n    references.ts  # Find references\n```",
+    ],
+    ids=["passing", "title", "tool-as-subject", "linter", "fenced-file-tree"],
+)
 def test_a_heading_that_is_no_section_on_searching_the_code_gets_the_block(
     release: Release, tmp_path: Path, heading: str
 ) -> None:

@@ -291,11 +291,164 @@ def test_tests_that_build_their_own_app_leave_the_backend_proven(isolated: Path)
     assert proven(repo) == config(".", "main:app")
 
 
-def test_an_examples_directory_with_its_own_app_is_left_out(isolated: Path) -> None:
+def test_an_app_in_an_examples_directory_is_no_rival_of_the_one_the_repository_runs(isolated: Path) -> None:
     repo = package_backend(isolated / "repo", **{"examples/hello.py": SERVED_APP})
-    finding, _notes = left_out(repo)
-    assert len(finding.candidates) == 2
-    assert "2 FastAPI apps or import roots fit" in finding.reason
+    row = backend(repo)
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value.root == "backend"
+    assert any("examples" in line for line in row.comment), row.comment
+
+
+@pytest.mark.parametrize(
+    ("run_by", "picked"),
+    [
+        ({"README.md": "# S\n\n```sh\ncd services/shop\nuvicorn main:app\n```\n"}, None),
+        ({"README.md": "# S\n\nRun `uvicorn api:app --app-dir services/shop`.\n"}, "services/shop"),
+        ({"Procfile": "web: uvicorn api:app --app-dir services/shop\n"}, "services/shop"),
+        (
+            {
+                "Procfile": "web: uvicorn api:app --app-dir services/shop\nb: uvicorn main:app --app-dir services/billing\n"
+            },
+            None,
+        ),
+    ],
+    ids=["module-both-have", "readme", "command", "both-started"],
+)
+def test_of_two_apps_the_one_a_command_or_a_readme_starts_is_proposed(
+    isolated: Path, run_by: dict[str, str], picked: str | None
+) -> None:
+    files = {"services/billing/main.py": SERVED_APP, "services/shop/api.py": SERVED_APP}
+    if picked is None and "README.md" in run_by:
+        files["services/shop/main.py"] = files.pop("services/shop/api.py")
+        run_by = {"README.md": "# S\n\nRun `uvicorn main:app`.\n"}
+    repo = scratch_repo(isolated / "repo", files | run_by)
+    row = backend(repo)
+    if picked is None:
+        assert isinstance(row.finding, LeftOut), row.finding
+        return
+    assert isinstance(row.finding, Proven), row.finding
+    assert row.finding.value == config(picked, "api:app")
+    assert any("billing" in line for line in row.comment), row.comment
+
+
+def test_where_every_app_is_an_example_the_one_the_readme_starts_is_proposed(isolated: Path) -> None:
+    files = {
+        "examples/kiosk/src/kiosk/__init__.py": "",
+        "examples/kiosk/src/kiosk/main.py": SERVED_APP,
+        "examples/kiosk/src/kiosk/helpdesk.py": SERVED_APP,
+        "README.md": "Run `uvicorn kiosk.main:app --app-dir examples/kiosk/src`.\n",
+    }
+    assert proven(scratch_repo(isolated / "repo", files)) == config("examples/kiosk/src", "kiosk.main:app", "kiosk")
+
+
+SHOWN_IN_PYTHON = 'FROM python\nCOPY . .\nCMD ["python", "main.py"]\n'
+UVICORN_HERE = 'FROM python\nCOPY . .\nCMD ["uvicorn", "{}"]\n'
+# Each names an app init must not take for the repository's backend.
+NOT_THE_STARTED_APP = {
+    "another-image-beside-uvicorn-run": {
+        "backend/main.py": SERVED_APP + RUN_HERE,
+        "backend/Dockerfile": SHOWN_IN_PYTHON,
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+    },
+    "two-services-of-one-module": {
+        "users/app/main.py": SERVED_APP,
+        "users/Dockerfile": 'FROM python\nARG SRC\nCOPY $SRC .\nCMD ["uvicorn", "app.main:app"]\n',
+        "orders/app/main.py": SERVED_APP,
+        "orders/Dockerfile": UVICORN_HERE.format("app.main:app"),
+    },
+    "an-image-that-copies-only-a-config": {
+        "sim/app/main.py": SERVED_APP,
+        "proxy/config.yaml": "",
+        "proxy/Dockerfile": 'FROM vendor/proxy\nCOPY config.yaml /etc/\nCMD ["uvicorn", "app.main:app"]\n',
+    },
+    "a-start-script-in-scripts": {
+        "backend/main.py": SERVED_APP,
+        "scripts/start.sh": "cd backend && uvicorn main:app\n",
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+    },
+    "a-workflow-that-starts-the-other": {
+        "backend/main.py": SERVED_APP,
+        ".github/workflows/ci.yml": "jobs:\n  e2e:\n    steps:\n      - run: cd backend && uvicorn main:app &\n",
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+    },
+    "a-backend-run-as-an-object-beside-an-app-py": {
+        "backend/main.py": SERVED_APP + RUN_HERE,
+        "backend/Dockerfile": SHOWN_IN_PYTHON,
+        "ml/app.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("app:app"),
+    },
+    "a-backend-run-as-an-object-beside-an-example-app-py": {
+        "backend/main.py": SERVED_APP + RUN_HERE,
+        "backend/Dockerfile": SHOWN_IN_PYTHON,
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+        "examples/app.py": SERVED_APP,
+    },
+    "a-readme-block-that-starts-the-server-by-its-config": {
+        "backend/main.py": SERVED_APP,
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+        "README.md": "```sh\ncd backend\ngunicorn -c gunicorn.conf.py\n```\n",
+    },
+    "a-readme-that-starts-both": {
+        "backend/main.py": SERVED_APP,
+        "etl/main.py": "",
+        "ml/serve.py": SERVED_APP,
+        "README.md": "```sh\ncd backend\nuvicorn main:app\n```\n\n```sh\ncd ml\nuvicorn serve:app\n```\n",
+    },
+    "a-tutorial-in-a-library-readme": {
+        "playground/main.py": SERVED_APP,
+        "README.md": "Create `main.py`, then run `uvicorn main:app`.\n",
+    },
+    "a-mock-beside-an-app-init-cannot-read": {
+        "backend/server.py": "import uvicorn\nfrom lib import make_app\n\napp = make_app()\nuvicorn.run(app)\n",
+        "mock/stub.py": SERVED_APP,
+        "README.md": "Run `uvicorn stub:app`.\n",
+    },
+    "a-cd-in-an-earlier-readme-block": {
+        "main.py": SERVED_APP,
+        "backend/main.py": SERVED_APP,
+        "README.md": "```sh\ncd backend\n```\n\n```sh\nuvicorn main:app\n```\n",
+    },
+}
+
+
+@pytest.mark.parametrize("files", NOT_THE_STARTED_APP.values(), ids=NOT_THE_STARTED_APP.keys())
+def test_a_start_that_leaves_the_app_in_doubt_proves_none(isolated: Path, files: dict[str, str]) -> None:
+    left_out(scratch_repo(isolated / "repo", files))
+
+
+def test_a_readme_that_names_the_server_or_the_started_app_leaves_the_choice_made(isolated: Path) -> None:
+    files = {
+        "backend/main.py": SERVED_APP,
+        "backend/Dockerfile": UVICORN_HERE.format("main:app"),
+        "ml/serve.py": SERVED_APP,
+        "README.md": "Built with `uvicorn`. Run `uvicorn backend.main:app`.\n",
+    }
+    row = backend(scratch_repo(isolated / "repo", files))
+    assert isinstance(row.finding, Proven), row.finding
+
+
+# The runtime stage copies the venv and the source elsewhere, past an ARG init cannot read.
+MOVED_SOURCE = (
+    "FROM python:3.14 AS build\nWORKDIR /app\nARG UV_INDEX_URL\nCOPY . .\nRUN uv sync --locked\n\n"
+    "FROM python:3.14\nWORKDIR /srv\nCOPY --from=build /app/.venv /app/.venv\nCOPY --from=build /app /srv\n"
+    'CMD ["/app/.venv/bin/uvicorn", "shop.main:app"]\n'
+)
+
+
+@pytest.mark.parametrize("rival", [False, True], ids=["only-module", "two-of-the-name"])
+def test_an_image_that_names_the_only_module_of_its_name_proves_the_app(isolated: Path, *, rival: bool) -> None:
+    files = {"backend/shop/__init__.py": "", "backend/shop/main.py": SERVED_APP, "deploy/Dockerfile": MOVED_SOURCE}
+    if rival:
+        files |= {"old/shop/__init__.py": "", "old/shop/main.py": "app = object()\n"}
+    row = backend(scratch_repo(isolated / "repo", files))
+    assert isinstance(row.finding, LeftOut if rival else Proven), row.finding
+    if rival:
+        assert any("init cannot read (deploy/Dockerfile:3)" in line for line in row.lines), row.lines
 
 
 def test_two_services_are_left_out_and_a_terminal_user_picks_one(
@@ -389,11 +542,9 @@ def test_no_route_prefixes_without_docs_or_a_shared_prefix(isolated: Path) -> No
     assert shape_backend.PREFIXES_LABEL not in rows(repo)
 
 
-def test_a_second_factory_nothing_calls_leaves_the_backend_out(isolated: Path) -> None:
+def test_a_second_factory_nothing_calls_leaves_the_started_app_proven(isolated: Path) -> None:
     repo = factory_backend(isolated / "repo", **{"app/other.py": FACTORY.replace("create_app", "make")})
-    finding, notes = left_out(repo)
-    assert finding.candidates == (config(".", "app.main:app", "app"),)
-    assert "Another FastAPI app is created at app/other.py:5" in notes
+    assert proven(repo).app == "app.main:app"
 
 
 def test_a_mounted_app_without_routes_is_part_of_the_app(isolated: Path) -> None:
@@ -403,15 +554,14 @@ def test_a_mounted_app_without_routes_is_part_of_the_app(isolated: Path) -> None
     assert proven(repo).app == "app.main:app"
 
 
-def test_an_app_nothing_mounts_beside_the_app_is_left_out(isolated: Path) -> None:
+def test_an_app_nothing_mounts_beside_the_started_app_leaves_it_proven(isolated: Path) -> None:
     repo = package_backend(isolated / "repo")
     main = (repo / "backend/app/main.py").read_text(encoding="utf-8")
     scratch_repo(
         repo,
         {"backend/app/main.py": main + 'admin = FastAPI()\n\n\n@admin.get("/stats")\ndef stats():\n    return {}\n'},
     )
-    finding, _ = left_out(repo)
-    assert [c.app for c in finding.candidates] == ["app.main:admin", "app.main:app"]
+    assert proven(repo).app == "app.main:app"
 
 
 def test_imports_the_standard_library_or_the_lock_provides_do_not_pick_the_root(isolated: Path) -> None:
@@ -1447,6 +1597,11 @@ RUNTIME = (
 )
 
 
+# A second module of the name, so an image proves the app only where init follows it.
+LEGACY_PKG = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
+LEGACY_APP = {"legacy/app/__init__.py": "", "legacy/app/main.py": "app = object()\n"}
+
+
 def venv_image(root: Path, dockerfile: str, **extra: str) -> Path:
     """A ``src/pkg`` project whose image installs it into a venv in one stage and copies only that venv into
     the stage that runs it, from a ``WORKDIR`` that holds no source.
@@ -1554,14 +1709,14 @@ def with_an_unread_step(dockerfile: str) -> str:
 def test_an_unread_install_beside_a_read_one_leaves_the_only_module_of_the_name_proven(isolated: Path) -> None:
     dockerfile = with_an_unread_step(BUILDER + RUNTIME)
     assert proven(venv_image(isolated / "repo", dockerfile)) == config("src", "pkg.main:app", "pkg", "uv.lock")
-    rival = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
-    finding, notes = left_out(venv_image(isolated / "rival", dockerfile, **rival))
+    finding, notes = left_out(venv_image(isolated / "rival", dockerfile, **LEGACY_PKG))
     assert "installs or configures in a way init cannot read" in " ".join((finding.reason, *notes))
 
 
 @pytest.mark.parametrize("where", ["tests", "examples", "other"])
 def test_an_unread_image_elsewhere_proves_nothing(isolated: Path, where: str) -> None:
-    repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace('CMD ["uvicorn", "pkg.main:app"', 'CMD ["true"'))
+    dockerfile = BUILDER + RUNTIME.replace('CMD ["uvicorn", "pkg.main:app"', 'CMD ["true"')
+    repo = venv_image(isolated / "repo", dockerfile, **LEGACY_PKG)
     (repo / where).mkdir(exist_ok=True)
     (repo / where / "Dockerfile").write_text(with_an_unread_step(BUILDER + RUNTIME), encoding="utf-8")
     commit(repo)
@@ -1575,7 +1730,7 @@ def test_a_build_argument_for_uv_s_own_version_changes_no_install(isolated: Path
 
 def test_a_build_argument_that_picks_another_project_is_not_a_readable_install(isolated: Path) -> None:
     dockerfile = (BUILDER + RUNTIME).replace("RUN uv sync", "ARG UV_PROJECT=stub\nRUN uv sync", 1)
-    finding, notes = left_out(venv_image(isolated / "repo", dockerfile))
+    finding, notes = left_out(venv_image(isolated / "repo", dockerfile, **LEGACY_PKG))
     assert "in a way init cannot read" in " ".join((finding.reason, *notes)), finding.reason
 
 
@@ -1596,6 +1751,7 @@ def test_an_unread_step_beside_the_install_of_another_project_proves_nothing(iso
             "backend/uv.lock": FASTAPI_LOCK,
             "stub/__init__.py": "",
             "Dockerfile": dockerfile,
+            **LEGACY_PKG,
         },
     )
     left_out(repo)
@@ -1609,7 +1765,7 @@ def test_an_image_whose_venv_may_not_give_the_command_its_package_is_left_out(
     # With no readable install to judge, the unread step is the reason.
     unjudged = unread and dockerfile in [VENV_LEFT_OUT[key][0] for key in ("dependencies-only", "the-whole-workdir")]
     dockerfile = with_an_unread_step(dockerfile) if unread else dockerfile
-    extra = {"stub/__init__.py": ""}
+    extra = {"stub/__init__.py": "", **LEGACY_PKG}
     if "compose" in reason:
         extra["compose.yaml"] = (
             "services:\n  api:\n    build: .\n    volumes: ['./:/app']\n    command: uvicorn pkg.main:app\n"
@@ -1798,9 +1954,7 @@ def test_an_image_that_may_import_other_code_than_the_project_is_left_out(
     isolated: Path, dockerfile: str, extra: dict[str, str], reason: str, *, unread: bool
 ) -> None:
     dockerfile = with_an_unread_step(dockerfile) if unread else dockerfile
-    # Other code of the same name, which the analysis does not take for an app.
-    legacy = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
-    repo = venv_image(isolated / "repo", dockerfile, **legacy, **extra)
+    repo = venv_image(isolated / "repo", dockerfile, **LEGACY_PKG, **extra)
     finding, notes = left_out(repo)
     assert reason in " ".join((finding.reason, *notes)), finding.reason
 
@@ -1820,7 +1974,7 @@ SUBMODULE_BESIDE_THE_VENV = {
 
 @pytest.mark.parametrize(("copy", "reason"), SUBMODULE_BESIDE_THE_VENV.values(), ids=SUBMODULE_BESIDE_THE_VENV.keys())
 def test_a_submodule_that_is_not_checked_out_beside_the_venv(isolated: Path, copy: str, reason: str | None) -> None:
-    repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace("ENV PATH", f"{copy}ENV PATH"))
+    repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace("ENV PATH", f"{copy}ENV PATH"), **LEGACY_PKG)
     uninitialized_submodule(repo, "lib/shared")
     if reason is None:
         assert proven(repo) == config("src", "pkg.main:app", "pkg", "uv.lock")
@@ -1885,7 +2039,10 @@ def test_an_image_that_may_not_hold_what_its_copies_name_is_left_out(
     isolated: Path, extra: dict[str, str], why: str
 ) -> None:
     files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "pyproject.toml": '[project]\nname = "app"\n'}
-    repo = scratch_repo(isolated / "repo", {**files, "deploy/gunicorn.conf": "", "Dockerfile": GLOB_IMAGE, **extra})
+    repo = scratch_repo(
+        isolated / "repo",
+        {**files, **LEGACY_APP, "deploy/gunicorn.conf": "", "Dockerfile": GLOB_IMAGE, **extra},
+    )
     (repo / "conf").symlink_to("deploy")
     _, notes = left_out(repo)
     assert any(note.endswith(f" runs it, but init cannot tell it runs from ./: {why}") for note in notes), notes
@@ -1902,7 +2059,8 @@ def test_a_dockerignore_of_tests_leaves_the_image_proven(isolated: Path) -> None
 
 def test_an_add_of_a_file_that_may_be_an_archive_is_left_out(isolated: Path) -> None:
     # A gzip stream: BuildKit unpacks it only if it holds a tar, which init does not decompress to tell.
-    repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace("ENV PATH", "ADD vendor.bin ./\nENV PATH"))
+    dockerfile = BUILDER + RUNTIME.replace("ENV PATH", "ADD vendor.bin ./\nENV PATH")
+    repo = venv_image(isolated / "repo", dockerfile, **LEGACY_PKG)
     (repo / "vendor.bin").write_bytes(gzip.compress(b"payload"))
     finding, notes = left_out(repo)
     assert "an ADD may unpack an archive in its WORKDIR" in " ".join((finding.reason, *notes)), finding.reason
@@ -1922,7 +2080,7 @@ def form_image(root: Path, cmd: str, ignore: str) -> Path:
     files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "pyproject.toml": project}
     tests = {"tests/__init__.py": "", "tests/test_main.py": "def test_y():\n    pass\n"}
     image = {"Dockerfile": f"FROM python\nWORKDIR /app\nCOPY . .\n{cmd}", ".dockerignore": ignore}
-    return scratch_repo(root, {**files, **tests, **image})
+    return scratch_repo(root, {**files, **tests, **image, **LEGACY_APP})
 
 
 @pytest.mark.parametrize("cmd", COMMAND_FORMS.values(), ids=COMMAND_FORMS.keys())
@@ -1970,7 +2128,7 @@ def test_a_symbolic_link_source_matters_only_when_it_may_place_a_directory_in_th
 ) -> None:
     dockerfile = f'FROM python\nWORKDIR /app\n{copy}COPY . .\nCMD ["uvicorn", "app.main:app"]\n'
     files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "conf/base.txt": "fastapi\n", "Dockerfile": dockerfile}
-    repo = scratch_repo(isolated / "repo", files)
+    repo = scratch_repo(isolated / "repo", {**files, **LEGACY_APP})
     (repo / ("confdir" if "confdir" in copy else "req.txt")).symlink_to(target)
     if holds:
         assert proven(repo) == config(".", "app.main:app", package="app")
@@ -1984,7 +2142,7 @@ def test_a_symbolic_link_source_matters_only_when_it_may_place_a_directory_in_th
 def test_an_add_that_may_unpack_into_the_workdir_leaves_it_unknown(isolated: Path) -> None:
     dockerfile = 'FROM python\nWORKDIR /app\nCOPY app ./app\nADD vendor.tar.gz ./\nCMD ["uvicorn", "app.main:app"]\n'
     files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "vendor.tar.gz": "x", "Dockerfile": dockerfile}
-    _, notes = left_out(scratch_repo(isolated / "repo", files))
+    _, notes = left_out(scratch_repo(isolated / "repo", {**files, **LEGACY_APP}))
     assert any(
         note.endswith("init cannot tell it runs from ./: an ADD may unpack an archive in its WORKDIR") for note in notes
     )

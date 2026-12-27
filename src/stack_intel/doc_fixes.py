@@ -19,7 +19,7 @@ from typing import Protocol
 from urllib.parse import quote, unquote
 
 from stack_intel import git_history, timings
-from stack_intel.code_words import CodeWords, ModuleBindings
+from stack_intel.code_words import CODE_SUFFIXES, CodeWords, ModuleBindings
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
 from stack_intel.doc_resolvers import (
@@ -59,6 +59,17 @@ CODE_PATHSPEC_GROUPS: tuple[tuple[str, ...], ...] = (
     ("*.js", "*.jsx", "*.cjs", "*.mjs"),
 )
 
+_ALL_CODE = tuple(
+    dict.fromkeys(
+        (
+            *(pattern for group in CODE_PATHSPEC_GROUPS for pattern in group),
+            *(f"*{suffix}" for suffix in CODE_SUFFIXES),
+            "*Dockerfile*",
+            "*.env.example",
+        )
+    )
+)
+
 # Hints cover every unresolved single name, far more names than the failures a fix covers. On a long
 # history that search does not finish and starts over at each new HEAD, so it gets a small share.
 _HINT_SECONDS = 2.0
@@ -93,10 +104,16 @@ class History(Protocol):
 
     def never_removed(self, name: str) -> bool: ...
 
+    def never_in_code(self, names: Collection[str], pathspecs: Sequence[str]) -> set[str]: ...
+
 
 FactsReader = Callable[[str], "DocFacts | None"]
 WordsReader = Callable[[], CodeWords]
 ModulesReader = Callable[[], ModuleBindings]
+
+
+# Not a year: last year's report is not this year's under a new number.
+_NUMBERED = re.compile(r"^(?!(?:19|20)\d\d(?!\d))\d+(?=[_-])")
 
 
 def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list[str]:
@@ -180,7 +197,8 @@ class FixBuilder:
     clears ``Draft.evidence``: no rename, removal or similar name was found.
     That is no proof that there was none, so the mark may order or sum up
     findings, never pass one. It stays set where history was not searched for
-    the draft or not read whole.
+    the draft or not read whole. Only ``Draft.absent`` passes one: a symbol
+    without evidence whose name no line of code ever held.
     """
 
     def __init__(
@@ -223,7 +241,12 @@ class FixBuilder:
         }
 
     def apply(
-        self, drafts: Iterable[Draft], *, hints: bool = True, history_for: Callable[[Draft], bool] | None = None
+        self,
+        drafts: Iterable[Draft],
+        *,
+        hints: bool = True,
+        history_for: Callable[[Draft], bool] | None = None,
+        never_held: bool = False,
     ) -> None:
         """Symbols go last: their history pass is the slow one, and a path's
         rename costs little. Then a name that passes gets the commit that
@@ -233,7 +256,9 @@ class FixBuilder:
         leaves that second search out, for a caller that shows no detail or fix
         of a reference that passes. ``history_for`` says which failing references
         git history is searched for: the others get the fix the work tree gives,
-        for a caller that does not show it.
+        for a caller that does not show it. ``never_held`` searches history for
+        the names that may pass (``Draft.absent``): slow, so only for a caller
+        that says which findings fail.
         """
         self._history_for = history_for
         drafts = list(drafts)
@@ -262,6 +287,11 @@ class FixBuilder:
                 self.history.find_removed(names, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
+        if never_held and (unseen := [draft for draft in symbols if not draft.evidence]):
+            with timings.span("names never in code"):
+                absent = self.history.never_in_code({self._symbol_name(draft) for draft in unseen}, _ALL_CODE)
+            for draft in unseen:
+                draft.absent = self._symbol_name(draft) in absent
         hinted = [draft for draft in drafts if self._hinted(draft)] if hints else []
         if hinted:
             names = {self._symbol_name(draft) for draft in hinted}
@@ -338,12 +368,37 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
+        if (numbered := self._renumbered(path, draft.doc)) is not None:
+            return f"{self._written_path(draft, numbered)} is there now; check, then point the mention at it"
         if draft.kind == "path" and not same and self.paths.unheard_of(draft):
             self._no_sign(draft)
         if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
             also = ", ".join(elsewhere)
-            return f"remove the mention, or restore {self._under_alias(draft, path)} (the check also tried {also})"
-        return f"remove the mention, or restore {self._under_alias(draft, path)}"
+            return f"remove the mention, or {self._bring_back(draft, path)} (the check also tried {also})"
+        return f"remove the mention, or {self._bring_back(draft, path)}"
+
+    def _bring_back(self, draft: Draft, path: str) -> str:
+        """``restore`` only where history deleted the path, or is not known."""
+        history = self.paths.history()
+        deleted = history is None or self.paths.deleted_by_tail(draft, history, path)
+        return f"{'restore' if deleted else 'add'} {self._under_alias(draft, path)}"
+
+    def _renumbered(self, path: str, doc: str) -> str | None:
+        """The one file beside ``path`` named as it is but for the number its name starts with."""
+        folder, name = posixpath.split(path)
+        if not (rest := _NUMBERED.sub("", name)) or rest == name:
+            return None
+        found = self._numbered.get((folder, rest), [])
+        return found[0] if len(found) == 1 and found[0] != doc else None
+
+    @functools.cached_property
+    def _numbered(self) -> dict[tuple[str, str], list[str]]:
+        out: dict[tuple[str, str], list[str]] = {}
+        for path in self.ctx.repo.files:
+            folder, name = posixpath.split(path)
+            if (rest := _NUMBERED.sub("", name)) != name:
+                out.setdefault((folder, rest), []).append(path)
+        return out
 
     def _linked(self, draft: Draft, path: str) -> str | None:
         """The link to the file a tracked directory symlink leads to, its query and fragment kept:
