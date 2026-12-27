@@ -1054,8 +1054,8 @@ def test_a_glob_starting_with_a_colon_is_asked_about_as_a_path(git_repo: Path, g
 
 
 def test_an_import_starting_with_a_colon_is_asked_about_as_a_path(git_repo: Path) -> None:
-    put(git_repo, "CLAUDE.md", "See @:!x.md\n")
+    put(git_repo, "CLAUDE.md", "See @./:!x.md and @:!y.md\n")
     report = agent_files.check(git_repo, DEFAULT, list_repo_files(git_repo))
     assert [f"{f.file}:{f.line}: {f.message}" for f in report.findings] == [
-        "CLAUDE.md:1: @:!x.md imports a file that does not exist"
+        "CLAUDE.md:1: @./:!x.md imports a file that does not exist"
     ]
