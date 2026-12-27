@@ -86,14 +86,13 @@ class Env:
     project: str | None = None
     bin: str | None = None
     on_path: bool = True
-    # The root a readable install gives, when ``why`` is only a step init cannot read beside it.
-    unread_root: str | None = None
+    unread: bool = False  # ``why`` is only a step init cannot read, which a surer cause replaces
 
 
 def refused(env: Env | None, why: str) -> Env | None:
-    if env is None or (env.why is not None and env.unread_root is None):
+    if env is None or (env.why is not None and not env.unread):
         return env
-    return replace(env, root=None, why=why, unread_root=None)
+    return replace(env, root=None, why=why, unread=False)
 
 
 def dotted(data: object, path: str) -> object:

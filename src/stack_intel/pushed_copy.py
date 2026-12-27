@@ -1,4 +1,4 @@
-"""A checkout of ``HEAD`` beside the cache, for a check of what a push sends rather than of the work tree."""
+"""A checkout of a commit beside the cache, for a check of what a push sends or of what a change started from."""
 
 from __future__ import annotations
 
@@ -31,9 +31,12 @@ class CopyFailed(Exception):
     """What ``HEAD`` holds could not be told apart from the work tree, or could not be checked out."""
 
 
-def run_on_head(repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None], int]) -> int:
-    """``run(root, config)`` on what ``HEAD`` holds, for ``prog``'s ``--pushed``: on a copy where the work
+def run_on_head(
+    repo_root: Path, config: Path | None, prog: str, run: Callable[[Path, Path | None, str | None], int]
+) -> int:
+    """``run(root, config, head)`` on what ``HEAD`` holds, for ``prog``'s ``--pushed``: on a copy where the work
     tree differs, else, or when no copy can be made, on the work tree, which the last line on stderr says.
+    ``head``: the commit, read once before the run; None where no ``HEAD`` is sure.
     """
     in_copy = config
     needed = ConfigFile.locate(repo_root, config).display
@@ -42,18 +45,18 @@ def run_on_head(repo_root: Path, config: Path | None, prog: str, run: Callable[[
         if given.is_relative_to(top):
             needed = given.relative_to(top).as_posix()
             in_copy = Path(needed)
+    head = None
     try:
-        with of_head(repo_root, needed) as copy:
+        with at_head(repo_root) as head, of_head(repo_root, head, needed) as copy:
             if copy is not None:
                 # A version manager's pin is often ignored by git, so no copy holds it.
                 with ts_bridge.probing_in(repo_root):
-                    code = run(copy, None if in_copy is None else copy / in_copy)
-                head = git_history.head_commit(copy) or ""
+                    code = run(copy, None if in_copy is None else copy / in_copy, head)
                 sys.stderr.write(f"{prog}: checked commit {head[:12]}, not the uncommitted changes\n")
                 return code
     except CopyFailed as exc:
         sys.stderr.write(f"{printable(f'{prog}: checked the work tree, uncommitted changes included: {exc}')}\n")
-    return run(repo_root, config)
+    return run(repo_root, config, head)
 
 
 def link_interpreter(source: Path, root: Path, config: Config) -> None:
@@ -84,9 +87,9 @@ def link_interpreter(source: Path, root: Path, config: Config) -> None:
 
 
 @contextmanager
-def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
-    """``repo_root`` as ``HEAD`` holds it, while the block runs, or None where the work tree is that already.
-    ``needed``: a file, from ``repo_root``, the copy has to hold to be checked at all.
+def at_head(repo_root: Path) -> Generator[str]:
+    """``HEAD`` of the repository that holds ``repo_root``, with the git hook's variables off while the block runs.
+    ``CopyFailed`` where that is not sure to be the commit the hook runs for.
     """
     # As git read it for the hook, whose variables may be all that names its repository.
     named = git_history.head_commit(repo_root)
@@ -99,25 +102,50 @@ def of_head(repo_root: Path, needed: str) -> Generator[Path | None]:
             repo_root, "rev-parse", "--show-superproject-working-tree"
         ):
             raise CopyFailed("git reads another repository's HEAD from this folder")
-        if _work_tree_is_head(repo_root):
-            yield None
-            return
-        top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")
-        prefix = git_history.run_git(repo_root, "rev-parse", "--show-prefix")
-        if top is None or prefix is None:
-            raise CopyFailed("git could not name the top of the work tree")
-        source = Path(top.removesuffix("\n"))
-        with _directory(source) as directory:
-            # Under the repository's own name, which the docs check reads.
-            tree = directory / "tree" / source.name
-            root = tree / prefix.removesuffix("\n")
-            _fill(source, tree, head)
-            if not (root / needed).is_file():
-                raise CopyFailed(f"commit {head[:12]} holds no {needed}")
-            yield root
+        yield head
 
 
-def _work_tree_is_head(repo_root: Path) -> bool:
+@contextmanager
+def of_head(repo_root: Path, head: str, needed: str) -> Generator[Path | None]:
+    """``repo_root`` as ``head``, its ``HEAD``, holds it, while the block runs, or None where the work tree is that
+    already. ``needed``: a file, from ``repo_root``, the copy has to hold to be checked at all.
+    """
+    if work_tree_is_head(repo_root):
+        yield None
+        return
+    with _checked_out(repo_root, head) as root:
+        if not (root / needed).is_file():
+            raise CopyFailed(f"commit {head[:12]} holds no {needed}")
+        yield root
+
+
+@contextmanager
+def of_commit(repo_root: Path, commit: str) -> Generator[Path]:
+    """``repo_root`` as ``commit`` holds it, while the block runs, in a directory and under a lock of its own:
+    a caller that holds ``of_head``'s copy takes this one too.
+    """
+    with route_check.outside_the_hook(), _checked_out(repo_root, commit, "base") as root:
+        if not root.is_dir():
+            raise CopyFailed(f"commit {commit[:12]} holds no folder {repo_root}")
+        yield root
+
+
+@contextmanager
+def _checked_out(repo_root: Path, commit: str, side: str = "") -> Generator[Path]:
+    """The folder that is ``repo_root`` in a checkout of ``commit``, one checkout for each ``side``."""
+    top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")
+    prefix = git_history.run_git(repo_root, "rev-parse", "--show-prefix")
+    if top is None or prefix is None:
+        raise CopyFailed("git could not name the top of the work tree")
+    source = Path(top.removesuffix("\n"))
+    with _directory(source, side) as directory:
+        # Under the repository's own name, which the docs check reads.
+        tree = directory / "tree" / source.name
+        _fill(source, tree, commit)
+        yield tree / prefix.removesuffix("\n")
+
+
+def work_tree_is_head(repo_root: Path) -> bool:
     """Whether nothing differs, the settings and flags that hide a change included."""
     status = git_history.run_git(
         repo_root,
@@ -140,14 +168,14 @@ def _fill(source: Path, tree: Path, head: str) -> None:
 
 
 @contextmanager
-def _directory(source: Path) -> Generator[Path]:
-    """One directory per repository, so that the caches keyed by a path are warm on the next push."""
+def _directory(source: Path, side: str) -> Generator[Path]:
+    """One directory per repository and side, so that the caches keyed by a path are warm on the next push."""
     cache = ts_bridge.cache_dir()
     if ts_bridge.inside_repository(cache, source):
         with tempfile.TemporaryDirectory(prefix="stack-intel-pushed-") as scratch:
             yield Path(scratch).resolve()
         return
-    directory = cache / "pushed" / hashlib.sha256(os.fsencode(source.resolve())).hexdigest()[:16]
+    directory = cache / "pushed" / hashlib.sha256(os.fsencode(source.resolve())).hexdigest()[:16] / side
     try:
         directory.mkdir(parents=True, exist_ok=True)
         lock = (directory / "lock").open("w", encoding="utf-8")

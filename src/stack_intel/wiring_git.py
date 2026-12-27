@@ -19,6 +19,7 @@ with the current one; an edited one keeps its shape and only its launchers move.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import posixpath
@@ -34,7 +35,7 @@ from typing import cast
 import yaml
 from packaging.version import InvalidVersion, Version
 
-from stack_intel import agent_json, git_history, launcher, template_snapshots
+from stack_intel import agent_json, git_history, launcher, shell_words, template_snapshots
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 from stack_intel.wiring_plan import CURRENT_TEMPLATE, Change, Setup, appended
@@ -81,6 +82,8 @@ _EXTENDS_LINES = ("extends:", f"  - {LEFTHOOK_REL}")
 _MAIN_TEXT = "\n".join(_EXTENDS_LINES) + "\noutput: [failure, execution_out]\n"
 _RUNS = re.compile(r"(?<![\w./-])stack-intel\S*\s+(doc-impact|doc-check)\b")
 _CHECK_WORD = re.compile(r"(?<![\w-])doc-check(?![\w-])")
+# The flag after which a shell takes its script: `-c`, `-lc`, `-ec`.
+_SCRIPT_FLAG = re.compile(r"-[a-z]*c")
 _PLAIN_BRANCH = re.compile(r"[\w./-]+")
 _GIT_HOOKS = frozenset(
     """applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg
@@ -245,9 +248,14 @@ def _jobs(group: object) -> Iterator[dict[object, object]]:
 
 def _skipped_check(rel: str, text: str) -> bool:
     """Whether the config runs ``doc-check`` before a push as a ``run:``, which lefthook can skip."""
+    return bool(_check_runs(rel, text))
+
+
+def _check_runs(rel: str, text: str) -> list[str]:
+    """The ``run:`` commands of the config that run ``doc-check`` before a push."""
     data = _config_data(rel, text)
     group = data.get("pre-push") if isinstance(data, dict) else None
-    return any(isinstance(run := job.get("run"), str) and _CHECK_WORD.search(run) for job in _jobs(group))
+    return [run for job in _jobs(group) if isinstance(run := job.get("run"), str) and _CHECK_WORD.search(run)]
 
 
 _SKIPPED = "lefthook skips its pre-push run: when another branch or a tag is pushed"
@@ -900,19 +908,60 @@ def _own_files(setup: Setup) -> list[Change]:
     ]
 
 
-def checks_before_push(setup: Setup) -> bool:
-    """Whether the hooks the run leaves run the whole docs check before a push."""
+def _check_arguments(script: str) -> Iterator[list[str]]:
+    """The arguments of each ``doc-check`` that the shell script ``script`` runs."""
+    for _, line in shell_words.logical_lines(script):
+        for words in shell_words.command_items(shell_words.shell_tokens(line)):
+            if isinstance(words, str):
+                continue
+            if "doc-check" in words:
+                at = words.index("doc-check")
+                if not {"echo", "printf"}.intersection(words[:at]):
+                    yield words[at + 1 :]
+            for flag, word in itertools.pairwise(words):
+                if _SCRIPT_FLAG.fullmatch(flag):
+                    yield from _check_arguments(word)
+
+
+def checks_before_push(setup: Setup) -> list[list[str]]:
+    """The arguments of each ``doc-check`` that the hooks the run leaves run before a push. A command that names
+    it where no call can be read, as in ``"$(…)"`` or after ``eval``, counts as one plain call.
+    """
+    return [
+        args
+        for command in _push_checks(setup)
+        for args in list(_check_arguments(command)) or ([[]] if "doc-check" in command else [])
+    ]
+
+
+def _push_checks(setup: Setup) -> list[str]:
+    """The commands by which those hooks run the docs check."""
     if _uses_pre_commit(setup):
         data = _pre_commit_data(setup.text(PRE_COMMIT_REL)) or {}
-        return any(
-            hook.get("id") == SCRIPT_NAME or _runs(_command(hook), "doc-check")
+        return [
+            _command(hook).replace(launcher.OLDER_PUSH, "")
             for item in _repos(data)
             for hook in _hooks(item)
             if "pre-push" in str(hook.get("stages"))
-        )
+            and (hook.get("id") == SCRIPT_NAME or _runs(_command(hook), "doc-check"))
+        ]
     main = _main_config(setup)
     text = setup.text(main) if main is not None else None
-    return main is not None and text is not None and (_extends_ours(main, text) or _skipped_check(main, text))
+    if main is None or text is None:
+        return []
+    ours = [CHECK_PUSH_ARGS] if _extends_ours(main, text) else []
+    return ours + _check_runs(main, text)
+
+
+def wired_file(setup: Setup, piece: str) -> str | None:
+    """The file that wires stack-intel into ``piece``, git hooks or CI, where the piece is present."""
+    if piece == "ci":
+        return WORKFLOW_REL if _exists(setup, WORKFLOW_REL) else _other_workflow(setup)
+    if piece != "git-hooks":
+        return None
+    if _uses_pre_commit(setup):
+        return PRE_COMMIT_REL
+    return LEFTHOOK_REL if _exists(setup, LEFTHOOK_REL) else _main_config(setup)
 
 
 @dataclass

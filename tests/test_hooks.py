@@ -24,7 +24,7 @@ import pytest
 from fixture_repo import git_init, hermetic_git
 from hook_runs import BUDGET_S, UNHURRIED
 
-from stack_intel import cli, hooks, repo_files, ts_bridge
+from stack_intel import cli, git_history, hooks, repo_files, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
 
 pytestmark = pytest.mark.os_dependent
@@ -159,6 +159,67 @@ def _context(out: dict[str, Any] | None) -> str:
 
 def _remove_render_page(repo: Path) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n\n\n', ""))
+
+
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_command_a_doc_already_names_is_not_new_in_a_config(repo: Path, event: str) -> None:
+    _put(repo, "docs/build.md", "Run `make shine`.\n")
+    _put(repo, "Makefile", "build:\n\ttrue\n")
+    _commit_before_the_session(repo, "a doc that fails already")
+    start(repo)
+    _put(repo, ".claude/settings.json", '{"permissions": {"allow": ["Bash(make shine)"]}}\n')
+    assert (edit(repo, ".claude/settings.json") if event == "post-edit" else stop(repo)) is None
+
+
+def test_a_line_written_in_a_linked_doc_is_reported_once(repo: Path) -> None:
+    agents = "# Agents\n\nCall `render_page()`.\n"
+    _put(repo, "AGENTS.md", agents)
+    (repo / "CLAUDE.md").symlink_to("AGENTS.md")
+    _commit_before_the_session(repo, "agent files")
+    start(repo)
+    _put(repo, "AGENTS.md", agents + "See `backend/svc/settings.py`.\n")
+    # The removed name is what brings the link into the check.
+    _remove_render_page(repo)
+    out = stop(repo)
+    assert out is not None
+    assert ("AGENTS.md:4" in out["reason"], "CLAUDE.md:4" in out["reason"]) == (True, False), out
+
+
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_script_outside_the_frontend_that_drops_a_claimed_name_is_reported(repo: Path, event: str) -> None:
+    _put(repo, "tools/build.mjs", "export function bundle() {}\n")
+    _put(repo, "docs/build.md", "`bundle` lives in `tools/build.mjs`.\n")
+    _commit_before_the_session(repo, "a script")
+    start(repo)
+    _put(repo, "tools/build.mjs", "export function pack() {}\n")
+    out = edit(repo, "tools/build.mjs") if event == "post-edit" else stop(repo)
+    assert "bundle is no longer in tools/build.mjs" in json.dumps(out)
+
+
+@pytest.mark.parametrize(("limit", "room"), [("SNAPSHOT_FILES", 1), ("SNAPSHOT_BYTES", 4_100)])
+def test_scripts_outside_the_frontend_leave_the_snapshot_to_the_docs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, limit: str, room: int
+) -> None:
+    monkeypatch.setattr(hooks, limit, room)
+    _put(repo, "assets/app.js", "x".ljust(4_000) + "\n")
+    _put(repo, "docs/api.md", DOC + "- More to come.\n")
+    start(repo)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    assert stop(repo) is not None
+
+
+def test_stop_reports_a_moved_script_that_is_past_the_snapshot(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hooks, "SNAPSHOT_FILES", 0)
+    _put(repo, "tools/build.js", "export function bundle() {}\n")
+    _put(repo, "tools/notes.txt", "kept\n")
+    _put(repo, "docs/build.md", "Run `tools/build.js`.\n")
+    _commit_before_the_session(repo, "a script")
+    start(repo)
+    (repo / "scripts").mkdir()
+    (repo / "tools/build.js").rename(repo / "scripts/build.js")
+    out = stop(repo)
+    assert out is not None
+    assert "scripts/build.js" in out["reason"]
 
 
 def test_a_new_broken_path_on_an_edited_doc_line_is_reported(repo: Path) -> None:
@@ -502,7 +563,7 @@ def test_a_stop_whose_repository_listing_failed_checks_again(repo: Path, monkeyp
 def test_a_stop_in_which_one_git_call_failed_tells_by_the_next(
     repo: Path, monkeypatch: pytest.MonkeyPatch, changed: str, old: str, new: str, told: str, commit: tuple[str, ...]
 ) -> None:
-    from stack_intel import code_paths, git_history, repo_files
+    from stack_intel import code_paths, repo_files
 
     _put(repo, "docs/routes.md", "# Routes\n\n`GET /api/printers` lists them.\n")
     _commit(repo, "routes")
@@ -2044,3 +2105,15 @@ def test_an_unrelated_edit_ends_early_beside_an_imported_file(repo: Path, monkey
 
     assert edit(repo, "LICENSE") is None
     assert not checked
+
+
+def test_stop_names_a_symbol_the_session_wrote_that_the_code_does_not_have(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The search of history for the name is `doc-check`'s: it can outlast a hook's limit.
+    monkeypatch.setattr(git_history, "names_never_in_code", lambda *_, **__: pytest.fail("a hook searched history"))
+    start(repo)
+    _put(repo, "docs/api.md", DOC + "\nCall `mirror_partner_rows()` first.\n")
+    out = stop(repo)
+    assert out is not None
+    assert "`mirror_partner_rows()`" in out["reason"]

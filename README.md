@@ -66,7 +66,7 @@ The checks run as an agent edits, as you commit and as you push, so they have to
 | Git pre-commit (`doc-impact --staged`) | **210** nothing relevant staged · **534** a doc staged |
 | Git pre-push (`doc-check`) | **875** |
 | MCP answer, warm server | **20**–**60**, by tool |
-| Full `doc-check` | **754** this repository (17 docs) · about **770** a 1,746-file FastAPI and React app (62 docs) |
+| Full `doc-check` | **754** this repository (17 docs and agent files) · about **770** a 1,746-file FastAPI and React app (62 docs) |
 
 [`route-check`](https://github.com/ADolkun/stack-intel/blob/main/docs/commands.md#route-check), which a push and a pull request run too, reads both sides of the app, so it costs more: on a FastAPI and React app with 1,354 Python files, on the same laptop, about 0.2 s when the change touches no code, 3 s for a code change that leaves every call with a route, and 8 s when a call has none, since the base is then read too. A CI runner also installs TypeScript once per job (15 s in all, measured with an empty cache on the laptop). It is not an edit or Stop hook.
 

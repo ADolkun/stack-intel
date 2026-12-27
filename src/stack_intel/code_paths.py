@@ -40,6 +40,7 @@ TS_SUFFIXES: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".
 # `.ts/.mts/.cts` cannot contain JSX, so JSX queries never read them.
 JSX_SUFFIXES: tuple[str, ...] = (".tsx", ".jsx", ".js", ".mjs", ".cjs")
 PY_SUFFIXES: tuple[str, ...] = (".py",)
+_HELD_RE = re.compile(r"(?<!\w)[^\W\d]\w*")
 
 # git's "racy clean" window: a file changed this close to the moment its stamp
 # was cached can change again within the same timestamp tick without changing
@@ -589,6 +590,21 @@ def is_test_path(rel: str) -> bool:
         return True
     name = parts[-1]
     return name == "conftest.py" or any(rx.search(name) for rx in _TEST_FILE_RES)
+
+
+def is_claim_file(rel: str) -> bool:
+    """Whether a doc's claim that a name is in ``rel`` is checked: Python, TypeScript and JavaScript only."""
+    return rel.endswith((".pyi", *PY_SUFFIXES, *TS_SUFFIXES))
+
+
+def holds_word(text: str, name: str) -> bool:
+    """Whether ``name`` occurs in ``text`` as a whole word, in code, comments or strings, in this letter case."""
+    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) is not None
+
+
+def held_names(text: str) -> set[str]:
+    """Every name ``holds_word`` finds in ``text``."""
+    return set(_HELD_RE.findall(text))
 
 
 def split_source_lines(text: str) -> list[str]:

@@ -16,7 +16,9 @@ give costs a ``broken`` impact it cannot prove.
 
 from __future__ import annotations
 
+import bisect
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -37,6 +39,8 @@ from urllib.parse import urlsplit
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment, spawn_git
 
 _GIT_TIMEOUT_S = 10
+# Why ``pushed_bases`` gives None.
+PUSHED_UNLISTED = "git rev-list failed, so what the remote branches hold of HEAD is unknown"
 _REPOSITORY_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
 _SCP_URL_RE = re.compile(r"[\w.-]+@([\w.-]+):(.+)")
 
@@ -102,25 +106,30 @@ def git_bytes(
     budget: Budget | None = None,
     timeout: float | None = None,
     stdin: bytes | None = None,
+    without: tuple[str, ...] = (),
 ) -> tuple[int | None, bytes]:
     """``git`` with the standard output undecoded (a ``-z`` listing keeps a path that is not UTF-8)."""
     limit = timeout if timeout is not None else _timeout(budget)
     if limit is not None and limit <= 0:
         return None, b""
     try:
-        out = spawn_git(repo_root, *args, env=_OVERRIDES, stdin=stdin, timeout=limit)
+        out = spawn_git(repo_root, *args, env=_OVERRIDES, stdin=stdin, timeout=limit, without=without)
     except GIT_ERRORS:
         return None, b""
     return out.returncode, out.stdout
 
 
 def git(
-    repo_root: Path, *args: str, budget: Budget | None = None, timeout: float | None = None
+    repo_root: Path,
+    *args: str,
+    budget: Budget | None = None,
+    timeout: float | None = None,
+    without: tuple[str, ...] = (),
 ) -> tuple[int | None, str]:
     """``(exit code, standard output)`` of one git command; the exit code is
     None when it did not run, ran out of time or the budget is spent.
     """
-    code, out = git_bytes(repo_root, *args, budget=budget, timeout=timeout)
+    code, out = git_bytes(repo_root, *args, budget=budget, timeout=timeout, without=without)
     return code, out.decode("utf-8", "replace")
 
 
@@ -348,6 +357,38 @@ def uncommitted_renames(repo_root: Path) -> dict[str, Rename]:
     }
 
 
+def folder_files(repo_root: Path, rev: str, folder: str) -> list[str]:
+    """The paths ``rev`` holds under ``folder``; empty when git cannot say."""
+    code, out = git_bytes(repo_root, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", rev, f"{folder}/")
+    return _split_paths(out) if code == 0 else []
+
+
+def moved_folder(moves: Mapping[str, str | None], held: Sequence[str], folder: str) -> str | None:
+    """The folder that every one of ``held``, the files of ``folder``, moved to by ``moves``, each keeping its
+    place in it; None where one did not, where they went to more than one, or up into a parent of ``folder``.
+    """
+    targets: set[str] = set()
+    for old in held:
+        new, tail = moves.get(old), old.removeprefix(folder)
+        targets.add(new.removesuffix(tail) if new is not None and new.endswith(tail) else "")
+    found = targets.pop() if len(targets) == 1 else ""
+    return None if not found or folder.startswith(f"{found}/") else found
+
+
+def folder_destination(
+    held: Sequence[str], now: Mapping[str, str | None], folder: str, past: Mapping[str, str | None]
+) -> str | None:
+    """Where ``folder`` moved: ``moved_folder`` of ``held`` by ``now``, unless as many of the files that left it
+    before as of ``held`` are not in that folder. ``past``: each path history deleted under it, with where that
+    file is now, None for nowhere.
+    """
+    new = moved_folder(now, held, folder)
+    if new is None:
+        return None
+    elsewhere = sum(at != new + old.removeprefix(folder) for old, at in past.items() if old not in held)
+    return new if elsewhere < len(held) else None
+
+
 class _RawEntry(NamedTuple):
     """One entry of a ``--raw -z`` listing: ``before`` and ``after`` are blob ids, ``new`` is "" except for a
     rename.
@@ -571,6 +612,7 @@ class Rename:
     sha: str
     similarity: int
     sure: bool = True
+    folder: bool = False
 
 
 def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) -> Rename | None:
@@ -680,6 +722,17 @@ class Renames:
     @property
     def complete(self) -> bool:
         return not self.todo
+
+    @functools.cached_property
+    def _deleted(self) -> list[str]:
+        return sorted({*self.older, *self.found})
+
+    def under(self, folder: str) -> dict[str, _Deletion]:
+        """The newest deletion of each path read under ``folder``."""
+        start = bisect.bisect_left(self._deleted, f"{folder}/")
+        # "0" is the character after "/".
+        end = bisect.bisect_left(self._deleted, f"{folder}0", start)
+        return {path: cast("_Deletion", self.lookup(path)[1]) for path in self._deleted[start:end]}
 
     def lookup(self, path: str) -> tuple[bool, _Deletion | None]:
         """Whether the answer is known, and the deletion (None: the path was never deleted)."""
@@ -1174,6 +1227,111 @@ def _scan(
     return found, complete
 
 
+_WORDS_VERSION = 2
+
+
+def names_never_in_code(
+    repo_root: Path, names: Collection[str], pathspecs: Sequence[str], *, cache_dir: Path | None, budget: Budget | None
+) -> set[str]:
+    """The ``names`` that no line of ``pathspecs`` holds in ``HEAD`` or the index, and none held in a commit
+    ``HEAD`` reaches. None of them where git did not run or was cut short: only a whole read says so.
+    """
+    code, out = git(repo_root, "rev-parse", "--verify", "-q", "HEAD^{commit}", budget=budget)
+    if code != 0 or not names:
+        return set()
+    head = out.strip()
+    mentioned = _mentions(names)
+    words = [argument for name in sorted(names) for argument in ("-e", name)]
+    wanted = set(names)
+    for tree in ((head,), ()):
+        options = ("--no-color", "-h", "-I", "-w", "-F", *(() if tree else ("--cached",)))
+        code, lines = git_bytes(repo_root, "grep", *options, *words, *tree, "--", *pathspecs, budget=budget)
+        if code not in (0, 1):
+            return set()
+        for line in lines.splitlines():
+            wanted -= mentioned(line)
+
+    path = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs, "words")
+    # Per name: the commit at which history held no line with it, "?" and that commit where the search of it
+    # was cut short, or None once a line did.
+    known: dict[str, str | None] = {}
+    if path is not None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data["version"] == _WORDS_VERSION:
+                known = dict(data["names"])
+        except OSError, ValueError, KeyError, TypeError:
+            pass
+    wanted = {name for name in wanted if known.get(name, "") not in (None, f"?{head}")}
+    since: dict[str, set[str]] = {}
+    for name in wanted:
+        answered = known.get(name) or ""
+        # A search cut short read an unknown part of history, so at another commit all of it is read again.
+        since.setdefault("" if answered.startswith("?") else answered, set()).add(name)
+    absent: set[str] = set()
+    for old, group in since.items():
+        unheld = group
+        if old != head:
+            kept = old and git(repo_root, "cat-file", "-e", f"{old}^{{commit}}", budget=budget)[0] == 0
+            held, whole = _history_holds(repo_root, group, f"{old}..{head}" if kept else head, pathspecs, budget)
+            known.update(dict.fromkeys(held))
+            if not whole:
+                known.update(dict.fromkeys(group - held, f"?{head}"))
+                continue
+            unheld = group - held
+        absent |= unheld
+        known.update(dict.fromkeys(unheld, head))
+    if path is not None and since:
+        _save_json(path, {"version": _WORDS_VERSION, "names": known})
+    return absent
+
+
+def _history_holds(
+    repo_root: Path, names: Collection[str], revision: str, pathspecs: Sequence[str], budget: Budget | None
+) -> tuple[set[str], bool]:
+    """The ``names`` a line of a diff in ``revision`` holds, and whether that answers for all of them:
+    every name was found, or the range was read to its end.
+    """
+    if budget is not None and budget.expired:
+        return set(), False
+    alternatives = "|".join(re.escape(name) for name in names)
+    argv = ["git", "-C", str(repo_root), "log", "--full-history", "-E"]
+    argv += ["-G", f"(^|[^A-Za-z0-9_])({alternatives})([^A-Za-z0-9_]|$)", "-p", "-U0", "--diff-algorithm=myers"]
+    argv += ["--no-color", "--no-ext-diff", "--no-textconv", "--format=", revision, "--", *pathspecs]
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=git_environment(_OVERRIDES),
+            creationflags=GIT_CREATIONFLAGS,
+        )
+    except GIT_ERRORS:
+        return set(), False
+    assert proc.stdout is not None
+    remaining = None if budget is None else budget.remaining()
+    watchdog = None if remaining is None else threading.Timer(remaining, proc.kill)
+    if watchdog is not None:
+        watchdog.start()
+    mentioned = _mentions(names)
+    held: set[str] = set()
+    try:
+        for line in proc.stdout:
+            if line.startswith((b"-", b"+")):
+                held |= mentioned(line[1:].rstrip(b"\n"))
+                if len(held) == len(names):
+                    break
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+            watchdog.join()
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        returncode = proc.wait()
+    return held, len(held) == len(names) or returncode == 0
+
+
 def _cache_path(cache_dir: Path, repo_root: Path, pathspecs: Collection[str], kind: str = "removed") -> Path:
     key = hashlib.sha256("\0".join([str(repo_root.resolve()), *sorted(pathspecs)]).encode()).hexdigest()[:24]
     return cache_dir / f"{kind}-{key}.json"
@@ -1446,6 +1604,18 @@ _RENAME_PASS_SHARE = 0.4
 _HISTORY_RESERVE_SHARE = 0.4
 
 
+def _followed(found: Renames, path: str, exists: Callable[[str], bool]) -> Rename | None:
+    current, similarity = path, IDENTICAL
+    for _ in range(RENAME_HOPS):
+        deletion = found.lookup(current)[1]
+        if deletion is None or deletion.new is None or not deletion.sure:
+            return None
+        current, similarity = deletion.new, min(similarity, deletion.similarity)
+        if exists(current):
+            return Rename(path, current, deletion.sha, similarity)
+    return None
+
+
 class HistoryReader:
     """The git facts a fix may use, within one run's ``budget``: a rename, and
     the removal of a definition (``find`` the names first, so one pass serves
@@ -1494,6 +1664,27 @@ class HistoryReader:
         """
         if not self.full:
             return None
+        renamed = self._rename_map()
+        known, deletion = renamed.lookup(path)
+        if known and deletion is None:
+            return None
+        if known and deletion is not None and ((renamed.complete and deletion.count == 1) or not self._has_merges()):
+            if deletion.new is None:
+                return None
+            return Rename(path, deletion.new, deletion.sha, deletion.similarity, deletion.sure)
+        if path not in self._asked:
+            answered, answer, full = _renamed_alone(self.repo_root, path, self._lookups)
+            if not answered:
+                return None
+            if answer is not None:
+                self._short[full] = answer.sha
+                answer = replace(answer, sha=full)
+            self._asked[path] = answer
+            if self._asked_file is not None and renamed.key is not None:
+                _save_asked(self._asked_file, renamed.key, renamed.head, self._asked)
+        return self._asked[path]
+
+    def _rename_map(self) -> Renames:
         if self._renames is None:
             remaining = self.budget.remaining()
             if remaining is None:
@@ -1507,28 +1698,25 @@ class HistoryReader:
             if self.cache_dir is not None and self._renames.key is not None:
                 self._asked_file = _cache_path(self.cache_dir, self.repo_root, (), "asked-renames")
                 self._asked = _load_asked(self._asked_file, self._renames.key, self._renames.head)
-        known, deletion = self._renames.lookup(path)
-        if known and deletion is None:
+        return self._renames
+
+    def moved_from(
+        self, folder: str, exists: Callable[[str], bool]
+    ) -> tuple[list[str], dict[str, Rename | None]] | None:
+        """What the newest commit that deleted from ``folder`` deleted there, and where each path any commit
+        deleted under it is now (the first it moved to that ``exists``, None for nowhere). From the map of every
+        deletion alone, so no git call for each file; None without the whole map.
+        """
+        if not self.full or not (found := self._rename_map()).complete:
             return None
-        if (
-            known
-            and deletion is not None
-            and ((self._renames.complete and deletion.count == 1) or not self._has_merges())
-        ):
-            if deletion.new is None:
-                return None
-            return Rename(path, deletion.new, deletion.sha, deletion.similarity, deletion.sure)
-        if path not in self._asked:
-            answered, answer, full = _renamed_alone(self.repo_root, path, self._lookups)
-            if not answered:
-                return None
-            if answer is not None:
-                self._short[full] = answer.sha
-                answer = replace(answer, sha=full)
-            self._asked[path] = answer
-            if self._asked_file is not None and self._renames.key is not None:
-                _save_asked(self._asked_file, self._renames.key, self._renames.head, self._asked)
-        return self._asked[path]
+        under = found.under(folder)
+        newest = max(under.values(), key=lambda deletion: deletion.time).sha if under else ""
+        now = {path: _followed(found, path, exists) for path in under}
+        self._abbreviate({moved.sha for moved in now.values() if moved is not None})
+        return [path for path, deletion in under.items() if deletion.sha == newest], {
+            path: None if moved is None else replace(moved, sha=self._short.get(moved.sha, moved.sha))
+            for path, moved in now.items()
+        }
 
     def _has_merges(self) -> bool:
         """True also when git cannot say, which asks the path on its own."""
@@ -1627,6 +1815,12 @@ class HistoryReader:
         """Whether a ``find_removed`` read every group to its end for ``name`` and found no removal."""
         return name in self._never_removed and name not in self._removed
 
+    def never_in_code(self, names: Collection[str], pathspecs: Sequence[str]) -> set[str]:
+        """``names_never_in_code`` within the run's budget; none of them without full history."""
+        if not self.full:
+            return set()
+        return names_never_in_code(self.repo_root, names, pathspecs, cache_dir=self.cache_dir, budget=self.budget)
+
 
 ScopeKind = Literal["base", "staged", "unstaged"]
 _MAX_PAIRED_CANDIDATES = 100_000
@@ -1682,10 +1876,40 @@ def resolve_base(repo_root: Path, rev: str, *, budget: Budget | None = None) -> 
     return sha if code == 0 and sha else None
 
 
+def merge_bases(repo_root: Path, rev: str, *, budget: Budget | None = None) -> list[str]:
+    """Every commit ``resolve_base`` could give: two or more where ``rev`` and ``HEAD`` merged each other."""
+    code, out = git(repo_root, "merge-base", "--all", rev, "HEAD", budget=budget)
+    return out.split() if code == 0 else []
+
+
 def head_commit(repo_root: Path, *, budget: Budget | None = None) -> str | None:
     code, out = git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", budget=budget)
     sha = out.strip()
     return sha if code == 0 and sha else None
+
+
+def pushed_bases(repo_root: Path, commit: str) -> list[str] | None:
+    """The newest commits under ``commit`` that a remote branch holds, one per merged side, the nearest first;
+    None when git could not list them.
+    """
+    # Names alone: the default format reads each ref's object, so a ref to a missing one would read as no ref.
+    refs = run_git(repo_root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes")
+    if refs == "":
+        return []
+    listed = None if refs is None else run_git(repo_root, "rev-list", "--boundary", commit, "--not", "--remotes")
+    if listed is None:
+        return None
+    if not listed:
+        return [commit]
+    edges = [line[1:] for line in listed.split() if line.startswith("-")]
+    if len(edges) > 1:
+        # A side that another one contains, such as an old fork point, says nothing the newer one does not.
+        edges = (run_git(repo_root, "merge-base", "--independent", *edges) or "").split() or edges
+
+    def behind(edge: str) -> int:
+        return int(run_git(repo_root, "rev-list", "--count", f"{edge}..{commit}") or 0)
+
+    return sorted(edges, key=behind)
 
 
 def _split_paths(data: bytes) -> list[str]:
@@ -1850,7 +2074,7 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
     alike) and pairs an unstaged move by content; ``staged`` is the index against
     ``scope.base``. None when git cannot say.
     """
-    argv = ["diff", "--name-status", "-M", "-z", "--no-ext-diff", "--relative"]
+    argv = ["diff", "--name-status", "-M", "-l1000", "-z", "--no-ext-diff", "--relative"]
     if scope.kind == "staged":
         argv.append("--cached")
     if scope.kind != "unstaged" and scope.base is not None:
@@ -2027,6 +2251,17 @@ def _written_untracked(
     )
 
 
+def merge_heads(repo_root: Path) -> list[str]:
+    """The commits a merge that waits for its commit brings in, several for an octopus; none outside a merge."""
+    code, printed = git(repo_root, "rev-parse", "--git-path", "MERGE_HEAD")
+    if code != 0:
+        return []
+    try:
+        return (repo_root / printed.strip()).read_text(encoding="ascii", errors="replace").split()
+    except OSError:
+        return []
+
+
 def changed_lines(
     repo_root: Path, scope: Scope, changes: Iterable[FileChange], *, budget: Budget | None = None
 ) -> dict[str, tuple[range, ...]]:
@@ -2052,7 +2287,12 @@ def changed_lines(
         "core.quotepath=false",
         "diff",
         "-U0",
+        # `diff.interHunkContext` would put the unchanged lines between two hunks into one of them.
+        "--inter-hunk-context=0",
         "-M",
+        # A low `diff.renameLimit` would read a renamed file as a new one. Git's default: with no limit a
+        # large change outlasts the time git has here.
+        "-l1000",
         "--no-color",
         "--no-ext-diff",
         "--relative",
@@ -2063,7 +2303,8 @@ def changed_lines(
     if scope.kind != "unstaged" and scope.base is not None:
         argv.append(scope.base)
     argv += ["--", *dict.fromkeys(path for change in tracked for path in change.paths)]
-    code, text = git(repo_root, *argv, budget=budget)
+    # `GIT_DIFF_OPTS` overrides `-U0`, which would count context lines as written.
+    code, text = git(repo_root, *argv, budget=budget, without=("GIT_DIFF_OPTS",))
     if code != 0:
         raise GitError("git could not say which lines changed")
     ranges: dict[str, list[range]] = {}
@@ -2133,18 +2374,15 @@ def object_types(repo_root: Path, rev: str, paths: Sequence[str]) -> dict[str, s
     """``object_type`` of each of ``paths``, none of them the root, in one git process; empty when git cannot say."""
     if not paths:
         return {}
-    code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", *paths)
+    # -t: also the entry of a directory another asked path makes git list the inside of.
+    code, out = git_bytes(repo_root, "ls-tree", "-t", "-z", rev, "--", *paths)
     if code != 0:
         return {}
     found: dict[str, str] = {}
     for entry in _split_paths(out):
         meta, _, name = entry.partition("\t")
         found[name] = meta.split(" ")[1]
-    # git lists what is in a directory when a path in it is asked too, not the directory itself.
-    entered = {path[:at] for path in paths for at, char in enumerate(path) if char == "/"}
-    return {
-        path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths if path not in entered
-    }
+    return {path: kind if (kind := found.get(path)) in ("blob", "tree") else None for path in paths}
 
 
 def tree_files(

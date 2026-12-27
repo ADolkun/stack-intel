@@ -35,6 +35,16 @@ from stack_intel.code_paths import is_test_path
 from stack_intel.code_words import LOCKFILE_NAMES
 from stack_intel.config import Config
 from stack_intel.file_reads import read_regular_file
+from stack_intel.route_gaps import (
+    Constants,
+    constants_in,
+    head_before,
+    imported_names,
+    segments_of,
+    spells,
+    string_at,
+    takes,
+)
 from stack_intel.route_paths import PARAM_RE
 
 STAGE = "route strings"
@@ -81,7 +91,14 @@ _HOLE = r"(?:\$\{(?:[^{}\n]|\{[^{}\n]*\})*\}|\{(?:[^{}\n]|\{[^{}\n]*\})*\})"
 _PARAM = rf"(?:{_HOLE}|[^/'\"`\s?#{{}}]+)"
 # A path ends at a quote, a query or fragment, whitespace, punctuation, a shell
 # pipe or redirect, or a sentence-ending ".".
-_PATH_END = r"/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)"
+# A hole glued to the end of a string is taken for a query or a suffix that may be empty.
+_PATH_END = (
+    r"(?:/?(?=['\"`?#\s),;\]<>|&*\\]|\$(?!\{)|\.(?:\s|\Z)|\Z)"
+    rf"|(?=(?:{_HOLE})+(?:['\"`?#\s]|\Z)))"
+)
+# A name a string is added to.
+_ADDED_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.]*)\s*\+\s*[fr]?['\"`]\Z")
+_ADDED_TO_RE = re.compile(r"(?:\bpath\s*=\s*)?(?:[\w$.]+\s*\+\s*)*\Z")
 _PREFIX_END = rf"(?:['\"`]|{_HOLE}['\"`])"
 _HOLE_END = rf"{_HOLE}(?=['\"`?#])"
 _URL_FOR_RE = re.compile(r"\burl(?:_path)?_for\(\s*(?:request\s*,\s*)?['\"]([\w.:-]+)['\"]")
@@ -273,7 +290,7 @@ def _inner_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
 def _defines_route(text: str, quote: int) -> bool:
     """Whether the Python string opening at ``quote`` is a route definition's path."""
     before = text[max(0, quote - _LOOKBEHIND) : quote]
-    before = _STRING_PREFIX_RE.sub("", before).rstrip()
+    before = _ADDED_TO_RE.sub("", _STRING_PREFIX_RE.sub("", before)).rstrip()
     if _PREFIX_ARG_RE.search(before):
         return any(_still_open(before, call.end()) for call in _ROUTER_CALL_RE.finditer(before))
     return bool(_DECORATOR_CALL_RE.search(before) or _REGISTER_CALL_RE.search(before))
@@ -360,10 +377,22 @@ def _closes_string(text: str, quote: int) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class _Gapped:
+    """A string that ends like a route after a gap, to be judged once every file's constants are read."""
+
+    route_path: str
+    site: StringSite
+    string: str
+
+
 @dataclass
 class _FileHits:
     sites: list[tuple[str, StringSite]] = field(default_factory=list)  # (route path or handler, site)
     imports: list[tuple[int, str]] = field(default_factory=list)  # (line, target) of relative imports
+    gapped: list[_Gapped] = field(default_factory=list)
+    constants: dict[str, str | None] = field(default_factory=dict)
+    imported: set[str] = field(default_factory=set)  # where a site is gapped, the names the file imports
 
 
 def _opener(text: str, slash: int) -> str | None:
@@ -393,10 +422,16 @@ def _search_text(
     base: int = 0,
 ) -> None:
     slash, quote = needles.scanners()
-    starts = [(m.start(), m.end(), _opener(text, m.start())) for m in slash.finditer(text)]
+    starts = [(m.start(), m.end(), _opener(text, m.start()), "") for m in slash.finditer(text)]
     if quote is not None:
-        starts += [(m.start(), m.end(), _RELATIVE) for m in quote.finditer(text)]
-    for at, pos, start in starts:
+        starts += [(m.start(), m.end(), _RELATIVE, "") for m in quote.finditer(text)]
+    # `API + "/users"` is a tail after a hole, as `${API}/users` is.
+    starts += [
+        (at, pos, _BRACE, m[1])
+        for at, pos, start, _ in starts
+        if start == _QUOTE and (m := _ADDED_RE.search(text, max(0, at - 100), at))
+    ]
+    for at, pos, start, added_to in starts:
         if start is None or start not in needles.by_start:
             continue
         first = _FIRST_SEGMENT_RE.match(text, pos)
@@ -407,12 +442,19 @@ def _search_text(
         found = [n for n in dict.fromkeys(candidates) if n.regex.match(text, pos)]
         if not found:
             continue
-        opening = at - 1 if start == _QUOTE else at
-        quote_at = _opening_quote(text, opening, start) if python else -1
+        kind = _QUOTE if added_to else start
+        opening = at - 1 if kind == _QUOTE else at
+        quote_at = _opening_quote(text, opening, kind) if python else -1
         if quote_at >= 0 and _defines_route(text, quote_at):
             continue
         where = joined.original(opening) if joined else opening
-        hits.sites.extend((n.route_path, StringSite(rel, line_of(where), n.kind, base + where)) for n in found)
+        head = f"${{{added_to}}}" if added_to else head_before(text, at) if start == _BRACE else None
+        for n in found:
+            site = StringSite(rel, line_of(where), n.kind, base + where)
+            if head is None or n.kind != "path":
+                hits.sites.append((n.route_path, site))
+            else:
+                hits.gapped.append(_Gapped(n.route_path, site, string_at(text, at, head)))
 
 
 def _sends_nothing(rel: str, text: str) -> bool:
@@ -491,10 +533,13 @@ def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str]
         for m in _URL_FOR_RE.finditer(text):
             if m.group(1) in names:
                 hits.sites.append((m.group(1), StringSite(rel, line_of(m.start()), "name")))
-    if hits.sites:
+    hits.constants = constants_in(text, python=python)
+    if hits.sites or hits.gapped:
         unsent = _sends_nothing(rel, text)
         comments = set() if unsent else _comment_lines(rel, text)
         hits.sites = [(key, replace(s, mention=unsent or s.line in comments)) for key, s in hits.sites]
+        hits.gapped = [replace(g, site=replace(g.site, mention=unsent or g.site.line in comments)) for g in hits.gapped]
+        hits.imported = imported_names(text) if hits.gapped else set()
     if scripts and rel.endswith(_SCRIPT_SUFFIXES):
         hits.imports.extend(
             (line_of(m.start()), m.group(1))
@@ -641,6 +686,22 @@ class Found:
     read: list[str] = field(default_factory=list)
 
 
+def _one_value_of_each(files: Iterable[Mapping[str, str | None]]) -> dict[str, str | None]:
+    """Each constant's value across the files, None where two of them give it different ones."""
+    values: dict[str, str | None] = {}
+    for constants in files:
+        for name, value in constants.items():
+            values[name] = value if values.get(name, value) == value else None
+    return values
+
+
+def _constants_of(
+    own: Mapping[str, str | None], imported: AbstractSet[str], everywhere: Mapping[str, str | None]
+) -> Constants:
+    """What a name holds in a file: as the file defines it, else, where it imports it, as the other definitions do."""
+    return lambda name: own[name] if name in own else everywhere.get(name) if name in imported else None
+
+
 def find(
     repo_root: Path,
     paths: Iterable[str],
@@ -651,8 +712,10 @@ def find(
     names: AbstractSet[str] = frozenset(),
     visible: AbstractSet[str] | None = None,
     frontend_root: str | None = None,
+    routes: Iterable[str] = (),
 ) -> Found:
     """Search ``inner`` and ``outer`` files for every form of each path;
+    ``routes`` are the other paths a string may spell, which keeps it from naming one it only ends like;
     ``names`` are handlers a ``url_for`` in an ``inner`` file may name. With ``visible`` and
     ``frontend_root``, a relative import in a frontend script of a file outside
     ``visible`` is reported and the file, when present, searched too.
@@ -661,6 +724,9 @@ def find(
     inner_needles = _inner_needles(paths, [b.rstrip("/") for b in base_paths if b.strip("/")])
     found = Found()
     sites: dict[str, set[StringSite]] = {}
+    gapped: list[_Gapped] = []
+    constants: dict[str, dict[str, str | None]] = {}  # file -> its constants
+    imported: dict[str, set[str]] = {}
     scripts_root = frontend_root.rstrip("/") + "/" if frontend_root and visible is not None else None
 
     def search(rel: str, needles: _Needles, *, full: bool) -> _FileHits | None:
@@ -679,6 +745,9 @@ def find(
         hits = _search_file(rel, text, needles, names if full else frozenset(), scripts=scripts)
         for key, site in hits.sites:
             sites.setdefault(key, set()).add(site)
+        gapped.extend(hits.gapped)
+        constants[rel] = hits.constants
+        imported[rel] = hits.imported
         return hits
 
     unscanned: dict[str, None] = {}
@@ -702,6 +771,14 @@ def find(
         search(rel, inner_needles, full=True)
     for rel in outer:
         search(rel, inner_needles, full=False)
+    everywhere = _one_value_of_each(constants.values())
+    spelled = [_segments(p) for p in dict.fromkeys((*paths, *routes))]
+    for g in gapped:
+        file = g.site.file
+        known = _constants_of(constants.get(file, {}), imported.get(file, set()), everywhere)
+        string = segments_of(g.string, known)
+        if takes(_segments(g.route_path), string) or not any(spells(route, string) for route in spelled):
+            sites.setdefault(g.route_path, set()).add(g.site)
     found.sites = {key: sorted(hits, key=StringSite.sort_key) for key, hits in sites.items()}
     return found
 
@@ -727,6 +804,7 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
         outer=outer,
         base_paths=base_paths(config),
         names=frozenset(r["handler"] for r in rows),
+        routes=[r["path"] for r in (*result["backend_routes"], *result["library_routes"])],
         visible=visible,
         frontend_root=config.frontend.root if config.frontend else None,
     )

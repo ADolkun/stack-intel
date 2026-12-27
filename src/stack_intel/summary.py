@@ -200,11 +200,13 @@ def python_symbols_section(runtime: AnalysisRuntime) -> Rows:
 def docs_section(runtime: AnalysisRuntime) -> Rows:
     started = time.perf_counter()
     report = runtime.get_doc_report().report
-    result = doc_queries.doc_check(report, runtime.get_agent_report().findings)
+    agents = runtime.get_agent_report()
+    result = doc_queries.doc_check(report, agents.findings, agent_files=agents.files)
     elapsed = milliseconds(started)
     kinds = Counter({kind: sum(by_status.values()) for kind, by_status in result.reference_counts.items()})
     return [
         ("Docs", result.doc_count),
+        ("Agent files", result.agent_files.files),
         ("References", f"{result.reference_count} ({by_kind(kinds)}); {result.checked_count} checked"),
         ("Findings", len(result.findings)),
         ("Diagnostics", problem_kinds(result.diagnostics)),

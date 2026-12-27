@@ -22,12 +22,14 @@ from stack_intel import (
     agent_json,
     cli,
     doc_sync,
+    init_output,
     launcher,
     repo_init,
     repo_shape,
     repo_wiring,
     template_snapshots,
     ts_bridge,
+    wiring_git,
     wiring_json,
 )
 from stack_intel.config import CONFIG_REL, AgentsConfig, parse_config
@@ -856,6 +858,36 @@ def test_a_piece_whose_plan_adds_a_note_is_not_listed_as_set_up(
     out = flat(capsys.readouterr().out)
     assert "Already set up: routing block, MCP server. Nothing to write." in out
     assert f"Worth a look The Stop hook is in {LOCAL}, which is yours only" in out
+
+
+def test_skipping_pieces_of_an_earlier_run_names_the_files_that_stay(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".github/workflows/ci.yml": "on: push\njobs: {}\n"})
+    assert init(repo) == 0
+    write(repo / wiring_git.PRE_COMMIT_REL, "repos: []\n")
+    capsys.readouterr()
+    assert init(repo, "--skip", "mcp,git-hooks,ci") == 0
+    out = flat(capsys.readouterr().out)
+    said = "left out with --skip, which removes nothing"
+    assert f"MCP server {said} " in f"{out} "
+    assert f"git hooks {said}: {wiring_git.LEFTHOOK_REL} stays " in f"{out} "
+    assert f"CI workflow {said}: {wiring_git.WORKFLOW_REL} stays " in f"{out} "
+    assert wiring_git.PRE_COMMIT_REL not in out
+
+
+def test_skipping_a_hook_file_another_manager_replaced_keeps_the_managers_reason(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    (repo / wiring_git.LEFTHOOK_MAIN).unlink()
+    write(repo / ".husky" / "pre-commit", "npm test\n")
+    capsys.readouterr()
+    assert init(repo, "--skip", "git-hooks") == 0
+    out = flat(capsys.readouterr().out)
+    assert "runs this repository's git hooks" in out
+    assert "removes nothing" not in out
 
 
 def test_a_dry_run_prints_no_copilot_step_and_a_run_that_writes_does(
@@ -1912,6 +1944,140 @@ def test_a_kept_agents_table_is_told_of_a_skill_folder(
     out = capsys.readouterr().out
     assert "Not checked as skills: skills/" in flat(out)
     assert 'skill_dirs = ["skills"]' in out
+
+
+CODE_SEARCH = "# Agent instructions\n\n## Code search\n\n- Anything: `rg`.\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "held"),
+    [
+        ({"AGENTS.md": CODE_SEARCH}, "AGENTS.md"),
+        ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code Search & Navigation")}, "AGENTS.md"),
+        ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code navigation")}, "AGENTS.md"),
+        ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code intelligence")}, "AGENTS.md"),
+        (
+            {
+                "AGENTS.md": "# Notes\n\n## Finding your way in the code\n\n"
+                "Before grepping, ask `route_match` who calls an endpoint.\n"
+            },
+            "AGENTS.md",
+        ),
+        ({"CLAUDE.md": "# C\n\n## Tools\n\nUse LSP to find the callers of a function.\n"}, "CLAUDE.md"),
+        ({"AGENTS.md": "# A\n\n## Tools\n\n`mcp__serena__find_symbol` finds a definition.\n"}, "AGENTS.md"),
+        ({"CLAUDE.md": CODE_SEARCH}, "CLAUDE.md"),
+        ({"CLAUDE.md": "@docs/search.md\n", "docs/search.md": CODE_SEARCH}, "docs/search.md"),
+        ({"CLAUDE.md": "# C\n", ".claude/rules/tools.md": "# Code search\n\n- `rg`.\n"}, ".claude/rules/tools.md"),
+        ({"AGENTS.md": CODE_SEARCH, "pkg/AGENTS.md": BLOCK}, "AGENTS.md"),
+    ],
+    ids=[
+        "agents",
+        "and-navigation",
+        "navigation",
+        "intelligence",
+        "names-a-tool",
+        "names-lsp",
+        "names-a-full-tool-name",
+        "claude",
+        "imported-file",
+        "rule",
+        "nested-block",
+    ],
+)
+def test_a_section_on_searching_the_code_gets_no_block_until_it_is_asked_for(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], held: str
+) -> None:
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert f"{held}:" in out
+    assert "on searching the code" in flat(out)
+    assert read(repo, held) == files[held]
+    assert all("## Which tool answers what" not in read(repo, rel) for rel in files if rel != "pkg/AGENTS.md")
+    assert f"{launcher.UPGRADE} --add agents" in out
+
+    assert init(repo, "--add", "agents") == 0
+    roots = [rel for rel in ("AGENTS.md", "CLAUDE.md") if (repo / rel).is_file()]
+    assert any("## Which tool answers what" in read(repo, rel) for rel in roots)
+    after = snapshot(repo)
+    assert init(repo) == 0
+    assert snapshot(repo) == after
+
+
+def test_a_block_in_one_file_is_not_added_beside_a_section_in_another(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": f"# A\n\n{BLOCK}", "CLAUDE.md": CODE_SEARCH})
+    assert init(repo) == 0
+    assert "## Which tool answers what" in read(repo, "AGENTS.md")
+    assert read(repo, "CLAUDE.md") == CODE_SEARCH
+    assert 'CLAUDE.md:3 ("Code search") has its own section' in flat(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## Code search service",
+        "# Code search",
+        "## Route tests\n\nThe `route_match` tests are slow.",
+        "## Lint\n\nCI runs ast-grep.",
+        "## Architecture\n\n```\nsrc/server/        # LSP server\n    references.ts  # Find references\n```",
+    ],
+    ids=["passing", "title", "tool-as-subject", "linter", "fenced-file-tree"],
+)
+def test_a_heading_that_is_no_section_on_searching_the_code_gets_the_block(
+    release: Release, tmp_path: Path, heading: str
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": f"{heading}\n\nRanks results.\n"})
+    assert init(repo) == 0
+    assert "## Which tool answers what" in read(repo, "AGENTS.md")
+
+
+def test_a_marker_line_in_a_note_is_not_broken() -> None:
+    marker = "<!-- stack-intel:begin agents -->"
+    lines = init_output.wrap(f"{'word ' * 15}`{marker}` and more", "", 2)
+    assert any(marker in line for line in lines)
+
+
+@pytest.mark.parametrize("held", [None, "*.log\n"], ids=["none", "own"])
+def test_a_script_an_ignore_rule_names_is_taken_back(release: Release, tmp_path: Path, held: str | None) -> None:
+    files = {".gitignore": "mcp*.*\n"} | ({".stack-intel/.gitignore": held} if held else {})
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    assert read(repo, ".stack-intel/.gitignore") == (f"{held}\n" if held else "") + "!mcp.sh\n"
+    listed = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo, capture_output=True, text=True, check=True
+    )
+    assert wiring_json.MCP_SCRIPT_REL in listed.stdout.splitlines()
+
+
+def test_a_script_in_an_ignored_folder_asks_to_stop_ignoring_the_folder(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".gitignore": ".*\n"})
+    assert init(repo) == 0
+    out = flat(capsys.readouterr().out)
+    assert "git ignores .stack-intel/, so a teammate's clone has neither the config nor the server's script" in out
+    assert "git add -f" not in out
+
+    (repo / ".stack-intel" / "agent-card.md").touch()
+    subprocess.run(["git", "add", "-f", ".stack-intel/agent-card.md"], cwd=repo, check=True)
+    assert init(repo) == 0
+    assert "git add -f" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("held", ["ignored", "not-text"])
+def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    top = repo_with(tmp_path, {"sub/.gitignore": "mcp*.*\n" + (".gitignore\n" if held == "ignored" else "")})
+    rules = top / "sub" / ".stack-intel" / ".gitignore"
+    if held == "not-text":
+        rules.parent.mkdir()
+        rules.write_bytes(b"# f\xfcr\n")
+    assert init(top / "sub") == 0
+    assert f"git add -f sub/{wiring_json.MCP_SCRIPT_REL}" in capsys.readouterr().out
+    assert rules.read_bytes() == b"# f\xfcr\n" if held == "not-text" else not rules.exists()
 
 
 @pytest.mark.os_dependent

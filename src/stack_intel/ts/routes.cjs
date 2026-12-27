@@ -81,6 +81,11 @@ const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self", "global"]);
 // String members that leave a URL sent where its text says.
 const URL_RESHAPERS = new Set(["replace", "replaceAll", "trim", "trimStart", "trimEnd", "toString"]);
 const MENTIONS_FETCH = /\bfetch\b/;
+// The options that hold what a request carries, where `method` is a payment's or a delivery's; and those that are the
+// request's own init.
+const DATA_OPTIONS = new Set(["body", "data", "formData", "input", "json", "params", "path", "query", "payload", "headers", "variables", "form", "meta", "method"]);
+const REQUEST_OPTIONS = new Set(["request", "init", "requestInit", "requestOptions", "fetchOptions", "fetchInit"]);
+const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"]);
 // How many writes may be applied while reading what one write of a URL adds to it. A query built in another variable
 // has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
 // many for each.
@@ -353,6 +358,8 @@ class RoutesAnalyzer {
     // Each call that is or may be of the global `fetch`, where it is written; a row may stand at a caller of the function it is in.
     this.fetchSites = [];
     this.clientByDecl = new Map(); // declaration node -> client spec
+    this.ownDecls = new Set(); // declarations in the module of the client they are
+    this.namesakes = new Set(); // declarations that share a client's name and are not in its module
     this.configured = []; // [declaration node, spec] of every configured client: two may name one declaration
     this.madeClients = new Map(); // declaration of a client written as a call -> { fn, args }: the function that call makes, and its maker's parameters
     this.clientModules = new Set(); // the file names of the configured clients' modules
@@ -868,10 +875,8 @@ class RoutesAnalyzer {
     if (!(await this.isPlainFetch(call))) return false;
     for (const { owner, decl } of await this.clientsAround(call)) {
       const entry = owner.of || owner;
-      if (entry.kind !== "call" || !entry.basePath) return false;
-      const uses = await this.clientUses(decl, entry, { once: await this.prefixesWhereMissing(owner) });
-      // A client that returns the URL leaves it to be sent anywhere.
-      if (!uses || uses.done || !(await this.sendsGivenInit(call, this.clientFunction(decl), entry))) return false;
+      if (entry.kind !== "call" || (!entry.basePath && !entry.baseGiven)) return false;
+      if (!(await this.sendsOnlyBehind(call, decl, entry, await this.prefixesWhereMissing(owner)))) return false;
     }
     return true;
   }
@@ -1301,8 +1306,14 @@ class RoutesAnalyzer {
       this.clientNames.add(this.defaultKey(sf.fileName));
       this.openClientNames.add(this.defaultKey(sf.fileName));
     }
-    for (const decl of await target.declarationNodes()) {
+    const declared = await target.declarationNodes();
+    // TypeScript merges the globals of classic scripts, each of which is a function of its own.
+    if (declared.some((d) => d.getSourceFile() === sf)) {
+      for (const d of declared) if (d.getSourceFile() !== sf) this.namesakes.add(d);
+    }
+    for (const decl of declared) {
       if (!this.clientByDecl.has(decl)) this.clientByDecl.set(decl, spec);
+      if (decl.getSourceFile() === sf) this.ownDecls.add(decl);
       this.configured.push([decl, spec]);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
       if (made) this.madeClients.set(decl, made);
@@ -3721,10 +3732,11 @@ class RoutesAnalyzer {
       return this.clientCall(node, spec, src, { env: new Map(), site: node, args: applied });
     }
     if (await this.readAtForwardedSites(node, spec, verb, src)) return;
-    if (!known.applied && !known.unsure && (await this.sendsCallersUrl(node, known))) {
+    const own = !known.applied && !known.unsure && (await this.sendsCallersUrl(node, known));
+    if (own) {
       // The callers' rows already name what such a request sends.
-      if (await this.sendsListedRequest(node)) return;
-      return this.addUnresolved(src, node, spec.label, "url_not_static");
+      if (own === "declared" || (await this.sendsListedRequest(node))) return;
+      return this.addUnresolved(src, node, spec.label, own);
     }
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);
     else await this.clientCall(node, spec, src);
@@ -4651,14 +4663,41 @@ class RoutesAnalyzer {
     return false;
   }
 
-  // Whether `call` sends the URL a configured client around it was given in a way that is not its own request as
-  // written, say behind a base nobody can read. As a row it would match every route under what stands before the URL.
+  // Why `call` is no row where it sends the URL a configured `call` or `method` client around it was given in a way that
+  // is not its own request as written: behind a base nobody can read, or behind another path. As a row it would match
+  // every route under what stands before the URL. "declared" where there is nothing to say of it, null where it is a
+  // request of its own.
   async sendsCallersUrl(call, known) {
-    for (const { owner, params } of await this.clientsAround(call)) {
+    for (const { owner, decl, params } of await this.clientsAround(call)) {
       const [param] = params;
-      if (param && (owner.kind === "call" || owner.kind === "method") && (await this.initReading.requestsOwnUrl(call, known, param, owner))) return true;
+      if (!param || (owner.kind !== "call" && owner.kind !== "method") || (this.namesakes.has(decl) && !this.ownDecls.has(decl))) continue;
+      if (await this.initReading.requestsOwnUrl(call, known, param, owner)) return "url_not_static";
+      const before = await this.initReading.requestsOwnUrl(call, known, param, owner, true);
+      if (before) return (await this.pathIsSaid(call, owner, decl, before)) ? "declared" : "url_behind_path";
     }
-    return false;
+    return null;
+  }
+
+  // Whether the config or `base_path_missing` already says what the client puts before its URL, `before` the texts this
+  // request puts there. `base_path = ""` says the backend gets the URL as given, where every use of it is proven to be
+  // one request behind one path, or behind that path only where the URL lacks it.
+  async pathIsSaid(call, owner, decl, before) {
+    const entry = owner.of || owner;
+    if (!entry.baseGiven) {
+      const sent = await this.guardedAt(decl, () => this.pathOfClient(entry, new Map()));
+      return Boolean(sent?.adds) && !sent.differ;
+    }
+    const [path, ...more] = [...before].filter(Boolean);
+    if (entry.basePath || !path || more.length > 0 || path.endsWith("/") || !(await this.isPlainFetch(call))) return false;
+    return this.sendsOnlyBehind(call, decl, { ...entry, basePath: path }, before.has(""));
+  }
+
+  // Whether every use of the URL the client `decl` is given leads to a request behind the `base_path` of `entry`,
+  // `once` where it may be added only where missing, and `call` sends it with the client's own init.
+  async sendsOnlyBehind(call, decl, entry, once) {
+    const uses = await this.clientUses(decl, entry, { once });
+    // A client that returns the URL leaves it to be sent anywhere.
+    return Boolean(uses) && !uses.done && (await this.sendsGivenInit(call, this.clientFunction(decl), entry));
   }
 
   // The configured clients written as a call whose function `fn` is, so that what it requests is read where they are
@@ -5132,8 +5171,53 @@ class RoutesAnalyzer {
           method = { method: "UNKNOWN", source: "unresolved" };
         }
       }
+      const inside = method.source === "default" ? await this.optionNamingMethod(options, spec) : null;
+      if (inside !== null) {
+        this.addLimitation("unresolved_http_method", src, where, `${spec.label} call: HTTP method could not be evaluated (the option \`${inside}\` may set it, which an options client does not read); reported as UNKNOWN`);
+        method = { method: "UNKNOWN", source: "unresolved" };
+      }
     }
     await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src, at);
+  }
+
+  // The option that hands an `options` client a method inside it: an object that names one, or a request's options that
+  // nobody can read. Null where none does.
+  async optionNamingMethod({ object, env }, spec, depth = 0) {
+    const ts = this.ts;
+    for (const prop of object.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        const spread = depth < this.req.limits.max_eval_depth ? await this.objectLiteralOf(prop.expression, env, 0) : null;
+        if (spread) {
+          const named = await this.optionNamingMethod(spread, spec, depth + 1);
+          if (named !== null) return named;
+        } else {
+          for (const name of REQUEST_OPTIONS) {
+            if (await this.spreadMayDefine(prop.expression, name, env, 0)) return name;
+          }
+        }
+        continue;
+      }
+      const value = ts.isPropertyAssignment(prop) ? prop.initializer : ts.isShorthandPropertyAssignment(prop) ? prop.name : null;
+      if (!value) continue;
+      const name = await this.propertyName(prop, env);
+      if (name === spec.urlProperty || name === spec.methodProperty || DATA_OPTIONS.has(name)) continue;
+      const literal = await this.objectLiteralOf(value, env, 0);
+      if (literal) {
+        const set = await this.propertyValue(literal.object, "method", literal.env);
+        if (REQUEST_OPTIONS.has(name)) {
+          if (set.value !== null || set.ambiguous) return name;
+          continue;
+        }
+        // Under any other name only a method written there counts, and a text that is no HTTP method is a field.
+        let written = false;
+        for (const own of literal.object.properties) {
+          if (!ts.isSpreadAssignment(own) && (await this.propertyName(own, literal.env)) === "method") written = true;
+        }
+        const text = set.value && unwrap(ts, set.value);
+        if (written && !(text && ts.isStringLiteralLike(text) && !HTTP_METHODS.has(text.text.toUpperCase()))) return name;
+      } else if (REQUEST_OPTIONS.has(name) && !isUndefinedValue(ts, unwrap(ts, value))) return name;
+    }
+    return null;
   }
 
   // A call on an `instance` client: `member` is a verb (its URL is the first

@@ -196,7 +196,7 @@ def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
     from stack_intel import pushed_copy
     from stack_intel.config import load_config
 
-    def at(root: Path, config: Path | None) -> int:
+    def at(root: Path, config: Path | None, _head: str | None) -> int:
         loaded = load_config(root, config)
         pushed_copy.link_interpreter(repo_root, root, loaded)
         if args.config is not None:
@@ -216,13 +216,17 @@ def _run(args: argparse.Namespace, repo_root: Path, config: Config, source: Path
     if args.base is not None and args.base.startswith("-"):
         print(f"{PROG}: --base {args.base!r} is not a revision", file=sys.stderr)
         return EXIT_USAGE
+    bases: list[str] | None
     if args.pushed:
-        bases = _pushed_bases(source)
+        head = git_history.head_commit(source)
+        bases = [] if head is None else git_history.pushed_bases(source, head)
     else:
         bases = [at] if (at := git_history.resolve_base(repo_root, args.base or "HEAD")) is not None else []
     if not bases:
         if args.base is None:
-            why = "no remote branch to compare the push with" if args.pushed else "the repository has no commit yet"
+            why = "the repository has no commit yet"
+            if args.pushed:
+                why = git_history.PUSHED_UNLISTED if bases is None else "no remote branch to compare the push with"
             print(f"{PROG}: not checked: {why}", file=sys.stderr)
             return EXIT_OK
         print(
@@ -288,27 +292,6 @@ def _compare(repo_root: Path, config: Config, bases: Sequence[str], config_arg: 
         others=tuple(report.base for report in reports[1:]),
         whole=all(report.whole for report in reports),
     )
-
-
-def _pushed_bases(repo_root: Path) -> list[str]:
-    """The newest commits under ``HEAD`` that a remote branch holds, one per merged side, the nearest first."""
-    if not git_history.run_git(repo_root, "for-each-ref", "--count=1", "refs/remotes"):
-        return []
-    listed = git_history.run_git(repo_root, "rev-list", "--boundary", "HEAD", "--not", "--remotes")
-    if listed is None:
-        return []
-    if not listed:
-        head = git_history.head_commit(repo_root)
-        return [head] if head is not None else []
-    edges = [line[1:] for line in listed.split() if line.startswith("-")]
-    if len(edges) > 1:
-        # A side that another one contains, such as an old fork point, says nothing the newer one does not.
-        edges = (git_history.run_git(repo_root, "merge-base", "--independent", *edges) or "").split() or edges
-
-    def behind(commit: str) -> int:
-        return int(git_history.run_git(repo_root, "rev-list", "--count", f"{commit}..HEAD") or 0)
-
-    return sorted(edges, key=behind)
 
 
 def analyze(
