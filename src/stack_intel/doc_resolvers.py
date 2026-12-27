@@ -70,6 +70,7 @@ from stack_intel.doc_commands import (
     written_words,
 )
 from stack_intel.doc_context import (
+    creation_cue,
     denial_cue,
     other_repository,
     relatively_imported,
@@ -1240,6 +1241,13 @@ class PathResolver:
                         ):
                             draft.pending = ()
                             draft.set("not_checked", _DENIED, checked=False)
+                        if (
+                            draft.status in BROKEN_STATUSES
+                            and span is not None
+                            and creation_cue(span.sentence, span.text)
+                        ):
+                            draft.pending = ()
+                            draft.set("not_checked", "its sentence has the reader create it", checked=False)
                         if (
                             form == "span"
                             and draft.status in BROKEN_STATUSES

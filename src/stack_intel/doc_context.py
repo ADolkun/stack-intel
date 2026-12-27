@@ -360,6 +360,22 @@ def denial_cue(sentence: str, text: str) -> bool:
     return bool(said) and all(said)
 
 
+_CREATE_BEFORE_RE = re.compile(_CLAUSE_START + r"(?:create|touch)\s+$", re.IGNORECASE)
+_CREATE_PURPOSE_RE = re.compile(r"\s+to\s+[a-z]")
+
+
+def creation_cue(sentence: str, text: str) -> bool:
+    """The sentence has the reader make the code span ``text`` to get an effect ("Create `x/PAUSE` to
+    pause"), so it need not be there.
+    """
+    said = [
+        _CREATE_BEFORE_RE.search(sentence, 0, match.start()) is not None
+        and _CREATE_PURPOSE_RE.match(sentence, match.end()) is not None
+        for match in re.finditer(re.escape(f"`{text}`"), sentence)
+    ]
+    return bool(said) and all(said)
+
+
 def removal_cue(sentence: str, text: str) -> bool:
     """The sentence says the code span ``text`` was removed, deleted, renamed or is gone."""
     quoted = f"`{text}`"

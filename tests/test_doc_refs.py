@@ -5810,3 +5810,18 @@ def test_a_wrong_path_is_no_pattern_for_a_real_folder_or_a_test_id(tmp_path: Pat
 def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, path: str) -> None:
     report = build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n", "docs/prd/b.md": "#\n"})
     assert one(report, "path").status == "missing"
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        ("Create `docs/run/PAUSE` to pause the watcher.", "not_checked"),
+        ("- Touch `docs/run/PAUSE` to stop it.", "not_checked"),
+        ("Create `docs/run/PAUSE` with this content.", "missing"),
+        ("The scripts that create `docs/run/PAUSE` to log are listed.", "missing"),
+        ("Create `docs/run/PAUSE` to pause it, then read `docs/run/PAUSE`.", "missing"),
+    ],
+)
+def test_a_file_the_reader_is_told_to_create_need_not_be_there(tmp_path: Path, markdown: str, status: str) -> None:
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
+    assert {r.status for r in report.references() if r.text == "docs/run/PAUSE"} == {status}
