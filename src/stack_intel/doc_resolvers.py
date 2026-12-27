@@ -400,6 +400,8 @@ class Draft:
     home: tuple[str, str] | None = None
     # What the analysis could not read that may serve a `not_checked` route.
     unread: tuple[str, ...] = ()
+    # Fails but for its doc being a record of past work.
+    recorded: bool = False
 
     def set_untracked(self, files: Iterable[str], verb: str) -> Draft:
         self.untracked = tuple(sorted(set(files)))
@@ -428,6 +430,7 @@ class Draft:
             route=self.route,
             fix=self.fix,
             unread=self.unread,
+            in_record=self.recorded,
         )
 
 

@@ -497,8 +497,6 @@ class _Check:
     scratch: str = ""
     missing: tuple[Item, ...] = ()
     unread: tuple[str, ...] = ()
-    # A dry run in a repository with no config yet.
-    unwritten: bool = False
 
 
 def _first_check(root: Path, file: ConfigFile) -> doc_check.Checked | doc_check.CannotRun:
@@ -542,8 +540,7 @@ def _preview_check(setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan]) -> 
         proposed = Path(scratch) / "config.toml"
         proposed.write_text(setup.pending[CONFIG_REL].text, encoding="utf-8")
         checked = _first_check(setup.root, ConfigFile.locate(setup.root, proposed))
-        unwritten = setup.text(CONFIG_REL) is None
-        return _Check(checked, proposed=True, scratch=str(proposed.resolve()), unread=unread, unwritten=unwritten)
+        return _Check(checked, proposed=True, scratch=str(proposed.resolve()), unread=unread)
 
 
 def _launcher(config: Config) -> str:
@@ -635,7 +632,6 @@ def _report(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool
             verbose=verbose,
             scratch=check.scratch,
             unread=check.unread,
-            unwritten=check.unwritten,
         )
         if isinstance(check.checked, doc_check.Checked):
             notes = [Item(note) for note in check.checked.result.notes]

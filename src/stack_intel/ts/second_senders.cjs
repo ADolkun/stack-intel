@@ -37,9 +37,9 @@ class SecondSenders {
     for (const node of this.sites(fn)) {
       const found = await this.sentBy(node, frame, client, new Set());
       if (found.length === 0) continue;
-      const where = await this.a.reachedWhen(node, fn, k, property);
+      const where = await this.a.initReading.reachedWhen(node, fn, k, property);
       for (const test of where.tests) test.mustRead = await this.readsMethod(test.condition || test.on, frame, property);
-      sets.push(...this.a.within({ holders: [], sets: found }, where).sets);
+      sets.push(...this.a.initReading.within({ holders: [], sets: found }, where).sets);
     }
     return sets;
   }
@@ -75,19 +75,19 @@ class SecondSenders {
   }
 
   send(out, at, method) {
-    out.push({ ...this.a.setAt(at, method, false), sender: true });
+    out.push({ ...this.a.initReading.setAt(at, method, false), sender: true });
   }
 
   // Whether the frame's URL goes into `expr` as what is sent to, also reshaped or at the end of a longer path.
   async takesUrl(expr, frame, client) {
-    if (!expr || !(await this.a.namesParam(expr, frame.url))) return false;
+    if (!expr || !(await this.a.initReading.namesParam(expr, frame.url))) return false;
     // A const reads the same wherever it is named, and a chain of rewrites is slow to read.
     const e = unwrap(this.ts, expr);
     const decl = this.ts.isIdentifier(e) && (await this.a.declsOf(e))[0];
     const key = decl && this.a.isConstDeclaration(decl) ? decl : e;
     let found = client.taken.get(key);
     if (!found) client.taken.set(key, (found = new Map()));
-    if (!found.has(frame.url)) found.set(frame.url, await this.a.carriesUrl(e, new Map(), frame.url, client.spec.basePath, true));
+    if (!found.has(frame.url)) found.set(frame.url, await this.a.initReading.carriesUrl(e, new Map(), frame.url, client.spec.basePath, true));
     return found.get(frame.url);
   }
 
@@ -151,7 +151,7 @@ class SecondSenders {
   async initAmong(args, frame, property) {
     for (const arg of args) {
       const given = this.ts.isSpreadElement(arg) ? arg.expression : arg;
-      for (const init of frame.inits) if (await this.a.isInit(given, init, property)) return true;
+      for (const init of frame.inits) if (await this.a.initReading.isInit(given, init, property)) return true;
     }
     return false;
   }
@@ -189,7 +189,7 @@ class SecondSenders {
     const callee = unwrap(ts, call.expression);
     const name = this.a.calleeName(callee)?.text;
     const [first, second] = call.arguments;
-    const opened = await this.a.xhrUrl(call, true);
+    const opened = await this.a.initReading.xhrUrl(call, true);
     if (opened) {
       const method = (await this.takesUrl(opened, frame, client)) ? await this.methodAsWritten(first) : undefined;
       if (method !== undefined) this.send(out, call, method);
@@ -211,7 +211,7 @@ class SecondSenders {
       }
     }
     // A request the client makes itself is judged where its init is read.
-    if (!frame.inner && ((await this.a.requestIn(call)) || (await this.a.packageRequest(call)))) return;
+    if (!frame.inner && ((await this.a.initReading.requestIn(call)) || (await this.a.initReading.packageRequest(call)))) return;
     if (this.isLog(callee, name)) return;
     // A method written beside the init is a default that the caller's may replace.
     if (second && !(await this.initAmong(call.arguments, frame, client.property)) && (await this.takesUrl(first, frame, client))) {

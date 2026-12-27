@@ -87,6 +87,8 @@ class DocCheck:
     home_outside: int = 0
     unread_routes: int = 0
     unread_reasons: tuple[str, ...] = ()
+    # References that would fail but for their doc being a record of past work.
+    in_records: int = 0
 
     @property
     def default_rule_docs(self) -> int:
@@ -212,6 +214,7 @@ def doc_check(
         notes=list(report.notes),
         unchecked=dict(unchecked),
         home_outside=len(everything) - len(references),
+        in_records=sum(ref.in_record for ref in references),
         unread_routes=len(unread),
         unread_reasons=tuple(dict.fromkeys(reason for ref in unread for reason in ref.unread)),
     )

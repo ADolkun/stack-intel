@@ -1045,7 +1045,8 @@ def base_routes(
     """Every route the app mounted at ``base``, and what hid others from the analysis: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
-    the fact store of ``repo_root``. None when the base cannot be read; an analysis that fails raises.
+    the fact store of ``repo_root``. None when the base cannot be read, ``GitError`` where git failed; an
+    analysis that fails raises.
 
     A result without a diagnostic (one may be a failure that clears) is kept in that store under what
     was read from the base, so every later comparison with the same base takes it from there.
@@ -1054,6 +1055,8 @@ def base_routes(
 
     package_dir = posixpath.normpath(backend.source_dir)
     listed = git_history.tree_files(repo_root, base, [package_dir])
+    if listed is None:
+        raise git_history.GitError("git could not list the backend at the base")
     if not listed:
         return None
     if backend.package is None:
@@ -1062,6 +1065,9 @@ def base_routes(
     capture = backend.capture.file if backend.capture is not None else None
     extras = [posixpath.normpath(path) for path in (backend.lock, backend.python_version_file, capture) if path]
     contents = git_history.blob_contents(repo_root, base, [*listed, *extras])
+    # Without this a failed read passes for an app with no routes.
+    if not contents.keys() >= set(listed):
+        raise git_history.GitError("git could not read the backend at the base")
     store = fact_store.shared(repo_root)
     key = _base_key(backend, contents)
     if (stored := _stored_base_routes(store.get(_BASE_ROUTES, key))) is not None:
