@@ -39,7 +39,7 @@ command missing 3
 command not_checked 274
 command ok 80
 command skipped 1
-doc_count 419
+doc_count 8
 file_claim not_checked 26
 home_outside 42
 link missing 6
