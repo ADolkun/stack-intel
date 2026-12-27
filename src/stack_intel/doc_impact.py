@@ -22,8 +22,8 @@ base git cannot find, a file that was not read) go to standard error and, with
 ``--json``, to ``limitations``. The exit code is 0 unless ``--fail-on-broken``
 is given and an impact is ``broken``: then 1, except that ``--staged`` does not
 fail while unstaged or untracked changes under the docs or code roots, or to a
-file a broken file claim names, exist, because the work tree is then not what the
-commit will hold. 2 is a usage error.
+file named by a file claim it fails for, exist, because the work tree is then not
+what the commit will hold. 2 is a usage error.
 
 A ``broken`` name (path, symbol, route, command or file claim) on a line the change
 wrote does not fail either: it is listed and says so (``Impact.fails``). Such a line
@@ -393,8 +393,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
 def unstaged_changes(repo_root: Path, config: Config, claimed: AbstractSet[str] = frozenset()) -> bool:
     """Whether the work tree holds a change under the docs or the code roots that the index lacks, or (for a
     captured app) to the lock, which can make the captured table stale: so ``--staged --fail-on-broken``
-    does not fail while the lock has an unstaged edit. Outside those roots only the files of ``claimed``, which a
-    broken file claim names, count.
+    does not fail while the lock has an unstaged edit. Outside those roots only the files of ``claimed``, those
+    of the file claims the check fails for, count.
     """
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
