@@ -4673,7 +4673,7 @@ def test_a_base_url_set_outside_the_instance_is_seen(isolated: Path, write: str,
     sources = {"src/api.ts": _INSTANCE + code} if beside else {"src/api.ts": _INSTANCE, "src/other.ts": other}
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**sources)})
     _, lines = left_out_clients(repo)
-    assert any(line.startswith("Found baseURL set outside axios.create in web/src/") for line in lines), lines
+    assert any("a baseURL is set outside axios.create at web/src/" in line for line in lines), lines
 
 
 def test_a_base_url_that_is_only_read_leaves_the_instance_written(with_toolchain: Path) -> None:
