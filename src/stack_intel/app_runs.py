@@ -30,6 +30,7 @@ in a test, an example, docs or a CI workflow, and a source that cannot be parsed
 from __future__ import annotations
 
 import ast
+import fnmatch
 import json
 import posixpath
 import re
@@ -42,7 +43,7 @@ from typing import Literal, NamedTuple
 
 import yaml
 
-from stack_intel import code_paths
+from stack_intel import code_paths, markdown_facts
 from stack_intel.docker_stages import Image, compose_image, dockerfile_stages, stage_command
 from stack_intel.file_reads import read_regular_file
 from stack_intel.installed_project import Checkout, Env, installed_root, refused
@@ -127,6 +128,7 @@ _PROSE = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc", ".org", ".ipynb",
 _LOCKS = frozenset({"uv.lock", "poetry.lock", "pdm.lock", "pipfile.lock", "package-lock.json", "yarn.lock"})
 _COMMENT = ("#", "//", "--", ";", "<!--", "rem ")
 _SCAN_LIMIT = 2_000_000
+_SHELL_FENCES = frozenset({"", "bash", "sh", "shell", "zsh", "console"})
 _COMPOSE = re.compile(r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml")
 # ``$(dirname "$0")``, ``$(dirname "${BASH_SOURCE[0]}")``, and ``$(cd "$(dirname ...)" && pwd)`` around it: the
 # directory of the script itself, written as _HERE before the line is split into words.
@@ -161,8 +163,22 @@ class RunRef:
     installed: str | None = None
     not_installed: str | None = None
     unplaced: str | None = None
-    unread_root: str | None = None  # see `installed_project.Env`
     serves: str = ""  # fastapi-default run in an image: the module:attribute or file:app it serves, if known
+    # The repository paths, as COPY patterns, whose files it may run where its directory is a guess: what an
+    # image or a compose service's image copies in, all of the repository for a README.
+    copied: tuple[str, ...] = ()
+
+    def may_hold(self, rel: str) -> bool:
+        """Whether ``rel`` is among the files ``copied`` names."""
+        parts = rel.split("/")
+        return any(
+            not pattern
+            or (
+                len(wanted := pattern.split("/")) <= len(parts)
+                and all(map(fnmatch.fnmatchcase, parts, wanted, strict=False))
+            )
+            for pattern in self.copied
+        )
 
 
 @dataclass
@@ -423,14 +439,11 @@ def segment_refs(
                 env = refused(env, f"{option} sets its import path")
         if env is not None and env.project is not None and cwd != env.project:
             env = refused(env, f"it does not run from {env.project or '.'}")
-        installed = (env.root, env.why, env.unread_root) if env is not None else (None, None, None)
+        root, why = (env.root, env.why) if env is not None else (None, None)
         specs = [word for word in words if _SPEC.fullmatch(word)]
         for word in specs:
             module, _, attribute = word.partition(":")
-            root, why, unread_root = installed
-            yield RunRef(
-                where, file, base, module, attribute, installed=root, not_installed=why, unread_root=unread_root
-            )
+            yield RunRef(where, file, base, module, attribute, installed=root, not_installed=why)
         if not specs:
             yield RunRef(where, file, None, "", "")
         return
@@ -675,6 +688,11 @@ def _module_paths(files: frozenset[str], anchor: str, spec: str) -> list[str] | 
     return [*reversed([path for path in inits if path in files]), *own]
 
 
+def _with_copies(refs: Iterable[RunRef], image: Image | None) -> Iterator[RunRef]:
+    copied = image.copied() if image is not None else ()
+    return (replace(ref, copied=copied) for ref in refs)
+
+
 def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     for lines, words, image in dockerfile_stages(text, (posixpath.dirname(rel), ""), repo, rel):
         if words is not None:
@@ -686,7 +704,8 @@ def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         spans = (*(image.entry[0] if image.entry else ()), *(image.cmd[0] if image.cmd else ()))
         line = (image.cmd or image.entry or ((0,), None))[0][0]
         env = image.installed(repo)
-        yield from _at(segment_refs(command, image.cwd(), f"{rel}:{line}", rel, env=env), spans, image)
+        refs = segment_refs(command, image.cwd(), f"{rel}:{line}", rel, env=env)
+        yield from _with_copies(_at(refs, spans, image), image)
 
 
 def _procfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
@@ -720,6 +739,52 @@ def _shell_script(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     shell = _Shell(None, rel, repo)
     for lines, line in logical_lines(text):
         yield from _at(shell.refs(line, f"{rel}:{lines[0]}"), lines)
+
+
+def only_against(rel: str) -> bool:
+    """Whether what ``rel`` says only speaks against an app, never for one."""
+    return (
+        any(part.lower() in NOT_RUN_DIRS for part in rel.split("/")[:-1])
+        or code_paths.is_test_path(rel)
+        or rel.startswith(".github/")
+    )
+
+
+def readme_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -> list[RunRef]:
+    """The server commands the READMEs show in shell blocks and code spans, each resolved from its README's
+    folder. Written for a person, they say which app is started.
+    """
+    repo = Checkout(root, files)
+    skipped = tuple(f"{path}/" for path in submodules)
+    found: list[RunRef] = []
+    for rel in sorted(files):
+        if posixpath.basename(rel).lower() != "readme.md" or rel.startswith(skipped) or only_against(rel):
+            continue
+        try:
+            raw = read_regular_file(root / rel, root)
+        except OSError:
+            continue
+        if len(raw) > _SCAN_LIMIT or not _NAMES_A_SERVER.search(text := raw.decode("utf-8", "replace")):
+            continue
+        facts, _ = markdown_facts.doc_facts_from_text(rel, text)
+        if facts is None:
+            continue
+        folder = posixpath.dirname(rel)
+        for fence in facts.fences:
+            if fence.info.partition(" ")[0].lower() not in _SHELL_FENCES:
+                continue
+            shell = _Shell(folder, rel, repo)
+            for lines, line in logical_lines("\n".join(fence.lines)):
+                number = fence.content_line + lines[0] - 1
+                found.extend(shell.refs(line.strip().removeprefix("$ "), f"{rel}:{number}"))
+        for span in facts.code_spans:
+            # A README also says what it is built with: `uvicorn` in a sentence starts nothing.
+            found.extend(
+                ref
+                for ref in command_refs(span.text, folder, f"{rel}:{span.line}", rel, repo=repo)
+                if ref.spec or ref.kind == "fastapi-default"
+            )
+    return [replace(ref, copied=("",)) for ref in found]
 
 
 class _Unreadable(Exception):
@@ -784,7 +849,8 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         span = (*lines.get((str(name), "entrypoint"), ()), *lines.get((str(name), "command"), ()))
         if command is not None:
             refs = segment_refs(command, base, f"{rel} (services.{name}.{key})", rel, env=env)
-            yield from _at(refs, span, image if "working_dir" not in service else None)
+            placed = _at(refs, span, image if "working_dir" not in service else None)
+            yield from _with_copies(placed, None if _moves_service(service) else image)
 
 
 def _merged_compose(repo: Checkout, rel: str) -> bool:
@@ -1485,11 +1551,7 @@ def run_refs(
         if len(raw) > _SCAN_LIMIT or b"\0" in raw[:8192] or not _NAMES_A_SERVER.search(raw.decode("utf-8", "replace")):
             continue
         text = raw.decode("utf-8", "replace")
-        aside = (
-            any(part.lower() in NOT_RUN_DIRS for part in parts[:-1])
-            or code_paths.is_test_path(rel)
-            or rel.startswith(".github/")
-        )
+        aside = only_against(rel)
         parsed: list[RunRef] = []
         if reader is not None:
             try:
@@ -1504,4 +1566,4 @@ def run_refs(
     return found
 
 
-__all__ = ["NOT_RUN_DIRS", "RunRef", "command_refs", "run_refs", "segment_refs"]
+__all__ = ["NOT_RUN_DIRS", "RunRef", "command_refs", "readme_refs", "run_refs", "segment_refs"]

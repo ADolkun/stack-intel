@@ -62,6 +62,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - **A check can now pass where it failed.** `doc-check` lists a `missing` symbol whose name no line of code holds, now or in any commit of the history, and no longer fails for it: such names are mostly another system's. The summary counts them and `--json` gives each finding `fails`. A shallow clone fails them as before, and the hooks still report one a change writes.
 - `doc-impact` and the hooks read folder listings in code blocks and path labels of Mermaid diagrams, and list a line as broken when the change takes away a path it drew. They were not read, so they stayed wrong after a move. `--fail-on-broken` can now fail where it passed; `doc-check` reads them as before.
 - `doc-impact` and the hooks read folder listings in code blocks, path labels of Mermaid diagrams and the dotted imports of Python blocks, and list a line as broken when the change takes away what it names. They were not read, so they stayed wrong after a move. `--fail-on-broken` can now fail where it passed; `doc-check` reads them as before.
+- `init` proposes the backend where a Dockerfile or a compose service starts a `module:app` that only one file of the repository can be and the image copies that file in, and, of several apps, the one a command or a README starts. An image it cannot follow is named by the line of the instruction ([#347](https://github.com/ADolkun/stack-intel/issues/347), [#735](https://github.com/ADolkun/stack-intel/issues/735)).
 
 ## 0.3.0rc12 - 2026-12-26
 
