@@ -42,6 +42,8 @@ CACHE = Path.home() / ".cache" / "stack-intel-compare"
 # large one of its own.
 CORPUS_URL = "https://github.com/mealie-recipes/mealie.git"
 CORPUS_COMMIT = "cdc5fca567a6022faa0c7a6f7ea6d9e3310fbbbd"
+# GitHub has answered a CI runner's fetch with 403 and served the next one.
+FETCH_WAITS = (30, 60)
 # Commits fetched: enough for a merge of MERGE_FILES files.
 CORPUS_DEPTH = 1000
 CORPUS_CONFIG = """\
@@ -266,7 +268,16 @@ def corpus_clone() -> Path:
     clone = CACHE / f"corpus-{CORPUS_COMMIT[:12]}"
     if not (clone / ".git").exists():
         run("git", "init", "--quiet", clone)
-    git(clone, "fetch", "--quiet", "--depth", str(CORPUS_DEPTH), CORPUS_URL, CORPUS_COMMIT)
+    fetch = ("fetch", "--quiet", "--depth", str(CORPUS_DEPTH), CORPUS_URL, CORPUS_COMMIT)
+    for wait in FETCH_WAITS:
+        try:
+            git(clone, *fetch)
+            break
+        except CannotMeasureError as failure:
+            print(f"compare-release: trying again in {wait} s: {failure}", file=sys.stderr)
+            time.sleep(wait)
+    else:
+        git(clone, *fetch)
     git(clone, "-c", "advice.detachedHead=false", "switch", "--quiet", "--detach", CORPUS_COMMIT)
     return clone
 

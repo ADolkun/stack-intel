@@ -150,3 +150,27 @@ def test_the_hooks_of_this_version_let_their_limits_be_lifted(tmp_path: Path) ->
     )
 
     assert (done.returncode, done.stdout) == (0, "")
+
+
+@pytest.mark.parametrize(("refusals", "fetched"), [(1, True), (3, False)])
+def test_a_refused_fetch_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusals: int, *, fetched: bool
+) -> None:
+    left = [refusals]
+
+    def git(_repo: Path, *args: str) -> str:
+        if args[0] == "fetch" and left[0]:
+            left[0] -= 1
+            raise compare.CannotMeasureError("403")
+        return ""
+
+    monkeypatch.setattr(compare, "CACHE", tmp_path)
+    monkeypatch.setattr(compare, "FETCH_WAITS", (0, 0))
+    monkeypatch.setattr(compare, "git", git)
+    monkeypatch.setattr(compare, "run", lambda *_, **__: "")
+
+    if fetched:
+        compare.corpus_clone()
+    else:
+        with pytest.raises(compare.CannotMeasureError):
+            compare.corpus_clone()
