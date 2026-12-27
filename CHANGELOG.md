@@ -6,6 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- The route scan answers `UNKNOWN`, or `url_written` for a URL, where a write reaches the object it reads by a way no name spells: a function that returns it or writes what it is handed, a variable assigned later, a literal or array that holds it, a `catch`, an array method or a hook in a list, a default or namespace import of an entry, or a subclass's field. It reported the value from before the write. A write now counts for every literal its object may be in the files that imports tie to it, so where a caller, a branch or a key that cannot be read decides which, each of them is `UNKNOWN` ([#240](https://github.com/ADolkun/stack-intel/issues/240)).
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
 - `route-check` of a project in a subfolder of its git repository fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
 - A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).
@@ -106,7 +107,6 @@ Each entry below gives the details of one change.
 
 ### Fixed
 
-- The route scan answers `UNKNOWN`, or `url_written` for a URL, where a write reaches the object it reads by a way no name spells: a function that returns it or writes what it is handed, a variable assigned later, a literal or array that holds it, a `catch`, an array method or a hook in a list, a default or namespace import of an entry, or a subclass's field. It reported the value from before the write. A write now counts for every literal its object may be in the files that imports tie to it, so where a caller, a branch or a key that cannot be read decides which, each of them is `UNKNOWN` ([#240](https://github.com/ADolkun/stack-intel/issues/240)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
