@@ -42,7 +42,7 @@ DOMAINS = [
     subscriptions:subscription plans:plan quotes:quote leads:lead deals:deal accounts:account teams:team roles:role
     grants:grant audits:audit alerts:alert webhooks:webhook connectors:connector documents:document folders:folder
     comments:comment reviews:review ratings:rating recipes:recipe menus:menu warehouses:warehouse drivers:driver
-    vehicles:vehicle parcels:parcel returns:return_request claims:claim policies:policy lessons:lesson
+    lanterns:lantern parcels:parcel returns:return_request claims:claim policies:policy lessons:lesson
     courses:course exams:exam""".split()
 ]
 
