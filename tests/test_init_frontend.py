@@ -5092,6 +5092,59 @@ def test_beside_a_refusal_a_wrapper_under_one_left_out_is_not_offered(with_toolc
     assert not [line for line in block.block if "mlRaw" in line], block.block
 
 
+def _pair(address: str, outer: str, path: str) -> str:
+    return (
+        f"const BASE = {address};\n"
+        "export function apiFetch(path: string, init?: RequestInit) {\n  return fetch(`${BASE}${path}`, init);\n}\n"
+        f"export async function {outer}(path: string, init?: RequestInit) {{\n"
+        "  const r = await apiFetch(path, init);\n  return r.json();\n}\n"
+        f'export const {outer}Use = () => {outer}("{path}");\n'
+    )
+
+
+@pytest.mark.parametrize("outer", ["mlJson", "apiJson"], ids=["its own outer name", "both names shared"])
+def test_an_inner_wrapper_named_as_a_kept_one_stays_left_out(with_toolchain: Path, outer: str) -> None:
+    files = {
+        "src/api.ts": _pair('process.env.API_URL ?? ""', "apiJson", "/api/orders") + _RELATIVE,
+        "src/ml.ts": _pair(_ENV_ML, outer, "/health"),
+    }
+    repo = committed_repo(with_toolchain / "repo", {**backend_files(_SERVED), **frontend_files(**files)})
+    row = clients(repo)
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [(spec.module, spec.label) for spec in row.finding.value] == [
+        (None, "fetch"),
+        ("web/src/api.ts", "apiFetch"),
+        ("web/src/api.ts", "apiJson"),
+    ], row.lines
+
+
+_ML_UNDER = (
+    "const ML = process.env.ML_URL;\n"
+    "export function ml(path: string) {\n  return fetch(`${ML}/api${path}`);\n}\n"
+    'export const up = () => ml("/orders");\n'
+)
+# The frontend, and the line and variable of the one note about a server address it gets.
+NOTED = {
+    "a path after the address": (_ML_UNDER, 3, "ML_URL"),
+    "a path after the address, beside relative calls": (_ML_UNDER + _RELATIVE, 3, "ML_URL"),
+    "a path after a variable that is empty by default": (
+        _ML_UNDER.replace("ML_URL;", 'ML_URL ?? "";'),
+        3,
+        "ML_URL",
+    ),
+    "under the wrapper written": (_pair("process.env.API_URL", "apiJson", "/api/orders"), 3, "API_URL"),
+}
+
+
+@pytest.mark.parametrize(("api", "line", "env"), NOTED.values(), ids=NOTED)
+def test_every_wrapper_written_behind_a_variable_is_noted(with_toolchain: Path, api: str, line: int, env: str) -> None:
+    row = _served(with_toolchain / "repo", api)
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [note for note in note_texts(row) if "server address" in note] == [
+        f"web/src/api.ts:{line} requests behind a server address read from {env}, which may name another service."
+    ]
+
+
 _THREE = (
     f"const BASE = {_ENV_APP};\n"
     "export function request(path: string) {\n  return fetch(`${BASE}${path}`);\n}\n"
