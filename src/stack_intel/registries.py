@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
-from stack_intel import router_bases
+from stack_intel import py_types, router_bases
 from stack_intel.backend_model import Def, External, Located, Unknown, Value
 from stack_intel.code_paths import in_dot_dir, is_test_path
 from stack_intel.config import RegistryConfig
@@ -1883,16 +1883,34 @@ class Registries:
         provides it too: a type checker rejects it, but its key reads the same.
         """
         lists = self.matcher.implementers(protocol)
-        reading = [verdict for verdict in lists.near_misses if self._holds_as_property(verdict, key)]
+        reading = [verdict for verdict in lists.near_misses if self._holds_as_property(protocol, verdict, key)]
         return [*lists.implementers, *reading], lists.undecided
 
-    def _holds_as_property(self, verdict: ProtocolVerdict, key: str) -> bool:
+    def _holds_as_property(self, protocol: ClassRec, verdict: ProtocolVerdict, key: str) -> bool:
+        """Whether only ``key`` fails, and it is a property that returns what ``protocol`` declares or says
+        nothing of what it returns.
+        """
         if [check.member for check in verdict.failed] != [key]:
             return False
         owner = next((rec for rec in self.table.lineage(verdict.cls) if key in rec.members), None)
         shape = self.matcher.shape(owner) if owner is not None else None
         member = shape.members.get(key) if shape is not None else None
-        return member is not None and member.property is not None and member.property.returns in (None, "str")
+        if owner is None or shape is None or member is None or member.property is None:
+            return False
+        if member.property.returns is None:
+            return True
+        spec = self.matcher.spec(protocol)
+        wanted = next(found for found in spec.members if found.name == key)
+        if wanted.member.property is not None:
+            declared = wanted.member.property.returns
+        elif wanted.member.attribute is not None:
+            declared = wanted.member.attribute.annotation
+        else:
+            return False
+        given = self.matcher.class_side(owner, shape).term(member.property.returns)
+        expected = self.matcher.protocol_side(spec, wanted).term(declared)
+        self_id = None if verdict.cls.local else verdict.cls.id
+        return py_types.assignable(given, expected, self.matcher.world, self_id).answer is py_types.Answer.YES
 
     def _unfollowed_writes(self, registry: RegistryConfig, target: ClassRec, found: _Found) -> list[Unresolved]:
         """A binding for each write of the key on an object that is not followed, so any instance may be

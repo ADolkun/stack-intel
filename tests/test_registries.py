@@ -1668,3 +1668,58 @@ def test_a_key_held_as_a_property_is_provided_where_nothing_else_differs(
 ) -> None:
     found = _found(tmp_path, {"pkg/timers.py": source}, RegistryConfig("timer", "protocol", "Timer", "label"))
     assert sorted(e.key for e in found.entries if e.key is not None) == keys
+
+
+def _toned(declared: str, returned: str) -> str:
+    return (
+        "from enum import StrEnum\n"
+        "from typing import Literal, Protocol\n\n"
+        "class Tone(StrEnum):\n    WATER = 'water'\n\n"
+        f"class Timer(Protocol):\n    {declared}\n    def ring(self) -> None: ...\n\n"
+        f"class Water:\n    @property\n    def label(self){returned}:\n        return 'water'\n"
+        "    def ring(self) -> None: ...\n"
+    )
+
+
+_LITERAL = "label: Literal['sand', 'water']"
+
+
+@pytest.mark.parametrize(
+    ("declared", "returned", "listed"),
+    [
+        (_LITERAL, " -> str", False),
+        (_LITERAL, " -> Literal['water']", True),
+        (_LITERAL, "", True),
+        ("@property\n    def label(self) -> Literal['sand', 'water']: ...", " -> str", False),
+        ("label: Tone", " -> str", False),
+        ("label: Tone", " -> Tone", True),
+        ("label: int", " -> str", False),
+        ("label: int", " -> int", True),
+        ("label: str | None", " -> str", True),
+        ("label: str", " -> 'str'", True),
+        ("label: 'str'", " -> str", True),
+        ("def label(self) -> str: ...", " -> str", False),
+    ],
+    ids=[
+        "str-for-a-literal",
+        "a-literal-of-it",
+        "unannotated-for-a-literal",
+        "str-for-a-literal-property",
+        "str-for-an-enum",
+        "the-enum",
+        "str-for-an-int",
+        "the-int",
+        "str-for-an-optional",
+        "quoted-return",
+        "quoted-declaration",
+        "str-for-a-method",
+    ],
+)
+def test_a_property_provides_the_key_only_with_the_type_the_protocol_declares(
+    tmp_path: Path, declared: str, returned: str, listed: bool
+) -> None:
+    found = _found(
+        tmp_path, {"pkg/timers.py": _toned(declared, returned)}, RegistryConfig("timer", "protocol", "Timer", "label")
+    )
+    named = [entry.provider.name for entry in found.entries] + [row.text for row in found.unresolved]
+    assert any("Water" in name for name in named) is listed
