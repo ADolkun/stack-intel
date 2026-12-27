@@ -2380,6 +2380,26 @@ def _refs_group() -> tuple[str, str]:
     return "|| github.sha }}", "|| github.ref }}"
 
 
+def _group(value: str) -> tuple[str, str]:
+    return _GROUP_LINE, f"group: {value}"
+
+
+@pytest.mark.parametrize("group", ["docs", "docs-${{ github.workflow }}"], ids=["constant", "per-workflow"])
+def test_a_group_shared_by_every_push_is_told_to_hold_the_commit(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], group: str
+) -> None:
+    repo = repo_with(tmp_path, {WORKFLOW: _todays(_group(group))})
+    assert init(repo) == 0
+    assert _DROPPED in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("events", ["5", "true"])
+def test_a_workflow_with_no_readable_events_does_not_stop_init(machine: Machine, tmp_path: Path, events: str) -> None:
+    edited = _todays(("on:\n  push:\n    branches: [main]\n  pull_request:\n", f"on: {events}\n"))
+    repo = repo_with(tmp_path, {WORKFLOW: edited})
+    assert init(repo) == 0
+
+
 @pytest.mark.parametrize(
     ("workflow", "env", "group"),
     [

@@ -739,7 +739,7 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
             filtered = launcher.move_success_filter(moved)
             if (read := _pre_commit_data(filtered)) is not None:
                 moved, data = filtered, read
-            redo = "delete stack-intel's entry, run init again and redo your edits"
+            redo = "delete stack-intel's entry, run init again with `--add git-hooks` and redo your edits"
             setup.notes.append(
                 Item(
                     f"stack-intel's entry in {PRE_COMMIT_REL} was edited, so init keeps it as it is and updates only "
@@ -1461,7 +1461,9 @@ def _push_advice(text: str) -> Item | None:
         return None
     # YAML 1.1 reads the key `on` as True.
     events = data.get("on", data.get(True))
-    if "push" not in ([events] if isinstance(events, str) else events or ()):
+    if isinstance(events, str):
+        events = [events]
+    if not isinstance(events, (list, dict)) or "push" not in events:
         return None
     compared = [
         (job, step)
@@ -1474,7 +1476,7 @@ def _push_advice(text: str) -> Item | None:
         for job, step in compared
     )
     groups = (scope.get("concurrency") for job, _ in compared for scope in (data, job))
-    dropped = any("github.ref" in str(one.get("group") if isinstance(one, dict) else one) for one in groups)
+    dropped = any("github.sha" not in str(one.get("group") if isinstance(one, dict) else one) for one in groups if one)
     if no_env:
         said = f"{WORKFLOW_REL}: a push still counts every finding. Give the step that runs doc-check this env"
         if dropped:
