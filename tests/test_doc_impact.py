@@ -19,6 +19,7 @@ from typing import Any, override
 
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
+from scaling_check import assert_scales_linearly
 
 from stack_intel import (
     cli,
@@ -220,6 +221,7 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 
 
 Run = Callable[..., tuple[int, str, str]]
+SPARED = ". Does not fail: this change wrote the line"
 
 
 @pytest.fixture
@@ -243,7 +245,255 @@ def test_a_new_wrong_file_claim_is_new_text_and_is_shown_once_in_backticks(repo:
     (line,) = _lines(out)
     assert line.startswith("docs/api.md:8: broken: `render_page` lives in `backend/svc/util.py` (")
     assert "``" not in line
+    assert code == 0
+
+
+LAMPS = """\
+from svc.models import Printer
+
+
+class Lamp:
+    def blink(self):
+        return 1
+
+
+def shine():
+    return Printer
+
+
+def dim():
+    return 0
+"""
+LAMPS_PY = "backend/svc/lamps.py"
+BUILD = "scripts/build.mjs"
+NO_SHINE = LAMPS.replace("def shine():\n    return Printer\n\n\n", "")
+NO_IMPORT = LAMPS.replace("from svc.models import Printer\n\n\n", "").replace("return Printer", "return 2")
+
+# How a name leaves the file a claim puts it in: the name, the file, and what the change writes.
+LEAVES: dict[str, tuple[str, str, dict[str, str]]] = {
+    "moved": ("shine", LAMPS_PY, {LAMPS_PY: NO_SHINE, "backend/svc/bulbs.py": "def shine():\n    return 1\n"}),
+    "removed": ("shine", LAMPS_PY, {LAMPS_PY: NO_SHINE}),
+    "renamed": ("shine", LAMPS_PY, {LAMPS_PY: LAMPS.replace("def shine", "def glow")}),
+    "a method removed": ("Lamp.blink", LAMPS_PY, {LAMPS_PY: LAMPS.replace("def blink", "def flash")}),
+    "an import dropped": ("Printer", LAMPS_PY, {LAMPS_PY: NO_IMPORT}),
+    "a script outside the frontend": ("bundle", BUILD, {BUILD: "export function pack() {}\n"}),
+}
+CLAIMS = {
+    "lives in": "`{name}` lives in `{file}`.",
+    "defined in": "`{name}` is defined in `{file}`.",
+    "declared in": "`{name}` is declared in `{file}`.",
+    "node id": "See `{file}::{name}`.",
+}
+
+
+def _claiming(repo: Path, sentence: str, doc: str = "docs/lamps.md") -> None:
+    _put(repo, LAMPS_PY, LAMPS)
+    _put(repo, BUILD, "export function bundle() {}\n")
+    _put(repo, doc, f"# Lamps\n\n{sentence}\n")
+    _commit(repo)
+
+
+def _write(repo: Path, files: Mapping[str, str]) -> None:
+    for rel, text in files.items():
+        _put(repo, rel, text)
+
+
+def _dropped(out: str, name: str, file: str) -> list[str]:
+    said = f"({name.rpartition('.')[2]} is no longer in {file})"
+    return [line.partition(" broken: ")[0] for line in _lines(out) if said in line]
+
+
+@pytest.mark.parametrize(
+    ("way", "claim"),
+    [*((way, "lives in") for way in LEAVES), *(("moved", claim) for claim in CLAIMS if claim != "lives in")],
+)
+def test_a_claim_the_change_made_false_is_broken_on_a_line_it_left_alone(
+    repo: Path, run: Run, way: str, claim: str
+) -> None:
+    name, file, files = LEAVES[way]
+    _claiming(repo, CLAIMS[claim].format(name=name, file=file))
+    _write(repo, files)
+    code, out, _ = run("--fail-on-broken")
+    assert _dropped(out, name, file) == ["docs/lamps.md:3:"], out
     assert code == 1
+
+
+@pytest.mark.parametrize("args", [("--staged",), ("--base", "HEAD~1")], ids=["staged", "base"])
+def test_a_commit_and_a_branch_that_move_a_claimed_name_fail(repo: Path, run: Run, args: tuple[str, ...]) -> None:
+    name, file, files = LEAVES["moved"]
+    _claiming(repo, CLAIMS["lives in"].format(name=name, file=file))
+    _write(repo, files)
+    if args == ("--staged",):
+        _git(repo, "add", "-A")
+        _put(repo, "scripts/scratch.js", "export function scratch() {}\n")
+    else:
+        _commit(repo)
+    code, out, _ = run(*args, "--fail-on-broken")
+    assert _dropped(out, name, file) == ["docs/lamps.md:3:"], out
+    assert code == 1
+
+
+@pytest.mark.parametrize("place", ["an agent file", "a renamed doc", "a reworded line", "a new line"])
+def test_where_the_claim_the_change_made_false_stands(repo: Path, run: Run, place: str) -> None:
+    name, file, files = LEAVES["moved"]
+    sentence = CLAIMS["lives in"].format(name=name, file=file)
+    doc = "AGENTS.md" if place == "an agent file" else "docs/lamps.md"
+    _claiming(repo, "Lamps." if place == "a new line" else sentence, doc)
+    _write(repo, files)
+    if place == "a renamed doc":
+        _git(repo, "mv", doc, "docs/bulbs.md")
+        doc = "docs/bulbs.md"
+    elif place == "a reworded line":
+        _put(repo, doc, f"# Lamps\n\n{sentence} Also today.\n")
+    elif place == "a new line":
+        _put(repo, doc, f"# Lamps\n\n{sentence}\n")
+    code, out, _ = run("--fail-on-broken")
+    assert _dropped(out, name, file) == [f"{doc}:3:"], out
+    # Whether a line the change wrote fails is not this rule's to say.
+    assert place in ("a reworded line", "a new line") or code == 1
+
+
+# What the change does to a claim it did not make false.
+LEFT = {
+    "false at the base": ("`glimmer` lives in `backend/svc/lamps.py`.", {LAMPS_PY: NO_SHINE}),
+    "the name is still called": (
+        "`shine` lives in `backend/svc/lamps.py`.",
+        {LAMPS_PY: NO_SHINE.replace("return 0", "return shine()")},
+    ),
+    "the name is still in a comment": (
+        "`shine` lives in `backend/svc/lamps.py`.",
+        {LAMPS_PY: NO_SHINE + "# shine moved\n"},
+    ),
+    "no strong claim": ("`shine` in `backend/svc/lamps.py`.", {LAMPS_PY: NO_SHINE}),
+    "another name left": ("`dim` lives in `backend/svc/lamps.py`.", {LAMPS_PY: NO_SHINE}),
+}
+
+
+@pytest.mark.parametrize("renamed", [False, True], ids=["doc", "renamed doc"])
+@pytest.mark.parametrize("left", LEFT)
+def test_a_claim_the_change_did_not_make_false_is_not_listed(repo: Path, run: Run, left: str, renamed: bool) -> None:
+    sentence, files = LEFT[left]
+    _claiming(repo, sentence)
+    _write(repo, files)
+    if renamed:
+        _git(repo, "mv", "docs/lamps.md", "docs/bulbs.md")
+    code, out, _ = run("--fail-on-broken")
+    assert " broken: " not in out, out
+    assert code == 0
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("head_report", ["scoped"], indirect=True)
+@pytest.mark.parametrize("shape", ["many docs", "many claims in a doc"])
+def test_finding_the_claims_a_change_can_falsify_stays_linear(repo: Path, tmp_path: Path, shape: str) -> None:
+    config = load_config(repo, None)
+
+    def make(n: int) -> tuple[Path, dict[str, list[str]]]:
+        root = git_init(tmp_path / str(n))
+        _put(root, "lib.py", "".join(f"def name{i}():\n    pass\n\n\n" for i in range(n)))
+        _commit(root)
+        _put(root, "lib.py", "")
+        claims = [f"`name{i}` lives in `lib.py`.\n" for i in range(n)]
+        docs = {f"docs/{i}.md": text for i, text in enumerate(claims)}
+        if shape == "many claims in a doc":
+            docs = {"docs/all.md": "\n".join(claims)}
+        _write(root, docs)
+        return root, {doc: [doc] for doc in docs}
+
+    def run(made: tuple[Path, dict[str, list[str]]]) -> None:
+        root, files = made
+        analysis = doc_impact._Analysis(
+            root,
+            config,
+            git_history.Scope("base", "HEAD"),
+            doc_impact.RuntimeHead(root, None),
+            doc_impact.Relevance(config),
+            [git_history.FileChange("M", "lib.py")],
+        )
+        assert sum(map(len, analysis._claiming(root, files).values()))
+
+    assert_scales_linearly(make, run, 100)
+
+
+# A rename: the files that held the name, the path the doc writes, where the first is moved, and whether the
+# claim was true before.
+MOVES: dict[str, tuple[tuple[str, ...], str, str, bool]] = {
+    "a folder move a short path leads through": ((LAMPS_PY,), "lamps.py", "backend/other/lamps.py", True),
+    "the new path, which did not exist": ((LAMPS_PY,), "backend/svc/bulbs.py", "backend/svc/bulbs.py", False),
+    "a pair git chose by chance": (
+        ("backend/a/lamps.py", "backend/b/lamps.py"),
+        "lamps.py",
+        "backend/c/lamps.py",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("move", MOVES)
+def test_a_renamed_files_claim_is_broken_only_where_it_led_to_the_old_file(repo: Path, run: Run, move: str) -> None:
+    olds, written, new, listed = MOVES[move]
+    for old in olds:
+        _put(repo, old, LAMPS)
+    _put(repo, "docs/lamps.md", f"# Lamps\n\n`shine` lives in `{written}`.\n")
+    _commit(repo)
+    (repo / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", olds[0], new)
+    _put(repo, new, NO_SHINE)
+    for other in olds[1:]:
+        _git(repo, "rm", "-q", other)
+    _, out, _ = run("--fail-on-broken")
+    assert bool(_dropped(out, "shine", new)) is listed, out
+
+
+@pytest.mark.parametrize("head_report", ["scoped"], indirect=True)
+@pytest.mark.parametrize(
+    "sentence",
+    ["`shine` lives in `backend/svc/lamps.py` and glows.", "What glows is `shine` in `backend/svc/lamps.py`."],
+    ids=["another name left", "no strong claim"],
+)
+def test_an_edit_that_can_falsify_no_claim_asks_for_no_report(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, sentence: str
+) -> None:
+    _put(repo, LAMPS_PY, LAMPS + "# glows\n")
+    _put(repo, "docs/lamps.md", f"# Lamps\n\n{sentence}\n")
+    _commit(repo)
+    _put(repo, LAMPS_PY, LAMPS)
+    asked: list[object] = []
+    monkeypatch.setattr(doc_impact.RuntimeHead, "report", lambda _, docs, **__: asked.append(docs))
+    assert run("--fail-on-broken")[:2] == (0, "")
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    ("script", "stands_down"),
+    [("tools/other.js", False), (BUILD, True)],
+    ids=["a script no claim names", "the script a broken claim names"],
+)
+def test_an_unstaged_script_outside_the_roots_stands_down_only_where_a_broken_claim_names_it(
+    repo: Path, run: Run, script: str, stands_down: bool
+) -> None:
+    _put(repo, "tools/other.js", "export function other() {}\n")
+    _claiming(repo, "`bundle` lives in `scripts/build.mjs`. See `backend/svc/util.py`.")
+    _git(repo, "rm", "-q", "backend/svc/util.py")
+    _put(repo, BUILD, "export function pack() {}\n")
+    _git(repo, "add", BUILD)
+    _put(repo, script, "export function pack() {}\nexport const later = 1;\n")
+    code, _, err = run("--staged", "--fail-on-broken")
+    assert (code, "unstaged changes present" in err) == ((0, True) if stands_down else (1, False)), err
+
+
+def test_a_claim_on_a_line_the_change_wrote_does_not_make_the_check_stand_down(repo: Path, run: Run) -> None:
+    _claiming(repo, "`bundle` lives in `scripts/build.mjs`. See [the plan](plan.md).")
+    _put(repo, "docs/plan.md", "# Plan\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "docs/plan.md")
+    doc = (repo / "docs/lamps.md").read_text(encoding="utf-8")
+    _put(repo, "docs/lamps.md", doc.replace("`bundle` lives", "Still, `bundle` lives"))
+    _put(repo, BUILD, "export function pack() {}\n")
+    _git(repo, "add", "-A")
+    _put(repo, BUILD, "export function pack() {}\nexport const later = 1;\n")
+    code, _, err = run("--staged", "--fail-on-broken")
+    assert (code, "unstaged changes present" in err) == (1, False), err
 
 
 def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
@@ -1231,7 +1481,7 @@ def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_li
     assert _lines(out) == [
         (
             "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/svc/new.py"
+            "Fix: remove the mention, or add backend/svc/new.py"
         )
     ]
 
@@ -1460,9 +1710,10 @@ def test_json_carries_the_contract(repo: Path, run: Run) -> None:
     assert document["base"] == base
     assert document["limitations"] == []
     (impact,) = document["impacts"]
-    assert set(impact) == {"doc", "line", "kind", "text", "class", "cause", "fix", "agent_file"}
+    assert set(impact) == {"doc", "line", "kind", "text", "class", "cause", "fix", "agent_file", "fails"}
     assert (impact["doc"], impact["line"], impact["kind"], impact["class"]) == ("docs/api.md", 5, "symbol", "broken")
     assert impact["agent_file"] is False
+    assert impact["fails"] is True
     assert impact["fix"]
 
 
@@ -1866,7 +2117,7 @@ def test_failures_in_new_docs_are_not_broken_when_move_pairing_was_skipped(
     document = json.loads(run("--json")[1])
     assert [note["kind"] for note in document["limitations"]] == ["move_pairing_skipped"]
     monkeypatch.undo()
-    assert run("--fail-on-broken")[0] == 1
+    assert _lines(run("--fail-on-broken")[1])[0].startswith("docs/ref/guide.md:5: broken: `backend/svc/new.py`")
 
 
 Failing = Callable[[], set[str]]
@@ -2145,7 +2396,7 @@ def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(
     assert [line.split(" (")[0] for line in _lines(out)] == [
         "docs/api.md:8: broken: POST /api/printers/{id}/test?retry=1"
     ]
-    assert code == 1
+    assert code == 0
     assert "base_routes_unavailable" in err
 
 
@@ -2325,11 +2576,11 @@ def test_a_method_only_the_symbol_index_resolves_is_not_broken_when_a_doc_line_n
     assert run("--fail-on-broken") == SILENT
     _written(repo, "Never `Queue.flush()`.\n")
     code, out, err = run("--fail-on-broken")
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     assert _lines(out) == [
         (
             "docs/api.md:9: broken: `Queue.flush()` (no definition in the symbol index and no use in tracked code). "
-            "Fix: remove the mention, or ignore it with a reason in [[docs.ignore]]"
+            "Fix: remove the mention, or ignore it with a reason in [[docs.ignore]]" + SPARED
         )
     ]
 
@@ -2350,11 +2601,11 @@ def test_a_route_the_app_serves_is_not_broken_when_a_doc_line_names_it_and_a_mis
     assert run("--fail-on-broken") == SILENT
     _put(repo, "docs/api.md", DOC + text.format(route="GET /api/nowhere"))
     code, out, err = run("--fail-on-broken")
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     assert _lines(out) == [
         (
             f"docs/api.md:{line}: broken: GET /api/nowhere (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route"
+            f"Fix: remove the mention, or add the route{SPARED}"
         )
     ]
 
@@ -2375,11 +2626,11 @@ def test_a_file_claim_that_can_fail_is_judged_by_the_symbol_table_when_a_doc_lin
     assert run("--fail-on-broken") == SILENT
     _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/util.py::render_page`.\n")
     code, out, err = run("--fail-on-broken")
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     assert _lines(out) == [
         (
             "docs/api.md:8: broken: `backend/svc/util.py::render_page` (backend/svc/util.py does not contain "
-            "render_page). Fix: render_page is defined in backend/svc/models.py:14; point the mention there"
+            "render_page). Fix: render_page is defined in backend/svc/models.py:14; point the mention there" + SPARED
         )
     ]
 
@@ -2404,12 +2655,12 @@ def test_a_bare_path_under_a_root_any_doc_declares_is_a_missing_route_when_a_doc
     _commit(repo, "a root")
     _written(repo, "\nOpen `/reports/weekly` and `/elsewhere/weekly`.\n")
     code, out, err = run("--fail-on-broken")
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     line = len((repo / "docs/api.md").read_text(encoding="utf-8").splitlines())
     assert _lines(out) == [
         (
             f"docs/api.md:{line}: broken: /reports/weekly (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route"
+            f"Fix: remove the mention, or add the route{SPARED}"
         )
     ]
 
@@ -2456,7 +2707,7 @@ def test_a_file_a_doc_line_runs_is_not_broken_when_an_earlier_unchanged_line_cre
     code, out, err = run("--fail-on-broken")
     assert err == ""
     assert [line.split(" (")[0] for line in _lines(out)] == ([] if broken is None else [broken])
-    assert code == (0 if broken is None else 1)
+    assert code == 0
 
 
 def test_a_heading_a_change_renames_breaks_the_links_to_it_on_unchanged_lines(repo: Path, run: Run) -> None:
@@ -2545,7 +2796,7 @@ def test_every_failing_reference_of_an_added_doc_is_broken(repo: Path, run: Run,
     if staged:
         _git(repo, "add", "docs/new.md")
     code, out, err = run("--fail-on-broken", *(["--staged"] if staged else []))
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     assert [line.split(" (")[0] for line in _lines(out)] == [
         "docs/new.md:3: broken: `backend/svc/none.py`",
         "docs/new.md:5: broken: `Printer.flush()`",
@@ -3730,7 +3981,7 @@ def test_a_route_the_change_takes_away_is_broken(repo: Path, run: Run, form: str
 
     code, out, _ = run("--fail-on-broken")
 
-    assert code == 1
+    assert code == (0 if edit == "the mention's line reworded" else 1)
     assert [line.split(" (")[0] for line in _lines(out)] == [f"docs/api.md:3: broken: {mention}"]
 
 
@@ -4262,3 +4513,631 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     _git(repo, "add", "-A")
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
+
+
+@pytest.mark.parametrize(
+    ("line", "listed"), [("`router` lists every route.", 0), ("`router` of `a.py` lists them.", 1)]
+)
+def test_a_name_many_files_define_is_not_tied_to_the_one_that_changed(
+    repo: Path, run: Run, line: str, listed: int
+) -> None:
+    for name in "abc":
+        _put(repo, f"backend/svc/{name}.py", f'router = object("{name}")\n')
+    _put(repo, "docs/api.md", DOC + f"\n{line}\n")
+    _commit(repo, "routers")
+    _put(repo, "backend/svc/a.py", 'router = object("changed")\n')
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`router`" in row]) == listed
+
+
+def test_a_member_several_files_define_is_listed_where_the_line_names_its_class(repo: Path, run: Run) -> None:
+    for name, owner in (("a", "Connector"), ("b", "Other")):
+        _put(
+            repo, f"backend/svc/{name}.py", f"class {owner}:\n    def healthcheck(self) -> bool:\n        return True\n"
+        )
+    _put(repo, "docs/api.md", DOC + "\nEvery `Connector` has `healthcheck()`.\n\nCall `healthcheck()` first.\n")
+    _commit(repo, "members")
+    _put(
+        repo,
+        "backend/svc/a.py",
+        "class Connector:\n    def healthcheck(self, wait: int) -> bool:\n        return True\n",
+    )
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "tests/test_svc.py",
+        ".claude/scripts/fake.py",
+        "backend/svc/fake.py",
+    ],
+)
+def test_a_fake_or_a_local_of_the_same_name_does_not_make_a_name_common(repo: Path, run: Run, other: str) -> None:
+    inner = "def build():\n    def healthcheck():\n        return 1\n    return healthcheck\n"
+    fake = "class Fake:\n    def healthcheck(self):\n        return True\n"
+    _put(repo, "backend/svc/a.py", "def healthcheck():\n    return True\n")
+    _put(repo, other, inner if other == "backend/svc/fake.py" else fake)
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "fakes")
+    _put(repo, "backend/svc/a.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
+
+
+def test_a_common_name_is_listed_when_every_file_that_defines_it_changed_it(repo: Path, run: Run) -> None:
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck():\n    return True\n")
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "both")
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
+
+
+SKILL_DOC = ".claude/skills/use/SKILL.md"
+SKILL_TEXT = "---\nname: use\ndescription: Use\n---\n"
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_a_file_a_skill_named_is_broken_by_the_change_that_takes_it_away(repo: Path, run: Run, move: bool) -> None:
+    _put(repo, SKILL_DOC, SKILL_TEXT + "- `svc/util.py` holds the helper (under `backend/`)\n")
+    _commit(repo, "skill")
+    if move:
+        _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    else:
+        _git(repo, "rm", "-q", "backend/svc/util.py")
+    code, out, _ = run("--fail-on-broken")
+    said = "renamed to backend/svc/helpers.py" if move else "deleted"
+    assert [row.split(". Fix:")[0] for row in _lines(out) if row.startswith(SKILL_DOC)] == [
+        f"{SKILL_DOC}:5: broken: `svc/util.py` (backend/svc/util.py was {said})"
+    ]
+    assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Nothing yet.\n", "- `backend/svc/util.py` was here\n"),
+        ("- `docs/adr/` holds the decisions\n", "- `docs/adr/` holds the decisions\n"),
+        ("- `util.py` is a helper\n", "- `util.py` is a helper\n"),
+        ("- `scripts/test.sh` runs the tests\n", "- `scripts/test.sh` runs the tests\n"),
+    ],
+)
+def test_a_skill_line_that_named_no_file_taken_away_says_nothing(repo: Path, run: Run, before: str, after: str) -> None:
+    _put(repo, "docs/adr/0001.md", "# One\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + before)
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", "-r", "docs/adr", "backend/svc/util.py")
+    _put(repo, SKILL_DOC, SKILL_TEXT + after)
+    _, out, _ = run()
+    assert [row for row in _lines(out) if row.startswith(SKILL_DOC)] == []
+
+
+@pytest.mark.parametrize(
+    ("file", "written", "listed"),
+    [
+        (".github/lsp.json", ".github/lsp.json", 0),
+        (".claude/skills/other/plugin.json", ".claude/skills/other/plugin.json", 0),
+        (".claude/skills/use/scripts/run.py", ".claude/skills/use/scripts/run.py", 1),
+    ],
+)
+def test_a_tools_own_place_named_by_a_skill_is_not_this_projects(
+    repo: Path, run: Run, file: str, written: str, listed: int
+) -> None:
+    _put(repo, file, "{}\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + f"Another tool reads `{written}`.\n")
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", file)
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if row.startswith(f"{SKILL_DOC}:5: broken:")]) == listed, out
+
+
+def test_a_file_a_change_untracks_and_ignores_is_not_broken_for_a_skill(repo: Path, run: Run) -> None:
+    _put(repo, "scripts/local.sh", "true\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + "Put your settings in `scripts/local.sh`.\n")
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", "--cached", "scripts/local.sh")
+    _put(repo, ".gitignore", "scripts/local.sh\n")
+    (repo / "scripts/local.sh").unlink()
+    _git(repo, "add", ".gitignore")
+    _, out, _ = run()
+    assert [row for row in _lines(out) if row.startswith(f"{SKILL_DOC}:5: broken:")] == [], out
+
+
+def test_a_folder_whose_files_all_moved_together_is_renamed_not_deleted(repo: Path, run: Run) -> None:
+    _put(repo, "docs/specs/a.json", '{"a": 1}\n')
+    _put(repo, "docs/specs/b.json", '{"b": 2}\n')
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](specs/).\n")
+    _commit(repo, "specs")
+    _git(repo, "mv", "docs/specs", "specs")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs" in line]
+    assert "(docs/specs was renamed to specs). Fix: renamed to ../specs/; point the mention at ../specs/" in line
+
+
+def test_a_folder_whose_only_file_differs_is_not_called_renamed(repo: Path, run: Run) -> None:
+    text = "".join(f"line {n}\n" for n in range(20))
+    _put(repo, "old/package.json", text)
+    _put(repo, "docs/api.md", DOC + "\nSee [old](../old/).\n")
+    _commit(repo, "old")
+    _git(repo, "mv", "old", "new")
+    _put(repo, "new/package.json", text.replace("line 3", "other"))
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "old/" in line]
+    assert "(old was deleted)" in line
+
+
+LISTED = """
+```text
+backend/    the API
+specs/      shared fixtures
+```
+
+```
+.
+├── backend/
+│   └── svc/
+│       ├── util.py   # helper
+│       └── models.py
+└── specs/
+```
+
+```mermaid
+flowchart LR
+  A["svc/util.py<br/>(helper)"] --> B(backend/svc/models.py)
+```
+"""
+
+
+def _listed_repo(repo: Path) -> None:
+    _put(repo, "specs/a.json", "{}\n")
+    _put(repo, "docs/layout.md", "# Layout\n" + LISTED)
+    _commit(repo, "layout")
+
+
+def test_a_listing_and_a_diagram_label_are_broken_by_the_move_that_takes_their_path(repo: Path, run: Run) -> None:
+    _listed_repo(repo)
+    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    _git(repo, "mv", "specs", "contracts")
+    code, out, _ = run("--fail-on-broken")
+    lines = [line.split(". Fix:")[0] for line in _lines(out) if line.startswith("docs/layout.md")]
+    renamed = "(backend/svc/util.py was renamed to backend/svc/helpers.py)"
+    assert lines == [
+        "docs/layout.md:5: broken: `specs/` (specs was renamed to contracts)",
+        f"docs/layout.md:12: broken: `util.py` {renamed}",
+        "docs/layout.md:14: broken: `specs/` (specs was renamed to contracts)",
+        f"docs/layout.md:19: broken: `svc/util.py` {renamed}",
+    ]
+    assert code == 1
+
+
+def test_a_listing_of_another_tree_and_a_line_written_after_the_move_say_nothing(repo: Path, run: Run) -> None:
+    _put(repo, "docs/layout.md", "```\nmy-app/\n├── specs/\n└── app.py\n```\n")
+    _listed_repo(repo)
+    _put(repo, "docs/layout.md", "```\nmy-app/\n├── specs/\n└── app.py\n```\n")
+    _commit(repo, "other tree")
+    _git(repo, "rm", "-q", "-r", "specs")
+    _put(repo, "docs/new.md", "```mermaid\nflowchart LR\n  A[specs/a.json]\n```\n")
+    _, out, _ = run()
+    assert [line for line in _lines(out) if line.startswith("docs/layout.md")] == []
+    assert [line for line in _lines(out) if "`specs/a.json`" in line] == []
+
+
+def test_a_listed_folder_left_empty_by_the_move_of_all_it_held_is_broken(repo: Path, run: Run) -> None:
+    _put(repo, "docs2/contracts/a.json", "{}\n")
+    _put(repo, "docs/layout.md", "```\nbackend/    the API\ndocs2/      fixtures\n```\n")
+    _commit(repo, "layout")
+    _git(repo, "mv", "docs2/contracts", "contracts")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/layout.md")]
+    assert line.startswith("docs/layout.md:3: broken: `docs2/` (docs2 holds no file now)")
+
+
+def test_a_straggler_does_not_say_where_its_folder_went(repo: Path, run: Run) -> None:
+    for name in "abz":
+        _put(repo, f"docs2/specs/{name}.json", f"{name}\n")
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](../docs2/specs/).\n")
+    _commit(repo, "specs")
+    _put(repo, "contracts/.keep", "")
+    _git(repo, "mv", "docs2/specs/a.json", "contracts/a.json")
+    _git(repo, "mv", "docs2/specs/b.json", "contracts/b.json")
+    _commit(repo, "most")
+    _put(repo, "archive/.keep", "")
+    _git(repo, "mv", "docs2/specs/z.json", "archive/z.json")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs/" in line]
+    assert "(docs2/specs was deleted)" in line
+
+
+def test_a_moved_folder_with_an_edited_file_is_only_possibly_renamed(repo: Path, run: Run) -> None:
+    _put(repo, "docs2/specs/a.json", "a\n")
+    _put(repo, "docs2/specs/b.json", "".join(f"line {n}\n" for n in range(20)))
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](../docs2/specs/).\n")
+    _commit(repo, "specs")
+    _git(repo, "mv", "docs2/specs", "specs")
+    _put(repo, "specs/b.json", "".join(f"line {n}\n" for n in range(20)) + "more\n")
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs/" in line]
+    assert "Fix: possibly renamed to ../specs/; check" in line
+
+
+@pytest.mark.parametrize(
+    ("moved_to", "listed"), [("backend/svc/helpers.py", 1), ("backend/svc/util/__init__.py", 0), ("lib/svc/util.py", 0)]
+)
+def test_an_import_in_a_python_block_is_broken_by_the_move_of_its_module(
+    repo: Path, run: Run, moved_to: str, listed: int
+) -> None:
+    _put(
+        repo,
+        "docs/use.md",
+        "# Use\n\n```python\nfrom svc.util import slug\nimport os.path\nimport requests.util\n```\n",
+    )
+    _commit(repo, "use")
+    (repo / moved_to).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", "backend/svc/util.py", moved_to)
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if row.startswith("docs/use.md:4: broken: `svc.util`")]) == listed, out
+
+
+@pytest.mark.parametrize(
+    ("doc", "block", "lines"),
+    [
+        # From the repository root, the doc's folder, and the folder a first line names.
+        ("docs/l.md", "backend/svc/util.py\nbackend/svc/models.py", [2]),
+        ("backend/CLAUDE.md", "svc/util.py\nsvc/models.py", [2]),
+        ("docs/l.md", "backend/\n└── svc/\n    ├── util.py\n    └── models.py", [4]),
+        ("docs/l.md", "backend/svc/\n├── util.py\n└── models.py", [3]),
+        ("backend/CLAUDE.md", "svc/\n├── util.py\n└── models.py", [3]),
+        # One entry of the repository's, or less than half, is another project's tree.
+        ("docs/l.md", "backend/svc/\n├── util.py\n└── a.py", []),
+        ("docs/l.md", "backend/svc/\n├── util.py\n├── models.py\n├── a.py\n├── b.py\n└── c.py", []),
+        ("docs/l.md", "my-app/\n├── util.py\n└── models.py", []),
+    ],
+)
+def test_where_a_listing_is_read_from(repo: Path, run: Run, doc: str, block: str, lines: list[int]) -> None:
+    _put(repo, doc, f"```\n{block}\n```\n")
+    _commit(repo, "listing")
+    _git(repo, "rm", "-q", "backend/svc/util.py")
+    _, out, _ = run()
+    found = [int(line.split(":")[1]) for line in _lines(out) if line.startswith(f"{doc}:")]
+    assert found == lines
+
+
+_PAIR = "```\nbackend/svc/util.py\nbackend/svc/models.py\n```\n\n```python\nfrom svc.util import util\n```\n"
+
+
+def _imports(module: str) -> str:
+    return f"```python\nfrom {module} import x\n```\n"
+
+
+_UTIL_GONE = "git rm -q backend/svc/util.py"
+
+
+@pytest.mark.parametrize(
+    ("files", "setup", "change"),
+    [
+        # The entry still exists from another starting folder.
+        (
+            {
+                **{f"{at}{name}": f"{at}{name}\n" for at in ("", "docs/web/") for name in ("src/a.py", "tests/t.py")},
+                "docs/web/README.md": "```\nsrc/\ntests/\n```\n",
+            },
+            "",
+            "git mv tests e2e",
+        ),
+        (
+            {"svc/a": "a\n", "specs/b": "b\n", "README.md": "```\nsvc/\nspecs/\n```\n"},
+            "",
+            "git mv svc elsewhere",
+        ),
+        # The path still stands in the package the doc is about, wherever in the repository the doc sits.
+        (
+            {
+                ".stack-intel/config.toml": CONFIG.replace('"docs/**/*.md"', '"docs/**/*.md", "packages/**/*.md"'),
+                **{
+                    f"{at}{name}": f"{at}{name}\n"
+                    for at in ("", "packages/web/")
+                    for name in ("src/a.py", "tests/t.py", "pyproject.toml")
+                },
+                "packages/web/docs/layout.md": "```\nsrc/\ntests/\npyproject.toml\n```\n",
+            },
+            "",
+            "git mv tests e2e",
+        ),
+        (
+            {
+                "src/index.ts": "a\n",
+                "services/api/src/index.ts": "b\n",
+                "docs/arch.md": "```mermaid\nflowchart LR\n  A[src/index.ts]\n```\n",
+            },
+            "",
+            "git mv src/index.ts src/main.ts",
+        ),
+        (
+            {
+                "src/index.ts": "a\n",
+                "src/db.ts": "d\n",
+                "services/api/src/index.ts": "b\n",
+                "docs/layout.md": "```\nsrc/index.ts\nsrc/db.ts\n```\n",
+            },
+            "",
+            "git mv src/index.ts src/main.ts",
+        ),
+        # A tree drawn under a first line that is no folder of this repository.
+        *(
+            (
+                {
+                    "skills/a": "a\n",
+                    "agents/b": "b\n",
+                    "README.md": f"```\n{first}\n├── skills/\n└── agents/\n```\n",
+                },
+                "",
+                "git mv agents workers",
+            )
+            for first in ("~/.claude/", "/app", "<output>/", "$ tree")
+        ),
+        # The change took nothing from the path: a folder of links, a sparse checkout, a tracked link left in it.
+        (
+            {
+                "shared/foo/SKILL.md": "x\n",
+                "tools/x.sh": "x\n",
+                "old.txt": "o\n",
+                "README.md": "old.txt\n\n```\nskills/\ntools/\n```\n",
+            },
+            "mkdir skills && ln -s ../shared/foo skills/foo",
+            "git rm -q old.txt",
+        ),
+        (
+            {
+                "a/x": "x\n",
+                "b/y": "y\n",
+                "c/z": "z\n",
+                "a/old.txt": "o\n",
+                "README.md": "old.txt\n\n```\na/\nb/\nc/\n```\n",
+            },
+            "",
+            "git sparse-checkout set a backend docs .stack-intel && git rm -q a/old.txt",
+        ),
+        (
+            {"specs/a.json": "{}\n", "README.md": "```\nbackend/\nspecs/\n```\n"},
+            "ln -s ../backend specs/link",
+            "git rm -q specs/a.json",
+        ),
+        # Git ignores the path now: a build output that is no longer committed.
+        (
+            {"dist/b.js": "b\n", "README.md": "```\nbackend/    the code\ndist/       the build output\n```\n"},
+            "",
+            "git rm -rq dist && echo dist/ > .gitignore && git add .gitignore",
+        ),
+        (
+            {"out/b.js": "b\n", "README.md": "```\nbackend/svc/util.py\nout/b.js\n```\n"},
+            "",
+            "git rm -q out/b.js && echo b.js > .gitignore && git add .gitignore",
+        ),
+        # A column of a table is no folder.
+        (
+            {
+                "api/a": "a\n",
+                "worker/b": "b\n",
+                "web/c": "c\n",
+                "README.md": "```\napi     8000\nweb     3000\nworker  5555\n```\n",
+            },
+            "",
+            "git mv worker jobs",
+        ),
+        # The rules a path mention of the doc would be under.
+        ({"docs/plans/move.md": _PAIR}, "", _UTIL_GONE),
+        ({"docs/layout.md": f"## History\n\n{_PAIR}"}, "", _UTIL_GONE),
+        ({"docs/CHANGELOG.md": f"# Changelog\n\n## 1.0.0 - 2024-01-01\n\n{_PAIR}"}, "", _UTIL_GONE),
+        (
+            {
+                ".stack-intel/config.toml": CONFIG
+                + '[[docs.rules]]\npaths = ["docs/old/**"]\nchecks = []\nreason = "x"\n',
+                "docs/old/layout.md": _PAIR,
+            },
+            "",
+            _UTIL_GONE,
+        ),
+        (
+            {
+                ".stack-intel/config.toml": CONFIG
+                + "".join(
+                    f'[[docs.ignore]]\nfile = "docs/layout.md"\nkind = "path"\ntext = "{text}"\nreason = "x"\n'
+                    for text in ("backend/svc/util.py", "svc.util")
+                ),
+                "docs/layout.md": _PAIR,
+            },
+            "",
+            _UTIL_GONE,
+        ),
+        (
+            {
+                ".claude/skills/demo/SKILL.md": "---\nname: demo\n---\n\n```\nbackend/svc/\n├── util.py\n└── models.py\n```\n"
+            },
+            "",
+            _UTIL_GONE,
+        ),
+        # The module still imports, or may.
+        (
+            {"app/core/__init__.py": "", "app/core/pol.py": "p = 1\n", "README.md": _imports("app.core")},
+            "",
+            "git rm -q app/core/__init__.py",
+        ),
+        (
+            {"app/_version.py": "v = 1\n", "README.md": _imports("app._version")},
+            "",
+            "git rm -q --cached app/_version.py && echo _version.py > .gitignore && git add .gitignore",
+        ),
+        (
+            {"app/api_pb2.py": "v = 1\n", "README.md": _imports("app.api_pb2")},
+            "",
+            "git rm -q app/api_pb2.py && echo '*_pb2.py' > .gitignore && git add .gitignore",
+        ),
+        ({"app/fast.py": "f = 1\n", "README.md": _imports("app.fast")}, "", "git mv app/fast.py app/fast.pyx"),
+        (
+            {"app/_vendor/requests/utils.py": "u = 1\n", "README.md": _imports("requests.utils")},
+            "",
+            "git rm -rq app/_vendor",
+        ),
+    ],
+    ids=[
+        "in-the-doc-folder",
+        "under-a-path-root",
+        "above-the-doc",
+        "a-label-of-another-package",
+        "a-whole-path-of-another-package",
+        "under-home",
+        "under-an-absolute-folder",
+        "under-a-placeholder",
+        "under-a-command",
+        "a-folder-of-links",
+        "a-sparse-checkout",
+        "a-link-left-in-the-folder",
+        "an-ignored-folder",
+        "an-ignored-file",
+        "a-column-table",
+        "a-record-doc",
+        "a-history-section",
+        "a-changelog",
+        "checks-off",
+        "an-ignore-entry",
+        "a-skill",
+        "a-namespace-package",
+        "an-ignored-module",
+        "a-generated-module",
+        "a-compiled-module",
+        "a-vendored-copy",
+    ],
+)
+def test_a_drawn_line_says_nothing(repo: Path, run: Run, files: dict[str, str], setup: str, change: str) -> None:
+    for name, text in files.items():
+        _put(repo, name, text)
+    subprocess.run(["sh", "-c", setup], cwd=repo, check=True)
+    _commit(repo, "layout")
+    subprocess.run(["sh", "-c", change], cwd=repo, check=True)
+    _, out, _ = run()
+    docs = tuple(f"{name}:" for name in files if name.endswith(".md"))
+    assert [line for line in _lines(out) if line.startswith(docs)] == []
+
+
+@pytest.mark.parametrize(
+    ("block", "old", "new", "fix"),
+    [
+        ("a/\n├── x.py\n└── y.py", "a/x.py", "a/z.py", "renamed to z.py; point the mention at z.py"),
+        ("a/\n├── x.py\n└── y.py", "a/x.py", "b/x.py", "renamed to b/x.py; move the entry there"),
+        ("a/\n├── sub/\n└── y.py", "a/sub", "a/other", "renamed to other/; point the mention at other/"),
+        ("a/x.py\na/y.py", "a/x.py", "b/z.py", "renamed to b/z.py; point the mention at b/z.py"),
+        ("a/sub/\na/y.py", "a/sub", "b/sub", "renamed to b/sub/; point the mention at b/sub/"),
+        ("a/x.py  one\na/y.py  two", "a/x.py", "a/z.py", "renamed to a/z.py; point the mention at a/z.py"),
+    ],
+    ids=["tree-same-folder", "tree-other-folder", "tree-folder", "whole-path", "whole-folder", "columns"],
+)
+def test_the_fix_of_a_listed_entry(repo: Path, run: Run, block: str, old: str, new: str, fix: str) -> None:
+    for name in ("a/x.py", "a/y.py", "a/sub/s.py"):
+        _put(repo, name, f"{name}\n")
+    _put(repo, "docs/layout.md", f"```\n{block}\n```\n")
+    _commit(repo, "layout")
+    (repo / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", old, new)
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/layout.md:")]
+    assert line.partition(". Fix: ")[2] == fix
+
+
+@pytest.mark.parametrize(
+    ("module", "old", "new", "fix"),
+    [
+        ("app.fast", "app/fast.py", "app/quick.py", "renamed to app.quick; point the mention at app.quick"),
+        (
+            "svc.util",
+            "backend/svc/util.py",
+            "backend/svc/text.py",
+            "renamed to svc.text; point the mention at svc.text",
+        ),
+        ("app.core.pol", "app/core", "app/kernel", "renamed to app.kernel.pol; point the mention at app.kernel.pol"),
+        ("app.fast", "app/fast.py", "src/app/quick.py", ""),
+        ("app.fast", "app/fast.py", "app/quick-run.py", ""),
+    ],
+    ids=["beside", "under-the-backend", "a-package-leaving-its-bytecode", "another-import-root", "no-module-name"],
+)
+def test_an_import_of_a_moved_module_is_broken(repo: Path, run: Run, module: str, old: str, new: str, fix: str) -> None:
+    for name in ("app/fast.py", "app/core/__init__.py", "app/core/pol.py"):
+        _put(repo, name, f"# {name}\n")
+    _put(repo, "docs/use.md", _imports(module))
+    _put(repo, ".gitignore", "__pycache__/\n")
+    _commit(repo, "use")
+    _put(repo, "app/core/__pycache__/pol.pyc", "x")
+    (repo / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", old, new)
+    if old == "app/core":
+        _put(repo, "app/core/__pycache__/pol.pyc", "x")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith("docs/use.md:2: broken: ")]
+    assert line.partition(". Fix: ")[2] == fix
+
+
+@pytest.mark.parametrize(
+    ("entries", "found"),
+    [("notes.txt\nsetup.cfg", 0), ("backend/svc/util.py\nbackend/svc/models.py", 1)],
+    ids=["no-entry-can-match", "an-entry-matches"],
+)
+def test_listings_add_git_processes_by_the_run_not_by_the_doc(
+    repo: Path, run: Run, monkeypatch: pytest.MonkeyPatch, entries: str, found: int
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    real = git_history.git_bytes
+
+    def counted(root: Path, *args: str, **kwargs: Any) -> tuple[int | None, bytes]:
+        calls.append(args)
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git_bytes", counted)
+
+    def added(docs: int) -> int:
+        """The git processes the listings of ``docs`` docs add to a run over the same docs without them."""
+        counts = []
+        for block in ("", f"```\n{entries}\n```\n"):
+            for at in range(docs):
+                _put(repo, f"docs/p{at}/README.md", f"Calls `backend/svc/util.py`.\n\n{block}")
+                _put(repo, f"docs/p{at}/notes.txt", "n\n")
+                _put(repo, f"docs/p{at}/setup.cfg", "s\n")
+            _put(repo, "backend/svc/util.py", "def util():\n    return 1\n")
+            _commit(repo, f"{docs} {len(block)}")
+            (repo / "backend/svc/util.py").unlink()
+            calls.clear()
+            _, out, _ = run()
+            listed = sum("docs/p0/README.md:4: broken" in line for line in _lines(out))
+            assert listed == (found if block else 0)
+            counts.append(len(calls))
+            _git(repo, "checkout", "-q", "--", "backend/svc/util.py")
+        return counts[1] - counts[0]
+
+    few, many = added(2), added(6)
+    assert few == many
+    assert found or few == 0
+
+
+@pytest.mark.parametrize(
+    ("block", "folder", "found"),
+    [
+        ("```mermaid\nflowchart LR\n  A[app/main.py]\n```\n", "app", "app/main.py"),
+        ("```mermaid\nflowchart LR\n  A[specs/]\n```\n", "specs", "specs/"),
+        ("```\napp/main.py\napp/db.py\n```\n", "app", "app/main.py"),
+    ],
+    ids=["a-label", "a-folder-label", "a-whole-path"],
+)
+def test_a_path_moved_below_another_folder_is_broken(repo: Path, run: Run, block: str, folder: str, found: str) -> None:
+    # No backend table: `backend/` is no path root, which `app/main.py` would still be read from.
+    _put(repo, ".stack-intel/config.toml", '[docs]\nscope = ["docs/**/*.md"]\n')
+    for name in ("app/main.py", "app/db.py", "specs/a.json"):
+        _put(repo, name, f"{name}\n")
+    _put(repo, "docs/layout.md", block)
+    _commit(repo, "layout")
+    _git(repo, "mv", folder, f"backend/{folder}")
+    _, out, _ = run()
+    assert any(f"broken: `{found}`" in line for line in _lines(out) if line.startswith("docs/layout.md:")), out

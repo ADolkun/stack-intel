@@ -91,6 +91,7 @@ from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
     from stack_intel import doc_check
+    from stack_intel.doc_report import Finding
 
 NEEDS_CONFIG = False
 PROG = "stack-intel init"
@@ -346,6 +347,14 @@ def _watch(state: _Run, setup: repo_wiring.Setup, piece: repo_wiring.Piece) -> G
         state.unsettled.add(piece.name)
 
 
+def _staying(setup: repo_wiring.Setup, piece: str) -> Item:
+    """Why a piece that is there and was skipped is left as it is."""
+    from stack_intel import wiring_git
+
+    rel = wiring_git.wired_file(setup, piece)
+    return Item("left out with --skip, which removes nothing" + (f": {rel} stays" if rel else ""))
+
+
 def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_wiring.Setup:
     """The version record and the config file, then every piece this run sets up or brings up to date."""
     existing = state.existing
@@ -360,11 +369,12 @@ def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_
         setup.launcher, setup.no_launcher = choice.launcher, choice.reason
         setup.notes.extend(choice.notes)
     left: list[tuple[repo_wiring.Piece, Item | None]] = []
+    skipped = Item("left out with --skip")
     for piece in repo_wiring.PIECES:
         if (reason := piece.applies(setup)) is not None:
             left.append((piece, reason))
         elif piece.name in skip:
-            left.append((piece, Item("left out with --skip")))
+            left.append((piece, skipped))
         elif not _kept(piece, setup, add):
             left.append((piece, None))
         elif piece.launched and setup.launcher is None:
@@ -379,7 +389,7 @@ def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_
     )
     for piece, reason in left:
         if reason is not None and piece.present(setup):
-            state.left_as_is.append((piece.name, reason))
+            state.left_as_is.append((piece.name, _staying(setup, piece.name) if reason is skipped else reason))
         else:
             state.not_set_up.append((piece.name, adding if reason is None else reason))
     # A launcher that did not start: why is said under each piece left out for it, else in the notes.
@@ -583,6 +593,32 @@ def _gated(state: _Run, setup: repo_wiring.Setup) -> str:
     return ""
 
 
+def _fix_steps(state: _Run, setup: repo_wiring.Setup, check: _Check, findings: Sequence[Finding]) -> list[Item]:
+    if not any(finding.fails for finding in findings):
+        return [Item("Look at the names the docs check lists: none of them stops a push or a CI run.")]
+    after = _gated(state, setup)
+    if check.launcher is None:
+        fix = Item("Fix each problem in its doc.", after=after)
+    else:
+        fix = Item(
+            "Fix each problem in its doc. To list them all, run:",
+            block=(f"{check.launcher} doc-check",),
+            after=after,
+        )
+    ignore = Item(
+        "To accept a finding on purpose, where the doc is right and the check cannot know it, add to "
+        f"{CONFIG_REL}, never to silence a true one:",
+        block=(
+            "[[docs.ignore]]",
+            'file = "docs/guide.md"',
+            'kind = "route"  # link, path, route, symbol, command or file_claim',
+            'text = "/api/external"  # the text it names, as the doc writes it',
+            'reason = "Served by another service."',
+        ),
+    )
+    return [fix, ignore]
+
+
 def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool) -> list[Item]:
     """The left-out tables, fixing the problems and committing, when they apply, then the steps the pieces added."""
     from stack_intel import doc_check
@@ -590,30 +626,7 @@ def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool)
     steps = [init_output.use_what_init_found()] if state.suggested else []
     steps += state.left_out
     if isinstance(check.checked, doc_check.Checked) and check.checked.result.findings:
-        after = _gated(state, setup)
-        if check.launcher is None:
-            steps.append(Item("Fix each problem in its doc.", after=after))
-        else:
-            steps.append(
-                Item(
-                    "Fix each problem in its doc. To list them all, run:",
-                    block=(f"{check.launcher} doc-check",),
-                    after=after,
-                )
-            )
-        steps.append(
-            Item(
-                "To accept a finding on purpose, where the doc is right and the check cannot know it, add to "
-                f"{CONFIG_REL}, never to silence a true one:",
-                block=(
-                    "[[docs.ignore]]",
-                    'file = "docs/guide.md"',
-                    'kind = "route"  # link, path, route, symbol, command or file_claim',
-                    'text = "/api/external"  # the text it names, as the doc writes it',
-                    'reason = "Served by another service."',
-                ),
-            )
-        )
+        steps += _fix_steps(state, setup, check, check.checked.result.findings)
     if wrote:
         steps.append(Item("Review and commit what init wrote:", block=("git status",)))
     return [*steps, *setup.next_steps]

@@ -352,9 +352,11 @@ def test_json_output_carries_findings_counts_and_the_analysis(repo: Path) -> Non
             "message": "orphaned doc: not reachable from docs/README.md",
             "fix": "link docs/orphan.md from docs/README.md or from a page reachable from it",
             "evidence": True,
+            "fails": True,
         }
     ]
     assert (body["finding_count"], body["doc_count"]) == (1, 4)
+    assert (body["base"], body["older_count"]) == (None, None)
     assert body["reference_counts"]["route"] == {"ok": 1}
     assert body["reference_counts"]["link"] == {"ok": 3}
     assert (body["complete"], body["diagnostics"], body["analysis_limitations"]) == (True, [], [])
@@ -384,7 +386,7 @@ def test_an_old_interpreter_exits_2_before_any_analysis(repo: Path) -> None:
 def test_an_internal_error_exits_2_and_names_the_crash(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = make_runtime(repo, fixture_fakes())
 
-    def crash() -> None:
+    def crash(**_: object) -> None:
         raise KeyError("boom")
 
     monkeypatch.setattr(runtime, "get_doc_report", crash)
@@ -1279,7 +1281,7 @@ def test_a_missing_table_other_than_docs_is_not_taken_for_one(repo: Path, monkey
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.config import NotConfigured
 
-    def needs_backend(self: AnalysisRuntime) -> None:
+    def needs_backend(self: AnalysisRuntime, **_: object) -> None:
         raise NotConfigured(("backend",), ".stack-intel/config.toml")
 
     monkeypatch.setattr(AnalysisRuntime, "get_doc_report", needs_backend)
