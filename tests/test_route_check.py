@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import posixpath
@@ -14,7 +15,7 @@ import pytest
 from fixture_repo import git_init, hermetic_git
 from linked_packages import link_package
 
-from stack_intel import cli, git_history, route_check, route_map, ts_bridge
+from stack_intel import cli, git_history, route_check, route_judgement, route_map, ts_bridge
 
 CONFIG = """\
 [backend]
@@ -1844,3 +1845,31 @@ def test_a_config_a_workspace_package_extends_that_moves_a_call_fails(
     _put(repo, moved, SUFFIXES)
     code, out = _check(project, capsys)
     assert (code, "/api/gone" in out) == (1, True), out
+
+
+def test_each_gap_is_told_apart_by_the_statement_it_stands_at(tmp_path: Path) -> None:
+    (tmp_path / "main.py").write_text("if X:\n    app.include_router(\n        a\n    )\napp.include_router(b)\n")
+    (tmp_path / "broken.py").write_text("(\n")
+    gaps = [
+        {"kind": "unresolved_include", "file": file, "line": line, "message": f"line {line}"}
+        for file, line in [("main.py", 3), ("main.py", 5), ("main.py", 2), ("broken.py", 1), ("gone.py", 1)]
+    ] + [{"kind": "unresolved_include", "file": "main.py", "message": "no line"}]
+
+    found = [identity[3] for identity in route_judgement.gap_identities(tmp_path, gaps)]
+
+    first, second = (ast.dump(ast.parse(f"app.include_router({name})").body[0]) for name in "ab")
+    assert found == [first, second, first, "", "", ""]
+
+
+@pytest.mark.scaling
+def test_the_gaps_of_a_file_are_told_apart_with_one_parse_of_it(tmp_path: Path) -> None:
+    import scaling_check
+
+    def made(n: int) -> tuple[Path, list[dict[str, Any]]]:
+        root = tmp_path / f"n{n}"
+        root.mkdir()
+        (root / "main.py").write_text("".join(f"app.include_router(r{i})\n" for i in range(n)))
+        gaps = [{"kind": "unresolved_include", "file": "main.py", "line": i + 1, "message": ""} for i in range(n)]
+        return root, gaps
+
+    scaling_check.assert_scales_linearly(made, lambda given: route_judgement.gap_identities(*given), 100)

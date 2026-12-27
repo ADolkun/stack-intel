@@ -216,9 +216,9 @@ def include_sites(tree: ast.Module) -> list[IncludeSite]:
     return [site for _, site in _include_calls(tree)]
 
 
-def include_site_of(tree: ast.Module, call: ast.Call) -> IncludeSite | None:
-    """The site of ``call``, one of the ``include_router`` calls of ``tree``."""
-    return next((site for node, site in _include_calls(tree) if node is call), None)
+def include_sites_by_call(tree: ast.Module) -> dict[int, IncludeSite]:
+    """The site of each ``include_router`` call of ``tree``, by the call's ``id``."""
+    return {id(call): site for call, site in _include_calls(tree)}
 
 
 def _fail(where: str, reason: str) -> CaptureFormatError:

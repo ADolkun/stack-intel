@@ -5,6 +5,7 @@ analysis cannot read. ``check`` asks it of a frontend call, ``doc-impact`` of a 
 from __future__ import annotations
 
 import ast
+import bisect
 import posixpath
 import re
 import warnings
@@ -61,25 +62,45 @@ def covers(gap: Mapping[str, Any], method: str, path: str) -> bool:
     return path == prefix or path.startswith(f"{prefix}/")
 
 
-def gap_identity(root: Path, gap: Mapping[str, Any]) -> tuple[object, ...]:
-    """A gap with the statement it stands at, so that one whose call or arguments changed is another gap."""
-    message = re.sub(r"\d+", "", str(gap.get("message", "")))
-    return gap.get("kind"), gap.get("file"), message, _statement(root, gap.get("file"), gap.get("line"))
-
-
-def _statement(root: Path, file: object, line: object) -> str:
-    if not isinstance(file, str) or not isinstance(line, int):
-        return ""
-    try:
-        tree = ast.parse((root / file).read_bytes())
-    except OSError, SyntaxError, ValueError:
-        return ""
-    holding = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.stmt) and node.lineno <= line <= (node.end_lineno or node.lineno)
+def gap_identities(root: Path, gaps: Sequence[Mapping[str, Any]]) -> list[tuple[object, ...]]:
+    """Each gap with the statement it stands at, so that one whose call or arguments changed is another gap."""
+    statements = _statements(root, [(gap.get("file"), gap.get("line")) for gap in gaps])
+    return [
+        (
+            gap.get("kind"),
+            gap.get("file"),
+            re.sub(r"\d+", "", str(gap.get("message", ""))),
+            statements.get((gap.get("file"), gap.get("line")), ""),
+        )
+        for gap in gaps
     ]
-    return ast.dump(min(holding, key=lambda node: (node.end_lineno or node.lineno) - node.lineno)) if holding else ""
+
+
+def _statements(root: Path, places: Iterable[tuple[object, object]]) -> dict[tuple[object, object], str]:
+    """The smallest statement holding each ``(file, line)`` that one holds, each file parsed once."""
+    wanted: dict[str, set[int]] = {}
+    for file, line in places:
+        if isinstance(file, str) and isinstance(line, int):
+            wanted.setdefault(file, set()).add(line)
+    found: dict[tuple[object, object], str] = {}
+    for file, lines in wanted.items():
+        try:
+            tree = ast.parse((root / file).read_bytes())
+        except OSError, SyntaxError, ValueError:
+            continue
+        ordered = sorted(lines)
+        holding: dict[int, tuple[int, ast.stmt]] = {}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.stmt):
+                continue
+            end = node.end_lineno or node.lineno
+            span = end - node.lineno
+            for line in ordered[bisect.bisect_left(ordered, node.lineno) : bisect.bisect_right(ordered, end)]:
+                if line not in holding or span < holding[line][0]:
+                    holding[line] = span, node
+        dumped = {node: ast.dump(node) for _, node in holding.values()}
+        found.update(((file, line), dumped[node]) for line, (_, node) in holding.items())
+    return found
 
 
 def within(path: str, root: str) -> bool:

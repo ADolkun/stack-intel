@@ -8,12 +8,14 @@ from __future__ import annotations
 import contextlib
 import json
 import posixpath
+import random
 import shutil
 import sqlite3
 import subprocess
 import textwrap
 import time
 import zlib
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +32,7 @@ from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
 from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_report import route_rows, symbol_rows
-from stack_intel.doc_resolvers import NO_DEFINITION
+from stack_intel.doc_resolvers import NO_DEFINITION, RouteResolver
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
     CATCH,
@@ -5906,3 +5908,80 @@ def test_a_file_to_create_is_missing_where_history_cannot_be_read(tmp_path: Path
 def test_a_method_written_before_a_slash_shares_the_path(tmp_path: Path, markdown: str, status: str) -> None:
     found = [r for r in build(tmp_path, {"docs/a.md": f"{markdown}\n"}).references() if r.kind == "route"]
     assert [r.status for r in found] == [status], found
+
+
+@pytest.mark.scaling
+def test_the_work_per_route_mention_does_not_grow_with_the_routes(tmp_path: Path) -> None:
+    """A mention is tried against the routes that could open as it does, not against all of them."""
+    import scaling_check
+
+    def made(n: int) -> tuple[DocIndex, FakeRepoFiles, list[dict[str, Any]]]:
+        routes = [
+            {
+                "kind": "http",
+                "file": "backend/app.py",
+                "method": "GET",
+                "handler": f"h{i}",
+                "line": i + 1,
+                "path": f"/resource{i}/items/{{item_id}}",
+            }
+            for i in range(n)
+        ]
+        lines = [
+            f"- `GET /resource{i}/items/{{item_id}}`, `POST /resource{i}/items/7`, `GET /resource{i}/*`"
+            for i in range(n)
+        ]
+        repo = make_repo(tmp_path / f"n{n}", {**BASE_FILES, "docs/a.md": "\n".join(lines) + "\n"})
+        return DocIndex(repo.repo_root), repo, routes
+
+    def run(given: tuple[DocIndex, FakeRepoFiles, list[dict[str, Any]]]) -> doc_refs.DocReport:
+        index, repo, routes = given
+        return index.report(repo, routes, [], [], [], frontend_available=True, config=doc_config())
+
+    statuses = Counter(ref.status for ref in refs(run(made(8)), kind="route"))
+    assert statuses == {"ok": 8, "method_differs": 8, "prefix": 8}
+    scaling_check.assert_scales_linearly(made, run, 300)
+
+
+def test_narrowing_the_routes_by_their_first_segments_changes_no_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chance = random.Random(7)
+    backend = ("a", "b", "7", "{x}", "{x:int}", "{x}.csv", "{p:path}", "")
+    written = ("a", "b", "c", "7", "word", "{x}", ":id", "{p:path}", "[...rest]", "")
+
+    def path(segments: tuple[str, ...], most: int = 3) -> str:
+        return "".join(f"/{chance.choice(segments)}" for _ in range(chance.randint(1, most)))
+
+    def table(count: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "kind": "http",
+                "file": "backend/app.py",
+                "handler": f"h{i}",
+                "line": i + 1,
+                "path": path(backend),
+                "method": chance.choice(("GET", "POST")),
+            }
+            for i in range(count)
+        ]
+
+    def mention() -> str:
+        text = path(written) + chance.choice(("", "", "", "", "/*", "*"))
+        start = chance.choice(("", "", "", "", "", "..."))
+        return f"- `{chance.choice(('GET ', 'POST ', ''))}{start}{text}`"
+
+    gap = {"kind": "unresolved_include", "file": "backend/app.py", "line": 1, "message": "", "prefix": "/b"}
+    seen: Counter[str] = Counter()
+    for round_ in range(20):
+        docs = {"docs/a.md": "\n".join(mention() for _ in range(150))}
+        routes, unmounted = table(12), table(4)
+        given: dict[str, Any] = {"routes": routes, "unmounted": unmounted, "route_limitations": [gap] * (round_ % 2)}
+        narrowed = build(tmp_path / f"n{round_}", docs, **given)
+        with monkeypatch.context() as patched:
+            patched.setattr(RouteResolver, "_live_at", lambda self, _path: self.live_routes)
+            patched.setattr(RouteResolver, "_unmounted_at", lambda self, _path: self.ctx.unmounted)
+            every = build(tmp_path / f"e{round_}", docs, **given)
+        assert refs(narrowed) == refs(every), (routes, unmounted)
+        seen.update(ref.status for ref in refs(narrowed, kind="route"))
+    assert {"ok", "method_differs", "weak_param", "prefix", "unmounted", "suffix", "missing"} <= set(seen), seen

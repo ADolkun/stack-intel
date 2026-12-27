@@ -12,6 +12,7 @@ import ast
 import io
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from dataclasses import replace
 from functools import cache
 from itertools import product
 from pathlib import Path
-from typing import Any, NamedTuple, Never, Unpack, cast
+from typing import Any, NamedTuple, Never, Unpack, cast, override
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
@@ -29,8 +30,16 @@ from scaling_check import assert_child_costs_like
 from test_dependency_resolver import FakeResolver, FakeSources
 from typing_extensions import TypedDict
 
-from stack_intel import cli, include_model, route_map, ts_bridge, verify
-from stack_intel.backend_model import BackendModel, CapturedEndpoint, Library, LiveRoute, Located, RouteKind
+from stack_intel import cli, include_model, route_map, route_matching, ts_bridge, verify
+from stack_intel.backend_model import (
+    UNRESOLVED_PATH_PART,
+    BackendModel,
+    CapturedEndpoint,
+    Library,
+    LiveRoute,
+    Located,
+    RouteKind,
+)
 from stack_intel.code_paths import TS_SUFFIXES, iter_source_files, split_source_lines
 from stack_intel.config import CLIENTS_FIX, ClientKind, ClientSpec, FrontendConfig, parse_config
 from stack_intel.dependency_resolver import DependencyResolver
@@ -18063,3 +18072,81 @@ def test_a_client_handed_on_where_it_is_not_the_export_is_reported(scan_tree: Ca
     tree = {"lib/api.js": f"function send(url) {{ return fetch(url); }}\n{api}\n", "app/use.js": "\n"}
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
     assert {p.file for p in scan.problems} == {"frontend/lib/api.js"}
+
+
+@pytest.mark.scaling
+def test_the_work_per_call_does_not_grow_with_the_routes() -> None:
+    """A call is tried against the routes that could open as it does, not against all of them."""
+    import scaling_check
+
+    def made(n: int) -> tuple[BackendModel, route_map.FrontendScan]:
+        routes = [live("GET", f"/api/resource{i}/{{item_id}}", i) for i in range(n)]
+        calls = [
+            call([{"text": f"/api/resource{i}/"}, {"hole": "param", "expr": "id"}], line=2 * i + 1) for i in range(n)
+        ] + [call([{"text": f"/api/resource{i}/7"}], line=2 * i + 2) for i in range(n)]
+        return model(*routes), scan_of(*calls)
+
+    scaling_check.assert_scales_linearly(made, lambda given: route_map.build_routes(*given), 100)
+
+
+class _EveryRoute(route_matching.CompiledRoutes):
+    """Matching without the narrowing: every route of the URL's kind is tried."""
+
+    @override
+    def _candidates(self, url: route_matching.FrontendUrl) -> list[route_matching.CompiledRoute]:
+        want = "websocket" if url.kind == "websocket" else "http"
+        return [c for c in self.routes if c.route.kind == want and UNRESOLVED_PATH_PART not in c.route.path]
+
+
+def _every_route(compiled: route_matching.CompiledRoutes) -> route_matching.CompiledRoutes:
+    other = None if compiled.other is None else _every_route(compiled.other)
+    return _EveryRoute(compiled.routes, compiled.redirect_slashes, other)
+
+
+# Every form of a route segment that the matching reads differently, at each depth.
+_ROUTE_FORMS = (
+    *("", "/", "/a", "/a/", "/a/b", "/b/c/d", "/a/b/c/d", "/a/{x}", "/a/{x:int}", "/a/{x:uuid}", "/a/{x:nope}"),
+    *("/a/{x}/c", "/a/b/{y}", "/a/{x}.csv", "/a/{x}-{y}", "/{x}", "/{x}/b", "/{x}/{y}", "/a/{p:path}"),
+    *("/a/{p:path}/c", "/a/pre-{p:path}", "/{p:path}", "/{p:path}/b", "/a/b/" + UNRESOLVED_PATH_PART),
+)
+_HOLE_PART: dict[str, object] = {"hole": "param", "expr": "h"}
+_SEGMENT_FORMS: tuple[tuple[Mapping[str, object], ...], ...] = (
+    *(({"text": text},) for text in ("a", "b", "c", "d", "", "7", "pre-q", "1.csv", "1-2")),
+    (_HOLE_PART,),
+    ({**_HOLE_PART, "slash_free": True},),
+    (_HOLE_PART, {"text": ".csv"}),
+    ({"text": "a"}, _HOLE_PART),
+    ({"text": "pre-"}, _HOLE_PART),
+    (_HOLE_PART, {"text": "-"}, _HOLE_PART),
+)
+
+
+def test_narrowing_the_routes_by_their_first_segments_changes_no_match() -> None:
+    chance = random.Random(7)
+    reached = 0
+    for order in range(12):
+        paths = chance.sample(_ROUTE_FORMS, k=len(_ROUTE_FORMS) if order < 4 else 7)
+        routes = [
+            live(
+                chance.choice(("GET", "GET", "POST", "ANY")),
+                path,
+                i,
+                kind=chance.choice(("http",) * 5 + ("websocket",)),
+            )
+            for i, path in enumerate(paths)
+        ]
+        compiled = route_matching.compile_backend(routes, redirect_slashes=order % 2 == 0)
+        every = _every_route(compiled)
+        for _ in range(500):
+            parts: list[Mapping[str, object]] = []
+            for _ in range(chance.randint(1, 4)):
+                parts += [{"text": "/"}, *chance.choice(_SEGMENT_FORMS)]
+            if chance.random() < 0.15:
+                parts.append({"hole": "unknown", "expr": "rest"})
+            url = route_matching.prepare_url(
+                parts, chance.choice(("GET", "POST", "UNKNOWN")), chance.choice(("http",) * 5 + ("websocket",))
+            )
+            found = compiled.readings(url)
+            assert found == every.readings(url), (paths, parts, url)
+            reached += bool(found[0])
+    assert reached > 1500

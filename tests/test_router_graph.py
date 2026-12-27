@@ -3340,3 +3340,109 @@ def test_a_name_that_may_be_one_of_several_is_no_class_handler(tmp_path: Path, b
     (route,) = model.routes
     expected = "pkg.found:f" if bound == "a function or a class" else "unresolved:pkg.main:S"
     assert route.handler_id == expected
+
+
+def _import_chain(root: Path, modules: int) -> Path:
+    """A router that reaches the app through ``modules`` modules, each importing it from the one before."""
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/m0.py": "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/a')\ndef a(): ...\n",
+        "pkg/main.py": (
+            f"from fastapi import FastAPI\nfrom pkg.m{modules} import router\n"
+            "app = FastAPI()\napp.include_router(router)\n"
+        ),
+    }
+    files.update({f"pkg/m{i}.py": f"from pkg.m{i - 1} import router\n" for i in range(1, modules + 1)})
+    write(root, files)
+    return root
+
+
+def _unresolved_includes(root: Path, includes: int) -> Path:
+    lines = "".join(f"app.include_router(plugins.router_{i})\n" for i in range(includes))
+    write(
+        root,
+        {
+            "pkg/__init__.py": "",
+            "pkg/main.py": f"import plugins\nfrom fastapi import FastAPI\napp = FastAPI()\n{lines}",
+        },
+    )
+    return root
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(("make", "n"), [(_import_chain, 300), (_unresolved_includes, 300)], ids=["chain", "includes"])
+def test_the_work_per_router_module_and_include_does_not_grow_with_them(
+    tmp_path: Path, make: Callable[[Path, int], Path], n: int
+) -> None:
+    import scaling_check
+
+    def made(size: int) -> Path:
+        return make(tmp_path / f"n{size}", size)
+
+    def run(root: Path) -> BackendModel:
+        return build_backend_model(root, "pkg", MAIN, root, include_model=LIVE)
+
+    model = run(made(3))
+    assert len(model.routes) == 1 if make is _import_chain else len(model.limitations) == 3
+    scaling_check.assert_scales_linearly(made, run, n)
+
+
+_REGISTERS = """\
+from pkg.router import router
+
+def handler(): ...
+
+def register():
+    router.add_api_route("/a", handler)
+"""
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"setup.py": "from pkg.registers import register\nregister()\n"},
+        {"setup.py": "from .registers import register as again\nagain()\n"},
+        {"setup.py": "from pkg import registers\nregisters.register()\n"},
+        {"setup.py": "import pkg.registers\npkg.registers.register()\n"},
+        {"setup.py": "from pkg.registers import *\nregister()\n"},
+        {
+            "again.py": "from pkg.registers import register\n",
+            "setup.py": "from pkg.again import register\nregister()\n",
+        },
+        {"again.py": "from pkg.registers import *\n", "setup.py": "from pkg.again import register\nregister()\n"},
+        {
+            "again.py": "from pkg.registers import register\ndef twice():\n    register()\n",
+            "setup.py": "from pkg.again import twice\ntwice()\n",
+        },
+        # The wrapper's module sorts before the one it calls into.
+        {
+            "a_wrapper.py": "from pkg import registers\ndef wrapped():\n    registers.register()\n",
+            "setup.py": "from pkg.a_wrapper import wrapped\nwrapped()\n",
+        },
+    ],
+    ids=[
+        "from",
+        "relative-renamed",
+        "module",
+        "dotted",
+        "star",
+        "re-export",
+        "star-re-export",
+        "caller",
+        "early-caller",
+    ],
+)
+def test_a_module_that_only_imports_a_registering_function_is_read(tmp_path: Path, files: dict[str, str]) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/router.py": "from fastapi import APIRouter\nrouter = APIRouter()\n",
+            "pkg/registers.py": _REGISTERS,
+            "pkg/main.py": (
+                "from fastapi import FastAPI\nimport pkg.setup\nfrom pkg.router import router\n"
+                "app = FastAPI()\napp.include_router(router)\n"
+            ),
+            **{f"pkg/{name}": source for name, source in files.items()},
+        },
+    )
+    assert [route.path for route in model.routes] == ["/a"]

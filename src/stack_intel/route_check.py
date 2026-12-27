@@ -601,7 +601,8 @@ class _Judge:
         self.seen = {_key(row) for row in before.routes["frontend_calls"]}
         self.now_mounted, self.was_mounted = _mounts(head), _mounts(before.routes)
         self.gaps = _gaps(head)
-        self.new_gaps = [gap for gap in self.gaps if route_judgement.gap_identity(repo_root, gap) not in before.gaps]
+        identities = route_judgement.gap_identities(repo_root, self.gaps)
+        self.new_gaps = [gap for gap, known in zip(self.gaps, identities, strict=True) if known not in before.gaps]
         self.base_gaps = _gaps(before.routes)
         self.base_broken = any(
             d.get("stage") not in route_judgement.FRONTEND_STAGES for d in before.routes["diagnostics"]
@@ -918,7 +919,7 @@ def _base_of(
         else:
             model = runtime.build_backend_at(backend, root, set(written))
             result = route_map.build_routes(model, scan)
-        gaps = frozenset(route_judgement.gap_identity(root, gap) for gap in _gaps(result))
+        gaps = frozenset(route_judgement.gap_identities(root, _gaps(result)))
     if any(d["kind"] == "frontend_unavailable" for d in result["diagnostics"]):
         return "its frontend could not be analyzed"
     if not result["frontend_calls"] or not result["backend_routes"]:

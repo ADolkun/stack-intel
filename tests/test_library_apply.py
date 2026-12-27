@@ -224,7 +224,7 @@ def test_include_sites_number_equal_router_texts_in_source_order() -> None:
     ]
     call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and n.lineno == 3 and n.args)
     assert isinstance(call, ast.Call)
-    site = library_capture.include_site_of(tree, call)
+    site = library_capture.include_sites_by_call(tree).get(id(call))
     assert site is not None
     assert (site.line, site.occurrence) == (3, 2)
 

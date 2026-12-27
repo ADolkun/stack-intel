@@ -22,6 +22,7 @@ import re
 import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import takewhile
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
@@ -182,6 +183,7 @@ from stack_intel.platform_classes import BROWSER_CLASSES, PYTHON_CLASSES, PYTHON
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
 from stack_intel.problems import Problem, diagnostic, gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
+from stack_intel.route_matching import LeadingSegments
 from stack_intel.symbol_row import SymbolRow
 from stack_intel.task_tasks import TASK_LOWER_NAMES, TaskProject, TaskReader
 from stack_intel.task_tasks import Unsettled as TaskUnsettled
@@ -2255,14 +2257,31 @@ class FileClaimResolver:
         return next(iter(files)), ""
 
 
+def _by_opening(rows: Iterable[RouteRow]) -> LeadingSegments[RouteRow]:
+    def opening(row: RouteRow) -> tuple[RouteRow, list[str | None], bool]:
+        before = list(takewhile(lambda s: s not in (CATCH, CATCH_OPT), row.segments))
+        return row, [None if s == PARAM else s for s in before], len(before) < len(row.segments)
+
+    return LeadingSegments(map(opening, rows))
+
+
+def _leading_literals(path: Sequence[str]) -> list[str]:
+    """The first segments of a mention's path that a route has too when it fits it, whole or as its start."""
+    leading = list(takewhile(lambda s: not s.startswith("\0"), path))
+    # The start of a route leaves a trailing slash out.
+    if len(leading) == len(path) and leading[-1:] == [""]:
+        leading.pop()
+    return leading
+
+
 class _RouteStage(NamedTuple):
     """One step of route matching: whether it applies to this mention, the
-    rows it searches, the test a row must pass against one path variant, and
-    the status it gives with its detail (from the rows that fit).
+    rows it searches for one path variant, the test a row must pass against it,
+    and the status it gives with its detail (from the rows that fit).
     """
 
     applies: bool
-    rows: Sequence[RouteRow]
+    rows: Callable[[tuple[str, ...]], Sequence[RouteRow]]
     fits: Callable[[tuple[str, ...], RouteRow], bool]
     status: str
     detail: Callable[[Sequence[RouteRow]], str | None]
@@ -2283,7 +2302,7 @@ def _route_stages(draft: Draft, variants: Sequence[tuple[str, ...]], stages: Seq
         if not stage.applies:
             continue
         for variant in variants:
-            rows = [row for row in stage.rows if stage.fits(variant, row)]
+            rows = [row for row in stage.rows(variant) if stage.fits(variant, row)]
             if rows:
                 return _route_hit(draft, rows, stage.status, stage.detail(rows))
     return None
@@ -2456,6 +2475,22 @@ class RouteResolver:
         # hidden include may mount under a prefix no longer holds its own root there.
         self.live_roots = _roots((row.segments for row in ctx.routes), prefixes)
         self.catch_alls = tuple(row for row in ctx.routes if is_root_catch_all(row.segments, prefixes))
+        self._live = _by_opening(self.live_routes)
+        self._unmounted = _by_opening(ctx.unmounted)
+
+    def _live_at(self, path: tuple[str, ...]) -> list[RouteRow]:
+        """The live routes that may fit ``path``, whole or as their start."""
+        return self._live.fitting(_leading_literals(path))
+
+    def _unmounted_at(self, path: tuple[str, ...]) -> list[RouteRow]:
+        return self._unmounted.fitting(_leading_literals(path))
+
+    def _every_live(self, _path: tuple[str, ...]) -> Sequence[RouteRow]:
+        """For a ``.../tail``, which may end any route."""
+        return self.live_routes
+
+    def _every_unmounted(self, _path: tuple[str, ...]) -> Sequence[RouteRow]:
+        return self.ctx.unmounted
 
     def _root(self, path: str) -> str | None:
         return route_root(mention_segments(path), self.ctx.config.route_prefixes)
@@ -2666,7 +2701,7 @@ class RouteResolver:
         return any(
             written == row.segments
             or (not catches & {*written, *row.segments} and match_segments(written, row.segments) == "exact")
-            for row in self.live_routes
+            for row in self._live_at(written)
         )
 
     def _reach(self, mention: RouteMention, tail: str | None, draft: Draft) -> _Reach:
@@ -2808,8 +2843,8 @@ class RouteResolver:
         # so explicitly, also with a method (`GET /appointments/*`).
         wild = bool(segments) and segments[-1] == WILD
         exact_stages = (
-            _RouteStage(applies=True, rows=self.live_routes, fits=fits, status="ok", detail=_no_detail),
-            _RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),
+            _RouteStage(applies=True, rows=self._live_at, fits=fits, status="ok", detail=_no_detail),
+            _RouteStage(method is not None, self._live_at, any_method, "method_differs", _served),
         )
         found = _route_stages(draft, written, exact_stages)
         if found is not None:
@@ -2830,7 +2865,7 @@ class RouteResolver:
         if found is not None:
             return found
         variants = [*written, *added]
-        starts = _RouteStage(method is None or wild, self.live_routes, prefix, "prefix", _start_of_route)
+        starts = _RouteStage(method is None or wild, self._live_at, prefix, "prefix", _start_of_route)
         hidden = bool(self.gaps or self.mounts)
         found = _route_stages(
             draft,
@@ -2838,7 +2873,7 @@ class RouteResolver:
             (
                 _RouteStage(
                     applies=True,
-                    rows=self.live_routes,
+                    rows=self._live_at,
                     fits=weak,
                     status="weak_param",
                     detail=_fits_by_word,
@@ -2846,7 +2881,7 @@ class RouteResolver:
                 # A hidden include may mount the unmounted router elsewhere, after which a mention that starts a
                 # live route is that start: the live routes decide first then.
                 *((starts,) if hidden else ()),
-                _RouteStage(applies=True, rows=ctx.unmounted, fits=fits, status="unmounted", detail=_unmounted),
+                _RouteStage(applies=True, rows=self._unmounted_at, fits=fits, status="unmounted", detail=_unmounted),
                 starts,
             ),
         )
@@ -2920,7 +2955,7 @@ class RouteResolver:
         found = _route_stages(
             draft,
             [segments],
-            (_RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),),
+            (_RouteStage(method is not None, self._every_live, any_method, "method_differs", _served),),
         )
         if found is not None:
             return found
@@ -2938,12 +2973,12 @@ class RouteResolver:
             (
                 _RouteStage(
                     applies=True,
-                    rows=self.live_routes,
+                    rows=self._every_live,
                     fits=weak,
                     status="weak_param",
                     detail=_ends_by_word,
                 ),
-                _RouteStage(applies=True, rows=ctx.unmounted, fits=fits, status="unmounted", detail=_unmounted),
+                _RouteStage(applies=True, rows=self._every_unmounted, fits=fits, status="unmounted", detail=_unmounted),
             ),
         )
         if found is not None:

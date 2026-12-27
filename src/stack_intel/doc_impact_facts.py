@@ -997,7 +997,7 @@ class BaseBuildError(Exception):
 
 class BaseRoutes(NamedTuple):
     """``routes``, and ``others`` of a second FastAPI app, as ``(method, path, file, handler)``; ``gaps`` as
-    ``route_judgement.gap_identity`` names them.
+    ``route_judgement.gap_identities`` names them.
     """
 
     routes: tuple[tuple[str, str, str, str], ...]
@@ -1098,8 +1098,9 @@ def base_routes(
         except Exception as exc:
             raise BaseBuildError from exc
         gaps = frozenset(
-            route_judgement.gap_identity(root, problem.as_limitation())
-            for problem in (*model.diagnostics, *model.limitations)
+            route_judgement.gap_identities(
+                root, [problem.as_limitation() for problem in (*model.diagnostics, *model.limitations)]
+            )
         )
     apps = other_apps((node.id, node.kind, node.served) for node in model.routers)
     found = BaseRoutes(

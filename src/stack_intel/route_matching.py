@@ -51,7 +51,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, cached_property
+from itertools import takewhile
 from typing import cast
 
 from stack_intel.backend_model import UNRESOLVED_PATH_PART, LiveRoute
@@ -560,6 +561,75 @@ def _toggle_slash(url: FrontendUrl) -> FrontendUrl | None:
     return FrontendUrl(url.method, url.kind, segments, url.trailing, url.confidence)
 
 
+class _Branch:
+    __slots__ = ("any_one", "catching", "literal", "through")
+
+    def __init__(self) -> None:
+        self.literal: dict[str, _Branch] = {}
+        self.any_one: _Branch | None = None
+        # The rows whose segments lead here, and those whose catch-all starts here.
+        self.through: list[int] = []
+        self.catching: list[int] = []
+
+
+class LeadingSegments[Row]:
+    """Rows by the segments their paths open with, to leave out those that cannot fit a path opening with given
+    literal ones. It only narrows: whoever asks still matches each row it gets.
+
+    A row comes with its segments, each its literal text or None where a segment of any text may fit, and with
+    whether a catch-all follows them, which fits whatever comes.
+    """
+
+    def __init__(self, entries: Iterable[tuple[Row, Sequence[str | None], bool]]) -> None:
+        self._rows: list[Row] = []
+        self._top = _Branch()
+        for index, (row, segments, catch_all) in enumerate(entries):
+            self._rows.append(row)
+            branch = self._top
+            for segment in segments:
+                if segment is None:
+                    branch.any_one = branch.any_one or _Branch()
+                    branch = branch.any_one
+                else:
+                    branch = branch.literal.get(segment) or branch.literal.setdefault(segment, _Branch())
+                branch.through.append(index)
+            if catch_all:
+                branch.catching.append(index)
+
+    def fitting(self, leading: Sequence[str]) -> list[Row]:
+        """The rows, in the order given, that may fit a path of at least the segments ``leading``."""
+        if not leading:
+            return list(self._rows)
+        found: list[int] = []
+        branches = [self._top]
+        for segment in leading:
+            for branch in branches:
+                found += branch.catching
+            branches = [
+                after
+                for branch in branches
+                for after in (branch.literal.get(segment), branch.any_one)
+                if after is not None
+            ]
+        for branch in branches:
+            found += branch.through
+        return [self._rows[index] for index in sorted(found)]
+
+
+def _opening(compiled: CompiledRoute) -> tuple[CompiledRoute, list[str | None], bool]:
+    before = takewhile(lambda s: s.kind != "path", compiled.segments)
+    return compiled, [s.text if s.kind == "literal" else None for s in before], compiled.has_path_param
+
+
+def _leading_literals(url: FrontendUrl) -> list[str]:
+    """The URL's first segments that are whole and hold no hole."""
+    whole = list(takewhile(lambda seg: not any(isinstance(p, Hole) for p in seg), url.segments))
+    # A trailing hole goes on in the last segment.
+    if url.trailing is not None and len(whole) == len(url.segments):
+        del whole[-1:]
+    return [_plain(seg) for seg in whole]
+
+
 @dataclass(frozen=True)
 class CompiledRoutes:
     routes: tuple[CompiledRoute, ...]
@@ -599,9 +669,19 @@ class CompiledRoutes:
             earlier = [Match(m.route, POSSIBLE, m.reason) for m in earlier]
         return found, earlier
 
+    @cached_property
+    def _by_kind(self) -> dict[str, LeadingSegments[CompiledRoute]]:
+        return {
+            kind: LeadingSegments(
+                _opening(c) for c in self.routes if c.route.kind == kind and UNRESOLVED_PATH_PART not in c.route.path
+            )
+            for kind in ("http", "websocket")
+        }
+
     def _candidates(self, url: FrontendUrl) -> list[CompiledRoute]:
+        """The routes the URL may reach, in dispatch order."""
         want = "websocket" if url.kind == "websocket" else "http"
-        return [c for c in self.routes if c.route.kind == want and UNRESOLVED_PATH_PART not in c.route.path]
+        return self._by_kind[want].fitting(_leading_literals(url))
 
     @staticmethod
     def _method_fits(url: FrontendUrl, route: LiveRoute) -> Confidence | None:

@@ -33,7 +33,7 @@ from __future__ import annotations
 import ast
 import bisect
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import cast
@@ -1475,15 +1475,37 @@ class PrefilterFacts:
     modules: frozenset[str]
 
     def touches(self, router_names: frozenset[tuple[str, str]]) -> bool:
-        if self.direct:
-            return True
-        if not router_names:
-            return False
-        router_modules = {m for m, _ in router_names}
-        for source, name in self.imported:
-            if name == "*" or (source, name) in router_names or f"{source}.{name}" in router_modules:
-                return True
-        return bool(self.modules & router_modules)
+        return self.direct or bool(Importers({"": self}).wake(router_names))
+
+
+class Importers:
+    """Which modules a name that reaches a router concerns, as ``(module, name)``: those that import it, or
+    its module, and, from the first such name, those with a star import. Each module is given once per way
+    it is concerned, so that asking about every name as it becomes known costs what the imports do.
+    """
+
+    def __init__(self, facts: Mapping[str, PrefilterFacts]) -> None:
+        self._stars: list[str] = []
+        self._by_name: dict[tuple[str | None, str], list[str]] = {}
+        self._by_module: dict[str, list[str]] = {}
+        for importer, found in facts.items():
+            for source, name in found.imported:
+                if name == "*":
+                    self._stars.append(importer)
+                self._by_name.setdefault((source, name), []).append(importer)
+                self._by_module.setdefault(f"{source}.{name}", []).append(importer)
+            for module in found.modules:
+                self._by_module.setdefault(module, []).append(importer)
+
+    def wake(self, names: Collection[tuple[str, str]]) -> set[str]:
+        if not names:
+            return set()
+        woken = set(self._stars)
+        self._stars = []
+        for module, name in names:
+            woken.update(self._by_name.pop((module, name), ()))
+            woken.update(self._by_module.pop(module, ()))
+        return woken
 
 
 def prefilter_facts(mod: PyModule) -> PrefilterFacts:
@@ -1603,6 +1625,7 @@ __all__ = [
     "SAFE_ARGUMENT_CALLS",
     "STARLETTE_REGISTRATIONS",
     "FunctionScope",
+    "Importers",
     "ModuleAnalysis",
     "PrefilterFacts",
     "RouterBases",

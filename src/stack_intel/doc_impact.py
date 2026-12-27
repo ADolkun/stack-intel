@@ -1772,7 +1772,7 @@ class _Classifier:
         if not covering:
             return True
         if any(
-            route_judgement.gap_identity(self.analysis.repo_root, gap) not in self._base_gaps
+            self._head_gap_identities[id(gap)] not in self._base_gaps
             or (problems.hidden_under(gap) is not None and gap.get("kind") not in _ROUTER_REGISTRATIONS)
             for gap in covering
         ):
@@ -1790,6 +1790,12 @@ class _Classifier:
     def _head_gaps(self) -> list[Mapping[str, Any]]:
         report = self.result.report
         return [gap for gap in (*report.route_limitations, *report.route_diagnostics) if problems.may_hide_routes(gap)]
+
+    @functools.cached_property
+    def _head_gap_identities(self) -> dict[int, tuple[object, ...]]:
+        """``route_judgement.gap_identities`` of ``_head_gaps``, by each gap's ``id``."""
+        identities = route_judgement.gap_identities(self.analysis.repo_root, self._head_gaps)
+        return dict(zip(map(id, self._head_gaps), identities, strict=True))
 
     @functools.cached_property
     def _since_base(self) -> list[FileChange]:

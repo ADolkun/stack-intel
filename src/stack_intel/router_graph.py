@@ -163,16 +163,6 @@ def _end_pos(node: ast.AST) -> tuple[int, int]:
     return (getattr(node, "end_lineno", None) or getattr(node, "lineno", 0), getattr(node, "end_col_offset", 0) or 0)
 
 
-def _callers_by_callee(analyses: list[tuple[str, ModuleAnalysis]]) -> dict[str, set[str]]:
-    """Last names of the functions calling each called name."""
-    callers: dict[str, set[str]] = {}
-    for _module, analysis in analyses:
-        for site in analysis.facts.calls:
-            if site.context.deferred_in is not None:
-                callers.setdefault(site.name, set()).add(site.context.deferred_in.rsplit(".", 1)[-1])
-    return callers
-
-
 def _passes_parameter(event: Event) -> bool:
     """A parameter handed to another call: recorded so a router passed through
     several functions can be followed. The caller's own escape check already
@@ -180,6 +170,62 @@ def _passes_parameter(event: Event) -> bool:
     make the function one that changes routes.
     """
     return isinstance(event, RouterEscape) and event.router[0] == "param"
+
+
+class _RouterNames:
+    """The ``(module, name)`` pairs another module could import to reach a router, or to call a function
+    that changes routes when it runs, from the modules added so far.
+
+    ``changing``: the names of functions whose body changes routes, or calls a function of such a name,
+    matched by the callee's last name. The match only picks which calls are worth resolving; each picked
+    call is then resolved to its exact definition before its body runs, so a same-named function elsewhere
+    costs a lookup, never a wrong frame.
+    """
+
+    def __init__(self) -> None:
+        self.changing: set[str] = set()
+        # Last names of the functions calling each called name.
+        self._callers: dict[str, set[str]] = {}
+        # Last name -> the importable names of the definitions with it.
+        self._defined: dict[str, list[tuple[str, str]]] = {}
+
+    def add(self, module: str, analysis: ModuleAnalysis) -> set[tuple[str, str]]:
+        """The pairs the module adds, to its own definitions and to those of earlier modules."""
+        facts = analysis.facts
+        out = {
+            (module, name)
+            for name, verdict in facts.module_end.items()
+            if verdict[0] in ("router", "router_rebound", "import", "star", "call", "module")
+        }
+        out.update(
+            (module, qualname.split(".")[0])
+            for qualname, verdict in facts.function_returns.items()
+            if verdict[0] != "other"
+        )
+        for qualname in analysis.qualnames.values():
+            last = qualname.rsplit(".", 1)[-1]
+            pair = (module, qualname.split(".")[0])
+            self._defined.setdefault(last, []).append(pair)
+            if last in self.changing:
+                out.add(pair)
+        todo = [
+            event.context.deferred_in.rsplit(".", 1)[-1]
+            for event in facts.events
+            if event.context.deferred_in is not None and not _passes_parameter(event)
+        ]
+        for site in facts.calls:
+            if site.context.deferred_in is not None:
+                caller = site.context.deferred_in.rsplit(".", 1)[-1]
+                self._callers.setdefault(site.name, set()).add(caller)
+                if site.name in self.changing:
+                    todo.append(caller)
+        while todo:
+            name = todo.pop()
+            if name not in self.changing:
+                self.changing.add(name)
+                out.update(self._defined.get(name, ()))
+                todo.extend(self._callers.get(name, ()))
+        return out
 
 
 class _Reify(NamedTuple):
@@ -605,6 +651,8 @@ class _Builder:
         # The unfollowed uses of a router that call or hand on ``mount`` or a Starlette registration.
         self.may_mount: set[_ProblemKey] = set()
         self._event_modules: dict[int, str] = {}
+        # Module -> the include sites of its tree, by the call's id.
+        self._include_sites: dict[str, dict[int, library_capture.IncludeSite]] = {}
         self.prefilter = prefilter
 
     def analysis(self, module: str) -> ModuleAnalysis | None:
@@ -640,60 +688,27 @@ class _Builder:
                 self.analysis(name)
             return
         features = {name: self._prefilter(mod) for name, mod in modules.items()}
-        router_names: frozenset[tuple[str, str]] = frozenset()
+        importers = router_bases.Importers(features)
+        router_names = _RouterNames()
+        order = {name: index for index, name in enumerate(modules)}
         done: set[str] = set()
-        while True:
-            todo = [name for name in modules if name not in done and features[name].touches(router_names)]
-            if not todo:
-                break
+        todo = [name for name in modules if features[name].direct]
+        while todo:
+            done.update(todo)
+            added: set[tuple[str, str]] = set()
             for name in todo:
-                done.add(name)
-                self.analysis(name)
-            router_names = frozenset(self._router_names(done))
-
-    def _router_names(self, modules: Iterable[str]) -> set[tuple[str, str]]:
-        """(module, name) pairs another module could import to reach a router,
-        or to call a function that changes routes when it runs.
-        """
-        out: set[tuple[str, str]] = set()
-        analyses = [(m, self._analyses[m]) for m in modules if m in self._analyses]
-        for module, analysis in analyses:
-            facts = analysis.facts
-            for name, verdict in facts.module_end.items():
-                if verdict[0] in ("router", "router_rebound", "import", "star", "call", "module"):
-                    out.add((module, name))
-            for qualname, verdict in facts.function_returns.items():
-                if verdict[0] != "other":
-                    out.add((module, qualname.split(".")[0]))
-        names = self._route_changing_functions(analyses)
-        for module, analysis in analyses:
-            for qualname in analysis.qualnames.values():
-                if qualname.rsplit(".", 1)[-1] in names:
-                    out.add((module, qualname.split(".")[0]))
-        return out
+                analysis = self.analysis(name)
+                if analysis is not None:
+                    added |= router_names.add(name, analysis)
+            todo = sorted(importers.wake(added) - done, key=order.__getitem__)
 
     @staticmethod
     def _route_changing_functions(analyses: list[tuple[str, ModuleAnalysis]]) -> set[str]:
-        """Names of functions whose body changes routes, or calls a function of
-        such a name, matched by the callee's last name. The match only picks
-        which calls are worth resolving; each picked call is then resolved to
-        its exact definition before its body runs, so a same-named function
-        elsewhere costs a lookup, never a wrong frame.
-        """
-        names = {
-            event.context.deferred_in.rsplit(".", 1)[-1]
-            for _module, analysis in analyses
-            for event in analysis.facts.events
-            if event.context.deferred_in is not None and not _passes_parameter(event)
-        }
-        callers = _callers_by_callee(analyses)
-        todo = list(names)
-        while todo:
-            for caller in callers.get(todo.pop(), ()):
-                if caller not in names:
-                    names.add(caller)
-                    todo.append(caller)
-        return names
+        """``_RouterNames.changing`` of ``analyses``."""
+        names = _RouterNames()
+        for module, analysis in analyses:
+            names.add(module, analysis)
+        return names.changing
 
     def _owner(self, module: str, node: ast.AST) -> str | None:
         """Qualname of the innermost function whose body holds ``node``."""
@@ -2405,8 +2420,13 @@ class _Builder:
 
     def _library_site(self, module: str, event: IncludeCall) -> tuple[str, library_capture.IncludeSite] | None:
         mod = self.sources.module(module)
-        site = library_capture.include_site_of(mod.tree, event.call) if mod is not None else None
-        return (mod.rel, site) if mod is not None and site is not None else None
+        if mod is None:
+            return None
+        sites = self._include_sites.get(module)
+        if sites is None:
+            sites = self._include_sites[module] = library_capture.include_sites_by_call(mod.tree)
+        site = sites.get(id(event.call))
+        return (mod.rel, site) if site is not None else None
 
     def _not_captured(self, module: str, event: IncludeCall) -> str:
         """What an unresolved include's message adds when the capture is configured but has no entry for it."""
