@@ -2447,7 +2447,7 @@ class RouteResolver:
                 each.append((method, found))
             served = [(method, found) for method, found in each if found.status not in BROKEN_STATUSES]
             if served and any(found.status == "method_differs" for _, found in each):
-                names = " and ".join(method for method, _ in served)
+                names = " and ".join(str(method) for method, _ in served)
                 detail = f"of its shorthand only {names} {'is' if len(served) == 1 else 'are'} served"
                 return served[0][1].set("not_checked", detail, checked=False)
         ctx = self.ctx
