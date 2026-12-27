@@ -1892,10 +1892,7 @@ def test_many_types_are_each_answered_as_one_asked_on_its_own(repo: Path, order:
 
     held = git_history.object_types(repo, "HEAD", paths)
 
-    # git does not list a directory asked beside a path in it, so both such are left to reads of their own.
-    assert held == {
-        path: git_history.object_type(repo, "HEAD", path) for path in paths if path not in ("dir", "a b.py")
-    }
+    assert held == {path: git_history.object_type(repo, "HEAD", path) for path in paths}
 
 
 @pytest.mark.parametrize(("code", "paths"), [(0, []), (128, ["a.py"])], ids=["nothing-asked", "git-failed"])
