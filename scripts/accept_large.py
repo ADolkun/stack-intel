@@ -252,6 +252,8 @@ def command(
 
 def register() -> None:
     def at(ident: str, wrong: str, right: str, check: Callable[[Env, str], tuple[float, str | None]]) -> None:
+        issue = "#801" if ident in {"L5", "L6", "L7", "L8", "L10"} else ""
+
         def judged(env: Env) -> str | None:
             load, said = check(env, ident)
             # A busy machine makes the hooks give up and every time long: a failure then says nothing.
@@ -259,7 +261,7 @@ def register() -> None:
                 raise Broken(f"not judged at load {load:.1f} on {CORES} cores: {said}")
             return f"{said} (load {load:.1f} on {CORES} cores)" if said else None
 
-        case(ident, wrong, right, alone=True)(judged)
+        case(ident, wrong, right, issue, alone=True)(judged)
 
     def of_turn(
         make: Callable[[Env], Turn], judge: Callable[[Env, str, Turn], str | None]
