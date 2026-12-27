@@ -23,10 +23,11 @@ that carries a problem (a problem names its file) or a node outside its
 module's tree, are a miss and never stored.
 
 ``ModuleCache`` is one builder's modules by content. A module whose summary
-it holds is not parsed when it is loaded but on the first read of its tree,
-once for every load of the same bytes, under a lock: the graph keys nodes by
-``id()``, so a module that had two trees would lose them. If such a parse
-fails, the builder builds again without this cache (``failures``).
+it holds is not parsed when it is loaded but on the first read of its tree.
+The tree then held is one for every load of the same bytes, parsed under a
+lock: the graph keys nodes by ``id()``, so a module that had two trees would
+lose them. If such a parse fails, the builder builds again without this cache
+(``failures``).
 
 Trees are most of what a build holds, so a module parsed to be summarized has
 its words taken from that tree and then drops it, unless its summary says the
