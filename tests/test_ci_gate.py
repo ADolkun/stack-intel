@@ -55,20 +55,22 @@ def test_a_github_mac_is_wanted_for_all_but_the_owners_own_pull_request(run: str
     assert wanted(run) is RUNS[run][3]
 
 
-@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "abandoned", "skipped"])
+@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "abandoned", "skipped", ""])
 @pytest.mark.parametrize("run", RUNS)
-@pytest.mark.parametrize("gate", GATES)
+# `test` stands for the Linux gates, which share its steps (test_recipes.py).
+@pytest.mark.parametrize("gate", [*GATES, "test"])
 def test_a_gate_passes_only_on_success_or_a_mac_left_out_on_purpose(gate: str, run: str, result: str) -> None:
-    script = JOBS[gate]["steps"][-1]["run"]
+    mac = gate in GATES
+    script = JOBS[gate]["steps"][-1 if mac else 0]["run"]
     env = {"RESULT": result, "WANTED": str(wanted(run)).lower()}
 
     done = subprocess.run(["/bin/sh", "-ec", script], env=env, capture_output=True, text=True, check=False)
 
-    passes = result == "success" or (result == "skipped" and not RUNS[run][3])
+    passes = result == "success" or (mac and result == "skipped" and not RUNS[run][3])
     assert (done.returncode == 0) is passes
     # ci_wait.py, outside this repository, matches this sentence to re-run a job that got no runner.
     lost = "::error::A macOS job was cancelled or got no runner; the gate failed only because of that."
-    assert (lost in done.stdout) is (result in {"cancelled", "abandoned"})
+    assert (lost in done.stdout) is (mac and result in {"cancelled", "abandoned"})
 
 
 def test_the_gates_run_unless_cancelled_and_read_the_condition_of_the_job() -> None:
@@ -118,7 +120,7 @@ def test_a_gate_waits_only_for_what_it_stands_for_and_cannot_cancel_the_run() ->
     }
     for name, needs in needed.items():
         assert JOBS[name]["needs"] == needs
-        # A run that a gate cancelled reads as red all the same, and between two attempts as one nothing starts again.
+        # A gate that cancels the run reads as a real failure to ci_wait.py between two attempts; for `needs`, see ci.yml.
         assert "permissions" not in JOBS[name]
         assert len(JOBS[name]["steps"]) == 1
 

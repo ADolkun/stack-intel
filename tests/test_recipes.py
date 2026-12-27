@@ -428,15 +428,6 @@ def test_a_gate_stands_for_every_shard_of_its_variant(suite: str) -> None:
     assert not any("if" in step or "continue-on-error" in step for step in gate["steps"])
 
 
-@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "abandoned", "skipped", ""])
-def test_a_gate_goes_on_only_when_every_shard_passed(result: str) -> None:
-    script = _jobs()["test"]["steps"][0]["run"]
-
-    done = subprocess.run(["/bin/sh", "-ec", script], env={"RESULT": result}, capture_output=True, check=False)
-
-    assert (done.returncode == 0) is (result == "success")
-
-
 def test_the_variants_are_the_ones_the_docs_name_and_each_records_under_its_own_name() -> None:
     jobs = _jobs()
     env = {suite: jobs[suite]["env"] for suite in SUITES}
