@@ -5327,6 +5327,15 @@ def test_a_removed_member_of_a_python_class_fails_beside_a_file_of_its_name(tmp_
     assert ref.status == "missing", ref
 
 
+@pytest.mark.parametrize("rel", ["infra/main.tf", "queries/errors.kql", "prisma/schema.prisma"])
+def test_a_name_only_an_infrastructure_file_holds_is_used_in_tracked_code(tmp_path: Path, rel: str) -> None:
+    report = build(tmp_path, {"docs/a.md": "`AccountNotFound` `AccountNeverHeld`\n", rel: 'code = "AccountNotFound"\n'})
+    assert {ref.text: ref.status for ref in refs(report, kind="symbol")} == {
+        "AccountNotFound": "ok",
+        "AccountNeverHeld": "missing",
+    }
+
+
 def _record_statuses(tmp_path: Path, doc: str, text: str, **kw: Any) -> list[tuple[str, str]]:
     repo = make_repo(tmp_path / "repo", {**BASE_FILES, doc: text})
     report = DocIndex(repo.repo_root).report(
