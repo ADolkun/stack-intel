@@ -323,6 +323,9 @@ def _run(args: argparse.Namespace) -> int:
         with hook_git_variables((getattr(args, "repo_root", None) or Path()).expanduser()):
             return _dispatch(args)
     except HookRepositoryUnknown as exc:
+        if args.command in ("config-check", "hook", "mcp"):
+            # No git hook asks these, and exit 2 blocks an agent's own hook.
+            return _dispatch(args)
         print(f"stack-intel: {args.command}: {exc}", file=sys.stderr)
         return 2
 

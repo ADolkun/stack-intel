@@ -76,26 +76,65 @@ def _in_hook(hooks: Path, cwd: Path, commit: Sequence[str], folder: str, root: s
     return (int((out / "c").read_text()), (out / "o").read_text()), (out / "e").read_text()
 
 
-@pytest.mark.parametrize("linked", [False, True], ids=["main-tree", "linked-worktree"])
-@pytest.mark.parametrize("mode", MODES)
-def test_a_superproject_s_hook_in_a_submodule_reads_the_submodule(tmp_path: Path, mode: str, linked: bool) -> None:
+def _superproject(tmp_path: Path) -> Path:
+    """A repository with the submodule ``vendor`` and the tracked file ``x``."""
     library = _repository(tmp_path / "library")
     project = _repository(tmp_path / "project")
     _git(project, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "vendor")
     write(project / "x", "x\n")
     _git(project, "add", "-A")
     _git(project, "commit", "-q", "-m", "a submodule")
+    return project
+
+
+def _break_the_submodule(project: Path) -> None:
+    _git(project / "vendor", "mv", "app/rules.py", "app/limits.py")
+    write(project / "x", "y\n")
+    _git(project, "add", "x")
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["main-tree", "linked-worktree"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_superproject_s_hook_in_a_submodule_reads_the_submodule(tmp_path: Path, mode: str, linked: bool) -> None:
+    project = _superproject(tmp_path)
     hooks = project / ".git" / "hooks"
     if linked:
         _git(project, "worktree", "add", "-q", str(tmp_path / "linked"), "-b", "other")
         project = tmp_path / "linked"
         _git(project, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q")
-    _git(project / "vendor", "mv", "app/rules.py", "app/limits.py")
-    write(project / "x", "y\n")
-    _git(project, "add", "x")
+    _break_the_submodule(project)
     outside = _outside(project / "vendor")
 
     inside, error = _in_hook(hooks, project, ("commit", "-q", "-m", "m", *MODES[mode]), "vendor", ".")
+
+    assert outside[0] == 1, outside
+    assert inside == outside, error
+
+
+@pytest.mark.parametrize("at", [("--git-dir=.git",), ("--git-dir=.git", "--work-tree=.")], ids=["no-tree", "dot"])
+def test_a_hook_under_a_relative_git_dir_in_a_submodule_reads_the_submodule(
+    tmp_path: Path, at: tuple[str, ...]
+) -> None:
+    project = _superproject(tmp_path)
+    _break_the_submodule(project)
+    outside = _outside(project / "vendor")
+
+    inside, error = _in_hook(project / ".git" / "hooks", project, (*at, "commit", "-q", "-m", "m"), "vendor", ".")
+
+    assert outside[0] == 1, outside
+    assert inside == outside, error
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_hook_that_left_the_superproject_reads_the_submodule_it_names(tmp_path: Path, mode: str) -> None:
+    project = _superproject(tmp_path)
+    _break_the_submodule(project)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    outside = _outside(project / "vendor")
+    commit = ("commit", "-q", "-m", "m", *MODES[mode])
+
+    inside, error = _in_hook(project / ".git" / "hooks", project, commit, str(elsewhere), str(project / "vendor"))
 
     assert outside[0] == 1, outside
     assert inside == outside, error
@@ -130,16 +169,54 @@ def test_a_hook_under_git_dir_that_changed_folder_reads_the_work_tree(
 
 
 @pytest.mark.parametrize("git_dir", ["{top}/.store", ".store"], ids=["absolute", "relative"])
-def test_a_hook_under_git_dir_that_left_the_work_tree_says_it_cannot_tell(tmp_path: Path, git_dir: str) -> None:
-    top, _ = _store(tmp_path)
+def test_a_hook_under_git_dir_that_left_the_work_tree_needs_the_repository_named(tmp_path: Path, git_dir: str) -> None:
+    top, env = _store(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    write(elsewhere / "tools" / "run.sh", "echo\n")
+    commit = (f"--git-dir={git_dir.format(top=top)}", "--work-tree=.", "commit", "-q", "-m", "m")
+    hooks = top / ".store" / "hooks"
+
+    named, error = _in_hook(hooks, top, commit, str(elsewhere), str(top))
+
+    assert named == _outside(top, env), error
+
+    unnamed, error = _in_hook(hooks, top, commit, str(elsewhere), ".")
+
+    assert unnamed == (2, ""), error
+    assert "could not tell which repository this git hook is for" in error, error
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["clean", "broken"])
+def test_a_hook_under_a_relative_git_dir_that_left_the_work_tree_answers_for_the_root_it_names(
+    tmp_path: Path, edit: bool
+) -> None:
+    top = _repository(tmp_path / "top")
+    write(top / "x", "x\n")
+    _git(top, "add", "x")
+    if edit:
+        _git(top, "mv", "app/rules.py", "app/limits.py")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    at = (f"--git-dir={git_dir.format(top=top)}", "--work-tree=.")
+    outside = _outside(top)
+    commit = ("--git-dir=.git", "--work-tree=.", "commit", "-q", "-m", "m")
 
-    inside, error = _in_hook(top / ".store" / "hooks", top, (*at, "commit", "-q", "-m", "m"), str(elsewhere), str(top))
+    inside, error = _in_hook(top / ".git" / "hooks", top, commit, str(elsewhere), str(top))
 
-    assert inside == (2, ""), error
-    assert "could not tell which repository this git hook is for" in error, error
+    assert outside[0] == int(edit), outside
+    assert inside == outside, error
+
+
+def test_a_hook_under_git_dir_in_a_folder_that_links_back_to_the_tree_reads_the_tree(tmp_path: Path) -> None:
+    top, env = _store(tmp_path)
+    write(top / "shared" / "s.py", "S = 1\n")
+    (top / "tools" / "shared").symlink_to(Path("..") / "shared")
+    _git(top, f"--git-dir={top / '.store'}", f"--work-tree={top}", "add", "shared", "tools/shared")
+    at = (f"--git-dir={top / '.store'}", "--work-tree=.")
+    outside = _outside(top, env)
+
+    inside, error = _in_hook(top / ".store" / "hooks", top, (*at, "commit", "-q", "-m", "m"), "tools", str(top))
+
+    assert inside == outside, error
 
 
 def test_a_hook_under_git_dir_with_every_file_edited_keeps_answering(tmp_path: Path) -> None:
@@ -155,17 +232,57 @@ def test_a_hook_under_git_dir_with_every_file_edited_keeps_answering(tmp_path: P
     assert inside == outside, error
 
 
-@pytest.mark.parametrize("stat", ["recorded", "unrecorded"])
-def test_the_work_tree_of_a_hook_that_stayed_is_kept(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stat: str
-) -> None:
-    top, env = _store(tmp_path)
-    if stat == "unrecorded":
-        # As after a copy of the folder, or `read-tree`: no file's inode is the one the index holds.
-        subprocess.run(["git", "read-tree", "HEAD"], cwd=top, env={**os.environ, **env}, check=True)
-    monkeypatch.setenv("GIT_DIR", env["GIT_DIR"])
-    monkeypatch.setenv("GIT_WORK_TREE", ".")
-    monkeypatch.chdir(top)
+def _placed_in(folder: Path, directory: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> dict[str, str]:
+    """The repository variables a git command in ``directory`` gets from a hook in ``folder`` with ``env``."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.chdir(folder)
+    with code_paths.hook_git_variables(directory):
+        return {name: value for name, value in os.environ.items() if name in (*env, "GIT_DIR", "GIT_WORK_TREE")}
 
-    with code_paths.hook_git_variables(top):
-        assert os.environ["GIT_WORK_TREE"] == str(top)
+
+def test_a_work_tree_named_from_a_folder_git_left_is_the_one_it_moved_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `git --git-dir=../.git --work-tree=.. push` from a subfolder runs pre-push at the top, `..` unchanged.
+    top = _repository(tmp_path / "top")
+
+    env = {"GIT_DIR": str(top / ".git"), "GIT_WORK_TREE": ".."}
+
+    assert _placed_in(top, top, monkeypatch, env)["GIT_WORK_TREE"] == str(top)
+
+
+def test_a_copy_of_the_staged_files_inside_the_tree_stays_the_work_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top = _repository(tmp_path / "top")
+    copy = top / ".tmp" / "staged"
+    _git(top, "checkout-index", "-a", f"--prefix={copy}{os.sep}")
+
+    env = {"GIT_DIR": str(top / ".git"), "GIT_WORK_TREE": "."}
+
+    assert _placed_in(copy, copy, monkeypatch, env)["GIT_WORK_TREE"] == str(copy)
+
+
+def test_a_repository_holding_the_staged_files_keeps_the_index_handed_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top = _repository(tmp_path / "top")
+    copy = tmp_path / "copy"
+    _git(tmp_path, "clone", "-q", "--shared", str(top), str(copy))
+
+    env = {"GIT_INDEX_FILE": str(top / ".git" / "index")}
+
+    assert _placed_in(copy, copy, monkeypatch, env) == env
+
+
+def test_a_linked_work_tree_s_git_file_is_not_taken_for_the_tree_around_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top = _repository(tmp_path / "top")
+    linked = top / "linked"
+    _git(top, "worktree", "add", "-q", str(linked), "-b", "other")
+
+    placed = _placed_in(linked, linked, monkeypatch, {"GIT_DIR": ".git"})
+
+    assert placed.get("GIT_DIR", str(linked / ".git")) == str(linked / ".git")
