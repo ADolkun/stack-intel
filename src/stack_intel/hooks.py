@@ -1347,10 +1347,18 @@ def _doc_impact(config: Config, since: str | None = None) -> str:
 
 
 def _unchecked_reason(config: Config) -> str:
+    from stack_intel import route_judgement
+
+    calls = ""
+    if route_judgement.compares(config):
+        calls = (
+            " Its frontend calls were not compared with the backend routes either: run "
+            f"`{_launcher(config)} route-check --base <the commit this session started from>`."
+        )
     return (
         "stack-intel: there is no record of this session's start, so some of what it changed may not have been checked. "
         f"Run `{_launcher(config)} doc-check` to check the docs as they are now, "
-        "and fix what this session broke or tell the user."
+        f"and fix what this session broke or tell the user.{calls}"
     )
 
 
