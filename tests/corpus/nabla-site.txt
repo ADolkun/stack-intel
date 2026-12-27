@@ -120,7 +120,7 @@ route not_checked 175
 route skipped 132
 rule_docs []
 symbol missing 6
-symbol not_checked 7
+symbol not_checked 4
 symbol ok 1167
 symbol skipped 12
-symbol unresolved 292
+symbol unresolved 295

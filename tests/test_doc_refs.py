@@ -5372,11 +5372,22 @@ def test_a_name_its_sentence_says_is_not_there_is_not_checked(
         "`{}` does not handle retries.",
         "`{}` is not part of the public API.",
         "If `x` is gone, read `{}`.",
+        "If `backend/main.py` and `{}` do not exist, run the setup.",
+        "If `backend/main.py` runs and `{}` does not exist, the worker exits.",
+        "Return 404 when `OrderService.place()` finds that `{}` does not exist.",
+        "When Python 3.14 is used and `{}` is absent, the build fails.",
+        "Once `{}` is retired, drop the flag.",
+        "In case `{}` does not exist, create it.",
+        "Make sure `{}` does not exist.",
+        "`{}` does not exist, unless you ran the setup.",
+        "There is no `{}` and `backend/main.py` import in the domain layer.",
+        "There is no `{}`, `backend/main.py` import in the domain layer.",
     ],
 )
-def test_another_sentence_with_a_no_in_it_keeps_the_check(tmp_path: Path, markdown: str) -> None:
-    report = build(tmp_path, {"docs/a.md": markdown.replace("{}", "backend/gone.py") + "\n"})
-    found = [ref for ref in refs(report, kind="path") if ref.text == "backend/gone.py"]
+@pytest.mark.parametrize(("kind", "name"), [("path", "backend/gone.py"), ("symbol", "GoneService")])
+def test_another_sentence_with_a_no_in_it_keeps_the_check(tmp_path: Path, markdown: str, kind: str, name: str) -> None:
+    report = build(tmp_path, {"docs/a.md": markdown.replace("{}", name) + "\n"})
+    found = [ref for ref in refs(report, kind=kind) if ref.text == name]
     assert found
     assert {ref.status for ref in found} == {"missing"}
 
