@@ -1905,3 +1905,25 @@ def test_a_kept_agents_table_is_told_of_a_skill_folder(
     out = capsys.readouterr().out
     assert "Not checked as skills: skills/" in flat(out)
     assert 'skill_dirs = ["skills"]' in out
+
+
+@pytest.mark.parametrize("held", [None, "*.log\n"], ids=["none", "own"])
+def test_a_script_an_ignore_rule_names_is_taken_back(release: Release, tmp_path: Path, held: str | None) -> None:
+    files = {".gitignore": "mcp*.*\n"} | ({".stack-intel/.gitignore": held} if held else {})
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    assert read(repo, ".stack-intel/.gitignore") == (f"{held}\n" if held else "") + "!mcp.sh\n"
+    listed = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo, capture_output=True, text=True, check=True
+    )
+    assert wiring_json.MCP_SCRIPT_REL in listed.stdout.splitlines()
+
+
+@pytest.mark.parametrize("rule", [".*", "mcp*.*\n.gitignore"], ids=["directory", "gitignore"])
+def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], rule: str
+) -> None:
+    repo = repo_with(tmp_path, {".gitignore": f"{rule}\n"})
+    assert init(repo) == 0
+    assert f"git add -f {wiring_json.MCP_SCRIPT_REL}" in capsys.readouterr().out
+    assert not (repo / ".stack-intel/.gitignore").exists()
