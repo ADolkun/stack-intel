@@ -924,8 +924,14 @@ def _check_arguments(script: str) -> Iterator[list[str]]:
 
 
 def checks_before_push(setup: Setup) -> list[list[str]]:
-    """The arguments of each ``doc-check`` that the hooks the run leaves run before a push."""
-    return [args for command in _push_checks(setup) for args in _check_arguments(command)]
+    """The arguments of each ``doc-check`` that the hooks the run leaves run before a push. A command that names
+    it where no call can be read, as in ``"$(…)"`` or after ``eval``, counts as one plain call.
+    """
+    return [
+        args
+        for command in _push_checks(setup)
+        for args in list(_check_arguments(command)) or ([[]] if "doc-check" in command else [])
+    ]
 
 
 def _push_checks(setup: Setup) -> list[str]:
