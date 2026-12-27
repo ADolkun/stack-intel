@@ -16,8 +16,12 @@ RECORD = "docs/plans/2025-09-17-bait-boxes.md"
 MANUAL = "docs/from-word/hive-manual.md"
 NOTES = "docs/meeting-notes.md"
 LINKS = "docs/broken-links.md"
-# A finding every run has to make, so that a quiet line is a checked one and not a check that did not run.
 CONTROL = "docs/canary.md"
+NO_PAGE = "[a page nobody wrote](no-such-canary.md)"
+NO_SYMBOL = "`DroneCombRegister`"
+NO_ROUTE = "`GET /stock/combs`"
+# Findings every run has to make, so that a quiet line is a checked one and not a check that did not run.
+CONTROLS = {"app": (NO_PAGE, NO_SYMBOL), "mono": (NO_PAGE, NO_SYMBOL, NO_ROUTE), "agents": (NO_PAGE, NO_SYMBOL)}
 
 
 def app_noise() -> dict[str, str]:
@@ -41,13 +45,19 @@ def app_noise() -> dict[str, str]:
 
 def fresh(env: Env, name: str) -> tuple[Repo, list[dict[str, Any]]]:
     planted: dict[str, dict[str, str]] = {"app": app_noise(), "mono": mono_converted(), "agents": {}}
-    extra = planted[name] | {CONTROL: "# Canary\n\n[a page nobody wrote](no-such-canary.md)\n"}
+    extra = planted[name] | {CONTROL: "\n\n".join(("# Canary", *CONTROLS[name])) + "\n"}
 
     def make() -> tuple[Repo, list[dict[str, Any]]]:
         repo = env.repo(name, extra)
-        findings = repo.findings()
-        if not any(f["file"] == CONTROL for f in findings):
-            raise Broken(f"the config of {name} does not check {CONTROL}")
+        reply = repo.cli("doc-check", "--json").json()
+        # The app's candle shop leaves routes unchecked by design; only where a route control is planted must none be.
+        if NO_ROUTE in CONTROLS[name] and (unread := reply.get("routes_not_checked")):
+            raise Broken(f"routes went unchecked in {name}: {unread}")
+        findings = reply["findings"]
+        for control in CONTROLS[name]:
+            line = repo.line(CONTROL, control)
+            if not any(f["file"] == CONTROL and f["line"] == line for f in findings):
+                raise Broken(f"no finding for {control} in {CONTROL} of {name}")
         return repo, findings
 
     return env.once(f"findings {name}", make)

@@ -9,7 +9,7 @@ from typing import Any
 
 from accept_case import Env, case, clone_of, init, initialized
 from accept_fixtures import text
-from accept_lib import Repo, git
+from accept_lib import Broken, Repo, git
 
 ROUTING = "## Which tool answers what"
 OWN_HEADING = "Finding your way around"
@@ -61,6 +61,11 @@ OWN_ROUTING = text(f"""
 
 SMALL_EXTRA = {".github/workflows/checks.yml": "on: pull_request\njobs: {}\n"}
 
+# A line that offers the browser's `fetch` as a client to configure, in prose or as TOML.
+OFFERS_FETCH = re.compile(
+    r'Found fetch in (?!.*(?:not proposed|no calls of its own))|name = "fetch"|\b[Aa]dd\b.*\bfetch\b'
+)
+
 
 def config(repo: Repo) -> dict[str, Any]:
     return tomllib.loads(repo.read(".stack-intel/config.toml"))
@@ -72,6 +77,12 @@ def exports(repo: Repo) -> list[str]:
 
 def has_client(repo: Repo, name: str) -> str | None:
     return None if name in exports(repo) else f"clients: {exports(repo) or 'none'}"
+
+
+def read_clients(repo: Repo, said: str) -> None:
+    """A case that looks for what init does not say proves nothing where init never read the clients."""
+    if "sendHive" not in said and "sendHive" not in exports(repo):
+        raise Broken(f"init does not show that it read the clients: {said[said.find('clients') :][:200]}")
 
 
 def image(env: Env) -> tuple[Repo, str]:
@@ -146,8 +157,10 @@ def used_helper(env: Env) -> str | None:
 
 @case("I7", "init asks for a client entry for the send inside the wrapper itself", "it makes no such request")
 def inner_fetch(env: Env) -> str | None:
-    said = small(env)[1]
-    return "says: Found fetch ... add it too" if "add it too" in said else None
+    repo, said = small(env)
+    read_clients(repo, said)
+    offers = [line.strip() for line in said.splitlines() if OFFERS_FETCH.search(line)]
+    return f"says: {offers[0]}" if offers else None
 
 
 @case("I8", "In the bigger app, the helper that is not exported gets no client entry", "the config lists it")
@@ -162,9 +175,11 @@ def options_client(env: Env) -> str | None:
 
 @case("I10", "A component's own function called fetch is announced as a network request", "init does not mention it")
 def local_fetch(env: Env) -> str | None:
-    said = proven(env)[1]
-    found = re.search(r"Found fetch in [^\n]*FrameGrid[^\n]*", said)
-    return f"says: {found[0]}" if found else None
+    repo, said = proven(env)
+    read_clients(repo, said)
+    lines = (said + repo.read(".stack-intel/config.toml")).splitlines()
+    mentions = [line.strip() for line in lines if "FrameGrid" in line]
+    return f"says: {mentions[0]}" if mentions else None
 
 
 @case(
@@ -200,7 +215,6 @@ def short_entry(env: Env) -> str | None:
     "I14",
     "An ignore rule for MCP settings swallows the start script without a word",
     "git tracks the script, or init gives the command",
-    "#682",
 )
 def ignored_script(env: Env) -> str | None:
     repo, said = initialized(env, "small-unset", {".gitignore": "mcp.*\n"})
@@ -233,14 +247,21 @@ def refreshed(env: Env) -> str | None:
 @case(
     "I16",
     "Skipping the git hooks and CI on a later run says nothing about the copies already committed",
-    "both are named as left in place",
+    "the run names the hook file and the workflow file that stay",
+    "#713",
 )
 def skipped_pieces(env: Env) -> str | None:
     repo = clone_of(env, "small-unset", SMALL_EXTRA)
     init(repo)
     repo.commit("init")
+    hooks = re.findall(r"^  - (\S+)$", repo.read("lefthook.yml"), re.MULTILINE)
+    added = ("show", "--name-only", "--diff-filter=A", "--format=", "HEAD", "--", ".github/workflows")
+    workflows = git(repo.root, *added).split()
+    if not hooks or not workflows:
+        raise Broken(f"the first init wrote hook files {hooks} and workflows {workflows}")
     said = init(repo, "--skip", "git-hooks,ci")
-    left = said.partition("\nLeft as it is\n")[2].partition("\n\n")[0]
-    if all(n in left for n in ("git hooks", "CI workflow")) or all(n in said for n in ("lefthook", "stack-intel.yml")):
+    unnamed = [path for path in (*hooks, *workflows) if path not in said]
+    if not unnamed:
         return None
-    return f"does not say both the earlier CI job and git hooks stay: {left or 'no such section'}"
+    left = said.partition("\nLeft as it is\n")[2].partition("\n\n")[0]
+    return f"does not name {' or '.join(unnamed)}: {left or 'no section on what is left'}"

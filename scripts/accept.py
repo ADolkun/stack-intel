@@ -23,7 +23,7 @@ from functools import partial
 from pathlib import Path
 
 from accept_case import CASES, OLDER, Case, Env
-from accept_lib import Broken, Side, run
+from accept_lib import Broken, Side, git, run
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 CACHE = Path.home() / ".cache" / "stack-intel-accept"
@@ -71,7 +71,13 @@ def checkout(path: Path, work: Path) -> Side:
     )
     if done.code:
         raise Broken(f"installing {path}: {done.err[-600:]}")
-    return prepared("this checkout" if path == CHECKOUT else str(path), venv, work / "head")
+    return prepared(described(path), venv, work / "head")
+
+
+def described(path: Path) -> str:
+    commit = git(path, "rev-parse", "--short", "HEAD").strip()
+    tree = "dirty" if git(path, "status", "--porcelain").strip() else "clean"
+    return f"{'this checkout' if path == CHECKOUT else path} at {commit}, {tree} tree"
 
 
 def environment(extra: dict[str, str]) -> dict[str, str]:
@@ -101,7 +107,8 @@ def table(results: list[Result], name: str) -> int:
     print(f"\nacceptance of {name}\n{'case':5}{'result':7}{'s':>6}  fault; what it did")
     for r in results:
         note = f" -- {' '.join(r.said.split())[:200]}" if r.said else ""
-        print(f"{r.case.id:5}{r.state:7}{r.seconds:6.1f}  {r.case.wrong}{note}")
+        issue = f" [{r.case.issue}]" if r.state == "WRONG" and r.case.issue else ""
+        print(f"{r.case.id:5}{r.state:7}{r.seconds:6.1f}  {r.case.wrong}{issue}{note}")
     states = [r.state for r in results]
     print(f"{states.count('right')} right, {states.count('WRONG')} wrong, {states.count('ERROR')} not run")
     return 2 if "ERROR" in states else 1 if "WRONG" in states else 0

@@ -62,6 +62,9 @@ def gap_over_segments(env: Env) -> str | None:
     for method, path in (("GET", "/enrol/progress"), ("POST", "/scales/gateway/v4/progress")):
         if not listed(env, "app", method, path):
             wrong.append(f"{method} {path} named at {evidence(env, method, path) or 'no line, and not listed'}")
+    called = "/enrol/mentor/keepers/{keeper_id}/progress"
+    if listed(env, "app", "GET", called):
+        wrong.append(f"GET {called}, which menteeProgress calls, is listed")
     return "; ".join(wrong) or None
 
 
@@ -72,6 +75,8 @@ def gap_over_segments(env: Env) -> str | None:
     "#707",
 )
 def known_constant(env: Env) -> str | None:
+    if listed(env, "app", "GET", "/harvest/nectar/flow/spreadsheet"):
+        return "GET /harvest/nectar/flow/spreadsheet, which flowSheet calls, is listed"
     if listed(env, "app", "GET", "/treasury/spreadsheet"):
         return None
     line = f"{CLIENT}:{unmatched(env, 'app')[0].line(CLIENT, 'NECTAR_FLOW}/spreadsheet')}"

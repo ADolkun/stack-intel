@@ -154,13 +154,13 @@ def common_word(env: Env) -> str | None:
     return f"lists {named(wrong)}" if wrong else None
 
 
-def holds_count(value: object, count: int, key: str = "") -> bool:
-    """Whether ``count`` sits anywhere in the reply under a key that says it counts what was checked."""
+def holds_count(value: object, count: int, keys: str = "") -> bool:
+    """Whether ``count`` sits anywhere in the reply under keys that say it counts what was checked."""
     if isinstance(value, dict):
-        return any(holds_count(inner, count, str(name)) for name, inner in value.items())
+        return any(holds_count(inner, count, f"{keys}.{name}") for name, inner in value.items())
     if isinstance(value, list):
-        return any(holds_count(inner, count, key) for inner in value)
-    means_checked = "checked" in key and "not_checked" not in key and "unchecked" not in key
+        return any(holds_count(inner, count, keys) for inner in value)
+    means_checked = "checked" in keys and "not_checked" not in keys and "unchecked" not in keys
     return means_checked and value == count
 
 
@@ -174,7 +174,7 @@ def counts(env: Env) -> str | None:
     repo = env.repo("app")
     done = repo.cli("doc-check")
     said = done.err + done.out
-    found = re.search(r"in (\d+) docs? \((\d+) references, (\d+) checked", said)
+    found = re.search(r"in (\d+) docs?(?: and \d+ agent files?)? \((\d+) references, (\d+) checked", said)
     if found is None:
         return f"no summary line: {said[:200]}"
     docs, checked = int(found[1]), int(found[3])

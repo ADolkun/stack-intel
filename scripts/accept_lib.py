@@ -74,7 +74,8 @@ def run(argv: list[str], cwd: Path, env: Mapping[str, str] | None = None, stdin:
 
 def git(repo: Path, *args: str) -> str:
     identity = ("-c", "user.name=accept", "-c", "user.email=accept@localhost", "-c", f"core.hooksPath={os.devnull}")
-    done = run(["git", *identity, *args], repo)
+    # A commit otherwise leaves maintenance running behind it, whose lock file vanishes while the repository is copied.
+    done = run(["git", *identity, "-c", "maintenance.auto=false", *args], repo)
     if done.code:
         raise Broken(f"git {' '.join(args)}: {done.err.strip()[-600:]}")
     return done.out
@@ -87,7 +88,6 @@ class Side:
     name: str
     venv: Path
     work: Path
-    _hooks: dict[str, tuple[str, float]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     @property
