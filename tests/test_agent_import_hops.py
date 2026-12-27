@@ -268,6 +268,12 @@ def test_text_after_a_block_comment_is_read(tmp_path: Path, written: str) -> Non
     "written",
     [
         "<!-- c --> `a @v/a.md`",
+        "x\n\n<!-- TODO drop @v/a.md",
+        "<!-- off\n@v/a.md",
+        "<!-- c -->\n<!-- off @v/a.md",
+        "<!-- off @v/a.md\nmore",
+        "- <!-- off @v/a.md",
+        "<!-- off @v/a.md --!>",
         "<!-- c --> **@v/a.md** explains it.",
         "<!-- c --> *@v/a.md*",
         "<!-- c --> _see @v/a.md_",

@@ -143,7 +143,8 @@ def _claude_paths(rel: str, text: str) -> list[str]:
     tokens = [(line, token) for line, token, _ in _tokens(rel, text)]
     if "<!--" in text:
         for line, html in html_blocks(_blank_frontmatter(text)):
-            if html.lstrip().startswith("<!--"):
+            # An unclosed comment hides the rest of the file from Claude Code too.
+            if html.lstrip().startswith("<!--") and "-->" in html:
                 tokens.extend((line, match.group(1)) for match in _TOKEN.finditer(_without_comments(html)))
         tokens.sort(key=lambda found: found[0])
     return list(dict.fromkeys(path for _, token in tokens if (path := _claude_path(token)) is not None))
