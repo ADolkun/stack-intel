@@ -1029,7 +1029,8 @@ def link_interpreter(repo_root: Path, root: Path, python: str) -> Path | None:
         and not link.exists()
         and _stays_inside(root, link.parent)
     ):
-        link.parent.mkdir(parents=True, exist_ok=True)
+        # A tracked link above may lead to a folder the copy lacks, which `mkdir` does not make through it.
+        Path(os.path.realpath(link.parent)).mkdir(parents=True, exist_ok=True)
         link.symlink_to(installed, target_is_directory=True)
         return link
     return None

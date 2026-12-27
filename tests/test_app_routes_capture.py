@@ -990,14 +990,27 @@ def test_pushed_reads_a_captured_table_with_the_work_tree_s_interpreter(
 
 
 @pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("link", "target", "environment"),
+    [("backend/.venv", "../.venv", ".venv"), ("backend/envs", "../local/envs", "local/envs/api")],
+    ids=["to-it", "above-it"],
+)
 def test_a_tracked_link_to_the_capture_environment_leaves_the_base_read(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typescript_toolchain: ts_bridge.Toolchain,
+    link: str,
+    target: str,
+    environment: str,
 ) -> None:
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
-    (repo / "backend" / ".venv").rename(repo / ".venv")
-    (repo / "backend" / ".venv").symlink_to("../.venv", target_is_directory=True)
+    (repo / environment).parent.mkdir(parents=True, exist_ok=True)
+    (repo / "backend" / ".venv").rename(repo / environment)
+    (repo / link).symlink_to(target, target_is_directory=True)
+    python = ".venv/bin/python" if link.endswith(".venv") else "envs/api/bin/python"
     frontend = '[frontend]\nroot = "web"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\nurl_arg = 0\n'
-    write(repo, ".stack-intel/config.toml", CONFIG + frontend)
+    write(repo, ".gitignore", ".venv/\nlocal/\n")
+    write(repo, ".stack-intel/config.toml", CONFIG.replace(".venv/bin/python", python) + frontend)
     write(repo, "web/api.ts", 'export const items = () => fetch("/api/items");\n')
     test_verify.git(repo, "add", "-A")
     capture_and_commit(repo)
