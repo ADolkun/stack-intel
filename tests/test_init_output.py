@@ -255,7 +255,7 @@ def test_every_count_agrees_with_its_noun(count: int, mention: str, name: str, r
     )
     assert f"({count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked)" in line
     assert f"; in agent files: {count} {reference}, {count} {'finding' if count == 1 else 'findings'}" in line
-    one = replace(result, rule_docs=[{"default": True}] * count)
+    one = replace(result, rule_docs=[{"doc": f"docs/{n}.md", "default": True} for n in range(count)])
     assert f"; {count} {'doc' if count == 1 else 'docs'} under default rules" in doc_check.summary(one)
 
 

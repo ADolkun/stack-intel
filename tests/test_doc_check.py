@@ -1308,6 +1308,13 @@ def test_a_changelog_is_links_only_and_the_summary_counts_it(repo: Path) -> None
     assert err.splitlines()[-1].endswith("; 1 doc under default rules")
 
 
+def test_a_skills_changelog_is_no_doc_under_default_rules(repo: Path) -> None:
+    _add_changelog(repo)
+    write(repo / ".claude" / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Ship.\n---\n")
+    write(repo / ".claude" / "skills" / "deploy" / "CHANGELOG.md", "# Changes\n")
+    assert check(repo, fixture_fakes())[2].splitlines()[-1].endswith("; 1 doc under default rules")
+
+
 def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:
     _add_changelog(repo)
     _, out, _ = check(repo, fixture_fakes(), as_json=True)
