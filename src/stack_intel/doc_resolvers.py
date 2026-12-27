@@ -405,8 +405,7 @@ class Draft:
     unread: tuple[str, ...] = ()
     # Fails but for its doc being a record of past work.
     recorded: bool = False
-    # False for a failing reference that nothing in the repository or its history names, when the caller asks
-    # (``FixBuilder.apply``).
+    # False for a failing reference that nothing in the repository or its history names (``doc_fixes``).
     evidence: bool = True
 
     def set_untracked(self, files: Iterable[str], verb: str) -> Draft:

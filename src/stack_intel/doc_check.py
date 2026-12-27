@@ -283,12 +283,8 @@ def _name_empty_patterns(
     return dataclasses.replace(result, notes=[*result.notes, *notes])
 
 
-def evaluate(
-    runtime: AnalysisRuntime, files: Sequence[str] | None = None, *, evidence: bool = False
-) -> Checked | CannotRun:
-    """Run the check and return its result as data, or why it could not run. ``evidence`` works out
-    ``Finding.evidence``, for a caller that prints it.
-    """
+def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Checked | CannotRun:
+    """Run the check and return its result as data, or why it could not run."""
     try:
         if not runtime.runtime_compatible():
             running, required = runtime.runtime_versions()
@@ -300,11 +296,7 @@ def evaluate(
         with repo_files.one_listing():
             try:
                 # A check of named files prints findings only, which hold nothing of a removal hint.
-                found = (
-                    runtime.get_doc_report(evidence=evidence)
-                    if files is None
-                    else runtime.get_doc_report(files, hints=False, evidence=evidence)
-                )
+                found = runtime.get_doc_report() if files is None else runtime.get_doc_report(files, hints=False)
                 report = found.report
             except NotConfigured as exc:
                 if exc.tables != ("docs",):
@@ -352,7 +344,7 @@ def check(
     """Run the check on ``runtime``'s checkout and print it; returns the exit
     code. ``files``: the repo-relative docs and agent files to check, None for all.
     """
-    checked = evaluate(runtime, files, evidence=True)
+    checked = evaluate(runtime, files)
     if isinstance(checked, CannotRun):
         print(printable(f"{PROG}: {checked.message}"), file=err)
         if checked.exc is not None:

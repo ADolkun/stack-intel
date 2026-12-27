@@ -892,7 +892,6 @@ class _KeptReport:
     probes: ProbeLog
     # The paths the report read that git does not list, with the stamp each had (None: no regular file).
     unlisted: Mapping[str, FileStamp | None]
-    evidence: bool
 
     @classmethod
     def of(
@@ -903,8 +902,6 @@ class _KeptReport:
         probes: ProbeLog,
         read: Mapping[str, FileStamp | None],
         now: int,
-        *,
-        evidence: bool,
     ) -> _KeptReport | None:
         """``inputs`` were taken before the report was built, so a change
         made while it was built shows the next time they are taken.
@@ -918,16 +915,12 @@ class _KeptReport:
         racy = inputs.racy or any(stamp is not None and code_paths.is_racy(stamp, now) for stamp in unlisted.values())
         if lacking or unread or racy or inputs.git is None:
             return None
-        return cls(result, inputs, dataclasses.replace(files, probes=None), probes, unlisted, evidence)
+        return cls(result, inputs, dataclasses.replace(files, probes=None), probes, unlisted)
 
-    def holds(
-        self, inputs: _ReportInputs, files: RepoFiles, doc_config: DocRefsConfig, index: DocIndex, *, evidence: bool
-    ) -> bool:
-        """A report with ``evidence`` also answers a caller that does not show it."""
+    def holds(self, inputs: _ReportInputs, files: RepoFiles, doc_config: DocRefsConfig, index: DocIndex) -> bool:
         try:
             return (
-                (self.evidence or not evidence)
-                and inputs == self.inputs
+                inputs == self.inputs
                 and files == self.files
                 and doc_config == self.result.report.config
                 and all(index.stamp_of(rel) == stamp for rel, stamp in self.unlisted.items())
@@ -2357,7 +2350,6 @@ class AnalysisRuntime:
         prose_commands: bool = False,
         wanted: Loaded | None = None,
         history_for: Callable[[Draft], bool] | None = None,
-        evidence: bool = False,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2424,14 +2416,11 @@ class AnalysisRuntime:
         task has its word (`DocIndex.report`). ``history_for`` says which
         failing references git history is searched for
         (`doc_fixes.FixBuilder.apply`); a report with it is not kept.
-        ``evidence=True`` works out `Finding.evidence`, which reads more of
-        history, for a caller that prints it.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`). Only a report of every
         doc with its hints is kept or returned from there: the tools that share
-        it show the hints. One built without ``evidence`` does not answer a
-        call with it.
+        it show the hints.
         """
         if lines is not None and docs is None:
             raise ValueError("lines needs the docs it focuses")
@@ -2460,11 +2449,7 @@ class AnalysisRuntime:
             whole = docs is None and hints and not prose_commands and history_for is None
             inputs = self._report_inputs(config, files) if whole else None
             kept_report = self._kept_report
-            if (
-                inputs is not None
-                and kept_report is not None
-                and kept_report.holds(inputs, files, doc_config, index, evidence=evidence)
-            ):
+            if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
                 return kept_report.result
             probes = ProbeLog()
             files = dataclasses.replace(files, probes=probes)
@@ -2533,7 +2518,6 @@ class AnalysisRuntime:
                         prose_commands=prose_commands,
                         wanted=wanted,
                         history_for=history_for,
-                        evidence=evidence,
                         frontend_cause=None if unindexed is None else (unindexed.message, unindexed.fix),
                     )
                 except RepoFilesError as exc:
@@ -2546,7 +2530,7 @@ class AnalysisRuntime:
                 self._kept_report = (
                     None
                     if read is None or not self._read_last(config)
-                    else _KeptReport.of(result, inputs, files, probes, read, self._clock(), evidence=evidence)
+                    else _KeptReport.of(result, inputs, files, probes, read, self._clock())
                 )
             return result
 

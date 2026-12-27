@@ -7,17 +7,13 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, doc_refs, git_history, tool_answers, ts_bridge
-from stack_intel.analysis_runtime import AnalysisRuntime
-from stack_intel.config import ConfigFile
+from stack_intel import cli, doc_refs, git_history, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
@@ -299,61 +295,3 @@ def test_a_history_read_that_ran_out_of_time_waits_for_the_next_commit(
     assert [f["evidence"] for f in _findings(repo, capsys)] == [True]
     _come_and_gone(repo, "another_thing")
     assert [f["evidence"] for f in _findings(repo, capsys)] == [False]
-
-
-def _impact(repo: Path, runtime: AnalysisRuntime) -> None:
-    cli.main(["doc-impact", "--repo-root", str(repo), "--base", "HEAD~1"])
-
-
-def _doc_refs_tool(repo: Path, runtime: AnalysisRuntime) -> None:
-    print(tool_answers.doc_refs(doc="docs/billing.md"))
-
-
-def _init(repo: Path, runtime: AnalysisRuntime) -> None:
-    cli.main(["init", "--repo-root", str(repo), "--dry-run"])
-
-
-@pytest.mark.parametrize(
-    ("caller", "reads"),
-    [
-        (_impact, False),
-        (_doc_refs_tool, False),
-        (lambda repo, runtime: runtime.get_doc_report(), False),
-        (lambda repo, runtime: cli.main(["doc-check", "--repo-root", str(repo)]), True),
-        (
-            lambda repo, runtime: cli.main(
-                ["doc-check", "--repo-root", str(repo), "--files", str(repo / "docs/billing.md")]
-            ),
-            True,
-        ),
-        (_init, True),
-    ],
-    ids=["doc-impact", "doc_refs tool", "report", "doc-check", "doc-check of files", "init"],
-)
-def test_history_is_read_for_words_only_by_a_run_that_prints_evidence(
-    repo: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    caller: Callable[[Path, AnalysisRuntime], object],
-    reads: bool,
-) -> None:
-    _write_doc(repo, "`settle_partner_totals()`")
-    runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [])
-    monkeypatch.setattr(tool_answers, "runtime", runtime)
-    caller(repo, runtime)
-    kept = git_history.history_cache_dir(repo)
-    assert kept is not None
-    assert bool(list(kept.glob("words-*.json"))) is reads
-    if caller in (_impact, _doc_refs_tool):
-        assert "settle_partner_totals" in capsys.readouterr().out
-
-
-def test_a_report_kept_without_evidence_does_not_answer_a_run_that_prints_it(repo: Path) -> None:
-    _write_doc(repo, "`settle_partner_totals()`")
-    # A clock past the files just written, which a report is otherwise not kept for.
-    runtime = AnalysisRuntime(repo, ConfigFile.locate(repo), [], clock=lambda: time.time_ns() + 10**10)
-    kept = runtime.get_doc_report()
-    assert runtime.get_doc_report() is kept
-    evidenced = runtime.get_doc_report(evidence=True)
-    assert [[f.evidence for f in result.report.findings()] for result in (kept, evidenced)] == [[True], [False]]
-    assert runtime.get_doc_report() is evidenced

@@ -384,7 +384,7 @@ def test_an_old_interpreter_exits_2_before_any_analysis(repo: Path) -> None:
 def test_an_internal_error_exits_2_and_names_the_crash(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = make_runtime(repo, fixture_fakes())
 
-    def crash(**_: object) -> None:
+    def crash() -> None:
         raise KeyError("boom")
 
     monkeypatch.setattr(runtime, "get_doc_report", crash)
@@ -1279,7 +1279,7 @@ def test_a_missing_table_other_than_docs_is_not_taken_for_one(repo: Path, monkey
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.config import NotConfigured
 
-    def needs_backend(self: AnalysisRuntime, **_: object) -> None:
+    def needs_backend(self: AnalysisRuntime) -> None:
         raise NotConfigured(("backend",), ".stack-intel/config.toml")
 
     monkeypatch.setattr(AnalysisRuntime, "get_doc_report", needs_backend)
