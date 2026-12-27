@@ -6,10 +6,11 @@
 
     uv run --no-project scripts/changelog_released.py
 
-A branch writes its entry under `## Unreleased`. When a release renames that heading on main, git merges the entry
-into the released section without a conflict. The work tree's CHANGELOG.md is compared with origin/main's and with the
-merge base's: exit status 1 names each entry that only the branch has in a section main holds as released. A corrected
-word in an old entry passes; an entry that says more needs one of its own. A `chore/release-<version>` branch may add to that version.
+A branch writes its entry under `## Unreleased`. When a release renames that heading on main, git merges the entry into
+the released section without a conflict. The work tree's CHANGELOG.md is compared with origin/main's and with the merge
+base's: exit status 1 names each entry that only the branch has in a section main holds as released. A corrected word in
+an old entry passes; an entry that says more needs one of its own. A `chore/release-<version>` branch may add to that
+version.
 """
 
 import difflib
