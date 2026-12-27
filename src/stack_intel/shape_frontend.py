@@ -31,7 +31,8 @@ possibly matches, or has no route that the route tools keep unconfirmed because 
 analysis. A global ``fetch`` or bare ``axios`` whose calls match nothing is dropped; any other leaves every
 client out. So does an instance
 or a wrapper whose calls match as well without its ``base_path`` (a proxy that strips it); for one added only to a
-URL that lacks it, a single call that matches only as given is enough.
+URL that lacks it, a single call that matches only as given is enough. The entry with ``base_path = ""`` is then
+printed to paste, not written: only the proxy's own config shows that it strips.
 """
 
 from __future__ import annotations
@@ -1173,6 +1174,22 @@ def _other_servers(wrappers: Sequence[route_map.Wrapper], *, relative: bool) -> 
     return {wrapper: f"it sends to {to}, and {why}, so it may be another service" for wrapper, to in said.items()}
 
 
+def _stripped_offer(base: str, clients: Sequence[tuple[ClientSpec, str, _Tally, _Tally]]) -> Item:
+    """The entries to paste where a proxy removes ``base`` before the backend, for ``clients``: each with its name, its
+    calls read with ``base`` and without. The calls alone do not show a proxy, so ``init`` writes none of them.
+    """
+    calls = sum(bare.calls for _spec, _name, _given, bare in clients)
+    with_base = sum(given.exact for _spec, _name, given, _bare in clients)
+    without = sum(bare.exact for _spec, _name, _given, bare in clients)
+    entries = config_text.render_clients([replace(spec, base_path="") for spec, *_ in clients])
+    return Item(
+        f"{_names(name for _spec, name, _given, _bare in clients)}: without {base}, {without} of {calls} calls match a "
+        f"route, against {with_base} with it. init writes no entry, since only a proxy that removes {base} before the "
+        f"backend makes that right: where one does, add this to {CONFIG_REL}:",
+        block=tuple(entries.splitlines()),
+    )
+
+
 def _refused_row(
     survey: Survey,
     frontend: FrontendConfig,
@@ -1209,15 +1226,19 @@ def _refused_row(
             tallies.get(label, _Tally()), without.get(label, _Tally()), where_missing=wrapper.where_missing
         )
     }
-    notes = [
-        f"{', '.join(label for wrapper, label in labelled if wrapper.base_path == base)}: adds {base}, but calls "
-        f'match routes without it: where a proxy strips {base}, write each such entry with base_path = ""'
-        for base in sorted(stripped)
-    ]
-    notes += [f"{label} left out: {others[wrapper]}" for wrapper, label in labelled if wrapper in others]
+    notes = [f"{label} left out: {others[wrapper]}" for wrapper, label in labelled if wrapper in others]
     # With it, a wrapper it goes through, which has no calls of its own to be judged by.
     gone = {(wrapper.server_env, wrapper.server_origin) for wrapper in others}
-    return _refusal_row(
+    offers: list[Item] = []
+    for base in sorted(stripped):
+        offered = [
+            (_wrapper_spec(w), label, tallies.get(label, _Tally()), without.get(label, _Tally()))
+            for w, label in labelled
+            if w.base_path == base and (w.server_env, w.server_origin) not in gone
+        ]
+        if offered:
+            offers.append(_stripped_offer(base, offered))
+    row = _refusal_row(
         found,
         scan,
         {
@@ -1231,6 +1252,7 @@ def _refused_row(
         ],
         notes,
     )
+    return replace(row, blocks=(*row.blocks, *offers))
 
 
 def _refusal_row(
@@ -1470,6 +1492,18 @@ def _clients_row(
     others = _other_servers(
         [wrappers[spec] for spec, label in by_spec.items() if spec in wrappers and label in tallies], relative=relative
     )
+    # Those whose calls speak against the path they add.
+    as_given = {
+        spec
+        for spec, label in by_spec.items()
+        if spec.base_path
+        and wrappers.get(spec) not in others
+        and _matches_as_given(
+            tallies.get(label, _Tally()),
+            stripped.get(label, _Tally()),
+            where_missing=spec in wrappers and wrappers[spec].where_missing,
+        )
+    }
     kept: list[ClientSpec] = []
     dropped: list[str] = []
     # A wrapper with no call of its own is kept only under a kept wrapper and beside the client it passes the URL to,
@@ -1486,13 +1520,25 @@ def _clients_row(
         if wrapper is not None and not tally.calls:
             links.append((what, spec, wrapper))
             continue
-        without = stripped.get(label, _Tally())
-        where_missing = wrapper is not None and wrapper.where_missing
-        if spec.base_path and _matches_as_given(tally, without, where_missing=where_missing):
-            return left_out(
-                f"{what}: without its base_path {spec.base_path}, {without.exact} of its calls match a route, "
-                f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
+        if spec in as_given:
+            row = left_out(
+                f"{what}: without its base_path {spec.base_path}, {stripped[label].exact} of its calls match a route, "
+                f"against {tally.exact} with it, which is right only where a proxy removes {spec.base_path}"
             )
+            # A wrapper with no call of its own goes with those that add its path.
+            offers = tuple(
+                _stripped_offer(
+                    base,
+                    [
+                        (other, name, tallies.get(name, _Tally()), stripped.get(name, _Tally()))
+                        for other, name in by_spec.items()
+                        if other.base_path == base
+                        and (other in as_given or (other in wrappers and not tallies.get(name, _Tally()).calls))
+                    ],
+                )
+                for base in sorted({cast("str", other.base_path) for other in as_given})
+            )
+            return replace(row, blocks=offers)
         if not tally.calls:
             # A wrapper's own request is not counted, so a client may have calls only inside wrappers.
             over = [

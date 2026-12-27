@@ -599,8 +599,16 @@ def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Pa
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
     reason, _ = left_out_clients(repo)
     assert reason == (
-        "api = axios.create(…): without its base_path /api, 1 of its calls match a route, against 0 with it; "
-        "a proxy that strips the base is not something a client expresses"
+        "api = axios.create(…): without its base_path /api, 1 of its calls match a route, against 0 with it, "
+        "which is right only where a proxy removes /api"
+    )
+    (offer,) = clients(repo).blocks
+    assert offer.block == (
+        "[[frontend.clients]]",
+        'kind = "instance"',
+        'module = "web/src/api.ts"',
+        'export = "api"',
+        'base_path = ""',
     )
 
 
@@ -4949,12 +4957,16 @@ def test_beside_a_refusal_the_inner_fetch_is_not_asked_for_and_a_stripped_path_i
         committed_repo(with_toolchain / "repo", {**backend_files(main), **frontend_files(**{"src/api.ts": api})})
     )
     assert not [line for line in row.lines if "add it too" in line], row.lines
-    note = (
-        "request, json: adds /api, but calls match routes without it: where a proxy strips /api, write each such "
-        'entry with base_path = ""'
+    (block,) = row.blocks
+    if offered:
+        assert block.text == "Add request and json, which init proved:"
+        return
+    assert block.text == (
+        "request and json: without /api, 3 of 4 calls match a route, against 0 with it. init writes no entry, since "
+        "only a proxy that removes /api before the backend makes that right: where one does, add this to "
+        ".stack-intel/config.toml:"
     )
-    assert (note in row.lines) is not offered
-    assert [block.text for block in row.blocks] == (["Add request and json, which init proved:"] if offered else [])
+    assert block.block.count('base_path = ""') == 2
 
 
 _SERVED = _API_BACKEND + '\n\n@app.get("/health")\ndef health():\n    return {}\n'
