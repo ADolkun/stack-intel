@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from stack_intel import app_mentions, code_paths, config_text, router_bases
-from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, run_refs
+from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, readme_refs, run_refs
 from stack_intel.backend_model import (
     BackendModel,
     IncludeCall,
@@ -929,14 +929,13 @@ def _only_file(files: _Files, ref: RunRef) -> str | None:
 
 
 def _can_only_run(ref: RunRef, reading: _Reading, files: _Files) -> bool:
-    """Whether ``ref`` is a server command whose image installs this reading's root and only has a step init cannot
-    read beside it, naming its module when no other file of the repository can be that module.
+    """Whether ``ref`` is the server command of an image, a compose service or a README naming this reading's
+    module when no other file of the repository can be that module: it runs no other code here.
     """
     return (
         ref.kind == "command"
+        and ref.placed
         and ref.evidence
-        and ref.unread_root == _root_dir(reading.config)
-        and _at_or_above(_parent(ref.file), ref.unread_root)
         and _names(ref, reading)
         and _only_file(files, ref) == reading.file
     )
@@ -1071,7 +1070,9 @@ def _unproven(
     if stray:
         return "a route, include or mount registered on something this app does not serve", ()
     module = reading.config.app.partition(":")[0]
-    if not any(_runs(ref, reading, refs) or _can_only_run(ref, reading, files) for ref in refs):
+    if not any(_runs(ref, reading, refs) or _can_only_run(ref, reading, files) for ref in refs) and not _starting(
+        files, reading, _readme_refs(survey)
+    ):
         root = reading.config.root
         through = next(
             (
@@ -1286,6 +1287,75 @@ def _run_refs(survey: Survey) -> list[RunRef]:
     )
 
 
+def _docs_name_others(survey: Survey, reading: _Reading, declared: set[tuple[str, str]]) -> bool:
+    """Whether the docs name a route ``reading`` lacks that other code declares: a sign it is the wrong app."""
+    missed = _missed_mentions(survey, reading.config, _doc_prefixes(reading))
+    return not isinstance(missed, str) and any(
+        _also_declared(method, path, declared) for method, _, path in (text.rpartition(" ") for text in missed)
+    )
+
+
+def _readme_refs(survey: Survey) -> list[RunRef]:
+    return readme_refs(survey.root, survey.files.files, survey.files.submodules)
+
+
+def _starting(files: _Files, reading: _Reading, refs: Sequence[RunRef]) -> list[RunRef]:
+    return [ref for ref in refs if _runs(ref, reading, refs) or _can_only_run(ref, reading, files)]
+
+
+def _started(
+    survey: Survey,
+    files: _Files,
+    apps: Sequence[_Reading],
+    others: set[tuple[str, int]],
+    registrations: Sequence[_Registration],
+) -> tuple[_Reading, str] | None:
+    """Of several apps, the one a server command starts, else the one a README does, with where: examples and
+    demos count only where there is nothing else. None where two are started, the frontend's calls favour
+    another, or anything but the other apps speaks against it.
+    """
+    real = [r for r in apps if _not_the_backend(survey, r.file) is None]
+    refs = _run_refs(survey)
+    started: list[tuple[_Reading, RunRef]] = []
+    for shown in (refs, _readme_refs(survey)):
+        started = [(r, ref) for r in real or apps for ref in _starting(files, r, shown)]
+        if started:
+            break
+    if len({id(r) for r, _ in started}) != 1:
+        return None
+    chosen, by = started[0]
+    model = chosen.model
+    attribute = chosen.config.app.partition(":")[2]
+    if model is None or _mounted_into(files, attribute) is not None:
+        return None
+    rivals = [r for r in apps if r is not chosen]
+    theirs = {rel for rel, _ in others} | {r.file for r in rivals}
+    theirs.update(rel for r in rivals if r.model is not None for rel, _ in _covered(r.model))
+    if any(rel not in theirs for rel, _ in _stray(files, registrations, model)):
+        return None
+    # An app too bare to be a candidate still is one a command starts.
+    bare = {rel for rel, _ in others if _not_the_backend(survey, rel) is None and rel != chosen.file}
+    if any(ref.kind == "command" and ref.evidence and _only_file(files, ref) in bare for ref in refs):
+        return None
+    if _calls_favour_another(survey, chosen, real):
+        return None
+    for ref in refs:
+        another = ref.file in theirs or any(_names(ref, r) for r in rivals) or _only_file(files, ref) in theirs
+        if not another and _contradicts(ref, chosen, refs, files):
+            return None
+    declared, prefixed = _declared_elsewhere(files, model)
+    return None if _docs_name_others(survey, chosen, declared | prefixed) else (chosen, by.where)
+
+
+def _calls_favour_another(survey: Survey, chosen: _Reading, apps: Sequence[_Reading]) -> bool:
+    # shape_frontend imports this module.
+    from stack_intel.shape_frontend import answered_calls
+
+    models = [r.model for r in (chosen, *(r for r in apps if r is not chosen)) if r.model is not None]
+    counted = answered_calls(survey, models)
+    return counted is not None and max(counted[0]) > counted[0][0]
+
+
 def _answering(
     survey: Survey, files: _Files, readings: Sequence[_Reading], *, alone: bool
 ) -> tuple[_Reading, str] | None:
@@ -1320,11 +1390,7 @@ def _answering(
     copies = sum(_also_declared(route.method, route.path, declared) for route in model.routes)
     if copies > 1 and 10 * copies > len(model.routes):
         return None
-    missed = _missed_mentions(survey, chosen.config, _doc_prefixes(chosen))
-    if not isinstance(missed, str) and any(
-        _also_declared(method, path, declared | prefixed)
-        for method, _, path in (text.rpartition(" ") for text in missed)
-    ):
+    if _docs_name_others(survey, chosen, declared | prefixed):
         return None
     said = f"answers {most} of {calls} frontend calls"
     if rest:
@@ -1393,26 +1459,33 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         reason = unproven[0] if unproven is not None else None
         if unproven is not None:
             lines.extend(unproven[1])
-    chosen = None
+    chosen = started = None
     if reason is not None:
         kept = survey.existing is not None and survey.existing.backend is not None
         alone = len(top) == 1 and not others and not unreadable
-        if kept or blocked or (chosen := _answering(survey, files, top, alone=alone)) is None:
+        several = len(top) > 1 or bool(others)
+        if not (kept or blocked):
+            chosen = _answering(survey, files, top, alone=alone)
+            if chosen is None and several and top and not unreadable:
+                started = _started(survey, files, top, others, found.registrations)
+        if chosen is None and started is None:
             apps = {r.file for r in top} | {rel for rel, _ in others}
             if len(apps) > 1:
                 lines.extend(app_mentions.named_at(survey.root, survey.files.files, apps))
             left_out = LeftOut(reason, tuple(r.config for r in shown))
             return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
-    proven = chosen[0] if chosen is not None else top[0]
+    by_choice = chosen or started
+    proven = by_choice[0] if by_choice is not None else top[0]
     config = proven.config
     routes = len(proven.model.routes) if proven.model is not None else 0
     layout = f"package {config.package}" if config.package else "no package"
     proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
     described = f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'}"
-    if chosen is not None:
-        said = chosen[1]
+    if by_choice is not None:
+        said = chosen[1] if chosen is not None else f"run by {by_choice[1]}"
         sites_note = next((line for line in lines if " created at " in line), None)
         caveat = (*_caveat(survey, files, proven, top), *((sites_note,) if sites_note is not None else ()))
+        by_calls = "the frontend's calls"
         row = Row(
             LABEL,
             Proven(config),
@@ -1421,11 +1494,11 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
             proven_notes,
             lines=caveat,
             source=said,
-            comment=("Chosen by the frontend's calls.", *caveat) if caveat else (),
+            comment=(f"Chosen by {by_calls if chosen else by_choice[1]}.", *caveat) if caveat else (),
         )
         return row, proven
     running = sorted(
-        (ref for ref in refs if _runs(ref, proven, refs) or _can_only_run(ref, proven, files)),
+        _starting(files, proven, refs) or _starting(files, proven, _readme_refs(survey)),
         key=lambda ref: (ref.file, ref.lines[:1], ref.where),
     )
     evidence = list(dict.fromkeys(ref.where for ref in running))
