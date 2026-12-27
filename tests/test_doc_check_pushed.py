@@ -661,7 +661,10 @@ def test_a_finding_that_fails_no_check_fails_no_comparison(
     if how == "a break since the last push":
         _push(repo, tmp_path / "origin.git")
     _git(repo, "mv", "app/billing_rules.py", "app/billing_limits.py")
+    _put(repo, "docs/taxes.md", "# Taxes\n\nThe taxes are in `app/never_here.py`.\n")
     _commit(repo)
     args = ("--base", "no-such-rev") if how == "unknown revision" else ("--pushed",)
     code, out = _check(repo, capsys, *args)
     assert code == 0, out
+    # Where no base was read it is listed: nothing is known to be new.
+    assert ("never_here.py" in out) == (how != "a break since the last push"), out

@@ -57,8 +57,11 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
 
 
 def passing_lines(compared: Compared) -> list[str]:
-    """The lines of the new findings a change does not fail for that have evidence; the others are counted."""
-    return [printable(f"{_finding_line(f)}. Does not fail") for f in compared.passing if f.evidence]
+    """The lines of the new findings a change does not fail for that have evidence; the others are counted.
+    With no base read nothing is known to be new, and every one is listed.
+    """
+    listed = [f for f in compared.passing if f.evidence or compared.base is None]
+    return [printable(f"{_finding_line(f)}. Does not fail") for f in listed]
 
 
 def compared_notes(compared: Compared, flag: str) -> list[str]:
@@ -67,7 +70,7 @@ def compared_notes(compared: Compared, flag: str) -> list[str]:
     """
     notes = list(compared.notes)
     listed = f"run doc-check without {flag} to list"
-    if unseen := sum(not f.evidence for f in compared.passing):
+    if unseen := 0 if compared.base is None else sum(not f.evidence for f in compared.passing):
         other = (
             "finding, with no rename, removal or similar name, does"
             if unseen == 1
