@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- In a git hook of a store whose `core.worktree` names its work tree, or of one laid over a subfolder of another repository, a `--repo-root` that holds another repository is read as that one. The first passed `doc-impact` on a submodule that fails outside the hook, the second reported the store's files ([#617](https://github.com/ADolkun/stack-intel/issues/617)).
+- In a git hook of a store whose `core.worktree` names its work tree, `--repo-root <submodule>` checks the submodule; `doc-impact --staged --fail-on-broken` passed it where it fails outside the hook ([#617](https://github.com/ADolkun/stack-intel/issues/617)).
 
 ## 0.3.0rc12 - 2026-12-26
 

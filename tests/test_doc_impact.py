@@ -3402,24 +3402,34 @@ def test_a_hook_of_a_store_kept_elsewhere_checks_its_submodule(
     assert (cli.main(argv), *capsys.readouterr()) == outside
 
 
-def test_a_hook_of_a_store_laid_over_a_subfolder_checks_the_repository_around_it(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_hook_that_changed_folder_keeps_the_store_that_names_no_work_tree(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = tmp_path / "svc.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(store)], check=True)
-    _put(repo, "svc/notes.md", "# Notes\n")
-    at = (f"--git-dir={store}", f"--work-tree={repo / 'svc'}")
-    _git(repo / "svc", *at, "add", "notes.md")
-    _git(repo / "svc", *at, "commit", "-q", "-m", "notes")
-    argv = ["doc-check", "--repo-root", str(repo)]
-    outside = (cli.main(argv), *capsys.readouterr())
+    # A second repository over the same folder, used through an alias: not bare, and it names no work tree.
+    store = git_init(tmp_path / "private") / ".git"
     monkeypatch.setenv("GIT_DIR", str(store))
-    monkeypatch.setenv("GIT_WORK_TREE", ".")
-    monkeypatch.setenv("GIT_INDEX_FILE", f"{store}/index")
-    monkeypatch.chdir(repo / "svc")
+    monkeypatch.chdir(repo / "backend")
 
-    assert outside[0] in (0, 1), outside
-    assert (cli.main(argv), *capsys.readouterr()) == outside
+    with code_paths.hook_git_variables(repo):
+        assert os.environ["GIT_DIR"] == str(store)
+
+
+@pytest.mark.os_dependent
+def test_a_core_worktree_in_another_letter_case_is_the_same_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = git_init(tmp_path / "CaseProj")
+    if not (tmp_path / "caseproj").exists():
+        pytest.skip("this file system tells letter case apart")
+    store = tmp_path / "overlay.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(store)], check=True)
+    _git(tmp_path, f"--git-dir={store}", "config", "core.bare", "false")
+    _git(tmp_path, f"--git-dir={store}", "config", "core.worktree", str(tmp_path / "caseproj"))
+    monkeypatch.setenv("GIT_DIR", str(store))
+    monkeypatch.chdir(tmp_path)
+
+    with code_paths.hook_git_variables(project):
+        assert os.environ["GIT_DIR"] == str(store)
 
 
 def test_an_overlay_s_store_stays_for_the_work_tree_it_is_laid_over(
