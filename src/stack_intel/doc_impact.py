@@ -212,11 +212,18 @@ class RuntimeHead:
     reads, so an analysis that fails or a stale captured table gives the limitations it gives unfocused.
     """
 
-    def __init__(self, repo_root: Path, config_arg: Path | None, *, whole_reads: bool = False) -> None:
+    def __init__(
+        self,
+        repo_root: Path,
+        config_arg: Path | None,
+        *,
+        whole_reads: bool = False,
+        runtime: AnalysisRuntime | None = None,
+    ) -> None:
         self._repo_root = repo_root
         self._config_arg = config_arg
         self._whole_reads = whole_reads
-        self._runtime: Any = None
+        self._runtime: Any = runtime
 
     @property
     def runtime(self) -> AnalysisRuntime:
@@ -446,7 +453,10 @@ def resolve_scope(repo_root: Path, kind: str, rev: str) -> tuple[Scope | None, d
             "fetch the full history (git fetch --unshallow, or fetch-depth: 0 in CI)"
         )
     else:
-        message = f"no common commit of {rev!r} and HEAD was found, so the change cannot be measured; pass --base REV"
+        message = (
+            f"no common commit of {rev!r} and HEAD was found, so the change cannot be measured; "
+            "name an existing commit with --base REV"
+        )
     return None, _note("history_unavailable", message)
 
 

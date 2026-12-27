@@ -218,6 +218,27 @@ In a history or proposal section, a symbol, path, route or command that fails or
 
 To check a history section or a record in full anyway, give the doc a `[[docs.rules]]` entry listing every check (`checks = ["links", "paths", "symbols", "commands", "routes"]`); to check less of an ADR, list fewer (`checks = ["links"]` for an archive of old decisions). An ignore entry covers one reference.
 
+## What a change brought
+
+`doc-check --base REV` checks the work tree as `doc-check` does and fails only on what the change since the branch forked from `REV` brought (`--base HEAD` for the uncommitted work, `--base origin/main` for a branch). Nothing is hidden and there is no baseline file: a finding the commit `REV` forked at already had is counted in one line, and every finding it did not have is new. Where the branch and `REV` merged each other, so that they forked at several commits, what any of them had is old.
+
+| New finding | Exit 1 |
+| --- | --- |
+| A broken link or anchor, an orphaned doc, a generated region, an unused `[[docs.ignore]]` entry, a structure problem of an agent file | yes |
+| A path, symbol, route, command or file claim that [`doc-impact --base REV`](#docs-impact) calls `broken` on a line the change did not write or rewrite, or on any line of a [JSON file an agent runs](#names-on-lines-the-change-wrote) | yes |
+| Any other path, symbol, route, command or file claim: one in a sentence on [a line the change wrote](#names-on-lines-the-change-wrote), or one the change did not break as `doc-impact` reads it | no |
+| An `applyTo` glob that matches no file | no |
+
+The exit code is 1 when a finding fails, 0 when none does, and 2 as without `--base`. Standard output holds every new finding that fails, those with evidence first, then those that do not fail and come with a rename, a removal or a similar name, each line ending `Does not fail`; it has no heading line. Standard error, with `--json` too, holds the other counts: `N other new findings, with no rename, removal or similar name, do not fail; run doc-check without --base to list them` and `N findings were already at <commit>; run doc-check without --base to list them`. `--json` lists every new finding with `fails`, and gives the commit compared with as `base` and the number it had as `older_count`. A repository with no findings looks up no base and prints what `doc-check` prints.
+
+Two findings are the same when their file, kind and text are, and for an agent file's structure, a generated region and a command the message too, since several faults share a text there (an MCP server's name, `frontmatter`, `marker`). A line that moved is the same finding, also where a message names it, while the same mention in another doc, or in a renamed one, is new. The base is checked with its history and with this run's config and release, so a wider `[docs] scope`, a new table or a new rule of a release brings nothing new. An unused ignore entry is the base's only where the base's own config file, anywhere in the repository, holds an entry with its file, kind and text.
+
+`doc-impact` does not list a script a doc names after `cd web &&` on one line when the change removes it, so `--base` prints or counts that finding and does not fail for it, and neither does the commit hook.
+
+Every finding counts, and the run says why (`every finding counts: …`), where the base cannot be read: an unknown revision (an empty or all-zero one too), no commit yet, a shallow or partial clone without the commit or its files (in CI, check out with `fetch-depth: 0`), a project folder the base lacks, or a check of the base that could not run. Where the base was read incomplete, what it did not report counts as new, and the run says so.
+
+The base is checked out under `pushed/` in the cache directory, one checkout per repository that is kept, so a later run moves it and its caches stay warm. A clean repository pays nothing; one with findings pays for a second check, of which only the files that differ are parsed again.
+
 ## Docs impact
 
 `stack-intel doc-impact` lists the docs and agent-file references a change touches, so a pull request or a pre-commit hook sees the casualties of the change in front of it, not the whole repository's findings.
@@ -258,7 +279,7 @@ With `--fail-on-broken`, a `broken` name (a path, symbol, route, command or file
 
 What an agent runs is no sentence, so a missing script or command there fails on a written line too: in the JSON files it takes commands or permissions from (`.mcp.json`, `.github/mcp.json`, `.vscode/mcp.json`, `.github/hooks/*.json` and `.claude/settings.json`), and in a `` !`command` `` span of a slash command under `.claude/commands` or of a file in a skill directory. In those JSON files a doc that already held the same text does not excuse new text under `--fail-on-broken`; another of the files that held it does, so an entry copied from one to another does not newly fail.
 
-Git's diff says which lines the change wrote: a line it shows as added. So a re-indented line is written, as is one whose line ends changed, and of a block that moved within a doc the side git shows as added is, while the lines git keeps as context are not. A doc that git sees renamed, or an unstaged move matched by content, wrote only the lines that differ from before, and every line of a new doc is written. While a merge waits for its commit, a line is written only if it is added against every merged side too: what another branch wrote fails like any line left as it was. A squash merge leaves no `MERGE_HEAD`, so the lines it brings count as written. A doc read from another file (a symlink's target or an `@` import) has the written lines of that file. The [hooks](agents.md) of an agent session do not follow this rule: they tell the agent of every `broken` reference. `doc-check` does not either: it fails on each of them.
+Git's diff says which lines the change wrote: a line it shows as added. So a re-indented line is written, as is one whose line ends changed, and of a block that moved within a doc the side git shows as added is, while the lines git keeps as context are not. A doc that git sees renamed, or an unstaged move matched by content, wrote only the lines that differ from before, and every line of a new doc is written. While a merge waits for its commit, a line is written only if it is added against every merged side too: what another branch wrote fails like any line left as it was. A squash merge leaves no `MERGE_HEAD`, so the lines it brings count as written. A doc read from another file (a symlink's target or an `@` import) has the written lines of that file. The [hooks](agents.md) of an agent session do not follow this rule: they tell the agent of every `broken` reference. Nor does a plain `doc-check`, which fails on each of them; [`doc-check --base`](#what-a-change-brought) does.
 
 ## Generated regions
 
