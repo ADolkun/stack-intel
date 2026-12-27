@@ -461,6 +461,13 @@ def check_hooks(rel: str, text: str, findings: list[Finding]) -> None:
             findings.append(finding(rel, line, event, f"hook event {event!r} must be an array{rejected}"))
 
 
+def is_reference_file(rel: str) -> bool:
+    """Whether ``rel`` is one of ``reference_files``: an agent runs what it names or reads it as a
+    permission, so a name in it is configuration and not a sentence.
+    """
+    return bool(reference_files((rel,)))
+
+
 def hook_files(visible: Collection[str]) -> list[str]:
     prefix = HOOKS_DIR + "/"
     return sorted(
