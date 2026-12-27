@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from stack_intel import app_mentions, code_paths, config_text, router_bases
-from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, readme_refs, run_refs
+from stack_intel.app_runs import NOT_RUN_DIRS, RunRef, only_against, readme_refs, run_refs
 from stack_intel.backend_model import (
     BackendModel,
     IncludeCall,
@@ -1315,9 +1315,9 @@ def _started(
     real = [r for r in apps if _not_the_backend(survey, r.file) is None] or list(apps)
     refs = _run_refs(survey)
     started = [(r, ref) for r in real for ref in _starting(files, r, refs)]
+    readme = _readme_refs(survey)
     by_readme = not started
     if by_readme:
-        readme = _readme_refs(survey)
         started = [(r, ref) for r in real for ref in readme if _can_only_run(ref, r, files)]
     if len({id(r) for r, _ in started}) != 1:
         return None
@@ -1335,9 +1335,10 @@ def _started(
     # A README alone does not choose over an app too bare to be a candidate.
     if by_readme and any(_not_the_backend(survey, rel) is None and rel != chosen.file for rel, _ in others):
         return None
-    for ref in refs:
+    for ref in (*refs, *readme):
         if (
-            _not_the_backend(survey, ref.file) is None
+            # Not _not_the_backend: scripts/ is where the script that starts the backend lives.
+            not only_against(ref.file)
             and _only_file(files, ref) not in aside
             and _contradicts(ref, chosen, refs, files)
         ):

@@ -741,7 +741,7 @@ def _shell_script(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         yield from _at(shell.refs(line, f"{rel}:{lines[0]}"), lines)
 
 
-def _aside(rel: str) -> bool:
+def only_against(rel: str) -> bool:
     """Whether what ``rel`` says only speaks against an app, never for one."""
     return (
         any(part.lower() in NOT_RUN_DIRS for part in rel.split("/")[:-1])
@@ -758,7 +758,7 @@ def readme_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -
     skipped = tuple(f"{path}/" for path in submodules)
     found: list[RunRef] = []
     for rel in sorted(files):
-        if posixpath.basename(rel).lower() != "readme.md" or rel.startswith(skipped) or _aside(rel):
+        if posixpath.basename(rel).lower() != "readme.md" or rel.startswith(skipped) or only_against(rel):
             continue
         try:
             raw = read_regular_file(root / rel, root)
@@ -1546,7 +1546,7 @@ def run_refs(
         if len(raw) > _SCAN_LIMIT or b"\0" in raw[:8192] or not _NAMES_A_SERVER.search(raw.decode("utf-8", "replace")):
             continue
         text = raw.decode("utf-8", "replace")
-        aside = _aside(rel)
+        aside = only_against(rel)
         parsed: list[RunRef] = []
         if reader is not None:
             try:

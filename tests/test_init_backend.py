@@ -362,6 +362,18 @@ NOT_THE_STARTED_APP = {
         "proxy/config.yaml": "",
         "proxy/Dockerfile": 'FROM vendor/proxy\nCOPY config.yaml /etc/\nCMD ["uvicorn", "app.main:app"]\n',
     },
+    "a-start-script-in-scripts": {
+        "backend/main.py": SERVED_APP,
+        "scripts/start.sh": "cd backend && uvicorn main:app\n",
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+    },
+    "a-readme-that-starts-both": {
+        "backend/main.py": SERVED_APP,
+        "etl/main.py": "",
+        "ml/serve.py": SERVED_APP,
+        "README.md": "```sh\ncd backend\nuvicorn main:app\n```\n\n```sh\ncd ml\nuvicorn serve:app\n```\n",
+    },
     "a-tutorial-in-a-library-readme": {
         "playground/main.py": SERVED_APP,
         "README.md": "Create `main.py`, then run `uvicorn main:app`.\n",
