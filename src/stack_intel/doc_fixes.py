@@ -81,6 +81,10 @@ class History(Protocol):
 
     def renamed_paths(self, paths: Iterable[str]) -> None: ...
 
+    def moved_from(
+        self, folder: str, exists: Callable[[str], bool]
+    ) -> tuple[list[str], dict[str, Rename | None]] | None: ...
+
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
     ) -> None: ...
@@ -384,6 +388,8 @@ class FixBuilder:
                 timings.count("renames", 1)
             with timings.span("renames"):
                 rename = self._uncommitted_renames.get(current) or self.history.renamed_path(current)
+            if rename is None and current == path:
+                return self._follow_folder(path)
             if rename is None or not rename.sure or rename.new in seen:
                 return None
             similarity = min(similarity, rename.similarity)
@@ -393,12 +399,39 @@ class FixBuilder:
             current = rename.new
         return None
 
+    def _follow_folder(self, folder: str) -> Rename | None:
+        """Where the folder ``folder``, gone now, went (``git_history.folder_destination``). None where history
+        is not known in full.
+        """
+        files = self.ctx.repo.files
+        if (history := self.history.moved_from(folder, files.__contains__)) is None:
+            return None
+        held, past = history
+        now = past
+        if staged := [old for old in self._uncommitted_renames if old.startswith(f"{folder}/")]:
+            held = git_history.folder_files(self.ctx.repo.repo_root, "HEAD", folder)
+            now = {
+                old: rename for old in staged if (rename := self._uncommitted_renames[old]).sure and rename.new in files
+            }
+        new = git_history.folder_destination(
+            held,
+            {old: moved.new for old, moved in now.items() if moved is not None},
+            folder,
+            {old: None if moved is None else moved.new for old, moved in past.items()},
+        )
+        if new is None:
+            return None
+        moves = [moved for old in held if (moved := now.get(old)) is not None]
+        return Rename(folder, new, moves[0].sha, min(moved.similarity for moved in moves), folder=True)
+
     @functools.cached_property
     def _uncommitted_renames(self) -> dict[str, Rename]:
         return git_history.uncommitted_renames(self.ctx.repo.repo_root)
 
     def _written(self, draft: Draft, rename: Rename) -> str:
         new = self._written_path(draft, rename.new)
+        if rename.folder and (draft.raw_text or draft.text).split("#")[0].endswith("/"):
+            new += "/"
         where = f" in {rename.sha}" if rename.sha else ", not committed yet"
         if rename.similarity == IDENTICAL:
             return f"renamed to {new}{where}; point the mention at {new}"
