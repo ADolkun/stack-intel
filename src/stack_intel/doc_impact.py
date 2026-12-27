@@ -44,7 +44,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Protocol, TextIO, cast
 
 from stack_intel import git_history, problems, route_judgement
@@ -76,6 +76,7 @@ MAX_LINES = 20
 _MAX_TERMS = 300
 _GREP_CHUNK = 100
 _PATH_CHUNK = 500
+_READ_SUFFIXES = frozenset({"", ".md", ".mdc", ".mdx", ".markdown", ".txt", ".rst", ".adoc"})
 _MIN_SEGMENT = 3
 
 AGENT_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md"})
@@ -251,6 +252,70 @@ class Relevance:
         )
 
 
+def _searched_docs(repo_root: Path, config: Config, relevance: Relevance) -> dict[str, dict[str, list[str]]]:
+    """The docs ``doc-check`` reads, as ``{repository: {file to grep: the docs it holds}}``, the repository
+    being ``""`` or a submodule's directory: ``git grep`` reads a symlink's target path, not what it
+    points at, and stops at a submodule, so each file is searched where it is.
+    """
+    from stack_intel.agent_files import instruction_scope
+    from stack_intel.config import AgentsConfig
+    from stack_intel.repo_files import list_repo_files
+
+    listed = list_repo_files(repo_root)
+    imported = instruction_scope(repo_root, listed, config.agents or AgentsConfig())
+    docs = {path for path in listed.files if relevance.is_doc(path)}.union(imported)
+    root = Path(os.path.realpath(repo_root))
+
+    @functools.cache
+    def repository(directory: str) -> str:
+        if not directory or (root / directory / ".git").exists():
+            return directory
+        return repository(posixpath.dirname(directory))
+
+    searched: dict[str, dict[str, list[str]]] = {}
+    for doc in sorted(docs):
+        path = doc
+        # `listed.symlinks` has the tracked links only, `is_symlink` none that git checked out as a file.
+        if doc in listed.symlinks or (root / doc).is_symlink():
+            path = os.path.relpath(os.path.realpath(root / doc), root)
+            # A dangling link, or one that leaves the repository, is read as an absent doc.
+            if path.startswith("..") or not (root / path).is_file():
+                continue
+        owner = repository(posixpath.dirname(path))
+        inner = path.removeprefix(f"{owner}/") if owner else path
+        searched.setdefault(owner, {}).setdefault(inner, []).append(doc)
+    return searched
+
+
+def may_be_read(path: str) -> bool:
+    """Whether a doc may be read from ``path``, by its suffix."""
+    return PurePosixPath(path).suffix.lower() in _READ_SUFFIXES
+
+
+def read_through(
+    repo_root: Path, config: Config, relevance: Relevance, paths: Iterable[str]
+) -> tuple[dict[str, list[str]], str | None]:
+    """``{file: docs read from it}`` for the files that are no doc by name, a symlink's target or an ``@``
+    import. Empty, and nothing listed, unless one of ``paths`` may be such a file. With it, why the files could
+    not be listed, else None.
+    """
+    if all(relevance.is_doc(path) or not may_be_read(path) for path in paths):
+        return {}, None
+    from stack_intel.repo_files import RepoFilesError
+
+    try:
+        searched = _searched_docs(repo_root, config, relevance)
+    except RepoFilesError as exc:
+        return {}, str(exc)
+    out: dict[str, list[str]] = {}
+    for owner, files in searched.items():
+        for inner, docs in files.items():
+            path = f"{owner}/{inner}" if owner else inner
+            if not relevance.is_doc(path):
+                out[path] = docs
+    return out, None
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument(
@@ -294,7 +359,8 @@ def unstaged_changes(repo_root: Path, config: Config) -> bool:
     """
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
-    return any(relevance.relevant(change) for change in changes or ())
+    read, unlisted = read_through(repo_root, config, relevance, (change.path for change in changes or ()))
+    return unlisted is not None or any(relevance.relevant(change) or change.path in read for change in changes or ())
 
 
 def _base_routes_unavailable(why: str) -> dict[str, Any]:
@@ -393,12 +459,25 @@ def analyze(
         return ImpactReport(kind, scope.base, limitations=(_note("history_unavailable", message),))
     listed = git_history.flag_chance_renames(repo_root, scope, listed)
     relevance = Relevance(config)
-    relevant = [change for change in listed if relevance.relevant(change)]
+    read, why = read_through(repo_root, config, relevance, (change.path for change in listed))
+    unlisted = () if why is None else (_note("analysis_unavailable", why),)
+    relevant = [change for change in listed if relevance.relevant(change) or change.path in read]
     if not relevant:
-        return ImpactReport(kind, scope.base)
-    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only=broken_only, focused=focus).run(
-        kind
+        return ImpactReport(kind, scope.base, limitations=unlisted)
+    analysis = _Analysis(
+        repo_root,
+        config,
+        scope,
+        head,
+        relevance,
+        relevant,
+        broken_only=broken_only,
+        focused=focus,
+        read_through=read,
     )
+    report = analysis.run(kind)
+    # The search for candidates lists the files too, and says so itself.
+    report = replace(report, limitations=(*report.limitations, *(n for n in unlisted if n not in report.limitations)))
     skipped = sum(1 for change in listed if change.unpaired)
     if not skipped:
         return report
@@ -520,6 +599,7 @@ class _Analysis:
         *,
         broken_only: bool = False,
         focused: bool = False,
+        read_through: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         self.repo_root = repo_root
         self.config = config
@@ -529,6 +609,7 @@ class _Analysis:
         self.changes = changes
         self.broken_only = broken_only
         self.focused = focused
+        self.read_through = read_through or {}
         self.limitations: list[dict[str, Any]] = []
         self._unnamed: list[tuple[str, str]] | None = None
 
@@ -568,14 +649,24 @@ class _Analysis:
 
         changes = self.changes
         base = self.scope.base or ""
-        docs = [c for c in changes if c.status != "D" and self.relevance.is_doc(c.path)]
+        written = [
+            c for c in changes if c.status != "D" and (self.relevance.is_doc(c.path) or c.path in self.read_through)
+        ]
         source = [
             c
             for c in changes
             if any(self.relevance.is_code(p) or is_definition_file(p) for p in c.paths)
             or any(touches_cargo_or_go(p) for p in c.paths)
         ]
-        lines = git_history.changed_lines(self.repo_root, self.scope, [*docs, *source])
+        lines = git_history.changed_lines(self.repo_root, self.scope, [*written, *source])
+        docs: list[FileChange] = []
+        for change in written:
+            if (read_as := self.read_through.get(change.path)) is None:
+                docs.append(change)
+                continue
+            for doc in read_as:
+                docs.append(change if doc == change.path else change._replace(path=doc, old_path=None))
+                lines[doc] = lines.get(change.path, ())
         delta = code_delta(self.repo_root, self.config, source, base, self.head.facts_cache)
         self.limitations.extend(delta.limitations)
         changed = [d for defs in delta.head.values() for d in defs if _intersects(d.header, lines.get(d.file, ()))]
@@ -603,39 +694,6 @@ class _Analysis:
             return None
         return {change.path: lines.get(change.path, ()) for change in docs}
 
-    def _scope_docs(self) -> dict[str, dict[str, list[str]]]:
-        """The docs ``doc-check`` reads, as ``{repository: {file to grep: the docs it holds}}``, the repository
-        being ``""`` or a submodule's directory: ``git grep`` reads a symlink's target path, not what it
-        points at, and stops at a submodule, so each file is searched where it is.
-        """
-        from stack_intel.agent_files import instruction_scope
-        from stack_intel.config import AgentsConfig
-        from stack_intel.repo_files import list_repo_files
-
-        listed = list_repo_files(self.repo_root)
-        imported = instruction_scope(self.repo_root, listed, self.config.agents or AgentsConfig())
-        docs = {path for path in listed.files if self.relevance.is_doc(path)}.union(imported)
-        root = Path(os.path.realpath(self.repo_root))
-
-        @functools.cache
-        def repository(directory: str) -> str:
-            if not directory or (root / directory / ".git").exists():
-                return directory
-            return repository(posixpath.dirname(directory))
-
-        searched: dict[str, dict[str, list[str]]] = {}
-        for doc in sorted(docs):
-            path = doc
-            if doc in listed.symlinks:
-                path = os.path.relpath(os.path.realpath(root / doc), root)
-                # A dangling link, or one that leaves the repository, is read as an absent doc.
-                if path.startswith("..") or not (root / path).is_file():
-                    continue
-            owner = repository(posixpath.dirname(path))
-            inner = path.removeprefix(f"{owner}/") if owner else path
-            searched.setdefault(owner, {}).setdefault(inner, []).append(doc)
-        return searched
-
     def _terms(
         self, delta: CodeDelta, changed: Iterable[Definition], changes: Iterable[FileChange]
     ) -> tuple[set[str], set[str]]:
@@ -655,8 +713,9 @@ class _Analysis:
                 while parent and not (self.repo_root / parent).exists():
                     literals.add(parent)
                     parent = posixpath.dirname(parent)
-            if self.relevance.is_doc(change.path):
-                literals.add(posixpath.basename(change.path))
+            read_as = self.read_through.get(change.path, ())
+            if self.relevance.is_doc(change.path) or read_as:
+                literals.update(posixpath.basename(path) for path in (change.path, *read_as))
         return words, literals
 
     def _serves_wordless(self, delta: CodeDelta) -> bool:
@@ -692,7 +751,7 @@ class _Analysis:
         from stack_intel.repo_files import RepoFilesError
 
         try:
-            searched = self._scope_docs()
+            searched = _searched_docs(self.repo_root, self.config, self.relevance)
         except RepoFilesError as exc:
             self.limitations.append(_note("analysis_unavailable", str(exc)))
             return []
@@ -1013,6 +1072,7 @@ class _Classifier:
         self._base_gaps = frozenset()
         for change in self.analysis.changes:
             self.touched_files.update(change.paths)
+            self.touched_files.update(self.analysis.read_through.get(change.path, ()))
             if change.status == "D":
                 self.gone[change.path] = None
             elif change.status == "A":
@@ -1020,7 +1080,7 @@ class _Classifier:
             elif change.status == "R" and change.old_path:
                 self.gone[change.old_path] = None if change.chance else change.path
                 self.old_paths[change.path] = change.old_path
-                if self.analysis.relevance.is_doc(change.path):
+                if self.analysis.relevance.is_doc(change.path) or change.path in self.analysis.read_through:
                     self.moved_docs[change.path] = change.old_path
                     if change.chance:
                         self.chance_docs.add(change.path)
@@ -1183,12 +1243,49 @@ class _Classifier:
             paths = git_history.tree_files(repo_root, base)
             if paths is None:
                 return None
-        docs = sorted(path for path in paths if self.analysis.relevance.is_doc(path))
+        relevance, read = self.analysis.relevance, self.analysis.read_through
+        docs = {path for path in paths if relevance.is_doc(path) or path in read}
+        # A file read under its new name was read under its old one, whatever led to it.
+        docs.update(
+            {old for new, old in self.moved_docs.items() if new in read and new not in self.chance_docs} & set(paths)
+        )
+        gone = sorted(path for path in set(paths) & set(self.gone) - docs if may_be_read(path))
+        if gone:
+            if (before := self._read_at_base(gone)) is None:
+                return None
+            docs.update(before)
+        docs = sorted(docs)
         contents = git_history.blob_contents(repo_root, base, docs)
         if len(contents) != len(docs):
             return None
         bodies = [data.decode("utf-8", "replace") for data in contents.values()]
         return {text for text in texts if any(text in body for body in bodies)}
+
+    def _read_at_base(self, paths: Sequence[str]) -> set[str] | None:
+        """Those of ``paths`` a doc was read from at the base: a symlink of a doc or of the Claude rules led
+        to it, or an agent file imported it. None when git cannot say.
+        """
+        from stack_intel.agent_imports import import_files, imported_paths
+
+        repo_root, base, relevance = self.analysis.repo_root, self.analysis.scope.base or "", self.analysis.relevance
+        code, listing = git_history.git_bytes(repo_root, "ls-tree", "-r", "-z", base)
+        if code != 0:
+            return None
+        entries = [entry.partition("\t") for entry in listing.decode("utf-8", "surrogateescape").split("\0") if entry]
+        symlinks = {path for mode, _, path in entries if mode.startswith("120000")}
+        importers = import_files([path for _, _, path in entries])
+        readers = sorted(symlinks.union(importers))
+        contents = git_history.blob_contents(repo_root, base, readers)
+        if len(contents) != len(readers):
+            return None
+        text = {path: data.decode("utf-8", "replace") for path, data in contents.items()}
+        imported = {path for rel in importers for path in imported_paths(rel, text[rel])}
+        targets = imported.union(
+            posixpath.normpath(posixpath.join(posixpath.dirname(link), text[link]))
+            for link in symlinks
+            if link in imported or relevance.is_doc(link) or f"{link}/".startswith(".claude/rules/")
+        )
+        return {path for path in paths if any(path == t or path.startswith(f"{t}/") for t in targets)}
 
     def _removal(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
         from stack_intel.doc_rules import qualifiers_match

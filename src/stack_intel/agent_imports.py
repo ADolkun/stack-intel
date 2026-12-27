@@ -95,6 +95,11 @@ def _imports(rel: str, text: str) -> list[_Import]:
     return found
 
 
+def imported_paths(rel: str, text: str) -> list[str]:
+    """Every repository path an import in ``text`` (the file ``rel``) may name, from its folder or the root."""
+    return [path for item in _imports(rel, text) for path in item.candidates]
+
+
 def claude_imports(rel: str, text: str) -> list[str]:
     """The repository paths the imports in ``text`` (the file ``rel``) name, read as Claude Code reads them:
     relative to the importing file.
