@@ -140,7 +140,7 @@ PY_BLOCKS = (
         'except KeyError as error:\n    raise errors.ConflictError(\n        "{single} has a gap"\n    ) from error'
     ),
     "grouped = {{\n    item.{f1}: item.{f2}\n    for item in {items}\n    if item.{f1}\n}}",
-    "if (\n    settings.{setting}\n    and {record}.{f1} not in grouped_keys\n):\n    grouped_keys.add({record}.{f2})",
+    "if (\n    settings.{setting}\n    and {record}.{f1} not in {v}\n):\n    {v}.append({record}.{f2})",
     'weights = {{\n    "{f1}": 3,\n    "{f2}": 2,\n}}',
     'if len({v}) > {const}:\n    {v} = {v}[: {const}]\n    metrics.increment(\n        "{single}.truncated",\n    )',
     'label = text.slugify(\n    f"{single}-{{{record}.id}}"\n)',
@@ -188,7 +188,9 @@ def docstring(rng: random.Random, summary: str, arguments: Sequence[str], margin
         lines.append("        It is read once, and never written back to the session.")
     lines += ["", "Returns:", "    What the screen shows, in the order it shows it.", "", "Raises:"]
     lines += ["    ConflictError: When two writers changed the same row.", "", "Notes:"]
-    lines += [*(f"    {line}" for line in rng.sample(PROSE, 5)), '"""']
+    lines += [f"    {line}" for line in rng.sample(PROSE, len(PROSE))]
+    lines += ["", "Example:", "    The list screen asks for one page and shows it as it comes."]
+    lines += ["    The export asks again until a page comes back short.", '"""']
     return [margin + line if line else "" for line in lines]
 
 
@@ -220,7 +222,7 @@ class PySource:
         }
 
     def statements(self, count: int) -> list[str]:
-        out = ["results: list[Any] = []", "grouped_keys: set[str] = set()"]
+        out = ["results: list[Any] = []"]
         for _ in range(count):
             values = self.values()
             out += ["", f"# {self.rng.choice(COMMENTS).format(**values)}"]
@@ -228,7 +230,7 @@ class PySource:
         out.append("")
         if self.rng.random() < 0.02:
             out.extend(["from app.core import tracing", f'tracing.span("{self.domain.singular}", results)'])
-        out.append('return {"items": results, "count": len(results), "keys": sorted(grouped_keys)}')
+        out.append("return results")
         return out
 
     def name(self) -> str:
@@ -251,7 +253,7 @@ class PySource:
             f"    {plural}: list[{entity}],",
             "    *,",
             "    limit: int = 50,",
-            ") -> dict[str, Any]:",
+            ") -> list[Any]:",
             *docstring(self.rng, summary, [single, plural, "limit"], "    "),
             indent("\n".join(self.statements(1 if self.rng.random() < 0.7 else 2)), "    "),
         ]
@@ -282,7 +284,6 @@ class PySource:
                 "        limit: int = 50,",
                 "    ) -> Any:",
                 *docstring(self.rng, f"{method.replace('_', ' ').capitalize()}.", [single, plural, "limit"], " " * 8),
-                "        self.seen.append(str(limit))",
             ]
             self.body.append(indent("\n".join(self.statements(1)), "        "))
 
@@ -1131,7 +1132,7 @@ class Docs:
             f"grep -rn {rng.choice(domain.constants)} {directory} {rng.choice(domain.files)}",
             f"curl -s http://localhost:8000{rng.choice(domain.routes).path}",
         ]
-        chosen = rng.sample(lines, rng.randint(2, 4))
+        chosen = rng.sample(lines, rng.randint(3, 5))
         return ["```bash", *chosen, "```"]
 
     def block(self, rng: random.Random, domain: Domain) -> list[str]:
