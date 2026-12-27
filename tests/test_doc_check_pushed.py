@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, doc_check, doc_compare, pushed_copy, ts_bridge
+from stack_intel import cli, doc_check, doc_compare, doc_report, pushed_copy, ts_bridge
 
 CONFIG = '[docs]\nscope = ["docs/**/*.md"]\n'
 
@@ -651,3 +651,17 @@ def test_remote_branches_git_cannot_compare_with_are_not_called_absent(
     assert out.startswith("docs/taxes.md:3: stale path: app/tax_rules.py")
     said = "git rev-list failed, so what the remote branches hold of HEAD is unknown"
     assert f"doc-check: every finding counts: {said}\n" in err
+
+
+@pytest.mark.parametrize("how", ["no remote", "unknown revision", "a break since the last push"])
+def test_a_finding_that_fails_no_check_fails_no_comparison(
+    repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    monkeypatch.setattr(doc_report.Finding, "fails", property(lambda _: False), raising=False)
+    if how == "a break since the last push":
+        _push(repo, tmp_path / "origin.git")
+    _git(repo, "mv", "app/billing_rules.py", "app/billing_limits.py")
+    _commit(repo)
+    args = ("--base", "no-such-rev") if how == "unknown revision" else ("--pushed",)
+    code, out = _check(repo, capsys, *args)
+    assert code == 0, out

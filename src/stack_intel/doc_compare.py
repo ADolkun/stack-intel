@@ -13,7 +13,8 @@ merged side. The repository pushed from knows its remotes, and the copy the chec
 
 Of the others, a name (``doc_impact.NAME_KINDS``) fails only where ``doc-impact --base`` fails for it
 (`doc_impact.Impact.fails`), and an ``applyTo`` glob that matches
-no file does not fail. Everything else fails. Where the base cannot be read, every finding fails, with the reason.
+no file does not fail. Everything else fails. Where the base cannot be read, every finding counts, with the reason.
+A finding whose own ``fails`` is false never fails.
 """
 
 from __future__ import annotations
@@ -115,8 +116,15 @@ def _against_held(findings: Sequence[Finding], runtime: AnalysisRuntime, source:
     return _compare(findings, runtime, source, commits)
 
 
+def _never_fails(found: Finding) -> bool:
+    """A finding may say that it fails no check, and then no comparison makes it fail one."""
+    return not getattr(found, "fails", True)
+
+
 def _every(findings: Sequence[Finding], why: Exception | str) -> Compared:
-    return Compared(None, tuple(findings), notes=(f"every finding counts: {why}",))
+    passing = tuple(filter(_never_fails, findings))
+    failing = tuple(f for f in findings if f not in passing)
+    return Compared(None, failing, passing, notes=(f"every finding counts: {why}",))
 
 
 def _compare(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path, commits: Sequence[str]) -> Compared:
@@ -126,6 +134,8 @@ def _compare(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path
     broken, notes = _broken_names(runtime, [base.commit for base in bases], new)
 
     def passes(found: Finding) -> bool:
+        if _never_fails(found):
+            return True
         if found.kind in doc_impact.NAME_KINDS:
             return (found.file, found.line, found.kind, found.text) not in broken
         return agent_files.is_unmatched_apply_to(found)
