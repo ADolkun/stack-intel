@@ -42,7 +42,7 @@ agent files findings 0
 agent files references 12
 command not_checked 5
 command ok 12
-doc_count 60
+doc_count 59
 file_claim not_checked 4
 home_outside 1
 link anchor_missing 18
