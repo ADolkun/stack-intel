@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+import textwrap
 import tomllib
 from typing import Any
 
 from accept_case import Env, case, clone_of, init, initialized
 from accept_fixtures import text
-from accept_lib import Broken, Repo, git
+from accept_lib import Broken, Repo, git, run
 
 ROUTING = "## Which tool answers what"
 OWN_HEADING = "Code navigation"
@@ -163,9 +164,37 @@ def inner_fetch(env: Env) -> str | None:
     return f"says: {offers[0]}" if offers else None
 
 
-@case("I8", "In the bigger app, the helper that is not exported gets no client entry", "the config lists it")
+def pasted_entries(said: str) -> str:
+    """The entries with an empty ``base_path`` that ``init`` prints to paste, as they stand but for the indentation."""
+    printed = re.findall(r"^ *\[\[frontend\.clients\]\]\n(?: *[a-z_]+ = .*\n)+", said, re.MULTILINE)
+    return "".join(f"\n{textwrap.dedent(entry)}" for entry in printed if 'base_path = ""' in entry)
+
+
+@case(
+    "I8",
+    "In the bigger app, the helper that is not exported gets no client entry",
+    "the config lists it, or init hands over an entry that makes its calls match",
+)
 def large_helper(env: Env) -> str | None:
-    return has_client(proven(env)[0], "readHive")
+    repo = clone_of(env, "app", PROVEN | {"web/app/FrameGrid.tsx": GRID, "AGENTS.md": OWN_ROUTING})
+    said = init(repo)
+    missing = has_client(repo, "readHive")
+    entries = pasted_entries(said)
+    if missing is None or not entries:
+        return missing
+    path = ".stack-intel/config.toml"
+    repo.write({path: repo.read(path) + entries})
+    # Exit 2: the call inside `saveSheet` cannot be read, which is I9.
+    done = run([str(repo.side.command), "dump", "routes", "--json"], repo.root, repo.side.env(None))
+    if done.code not in (0, 1, 2):
+        raise Broken(f"dump routes exited {done.code}: {done.err[-600:]}")
+    routes = done.json()
+    matched = {(m["frontend"]["file"], m["frontend"]["line"]) for m in routes["matches"] if m["confidence"] == "exact"}
+    calls = [c for c in routes["frontend_calls"] if c["client"] == "readHive"]
+    lost = [c for c in calls if (c["file"], c["line"]) not in matched]
+    if not calls or lost:
+        return f"the pasted entry leaves {len(lost)} of {len(calls)} readHive calls without a route"
+    return None
 
 
 @case("I9", "A helper handed `{endpoint: ...}` is left for a person to configure", "init writes an options client")
@@ -227,15 +256,17 @@ def ignored_script(env: Env) -> str | None:
 @case(
     "I15",
     "Running init again keeps the previous release's routing block (never seen reproduced)",
-    "the block matches a fresh init of the new release",
+    "the block matches the one the new release writes from the same config",
 )
 def refreshed(env: Env) -> str | None:
     repo = clone_of(env, "small-unset", {})
     init(Repo(env.older(), repo.root))
     repo.commit("init under the older release")
     repo.replace(".stack-intel/config.toml", "[docs]", '[symbols]\nprimary_prefixes = ["server/"]\n\n[docs]')
+    # A later run leaves the config alone, so the block to compare with is the one that config gives.
+    fresh = clone_of(env, "small-unset", {".stack-intel/config.toml": repo.read(".stack-intel/config.toml")})
     said = init(repo)
-    fresh, _ = small(env)
+    init(fresh)
     block = re.compile(rf"{ROUTING}\n.*?(?=\n## |\Z)", re.DOTALL)
     have = block.search(repo.read("AGENTS.md"))
     want = block.search(fresh.read("AGENTS.md"))

@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -599,8 +600,16 @@ def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Pa
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
     reason, _ = left_out_clients(repo)
     assert reason == (
-        "api = axios.create(…): without its base_path /api, 1 of its calls match a route, against 0 with it; "
-        "a proxy that strips the base is not something a client expresses"
+        "api = axios.create(…): without its base_path /api, 1 of its calls match a route, against 0 with it, "
+        "which is right only where a proxy removes /api"
+    )
+    (offer,) = clients(repo).blocks
+    assert offer.block == (
+        "[[frontend.clients]]",
+        'kind = "instance"',
+        'module = "web/src/api.ts"',
+        'export = "api"',
+        'base_path = ""',
     )
 
 
@@ -4003,7 +4012,7 @@ def test_init_writes_the_frontend_and_its_client_beside_a_proven_backend(
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
     labels = [row.label for row in repo_shape.detect(repo, list_repo_files(repo))]
-    assert labels == ["docs", "backend", "route prefixes", "frontend", "clients"]
+    assert labels == ["docs", "backend", "route prefixes", "frontend", "clients", "registries"]
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     written = load_config(repo)
     assert written.frontend == FrontendConfig(
@@ -5156,12 +5165,16 @@ def test_beside_a_refusal_the_inner_fetch_is_not_asked_for_and_a_stripped_path_i
         committed_repo(with_toolchain / "repo", {**backend_files(main), **frontend_files(**{"src/api.ts": api})})
     )
     assert not [line for line in row.lines if "add it too" in line], row.lines
-    note = (
-        "request, json: adds /api, but calls match routes without it: where a proxy strips /api, write each such "
-        'entry with base_path = ""'
+    (block,) = row.blocks
+    if offered:
+        assert block.text == "Add request and json, which init proved:"
+        return
+    assert block.text == (
+        "request and json: without /api, 3 of 4 calls match a route, against 0 with it. init writes nothing, since "
+        "only a proxy that removes /api before the backend makes that right: where one does, add this to "
+        ".stack-intel/config.toml:"
     )
-    assert (note in row.lines) is not offered
-    assert [block.text for block in row.blocks] == (["Add request and json, which init proved:"] if offered else [])
+    assert block.block.count('base_path = ""') == 2
 
 
 _SERVED = _API_BACKEND + '\n\n@app.get("/health")\ndef health():\n    return {}\n'
@@ -5546,3 +5559,76 @@ def test_a_server_address_is_put_only_before_what_adds_nothing(
     assert ("request" in _proposed(row)) is proposed, (row.finding, row.lines)
     if not proposed:
         assert any("puts a server address before the URL it gives " in line for line in row.lines), row.lines
+
+
+_JARS = (
+    "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+    '@app.get("/orders")\ndef orders():\n    return []\n\n\n'
+    '@app.get("/jars")\ndef jars():\n    return []\n\n\n'
+    '@app.get("/v1/bees")\ndef bees():\n    return []\n'
+)
+_PROXIED = (
+    "export function request(path: string) {\n  return fetch(`/proxy${path}`);\n}\n"
+    'export const list = () => request("/orders");\n'
+    'export const jars = () => request("/jars");\n'
+)
+BESIDE_A_STRIPPED_PATH = {
+    "another base": (
+        'export function v1(path: string) {\n  return fetch(`/v1${path}`);\n}\nexport const b = () => v1("/bees");\n',
+        {"request": "", "v1": "/v1"},
+    ),
+    "a plain fetch": ('export const b = () => fetch("/v1/bees");\n', {"request": "", "fetch": None}),
+}
+
+
+@pytest.mark.parametrize(("other", "offered"), BESIDE_A_STRIPPED_PATH.values(), ids=BESIDE_A_STRIPPED_PATH)
+def test_the_offered_list_keeps_the_clients_beside_a_stripped_path(
+    with_toolchain: Path, other: str, offered: dict[str, str | None]
+) -> None:
+    repo = _request_repo(with_toolchain / "repo", _PROXIED, other, _JARS)
+    row = clients(repo)
+    assert isinstance(row.finding, LeftOut), row.finding
+    (block,) = row.blocks
+    entries = tomllib.loads("\n".join(block.block))["frontend"]["clients"]
+    assert {entry.get("export", entry.get("name")): entry.get("base_path") for entry in entries} == offered
+
+
+def test_no_list_is_offered_where_a_call_would_lose_its_route(with_toolchain: Path) -> None:
+    api = _PROXIED.replace("`/proxy${path}`", 'path.startsWith("/proxy") ? path : `/proxy${path}`')
+    row = clients(
+        _request_repo(with_toolchain / "repo", api, 'export const p = () => request("/proxy/jars");\n', _JARS)
+    )
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert not row.blocks
+    assert [line for line in row.lines if "init would still write no client" in line], row.lines
+
+
+def _get(path: str) -> str:
+    name = path.strip("/").replace("/", "_")
+    return f'\n\n@app.get("{path}")\ndef {name}():\n    return {{}}\n'
+
+
+def test_the_offered_list_says_which_client_it_leaves_out(with_toolchain: Path) -> None:
+    api = _service("request", 'process.env.API_URL ?? ""', "/orders").replace("${path}", "/proxy${path}") + _service(
+        "v2", "process.env.V2_URL", "/v1/bees"
+    ).replace("${path}", "/v2${path}")
+    row = clients(_request_repo(with_toolchain / "repo", api, "", _JARS.replace('"/v1/bees"', '"/v2/v1/bees"')))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert row.blocks
+    assert [line for line in row.lines if line.startswith("v2 left out")], row.lines
+
+
+def test_two_paths_that_only_speak_against_each_other_in_turn_end(with_toolchain: Path) -> None:
+    api = (
+        _service("ra", "process.env.API_URL", "/orders").replace("${path}", "/proxy${path}")
+        + _service("rb", 'process.env.API_URL ?? "http://localhost:8000"', "/jars").replace("${path}", "/gate${path}")
+        + _service("rc", '""', "/health").replace("${path}", "/proxy${path}")
+    )
+    row = clients(_request_repo(with_toolchain / "repo", api, "", _JARS + _get("/proxy/health")))
+    assert isinstance(row.finding, LeftOut), row.finding
+
+
+def test_beside_a_refusal_a_call_to_nothing_does_not_withhold_the_entry(with_toolchain: Path) -> None:
+    calls = 'export const n = () => request("/nowhere");\n' + _UNEXPRESSED.replace("request(", "fetch(")
+    row = refused_clients(_request_repo(with_toolchain / "repo", _PROXIED, calls, _JARS))
+    assert [block for block in row.blocks if 'base_path = ""' in block.block], row.blocks
