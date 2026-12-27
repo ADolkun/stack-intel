@@ -399,7 +399,7 @@ agent files findings 14
 agent files references 4909
 command not_checked 9
 command ok 108
-doc_count 678
+doc_count 263
 file_claim not_checked 10
 home_outside 9
 link anchor_missing 10

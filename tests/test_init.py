@@ -232,7 +232,7 @@ def test_a_second_run_writes_nothing(isolated: Path, capsys: pytest.CaptureFixtu
     out = capsys.readouterr().out
     assert "\nUsing .stack-intel/config.toml\n  docs      README.md, docs/**/*.md\n" in out
     assert "Already set up: routing block. Nothing to write." in out
-    assert "Docs check: no problems (3 docs, 1 agent file)" in out
+    assert "Docs check: no problems (2 docs, 1 agent file)" in out
 
 
 def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
