@@ -1216,6 +1216,7 @@ def test_route_in_fence_line(tmp_path: Path) -> None:
         ("Public (GET /) Need no login.", [("GET /", "GET", "missing")]),
         ("GET /: Returns the page.", [("GET /", "GET", "missing")]),
         ("Send GET / HTTP/1.1 to it.", [("GET /", "GET", "missing")]),
+        ('Then "GET /" returns it.', [("GET /", "GET", "missing")]),
         ("### GET / Home page", [("GET /", "GET", "missing")]),
         ("- GET / API index", [("GET /", "GET", "missing")]),
         ("`GET / POST`", [("GET /", "GET", "missing")]),
@@ -5227,6 +5228,18 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
         ("`POST /api/members` was proposed but never implemented.", 1),
         ("`POST /api/members` is not yet implemented.", 1),
         ("`POST /api/members` returns 501 Not Implemented.", 0),
+        ("`POST /api/members` (not yet implemented).", 1),
+        ("We floated `POST /api/members` for bulk adds, and nobody ever built it.", 1),
+        ("It would go through `POST /api/members`; there is no such endpoint yet.", 1),
+        ("`POST /api/members` feeds the report, and nobody ever built it a page.", 0),
+        ("`POST /api/members` has not yet been built.", 1),
+        ("The `POST /api/members` endpoint isn't implemented yet.", 1),
+        ("`POST /api/members` returns 409 and the member is not added.", 0),
+        ("`POST /api/members` sends email invites, which are not implemented.", 0),
+        ("Rate limiting on `POST /api/members` is not yet implemented.", 0),
+        ("`POST /api/members` answers 404 (no such route) for unknown tenants.", 0),
+        ("`POST /api/members` is not added to the sidebar.", 0),
+        ("No such route exists for `POST /api/members` or `/api/other`.", 0),
         ("If `POST /api/members` is not implemented, the client skips it.", 0),
         ("`GET /api/a` is live, but there is no such route as `POST /api/members`.", 0),
         ("`POST /api/members` was never documented.", 0),
@@ -5234,7 +5247,7 @@ def test_an_install_curl_does_not_hide_the_route_checks_that_follow(tmp_path: Pa
 )
 def test_a_route_the_sentence_says_is_gone_is_not_a_finding(tmp_path: Path, markdown: str, gone: int) -> None:
     found = [r for r in build(tmp_path, {"docs/a.md": f"{markdown}\n"}).references() if r.kind == "route"]
-    assert {r.status for r in found} <= {"missing", "method_differs", "not_checked"}, found
+    assert {r.status for r in found} <= {"missing", "method_differs", "not_checked", "skipped"}, found
     assert sum(r.detail == "the sentence says the route is gone" for r in found) == gone, found
 
 
@@ -5823,8 +5836,9 @@ def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, 
 @pytest.mark.parametrize(
     ("markdown", "status"),
     [
-        ("`POST`/`PATCH /appointments/{id}/checkout` take a body.", "ok"),
-        ("`PATCH`/`POST /appointments/{id}/checkout` take a body.", "ok"),
+        ("`POST`/`PATCH /appointments/{id}/checkout` take a body.", "not_checked"),
+        ("`PATCH`/`POST /appointments/{id}/checkout` take a body.", "not_checked"),
+        ("`POST`/`POST /appointments/{id}/checkout` take a body.", "ok"),
         ("`PATCH`/`PUT /appointments/{id}/checkout` take a body.", "method_differs"),
         ("`POST` and `PATCH /appointments/{id}/checkout` differ.", "method_differs"),
     ],

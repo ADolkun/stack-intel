@@ -431,7 +431,7 @@ def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention
         word = match.group(1)
         # `GET / POST` and `WS / SS` in prose are two names either side of a slash, not the root route.
         # So is the method glued into a name (`BOLT&WS / 0.04`).
-        glued = match.start() > 0 and text[match.start() - 1] not in " \t(["
+        glued = match.start() > 0 and text[match.start() - 1] in "&+"
         if not code and match.group(2) == "/" and (glued or _between_names(word, text, match.end())):
             continue
         gated = word not in ROUTE_METHODS and not word.isupper()
