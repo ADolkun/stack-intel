@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Fixed
+
+- A Stop hook whose analysis could not finish, such as when git could not list the repository, no longer counts those changes as checked: the next Stop checks them again ([#639](https://github.com/ADolkun/stack-intel/issues/639)).
+
 ## 0.3.0rc12 - 2026-12-26
 
 0.3.0rc12 follows 0.3.0rc11. Upgrade: rc11 can take all of a machine's memory on ordinary Python, where a module's aliases loop ([#469](https://github.com/ADolkun/stack-intel/issues/469)). New is a check of frontend calls: `route-check` fails a change that leaves one with no backend route, and the Stop hook says so in a Claude Code session. `doc-check`, `doc-impact` and the route scan get many fixes to what they report. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved.

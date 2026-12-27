@@ -1153,6 +1153,9 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         head = doc_impact.RuntimeHead(session.root, None)
         report = _analyze(session.root, config, start, changes, head) if changes else None
         docs, records = _docs_block(config, session, start, report)
+        # A part of the analysis that failed found nothing: the next Stop of these changes looks again.
+        failed = _failed(report)
+        finished = [] if failed else [("stop_digest", digest)]
         found = hook_calls.Found()
         if compared:
             unfinished = hook_calls.Found(unchecked="the comparison did not finish")
@@ -1162,14 +1165,14 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
             cuts = session.events("stop_cut").count(digest)
             said_cut = _joined(docs, calls)
             last = cuts >= STOP_CUTS - 1 or (cuts > 0 and reading is None)
-            done_at_cut = "stop_digest" if last else "stop_cut"
+            done_at_cut = "stop_digest" if last and not failed else "stop_cut"
             _keep_if_cut(session, said_cut, [(done_at_cut, digest), *records, *unsaid])
             if reading is not None and reading.wait() == 0 and cuts > 0:
-                _keep_if_cut(session, said_cut, [("stop_digest", digest), *records, *unsaid])
+                _keep_if_cut(session, said_cut, [*finished, *records, *unsaid])
             with _scratch(session):
                 found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)
-    for kind, value in [("stop_digest", digest), *records, *said]:
+    for kind, value in [*finished, *records, *said]:
         session.defer(kind, value)
     reason = _joined(docs, calls)
     return None if reason is None else {"decision": "block", "reason": reason}
@@ -1199,6 +1202,10 @@ def _joined(*parts: str | None) -> str | None:
     return "\n\n".join(part for part in parts if part is not None) or None
 
 
+def _failed(report: ImpactReport | None) -> bool:
+    return report is not None and any(note.get("kind") == "analysis_unavailable" for note in report.limitations)
+
+
 def _docs_block(
     config: Config, session: Session, start: Start, report: ImpactReport | None
 ) -> tuple[str | None, list[tuple[str, object]]]:
@@ -1208,8 +1215,7 @@ def _docs_block(
     before = cast("dict[str, list[int]]", blocked[-1]) if blocked and isinstance(blocked[-1], dict) else {}
     new, told = _untold(broken, before)
     # A part of the analysis that failed finds nothing, so what was told there stays told.
-    failed = report is not None and any(note.get("kind") == "analysis_unavailable" for note in report.limitations)
-    record = before | told if failed else told
+    record = before | told if _failed(report) else told
     if not new:
         return None, [("blocked", record)]
     command = _doc_impact(config, start.head or "HEAD")

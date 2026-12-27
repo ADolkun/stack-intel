@@ -462,6 +462,22 @@ def test_a_failed_analysis_keeps_what_was_told(repo: Path, monkeypatch: pytest.M
     assert stop(repo) is None
 
 
+def test_a_stop_whose_repository_listing_failed_checks_again(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel import repo_files
+
+    def fail(*_: object) -> bytes:
+        raise repo_files.RepoFilesError(("git", "ls-files"), "index file corrupt", 128)
+
+    start(repo)
+    _remove_render_page(repo)
+    with monkeypatch.context() as patched:
+        patched.setattr(repo_files, "_run_git", fail)
+        assert stop(repo) is None
+    again = stop(repo)
+    assert again is not None
+    assert "render_page" in again["reason"]
+
+
 def test_a_finding_fixed_and_then_broken_again_is_told_again(repo: Path) -> None:
     start(repo)
     _remove_render_page(repo)
