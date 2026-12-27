@@ -48,7 +48,9 @@ def named(root: Path, files: dict[str, str], path: str, **kw: Unpack[SiteOptions
         "new URL('api/auth/login', origin)",  # no leading "/"
         "api.get('auth/login')",  # relative to an axios baseURL
         "location.href = `${API}/auth/login`",  # a base held by a hole
-        "location.href = `${AUTH}/login`",  # a hole holding more than the base
+        "const AUTH = `${API}/auth`;\nlocation.href = `${AUTH}/login`",  # a constant that holds more than the base
+        'const AUTH = config.PREFIX + "/auth";\nlocation.href = `${AUTH}/login`',
+        "location.href = `${window.location.origin}${API}/auth/login`",
         "a.href = 'https://app.example.test/api/auth/login'",
         "a.href = '/api/auth/login/'",
         "a.href = '/api/auth/login#top'",
@@ -409,3 +411,46 @@ def test_a_regex_anchor_opens_a_path(tmp_path: Path) -> None:
 )
 def test_outside_the_roots_holes_and_prefixes_count_too(tmp_path: Path, text: str, path: str) -> None:
     assert named(tmp_path, {"mobile/api.ts": text}, path)
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ("fetch(`/onboarding/admin/users/${id}/status`)", "/api/onboarding/status"),
+        ("fetch(`/onboarding/admin/users/${id}/status`)", "/device/v1/status"),
+        ("fetch(`/vehicles/${id}/status`)", "/api/vehicles/status"),
+        ("location.href = `${AUTH}/login`", "/api/auth/login"),  # one unknown segment is not "api/auth"
+        ('const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)', "/api/admin/reports/export"),
+        ('const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)', "/api/usage/export"),
+    ],
+)
+def test_a_gap_is_one_segment_of_a_path(tmp_path: Path, text: str, path: str) -> None:
+    assert named(tmp_path, {"web/a.ts": text + "\n"}, path) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ("fetch(`/vehicles/${id}/status`)", "/api/vehicles/{vehicle_id}/status"),
+        ("fetch(`/api/${kind}/status`)", "/api/vehicles/status"),
+        ('const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)', "/api/analytics/export"),
+        ("fetch(`${anything}/export`)", "/usage/export"),
+    ],
+)
+def test_a_gap_still_holds_one_segment_or_a_constant(tmp_path: Path, text: str, path: str) -> None:
+    assert named(tmp_path, {"web/a.ts": text + "\n"}, path)
+
+
+@pytest.mark.parametrize(
+    ("importing", "found"),
+    [('import { AUTH } from "./constants";\n', True), ("const unrelated = 1;\n", False)],
+    ids=["imported", "not-imported"],
+)
+def test_a_constant_of_another_file_is_read_where_it_is_imported(
+    tmp_path: Path, importing: str, *, found: bool
+) -> None:
+    files = {
+        "web/constants.ts": 'export const AUTH = "/api/auth";\n',
+        "web/a.ts": f"{importing}location.href = `${{AUTH}}/login`;\n",
+    }
+    assert bool(named(tmp_path, files, "/api/auth/login")) is found

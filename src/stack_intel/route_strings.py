@@ -35,6 +35,7 @@ from stack_intel.code_paths import is_test_path
 from stack_intel.code_words import LOCKFILE_NAMES
 from stack_intel.config import Config
 from stack_intel.file_reads import read_regular_file
+from stack_intel.route_gaps import Constants, can_start, constants_in, head_before, imports
 from stack_intel.route_paths import PARAM_RE
 
 STAGE = "route strings"
@@ -150,6 +151,7 @@ class _Needle:
     route_path: str
     kind: SiteKind
     regex: re.Pattern[str]
+    lead: tuple[str, ...] = ()  # the route's segments before the text the needle matches
 
 
 @dataclass
@@ -159,10 +161,12 @@ class _Needles:
     by_start: dict[str, dict[str, list[_Needle]]] = field(default_factory=dict)
     _scanners: tuple[re.Pattern[str], re.Pattern[str] | None] | None = None
 
-    def add(self, start: str, route_path: str, kind: SiteKind, body: str, first: str, end: str) -> None:
+    def add(
+        self, start: str, route_path: str, kind: SiteKind, body: str, first: str, end: str, lead: Sequence[str] = ()
+    ) -> None:
         self._scanners = None
         bucket = self.by_start.setdefault(start, {}).setdefault(first, [])
-        bucket.append(_Needle(route_path, kind, re.compile(body + end)))
+        bucket.append(_Needle(route_path, kind, re.compile(body + end), tuple(lead)))
 
     def scanners(self) -> tuple[re.Pattern[str], re.Pattern[str] | None]:
         """Where a needle may start: a "/" followed by a first segment some
@@ -247,7 +251,7 @@ def _inner_needles(paths: Iterable[str], base_paths: Sequence[str]) -> _Needles:
         for i in range(len(full)):
             tail = full[i:]
             if "{" not in tail[0]:
-                needles.add(_BRACE, path, "path", _body(tail), _first(tail), _PATH_END)
+                needles.add(_BRACE, path, "path", _body(tail), _first(tail), _PATH_END, full[:i])
         for segs in forms:
             prefix = _prefix_segments("/" + "/".join(segs))
             if not prefix or not _past_base("/" + "/".join(prefix) + "/", base_paths):
@@ -364,6 +368,10 @@ def _closes_string(text: str, quote: int) -> bool:
 class _FileHits:
     sites: list[tuple[str, StringSite]] = field(default_factory=list)  # (route path or handler, site)
     imports: list[tuple[int, str]] = field(default_factory=list)  # (line, target) of relative imports
+    # Sites after a gap, each with the text before it and the route segments that text has to spell.
+    gapped: list[tuple[str, StringSite, str, tuple[str, ...]]] = field(default_factory=list)
+    constants: dict[str, str | None] = field(default_factory=dict)
+    imported: set[str] = field(default_factory=set)  # names a gapped site's text holds that the file imports
 
 
 def _opener(text: str, slash: int) -> str | None:
@@ -412,7 +420,13 @@ def _search_text(
         if quote_at >= 0 and _defines_route(text, quote_at):
             continue
         where = joined.original(opening) if joined else opening
-        hits.sites.extend((n.route_path, StringSite(rel, line_of(where), n.kind, base + where)) for n in found)
+        head = head_before(text, at) if start == _BRACE else None
+        for n in found:
+            site = StringSite(rel, line_of(where), n.kind, base + where)
+            if head is None:
+                hits.sites.append((n.route_path, site))
+            else:
+                hits.gapped.append((n.route_path, site, head, n.lead))
 
 
 def _sends_nothing(rel: str, text: str) -> bool:
@@ -469,6 +483,10 @@ def _bare_string_lines(source: str) -> set[int]:
     return lines
 
 
+def _names_in(heads: Iterable[str]) -> set[str]:
+    return {name for head in heads for name in re.findall(r"\{\s*([A-Za-z_$][\w$]*)\s*\}", head)}
+
+
 def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str], *, scripts: bool) -> _FileHits:
     hits = _FileHits()
 
@@ -491,10 +509,15 @@ def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str]
         for m in _URL_FOR_RE.finditer(text):
             if m.group(1) in names:
                 hits.sites.append((m.group(1), StringSite(rel, line_of(m.start()), "name")))
-    if hits.sites:
+    hits.constants = constants_in(text, python=python)
+    if hits.sites or hits.gapped:
         unsent = _sends_nothing(rel, text)
         comments = set() if unsent else _comment_lines(rel, text)
         hits.sites = [(key, replace(s, mention=unsent or s.line in comments)) for key, s in hits.sites]
+        hits.gapped = [
+            (key, replace(s, mention=unsent or s.line in comments), head, lead) for key, s, head, lead in hits.gapped
+        ]
+        hits.imported = {name for name in _names_in(head for _, _, head, _ in hits.gapped) if imports(text, name)}
     if scripts and rel.endswith(_SCRIPT_SUFFIXES):
         hits.imports.extend(
             (line_of(m.start()), m.group(1))
@@ -641,6 +664,22 @@ class Found:
     read: list[str] = field(default_factory=list)
 
 
+def _one_value_of_each(files: Iterable[Mapping[str, str | None]]) -> dict[str, str | None]:
+    """Each constant's value across the files, None where two of them give it different ones."""
+    values: dict[str, str | None] = {}
+    for constants in files:
+        for name, value in constants.items():
+            values[name] = value if values.get(name, value) == value else None
+    return values
+
+
+def _constants_of(
+    own: Mapping[str, str | None], imported: AbstractSet[str], everywhere: Mapping[str, str | None]
+) -> Constants:
+    """What a name holds in a file: as the file defines it, else, where it imports it, as the other definitions do."""
+    return lambda name: own[name] if name in own else everywhere.get(name) if name in imported else None
+
+
 def find(
     repo_root: Path,
     paths: Iterable[str],
@@ -661,6 +700,9 @@ def find(
     inner_needles = _inner_needles(paths, [b.rstrip("/") for b in base_paths if b.strip("/")])
     found = Found()
     sites: dict[str, set[StringSite]] = {}
+    gapped: list[tuple[str, StringSite, str, tuple[str, ...]]] = []
+    constants: dict[str, dict[str, str | None]] = {}  # file -> its constants
+    imported: dict[str, set[str]] = {}
     scripts_root = frontend_root.rstrip("/") + "/" if frontend_root and visible is not None else None
 
     def search(rel: str, needles: _Needles, *, full: bool) -> _FileHits | None:
@@ -679,6 +721,9 @@ def find(
         hits = _search_file(rel, text, needles, names if full else frozenset(), scripts=scripts)
         for key, site in hits.sites:
             sites.setdefault(key, set()).add(site)
+        gapped.extend(hits.gapped)
+        constants[rel] = hits.constants
+        imported[rel] = hits.imported
         return hits
 
     unscanned: dict[str, None] = {}
@@ -702,6 +747,11 @@ def find(
         search(rel, inner_needles, full=True)
     for rel in outer:
         search(rel, inner_needles, full=False)
+    everywhere = _one_value_of_each(constants.values())
+    for key, site, head, lead in gapped:
+        known = _constants_of(constants.get(site.file, {}), imported.get(site.file, set()), everywhere)
+        if can_start(head, lead, base_paths, known):
+            sites.setdefault(key, set()).add(site)
     found.sites = {key: sorted(hits, key=StringSite.sort_key) for key, hits in sites.items()}
     return found
 
