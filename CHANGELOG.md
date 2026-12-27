@@ -59,6 +59,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-check` no longer reports a file without an extension, that history never had, where its sentence has the reader create it (``Create `run/PAUSE` to pause``). No check can now fail where it passed.
 - The `fetch` of a function in one browser script is no longer dropped as the own send of a configured client that another script declares under the same name, where neither file imports or exports ([#743](https://github.com/ADolkun/stack-intel/issues/743)).
 - `init` adds no routing block beside a section that sends the agent to a tool for finding code, whatever its title ([#730](https://github.com/ADolkun/stack-intel/issues/730)).
+- **A check can now pass where it failed.** `doc-check` lists a `missing` symbol whose name no line of code holds, now or in any commit of the history, and no longer fails for it: such names are mostly another system's. The summary counts them and `--json` gives each finding `fails`. A shallow clone fails them as before, and the hooks still report one a change writes.
 
 ## 0.3.0rc12 - 2026-12-26
 

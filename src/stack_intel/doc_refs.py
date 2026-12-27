@@ -841,6 +841,7 @@ class DocIndex:
         wanted: Loaded = EVERYTHING,
         frontend_cause: tuple[str, str] | None = None,
         history_for: Callable[[Draft], bool] | None = None,
+        never_held: bool = False,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
@@ -904,6 +905,7 @@ class DocIndex:
                     index_problems=index_problems,
                     frontend_cause=frontend_cause,
                     history_for=history_for,
+                    never_held=never_held,
                 )
             finally:
                 self._report_words.clear()
@@ -1840,6 +1842,7 @@ class _Run:
         index_problems: Sequence[Problem] = (),
         frontend_cause: tuple[str, str] | None = None,
         history_for: Callable[[Draft], bool] | None = None,
+        never_held: bool = False,
     ) -> DocReport:
         scope = self.checked
         unknown = next(
@@ -1891,7 +1894,7 @@ class _Run:
                 self.modules,
                 history,
             )
-            fixes.apply(every, hints=hints, history_for=history_for)
+            fixes.apply(every, hints=hints, history_for=history_for, never_held=never_held)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:
