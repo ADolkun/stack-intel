@@ -116,14 +116,9 @@ def _against_held(findings: Sequence[Finding], runtime: AnalysisRuntime, source:
     return _compare(findings, runtime, source, commits)
 
 
-def _never_fails(found: Finding) -> bool:
-    """A finding may say that it fails no check, and then no comparison makes it fail one."""
-    return not getattr(found, "fails", True)
-
-
 def _every(findings: Sequence[Finding], why: Exception | str) -> Compared:
-    passing = tuple(filter(_never_fails, findings))
-    failing = tuple(f for f in findings if f not in passing)
+    passing = tuple(f for f in findings if not f.fails)
+    failing = tuple(f for f in findings if f.fails)
     return Compared(None, failing, passing, notes=(f"every finding counts: {why}",))
 
 
@@ -134,7 +129,7 @@ def _compare(findings: Sequence[Finding], runtime: AnalysisRuntime, source: Path
     broken, notes = _broken_names(runtime, [base.commit for base in bases], new)
 
     def passes(found: Finding) -> bool:
-        if _never_fails(found):
+        if not found.fails:
             return True
         if found.kind in doc_impact.NAME_KINDS:
             return (found.file, found.line, found.kind, found.text) not in broken

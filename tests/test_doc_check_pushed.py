@@ -221,7 +221,8 @@ def test_the_copy_reads_the_repositorys_own_remotes(repo: Path, capsys: pytest.C
     link = "[`GoneWidget`](https://github.com/acme/shop/blob/main/app/money.py)"
     _clean_commit_with_work_beside_it(repo, "docs/widgets.md", f"# Widgets\n\nSee {link}.\n")
     code, out = _check(repo, capsys, "--pushed")
-    assert code == 1
+    # No code ever held the name, so it is listed and passes.
+    assert code == 0
     assert "symbol not found: GoneWidget" in out
 
 
@@ -657,7 +658,7 @@ def test_remote_branches_git_cannot_compare_with_are_not_called_absent(
 def test_a_finding_that_fails_no_check_fails_no_comparison(
     repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    monkeypatch.setattr(doc_report.Finding, "fails", property(lambda _: False), raising=False)
+    monkeypatch.setattr(doc_report.Finding, "fails", property(lambda _: False))
     if how == "a break since the last push":
         _push(repo, tmp_path / "origin.git")
     _git(repo, "mv", "app/billing_rules.py", "app/billing_limits.py")
@@ -668,3 +669,39 @@ def test_a_finding_that_fails_no_check_fails_no_comparison(
     assert code == 0, out
     # Where no base was read it is listed: nothing is known to be new.
     assert ("never_here.py" in out) == (how != "a break since the last push"), out
+
+
+def _old_findings_and_an_unrelated_commit(repo: Path, tmp_path: Path) -> None:
+    """A stale path, which fails, and a name no code ever held, which fails nothing, both pushed."""
+    _put(repo, "docs/old.md", "# Old\n\nSee `app/never_here.py`.\n\n`mirror_partner_rows()` draws it.\n")
+    _commit(repo)
+    _push(repo, tmp_path / "origin.git")
+    _put(repo, "app/money.py", "UNIT = 2\n")
+    _commit(repo)
+
+
+def test_old_findings_fail_a_plain_check_and_not_a_push(
+    repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _old_findings_and_an_unrelated_commit(repo, tmp_path)
+    plain, out = _check(repo, capsys)
+    assert (plain, "(1 does not fail the check)" in out) == (1, True), out
+    pushed, out = _check(repo, capsys, "--pushed")
+    # With a base read, the lines about it say what does not fail; a second count would read as one that does.
+    assert (pushed, "fail the check" in out) == (0, False), out
+
+
+def test_json_says_of_each_finding_whether_this_run_fails_for_it(
+    repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _old_findings_and_an_unrelated_commit(repo, tmp_path)
+    _put(repo, "docs/new.md", "# New\n\nSee `app/money_old.py`.\n")
+    _commit(repo)
+
+    def fails(*args: str) -> dict[str, bool]:
+        cli.main(["doc-check", "--repo-root", str(repo), "--json", *args])
+        return {f["text"]: f["fails"] for f in json.loads(capsys.readouterr().out)["findings"]}
+
+    assert fails() == {"app/never_here.py": True, "mirror_partner_rows()": False, "app/money_old.py": True}
+    # The new path is on a line this push wrote.
+    assert fails("--pushed") == {"app/money_old.py": False}
