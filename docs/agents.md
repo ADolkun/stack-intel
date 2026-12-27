@@ -17,7 +17,7 @@ A row is rendered only when the repository can serve it: a docs-only repository 
 
 ## The routing block
 
-`init` puts the block at the end of the instruction files the repository has: `AGENTS.md`, and `CLAUDE.md` (or `.claude/CLAUDE.md`) unless it already loads `AGENTS.md` through an import or a symlink. It creates `AGENTS.md` only when there is neither, and `doc-sync` keeps the copies equal. A block already in one of them stays where it is. Where `AGENTS.md`, a Claude file, a rule without `paths` or a file [imports](docs-check.md#imports) from one of these lead to has its own section under the block's title, `init` adds no block and says where that section is, so a question never gets two answers. A file with a section titled for searching the code (`Code search`, `Code navigation`, `Code exploration`, `Code intelligence`) gets no block either, and while one of these files has such a section and none holds the block, `init` adds it nowhere; `stack-intel init --add agents` adds it there all the same. By hand, put two marker lines in `AGENTS.md` where the block belongs, then run `stack-intel doc-sync`:
+`init` puts the block at the end of the instruction files the repository has: `AGENTS.md`, and `CLAUDE.md` (or `.claude/CLAUDE.md`) unless it already loads `AGENTS.md` through an import or a symlink. It creates `AGENTS.md` only when there is neither, and `doc-sync` keeps the copies equal. A block already in one of them stays where it is. Where `AGENTS.md`, a Claude file, a rule without `paths` or a file [imports](docs-check.md#imports) from one of these lead to has its own section under the block's title, `init` adds no block and says where that section is, so a question never gets two answers. A file with a section titled for searching the code (`Code search`, `Code navigation`, `Code exploration`, `Code intelligence`), or with a section under any title that sends the agent to a tool for it (a paragraph that names one of stack-intel's tools, LSP, Serena, ast-grep or a code search server, and speaks of finding something), gets no block either, and while one of these files has such a section and none holds the block, `init` adds it nowhere; `stack-intel init --add agents` adds it there all the same. By hand, put two marker lines in `AGENTS.md` where the block belongs, then run `stack-intel doc-sync`:
 
 ```markdown
 <!-- stack-intel:begin agents -->
@@ -573,7 +573,7 @@ output: [failure, execution_out]
 
 Without `init`, put the same command and script in your lefthook config with a launcher from [Running it another way](install.md#running-it-another-way), or the one `[agents] launcher` names.
 
-Budgets, with the time measured warm on this repository (17 docs) and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the two lines `init` writes for the two hooks, with uv 0.13.17 (the median of five runs). Each line starts the release once (`--version`) before its command, about 0.1 s of each time:
+Budgets, with the time measured warm on this repository (17 docs and agent files) and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the two lines `init` writes for the two hooks, with uv 0.13.17 (the median of five runs). Each line starts the release once (`--version`) before its command, about 0.1 s of each time:
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |

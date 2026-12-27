@@ -76,6 +76,7 @@ from stack_intel.doc_commands import (
     written_words,
 )
 from stack_intel.doc_context import (
+    creation_cue,
     denial_cue,
     other_repository,
     relatively_imported,
@@ -413,6 +414,8 @@ class Draft:
     recorded: bool = False
     # False for a failing reference that no rename, removal or similar name was found for (``doc_fixes``).
     evidence: bool = True
+    # A missing name that no line of code holds or held (``doc_fixes``).
+    absent: bool = False
 
     def set_untracked(self, files: Iterable[str], verb: str) -> Draft:
         self.untracked = tuple(sorted(set(files)))
@@ -443,6 +446,7 @@ class Draft:
             unread=self.unread,
             in_record=self.recorded,
             evidence=self.evidence,
+            absent=self.absent,
         )
 
 
@@ -534,6 +538,34 @@ class ResolutionContext:
     untracked_symbols: tuple[SymbolRow, ...] = ()
     # What the resolvers could not do, for the report to say.
     problems: list[Problem] = field(default_factory=list)
+    # What `listed` and `members` have answered.
+    _listed: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict, init=False, repr=False)
+    _members: dict[tuple[str, bool], tuple[SymbolRow, ...]] = field(default_factory=dict, init=False, repr=False)
+
+    def listed(self, rule: str, name: str, rows: Callable[[], Iterable[SymbolRow]]) -> tuple[str, ...]:
+        """``file:line`` of ``rows()``, by file and line, each once. ``rows`` follows from ``rule``, ``name``
+        and this context alone, so it is read once for them: once per mention, the time grows with mentions
+        times definitions.
+        """
+        if (found := self._listed.get((rule, name))) is None:
+            ordered = sorted(rows(), key=lambda row: (row.file, row.line))
+            found = self._listed[rule, name] = tuple(dict.fromkeys(row.location for row in ordered))
+        return found
+
+    def members(self, name: str, *, call: bool) -> tuple[SymbolRow, ...]:
+        """The members of ``name`` a value may have (`SymbolResolver._members`), by file and line, read once."""
+        if (found := self._members.get((name, call))) is None:
+            rows = [
+                row
+                for row in self.by_name.get(name, ())
+                if row.container and row.scope in ("class", "object") and (row.kind == "method" or not call)
+            ]
+            # A definition in a dot directory may make a mention resolve and never make one fail: a second
+            # attribute of the name there does not make the application's one ambiguous.
+            rows = [row for row in rows if not in_dot_dir(row.file)] or rows
+            ordered = sorted(rows, key=lambda row: (row.file, row.line))
+            found = self._members[name, call] = tuple(ordered) if call or len(rows) == 1 else ()
+        return found
 
     def unread_link(self, doc: str, exc: Exception) -> None:
         """A diagnostic for a link of ``doc`` that the site's reading failed on, once per error."""
@@ -1293,6 +1325,14 @@ class PathResolver:
             draft.pending = ()
             draft.set("not_checked", _DENIED, checked=False)
         if (
+            draft.status in BROKEN_STATUSES
+            and span is not None
+            and creation_cue(span.sentence, span.text)
+            and self._marker_file(draft, name)
+        ):
+            draft.pending = ()
+            draft.set("not_checked", "its sentence has the reader create it", checked=False)
+        if (
             form == "span"
             and draft.status in BROKEN_STATUSES
             and span is not None
@@ -1577,6 +1617,13 @@ class PathResolver:
             for path in (*also, *self._written(draft, draft.text), *draft.tried)
             for variant in path_variants(path, self.ctx.extensions)
         )
+
+    def _marker_file(self, draft: Draft, token: str) -> bool:
+        """A file without an extension that history never had here: one a reader makes, not source."""
+        base = posixpath.basename(token)
+        if not base or posixpath.splitext(base)[1] or self.history() is None:
+            return False
+        return not self._removed_here(draft, token)
 
     def _removed_here(self, draft: Draft, token: str) -> bool:
         """History deleted the path as written, at a place it was looked for, or, for a path found
@@ -3394,7 +3441,7 @@ class SymbolResolver:
         draft.defined_in = (f"{rel}:1",)
         return draft.set("ok", f"the {kind} defined in {rel}", checked=True)
 
-    def _members(self, mention: SymbolMention) -> list[SymbolRow]:
+    def _members(self, mention: SymbolMention) -> Sequence[SymbolRow]:
         """For ``value.member`` whose head is a lower-case value (neither a
         module nor a class), the index's members of that last name: every
         method for a call (``ctx.require_admin()``), else the one attribute
@@ -3412,17 +3459,7 @@ class SymbolResolver:
             return []
         if any(row.kind in CLASS_KINDS and not in_dot_dir(row.file) for row in self.ctx.by_name.get(head, ())):
             return []
-        rows = [
-            row
-            for row in self.ctx.by_name.get(parts[-1], ())
-            if row.container and row.scope in ("class", "object") and (row.kind == "method" or not mention.call)
-        ]
-        # A definition in a dot directory may make a mention resolve and never make one fail: a second
-        # attribute of the name there does not make the application's one ambiguous.
-        rows = [row for row in rows if not in_dot_dir(row.file)] or rows
-        if not mention.call and len(rows) != 1:
-            return []
-        return sorted(rows, key=lambda row: (row.file, row.line))
+        return self.ctx.members(parts[-1], call=mention.call)
 
     def _rust_path(self, doc: str, mention: SymbolMention, line: int, context: str) -> Draft:
         """A Rust path or macro (``AppState::new``, ``crate::config::load()``, ``make!``): ``ok``
@@ -3435,18 +3472,25 @@ class SymbolResolver:
         parts = list(mention.parts)
         while len(parts) > 1 and parts[0] in RUST_PATH_ANCHORS:
             parts.pop(0)
-        definitions = [
-            row
-            for row in self.ctx.by_name.get(parts[-1], ())
-            if len(parts) == 1
-            or row.container == parts[-2]
-            or qualifiers_match(
-                row.container, row.file, parts[:-1], name=row.name, scope=row.scope, bindings=self.ctx.package_bindings
-            )
-        ]
-        if definitions:
-            ordered = sorted(definitions, key=lambda r: (r.file, r.line))
-            draft.defined_in = tuple(dict.fromkeys(row.location for row in ordered))
+
+        def definitions() -> list[SymbolRow]:
+            return [
+                row
+                for row in self.ctx.by_name.get(parts[-1], ())
+                if len(parts) == 1
+                or row.container == parts[-2]
+                or qualifiers_match(
+                    row.container,
+                    row.file,
+                    parts[:-1],
+                    name=row.name,
+                    scope=row.scope,
+                    bindings=self.ctx.package_bindings,
+                )
+            ]
+
+        if defined_in := self.ctx.listed("rust path", mention.name, definitions):
+            draft.defined_in = defined_in
             return draft.set("ok", "defined in the symbol index")
         if parts[-1] in self.words().words:
             return draft.set("ok", "used in tracked code")
@@ -3465,10 +3509,12 @@ class SymbolResolver:
         A Go definition counts whatever else the head names (a Python module ``foo`` beside a Go
         ``package foo``); the use of the last name does not when the head is a Python or TypeScript name.
         """
-        rows = [row for row in self.ctx.by_name.get(parts[-1], ()) if self._in_go_package(row, parts[:-1])]
-        if rows:
-            ordered = sorted(rows, key=lambda r: (r.file, r.line))
-            draft.defined_in = tuple(dict.fromkeys(row.location for row in ordered))
+        if defined_in := self.ctx.listed(
+            "go",
+            ".".join(parts),
+            lambda: [row for row in self.ctx.by_name.get(parts[-1], ()) if self._in_go_package(row, parts[:-1])],
+        ):
+            draft.defined_in = defined_in
             return draft.set("ok", "defined in the symbol index")
         if self._other_language_head(parts):
             return None
@@ -3511,30 +3557,31 @@ class SymbolResolver:
             return row.container == package or (row.container is None and in_package)
         return len(qualifier) == 2 and in_package and row.container == qualifier[1]
 
+    def _definitions(self, parts: Sequence[str]) -> Iterable[SymbolRow]:
+        rows = self.ctx.by_name.get(parts[-1], ())
+        if len(parts) == 1:
+            return rows
+        return [
+            row
+            for row in rows
+            if qualifiers_match(
+                row.container,
+                row.file,
+                parts[:-1],
+                name=row.name,
+                scope=row.scope,
+                bindings=self.ctx.package_bindings,
+            )
+        ]
+
     def _lookup(self, doc: str, mention: SymbolMention, line: int, context: str) -> Draft:
         if mention.rust_path:
             return self._rust_path(doc, mention, line, context)
         tier = symbol_tier(mention, self.ctx.python_classes)
         draft = Draft(doc, line, "symbol", mention.text, context, target=mention.name, checked=tier == "A")
         parts = mention.parts
-        if len(parts) == 1:
-            definitions = list(self.ctx.by_name.get(mention.name, ()))
-        else:
-            definitions = [
-                row
-                for row in self.ctx.by_name.get(parts[-1], ())
-                if qualifiers_match(
-                    row.container,
-                    row.file,
-                    parts[:-1],
-                    name=row.name,
-                    scope=row.scope,
-                    bindings=self.ctx.package_bindings,
-                )
-            ]
-        if definitions:
-            ordered = sorted(definitions, key=lambda r: (r.file, r.line))
-            draft.defined_in = tuple(dict.fromkeys(row.location for row in ordered))
+        if defined_in := self.ctx.listed("name", mention.name, lambda: self._definitions(parts)):
+            draft.defined_in = defined_in
             return draft.set("ok", "defined in the symbol index")
         if len(parts) > 1 and (module := bound_by_module(parts, self.modules())) is not None:
             return draft.set("ok", f"bound at the top level of {module}")

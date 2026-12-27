@@ -38,9 +38,9 @@ read are named before the findings and in the summary, and the JSON reads
 
 Exit codes:
 
-- 0: no findings (limitations do not count, a missing JavaScript runtime or TypeScript included), or with
-  ``--base`` or ``--pushed`` none that fails;
-- 1: findings;
+- 0: no finding that fails (limitations do not count, a missing JavaScript runtime or TypeScript included), or
+  with ``--base`` or ``--pushed`` none that fails;
+- 1: findings, other than missing symbols whose name the code never held;
 - 2: the check could not run (interpreter older than the backend's, a git
   failure, a config error, an analyzer error, nothing to check) or the
   report is incomplete (a diagnostic: a file could not be read, a doc or a
@@ -176,8 +176,11 @@ def references_text(result: doc_queries.DocCheck, *, breakdown: bool = False) ->
     return f"{text}; the others: {', '.join(parts)}" if parts else text
 
 
-def summary(result: doc_queries.DocCheck) -> str:
+def summary(result: doc_queries.DocCheck, *, compared: bool = False) -> str:
+    """``compared``: a base was read, so the lines before this one already say what does not fail."""
     findings = _count(len(result.findings), "finding")
+    if not compared and (passing := sum(not f.fails for f in result.findings)):
+        findings += f" ({passing} {'does' if passing == 1 else 'do'} not fail the check)"
     references = references_text(result)
     covered = result.agent_files
     state = "" if result.complete else "; INCOMPLETE"
@@ -189,12 +192,12 @@ def summary(result: doc_queries.DocCheck) -> str:
     if not result.docs_configured:
         files = _count(covered.files, "agent file")
         return f"{PROG}: {findings} in {files} ({references}){defaults}{state}; docs not configured"
-    agents = (
-        f"{_count(covered.files, 'agent file')} "
-        f"({_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')})"
-    )
     docs = _count(result.doc_count, "doc")
-    return f"{PROG}: {findings} in {docs} ({references}); {agents}{defaults}{state}"
+    agents = ""
+    if covered.files:
+        docs += f" and {_count(covered.files, 'agent file')}"
+        agents = f"; in agent files: {_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')}"
+    return f"{PROG}: {findings} in {docs} ({references}){agents}{defaults}{state}"
 
 
 def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]:
@@ -320,9 +323,9 @@ def evaluate(
                 if at_base:
                     found = runtime.get_doc_report(hints=False, history_for=lambda _draft: False)
                 elif files is None:
-                    found = runtime.get_doc_report()
+                    found = runtime.get_doc_report(never_held=True)
                 else:
-                    found = runtime.get_doc_report(files, hints=False)
+                    found = runtime.get_doc_report(files, hints=False, never_held=True)
                 report = found.report
             except NotConfigured as exc:
                 if exc.tables != ("docs",):
@@ -415,10 +418,11 @@ def check(
             print(line, file=out)
         for line in [*(printable(note) for note in result.notes), *notes, *said]:
             print(line, file=err)
-    print(summary(result), file=err)
+    print(summary(result, compared=compared is not None and compared.base is not None), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
-    return EXIT_FINDINGS if (result.findings if compared is None else compared.failing) else EXIT_OK
+    failing = [f for f in result.findings if f.fails] if compared is None else compared.failing
+    return EXIT_FINDINGS if failing else EXIT_OK
 
 
 def run(args: argparse.Namespace, context: Context) -> int:

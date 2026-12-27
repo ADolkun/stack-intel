@@ -249,11 +249,13 @@ def test_every_count_agrees_with_its_noun(count: int, mention: str, name: str, r
     assert f"{count} {mention} not found in this repository" in text
     assert f"{count} {name} found in the code" in text
     line = doc_check.summary(result)
-    assert f"{count} {'doc' if count == 1 else 'docs'} (" in line
-    assert f"{count} {'agent file' if count == 1 else 'agent files'} ({count} {reference}, {count} " in line
+    assert (
+        f"{count} {'doc' if count == 1 else 'docs'} and {count} {'agent file' if count == 1 else 'agent files'} ("
+        in line
+    )
     assert f"({count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked)" in line
-    assert f"({count} {reference}, {count} {'finding' if count == 1 else 'findings'})" in line
-    one = replace(result, rule_docs=[{"default": True}] * count)
+    assert f"; in agent files: {count} {reference}, {count} {'finding' if count == 1 else 'findings'}" in line
+    one = replace(result, rule_docs=[{"doc": f"docs/{n}.md", "default": True} for n in range(count)])
     assert f"; {count} {'doc' if count == 1 else 'docs'} under default rules" in doc_check.summary(one)
 
 
@@ -448,7 +450,7 @@ Wrote 10 files
   .claude/settings.json    new, with 4 agent hooks
   .pre-commit-config.yaml  stack-intel's git hooks added
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 
 Next
   1. Review and commit what init wrote:
@@ -495,7 +497,7 @@ Wrote 13 files
   .github/workflows/stack-intel.yml  new
 The git hooks are on in this clone (init ran lefthook install).
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 
 Worth a look
   Markdown outside the docs scope: notes/
@@ -551,7 +553,7 @@ Not set up
 
 Already set up: routing block, MCP server, agent hooks. Nothing to write.
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 
 Next
   Turn on the git hooks in this clone:
@@ -696,7 +698,7 @@ Wrote 10 files
   .claude/settings.json    new, with 4 agent hooks
   .pre-commit-config.yaml  stack-intel's git hooks added
 
-Docs check: 12 problems (3 docs, 2 agent files)
+Docs check: 12 problems (2 docs, 2 agent files)
   docs/guide.md:3: broken link: ./m1.md (docs/m1.md does not exist). Fix: remove the mention, or add docs/m1.md
   docs/guide.md:4: broken link: ./m2.md (docs/m2.md does not exist). Fix: remove the mention, or add docs/m2.md
   docs/guide.md:5: broken link: ./m3.md (docs/m3.md does not exist). Fix: remove the mention, or add docs/m3.md
@@ -764,7 +766,7 @@ Not set up
 
 Already set up: routing block. Nothing to write.
 
-Docs check: no problems (3 docs, 1 agent file)
+Docs check: no problems (2 docs, 1 agent file)
 
 Next
   Turn on the git hooks in this clone:
@@ -816,7 +818,7 @@ Not set up
 
 Already set up: routing block, git hooks. Nothing to write.
 
-Docs check: no problems (3 docs, 1 agent file)
+Docs check: no problems (2 docs, 1 agent file)
 """
 
 
@@ -857,7 +859,7 @@ Wrote 6 files
   .stack-intel/  config.toml, init.toml, agent-card.md, agent-card-subagent.json, generated.toml
   AGENTS.md      new, with the routing block
 
-Docs check: no problems (3 docs, 1 agent file)
+Docs check: no problems (2 docs, 1 agent file)
 
 Worth a look
   [agents] in .stack-intel/config.toml has no launcher, so the routing block and the cards run
@@ -896,7 +898,7 @@ Left as it is
 
 Already set up: routing block. Nothing to write.
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 """
 
 SKIPPED_CI = """\
@@ -913,7 +915,7 @@ Left as it is
 
 Already set up: routing block, MCP server, agent hooks. Nothing to write.
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 
 Next
   Turn on the git hooks in this clone:
@@ -1258,7 +1260,7 @@ Write these files? [Y/n] y
 Wrote 13 files.
 The git hooks are on in this clone (init ran lefthook install).
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 
 Worth a look
   Markdown outside the docs scope: notes/
@@ -1390,7 +1392,7 @@ Wrote 9 files
   .claude/settings.json    stack-intel command updated
   .pre-commit-config.yaml  stack-intel command updated
 
-Docs check: no problems (3 docs, 2 agent files)
+Docs check: no problems (2 docs, 2 agent files)
 
 Next
   1. Review and commit what init wrote:

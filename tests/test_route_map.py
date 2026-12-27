@@ -7348,6 +7348,27 @@ def test_a_clients_own_request_never_matches_every_route_under_its_prefix(
     assert [p.line for p in scan.kinds("unresolved_frontend_path")] == reported
 
 
+def test_a_function_of_another_classic_script_is_not_the_configured_client(scan_tree: Callable[..., Scan]) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/one.js", export="api", url_arg=0, init_arg=1)
+    tree = {
+        "lib/one.js": 'async function api(path) {\n  return fetch(path);\n}\napi("/a/items");\n',
+        "lib/two.js": 'async function api(path) {\n  return fetch("/kiln/" + path);\n}\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert ("frontend/lib/two.js", "/kiln/{param:path}") in [(c["file"], render(c["urls"][0])) for c in scan.calls]
+
+
+def test_each_of_two_scripts_clients_of_one_name_keeps_its_own_send_to_itself(scan_tree: Callable[..., Scan]) -> None:
+    clients = tuple(
+        ClientSpec(kind="call", module=f"frontend/lib/{name}.js", export="api", url_arg=0, init_arg=1, base_path="")
+        for name in ("one", "two")
+    )
+    script = 'async function api(path, init) {{\n  return fetch("/v1" + path, init);\n}}\napi("/{}/items");\n'
+    tree = {f"lib/{name}.js": script.format(name) for name in ("one", "two")}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients)))
+    assert [c for c in scan.calls if c["line"] == 2] == []
+
+
 # A client's own `fetch` of its URL behind a path: what stands before its function, and the function's body.
 _OWN_URL_BEHIND_A_PATH = {
     "behind-the-environment": ("", "return fetch(`${process.env.API_URL}${path}`, init);"),
@@ -18042,3 +18063,43 @@ def test_a_client_handed_on_where_it_is_not_the_export_is_reported(scan_tree: Ca
     tree = {"lib/api.js": f"function send(url) {{ return fetch(url); }}\n{api}\n", "app/use.js": "\n"}
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
     assert {p.file for p in scan.problems} == {"frontend/lib/api.js"}
+
+
+_NESTED_METHOD_OPTIONS = {
+    "in-a-request": ('{ url: "/a", request: { method: "POST" } }', "UNKNOWN"),
+    "in-a-request-held": ('{ url: "/a", request: POSTED }', "UNKNOWN"),
+    "in-another-option": ('{ url: "/a", http: { method: "DELETE" } }', "UNKNOWN"),
+    "a-request-nobody-reads": ('{ url: "/a", request: given }', "UNKNOWN"),
+    "a-request-without-one": ('{ url: "/a", request: { cache: "no-store" } }', "GET"),
+    "no-request": ('{ url: "/a", request: undefined }', "GET"),
+    "a-field-of-the-body": ('{ url: "/a", body: { method: "card" } }', "GET"),
+    "a-name": ('{ url: "/a", filename: given }', "GET"),
+    "a-spread-that-holds-one": ('{ url: "/a", ...{ request: POSTED } }', "UNKNOWN"),
+    "a-spread-on-a-condition": ('{ url: "/a", ...(given && { request: { method: "POST" } }) }', "UNKNOWN"),
+    "a-spread-without-one": ('{ url: "/a", ...{ request: { cache: "no-store" } } }', "GET"),
+    "a-spread-inside-a-field": ('{ url: "/a", toast: { ...given, title: "x" } }', "GET"),
+    "a-field-named-method": ('{ url: "/a", payment: { method: "card" } }', "GET"),
+    "an-unread-method-elsewhere": ('{ url: "/a", http: { method: given } }', "UNKNOWN"),
+}
+
+
+@pytest.mark.parametrize("method_property", [None, "method"], ids=["no-method-property", "method-property"])
+@pytest.mark.parametrize(("options", "method"), _NESTED_METHOD_OPTIONS.values(), ids=_NESTED_METHOD_OPTIONS)
+def test_a_method_inside_another_option_is_not_the_default(
+    scan_tree: Callable[..., Scan], options: str, method: str, method_property: str | None
+) -> None:
+    client = "export const download = (o: any) => fetch(o.url, o.request);\n"
+    use = (
+        'import { download } from "./api";\nconst POSTED = { method: "POST" };\n'
+        f"export const run = (given: any) => download({options});\n"
+    )
+    spec = ClientSpec(
+        kind="options",
+        module="frontend/lib/api.ts",
+        export="download",
+        options_arg=0,
+        url_property="url",
+        method_property=method_property,
+    )
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": client, "lib/use.ts": use}
+    assert [c["method"] for c in scan_tree(tree, replace(FRONTEND, clients=(spec,))).calls] == [method]
