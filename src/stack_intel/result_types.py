@@ -640,8 +640,13 @@ class RoutesWrapperJson(TypedDict):
     default_method: str
     base_path: str
     via: list[str]
+    inners: list[tuple[str, str, str | None]]  # file, export and member of each wrapper it goes through
     line: int
     endpoint_calls: int
+    where_missing: bool  # ``base_path`` is added only to a URL that lacks it
+    based_lines: list[int]  # of its requests whose URL starts with the server's address
+    server_env: str | None  # the environment variable the server's address is read from
+    server_origin: str | None  # written as its fallback; "" for the page's own, None where nothing says it
 
 
 class RoutesTemplateJson(TypedDict):
