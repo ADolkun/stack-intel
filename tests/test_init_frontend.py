@@ -4006,7 +4006,7 @@ def test_init_writes_the_frontend_and_its_client_beside_a_proven_backend(
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
     labels = [row.label for row in repo_shape.detect(repo, list_repo_files(repo))]
-    assert labels == ["docs", "backend", "route prefixes", "frontend", "clients"]
+    assert labels == ["docs", "backend", "route prefixes", "frontend", "clients", "registries"]
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     written = load_config(repo)
     assert written.frontend == FrontendConfig(

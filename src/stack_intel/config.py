@@ -792,7 +792,7 @@ def _is_identifier(word: str) -> bool:
     return word.isidentifier() and not keyword.iskeyword(word)
 
 
-def _is_registry_target(target: str) -> bool:
+def is_registry_target(target: str) -> bool:
     parts = target.split(":")
     return len(parts) <= 2 and all(_is_identifier(word) for part in parts for word in part.split("."))
 
@@ -814,7 +814,7 @@ def _parse_registry(table: _Table, seen: dict[str, tuple[str, str]]) -> Registry
         raise table.fail(f"{table.where} sets {state} of 'constructor' and 'protocol'; set exactly one")
     kind = given[0]
     target = table.text(kind)
-    if not _is_registry_target(target):
+    if not is_registry_target(target):
         raise table.fail(
             f"{kind!r} in {table.where} must be a class name (PluginSpec, Outer.Inner) or module:Qualname "
             f"(pkg.plugins:PluginSpec), not {target!r}"
