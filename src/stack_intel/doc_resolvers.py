@@ -69,13 +69,7 @@ from stack_intel.doc_commands import (
     name_words,
     written_words,
 )
-from stack_intel.doc_context import (
-    names_link_target,
-    other_repository,
-    relatively_imported,
-    removal_cue,
-    span_doubt,
-)
+from stack_intel.doc_context import other_repository, relatively_imported, removal_cue, span_doubt
 from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow
 from stack_intel.doc_rules import (
@@ -1217,12 +1211,17 @@ class PathResolver:
                         draft.set("not_checked", "a value in a JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
-                    elif draft.status in BROKEN_STATUSES and span is not None and names_link_target(name, span.link):
-                        draft.pending = ()
-                        draft.set("not_checked", _LINK_NAME, checked=False)
                     elif draft.status in BROKEN_STATUSES:
                         imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
                         self._doubt(draft, name, _IMPORTED if imported else doubt, span)
+                        if (
+                            form == "span"
+                            and draft.status in BROKEN_STATUSES
+                            and span is not None
+                            and self._names_its_link(draft, name, span.link)
+                        ):
+                            draft.pending = ()
+                            draft.set("not_checked", _LINK_NAME, checked=False)
                     out.append(draft)
             offset += len(part)
         return out
@@ -1272,6 +1271,24 @@ class PathResolver:
         ):
             draft.pending = ()
             draft.set("not_checked", _SAID_REMOVED, checked=False)
+
+    def _names_its_link(self, draft: Draft, name: str, link: str | None) -> bool:
+        """``name`` is a short name for the file or folder that the relative link ``link``, whose text holds it,
+        leads to, and never was a path of its own here: a moved file's old path stays a finding.
+        """
+        if link is None or is_external_href(link):
+            return False
+        target = unquote(link.partition("#")[0].partition("?")[0])
+        if not target:
+            return False
+        base = "" if target.startswith("/") else posixpath.dirname(draft.doc)
+        landed = normalize_repo_path(posixpath.join(base, target.lstrip("/")))
+        return (
+            landed is not None
+            and posixpath.basename(landed) == posixpath.basename(name.rstrip("/"))
+            and self.ctx.repo.exists(landed)
+            and not self._removed_here(draft, name)
+        )
 
     @staticmethod
     def spread_removals(drafts: Sequence[Draft]) -> None:

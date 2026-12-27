@@ -5341,7 +5341,8 @@ def _link_text_statuses(tmp_path: Path, markdown: str) -> dict[str, tuple[str, s
     [
         "See [`docs/guide.md`](how-to/guide.md).",
         "See [the `docs/guide.md` file](how-to/guide.md#top).",
-        f"Retired: [`backend/old_tool/`]({_PINNED}/backend/old_tool).",
+        "See [`docs/guide.md`](/docs/how-to/guide.md).",
+        "See [`docs/guide.md`](how%2Dto/guide.md?plain=1).",
     ],
 )
 def test_a_link_text_that_names_its_target_is_no_path_of_its_own(tmp_path: Path, markdown: str) -> None:
@@ -5352,15 +5353,32 @@ def test_a_link_text_that_names_its_target_is_no_path_of_its_own(tmp_path: Path,
     "markdown",
     [
         "See [`docs/guide.md`](how-to/other.md).",
+        "See [`docs/guide.md`](gone/guide.md).",
         "See [`docs/guide.md`](#setup).",
-        "See [`backend/old_tool`](https://github.com/o/r/tree/main/backend/old_tool).",
-        f"See [`backend/old_tool`]({_PINNED}/backend/new_tool).",
+        "See [`docs/guide.md`](../../docs/how-to/guide.md).",
+        "See [`docs/guide.md`](//github.com/o/r/blob/main/docs/how-to/guide.md).",
+        f"See [`docs/guide.md`]({_PINNED}/docs/how-to/guide.md).",
+        "Run [`python tools/guide.md`](how-to/guide.md).",
     ],
 )
 def test_a_path_in_the_text_of_a_link_elsewhere_still_fails(tmp_path: Path, markdown: str) -> None:
     assert _link_text_statuses(tmp_path, markdown)["path"][0] == "missing"
 
 
-def test_a_broken_link_still_fails_under_a_text_that_names_it(tmp_path: Path) -> None:
-    statuses = _link_text_statuses(tmp_path, "See [`docs/guide.md`](gone/guide.md).")
-    assert statuses["link"][0] == "missing"
+def test_the_old_path_of_a_moved_file_fails_in_the_text_of_its_new_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / "docs/how-to").mkdir(parents=True)
+    (root / "docs/guide.md").write_text("# Guide\n\nHow the parts fit.\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "mv", "docs/guide.md", "docs/how-to/guide.md"], check=True)
+    subprocess.run([*git, "commit", "-qm", "move"], check=True)
+    doc = "See [`docs/guide.md`](how-to/guide.md).\n"
+    repo = make_repo(root, {**BASE_FILES, "docs/a.md": doc, "docs/how-to/guide.md": "# Guide\n"})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert one(report, "path").status == "missing"
