@@ -953,6 +953,17 @@ def _push_checks(setup: Setup) -> list[str]:
     return ours + _check_runs(main, text)
 
 
+def wired_file(setup: Setup, piece: str) -> str | None:
+    """The file that wires stack-intel into ``piece``, git hooks or CI, where the piece is present."""
+    if piece == "ci":
+        return WORKFLOW_REL if _exists(setup, WORKFLOW_REL) else _other_workflow(setup)
+    if piece != "git-hooks":
+        return None
+    if _uses_pre_commit(setup):
+        return PRE_COMMIT_REL
+    return LEFTHOOK_REL if _exists(setup, LEFTHOOK_REL) else _main_config(setup)
+
+
 @dataclass
 class GitHooksPiece:
     """Two git hooks, through lefthook or pre-commit: ``doc-impact --staged`` before a commit, ``doc-check``

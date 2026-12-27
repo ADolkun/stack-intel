@@ -482,6 +482,20 @@ def test_an_unstaged_script_outside_the_roots_stands_down_only_where_a_broken_cl
     assert (code, "unstaged changes present" in err) == ((0, True) if stands_down else (1, False)), err
 
 
+def test_a_claim_on_a_line_the_change_wrote_does_not_make_the_check_stand_down(repo: Path, run: Run) -> None:
+    _claiming(repo, "`bundle` lives in `scripts/build.mjs`. See [the plan](plan.md).")
+    _put(repo, "docs/plan.md", "# Plan\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "docs/plan.md")
+    doc = (repo / "docs/lamps.md").read_text(encoding="utf-8")
+    _put(repo, "docs/lamps.md", doc.replace("`bundle` lives", "Still, `bundle` lives"))
+    _put(repo, BUILD, "export function pack() {}\n")
+    _git(repo, "add", "-A")
+    _put(repo, BUILD, "export function pack() {}\nexport const later = 1;\n")
+    code, _, err = run("--staged", "--fail-on-broken")
+    assert (code, "unstaged changes present" in err) == (1, False), err
+
+
 def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
     _put(
         repo,
@@ -1467,7 +1481,7 @@ def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_li
     assert _lines(out) == [
         (
             "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/svc/new.py"
+            "Fix: remove the mention, or add backend/svc/new.py"
         )
     ]
 
@@ -4499,3 +4513,188 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     _git(repo, "add", "-A")
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
+
+
+@pytest.mark.parametrize(
+    ("line", "listed"), [("`router` lists every route.", 0), ("`router` of `a.py` lists them.", 1)]
+)
+def test_a_name_many_files_define_is_not_tied_to_the_one_that_changed(
+    repo: Path, run: Run, line: str, listed: int
+) -> None:
+    for name in "abc":
+        _put(repo, f"backend/svc/{name}.py", f'router = object("{name}")\n')
+    _put(repo, "docs/api.md", DOC + f"\n{line}\n")
+    _commit(repo, "routers")
+    _put(repo, "backend/svc/a.py", 'router = object("changed")\n')
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`router`" in row]) == listed
+
+
+def test_a_member_several_files_define_is_listed_where_the_line_names_its_class(repo: Path, run: Run) -> None:
+    for name, owner in (("a", "Connector"), ("b", "Other")):
+        _put(
+            repo, f"backend/svc/{name}.py", f"class {owner}:\n    def healthcheck(self) -> bool:\n        return True\n"
+        )
+    _put(repo, "docs/api.md", DOC + "\nEvery `Connector` has `healthcheck()`.\n\nCall `healthcheck()` first.\n")
+    _commit(repo, "members")
+    _put(
+        repo,
+        "backend/svc/a.py",
+        "class Connector:\n    def healthcheck(self, wait: int) -> bool:\n        return True\n",
+    )
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "tests/test_svc.py",
+        ".claude/scripts/fake.py",
+        "backend/svc/fake.py",
+    ],
+)
+def test_a_fake_or_a_local_of_the_same_name_does_not_make_a_name_common(repo: Path, run: Run, other: str) -> None:
+    inner = "def build():\n    def healthcheck():\n        return 1\n    return healthcheck\n"
+    fake = "class Fake:\n    def healthcheck(self):\n        return True\n"
+    _put(repo, "backend/svc/a.py", "def healthcheck():\n    return True\n")
+    _put(repo, other, inner if other == "backend/svc/fake.py" else fake)
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "fakes")
+    _put(repo, "backend/svc/a.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
+
+
+def test_a_common_name_is_listed_when_every_file_that_defines_it_changed_it(repo: Path, run: Run) -> None:
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck():\n    return True\n")
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "both")
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
+
+
+SKILL_DOC = ".claude/skills/use/SKILL.md"
+SKILL_TEXT = "---\nname: use\ndescription: Use\n---\n"
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_a_file_a_skill_named_is_broken_by_the_change_that_takes_it_away(repo: Path, run: Run, move: bool) -> None:
+    _put(repo, SKILL_DOC, SKILL_TEXT + "- `svc/util.py` holds the helper (under `backend/`)\n")
+    _commit(repo, "skill")
+    if move:
+        _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    else:
+        _git(repo, "rm", "-q", "backend/svc/util.py")
+    code, out, _ = run("--fail-on-broken")
+    said = "renamed to backend/svc/helpers.py" if move else "deleted"
+    assert [row.split(". Fix:")[0] for row in _lines(out) if row.startswith(SKILL_DOC)] == [
+        f"{SKILL_DOC}:5: broken: `svc/util.py` (backend/svc/util.py was {said})"
+    ]
+    assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Nothing yet.\n", "- `backend/svc/util.py` was here\n"),
+        ("- `docs/adr/` holds the decisions\n", "- `docs/adr/` holds the decisions\n"),
+        ("- `util.py` is a helper\n", "- `util.py` is a helper\n"),
+        ("- `scripts/test.sh` runs the tests\n", "- `scripts/test.sh` runs the tests\n"),
+    ],
+)
+def test_a_skill_line_that_named_no_file_taken_away_says_nothing(repo: Path, run: Run, before: str, after: str) -> None:
+    _put(repo, "docs/adr/0001.md", "# One\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + before)
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", "-r", "docs/adr", "backend/svc/util.py")
+    _put(repo, SKILL_DOC, SKILL_TEXT + after)
+    _, out, _ = run()
+    assert [row for row in _lines(out) if row.startswith(SKILL_DOC)] == []
+
+
+@pytest.mark.parametrize(
+    ("file", "written", "listed"),
+    [
+        (".github/lsp.json", ".github/lsp.json", 0),
+        (".claude/skills/other/plugin.json", ".claude/skills/other/plugin.json", 0),
+        (".claude/skills/use/scripts/run.py", ".claude/skills/use/scripts/run.py", 1),
+    ],
+)
+def test_a_tools_own_place_named_by_a_skill_is_not_this_projects(
+    repo: Path, run: Run, file: str, written: str, listed: int
+) -> None:
+    _put(repo, file, "{}\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + f"Another tool reads `{written}`.\n")
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", file)
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if row.startswith(f"{SKILL_DOC}:5: broken:")]) == listed, out
+
+
+def test_a_file_a_change_untracks_and_ignores_is_not_broken_for_a_skill(repo: Path, run: Run) -> None:
+    _put(repo, "scripts/local.sh", "true\n")
+    _put(repo, SKILL_DOC, SKILL_TEXT + "Put your settings in `scripts/local.sh`.\n")
+    _commit(repo, "skill")
+    _git(repo, "rm", "-q", "--cached", "scripts/local.sh")
+    _put(repo, ".gitignore", "scripts/local.sh\n")
+    (repo / "scripts/local.sh").unlink()
+    _git(repo, "add", ".gitignore")
+    _, out, _ = run()
+    assert [row for row in _lines(out) if row.startswith(f"{SKILL_DOC}:5: broken:")] == [], out
+
+
+def test_a_folder_whose_files_all_moved_together_is_renamed_not_deleted(repo: Path, run: Run) -> None:
+    _put(repo, "docs/specs/a.json", '{"a": 1}\n')
+    _put(repo, "docs/specs/b.json", '{"b": 2}\n')
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](specs/).\n")
+    _commit(repo, "specs")
+    _git(repo, "mv", "docs/specs", "specs")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs" in line]
+    assert "(docs/specs was renamed to specs). Fix: renamed to ../specs/; point the mention at ../specs/" in line
+
+
+def test_a_folder_whose_only_file_differs_is_not_called_renamed(repo: Path, run: Run) -> None:
+    text = "".join(f"line {n}\n" for n in range(20))
+    _put(repo, "old/package.json", text)
+    _put(repo, "docs/api.md", DOC + "\nSee [old](../old/).\n")
+    _commit(repo, "old")
+    _git(repo, "mv", "old", "new")
+    _put(repo, "new/package.json", text.replace("line 3", "other"))
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "old/" in line]
+    assert "(old was deleted)" in line
+
+
+def test_a_straggler_does_not_say_where_its_folder_went(repo: Path, run: Run) -> None:
+    for name in "abz":
+        _put(repo, f"docs2/specs/{name}.json", f"{name}\n")
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](../docs2/specs/).\n")
+    _commit(repo, "specs")
+    _put(repo, "contracts/.keep", "")
+    _git(repo, "mv", "docs2/specs/a.json", "contracts/a.json")
+    _git(repo, "mv", "docs2/specs/b.json", "contracts/b.json")
+    _commit(repo, "most")
+    _put(repo, "archive/.keep", "")
+    _git(repo, "mv", "docs2/specs/z.json", "archive/z.json")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs/" in line]
+    assert "(docs2/specs was deleted)" in line
+
+
+def test_a_moved_folder_with_an_edited_file_is_only_possibly_renamed(repo: Path, run: Run) -> None:
+    _put(repo, "docs2/specs/a.json", "a\n")
+    _put(repo, "docs2/specs/b.json", "".join(f"line {n}\n" for n in range(20)))
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](../docs2/specs/).\n")
+    _commit(repo, "specs")
+    _git(repo, "mv", "docs2/specs", "specs")
+    _put(repo, "specs/b.json", "".join(f"line {n}\n" for n in range(20)) + "more\n")
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs/" in line]
+    assert "Fix: possibly renamed to ../specs/; check" in line

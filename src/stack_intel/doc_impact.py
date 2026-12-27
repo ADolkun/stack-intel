@@ -22,8 +22,8 @@ base git cannot find, a file that was not read) go to standard error and, with
 ``--json``, to ``limitations``. The exit code is 0 unless ``--fail-on-broken``
 is given and an impact is ``broken``: then 1, except that ``--staged`` does not
 fail while unstaged or untracked changes under the docs or code roots, or to a
-file a broken file claim names, exist, because the work tree is then not what the
-commit will hold. 2 is a usage error.
+file named by a file claim it fails for, exist, because the work tree is then not
+what the commit will hold. 2 is a usage error.
 
 A ``broken`` name (path, symbol, route, command or file claim) on a line the change
 wrote does not fail either: it is listed and says so (``Impact.fails``). Such a line
@@ -386,7 +386,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     head = RuntimeHead(context.repo_root, args.config, whole_reads=True)
     kind = "staged" if args.staged else "base"
     report = analyze(context.repo_root, context.config, kind, args.base, head, focus=True, gate=args.fail_on_broken)
-    claimed = {i.claimed_file for i in report.impacts if i.cls == "broken" and i.claimed_file is not None}
+    claimed = {i.claimed_file for i in report.impacts if i.fails and i.claimed_file is not None}
     if args.fail_on_broken:
         # The text is capped, so what fails comes first.
         report = replace(report, impacts=tuple(sorted(report.impacts, key=lambda i: (i.cls != "broken", not i.fails))))
@@ -400,8 +400,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
 def unstaged_changes(repo_root: Path, config: Config, claimed: AbstractSet[str] = frozenset()) -> bool:
     """Whether the work tree holds a change under the docs or the code roots that the index lacks, or (for a
     captured app) to the lock, which can make the captured table stale: so ``--staged --fail-on-broken``
-    does not fail while the lock has an unstaged edit. Outside those roots only the files of ``claimed``, which a
-    broken file claim names, count.
+    does not fail while the lock has an unstaged edit. Outside those roots only the files of ``claimed``, those
+    of the file claims the check fails for, count.
     """
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
@@ -841,8 +841,9 @@ class _Analysis:
                 old = change.old_path or change.path
                 literals.update((old, posixpath.basename(old)))
                 parent = posixpath.dirname(old)
-                while parent and not (self.repo_root / parent).exists():
-                    literals.add(parent)
+                while parent and not _holds_a_file(self.repo_root / parent):
+                    # A relative link writes a folder by its own name alone.
+                    literals.update((parent, posixpath.basename(parent)))
                     parent = posixpath.dirname(parent)
             read_as = self.read_through.get(change.path, ())
             if self.relevance.is_doc(change.path) or read_as:
@@ -1152,6 +1153,19 @@ class _Cause:
     proof: Callable[[], bool]
 
 
+def _holds_a_file(path: Path) -> bool:
+    """A file, or a folder with one in it: ``git mv`` leaves an emptied folder behind."""
+    return path.is_file() or any(found.is_file() for found in path.rglob("*"))
+
+
+def _text(path: Path) -> str | None:
+    """A file of the work tree, read as ``_blob`` reads one at the base."""
+    try:
+        return path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
 def _go_subcommand(text: str) -> str | None:
     from stack_intel.doc_commands import subcommand
 
@@ -1220,6 +1234,7 @@ class _Classifier:
     _doc_lines: dict[str, list[str] | None] = field(init=False)
     _left_alone: dict[str, Sequence[Definition]] = field(init=False)
     _types: dict[str, str | None] = field(init=False)
+    _folders: dict[str, tuple[str, bool] | None] = field(init=False)
     _routes: tuple[_BaseRow, ...] | None = field(init=False)
     _base_gaps: frozenset[tuple[object, ...]] = field(init=False)
 
@@ -1233,6 +1248,7 @@ class _Classifier:
         self.unpaired = {change.path for change in self.analysis.changes if change.unpaired}
         self.pending = []
         self.moved = []
+        self._folders = {}
         self._blobs = {}
         self._doc_lines = {}
         self._left_alone = {}
@@ -1257,7 +1273,7 @@ class _Classifier:
 
     def impacts(self) -> list[Impact]:
         report = self.result.report
-        by_name: dict[str, list[Any]] = {}
+        by_name = self._by_name = dict[str, list[Any]]()
         for row in report.symbols:
             by_name.setdefault(row.name, []).append(row)
         removed = self._confirmed_removals(by_name)
@@ -1330,6 +1346,8 @@ class _Classifier:
         )
         if (cause := self._lost_under_gap(ref)) is not None:
             return self._make(ref, "broken", cause.text, ref.fix)
+        if (lost := self._skill_path(ref)) is not None:
+            return lost
         if not ref.broken:
             from stack_intel.doc_rules import is_dunder
 
@@ -1368,6 +1386,45 @@ class _Classifier:
             return None
         found = self._through_target(ref) or self._removed_unnamed_route(ref)
         return found or self._lost_route(ref)
+
+    def _skill_path(self, ref: Reference) -> Impact | None:
+        """A skill may describe another project, so the docs check passes its missing paths. A file the change
+        itself takes away, on a line the doc held while the file was there, was this repository's. Not so under
+        a dot directory outside the skill's folder: a tool keeps its files at the same place in every project.
+        """
+        if ref.status != "not_checked" or ref.kind not in ("path", "link") or "/" not in ref.text:
+            return None
+        if ref.detail != "a skill may describe another project":
+            return None
+        root = self.analysis.repo_root
+        paths = [ref.target or ""]
+        if ref.kind == "path":
+            from stack_intel.doc_rules import ALL_EXTENSIONS, ALL_FILE_NAMES, split_path_token
+
+            if (parsed := split_path_token(ref.text, ALL_EXTENSIONS, ALL_FILE_NAMES)) is None:
+                return None
+            bases = ("", posixpath.dirname(ref.doc), *(r.prefix for r in self.result.report.config.path_roots))
+            paths = [posixpath.normpath(posixpath.join(base, parsed.path)) for base in bases]
+        if any((root / path).exists() for path in paths):
+            return None
+        own = re.match(r"(?:.*/)?skills/[^/]+/", ref.doc)
+        paths = [path for path in paths if not in_dot_dir(path) or (own and path.startswith(own[0]))]
+        if (path := next((path for path in paths if path in self.gone), None)) is None:
+            return None
+        from stack_intel.repo_files import list_repo_files
+
+        # One untracked and ignored is still in this checkout's reach, only not in another's.
+        if list_repo_files(root).ignored([path]):
+            return None
+        before = self._doc_at_base(ref.doc)
+        held = None if before is None else self._blob(before)
+        if held is None or self._line_of(ref.doc, ref.line) not in held.split("\n"):
+            return None
+        if (moved := self.gone[path]) is None:
+            return self._make(ref, "broken", f"{path} was deleted", None)
+        written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
+        fix = f"renamed to {written}; point the mention at {written}"
+        return self._make(ref, "broken", f"{path} was renamed to {moved}", fix)
 
     def _pend(self, impact: Impact) -> None:
         if impact.doc not in self.unpaired:
@@ -1722,23 +1779,55 @@ class _Classifier:
             tail = "/" + target.removeprefix("./")
             target = next((p for p in sorted(self.gone) if p.endswith(tail)), target)
         proof = (lambda: self._link_at_base(ref)) if ref.kind == "link" else (lambda: self._path_at_base(ref, target))
-        if target in self.gone:
+        folder, sure = target not in self.gone, True
+        if not folder:
             moved = self.gone[target]
-            if moved is None:
-                return _Cause(f"{target} was deleted", None, proof)
-            written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
-            home = self.result.report.config.home_key(ref.text) if ref.text.startswith("~/") else None
-            if home is not None:
-                from stack_intel.doc_rules import under_home_key
-
-                written = under_home_key(home, moved)
-            return _Cause(
-                f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}", proof
-            )
-        inside = sorted(p for p in self.gone if is_under(p, target))
-        if inside and not (self.analysis.repo_root / target).exists():
+        else:
+            root = self.analysis.repo_root
+            if not any(is_under(p, target) for p in self.gone) or _holds_a_file(root / target):
+                return None
+            moved, sure = self._moved_folder(target) or (None, True)
+        if moved is None:
             return _Cause(f"{target} was deleted", None, proof)
-        return None
+        written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
+        home = self.result.report.config.home_key(ref.text) if ref.text.startswith("~/") else None
+        if home is not None:
+            from stack_intel.doc_rules import under_home_key
+
+            written = under_home_key(home, moved)
+        if folder and ref.text.split("#")[0].endswith("/"):
+            written += "/"
+        fix = f"renamed to {written}; point the mention at {written}"
+        if not sure:
+            fix = f"possibly renamed to {written}; check, then point the mention there"
+        return _Cause(f"{target} was renamed to {moved}", fix, proof)
+
+    def _moved_folder(self, folder: str) -> tuple[str, bool] | None:
+        """Where the change moved ``folder`` (``git_history.folder_destination``), and whether no file of it was
+        edited. None where more than half were: it may be another folder of the same boilerplate.
+        """
+        if folder not in self._folders:
+            self._folders[folder] = self._folder_move(folder)
+        return self._folders[folder]
+
+    def _folder_move(self, folder: str) -> tuple[str, bool] | None:
+        root = self.analysis.repo_root
+        held = git_history.folder_files(root, self._base, folder)
+        if git_history.moved_folder(self.gone, held, folder) is None:
+            return None
+        history = git_history.HistoryReader(root, cache_dir=git_history.history_cache_dir(root))
+        if (past := history.moved_from(folder, lambda path: (root / path).is_file())) is None:
+            return None
+        finals = {old: None if moved is None else moved.new for old, moved in past[1].items()}
+        if (new := git_history.folder_destination(held, self.gone, folder, finals)) is None:
+            return None
+        before = git_history.blob_contents(root, self._base, held)
+        same = sum(
+            path in before
+            and before[path].decode("utf-8", "replace") == _text(root / (new + path.removeprefix(folder)))
+            for path in held
+        )
+        return (new, same == len(held)) if 2 * same >= len(held) else None
 
     def _link_of_moved_doc(self, ref: Reference) -> _Cause | None:
         """A relative link that resolved from the doc's old directory at the base and no longer
@@ -2112,13 +2201,14 @@ class _Classifier:
     def _definition_change(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
             return None
+        shared = self._shared(ref)
         for loc in ref.defined_in:
             file, _, number = loc.rpartition(":")
             if not number.isdigit() or file not in self.delta.head or self._names_a_tool(ref, file):
                 continue
             at = int(number)
             for definition in self._changed_by_file.get(file, ()):
-                if at not in definition.own:
+                if at not in definition.own or (shared and not self._line_names(ref, definition)):
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
@@ -2139,6 +2229,38 @@ class _Classifier:
                 if before.method_free != definition.method_free:
                     return f"route declaration changed in {where}"
         return None
+
+    def _shared(self, ref: Reference) -> bool:
+        """Whether a bare name is defined in several files of the application, one of which the change left
+        alone: it says nothing about one of them, unless its line names the file, or the class of a member. Not
+        so where one of that name left its file: that one may be what the line meant.
+        """
+        if ref.kind != "symbol" or not (name := ref.target) or "." in name or name in self._left_a_file:
+            return False
+        rows = [row for row in self._by_name.get(name, ()) if row.location in ref.defined_in]
+        real = [
+            row
+            for row in rows
+            if row.scope not in ("local", "object") and not is_test_path(row.file) and not in_dot_dir(row.file)
+        ]
+        counted = [row for row in real if row.scope != "class"] or real or rows
+        if len({row.file for row in counted}) < 2:
+            return False
+        return any(
+            row.file not in self.touched_files
+            or (
+                (changed := self._changed_by_file.get(row.file)) is not None
+                and not any(row.line in definition.own for definition in changed)
+            )
+            for row in counted
+        )
+
+    def _line_names(self, ref: Reference, definition: Definition) -> bool:
+        line = self._line_of(ref.doc, ref.line) or ""
+        owner = definition.container
+        return posixpath.basename(definition.file) in line or bool(
+            owner and re.search(rf"\b{re.escape(owner)}\b", line)
+        )
 
     @functools.cached_property
     def _base_keys(self) -> frozenset[object]:

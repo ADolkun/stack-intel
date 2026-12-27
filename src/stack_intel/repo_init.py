@@ -346,6 +346,14 @@ def _watch(state: _Run, setup: repo_wiring.Setup, piece: repo_wiring.Piece) -> G
         state.unsettled.add(piece.name)
 
 
+def _staying(setup: repo_wiring.Setup, piece: str) -> Item:
+    """Why a piece that is there and was skipped is left as it is."""
+    from stack_intel import wiring_git
+
+    rel = wiring_git.wired_file(setup, piece)
+    return Item("left out with --skip, which removes nothing" + (f": {rel} stays" if rel else ""))
+
+
 def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_wiring.Setup:
     """The version record and the config file, then every piece this run sets up or brings up to date."""
     existing = state.existing
@@ -360,11 +368,12 @@ def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_
         setup.launcher, setup.no_launcher = choice.launcher, choice.reason
         setup.notes.extend(choice.notes)
     left: list[tuple[repo_wiring.Piece, Item | None]] = []
+    skipped = Item("left out with --skip")
     for piece in repo_wiring.PIECES:
         if (reason := piece.applies(setup)) is not None:
             left.append((piece, reason))
         elif piece.name in skip:
-            left.append((piece, Item("left out with --skip")))
+            left.append((piece, skipped))
         elif not _kept(piece, setup, add):
             left.append((piece, None))
         elif piece.launched and setup.launcher is None:
@@ -379,7 +388,7 @@ def _plan(state: _Run, skip: set[str], add: set[str], *, writing: bool) -> repo_
     )
     for piece, reason in left:
         if reason is not None and piece.present(setup):
-            state.left_as_is.append((piece.name, reason))
+            state.left_as_is.append((piece.name, _staying(setup, piece.name) if reason is skipped else reason))
         else:
             state.not_set_up.append((piece.name, adding if reason is None else reason))
     # A launcher that did not start: why is said under each piece left out for it, else in the notes.
