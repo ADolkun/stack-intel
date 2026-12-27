@@ -1217,12 +1217,17 @@ class PathResolver:
                         draft.set("not_checked", "a value in a JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
-                    elif draft.status in BROKEN_STATUSES and span is not None and denial_cue(span.sentence, span.text):
-                        draft.pending = ()
-                        draft.set("not_checked", _DENIED, checked=False)
                     elif draft.status in BROKEN_STATUSES:
                         imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
                         self._doubt(draft, name, _IMPORTED if imported else doubt, span)
+                        # After the removal cue, whose reason covers the line's other mentions too.
+                        if (
+                            draft.status in BROKEN_STATUSES
+                            and span is not None
+                            and denial_cue(span.sentence, span.text)
+                        ):
+                            draft.pending = ()
+                            draft.set("not_checked", _DENIED, checked=False)
                     out.append(draft)
             offset += len(part)
         return out
