@@ -6,6 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- `doc-check` follows `@path` imports as Claude Code does, four deep, where it followed one ([#536](https://github.com/ADolkun/stack-intel/issues/536)): a file imported through another is an agent file and gets every check, and `.claude/rules` files pass their imports on too. **A check can now fail where it passed before**: a broken reference or a missing import in such a file, and in a file imported only in a table cell or with punctuation after its name, was not reported. `doc-impact` sees these files too, and `init` adds no second routing block where Claude Code already loads one through them.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
 - `route-check` of a project in a subfolder of its git repository fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
 - A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).

@@ -99,12 +99,9 @@ def _same_file(setup: Setup, rel: str, other: str) -> bool:
     return os.path.realpath(setup.root / rel) == os.path.realpath(setup.root / other)
 
 
-def _loads_agents(setup: Setup, rel: str) -> bool:
-    """Whether Claude Code reads ``AGENTS.md`` through ``rel``: one file with it, or an import of it."""
-    if _same_file(setup, rel, AGENTS_REL):
-        return True
-    text = setup.text(rel)
-    return text is not None and AGENTS_REL in agent_imports.claude_imports(rel, text)
+def _loads_agents(setup: Setup, claude: Sequence[str]) -> bool:
+    """Whether Claude Code reads ``AGENTS.md`` through what it loads from ``claude``: as one file with it, or by import."""
+    return any(_same_file(setup, rel, AGENTS_REL) for rel in _claude_loads(setup, claude))
 
 
 def _block_files(setup: Setup) -> list[str]:
@@ -115,7 +112,7 @@ def _block_files(setup: Setup) -> list[str]:
     """
     claude = [rel for rel in CLAUDE_FILES if _seen(setup, rel)]
     has_agents = _seen(setup, AGENTS_REL)
-    if has_agents and any(_loads_agents(setup, rel) for rel in claude):
+    if has_agents and _loads_agents(setup, claude):
         # A block in another file the session loads stays the only one.
         elsewhere = _claude_has_block(setup, claude) and AGENTS_REL not in _region_files(setup)
         return [] if elsewhere else [AGENTS_REL]
@@ -135,12 +132,6 @@ def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
 
 def _claude_loads(setup: Setup, claude: Sequence[str]) -> list[str]:
     """The Claude files, what they import and the rules without ``paths``."""
-    imported = [
-        target
-        for rel in claude
-        if (text := setup.text(rel)) is not None
-        for target in agent_imports.claude_imports(rel, text)
-    ]
     rules = [
         rel
         for rel in setup.files.files
@@ -149,7 +140,8 @@ def _claude_loads(setup: Setup, claude: Sequence[str]) -> list[str]:
         and (text := setup.text(rel)) is not None
         and _loaded_always(text)
     ]
-    return list(dict.fromkeys((*claude, *imported, *sorted(rules))))
+    tree = agent_imports.worktree(setup.root, lambda rel: _seen(setup, rel))._replace(read=setup.text)
+    return list(dict.fromkeys((*claude, *agent_imports.loaded(tree, [*claude, *rules]), *sorted(rules))))
 
 
 def _loaded_always(rule: str) -> bool:

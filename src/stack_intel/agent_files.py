@@ -175,7 +175,8 @@ def instruction_scope(repo_root: Path, files: RepoFiles, agents: AgentsConfig) -
     a symlinked ``.claude/rules`` leads to.
     """
     rules = (file for _, file in _rule_files(_Checkout(repo_root, files)))
-    return instruction_files(files.files, agents, [*agent_imports.targets(repo_root, files), *rules])
+    rules = list(rules)
+    return instruction_files(files.files, agents, [*agent_imports.targets(repo_root, files, rules), *rules])
 
 
 def _glob_items(meta: Frontmatter, key: str) -> list[tuple[GlobGroup, int]]:
@@ -557,7 +558,7 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
         if (text := read_text(repo_root, rel, findings)) is not None:
             agent_json.check_hooks(rel, text, findings)
 
-    imports = agent_imports.check(repo_root, files, findings)
+    imports = agent_imports.check(repo_root, files, [file for _, file in _rule_files(checkout)], findings)
     read += imports.read
 
     if agents.instruction_map is not None:

@@ -1,34 +1,41 @@
 r"""``@path`` imports in the instruction files Claude Code and Copilot CLI expand.
 
-Files: every git-visible ``CLAUDE.md`` and ``AGENTS.md``, ``.claude/CLAUDE.md``
-and ``.github/copilot-instructions.md``. Tokens come from Markdown text only
-(code spans, fences and table cells are not scanned): ``@`` at the start of a
-text run or after whitespace, not escaped as ``\@``, then a path whose last
-segment ends in ``.md``, or that starts with ``./`` or ``../`` and names a
-Markdown or text file or has no extension. A ``#fragment`` is dropped.
-Quoted, absolute and ``~`` paths, other extensions (Claude Code skips
-non-text files) and every other ``@word`` (``@types/node``, mentions) are
-not imports this check can prove.
+Files: every git-visible ``CLAUDE.md`` and ``AGENTS.md``, ``.claude/CLAUDE.md``,
+``.github/copilot-instructions.md``, the ``.claude/rules`` files and every file
+Claude Code loads through their imports.
 
-A target resolves when it is a git-visible file or directory relative to the
+Followed, as Claude Code 2.1.358 was seen to do it (its InstructionsLoaded hook): up to
+``MAX_HOPS`` imports deep, depth first, each file once; tokens from Markdown text and
+table cells (not code spans or fences); relative to the folder of the importing file
+after its symlinks, ``~/`` and absolute paths too; only into the text files in
+``_FOLLOWED``. Nothing outside the repository is read.
+
+Reported as missing: a narrower grammar, ``@`` at the start of a text run or after
+whitespace, not escaped as ``\@``, then a path whose last segment ends in ``.md``,
+or that starts with ``./`` or ``../`` and names a Markdown or text file or has no
+extension. A ``#fragment`` is dropped. Quoted, absolute and ``~`` paths, table cells
+and every other ``@word`` (``@types/node``, mentions) are not imports this check can
+prove. A target resolves when it is a git-visible file or directory relative to the
 importing file (Claude Code) or to the repository root (Copilot's base is
 unconfirmed, so either counts). A target outside the repository, in an
-uninitialized submodule, or one git ignores is not checked: it may exist on
-the reader's machine.
+uninitialized submodule, or one git ignores is not checked: it may exist on the
+reader's machine.
 """
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
-from stack_intel.agent_frontmatter import finding, read_text
+from stack_intel.agent_frontmatter import after_frontmatter, finding, read_text
 from stack_intel.code_paths import split_source_lines
 from stack_intel.doc_report import Finding
+from stack_intel.file_reads import read_regular_text
 from stack_intel.markdown_facts import doc_facts_from_text
 from stack_intel.repo_files import RepoFiles
 
@@ -37,6 +44,16 @@ _ANY_DEPTH = ("CLAUDE.md", "AGENTS.md")
 _TOKEN = re.compile(r"(?:^|(?<=\s))@((?:\\ |\S)+)")
 _NAME_END = re.compile(r"[\w/-]$")
 _TEXT_SUFFIXES = frozenset({"", ".md", ".mdx", ".markdown", ".txt"})
+MAX_HOPS = 4
+# The extensions Claude Code 2.1.358 was seen to import, of 143 tried.
+_EXTENSIONS = """
+adoc astro bash bat c cc cfg cjs clj cmake cmd conf cpp cs css csv cts dart diff env erl ex exs fish go gql gradle
+graphql h hpp hs htm html ini java js json jsx kt kts less lock log lua make md mjs ml mts org patch php pl properties
+proto ps1 py pyi r rb rs rst sass scala scss sh sql svelte swift tex text toml ts tsx txt vue xml yaml yml zsh
+"""
+_FOLLOWED = frozenset(["", *(f".{name}" for name in _EXTENSIONS.split())])
+_COMMENT = re.compile(r"\s*<!--")
+_TRAILING = ".,;:!?)]}"
 
 
 def import_files(visible: Collection[str]) -> list[str]:
@@ -76,23 +93,48 @@ def _candidates(rel: str, path: str) -> tuple[str, ...]:
 
 
 def _imports(rel: str, text: str) -> list[_Import]:
+    found = []
+    for line, token, table in _tokens(rel, text):
+        path = import_path(token)
+        if table or path is None:
+            continue
+        candidates = _candidates(rel, path)
+        if candidates:
+            found.append(_Import(rel, line, "@" + token, candidates))
+    return found
+
+
+def _tokens(rel: str, text: str) -> list[tuple[int, str, bool]]:
+    """``(line, the text after @, in a table)`` of each unescaped ``@`` word, in order."""
     facts, _ = doc_facts_from_text(rel, text)
     if facts is None:
         return []
     found = []
     source_lines = split_source_lines(text)
     for run in facts.text_runs:
-        if run.context == "table":
-            continue
         raw = source_lines[run.line - 1] if run.line <= len(source_lines) else ""
-        for match in _TOKEN.finditer(run.text):
-            path = import_path(match.group(1))
-            if path is None or "\\@" + match.group(1) in raw:
-                continue
-            candidates = _candidates(rel, path)
-            if candidates:
-                found.append(_Import(rel, run.line, "@" + match.group(1), candidates))
+        tokens = (match.group(1) for match in _TOKEN.finditer(run.text))
+        found.extend((run.line, token, run.context == "table") for token in tokens if "\\@" + token not in raw)
     return found
+
+
+def _as_claude_reads(text: str) -> str:
+    """Without the frontmatter and the comments that open a line: what follows one is still text there."""
+    lines = []
+    for line in after_frontmatter(text.removeprefix("\ufeff")).split("\n"):
+        at = 0
+        while (opened := _COMMENT.match(line, at)) and (end := line.find("-->", opened.end())) >= 0:
+            at = end + 3
+        lines.append(line[at:].lstrip() if at else line)
+    return "\n".join(lines)
+
+
+def _claude_path(token: str) -> str | None:
+    path = token.replace("\\ ", " ").partition("#")[0]
+    trimmed = path.rstrip(_TRAILING)
+    if trimmed.lower().endswith(".md"):
+        path = trimmed
+    return None if not path or path[:1] in ('"', "'") else path
 
 
 def imported_paths(rel: str, text: str) -> list[str]:
@@ -100,17 +142,106 @@ def imported_paths(rel: str, text: str) -> list[str]:
     return [path for item in _imports(rel, text) for path in item.candidates]
 
 
-def claude_imports(rel: str, text: str) -> list[str]:
-    """The repository paths the imports in ``text`` (the file ``rel``) name, read as Claude Code reads them:
-    relative to the importing file.
+class Tree(NamedTuple):
+    """The repository the imports are followed in: the work tree, or a commit."""
+
+    root: str  # its real absolute path
+    real: Callable[[str], str | None]  # a repository path with its symlinks resolved, None when that leaves it
+    is_file: Callable[[str], bool]
+    read: Callable[[str], str | None]
+
+
+def worktree(repo_root: Path, is_file: Callable[[str], bool]) -> Tree:
+    root = os.path.realpath(repo_root)
+
+    def real(rel: str) -> str | None:
+        return _inside(root, os.path.realpath(f"{root}/{rel}"))
+
+    def read(rel: str) -> str | None:
+        try:
+            return read_regular_text(repo_root / rel, repo_root, encoding="utf-8-sig", errors="replace")
+        except OSError:
+            return None
+
+    return Tree(root, real, is_file, read)
+
+
+def _inside(root: str, path: str) -> str | None:
+    rel = posixpath.relpath(path, root)
+    return None if rel == ".." or rel.startswith("../") else rel
+
+
+def committed(
+    repo_root: Path, paths: Collection[str], links: Mapping[str, str], blob: Callable[[str], str | None]
+) -> Tree:
+    """A commit's tree: ``paths`` its files, ``links`` its symlinks with their targets, ``blob`` a file's text."""
+
+    def real(rel: str) -> str | None:
+        done, parts, followed = "", rel.split("/"), 0
+        while parts:
+            done = posixpath.join(done, parts.pop(0))
+            if (target := links.get(done)) is not None:
+                joined = posixpath.normpath(posixpath.join(posixpath.dirname(done), target))
+                followed += 1
+                # 40 is the kernel's own limit on a chain of links.
+                if followed > 40 or joined == ".." or joined.startswith(("/", "../")):
+                    return None
+                done, parts = "", [*joined.split("/"), *parts]
+        return done
+
+    def read(rel: str) -> str | None:
+        target = real(rel)
+        return None if target is None else blob(target)
+
+    return Tree(os.path.realpath(repo_root), real, paths.__contains__, read)
+
+
+def _resolve(tree: Tree, importer: str, path: str) -> tuple[str, str] | None:
+    """The file Claude Code loads for ``path`` written in ``importer`` (a real path), as ``(name, real path)``."""
+    if path.startswith("~/"):
+        path = Path(path).expanduser().as_posix()
+    if path.startswith("/"):
+        target = _inside(tree.root, os.path.realpath(path))
+    else:
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(importer), path))
+    if target is None or target == ".." or target.startswith("../"):
+        return None
+    real = tree.real(target)
+    if real is None or not tree.is_file(real) or posixpath.splitext(real)[1].lower() not in _FOLLOWED:
+        return None
+    return (target if tree.is_file(target) else real), real
+
+
+def loaded(tree: Tree, roots: Iterable[str]) -> dict[str, int]:
+    """The files Claude Code loads by import from any of ``roots``, each with the fewest hops it is read at.
+    A file read at ``MAX_HOPS`` has its own imports left alone.
     """
-    found = []
-    for item in _imports(rel, text.removeprefix("\ufeff")):
-        path = import_path(item.token.removeprefix("@"))
-        target = posixpath.normpath(posixpath.join(posixpath.dirname(rel), path)) if path is not None else ".."
-        if target != ".." and not target.startswith("../"):
-            found.append(target)
-    return found
+    reached: dict[str, int] = {}
+    imports: dict[str, list[tuple[str, str]]] = {}
+
+    def children(rel: str, real: str) -> list[tuple[str, str]]:
+        if real not in imports:
+            text = tree.read(rel)
+            tokens = () if text is None else _tokens(rel, _as_claude_reads(text))
+            paths = dict.fromkeys(path for _, token, _ in tokens if (path := _claude_path(token)) is not None)
+            imports[real] = [found for path in paths if (found := _resolve(tree, real, path)) is not None]
+        return imports[real]
+
+    def follow(rel: str, real: str, hops: int, seen: set[str]) -> None:
+        if real in seen:
+            return
+        seen.add(real)
+        if hops:
+            reached[rel] = min(hops, reached.get(rel, hops))
+        if hops == MAX_HOPS:
+            return
+        for target, its_real in children(rel, real):
+            follow(target, its_real, hops + 1, seen)
+
+    for root in roots:
+        if (real := tree.real(root)) is not None:
+            follow(root, real, 0, set())
+    return reached
 
 
 class Imports(NamedTuple):
@@ -122,34 +253,48 @@ def _markdown_target(files: RepoFiles, found: _Import) -> str | None:
     return next((c for c in found.candidates if c in files.files and c.lower().endswith(".md")), None)
 
 
-def targets(repo_root: Path, files: RepoFiles) -> list[str]:
-    """The Markdown files the imports of ``import_files`` name that exist."""
-    found: set[str] = set()
-    for rel in import_files(files.files):
-        text = read_text(repo_root, rel, [])
+def _markdown(reached: Iterable[str]) -> set[str]:
+    return {rel for rel in reached if rel.lower().endswith(".md")}
+
+
+def targets(repo_root: Path, files: RepoFiles, rules: Iterable[str]) -> list[str]:
+    """The Markdown files the imports of ``import_files`` and ``rules`` lead to."""
+    tree = worktree(repo_root, files.files.__contains__)
+    roots = sorted({*import_files(files.files), *rules})
+    found = _markdown(loaded(tree, roots))
+    for rel in roots:
+        text = tree.read(rel)
         for item in _imports(rel, text) if text is not None else ():
             if (target := _markdown_target(files, item)) is not None:
                 found.add(target)
     return sorted(found)
 
 
-def check(repo_root: Path, files: RepoFiles, findings: list[Finding]) -> Imports:
+def check(repo_root: Path, files: RepoFiles, rules: Iterable[str], findings: list[Finding]) -> Imports:
     """Report each import whose target does not exist."""
     read = import_files(files.files)
+    roots = sorted({*read, *rules})
+    tree = worktree(repo_root, files.files.__contains__)
+    reached = loaded(tree, roots)
+    nested = sorted(rel for rel in _markdown(reached) - set(roots) if reached[rel] < MAX_HOPS)
     unresolved: list[_Import] = []
-    imported: set[str] = set()
-    for rel in read:
+    imported = _markdown(reached)
+    for rel in [*roots, *nested]:
         text = read_text(repo_root, rel, findings)
         if text is None:
             continue
+        real = tree.real(rel)
         for found in _imports(rel, text):
-            if (target := _markdown_target(files, found)) is not None:
+            if rel in roots and (target := _markdown_target(files, found)) is not None:
                 imported.add(target)
-            if any(files.exists(c) or files.uninitialized_submodule_of(c) for c in found.candidates):
+            candidates = found.candidates
+            if real is not None and real != rel:
+                candidates = (*candidates, *_candidates(real, import_path(found.token[1:]) or ""))
+            if any(files.exists(c) or files.uninitialized_submodule_of(c) for c in candidates):
                 continue
-            if any((repo_root / c).exists() for c in found.candidates):
+            if any((repo_root / c).exists() for c in candidates):
                 continue
-            unresolved.append(found)
+            unresolved.append(replace(found, candidates=candidates))
     ignored = files.ignored({c for found in unresolved for c in found.candidates})
     findings.extend(
         finding(found.rel, found.line, found.token, f"{found.token} imports a file that does not exist")

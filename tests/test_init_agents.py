@@ -207,6 +207,19 @@ def test_a_claude_md_that_imports_agents_md_leaves_the_block_to_agents_md(
     assert block_in(repo, "AGENTS.md")
 
 
+@pytest.mark.parametrize("importer", ["CLAUDE.md", ".claude/rules/r.md"])
+def test_agents_md_imported_through_another_file_gets_the_only_block(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], importer: str
+) -> None:
+    back = "../" * importer.count("/")
+    files = {"CLAUDE.md": "# Claude\n", "AGENTS.md": "# Agents\n", "notes/mid.md": "@../AGENTS.md\n"}
+    files[importer] = f"@{back}notes/mid.md\n"
+    repo = repo_with(tmp_path, files)
+    set_up_twice(repo, capsys)
+    assert block_in(repo, "AGENTS.md")
+    assert read(repo, "CLAUDE.md") == files["CLAUDE.md"]
+
+
 @pytest.mark.os_dependent
 @pytest.mark.parametrize(("link", "target"), [("CLAUDE.md", "AGENTS.md"), ("AGENTS.md", "CLAUDE.md")])
 def test_a_file_symlinked_to_the_other_is_written_once(
