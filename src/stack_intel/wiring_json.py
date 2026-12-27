@@ -696,14 +696,25 @@ def _unignored_script(setup: Setup) -> list[Change]:
     if not setup.files.ignored([MCP_SCRIPT_REL]):
         return []
     directory, name = posixpath.split(MCP_SCRIPT_REL)
-    rules = f"{directory}/.gitignore"
-    text = setup.text(rules)
-    rule = f"!{name}"
-    if setup.files.ignored([f"{directory}/", rules]) or (text is not None and rule in text.splitlines()):
+    if setup.files.ignored([f"{directory}/"]):
         setup.notes.append(
             Item(
-                f"git ignores {MCP_SCRIPT_REL}, and a teammate's server cannot start without it. Add it anyway:",
-                block=(f"git add -f {MCP_SCRIPT_REL}",),
+                f"git ignores {directory}/, so a teammate's clone has neither the config nor the server's script: "
+                "stop ignoring it and commit it."
+            )
+        )
+        return []
+    rules = f"{directory}/.gitignore"
+    text, rule = setup.text(rules), f"!{name}"
+    # A file init cannot read as text is left as it is.
+    unwritable = setup.files.ignored([rules]) or (text is None and os.path.lexists(setup.root / rules))
+    if unwritable or (text is not None and rule in text.splitlines()):
+        prefix = wiring_git.git_output(setup.root, "rev-parse", "--show-prefix") or ""
+        setup.notes.append(
+            Item(
+                f"git ignores {MCP_SCRIPT_REL}, and a teammate's server cannot start without it. From the "
+                "repository's top, add it anyway:",
+                block=(f"git add -f {shlex.quote(prefix + MCP_SCRIPT_REL)}",),
             )
         )
         return []

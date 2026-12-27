@@ -1919,11 +1919,25 @@ def test_a_script_an_ignore_rule_names_is_taken_back(release: Release, tmp_path:
     assert wiring_json.MCP_SCRIPT_REL in listed.stdout.splitlines()
 
 
-@pytest.mark.parametrize("rule", [".*", "mcp*.*\n.gitignore"], ids=["directory", "gitignore"])
-def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], rule: str
+def test_a_script_in_an_ignored_folder_asks_to_stop_ignoring_the_folder(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = repo_with(tmp_path, {".gitignore": f"{rule}\n"})
+    repo = repo_with(tmp_path, {".gitignore": ".*\n"})
     assert init(repo) == 0
-    assert f"git add -f {wiring_json.MCP_SCRIPT_REL}" in capsys.readouterr().out
-    assert not (repo / ".stack-intel/.gitignore").exists()
+    out = flat(capsys.readouterr().out)
+    assert "git ignores .stack-intel/, so a teammate's clone has neither the config nor the server's script" in out
+    assert "git add -f" not in out
+
+
+@pytest.mark.parametrize("held", ["ignored", "not-text"])
+def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    top = repo_with(tmp_path, {"sub/.gitignore": "mcp*.*\n" + (".gitignore\n" if held == "ignored" else "")})
+    rules = top / "sub" / ".stack-intel" / ".gitignore"
+    if held == "not-text":
+        rules.parent.mkdir()
+        rules.write_bytes(b"# f\xfcr\n")
+    assert init(top / "sub") == 0
+    assert f"git add -f sub/{wiring_json.MCP_SCRIPT_REL}" in capsys.readouterr().out
+    assert rules.read_bytes() == b"# f\xfcr\n" if held == "not-text" else not rules.exists()

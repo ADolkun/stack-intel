@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- `init` keeps `.stack-intel/mcp.sh` in git where an ignore rule such as `mcp*.*` names it: it writes `!mcp.sh` to a `.gitignore` beside the script, and where no such line can take the file back it names `git add -f`. The script stayed out of the commit, so the MCP server did not start in anyone else's clone ([#682](https://github.com/ADolkun/stack-intel/issues/682)).
+- `init` keeps `.stack-intel/mcp.sh` in git where an ignore rule such as `mcp*.*` names it: it writes `!mcp.sh` to a `.gitignore` beside the script, and where it cannot it names `git add -f`, or asks to stop ignoring the whole folder. The script stayed out of the commit, so the MCP server did not start in anyone else's clone ([#682](https://github.com/ADolkun/stack-intel/issues/682)).
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
 - `route-check` of a project in a subfolder of its git repository fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
