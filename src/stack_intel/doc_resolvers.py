@@ -38,6 +38,7 @@ from stack_intel.code_words import (
     LenientWords,
     ModuleBindings,
     bound_by_module,
+    named_owner,
     open_module,
     union,
 )
@@ -2906,9 +2907,11 @@ class SymbolResolver:
         sites: SiteReader = _no_site,
         untracked_words: UntrackedWordsReader = lambda: MappingProxyType({}),
         once_defined: Callable[[str], bool] = lambda _name: False,
+        member_file: Callable[[str, str], str | None] = lambda _owner, _member: None,
     ) -> None:
         self.ctx = ctx
         self.once_defined = once_defined
+        self.member_file = member_file
         self.untracked_words = untracked_words
         self._with_untracked: SymbolResolver | None = None
         self.words = words
@@ -2975,6 +2978,13 @@ class SymbolResolver:
                 remotes=self.remotes,
                 sites=self.sites,
                 once_defined=self.once_defined,
+                member_file=lambda owner, member: (
+                    self.member_file(owner, member)
+                    or next(
+                        (rel for rel, got in untracked.items() if named_owner(rel) == owner and member in got.words),
+                        None,
+                    )
+                ),
             )
         seen = self._with_untracked._symbol(doc, mention, line, context, lead, trail, span)
         if seen.status in BROKEN_STATUSES:
@@ -3437,6 +3447,14 @@ class SymbolResolver:
             return draft.set("unresolved", "a class of Python's standard library or of the browser", checked=False)
         if self.ctx.native_code and not mention.jsx and not self._other_language_head(parts):
             return draft.set("unresolved", _NATIVE_UNPROVEN, checked=False)
+        if (
+            len(parts) > 1
+            and not mention.jsx
+            and not (self._other_language_head(parts) or self._other_language_head(parts[-2:]))
+            and (rel := self.member_file(parts[-2], parts[-1]))
+        ):
+            why = f"{rel} spells {parts[-1]}, in a language whose definitions are not read"
+            return draft.set("unresolved", why, checked=False)
         # No submodule exemption: backend code imports and names what it uses
         # from a submodule, so a name the docs share with it resolves through
         # tracked code whether or not the submodule is checked out.
