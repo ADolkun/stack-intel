@@ -63,7 +63,7 @@ SMALL_EXTRA = {".github/workflows/checks.yml": "on: pull_request\njobs: {}\n"}
 
 # A line that offers the browser's `fetch` as a client to configure, in prose or as TOML.
 OFFERS_FETCH = re.compile(
-    r'Found fetch in (?!.*(?:not proposed|no calls of its own))|name = "fetch"|\b[Aa]dd\b.*\bfetch\b'
+    r'\bfetch in web/src/net/client\.ts(?!.*(?:not proposed|no calls of its own))|name = "fetch"|\b[Aa]dd\b.*\bfetch\b'
 )
 
 

@@ -18,7 +18,8 @@ NOTES = "docs/meeting-notes.md"
 LINKS = "docs/broken-links.md"
 CONTROL = "docs/canary.md"
 NO_PAGE = "[a page nobody wrote](no-such-canary.md)"
-NO_SYMBOL = "`DroneCombRegister`"
+# One letter off a class the repository holds: a fix for names of other systems still has to report it.
+NO_SYMBOL = "`DroneCombRegistr`"
 NO_ROUTE = "`GET /stock/combs`"
 # Findings every run has to make, so that a quiet line is a checked one and not a check that did not run.
 CONTROLS = {"app": (NO_PAGE, NO_SYMBOL), "mono": (NO_PAGE, NO_SYMBOL, NO_ROUTE), "agents": (NO_PAGE, NO_SYMBOL)}
@@ -45,7 +46,10 @@ def app_noise() -> dict[str, str]:
 
 def fresh(env: Env, name: str) -> tuple[Repo, list[dict[str, Any]]]:
     planted: dict[str, dict[str, str]] = {"app": app_noise(), "mono": mono_converted(), "agents": {}}
-    extra = planted[name] | {CONTROL: "\n\n".join(("# Canary", *CONTROLS[name])) + "\n"}
+    extra = planted[name] | {
+        CONTROL: "\n\n".join(("# Canary", *CONTROLS[name])) + "\n",
+        "canary/combs.py": "class DroneCombRegister:\n    pass\n",
+    }
 
     def make() -> tuple[Repo, list[dict[str, Any]]]:
         repo = env.repo(name, extra)
