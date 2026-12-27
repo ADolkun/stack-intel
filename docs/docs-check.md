@@ -89,6 +89,18 @@ reason = "the CMake example builds it in the reader's project"
 
 **Ignore entries.** An ignore entry suppresses the failing references of one kind in one file whose text, as written, equals `text`, and needs a `reason`. A link's text is its target percent-decoded, and the entry may give it either way. An entry that suppresses nothing is itself a finding (`unused ignore entry`), so entries go away with the drift they covered. An entry for a reference that cannot be checked locally still counts as used.
 
+**Order of the findings.** `doc-check` prints first the findings that come with a sign of what happened: a rename, a removal or a similar name. The others follow one line, `No rename, removal or similar name was found for these; they may be another system's names:`, as a doc that describes another system names what was never here. The search can miss a removal, so a finding under the line is as much a finding as one above it. There is no heading when either group is empty. `init` lists the problems in the same order, without the heading. `--json` keeps the order of file and line and gives each finding `evidence`, `false` for those under the heading. The order changes no verdict and no exit code.
+
+Only a path, symbol or route that fails can be under the heading:
+
+| Kind | Under the heading when |
+| --- | --- |
+| path | git history never deleted it, nor a path that ends with it (in any letter case), and no tracked file has its name; a pattern keeps its place |
+| symbol (`symbol not found`) | no commit removed a definition of the last part of the name, nothing is defined under that part, no defined name is one letter off (as for `did you mean`), no code spells it, and the part before it is no class or module of the repository |
+| route (`route not found`) | no live route ends with it and no catch-all takes it, and no route (mounted or not) or frontend page starts with its first segment; a `.../tail` keeps its place |
+
+Every other finding (a link, an anchor, a command, a name not in the file the doc names, generated text, an orphaned doc, an unused ignore entry, an agent file's structure) comes first. So does a path, symbol or route where git history was not read: in a shallow or partial clone, or when the search did not end in time. Git history is not searched for routes, so mentions of a router that is wholly gone come under the heading. The search for removed definitions reads Python, TypeScript, JavaScript, Rust and Go, and there not a method that no keyword introduces (a TypeScript class method, a Go method with a receiver), so a bare mention of a removed one comes under the heading too. So does a definition whose removal is not committed yet.
+
 **Fixing a finding.** Each line ends with the change that makes it pass, `Fix: …`; `--json` carries it as `findings[].fix` (and the `doc_refs` tool as `mentions[].fix`, null for a reference that passes). A fix is built from what the check proved (a file that exists, a name the index defines, a live route) or from what git recorded. A hint that is a guess says so.
 
 | Finding | Fix |
