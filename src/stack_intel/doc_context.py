@@ -362,15 +362,24 @@ def denial_cue(sentence: str, text: str) -> bool:
 
 _CREATE_BEFORE_RE = re.compile(_CLAUSE_START + r"(?:create|touch)\s+$", re.IGNORECASE)
 _CREATE_PURPOSE_RE = re.compile(r"\s+to\s+[a-z]")
+# "To mute the alerts, touch `x/SNOOZE`.": the purpose first, and nothing after the path.
+_CREATE_AFTER_PURPOSE_RE = re.compile(_CLAUSE_START + r"to\s+[a-z][^.;,`]*,\s*(?:create|touch)\s+$", re.IGNORECASE)
+_CREATE_END_RE = re.compile(r"\s*(?:[.;)]|$)")
 
 
 def creation_cue(sentence: str, text: str) -> bool:
     """The sentence has the reader make the code span ``text`` to get an effect ("Create `x/PAUSE` to
-    pause"), so it need not be there.
+    pause", "To pause, touch `x/PAUSE`"), so it need not be there.
     """
     said = [
-        _CREATE_BEFORE_RE.search(sentence, 0, match.start()) is not None
-        and _CREATE_PURPOSE_RE.match(sentence, match.end()) is not None
+        (
+            _CREATE_BEFORE_RE.search(sentence, 0, match.start()) is not None
+            and _CREATE_PURPOSE_RE.match(sentence, match.end()) is not None
+        )
+        or (
+            _CREATE_AFTER_PURPOSE_RE.search(sentence, 0, match.start()) is not None
+            and _CREATE_END_RE.match(sentence, match.end()) is not None
+        )
         for match in re.finditer(re.escape(f"`{text}`"), sentence)
     ]
     return bool(said) and all(said)

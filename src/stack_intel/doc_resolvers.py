@@ -1245,6 +1245,7 @@ class PathResolver:
                             draft.status in BROKEN_STATUSES
                             and span is not None
                             and creation_cue(span.sentence, span.text)
+                            and self._marker_file(draft, name)
                         ):
                             draft.pending = ()
                             draft.set("not_checked", "its sentence has the reader create it", checked=False)
@@ -1532,6 +1533,11 @@ class PathResolver:
             for path in (*self._written(draft, draft.text), *draft.tried)
             for variant in path_variants(path, self.ctx.extensions)
         )
+
+    def _marker_file(self, draft: Draft, token: str) -> bool:
+        """A file without an extension that history never had here: one a reader makes, not source."""
+        base = posixpath.basename(token)
+        return bool(base) and not posixpath.splitext(base)[1] and not self._removed_here(draft, token)
 
     def _removed_here(self, draft: Draft, token: str) -> bool:
         """History deleted the path as written, at a place it was looked for, or, for a path found

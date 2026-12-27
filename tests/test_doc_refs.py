@@ -5820,8 +5820,24 @@ def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, 
         ("Create `docs/run/PAUSE` with this content.", "missing"),
         ("The scripts that create `docs/run/PAUSE` to log are listed.", "missing"),
         ("Create `docs/run/PAUSE` to pause it, then read `docs/run/PAUSE`.", "missing"),
+        ("To mute the alerts, touch `docs/run/PAUSE`.", "not_checked"),
+        ("To see the rules, create `docs/run/PAUSE` with this content.", "missing"),
+        ("To be listed, the scripts create `docs/run/PAUSE`.", "missing"),
     ],
 )
 def test_a_file_the_reader_is_told_to_create_need_not_be_there(tmp_path: Path, markdown: str, status: str) -> None:
     report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
     assert {r.status for r in report.references() if r.text == "docs/run/PAUSE"} == {status}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "Touch `app/routers/users.py` to trigger a reload.",
+        "Create `app/routers/orders.py` to serve orders.",
+        "To add a router, create `app/routers/billing.py`.",
+    ],
+)
+def test_a_source_file_the_reader_is_told_to_create_is_still_missing(tmp_path: Path, markdown: str) -> None:
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n"})
+    assert one(report, "path").status == "missing"
