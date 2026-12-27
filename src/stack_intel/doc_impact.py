@@ -1245,9 +1245,9 @@ class _Classifier:
                 return None
         relevance, read = self.analysis.relevance, self.analysis.read_through
         docs = {path for path in paths if relevance.is_doc(path) or path in read}
-        gone = sorted(
-            path for path in set(paths).intersection(self.gone) if not relevance.is_doc(path) and may_be_read(path)
-        )
+        # A file read under its new name was read under its old one, whatever led to it.
+        docs.update({old for new, old in self.moved_docs.items() if new not in self.chance_docs} & set(paths))
+        gone = sorted(path for path in set(paths) & set(self.gone) - docs if may_be_read(path))
         if gone:
             if (before := self._read_at_base(gone)) is None:
                 return None
@@ -1260,34 +1260,30 @@ class _Classifier:
         return {text for text in texts if any(text in body for body in bodies)}
 
     def _read_at_base(self, paths: Sequence[str]) -> set[str] | None:
-        """Those of ``paths`` a doc was read from at the base: a symlink of a doc led to it, or a doc or
-        agent file named it, as an import does. None when git cannot say.
+        """Those of ``paths`` a doc was read from at the base: a symlink of a doc or of the Claude rules led
+        to it, or an agent file imported it. None when git cannot say.
         """
+        from stack_intel.agent_imports import import_files, imported_paths
+
         repo_root, base, relevance = self.analysis.repo_root, self.analysis.scope.base or "", self.analysis.relevance
         code, listing = git_history.git_bytes(repo_root, "ls-tree", "-r", "-z", base)
-        naming = git_history.files_holding(repo_root, base, sorted({posixpath.basename(path) for path in paths}))
-        if code != 0 or naming is None:
+        if code != 0:
             return None
+        entries = [entry.partition("\t") for entry in listing.decode("utf-8", "surrogateescape").split("\0") if entry]
         links = [
             path
-            for entry in listing.decode("utf-8", "surrogateescape").split("\0")
-            for mode, _, path in [entry.partition("\t")]
-            if mode.startswith("120000") and relevance.is_doc(path)
+            for mode, _, path in entries
+            if mode.startswith("120000") and (relevance.is_doc(path) or f"{path}/".startswith(".claude/rules/"))
         ]
-        read = self.analysis.read_through
-        readers = sorted({path for path in naming if relevance.is_doc(path) or path in read}.union(links))
+        importers = import_files([path for _, _, path in entries])
+        readers = sorted({*links, *importers})
         contents = git_history.blob_contents(repo_root, base, readers)
         if len(contents) != len(readers):
             return None
-        targets = {
-            posixpath.normpath(posixpath.join(posixpath.dirname(link), contents[link].decode())) for link in links
-        }
-        named = [body for path, body in contents.items() if path not in links]
-        return {
-            path
-            for path in paths
-            if path in targets or any(posixpath.basename(path).encode() in body for body in named)
-        }
+        text = {path: data.decode("utf-8", "replace") for path, data in contents.items()}
+        targets = {posixpath.normpath(posixpath.join(posixpath.dirname(link), text[link])) for link in links}
+        targets.update(path for rel in importers for path in imported_paths(rel, text[rel]))
+        return {path for path in paths if any(path == t or path.startswith(f"{t}/") for t in targets)}
 
     def _removal(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
         from stack_intel.doc_rules import qualifiers_match

@@ -3973,3 +3973,50 @@ def test_a_heading_removed_from_an_imported_file_breaks_a_link_to_it(repo: Path,
     lines = _lines(run()[1])
 
     assert any(line.startswith("docs/api.md:1: broken: ") for line in lines), lines
+
+
+def test_a_deleted_file_a_doc_only_names_was_not_read_as_a_doc(repo: Path, run: Run) -> None:
+    _put(repo, "AGENTS.md", "Start with README.md.\n")
+    _put(repo, "pkg/setup.md", "s\n")
+    _put(repo, "pkg/README.md", "P\nSee [setup](setup.md).\n")
+    _put(repo, "docs/guide.md", "Guide.\n")
+    _commit(repo)
+    (repo / "pkg/README.md").unlink()
+    _put(repo, "docs/guide.md", "Guide.\n\nSee [setup](setup.md).\n")
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert any(line.startswith("docs/guide.md:3: broken: ") for line in lines), lines
+
+
+@pytest.mark.os_dependent
+def test_a_rule_renamed_under_a_linked_rules_folder_brings_no_old_failure(repo: Path, run: Run) -> None:
+    _put(repo, "shared/rules/a.md", _STALE)
+    (repo / ".claude").mkdir(exist_ok=True)
+    (repo / ".claude/rules").symlink_to("../shared/rules")
+    _commit(repo)
+    _git(repo, "mv", "shared/rules/a.md", "shared/rules/b.md")
+    _put(repo, "shared/rules/b.md", _STALE.replace("here.", "right here."))
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert not any(": broken: " in line for line in lines), lines
+
+
+@pytest.mark.os_dependent
+def test_the_renamed_target_of_a_linked_import_brings_no_old_failure(repo: Path, run: Run) -> None:
+    _put(repo, "notes/real.md", _STALE)
+    (repo / "notes/a.md").symlink_to("real.md")
+    _put(repo, "CLAUDE.md", "@notes/a.md\n")
+    _commit(repo)
+    _git(repo, "mv", "notes/real.md", "notes/new.md")
+    (repo / "notes/a.md").unlink()
+    (repo / "notes/a.md").symlink_to("new.md")
+    _put(repo, "notes/new.md", _STALE.replace("here.", "right here."))
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert not any(": broken: " in line for line in lines), lines
