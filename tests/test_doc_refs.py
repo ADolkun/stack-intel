@@ -5332,7 +5332,15 @@ LINK_NAME = "it names the target of the link it is the text of"
 
 
 def _link_text_statuses(tmp_path: Path, markdown: str) -> dict[str, tuple[str, str | None]]:
-    report = build(tmp_path, {"docs/a.md": f"# Setup\n\n{markdown}\n", "docs/how-to/guide.md": "# Guide\n"})
+    root = tmp_path / "repo"
+    root.mkdir()
+    files = {"docs/a.md": f"# Setup\n\n{markdown}\n", "docs/how-to/guide.md": "# Guide\n"}
+    repo = make_repo(root, {**BASE_FILES, **files})
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
     return {ref.kind: (ref.status, ref.detail) for ref in refs(report) if ref.kind in ("path", "link")}
 
 
@@ -5363,6 +5371,11 @@ def test_a_link_text_that_names_its_target_is_no_path_of_its_own(tmp_path: Path,
 )
 def test_a_path_in_the_text_of_a_link_elsewhere_still_fails(tmp_path: Path, markdown: str) -> None:
     assert _link_text_statuses(tmp_path, markdown)["path"][0] == "missing"
+
+
+def test_a_link_text_stays_checked_where_history_cannot_be_read(tmp_path: Path) -> None:
+    files = {"docs/a.md": "See [`docs/guide.md`](how-to/guide.md).\n", "docs/how-to/guide.md": "# Guide\n"}
+    assert one(build(tmp_path, files), "path").status == "missing"
 
 
 def test_the_old_path_of_a_moved_file_fails_in_the_text_of_its_new_link(

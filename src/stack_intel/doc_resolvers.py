@@ -1274,7 +1274,8 @@ class PathResolver:
 
     def _names_its_link(self, draft: Draft, name: str, link: str | None) -> bool:
         """``name`` is a short name for the file or folder that the relative link ``link``, whose text holds it,
-        leads to, and never was a path of its own here: a moved file's old path stays a finding.
+        leads to, and never was a path of its own here: a moved file's old path stays a finding, as does every
+        such path where history cannot be read.
         """
         if link is None or is_external_href(link):
             return False
@@ -1287,6 +1288,7 @@ class PathResolver:
             landed is not None
             and posixpath.basename(landed) == posixpath.basename(name.rstrip("/"))
             and self.ctx.repo.exists(landed)
+            and self.history() is not None
             and not self._removed_here(draft, name)
         )
 
