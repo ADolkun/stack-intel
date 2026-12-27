@@ -31,6 +31,7 @@ def commit(repo: Path, changelog: str, message: str) -> None:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A branch off main with a release still to come."""
     hermetic_git(monkeypatch, tmp_path / "home")
+    monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
     repo = git_init(tmp_path / "repo")
     git(repo, "checkout", "-qb", "main")
     commit(repo, OPEN, "start")
@@ -77,6 +78,13 @@ def test_a_merge_that_moves_the_entry_into_the_release_is_refused(repo: Path) ->
             id="a-line-under-an-old-entry",
         ),
         pytest.param(RELEASED.replace("- A flag (#2).\n", MINE), id="in-place-of-another"),
+        pytest.param(RELEASED.replace("as it was before", "as it was long before"), id="one-word-more"),
+        pytest.param(RELEASED.replace("(#1).", "(#1, #9)."), id="another-issue"),
+        pytest.param(RELEASED.replace("(#1).\n", "(#1).\n  - Mounted apps too.\n"), id="a-bullet-under-an-old-one"),
+        pytest.param(RELEASED.replace("(#1).\n", "(#1).\n\n  Mounted apps too.\n"), id="a-paragraph-under-one"),
+        pytest.param(RELEASED.replace(OLD, OLD + "+ Mounted apps are read.\n"), id="a-plus-bullet"),
+        pytest.param(RELEASED.replace(OLD, OLD + "1. Run `init` again.\n"), id="a-numbered-item"),
+        pytest.param(RELEASED.replace(FIRST, FIRST + "\nAfter upgrading, run `init` again.\n"), id="a-paragraph"),
     ],
 )
 def test_an_entry_in_a_released_section_is_refused(repo: Path, changelog: str) -> None:
@@ -92,7 +100,7 @@ def test_an_entry_in_a_released_section_is_refused(repo: Path, changelog: str) -
     [
         pytest.param(RELEASED, id="nothing-added"),
         pytest.param(RELEASED.replace("matched again", "found again"), id="a-corrected-word"),
-        pytest.param(RELEASED.replace("The first release.", "The very first release of all."), id="its-summary"),
+        pytest.param(RELEASED.replace("The first release.", "The initial release."), id="a-word-of-its-summary"),
         pytest.param(RELEASED.replace(OLD, ""), id="an-entry-taken-out"),
         pytest.param(
             RELEASED.replace("## 1.1.0", f"## Unreleased\n\n### Fixed\n\n{MINE}\n## 1.1.0"), id="under-unreleased"
@@ -122,10 +130,26 @@ def test_a_branch_that_has_not_merged_the_release_passes(repo: Path, main_moved:
     assert check(repo) == (0, "")
 
 
-def test_a_word_main_corrected_since_the_branch_left_is_no_entry_of_the_branch(repo: Path) -> None:
+def test_an_entry_main_rewrote_since_the_branch_left_is_no_entry_of_the_branch(repo: Path) -> None:
     release_on_main(repo)
     git(repo, "merge", "-q", "--no-edit", "main")
-    release_on_main(repo, RELEASED.replace("matched again", "found again"))
+    release_on_main(repo, RELEASED.replace(OLD, "- Rewritten from the first word to the last one.\n"))
+
+    assert check(repo) == (0, "")
+
+
+@pytest.mark.parametrize("head_ref", [None, "chore/release-1.1.0-fix"], ids=["by-its-name", "as-actions-says-it"])
+def test_a_release_branch_may_add_to_its_release(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, head_ref: str | None
+) -> None:
+    release_on_main(repo)
+    git(repo, "merge", "-q", "--no-edit", "main")
+    if head_ref:
+        git(repo, "checkout", "-q", "--detach")
+        monkeypatch.setenv("GITHUB_HEAD_REF", head_ref)
+    else:
+        git(repo, "checkout", "-qb", "chore/release-1.1.0-fix")
+    commit(repo, RELEASED.replace(FIRST, FIRST + MINE), "fix")
 
     assert check(repo) == (0, "")
 
@@ -136,4 +160,4 @@ def test_without_origin_main_it_fails_and_says_why(repo: Path) -> None:
     code, said = check(repo)
 
     assert code == 1
-    assert "`git merge-base origin/main HEAD` failed" in said
+    assert "`git merge-base --all origin/main HEAD` failed" in said

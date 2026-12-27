@@ -9,10 +9,11 @@
 A branch writes its entry under `## Unreleased`. When a release renames that heading on main, git merges the entry
 into the released section without a conflict. The work tree's CHANGELOG.md is compared with origin/main's and with the
 merge base's: exit status 1 names each entry that only the branch has in a section main holds as released. A corrected
-word in an old entry passes; an entry that says more needs one of its own.
+word in an old entry passes; an entry that says more needs one of its own. A `chore/release-` branch is not asked.
 """
 
 import difflib
+import os
 import re
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from typing import NamedTuple
 CHANGELOG = "CHANGELOG.md"
 MAIN = "origin/main"
 UNRELEASED = "## Unreleased"
+RELEASE_BRANCH = "chore/release-"
 # How many words of an old entry a correction may change, add or drop.
 CORRECTED_WORDS = 5
 
@@ -35,38 +37,49 @@ class Entry(NamedTuple):
 
 
 def entries(changelog: str) -> Iterator[Entry]:
-    """Each top-level bullet under a `## ` heading, with the lines indented under it."""
+    """Each bullet and each paragraph under a `## ` heading, with the lines that go on from it."""
     section = group = ""
-    start, lines = 0, list[str]()
+    start, lines, blank = 0, list[str](), False
     for number, line in enumerate([*changelog.splitlines(), "## "], 1):
-        if lines and line.startswith((" ", "\t")):
-            lines.append(line.strip())
+        if not line.strip():
+            blank = True
             continue
-        if lines:
-            yield Entry(start, section, group, " ".join(lines))
-            lines.clear()
-        if line.startswith("## "):
-            section, group = line.rstrip(), ""
-        elif line.startswith("### "):
-            group = line.rstrip()
-        elif section and re.match(r"[-*] ", line):
-            start, lines = number, [line.rstrip()]
+        indented = line.startswith((" ", "\t"))
+        opens = re.match(r"#|([-*+]|\d+[.)]) ", line)
+        # An indented line belongs to the entry above it past a blank line too.
+        if lines and (indented or not (blank or opens)):
+            lines.append(line.strip())
+        else:
+            if lines:
+                yield Entry(start, section, group, " ".join(lines))
+                lines.clear()
+            if line.startswith("## "):
+                section, group = line.rstrip(), ""
+            elif line.startswith("### "):
+                group = line.rstrip()
+            elif section and not line.startswith("#"):
+                start = number
+                lines.append(line.strip())
+        blank = False
 
 
 def _corrects(new: str, old: str) -> bool:
+    """Whether `new` is `old` with a few words put right: it says no more, and names no issue that `old` does not."""
     words = old.split(), new.split()
+    if len(words[1]) > len(words[0]) or set(re.findall(r"#\d+", new)) - set(re.findall(r"#\d+", old)):
+        return False
     matcher = difflib.SequenceMatcher(None, *words, autojunk=False)
     changed = sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal")
     return changed <= CORRECTED_WORDS and changed < len(words[0]) / 2
 
 
-def misplaced(head: str, main: str, base: str) -> list[Entry]:
-    """The entries of `head` that stand in a section `main` has released and that neither `main` nor `base` has there."""
+def misplaced(head: str, main: str, *bases: str) -> list[Entry]:
+    """The entries of `head` that stand in a section `main` has released and that neither `main` nor a base has there."""
     released = {line.rstrip() for line in main.splitlines() if line.startswith("## ")} - {UNRELEASED}
     ours = list(entries(head))
     kept = {(entry.section, entry.text) for entry in ours}
     theirs = [entry for entry in entries(main) if entry.section in released]
-    known = {(entry.section, entry.text) for entry in [*theirs, *entries(base)]}
+    known = {(entry.section, entry.text) for entry in [*theirs, *(e for base in bases for e in entries(base))]}
     # Each old entry the branch no longer has as it was may have been corrected, once.
     rewritten = [entry for entry in theirs if (entry.section, entry.text) not in kept]
     found = []
@@ -90,9 +103,14 @@ def _git(root: Path, *args: str) -> str:
 
 def main() -> int:
     root = Path.cwd()
-    base = _git(root, "merge-base", MAIN, "HEAD").strip()
+    # A fix merged after its release commit ships in that version too (the release skill, step 6).
+    branch = os.environ.get("GITHUB_HEAD_REF") or _git(root, "branch", "--show-current").strip()
+    if branch.startswith(RELEASE_BRANCH):
+        return 0
+    bases = _git(root, "merge-base", "--all", MAIN, "HEAD").split()
     head = (root / CHANGELOG).read_text(encoding="utf-8")
-    found = misplaced(head, _git(root, "show", f"{MAIN}:{CHANGELOG}"), _git(root, "show", f"{base}:{CHANGELOG}"))
+    then = [_git(root, "show", f"{base}:{CHANGELOG}") for base in bases]
+    found = misplaced(head, _git(root, "show", f"{MAIN}:{CHANGELOG}"), *then)
     newest = next((line.rstrip() for line in head.splitlines() if re.match(r"## \d", line)), "")
     for entry in found:
         shown = entry.text if len(entry.text) <= 100 else f"{entry.text[:100]}…"
