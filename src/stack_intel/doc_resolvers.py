@@ -1519,7 +1519,11 @@ class PathResolver:
         if history is None or self.never_here(draft) is None:
             return False
         folded = history.folded()
-        return not any(folded.ended(path.lower()) for path in (*self._written(draft, draft.text), *draft.tried))
+        return not any(
+            folded.ended(variant.lower())
+            for path in (*self._written(draft, draft.text), *draft.tried)
+            for variant in path_variants(path, self.ctx.extensions)
+        )
 
     def _removed_here(self, draft: Draft, token: str) -> bool:
         """History deleted the path as written, at a place it was looked for, or, for a path found

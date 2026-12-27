@@ -24,7 +24,7 @@ def _finding_line(finding: Finding) -> str:
     return f"{finding.file}:{finding.line}: {finding.message}{fix}"
 
 
-UNSEEN_HEADING = "No sign of these in this repository or its history; they may be another system's names:"
+UNSEEN_HEADING = "No rename, removal or similar name was found for these; they may be another system's names:"
 
 
 def unread_routes_line(result: doc_queries.DocCheck) -> str | None:

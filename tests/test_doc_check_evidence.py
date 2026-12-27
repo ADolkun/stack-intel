@@ -16,7 +16,7 @@ from stack_intel import cli, git_history, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
-HEADING = "No sign of these in this repository or its history; they may be another system's names:"
+HEADING = "No rename, removal or similar name was found for these; they may be another system's names:"
 CONFIG = '[backend]\nroot = "backend"\napp = "main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
 MAIN = """from fastapi import APIRouter, FastAPI
 
@@ -120,6 +120,7 @@ EVIDENCE = {
     "a deleted path": ("`app/retired_rules.py`", True),
     "a deleted path in another case": ("`app/Retired_Rules.py`", True),
     "the end of a deleted path": ("`pkg/helpers.py`", True),
+    "a deleted path without its ending": ("`src/pkg/helpers`", True),
     "the name of a tracked file": ("`backend/money.py`", True),
     "a pattern": ("`app/partner_*.py`", True),
     "a call nothing defines": ("`mirror_partner_rows()`", False),

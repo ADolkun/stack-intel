@@ -173,9 +173,10 @@ class FixBuilder:
     verdict was reached with.
 
     Where no place a fix looks in knows a path, symbol or route, it also
-    clears ``Draft.evidence``. That says git history never had it, so it is
-    left set unless history was searched for the draft and read whole. Git
-    history is not searched for routes.
+    clears ``Draft.evidence``: no rename, removal or similar name was found.
+    That is no proof that there was none, so the mark may order or sum up
+    findings, never pass one. It stays set where history was not searched for
+    the draft or not read whole.
     """
 
     def __init__(
