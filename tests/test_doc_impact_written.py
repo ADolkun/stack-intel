@@ -153,8 +153,7 @@ def _scoped(repo: Path, scope: str) -> list[str]:
 
 @pytest.mark.parametrize("scope", SCOPES)
 @pytest.mark.parametrize("doc", ["docs/lamps.md", "AGENTS.md"])
-# A file claim is broken only as new text, so no unchanged line holds a broken one.
-@pytest.mark.parametrize("kind", [kind for kind in NAMES if kind != "file_claim"])
+@pytest.mark.parametrize("kind", NAMES)
 def test_a_broken_name_fails_on_a_line_the_change_left_alone_only(
     repo: Path, capsys: pytest.CaptureFixture[str], kind: str, doc: str, scope: str
 ) -> None:

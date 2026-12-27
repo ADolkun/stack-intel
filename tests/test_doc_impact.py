@@ -482,6 +482,20 @@ def test_an_unstaged_script_outside_the_roots_stands_down_only_where_a_broken_cl
     assert (code, "unstaged changes present" in err) == ((0, True) if stands_down else (1, False)), err
 
 
+def test_a_claim_on_a_line_the_change_wrote_does_not_make_the_check_stand_down(repo: Path, run: Run) -> None:
+    _claiming(repo, "`bundle` lives in `scripts/build.mjs`. See [the plan](plan.md).")
+    _put(repo, "docs/plan.md", "# Plan\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "docs/plan.md")
+    doc = (repo / "docs/lamps.md").read_text(encoding="utf-8")
+    _put(repo, "docs/lamps.md", doc.replace("`bundle` lives", "Still, `bundle` lives"))
+    _put(repo, BUILD, "export function pack() {}\n")
+    _git(repo, "add", "-A")
+    _put(repo, BUILD, "export function pack() {}\nexport const later = 1;\n")
+    code, _, err = run("--staged", "--fail-on-broken")
+    assert (code, "unstaged changes present" in err) == (1, False), err
+
+
 def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
     _put(
         repo,

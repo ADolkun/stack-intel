@@ -379,7 +379,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     head = RuntimeHead(context.repo_root, args.config, whole_reads=True)
     kind = "staged" if args.staged else "base"
     report = analyze(context.repo_root, context.config, kind, args.base, head, focus=True, gate=args.fail_on_broken)
-    claimed = {i.claimed_file for i in report.impacts if i.cls == "broken" and i.claimed_file is not None}
+    claimed = {i.claimed_file for i in report.impacts if i.fails and i.claimed_file is not None}
     if args.fail_on_broken:
         # The text is capped, so what fails comes first.
         report = replace(report, impacts=tuple(sorted(report.impacts, key=lambda i: (i.cls != "broken", not i.fails))))
