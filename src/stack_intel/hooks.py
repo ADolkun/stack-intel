@@ -818,7 +818,10 @@ def _take_start(repo: Repo, config: Config) -> Start | None:
 
     root = repo.root
     reflog = repo.read_reflog()
-    head = git_history.head_commit(root)
+    try:
+        head = _head(root)
+    except git_history.GitError:
+        return None
     listed = _worktree_changes(root)
     if listed is None:
         return None
@@ -871,19 +874,35 @@ def _current_start(session: Session, config: Config) -> Start | None:
     return start
 
 
+# Taking a git failure for a move retakes the start, which drops everything the session changed.
+def _head(root: Path) -> str | None:
+    """The commit ``HEAD`` names, None where there is none; ``GitError`` where git cannot say."""
+    from stack_intel import git_history
+
+    code, out = git_history.git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    # 1 is git's answer where there is no commit.
+    if code not in (0, 1):
+        raise git_history.GitError("git could not name HEAD")
+    return out.strip() or None
+
+
+def _parents(root: Path, *spec: str) -> list[list[str]]:
+    """Each commit ``git rev-list`` gives for ``spec``, followed by its parents."""
+    from stack_intel import git_history
+
+    code, out = git_history.git(root, "rev-list", "--parents", *spec, "--")
+    if code != 0:
+        raise git_history.GitError("git could not list the commits since the session started")
+    return [line.split() for line in out.splitlines()]
+
+
 def _moved(repo: Repo, start: Start) -> bool:
     """Whether ``HEAD`` holds a commit the session did not make. The session's commits are those the
     ``HEAD`` reflog records since the start as made in this work tree, each on the start or on another
     of them (an amend on the start's parents); without a reflog to tell, it moved.
     """
-    from stack_intel import git_history
-
     root = repo.root
-    code, out = git_history.git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    # 1 is git's answer where there is no commit; taking a failure for a move drops the session's changes.
-    if code not in (0, 1):
-        raise git_history.GitError("git could not name HEAD")
-    head = out.strip() or None
+    head = _head(root)
     if head == start.head:
         return False
     if head is None:
@@ -892,9 +911,8 @@ def _moved(repo: Repo, start: Start) -> bool:
     if made is None:
         return True
     span = head if start.head is None else f"{start.head}..{head}"
-    code, out = git_history.git(root, "rev-list", "--parents", span, "--")
-    listed = [line.split() for line in out.splitlines()]
-    if code != 0 or not listed:
+    listed = _parents(root, span)
+    if not listed:
         return True
     based = {start.head, *(commit for commit, *_ in listed)}
     amend_bases: set[str] | None = None
@@ -905,8 +923,7 @@ def _moved(repo: Repo, start: Start) -> bool:
         allowed = based
         if kind == "commit (amend)" and start.head is not None:
             if amend_bases is None:
-                code, out = git_history.git(root, "rev-list", "--parents", "-n", "1", start.head, "--")
-                amend_bases = set(out.split()[1:]) if code == 0 else set()
+                amend_bases = set(_parents(root, "-n", "1", start.head)[0][1:])
             allowed = based | amend_bases
         if not allowed.issuperset(parents):
             return True

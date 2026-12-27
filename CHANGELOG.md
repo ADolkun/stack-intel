@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- A git command that fails during a Stop no longer passes for a clean check: the changes are checked again at the next Stop, and a failure to name `HEAD` no longer drops what the session changed ([#639](https://github.com/ADolkun/stack-intel/issues/639)). `doc-impact` reports such a failure as `analysis_unavailable`.
+- A git command that fails during a Stop's docs check no longer passes for a clean one: the changes are checked again at the next Stop, and a failure to name `HEAD` no longer drops what the session changed ([#639](https://github.com/ADolkun/stack-intel/issues/639)). `doc-impact` reports such a failure as `analysis_unavailable`.
 
 ## 0.3.0rc12 - 2026-12-26
 

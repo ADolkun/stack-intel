@@ -496,8 +496,11 @@ def test_a_stop_whose_repository_listing_failed_checks_again(repo: Path, monkeyp
         pytest.param("backend/svc/main.py", '"/api/printers"', '"/api/scanners"', "/api/printers", id="route"),
     ],
 )
+@pytest.mark.parametrize(
+    "commit", [(), ("-am", "x"), ("--amend", "-a", "--no-edit", "--allow-empty")], ids=["open", "commit", "amend"]
+)
 def test_a_stop_in_which_one_git_call_failed_tells_by_the_next(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, changed: str, old: str, new: str, told: str
+    repo: Path, monkeypatch: pytest.MonkeyPatch, changed: str, old: str, new: str, told: str, commit: tuple[str, ...]
 ) -> None:
     from stack_intel import code_paths, git_history, repo_files
 
@@ -520,6 +523,8 @@ def test_a_stop_in_which_one_git_call_failed_tells_by_the_next(
         payload = {"session_id": f"sweep-{number}", "cwd": str(repo)}
         assert hooks.respond("session-start", {**payload, "source": "startup"}) is None
         _put(repo, changed, before.replace(old, new))
+        if commit:
+            _git(repo, "commit", "-q", *commit)
         replies: list[object] = []
         with monkeypatch.context() as patched:
             for module in (code_paths, git_history, repo_files):
@@ -528,6 +533,8 @@ def test_a_stop_in_which_one_git_call_failed_tells_by_the_next(
                 replies.append(hooks.respond("stop", payload))
         replies.append(hooks.respond("stop", payload))
         _put(repo, changed, before)
+        if commit:
+            _commit(repo, "back")
         if len(calls) <= number:
             break
         if told not in str(replies):
