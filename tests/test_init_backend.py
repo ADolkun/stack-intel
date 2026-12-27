@@ -331,14 +331,47 @@ def test_of_two_apps_the_one_a_command_or_a_readme_starts_is_proposed(
     assert any("billing" in line for line in row.comment), row.comment
 
 
-def test_a_single_app_only_a_readme_starts_is_proven(isolated: Path) -> None:
-    repo = scratch_repo(
-        isolated / "repo",
-        {"server/api.py": SERVED_APP, "README.md": "# S\n\n```bash\n$ cd server\n$ uvicorn api:app\n```\n"},
-    )
-    row = backend(repo)
-    assert isinstance(row.finding, Proven), row.finding
-    assert row.source == "run by README.md:5"
+SHOWN_IN_PYTHON = 'FROM python\nCOPY . .\nCMD ["python", "main.py"]\n'
+UVICORN_HERE = 'FROM python\nCOPY . .\nCMD ["uvicorn", "{}"]\n'
+# Each names an app init must not take for the repository's backend.
+NOT_THE_STARTED_APP = {
+    "another-image-beside-uvicorn-run": {
+        "backend/main.py": SERVED_APP + RUN_HERE,
+        "backend/Dockerfile": SHOWN_IN_PYTHON,
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+    },
+    "two-services-of-one-module": {
+        "users/app/main.py": SERVED_APP,
+        "users/Dockerfile": 'FROM python\nARG SRC\nCOPY $SRC .\nCMD ["uvicorn", "app.main:app"]\n',
+        "orders/app/main.py": SERVED_APP,
+        "orders/Dockerfile": UVICORN_HERE.format("app.main:app"),
+    },
+    "an-image-that-copies-only-a-config": {
+        "sim/app/main.py": SERVED_APP,
+        "proxy/config.yaml": "",
+        "proxy/Dockerfile": 'FROM vendor/proxy\nCOPY config.yaml /etc/\nCMD ["uvicorn", "app.main:app"]\n',
+    },
+    "a-tutorial-in-a-library-readme": {
+        "playground/main.py": SERVED_APP,
+        "README.md": "Create `main.py`, then run `uvicorn main:app`.\n",
+    },
+    "a-mock-beside-an-app-init-cannot-read": {
+        "backend/server.py": "import uvicorn\nfrom lib import make_app\n\napp = make_app()\nuvicorn.run(app)\n",
+        "mock/stub.py": SERVED_APP,
+        "README.md": "Run `uvicorn stub:app`.\n",
+    },
+    "a-cd-in-an-earlier-readme-block": {
+        "main.py": SERVED_APP,
+        "backend/main.py": SERVED_APP,
+        "README.md": "```sh\ncd backend\n```\n\n```sh\nuvicorn main:app\n```\n",
+    },
+}
+
+
+@pytest.mark.parametrize("files", NOT_THE_STARTED_APP.values(), ids=NOT_THE_STARTED_APP.keys())
+def test_a_start_that_leaves_the_app_in_doubt_proves_none(isolated: Path, files: dict[str, str]) -> None:
+    left_out(scratch_repo(isolated / "repo", files))
 
 
 # The runtime stage copies the venv and the source elsewhere, past an ARG init cannot read.
