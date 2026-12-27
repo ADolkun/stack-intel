@@ -140,7 +140,7 @@ def register(scale: int) -> None:
                 raise Broken(f"not judged at load {load:.0f} on {cores} cores: {said}")
             return said
 
-        case(name, f"{wrong} ({scale}x)", right, "si-stop", alone=True)(judged)
+        case(name, f"{wrong} ({scale}x)", right, alone=True)(judged)
 
     at(
         "L1",

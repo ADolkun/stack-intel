@@ -104,11 +104,11 @@ def judged(case: Case, env: Env) -> Result:
 
 
 def table(results: list[Result], name: str) -> int:
-    print(f"\nacceptance of {name}\n{'case':5}{'result':7}{'s':>6}  fault; what it did")
+    print(f"\nacceptance of {name}\n{'case':8}{'result':7}{'s':>6}  fault; what it did")
     for r in results:
         note = f" -- {' '.join(r.said.split())[:200]}" if r.said else ""
         issue = f" [{r.case.issue}]" if r.state == "WRONG" and r.case.issue else ""
-        print(f"{r.case.id:5}{r.state:7}{r.seconds:6.1f}  {r.case.wrong}{issue}{note}")
+        print(f"{r.case.id:8}{r.state:7}{r.seconds:6.1f}  {r.case.wrong}{issue}{note}")
     states = [r.state for r in results]
     print(f"{states.count('right')} right, {states.count('WRONG')} wrong, {states.count('ERROR')} not run")
     return 2 if "ERROR" in states else 1 if "WRONG" in states else 0
