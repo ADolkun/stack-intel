@@ -28,9 +28,11 @@ A ``broken`` name (path, symbol, route, command or file claim) on a line the cha
 wrote does not fail either: it is listed and says so (``Impact.fails``). Such a line
 is a sentence about something removed, another system or a local file far more often
 than a mistake. A line is written when git's diff adds it, so a re-indented line or
-the side of a move that git shows as added counts. A link and an anchor fail on any line,
-and so does a name in a JSON file an agent runs or reads its permissions from
-(``agent_json.reference_files``): it is configuration, no sentence.
+the side of a move that git shows as added counts; while a merge waits for its
+commit, only a line no merged side had. A link and an anchor fail on any line, and
+so does a name an agent runs instead of reading: one in a JSON file it takes
+commands or permissions from (``agent_json.reference_files``), or in a
+``!`command``` span of a slash command or a skill.
 
 When no changed file is a doc, an agent file, a Python, TypeScript or JavaScript
 file, a command definition file or a path that was deleted or renamed, nothing
@@ -96,6 +98,8 @@ _GREP_CHUNK = 100
 _PATH_CHUNK = 500
 _READ_SUFFIXES = frozenset({"", ".md", ".mdc", ".mdx", ".markdown", ".txt", ".rst", ".adoc"})
 _MIN_SEGMENT = 3
+# A span a slash command or a skill runs before an agent reads the file.
+_RUN_SPAN = re.compile(r"(?<!\S)!`([^`]+)`")
 
 NAME_KINDS = frozenset({"path", "symbol", "route", "command", "file_claim"})
 AGENT_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md"})
@@ -120,7 +124,7 @@ def is_agent_file(path: str) -> bool:
 @dataclass(frozen=True)
 class Impact:
     """``cls`` is ``broken`` or ``changed``; ``kind`` is the reference's kind (link, path, route, symbol, command).
-    ``written``: the change wrote or rewrote its line.
+    ``written``: the change wrote it into a sentence: on a line it wrote or rewrote, and nothing an agent runs.
     """
 
     doc: str
@@ -136,11 +140,7 @@ class Impact:
     @property
     def fails(self) -> bool:
         """Whether ``--fail-on-broken`` exits 1 for it."""
-        if self.cls != "broken" or not self.written or self.kind not in NAME_KINDS:
-            return self.cls == "broken"
-        from stack_intel.agent_json import is_reference_file
-
-        return is_reference_file(self.doc)
+        return self.cls == "broken" and not (self.written and self.kind in NAME_KINDS)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -384,7 +384,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
         return EXIT_USAGE
     head = RuntimeHead(context.repo_root, args.config, whole_reads=True)
     kind = "staged" if args.staged else "base"
-    report = analyze(context.repo_root, context.config, kind, args.base, head, focus=True)
+    report = analyze(context.repo_root, context.config, kind, args.base, head, focus=True, gate=args.fail_on_broken)
     if args.fail_on_broken:
         # The text is capped, so what fails comes first.
         report = replace(report, impacts=tuple(sorted(report.impacts, key=lambda i: (i.cls != "broken", not i.fails))))
@@ -476,6 +476,7 @@ def analyze(
     broken_only: bool = False,
     base_commit: str | None = None,
     focus: bool = False,
+    gate: bool = False,
 ) -> ImpactReport:
     """The impacts of one change. ``changes`` replaces the files git lists (a
     caller that tracks a session filters them first). ``broken_only`` lists only
@@ -486,6 +487,8 @@ def analyze(
     a change of docs alone resolves only the references it can touch (``_Analysis._focus``):
     the impacts stay the same, and so do the limitations with a ``RuntimeHead`` that has
     ``whole_reads``; without it a limitation of a reference left out is not listed.
+    ``gate``: the caller fails on what is broken, so a doc that held the text does not excuse a name in a
+    JSON file an agent runs.
     """
     if base_commit is not None:
         scope, missing, listed = Scope("base", base_commit), None, None
@@ -520,6 +523,7 @@ def analyze(
         broken_only=broken_only,
         focused=focus,
         read_through=read,
+        gate=gate,
     )
     report = analysis.run(kind)
     # The search for candidates lists the files too, and says so itself.
@@ -646,6 +650,7 @@ class _Analysis:
         broken_only: bool = False,
         focused: bool = False,
         read_through: Mapping[str, Sequence[str]] | None = None,
+        gate: bool = False,
     ) -> None:
         self.repo_root = repo_root
         self.config = config
@@ -656,8 +661,12 @@ class _Analysis:
         self.broken_only = broken_only
         self.focused = focused
         self.read_through = read_through or {}
+        self.gate = gate
         self.limitations: list[dict[str, Any]] = []
         self.claiming: set[str] = set()
+        # The lines the change wrote itself, by doc, and the docs that are a symlink to another file.
+        self.wrote: dict[str, tuple[range, ...]] = {}
+        self.linked: dict[str, str] = {}
         self._unnamed: list[tuple[str, str]] | None = None
 
     @functools.cached_property
@@ -736,6 +745,7 @@ class _Analysis:
         lines: dict[str, tuple[range, ...]] = {}
         try:
             lines = git_history.changed_lines(self.repo_root, self.scope, [*written, *source])
+            self.wrote = dict(lines) if self.broken_only else self._own_lines(written, lines)
         except git_history.GitError as exc:
             self.limitations.append(_note("analysis_unavailable", str(exc)))
         docs: list[FileChange] = []
@@ -746,10 +756,13 @@ class _Analysis:
             for doc in read_as:
                 docs.append(change if doc == change.path else change._replace(path=doc, old_path=None))
                 lines[doc] = lines.get(change.path, ())
+                self.wrote[doc] = self.wrote.get(change.path, ())
         delta = code_delta(self.repo_root, self.config, source, base, self.head.facts_cache)
         self.limitations.extend(delta.limitations)
         changed = [d for defs in delta.head.values() for d in defs if _intersects(d.header, lines.get(d.file, ()))]
         candidates = self._candidates([c.path for c in docs], delta, changed, changes)
+        for doc, target in self.linked.items():
+            self.wrote.setdefault(doc, self.wrote.get(target, ()))
         if not candidates:
             self._note_captured_routes(self._captured_stale())
             return ImpactReport(kind, self.scope.base, limitations=tuple(self.limitations))
@@ -759,6 +772,31 @@ class _Analysis:
         if self.broken_only:
             impacts = [impact for impact in impacts if impact.cls == "broken"]
         return ImpactReport(kind, self.scope.base, tuple(impacts), tuple(self.limitations))
+
+    def _own_lines(
+        self, docs: Sequence[FileChange], lines: Mapping[str, tuple[range, ...]]
+    ) -> dict[str, tuple[range, ...]]:
+        """Those of ``lines`` that are the change's own: while a merge waits for its commit, a line is added
+        against ``HEAD`` also where a merged side wrote it, and that side's copy tells.
+        """
+        own = dict(lines)
+        paths = {change.path for change in docs}
+        for commit in git_history.merge_heads(self.repo_root):
+            # Listed against that side: a doc this side renamed has another name there.
+            scope = replace(self.scope, base=commit)
+            if (listed := git_history.changed_files(self.repo_root, scope)) is None:
+                raise git_history.GitError("git could not say which lines changed")
+            theirs = git_history.changed_lines(self.repo_root, scope, [c for c in listed if c.path in paths])
+            own = {
+                path: tuple(
+                    shared
+                    for one in found
+                    for other in theirs.get(path, ())
+                    if (shared := range(max(one.start, other.start), min(one.stop, other.stop)))
+                )
+                for path, found in own.items()
+            }
+        return own
 
     def _focus(
         self, docs: Sequence[FileChange], source: Sequence[FileChange], lines: Mapping[str, tuple[range, ...]]
@@ -844,6 +882,9 @@ class _Analysis:
             for path in files if matched is None else matched:
                 # `git grep` also names the files under a doc that a directory replaced on disk.
                 found.update(files.get(path, ()))
+            for inner, docs in files.items():
+                target = f"{owner}/{inner}" if owner else inner
+                self.linked.update((doc, target) for doc in docs if doc != target)
             for path in self._claiming(self.repo_root / owner, sorted(files)):
                 self.claiming.update(files.get(path, ()))
         return sorted(found | self.claiming)
@@ -1299,8 +1340,21 @@ class _Classifier:
             self.pending.append(impact)
 
     def _make(self, ref: Reference, cls: str, cause: str, fix: str | None) -> Impact:
-        written = self._on_changed_line(ref.doc, ref.line)
+        written = any(ref.line in span for span in self.analysis.wrote.get(ref.doc, ())) and not self._runs(ref)
         return Impact(ref.doc, ref.line, ref.kind, ref.text, cls, cause, fix, is_agent_file(ref.doc), written)
+
+    def _runs(self, ref: Reference) -> bool:
+        """Whether an agent runs what ``ref`` names instead of reading it, so that it is no sentence."""
+        from stack_intel.agent_files import COMMANDS_DIR, skill_roots
+        from stack_intel.agent_json import is_reference_file
+        from stack_intel.config import AgentsConfig
+
+        if is_reference_file(ref.doc):
+            return True
+        roots = (COMMANDS_DIR, *skill_roots(self.analysis.config.agents or AgentsConfig()))
+        if not ref.doc.startswith(tuple(f"{posixpath.normpath(root)}/" for root in roots)):
+            return False
+        return any(ref.text in span for span in _RUN_SPAN.findall(self._line_of(ref.doc, ref.line) or ""))
 
     def _line_of(self, doc: str, line: int) -> str | None:
         if doc not in self._doc_lines:
@@ -1317,28 +1371,38 @@ class _Classifier:
         """What only the base's docs and agent files can tell, asked for every mention of the run at once. A
         ``pending`` failure is listed where the change wrote its text: its line holds the text as written (a
         link written percent-encoded is not, so it is dropped) and no such file held it, wherever it sits now
-        (a paragraph moved or copied between docs keeps its old failures). A file an agent runs answers for
-        itself alone: a doc that held the text never ran it. A ``moved`` mention, ``changed``
-        on a changed line, is left out where the change wrote it, and listed where its text moved there.
+        (a paragraph moved or copied between docs keeps its old failures). Where the run fails (``gate``), only
+        a JSON file an agent runs excuses a name in one: a doc that held the text never ran it. A ``moved``
+        mention, ``changed`` on a changed line, is left out where the change wrote it, and listed where its text
+        moved there.
         """
         from stack_intel.agent_json import is_reference_file
 
-        written = [i for i in self.pending if i.text in (self._line_of(i.doc, i.line) or "")]
-        run = [i for i in written if is_reference_file(i.doc)]
-        new = [i for i in run if i.text not in (self._blob(self.old_paths.get(i.doc, i.doc)) or "")]
-        written = [i for i in written if not is_reference_file(i.doc)]
-        texts = sorted({impact.text for impact in [*written, *self.moved]})
-        if not texts:
-            return new
-        held = self._held_at_base(texts)
-        if held is None:
+        read: list[Impact] = []
+        run: list[Impact] = []
+        for impact in self.pending:
+            if impact.text in (self._line_of(impact.doc, impact.line) or ""):
+                (run if self.analysis.gate and is_reference_file(impact.doc) else read).append(impact)
+        texts = sorted({impact.text for impact in [*read, *self.moved]})
+        ran_texts = sorted({impact.text for impact in run})
+        held = self._held_at_base(texts) if texts else set()
+        ran = self._held_at_base(ran_texts, by_agents=True) if ran_texts else set()
+        if held is None or ran is None:
             why = "git could not say what the docs held at the base"
             self.analysis.limitations.append(_note("analysis_unavailable", why))
-            return [*new, *self.moved]
-        return [*new, *(i for i in written if i.text not in held), *(i for i in self.moved if i.text in held)]
+            return self.moved
+        return [
+            *(i for i in read if i.text not in held),
+            *(i for i in run if i.text not in ran),
+            *(i for i in self.moved if i.text in held),
+        ]
 
-    def _held_at_base(self, texts: Sequence[str]) -> set[str] | None:
-        """Which of ``texts`` a doc or agent file held at the base, None when git cannot say."""
+    def _held_at_base(self, texts: Sequence[str], *, by_agents: bool = False) -> set[str] | None:
+        """Which of ``texts`` a doc or agent file held at the base, with ``by_agents`` only the JSON files an
+        agent runs; None when git cannot say.
+        """
+        from stack_intel.agent_json import reference_files
+
         repo_root, base = self.analysis.repo_root, self.analysis.scope.base
         if base is None:
             return None
@@ -1347,18 +1411,22 @@ class _Classifier:
             paths = git_history.tree_files(repo_root, base)
             if paths is None:
                 return None
-        relevance, read = self.analysis.relevance, self.analysis.read_through
-        docs = {path for path in paths if relevance.is_doc(path) or path in read}
-        # A file read under its new name was read under its old one, whatever led to it.
-        docs.update(
-            {old for new, old in self.moved_docs.items() if new in read and new not in self.chance_docs} & set(paths)
-        )
-        gone = sorted(path for path in set(paths) & set(self.gone) - docs if may_be_read(path))
-        if gone:
-            if (before := self._read_at_base(gone)) is None:
-                return None
-            docs.update(before)
-        docs = sorted(docs)
+        if by_agents:
+            docs = reference_files(paths)
+        else:
+            relevance, read = self.analysis.relevance, self.analysis.read_through
+            found = {path for path in paths if relevance.is_doc(path) or path in read}
+            # A file read under its new name was read under its old one, whatever led to it.
+            found.update(
+                {old for new, old in self.moved_docs.items() if new in read and new not in self.chance_docs}
+                & set(paths)
+            )
+            gone = sorted(path for path in set(paths) & set(self.gone) - found if may_be_read(path))
+            if gone:
+                if (before := self._read_at_base(gone)) is None:
+                    return None
+                found.update(before)
+            docs = sorted(found)
         contents = git_history.blob_contents(repo_root, base, docs)
         if len(contents) != len(docs):
             return None

@@ -161,6 +161,30 @@ def _remove_render_page(repo: Path) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n\n\n', ""))
 
 
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_command_a_doc_already_names_is_not_new_in_a_config(repo: Path, event: str) -> None:
+    _put(repo, "docs/build.md", "Run `make shine`.\n")
+    _put(repo, "Makefile", "build:\n\ttrue\n")
+    _commit_before_the_session(repo, "a doc that fails already")
+    start(repo)
+    _put(repo, ".claude/settings.json", '{"permissions": {"allow": ["Bash(make shine)"]}}\n')
+    assert (edit(repo, ".claude/settings.json") if event == "post-edit" else stop(repo)) is None
+
+
+def test_a_line_written_in_a_linked_doc_is_reported_once(repo: Path) -> None:
+    agents = "# Agents\n\nCall `render_page()`.\n"
+    _put(repo, "AGENTS.md", agents)
+    (repo / "CLAUDE.md").symlink_to("AGENTS.md")
+    _commit_before_the_session(repo, "agent files")
+    start(repo)
+    _put(repo, "AGENTS.md", agents + "See `backend/svc/settings.py`.\n")
+    # The removed name is what brings the link into the check.
+    _remove_render_page(repo)
+    out = stop(repo)
+    assert out is not None
+    assert ("AGENTS.md:4" in out["reason"], "CLAUDE.md:4" in out["reason"]) == (True, False), out
+
+
 def test_a_new_broken_path_on_an_edited_doc_line_is_reported(repo: Path) -> None:
     start(repo)
     _put(repo, "docs/api.md", DOC + "- Settings are read in `backend/svc/settings.py`.\n")

@@ -359,3 +359,157 @@ def test_a_config_line_that_failed_at_the_base_is_not_broken_when_rewritten(
     _commit(repo)
     _put(repo, file, text.replace("\n", "\n\n", 1).replace('"', ' "', 1))
     assert _impact(repo, capsys, "--fail-on-broken") == (0, "")
+
+
+@pytest.mark.parametrize("copy", [".vscode/mcp.json", ".github/hooks/lamps.json"])
+def test_a_config_that_copies_what_another_held_does_not_fail(
+    repo: Path, capsys: pytest.CaptureFixture[str], copy: str
+) -> None:
+    script = "${workspaceFolder}/tools/missing.sh"
+    _put(repo, ".mcp.json", _server(script))
+    _commit(repo)
+    _put(repo, copy, _server(script).replace("mcpServers", "servers") if "mcp" in copy else _hook(script))
+    assert _impact(repo, capsys, "--fail-on-broken") == (0, "")
+
+
+# The sentence about what our side removed, and who wrote it in a merge: the branches merged, each with a doc, and
+# whether our side renamed the doc the last one edits (git's octopus strategy merges no rename).
+MERGES = {
+    "one branch": (("theirs",), False),
+    "the second branch of an octopus": (("first", "theirs"), False),
+    "a doc we renamed": (("theirs",), True),
+}
+GONE = "See `backend/svc/wires.py`."
+
+
+def _merging(repo: Path, branches: tuple[str, ...], renamed: bool, sentence: str) -> str:
+    """Our side removed the file the last of ``branches`` writes ``sentence`` about; a merge of them waits.
+    With ``renamed`` that branch edits a doc our side renamed. The doc the sentence ends up in.
+    """
+    if renamed:
+        _base(repo, f"docs/{branches[-1]}.md")
+    doc = "docs/ours.md" if renamed else f"docs/{branches[-1]}.md"
+    ours = subprocess.run(
+        ["git", "branch", "--show-current"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    for branch in branches:
+        _git(repo, "checkout", "-q", "-b", branch, ours)
+        _put(repo, f"docs/{branch}.md", _page(sentence if branch == branches[-1] else FIRST))
+        _commit(repo)
+    _git(repo, "checkout", "-q", ours)
+    _put(repo, "backend/svc/wires.py", None)
+    if renamed:
+        _git(repo, "mv", f"docs/{branches[-1]}.md", doc)
+    _commit(repo)
+    _git(repo, "merge", "-q", "--no-commit", "--no-ff", *branches)
+    return doc
+
+
+@pytest.mark.parametrize("scope", ["worktree", "staged"])
+@pytest.mark.parametrize("merge", MERGES)
+def test_a_line_the_other_side_of_a_merge_wrote_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], merge: str, scope: str
+) -> None:
+    doc = _merging(repo, *MERGES[merge], sentence=GONE)
+    code, out = _impact(repo, capsys, "--fail-on-broken", *(["--staged"] if scope == "staged" else []))
+    (line,) = out.splitlines()
+    assert line.startswith(f"{doc}:5: broken: ")
+    assert SPARED not in line
+    assert code == 1
+
+
+@pytest.mark.parametrize("scope", ["worktree", "staged"])
+@pytest.mark.parametrize("merge", MERGES)
+def test_a_line_written_while_merging_does_not_fail(
+    repo: Path, capsys: pytest.CaptureFixture[str], merge: str, scope: str
+) -> None:
+    doc = _merging(repo, *MERGES[merge], sentence="Nothing about it.")
+    _put(repo, doc, _page(f"Read this: {GONE}"))
+    if scope == "staged":
+        _git(repo, "add", "-A")
+    code, out = _impact(repo, capsys, "--fail-on-broken", *(["--staged"] if scope == "staged" else []))
+    assert SPARED in out, out
+    assert code == 0
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+def test_a_doc_linked_to_a_written_doc_does_not_fail_either(
+    repo: Path, capsys: pytest.CaptureFixture[str], scope: str
+) -> None:
+    _put(repo, "AGENTS.md", _page())
+    (repo / "CLAUDE.md").symlink_to("AGENTS.md")
+    _commit(repo)
+    _put(repo, "backend/svc/wires.py", None)
+    _put(repo, "AGENTS.md", _page(GONE))
+    code, out = _impact(repo, capsys, "--fail-on-broken", *_scoped(repo, scope))
+    assert [(line.split(":")[0], SPARED in line) for line in out.splitlines()] == [
+        ("AGENTS.md", True),
+        ("CLAUDE.md", True),
+    ], out
+    assert code == 0
+
+
+SKILLS_CHECKED = """
+[agents]
+skill_dirs = ["tools/skills"]
+
+[[docs.rules]]
+paths = [".claude/skills/**", "tools/skills/**"]
+checks = ["commands"]
+reason = "these skills describe this project"
+"""
+
+
+@pytest.mark.parametrize(
+    ("file", "sentence", "fails"),
+    [
+        (".claude/commands/lamps.md", "- State: !`make polish`", True),
+        (".claude/skills/lamps/SKILL.md", "!`make polish`", True),
+        ("tools/skills/lamps/SKILL.md", "!`make polish`", True),
+        (".claude/commands/lamps.md", "Run `make polish` first.", False),
+        (".claude/commands/lamps.md", "Not!`make polish`", False),
+        ("docs/lamps.md", "- State: !`make polish`", False),
+    ],
+    ids=[
+        "a command",
+        "a checked skill",
+        "a checked skill of a configured root",
+        "a span that is read",
+        "no run without a space",
+        "no command file",
+    ],
+)
+def test_a_span_a_slash_command_runs_fails_on_a_written_line(
+    repo: Path, capsys: pytest.CaptureFixture[str], file: str, sentence: str, fails: bool
+) -> None:
+    _put(repo, ".stack-intel/config.toml", CONFIG + SKILLS_CHECKED)
+    _put(repo, "Makefile", "build:\n\techo build\n")
+    _put(repo, file, _page(sentence))
+    code, out = _impact(repo, capsys, "--fail-on-broken")
+    assert (code, SPARED in out) == (int(fails), not fails), out
+
+
+def test_the_context_a_user_asks_of_git_writes_no_line(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _base(repo, "docs/lamps.md", GONE)
+    _put(repo, "backend/svc/wires.py", None)
+    _put(repo, "docs/lamps.md", _page(GONE).replace(LAST, "Ask again."))
+    monkeypatch.setenv("GIT_DIFF_OPTS", "--unified=10")
+    code, out = _impact(repo, capsys, "--fail-on-broken")
+    assert (code, SPARED in out) == (1, False), out
+
+
+def test_a_low_rename_limit_makes_no_renamed_doc_new(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    docs = ("docs/lamps.md", "docs/shades.md")
+    for doc in docs:
+        _put(repo, doc, _page(GONE, f"This one is {doc}."))
+    _commit(repo)
+    _git(repo, "config", "diff.renameLimit", "1")
+    _put(repo, "backend/svc/wires.py", None)
+    for doc in docs:
+        _git(repo, "mv", doc, doc.replace(".md", "-new.md"))
+        _put(repo, doc.replace(".md", "-new.md"), _page(GONE, f"This one is {doc}.", "And more."))
+    _git(repo, "add", "-A")
+    code, out = _impact(repo, capsys, "--fail-on-broken", "--staged")
+    assert (code, out.count("\n"), SPARED in out) == (1, 2, False), out

@@ -129,7 +129,9 @@ def _broken_names(
     if not any(f.kind in doc_impact.NAME_KINDS for f in new):
         return frozenset(), ()
     head = doc_impact.RuntimeHead(runtime.repo_root, None, whole_reads=True, runtime=runtime)
-    report = doc_impact.analyze(runtime.repo_root, runtime.config(), "base", base, head, base_commit=base, focus=True)
+    report = doc_impact.analyze(
+        runtime.repo_root, runtime.config(), "base", base, head, base_commit=base, focus=True, gate=True
+    )
     if blind := next((note for note in report.limitations if note["kind"] in _BLIND), None):
         raise _Unread(blind["message"])
     broken = frozenset((i.doc, i.line, i.kind, i.text) for i in report.impacts if i.fails)
