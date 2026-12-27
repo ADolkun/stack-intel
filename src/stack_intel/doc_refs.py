@@ -441,6 +441,7 @@ class DocIndex:
     def clear(self) -> None:
         with self._lock:
             self._docs.clear()
+            self._digests.clear()
             self._words.clear()
             self._bindings.clear()
             self._scripts.clear()
@@ -672,6 +673,7 @@ class DocIndex:
             keep_docs = set(docs)
             for key in [k for k in self._docs if k not in keep_docs]:
                 del self._docs[key]
+                self._digests.pop(key, None)
             keep_inits = set(inits)
             for key in [k for k in self._bindings if k not in keep_inits]:
                 del self._bindings[key]
