@@ -134,14 +134,11 @@ def _claude_loads(setup: Setup, claude: Sequence[str]) -> list[str]:
     """The Claude files, what they import and the rules without ``paths``."""
     rules = [
         rel
-        for rel in setup.files.files
-        if rel.startswith(f"{agent_files.RULES_DIR}/")
-        and rel.endswith(".md")
-        and (text := setup.text(rel)) is not None
-        and _loaded_always(text)
+        for rel in agent_files.rule_files(setup.root, setup.files)
+        if (text := setup.text(rel)) is not None and _loaded_always(text)
     ]
     tree = agent_imports.worktree(setup.root, lambda rel: _seen(setup, rel))._replace(read=setup.text)
-    return list(dict.fromkeys((*claude, *agent_imports.loaded(tree, [*claude, *rules]), *sorted(rules))))
+    return list(dict.fromkeys((*claude, *agent_imports.loaded(tree, claude, rules), *sorted(rules))))
 
 
 def _loaded_always(rule: str) -> bool:
@@ -171,13 +168,13 @@ def _not_seen(setup: Setup, rel: str) -> Item:
 def _claude_notes(setup: Setup, targets: Sequence[str]) -> None:
     """Notes for the Claude files init does not write that keep Claude Code from reading ``AGENTS.md``."""
     for rel in CLAUDE_FILES:
-        if not _seen(setup, rel) and os.path.lexists(setup.root / rel) and not _loads_agents(setup, rel):
+        if not _seen(setup, rel) and os.path.lexists(setup.root / rel) and not _loads_agents(setup, [rel]):
             setup.notes.append(_not_seen(setup, rel))
     if (
         targets == [AGENTS_REL]
         and not any(_seen(setup, rel) for rel in CLAUDE_FILES)
         and os.path.lexists(setup.root / CLAUDE_LOCAL)
-        and not _loads_agents(setup, CLAUDE_LOCAL)
+        and not _loads_agents(setup, [CLAUDE_LOCAL])
     ):
         setup.notes.append(
             Item(

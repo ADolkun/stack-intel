@@ -321,8 +321,10 @@ The docs check also validates the instruction files Claude Code and GitHub Copil
 
 The check follows `@path` imports as Claude Code 2.1.358 was seen to (its InstructionsLoaded hook):
 
-- up to four imports deep, depth first, each file once, so a circle ends and a file first reached at the fourth import passes nothing on, however else it is imported further down the same file;
-- from any text in the Markdown, table cells included, but not code spans, fences, frontmatter or HTML comments. A trailing `.,;:!?)]}` after `.md` is not part of the path;
+- up to four imports deep, depth first, each file once, so a circle ends and a file first reached at the fourth import passes nothing on, however else it is imported later. `CLAUDE.md`, `.claude/CLAUDE.md` and the rules share what they have read, as at a session's start;
+- from the files Claude Code reads: an `AGENTS.md` with a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in its folder or above is not one, nor is Copilot's instructions file, so those are followed one import deep;
+- a path that starts with a letter or digit of ASCII, `.`, `_`, `-`, `/` or `~/`, so `@{name}.md` or `@(app)/x.md` is none;
+- from any text in the Markdown, table cells and the text after a block comment included, but not code spans, fences, frontmatter or comments. A trailing `.,;:!?)]}` after `.md` is not part of the path;
 - relative to the folder of the importing file (of its target, when it is a symlink), or a `~/` or absolute path that lands in the repository. Nothing outside the repository is read;
 - into text files only, by extension or with none: a `.txt`, `.json` or `.sh` passes its imports on; an `.mdx` or `.mdc` does not.
 

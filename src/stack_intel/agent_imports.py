@@ -36,7 +36,7 @@ from stack_intel.agent_frontmatter import after_frontmatter, finding, read_text
 from stack_intel.code_paths import split_source_lines
 from stack_intel.doc_report import Finding
 from stack_intel.file_reads import read_regular_text
-from stack_intel.markdown_facts import doc_facts_from_text
+from stack_intel.markdown_facts import doc_facts_from_text, html_blocks
 from stack_intel.repo_files import RepoFiles
 
 _FIXED_FILES = (".claude/CLAUDE.md", ".github/copilot-instructions.md")
@@ -52,7 +52,8 @@ graphql h hpp hs htm html ini java js json jsx kt kts less lock log lua make md 
 proto ps1 py pyi r rb rs rst sass scala scss sh sql svelte swift tex text toml ts tsx txt vue xml yaml yml zsh
 """
 _FOLLOWED = frozenset(["", *(f".{name}" for name in _EXTENSIONS.split())])
-_COMMENT = re.compile(r"\s*<!--")
+# Claude Code 2.1.358 takes no other ``@`` word for a path: not ``@{name}``, ``@(app)/x`` or ``@中.md``.
+_PATH_START = re.compile(r"~/|[A-Za-z0-9._/-]")
 _TRAILING = ".,;:!?)]}"
 
 
@@ -65,7 +66,7 @@ def import_path(token: str) -> str | None:
     an import this check can prove.
     """
     path = token.replace("\\ ", " ").partition("#")[0]
-    if path[:1] in ('"', "'", "/", "~") or not path:
+    if path[:1] in ("/", "~") or not _PATH_START.match(path):
         return None
     if posixpath.basename(path).lower().endswith(".md"):
         return path
@@ -105,7 +106,10 @@ def _imports(rel: str, text: str) -> list[_Import]:
 
 
 def _tokens(rel: str, text: str) -> list[tuple[int, str, bool]]:
-    """``(line, the text after @, in a table)`` of each unescaped ``@`` word, in order."""
+    """``(line, the text after @, in a table)`` of each unescaped ``@`` word, in order; frontmatter has none."""
+    text = text.removeprefix("\ufeff")
+    body = after_frontmatter(text)
+    text = "\n" * text[: len(text) - len(body)].count("\n") + body
     facts, _ = doc_facts_from_text(rel, text)
     if facts is None:
         return []
@@ -118,15 +122,27 @@ def _tokens(rel: str, text: str) -> list[tuple[int, str, bool]]:
     return found
 
 
-def _as_claude_reads(text: str) -> str:
-    """Without the frontmatter and the comments that open a line: what follows one is still text there."""
-    lines = []
-    for line in after_frontmatter(text.removeprefix("\ufeff")).split("\n"):
-        at = 0
-        while (opened := _COMMENT.match(line, at)) and (end := line.find("-->", opened.end())) >= 0:
-            at = end + 3
-        lines.append(line[at:].lstrip() if at else line)
-    return "\n".join(lines)
+def _without_comments(html: str) -> str:
+    kept: list[str] = []
+    at = 0
+    while (start := html.find("<!--", at)) >= 0 and (end := html.find("-->", start + 4)) >= 0:
+        kept.append(html[at:start])
+        at = end + 3
+    return "".join((*kept, html[at:]))
+
+
+def _claude_paths(rel: str, text: str) -> list[str]:
+    """The paths Claude Code imports from ``text``, in order. It also reads what follows the comment in an
+    HTML block that starts with one.
+    """
+    tokens = [(line, token) for line, token, _ in _tokens(rel, text)]
+    if "<!--" in text:
+        for line, html in html_blocks(after_frontmatter(text.removeprefix("\ufeff"))):
+            if html.lstrip().startswith("<!--") and (rest := _without_comments(html).strip()):
+                tokens.extend((line, token) for _, token, _ in _tokens(rel, rest))
+        # ponytail: a block's line is counted after the frontmatter, so it can sort early in a file that has both.
+        tokens.sort(key=lambda found: found[0])
+    return list(dict.fromkeys(path for _, token in tokens if (path := _claude_path(token)) is not None))
 
 
 def _claude_path(token: str) -> str | None:
@@ -134,7 +150,7 @@ def _claude_path(token: str) -> str | None:
     trimmed = path.rstrip(_TRAILING)
     if trimmed.lower().endswith(".md"):
         path = trimmed
-    return None if not path or path[:1] in ('"', "'") else path
+    return path if _PATH_START.match(path) else None
 
 
 def imported_paths(rel: str, text: str) -> list[str]:
@@ -212,9 +228,31 @@ def _resolve(tree: Tree, importer: str, path: str) -> tuple[str, str] | None:
     return (target if tree.is_file(target) else real), real
 
 
-def loaded(tree: Tree, roots: Iterable[str]) -> dict[str, int]:
-    """The files Claude Code loads by import from any of ``roots``, each with the fewest hops it is read at.
-    A file read at ``MAX_HOPS`` has its own imports left alone.
+def session_roots(visible: Collection[str]) -> tuple[list[str], list[str]]:
+    """The instruction files Claude Code reads imports from, as ``(at session start in its order, each on its own)``.
+    An ``AGENTS.md`` with a Claude file in its folder or above is not one, nor is Copilot's file.
+    """
+    claude = {rel for rel in visible if posixpath.basename(rel) in ("CLAUDE.md", "CLAUDE.local.md")}
+    guarded = {posixpath.dirname(rel).removesuffix(".claude").rstrip("/") for rel in claude}
+
+    def shadowed(folder: str) -> bool:
+        return folder in guarded or (folder != "" and shadowed(posixpath.dirname(folder)))
+
+    agents = [
+        rel
+        for rel in import_files(visible)
+        if posixpath.basename(rel) == "AGENTS.md" and not shadowed(posixpath.dirname(rel))
+    ]
+    start = [rel for rel in ("CLAUDE.md", ".claude/CLAUDE.md") if rel in visible]
+    start = start or [rel for rel in agents if rel == "AGENTS.md"]
+    nested = [rel for rel in claude if posixpath.basename(rel) == "CLAUDE.md"]
+    return start, sorted({*nested, *agents}.difference(start))
+
+
+def loaded(tree: Tree, start: Iterable[str], rules: Iterable[str] = (), alone: Iterable[str] = ()) -> dict[str, int]:
+    """The files Claude Code loads by import, each with the fewest hops it is read at; a file read at
+    ``MAX_HOPS`` has its own imports left alone. The ``start`` files share what they have read, each rule
+    goes on from there, and each of ``alone`` starts afresh.
     """
     reached: dict[str, int] = {}
     imports: dict[str, list[tuple[str, str]]] = {}
@@ -222,8 +260,7 @@ def loaded(tree: Tree, roots: Iterable[str]) -> dict[str, int]:
     def children(rel: str, real: str) -> list[tuple[str, str]]:
         if real not in imports:
             text = tree.read(rel)
-            tokens = () if text is None else _tokens(rel, _as_claude_reads(text))
-            paths = dict.fromkeys(path for _, token, _ in tokens if (path := _claude_path(token)) is not None)
+            paths = () if text is None else _claude_paths(rel, text)
             imports[real] = [found for path in paths if (found := _resolve(tree, real, path)) is not None]
         return imports[real]
 
@@ -238,9 +275,18 @@ def loaded(tree: Tree, roots: Iterable[str]) -> dict[str, int]:
         for target, its_real in children(rel, real):
             follow(target, its_real, hops + 1, seen)
 
-    for root in roots:
+    def walk(root: str, seen: set[str]) -> None:
         if (real := tree.real(root)) is not None:
-            follow(root, real, 0, set())
+            follow(root, real, 0, seen)
+
+    shared: set[str] = set()
+    for root in start:
+        walk(root, shared)
+    # Rules load side by side: in a real run the shorter of two chains to one file won.
+    for root in rules:
+        walk(root, set(shared))
+    for root in alone:
+        walk(root, set())
     return reached
 
 
@@ -257,12 +303,13 @@ def _markdown(reached: Iterable[str]) -> set[str]:
     return {rel for rel in reached if rel.lower().endswith(".md")}
 
 
-def targets(repo_root: Path, files: RepoFiles, rules: Iterable[str]) -> list[str]:
+def targets(repo_root: Path, files: RepoFiles, rules: Collection[str]) -> list[str]:
     """The Markdown files the imports of ``import_files`` and ``rules`` lead to."""
     tree = worktree(repo_root, files.files.__contains__)
-    roots = sorted({*import_files(files.files), *rules})
-    found = _markdown(loaded(tree, roots))
-    for rel in roots:
+    start, alone = session_roots(files.files)
+    found = _markdown(loaded(tree, start, rules, alone))
+    # One import deep from every instruction file, whichever tool reads it.
+    for rel in import_files(files.files):
         text = tree.read(rel)
         for item in _imports(rel, text) if text is not None else ():
             if (target := _markdown_target(files, item)) is not None:
@@ -270,22 +317,24 @@ def targets(repo_root: Path, files: RepoFiles, rules: Iterable[str]) -> list[str
     return sorted(found)
 
 
-def check(repo_root: Path, files: RepoFiles, rules: Iterable[str], findings: list[Finding]) -> Imports:
+def check(repo_root: Path, files: RepoFiles, rules: Collection[str], findings: list[Finding]) -> Imports:
     """Report each import whose target does not exist."""
     read = import_files(files.files)
     roots = sorted({*read, *rules})
     tree = worktree(repo_root, files.files.__contains__)
-    reached = loaded(tree, roots)
+    start, alone = session_roots(files.files)
+    reached = loaded(tree, start, rules, alone)
     nested = sorted(rel for rel in _markdown(reached) - set(roots) if reached[rel] < MAX_HOPS)
     unresolved: list[_Import] = []
     imported = _markdown(reached)
     for rel in [*roots, *nested]:
-        text = read_text(repo_root, rel, findings)
+        # The rules check already reports a rule that cannot be read.
+        text = read_text(repo_root, rel, [] if rel in rules and rel not in read else findings)
         if text is None:
             continue
         real = tree.real(rel)
         for found in _imports(rel, text):
-            if rel in roots and (target := _markdown_target(files, found)) is not None:
+            if rel in read and (target := _markdown_target(files, found)) is not None:
                 imported.add(target)
             candidates = found.candidates
             if real is not None and real != rel:

@@ -77,6 +77,13 @@ def _vitepress_parser() -> MarkdownIt:
 _parser().parse("<https://example.com>")
 
 
+def html_blocks(text: str) -> list[tuple[int, str]]:
+    """``(line, content)`` of each HTML block, without the markers of a list or quote that holds it."""
+    return [
+        (token.map[0] + 1, token.content) for token in _parser().parse(text) if token.type == "html_block" and token.map
+    ]
+
+
 _HTML_LINK_ATTRS: dict[str, LinkKind] = {"href": "html_href", "src": "html_src"}
 _HTML_ANCHOR_ATTRS = frozenset({"id", "name"})
 _HTML_HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})

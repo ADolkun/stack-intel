@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from fixture_repo import hermetic_git
+from fixture_repo import hermetic_git, write
 from init_repos import flat, scratch_repo, snapshot
 
 from stack_intel import agent_card, cli, launcher, repo_init, repo_wiring, ts_bridge
@@ -218,6 +218,28 @@ def test_agents_md_imported_through_another_file_gets_the_only_block(
     set_up_twice(repo, capsys)
     assert block_in(repo, "AGENTS.md")
     assert read(repo, "CLAUDE.md") == files["CLAUDE.md"]
+
+
+@pytest.mark.parametrize("rel", ["CLAUDE.md", "CLAUDE.local.md"])
+def test_an_ignored_claude_file_that_imports_agents_md_gets_no_note(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str
+) -> None:
+    repo = repo_with(tmp_path, {".gitignore": f"{rel}\n", "AGENTS.md": "# Agents\n"})
+    write(repo / rel, "@AGENTS.md\n")
+    out = flat(set_up_twice(repo, capsys))
+    assert "reads AGENTS.md only if" not in out
+    assert "stops Claude Code from reading" not in out
+
+
+@pytest.mark.os_dependent
+def test_a_linked_rules_folder_that_imports_agents_md_gets_no_second_block(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"CLAUDE.md": "# Claude\n", "AGENTS.md": "# Agents\n", "shared/r.md": "@../AGENTS.md\n"})
+    (repo / ".claude").mkdir(exist_ok=True)
+    (repo / ".claude/rules").symlink_to("../shared")
+    set_up_twice(repo, capsys)
+    assert read(repo, "CLAUDE.md") == "# Claude\n"
 
 
 @pytest.mark.os_dependent

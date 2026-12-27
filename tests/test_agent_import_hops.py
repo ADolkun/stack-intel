@@ -218,6 +218,116 @@ def test_following_imports_stays_linear(tmp_path: Path, shape: str) -> None:
     def run(made: tuple[Path, list[str]]) -> None:
         root, roots = made
         files = repo_files_on_disk(root)
-        agent_imports.loaded(agent_imports.worktree(root, files.files.__contains__), roots)
+        agent_imports.loaded(agent_imports.worktree(root, files.files.__contains__), [], alone=roots)
 
     assert_scales_linearly(make, run, 100)
+
+
+@pytest.mark.parametrize(
+    "name", ["(app)/y", "[id]", "+x", "$NAME", "{feature}/SPEC", "中", "é", "%x", "=x", "!x", "~x", ",x", "#x"]
+)
+def test_an_at_word_claude_code_takes_for_no_path_is_left_alone(tmp_path: Path, name: str) -> None:
+    files = {"CLAUDE.md": f"@hop.md\n\n@{name}-gone.md\n", "hop.md": f"@{name}.md\n", f"{name}.md": "@gone.md\n"}
+    found, findings = report(tree(tmp_path, files))
+    assert f"{name}.md" not in found
+    assert findings == []
+
+
+@pytest.mark.parametrize("name", ["./(app)/y", "_u", "-d", ".hid/x", "0n", "a(b)", "d/中"])
+def test_an_at_word_claude_code_takes_for_a_path(tmp_path: Path, name: str) -> None:
+    files = {"CLAUDE.md": "@hop.md\n", "hop.md": f"@{name}.md\n", f"{name.removeprefix('./')}.md": "y\n"}
+    assert f"{name.removeprefix('./')}.md" in report(tree(tmp_path, files))[0]
+
+
+@pytest.mark.parametrize("rel", ["CLAUDE.md", ".claude/rules/r.md", "n/a.md"])
+def test_an_import_in_frontmatter_is_not_reported(tmp_path: Path, rel: str) -> None:
+    files = {"CLAUDE.md": "@n/a.md\n", "n/a.md": "a\n"}
+    files[rel] = f"---\ndescription: replaces @gone.md of 2024\n---\n{files.get(rel, 'r')}\n"
+    assert report(tree(tmp_path, files))[1] == []
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "<!-- a\nb --> @v/a.md",
+        "<!-- s -->\n@v/a.md",
+        "<!-- s --> <!-- t --> @v/a.md",
+        "- <!-- s --> @v/a.md",
+        "<!-- s --> `@b.md` @v/a.md",
+    ],
+)
+def test_text_after_a_block_comment_is_read(tmp_path: Path, written: str) -> None:
+    files = {"CLAUDE.md": "@hop.md\n", "hop.md": f"{written}\n", "v/a.md": "a\n"}
+    assert "v/a.md" in report(tree(tmp_path, files))[0]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "<!-- c --> `a @v/a.md`",
+        "    <!-- s --> @v/a.md",
+        "<div>\n<!-- old -->\n@v/a.md\n</div>",
+        "```\n<!--\n-->```\n@v/a.md\n```",
+    ],
+)
+def test_a_comment_turns_no_code_or_html_into_an_import(tmp_path: Path, written: str) -> None:
+    files = {"CLAUDE.md": "@hop.md\n", "hop.md": f"{written}\n", "v/a.md": "a\n"}
+    assert "v/a.md" not in report(tree(tmp_path, files))[0]
+
+
+def deep_and_direct(deep: str, direct: str) -> dict[str, str]:
+    """``deep`` reaches ``s.md`` at the last hop, ``direct`` imports it itself."""
+    up = {owner: "../" * owner.count("/") for owner in (deep, direct)}
+    files = {"c/1.md": "@2.md\n", "c/2.md": "@3.md\n", "c/3.md": "@../s.md\n", "s.md": "@child.md\n", "child.md": "c\n"}
+    files[deep] = f"@{up[deep]}c/1.md\n"
+    files[direct] = f"@{up[direct]}s.md\n"
+    return files
+
+
+@pytest.mark.parametrize(
+    ("deep", "direct", "read"),
+    [
+        ("CLAUDE.md", ".claude/CLAUDE.md", False),
+        (".claude/CLAUDE.md", "CLAUDE.md", True),
+        ("CLAUDE.md", ".claude/rules/r.md", False),
+        (".claude/rules/r.md", "CLAUDE.md", True),
+        (".claude/rules/a.md", ".claude/rules/b.md", True),
+        ("CLAUDE.md", "pkg/CLAUDE.md", True),
+    ],
+)
+def test_the_files_a_session_starts_with_share_what_they_have_read(
+    tmp_path: Path, deep: str, direct: str, *, read: bool
+) -> None:
+    assert ("child.md" in report(tree(tmp_path, deep_and_direct(deep, direct)))[0]) is read
+
+
+@pytest.mark.parametrize(
+    ("beside", "rel", "followed"),
+    [
+        ({}, "AGENTS.md", True),
+        ({".claude/rules/r.md": "r\n"}, "AGENTS.md", True),
+        ({}, "pkg/AGENTS.md", True),
+        ({"CLAUDE.md": "c\n"}, "AGENTS.md", False),
+        ({".claude/CLAUDE.md": "c\n"}, "AGENTS.md", False),
+        ({"CLAUDE.local.md": "c\n"}, "AGENTS.md", False),
+        ({"CLAUDE.md": "c\n"}, "pkg/AGENTS.md", False),
+        ({}, ".github/copilot-instructions.md", False),
+    ],
+)
+def test_nested_imports_are_followed_only_from_a_file_claude_code_loads(
+    tmp_path: Path, beside: dict[str, str], rel: str, *, followed: bool
+) -> None:
+    up = "../" * rel.count("/")
+    files = {**beside, rel: f"@{up}d/a.md\n", "d/a.md": "@b.md\n", "d/b.md": "@gone.md\n"}
+    found, findings = report(tree(tmp_path, files))
+    assert "d/a.md" in found
+    assert ("d/b.md" in found) is followed
+    assert bool(findings) is followed
+
+
+@pytest.mark.os_dependent
+def test_an_unreadable_rule_is_reported_once(tmp_path: Path) -> None:
+    root = tree(tmp_path / "repo", {".claude/rules/a.md": "a\n"})
+    write(tmp_path / "outside.md", "o\n")
+    (root / ".claude/rules/r.md").symlink_to(tmp_path / "outside.md")
+    assert len(report(root)[1]) == 1
