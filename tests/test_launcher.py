@@ -97,13 +97,23 @@ def test_the_lines_per_site_kind() -> None:
     )
     pick = f'_si_v= _si_how=; {{ read -r _si_v _si_how <"$_si_m"; }} 2>/dev/null; {use}'
     assert L.pick == pick
-    assert (
-        L.hook("hook stop")
-        == f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick} || exit 0; {NOTE}; "$@" hook stop; exit 0'
+    unstarted = (
+        '|| "$@" --version >/dev/null 2>&1 || printf \'{"systemMessage":"stack-intel: this session was not checked, '
+        'because stack-intel %s does not start from the uv cache"}\\n\' "$_si_v"'
+    )
+    edit = f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick} || exit 0; {NOTE}; "$@"'
+    assert L.hook("hook post-edit") == f"{edit} hook post-edit; exit 0"
+    assert L.hook("hook stop") == f"{edit} hook stop {unstarted}; exit 0"
+    payload = "printf '%s\\n' \"$_si_in\""
+    late = (
+        'echo "stack-intel $_si_late does not start from the uv cache, so the start of this session is recorded once '
+        f'a release has been fetched"; ({{ {L.fetch}; {pick} && {payload} | '
+        'sed \'s/"source": *"[a-z]*"/"source":"resume"/\' | "$@" hook session-start; } </dev/null >/dev/null 2>&1 &)'
     )
     assert L.session_start("hook session-start") == (
-        f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick} && {{ {NOTE}; "$@" hook session-start; }}; '
-        f"{L.refresh}; exit 0"
+        f"command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; _si_in=$(cat); _si_late=; {pick} && {{ {NOTE}; "
+        f'{payload} | "$@" hook session-start || "$@" --version >/dev/null 2>&1 || _si_late=$_si_v; }}; '
+        f'if [ -n "$_si_late" ]; then {late}; else {L.refresh}; fi; exit 0'
     )
     probe = '"$@" --version >/dev/null 2>&1'
     ready = (

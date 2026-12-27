@@ -339,20 +339,36 @@ class Launcher:
 
     def hook(self, args: str) -> str:
         """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first record;
-        it never goes online.
+        it never goes online. Stop says when the recorded release does not start from uv's cache: silence
+        there would read as a session checked and clean.
         """
+        unstarted = (
+            ' || "$@" --version >/dev/null 2>&1 || printf \'{"systemMessage":"stack-intel: this session was not '
+            'checked, because stack-intel %s does not start from the uv cache"}\\n\' "$_si_v"'
+        )
         return (
-            f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {args}; '
-            "exit 0"
+            f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {args}'
+            f"{unstarted if args == 'hook stop' else ''}; exit 0"
         )
 
     def session_start(self, args: str) -> str:
         """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, also before the first record,
-        so the session's later hooks and the next session run the latest release.
+        so the session's later hooks and the next session run the latest release. When the recorded release
+        does not start from uv's cache, the start is taken after the fetch instead, as a late one: the session
+        may have changed files by then.
         """
+        payload = "printf '%s\\n' \"$_si_in\""
+        late = 'sed \'s/"source": *"[a-z]*"/"source":"resume"/\''
+        say = (
+            'echo "stack-intel $_si_late does not start from the uv cache, so the start of this session is '
+            'recorded once a release has been fetched"'
+        )
+        retry = f'({{ {self.fetch}; {self.pick} && {payload} | {late} | "$@" {args}; }} </dev/null >/dev/null 2>&1 &)'
         return (
-            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} && {{ {_NOTE}; "
-            f'"$@" {args}; }}; {self.refresh}; exit 0'
+            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; _si_in=$(cat); _si_late=; "
+            f'{self.pick} && {{ {_NOTE}; {payload} | "$@" {args} || "$@" --version >/dev/null 2>&1 || '
+            f"_si_late=$_si_v; }}; "
+            f'if [ -n "$_si_late" ]; then {say}; {retry}; else {self.refresh}; fi; exit 0'
         )
 
     def mcp(self, args: str = "mcp") -> list[str]:

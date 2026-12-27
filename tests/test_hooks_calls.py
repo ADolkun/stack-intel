@@ -264,6 +264,13 @@ def test_a_backend_edit_that_keeps_the_routes_reads_no_frontend(
     assert not scans
 
 
+def test_a_session_with_no_record_is_told_the_calls_were_not_compared_either(repo: Path) -> None:
+    out = _hook(repo, "stop", "unrecorded")
+
+    assert out is not None
+    assert "route-check --base <the commit this session started from>" in out["reason"]
+
+
 def test_a_comparison_that_cannot_be_made_is_said_once(repo: Path, session: str) -> None:
     _edit(repo, MAIN_FILE, "app = FastAPI()", "app = FastAPI(")
 

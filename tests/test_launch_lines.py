@@ -415,6 +415,16 @@ def _standin_wheel(directory: Path, name: str, version: str, files: dict[str, st
     return wheel
 
 
+# Prints its version; with ``STANDIN_LOG`` set, also appends its arguments and standard input there.
+_PRINTS = """def main():
+    import os, sys
+    if (log := os.environ.get('STANDIN_LOG')) and sys.argv[1:] != ['--version']:
+        with open(log, 'a') as out:
+            out.write(' '.join(sys.argv[1:]) + ' ' + sys.stdin.read())
+    print('stack-intel {version}')
+"""
+
+
 def _standin_release(directory: Path, version: str, pin: str = "1.0", refuses: bool = False) -> Path:
     """A ``stack-intel`` whose command prints its version, needing ``depa``, with a ``locked`` extra that pins
     it to ``pin``. With ``refuses``, any command but ``--version`` prints the line the releases in the field
@@ -432,7 +442,7 @@ def _standin_release(directory: Path, version: str, pin: str = "1.0", refuses: b
         "stack-intel",
         version,
         {
-            "standin/__init__.py": refusal if refuses else f"def main():\n    print('stack-intel {version}')\n",
+            "standin/__init__.py": refusal if refuses else _PRINTS.format(version=version),
             f"stack_intel-{version}.dist-info/entry_points.txt": "[console_scripts]\nstack-intel = standin:main\n",
         },
         f"Requires-Dist: depa\nProvides-Extra: locked\nRequires-Dist: depa=={pin} ; extra == 'locked'\n",
@@ -463,9 +473,16 @@ class _StandIn:
     root: Path
     env: dict[str, str]
 
-    def run(self, line: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    def run(self, line: str, cwd: Path | None = None, stdin: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["/bin/sh", "-c", line], capture_output=True, text=True, env=self.env, cwd=cwd, timeout=WARM_S, check=False
+            ["/bin/sh", "-c", line],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            env=self.env,
+            cwd=cwd,
+            timeout=WARM_S,
+            check=False,
         )
 
 
@@ -796,3 +813,32 @@ def test_a_git_hook_fetches_the_newest_release_when_the_recorded_one_refuses_the
     out = stand_in.run(Launcher().git_hook("doc-check"))
     assert (out.returncode, out.stdout) == (0, "stack-intel 1.0.1\n"), out.stderr[-2000:]
     assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 locked\n"
+
+
+@needs_uv
+def test_agent_hooks_whose_recorded_release_left_uvs_cache_say_so_and_record_the_start_late(
+    stand_in: _StandIn, tmp_path: Path
+) -> None:
+    files = stand_in.root / "files"
+    _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    _list(stand_in.root, "stack-intel", [_standin_release(files, "1.0.0").name])
+    write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
+    log = tmp_path / "log"
+    stand_in.env["STANDIN_LOG"] = str(log)
+    at = Launcher()
+    start = stand_in.run(at.session_start("hook session-start"), stdin='{"source": "startup"}')
+    assert start.returncode == 0
+    assert start.stdout.startswith("stack-intel 1.0.0 does not start from the uv cache, "), start.stdout
+    _wait_for(log, 'hook session-start {"source":"resume"}\n')
+
+    log.unlink()
+    again = stand_in.run(at.session_start("hook session-start"), stdin='{"source": "startup"}')
+    assert again.stdout == "stack-intel 1.0.0\n", "a release in the cache starts at once"
+    assert log.read_text(encoding="utf-8") == 'hook session-start {"source": "startup"}\n'
+
+    stand_in.env |= {"UV_CACHE_DIR": str(tmp_path / "empty"), "UV_OFFLINE": "1"}
+    stop = stand_in.run(at.hook("hook stop"), stdin="{}")
+    assert stop.returncode == 0
+    said = json.loads(stop.stdout)["systemMessage"]
+    assert said.startswith("stack-intel: this session was not checked, because stack-intel 1.0.0 does not start")
+    assert stand_in.run(at.hook("hook post-edit"), stdin="{}").stdout == ""
