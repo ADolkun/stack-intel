@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shlex
 from collections.abc import Callable, Iterator, Sequence
@@ -34,7 +35,7 @@ from stack_intel import agent_json, json_splice, launcher, template_snapshots, w
 from stack_intel.agent_card import CARD_SUBAGENT
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
-from stack_intel.wiring_plan import CURRENT_TEMPLATE, Change, Setup
+from stack_intel.wiring_plan import CURRENT_TEMPLATE, Change, Setup, appended
 
 SERVER = "stack-intel"
 # The first Copilot CLI release that runs the hooks of `.claude/settings.json` with Claude Code's field names.
@@ -682,13 +683,43 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
     return edit.change()
 
 
-def _script_change(setup: Setup, at: Launcher) -> Change:
-    if setup.files.ignored([MCP_SCRIPT_REL]):
-        setup.notes.append(
-            Item(f"git ignores {MCP_SCRIPT_REL}: stop ignoring it and commit it, or a teammate's server cannot start.")
-        )
+def _script_changes(setup: Setup, at: Launcher) -> list[Change]:
     released = template_snapshots.released(template_snapshots.MCP_SCRIPT)
-    return wiring_git.own_file(setup, MCP_SCRIPT_REL, mcp_script_text(at), released, executable=True)
+    script = wiring_git.own_file(setup, MCP_SCRIPT_REL, mcp_script_text(at), released, executable=True)
+    return [script, *_unignored_script(setup)]
+
+
+def _unignored_script(setup: Setup) -> list[Change]:
+    """A ``.gitignore`` beside the script that takes it back from a rule such as ``mcp*.*``. Git reads it after
+    every rule above it, unless one ignores the directory or the ``.gitignore`` itself.
+    """
+    if not setup.files.ignored([MCP_SCRIPT_REL]):
+        return []
+    directory, name = posixpath.split(MCP_SCRIPT_REL)
+    # Git stops calling a folder ignored once a file in it is tracked, so the config is asked about too.
+    if setup.files.ignored([f"{directory}/", f"{directory}/config.toml"]):
+        setup.notes.append(
+            Item(
+                f"git ignores {directory}/, so a teammate's clone has neither the config nor the server's script: "
+                "stop ignoring it and commit it."
+            )
+        )
+        return []
+    rules = f"{directory}/.gitignore"
+    text, rule = setup.text(rules), f"!{name}"
+    # A file init cannot read as text is left as it is.
+    unwritable = setup.files.ignored([rules]) or (text is None and os.path.lexists(setup.root / rules))
+    if unwritable or (text is not None and rule in text.splitlines()):
+        prefix = wiring_git.git_output(setup.root, "rev-parse", "--show-prefix") or ""
+        setup.notes.append(
+            Item(
+                f"git ignores {MCP_SCRIPT_REL}, and a teammate's server cannot start without it. From the "
+                "repository's top, add it anyway:",
+                block=(f"git add -f {shlex.quote(prefix + MCP_SCRIPT_REL)}",),
+            )
+        )
+        return []
+    return [Change(rules, appended(text, [rule]) if text is not None else f"{rule}\n")]
 
 
 @dataclass
@@ -742,7 +773,7 @@ class McpPiece:
                 for server in _servers(planned.get(file.rel, setup.text(file.rel)), file).values()
             )
         ):
-            changes.append(_script_change(setup, at))
+            changes.extend(_script_changes(setup, at))
         if bare:
             _bare_claude(setup, at, claude)
             return changes

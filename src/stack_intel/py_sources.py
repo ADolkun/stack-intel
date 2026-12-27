@@ -47,11 +47,11 @@ from stack_intel.ast_nodes import (
 )
 from stack_intel.backend_model import Binding, BindingKind, PyModule
 from stack_intel.code_paths import FileStamp, SourceFile
-from stack_intel.code_words import CodeWords, python_tree_words
+from stack_intel.code_words import python_tree_words
 from stack_intel.problems import Problem, diagnostic, limitation
 
 if TYPE_CHECKING:
-    from stack_intel.module_changes import ChangesElsewhere, ImportCycles, WordIndex
+    from stack_intel.module_changes import ChangesElsewhere, ImportCycles, ModuleUses, WordIndex
 
 STAGE = "load backend sources"
 
@@ -583,6 +583,7 @@ class ModuleScope:
         self._loads: dict[str, list[_Load]] | None = None
         self._global_names: frozenset[str] | None = None
         self._deleted: frozenset[str] | None = None
+        self._uses: ModuleUses | None = None
         for bound_list in self._by_name.values():
             bound_list.sort(key=lambda b: b.end)
         self._stars.sort(key=lambda b: b.end)
@@ -1086,6 +1087,14 @@ class ModuleScope:
         if self._mutations is None:
             self._mutations = _collect_mutations(self.module.tree)
         return self._mutations
+
+    def uses(self) -> ModuleUses:
+        """What the module does to other modules (``module_changes.module_uses``), read from its tree once."""
+        if self._uses is None:
+            from stack_intel.module_changes import module_uses  # deferred: it imports this module
+
+            self._uses = module_uses(self)
+        return self._uses
 
     def deleted(self) -> frozenset[str]:
         """Module names a ``del`` may remove: one at module level (in any block there), or
@@ -1733,6 +1742,14 @@ class SharedModules(Protocol):
         """The scope of a module ``module`` made, shared with its other loads; None for any other module."""
         ...
 
+    def words(self, mod: PyModule) -> frozenset[str] | None:
+        """The words of the code of a module ``module`` made, kept by content; None for any other module."""
+        ...
+
+    def uses(self, mod: PyModule) -> ModuleUses | None:
+        """``module_changes.module_uses`` of a module ``module`` made, kept by content; None for any other."""
+        ...
+
 
 @dataclass(frozen=True)
 class _CacheEntry:
@@ -1747,7 +1764,7 @@ class _ModuleFile:
 
     name: str
     rel: str
-    words: CodeWords
+    spelled: frozenset[str]
 
     @property
     def key(self) -> str:
@@ -1783,7 +1800,7 @@ class PySources:
         self.changed: frozenset[str] = frozenset()
         self._known: frozenset[str] = frozenset()
         self._elsewhere: ChangesElsewhere[_ModuleFile] | None = None
-        self._words: dict[str, tuple[PyModule, CodeWords]] = {}
+        self._words: dict[str, tuple[PyModule, frozenset[str]]] = {}
         self._word_index: WordIndex[_ModuleFile] | None = None
         self._files_by_name: dict[str, _ModuleFile] | None = None
         self._cycles: ImportCycles | None = None
@@ -2022,11 +2039,16 @@ class PySources:
     def file_scope(self, file: _ModuleFile) -> ModuleScope | None:
         return self.module_scope(file.name)
 
+    def file_uses(self, file: _ModuleFile) -> ModuleUses | None:
+        if self._shared is not None and (kept := self._shared.uses(self.modules[file.name])) is not None:
+            return kept
+        return self.scope(file.name).uses()
+
     def word_spellers(self, word: str) -> list[_ModuleFile]:
         if self._word_index is None:
             from stack_intel.module_changes import WordIndex  # deferred: it imports this module
 
-            self._word_index = WordIndex([(f.words.words, f) for f in self._module_files().values()])
+            self._word_index = WordIndex([(f.spelled, f) for f in self._module_files().values()])
         return self._word_index.get(word)
 
     def readings(self, dotted: str) -> Iterator[str]:
@@ -2048,11 +2070,13 @@ class PySources:
             }
         return self._files_by_name
 
-    def _words_of(self, name: str, mod: PyModule) -> CodeWords:
+    def _words_of(self, name: str, mod: PyModule) -> frozenset[str]:
+        if self._shared is not None and (kept := self._shared.words(mod)) is not None:
+            return kept
         held = self._words.get(name)
         if held is not None and held[0] is mod:
             return held[1]
-        words = python_tree_words(mod.tree)
+        words = python_tree_words(mod.tree).words
         self._words[name] = (mod, words)
         return words
 
