@@ -1245,7 +1245,8 @@ def names_never_in_code(
             wanted -= mentioned(line)
 
     path = None if cache_dir is None else _cache_path(cache_dir, repo_root, pathspecs, "words")
-    # Per name: the commit at which history held no line with it, or None once one did.
+    # Per name: the commit at which history held no line with it, "?" and that commit where the search of it
+    # was cut short, or None once a line did.
     known: dict[str, str | None] = {}
     if path is not None:
         try:
@@ -1254,10 +1255,10 @@ def names_never_in_code(
                 known = dict(data["names"])
         except OSError, ValueError, KeyError, TypeError:
             pass
-    wanted = {name for name in wanted if known.get(name, "") is not None}
+    wanted = {name for name in wanted if known.get(name, "") not in (None, f"?{head}")}
     since: dict[str, set[str]] = {}
     for name in wanted:
-        since.setdefault(known.get(name) or "", set()).add(name)
+        since.setdefault((known.get(name) or "").removeprefix("?"), set()).add(name)
     absent: set[str] = set()
     for old, group in since.items():
         unheld = group
@@ -1266,6 +1267,7 @@ def names_never_in_code(
             held, whole = _history_holds(repo_root, group, f"{old}..{head}" if kept else head, pathspecs, budget)
             known.update(dict.fromkeys(held))
             if not whole:
+                known.update(dict.fromkeys(group - held, f"?{head}"))
                 continue
             unheld = group - held
         absent |= unheld

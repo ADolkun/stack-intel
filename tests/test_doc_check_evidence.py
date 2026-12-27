@@ -282,3 +282,15 @@ def test_an_answer_kept_from_an_earlier_commit_reads_the_commits_since(
     _git(repo, "rm", "-q", "lib/rows.rb")
     _commit(repo)
     assert _run(repo, capsys)[0] == 1
+
+
+@pytest.mark.parametrize("file", ["web/rows.mts", "web/rows.cts", "backend/rows.pyi"])
+def test_a_name_removed_from_a_module_or_stub_file_still_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], file: str
+) -> None:
+    _put(repo, file, "def mirror_rows(): ...\n")
+    _commit(repo)
+    (repo / file).unlink()
+    _write_doc(repo, "`mirror_rows()`")
+    (finding,) = _findings(repo, capsys)
+    assert finding["fails"], finding

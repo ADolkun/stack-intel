@@ -59,7 +59,16 @@ CODE_PATHSPEC_GROUPS: tuple[tuple[str, ...], ...] = (
     ("*.js", "*.jsx", "*.cjs", "*.mjs"),
 )
 
-_ALL_CODE = (*(f"*{suffix}" for suffix in CODE_SUFFIXES), "*Dockerfile*", "*.env.example")
+_ALL_CODE = tuple(
+    dict.fromkeys(
+        (
+            *(pattern for group in CODE_PATHSPEC_GROUPS for pattern in group),
+            *(f"*{suffix}" for suffix in CODE_SUFFIXES),
+            "*Dockerfile*",
+            "*.env.example",
+        )
+    )
+)
 
 # Hints cover every unresolved single name, far more names than the failures a fix covers. On a long
 # history that search does not finish and starts over at each new HEAD, so it gets a small share.
@@ -267,7 +276,8 @@ class FixBuilder:
                 self.history.find_removed(names, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
-        if unseen := [draft for draft in symbols if not draft.evidence]:
+        # `history_for` is a hook's: it reads no `absent`, and its time limit is short.
+        if history_for is None and (unseen := [draft for draft in symbols if not draft.evidence]):
             with timings.span("names never in code"):
                 absent = self.history.never_in_code({self._symbol_name(draft) for draft in unseen}, _ALL_CODE)
             for draft in unseen:
