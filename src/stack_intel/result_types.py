@@ -643,7 +643,8 @@ class RoutesWrapperJson(TypedDict):
     endpoint_calls: int
     where_missing: bool  # ``base_path`` is added only to a URL that lacks it
     based_lines: list[int]  # of its requests whose URL starts with the server's address
-    written_server: bool  # an address on the way is written out
+    server_env: str | None  # the environment variable the server's address is read from
+    server_origin: str | None  # written as its fallback; "" for the page's own, None where nothing says it
 
 
 class RoutesTemplateJson(TypedDict):

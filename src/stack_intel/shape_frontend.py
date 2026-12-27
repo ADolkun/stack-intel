@@ -17,8 +17,9 @@ has (an existing ``[frontend]`` with clients gets none), with a JavaScript runti
 source text: the global ``fetch``, bare ``axios`` and each top-level ``axios.create`` instance whose ``baseURL``
 is a path literal or absent. Then the route helper proves the wrappers of those: top-level functions that pass their URL
 parameter on to one, directly or through another wrapper, unchanged or behind a path, which becomes ``base_path``
-(also one added only to a URL that lacks it). The server's address before it, a value of the environment or a
-loopback origin, is no part of the path. Each is proposed as a ``call`` client when it has calls of its own (the
+(also one added only to a URL that lacks it). The server's address before it, a value of the environment with at most
+a loopback origin as fallback, is no part of the path, and a wrapper whose fallback may name another service than the
+backend is left out. Each is proposed as a ``call`` client when it has calls of its own (the
 outermost wrapper of a chain); a function that passes a parameter on in a form no config expresses leaves every
 client out. Any request a config cannot express (another library or browser API, an instance
 whose ``baseURL`` is computed or set elsewhere, a generated client, Svelte, Vue or Astro components the route
@@ -27,8 +28,8 @@ reaches as unreached. The rest go through the route analysis against the backend
 call. Counting calls in tracked files only, a client is written when one matches a route exactly (not only a
 catch-all or path parameters), at least 90% do, and each of the rest fetches a file under ``public_dir``,
 possibly matches, or has no route that the route tools keep unconfirmed because of a gap in the backend
-analysis. A global ``fetch``, a bare ``axios`` or a wrapper of an address written out whose calls match nothing is
-dropped; any other leaves every client out. So does an instance
+analysis. A global ``fetch`` or bare ``axios`` whose calls match nothing is dropped; any other leaves every
+client out. So does an instance
 or a wrapper whose calls match as well without its ``base_path`` (a proxy that strips it); for one added only to a
 URL that lacks it, a single call that matches only as given is enough.
 """
@@ -43,6 +44,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -1132,6 +1134,28 @@ def _names(names: Iterable[str]) -> str:
     return f"{', '.join(listed[:-1])} and {listed[-1]}" if len(listed) > 1 else listed[0]
 
 
+def _other_servers(wrappers: Sequence[route_map.Wrapper], *, relative: bool) -> dict[route_map.Wrapper, str]:
+    """Why each wrapper of a written origin may reach another service than this backend: two origins are written, or a
+    client whose URLs stay with the page (``relative``) has calls that match routes.
+    """
+    written = [wrapper for wrapper in wrappers if wrapper.server_origin]
+    # Every origin init reads is a loopback one, so its port tells the server.
+    if len({urlsplit(wrapper.server_origin or "").port for wrapper in written}) > 1:
+        why = "the frontend writes more than one server"
+    elif relative:
+        why = "other calls that match routes name no server"
+    else:
+        return {}
+    return {
+        wrapper: (
+            f"it sends to {wrapper.server_origin}"
+            f"{f' where {wrapper.server_env} is not set' if wrapper.server_env else ''}, and {why}, so it may be "
+            "another service"
+        )
+        for wrapper in written
+    }
+
+
 def _refused_row(
     survey: Survey,
     frontend: FrontendConfig,
@@ -1141,7 +1165,8 @@ def _refused_row(
     scan: route_map.FrontendScan,
 ) -> Row[tuple[ClientSpec, ...]] | str:
     """``_refusal_row`` with each client's own calls counted beside the wrappers init proved, and without the
-    wrappers whose calls match only without the ``base_path`` they add; or why the calls could not be read.
+    wrappers that may reach another service or whose calls match only without the ``base_path`` they add; or why the
+    calls could not be read.
     """
     # A client that goes through a replaced `fetch` would be read wrong, so none is offered beside one.
     proved = [] if any(r.replaced for r in scan.refused_wrappers) else list(scan.wrappers)
@@ -1155,6 +1180,10 @@ def _refused_row(
     if isinstance(without, str):
         return without
     labelled = list(zip(proved, counted.client_names[len(specs) :], strict=True))
+    relative = any(tallies.get(label, _Tally()).exact for label in counted.client_names[: len(specs)]) or any(
+        tallies.get(label, _Tally()).exact and wrapper.server_origin == "" for wrapper, label in labelled
+    )
+    others = _other_servers([wrapper for wrapper, label in labelled if label in tallies], relative=relative)
     stripped = {
         wrapper.base_path
         for wrapper, label in labelled
@@ -1168,6 +1197,7 @@ def _refused_row(
         f'match routes without it: where a proxy strips {base}, write each such entry with base_path = ""'
         for base in sorted(stripped)
     ]
+    notes += [f"{label} left out: {others[wrapper]}" for wrapper, label in labelled if wrapper in others]
     return _refusal_row(
         found,
         scan,
@@ -1175,7 +1205,7 @@ def _refused_row(
             name: tallies.get(label, _Tally())
             for name, label in zip(scan.client_names, counted.client_names[: len(specs)], strict=True)
         },
-        [_wrapper_spec(wrapper) for wrapper in proved if wrapper.base_path not in stripped],
+        [_wrapper_spec(w) for w in proved if w.base_path not in stripped and w not in others],
         notes,
     )
 
@@ -1409,6 +1439,14 @@ def _clients_row(
     stripped = _without_bases(survey, frontend, specs, model, toolchain)
     if isinstance(stripped, str):
         return left_out(stripped)
+    relative = any(
+        tallies.get(label, _Tally()).exact and (spec not in wrappers or wrappers[spec].server_origin == "")
+        for spec, label in zip(specs, labels, strict=True)
+    )
+    by_spec = dict(zip(specs, labels, strict=True))
+    others = _other_servers(
+        [wrappers[spec] for spec, label in by_spec.items() if spec in wrappers and label in tallies], relative=relative
+    )
     kept: list[ClientSpec] = []
     dropped: list[str] = []
     # A wrapper with no call of its own is kept only beside the client it passes the URL to, so that client's
@@ -1419,6 +1457,9 @@ def _clients_row(
         wrapper = wrappers.get(spec)
         # Where two clients share a name, what was found does not tell them apart and the label does.
         what = client.what if label == spec.label else label
+        if wrapper in others:
+            dropped.append(f"{what} left out: {others[wrapper]}")
+            continue
         if wrapper is not None and not tally.calls:
             links.append((what, spec, wrapper))
             continue
@@ -1445,9 +1486,7 @@ def _clients_row(
             unmatched = f"none of its {_calls(tally.calls)} matches a route"
             if reached := _reached(tally):
                 unmatched += f" for certain ({reached})"
-            # A wrapper of an address written out, with none of its calls matching, may be another local service.
-            written = wrapper is not None and wrapper.written_server
-            if (spec.module is not None or spec.base_path) and not written:
+            if spec.module is not None or spec.base_path:
                 own = "a wrapper" if wrapper is not None else "an instance"
                 return left_out(
                     f"{what}: {unmatched}, and {own} with calls is the repository's own API client; "
@@ -1455,8 +1494,7 @@ def _clients_row(
                     *dropped,
                 )
             # A catch-all that serves the single-page app takes a rewritten path too.
-            note = "it sends to an address written out, so it may be another service" if written else _PROXY_NOTE
-            dropped.append(f"{what} dropped: {unmatched}" + ("" if tally.possible else f"; {note}"))
+            dropped.append(f"{what} dropped: {unmatched}" + ("" if tally.possible else f"; {_PROXY_NOTE}"))
         elif tally.wrong:
             return left_out(
                 f"{what}: {tally.wrong} of its {_calls(tally.calls)} would be reported as calls to nothing "
@@ -1484,7 +1522,6 @@ def _clients_row(
         certain = " for certain" if any(tally.possible for tally in tallies.values()) else ""
         return left_out(f"no client's calls match a backend route{certain}", *dropped)
     shown = []
-    by_spec = dict(zip(specs, labels, strict=True))
     for spec in kept:
         name = f"{spec.label}{_place(spec, wrappers.get(spec))}"
         if spec in linked:
@@ -1504,11 +1541,11 @@ def _clients_row(
         shown.append(f"{name}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
     behind_server = tuple(
         Item(
-            f"{p.file}:{p.line} requests behind a server address that the route analysis does not read past: route "
-            "answers name the line and give their counts as lower bounds."
+            f"{p.file}:{p.line} requests behind a server address{f' read from {env}' if env else ''} that the route "
+            "analysis does not read past: route answers name the line and give their counts as lower bounds."
         )
         for p in own
-        if behind[cast("str", p.file), cast("int", p.line)] in kept
+        for env in [wrappers[behind[cast("str", p.file), cast("int", p.line)]].server_env]
     )
     notes = (*patched, *behind_server)
     return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), notes=notes, lines=tuple(dropped))
