@@ -236,7 +236,7 @@ def test_mcp_keeps_the_default_collector_and_exit(monkeypatch: pytest.MonkeyPatc
     assert (exit_info.value.code, calls) == (0, [])
 
 
-def test_a_one_shot_command_raises_the_threshold_and_exits_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_one_shot_command_keeps_the_default_collector_and_exits_fast(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[Any] = []
 
     class Exited(Exception):
@@ -252,7 +252,7 @@ def test_a_one_shot_command_raises_the_threshold_and_exits_fast(monkeypatch: pyt
     monkeypatch.setattr(os, "_exit", fast_exit)
     with pytest.raises(Exited):
         cli.entry()
-    assert calls == [("threshold", (200_000, 50, 100)), ("_exit", 3)]
+    assert calls == [("_exit", 3)]
 
 
 def test_python_dash_m_goes_through_entry(repo: Path) -> None:

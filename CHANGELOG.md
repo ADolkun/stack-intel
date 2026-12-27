@@ -7,6 +7,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ## Unreleased
 
 - `doc-impact`, `doc-check`, `route-check` and the hooks use far less memory on a large backend they have not read before: the syntax tree of a module is dropped once its facts are read, and only the modules the routes are read from are kept.
+- A command uses less memory on a large repository: it no longer collects garbage less often, which kept what it had finished with until it ended. A cold `doc-impact` peaked about a sixth lower.
 - A folder whose files all moved together is reported as renamed, with its new path, by `doc-check`, `doc-impact` and the hooks, where it was called deleted or missing. `doc-impact` also finds a relative link to such a folder, so `--fail-on-broken` can now fail where it passed.
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
