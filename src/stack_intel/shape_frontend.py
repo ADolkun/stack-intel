@@ -1587,8 +1587,9 @@ def _clients_row(
             *dropped,
         )
     kept_names = {proposing[spec] for spec in kept if spec in proposing}
-    under = {name for spec in kept if spec in wrappers for name in wrappers[spec].via}
-    linked = [spec for _what, spec, wrapper in links if wrapper.via[-1] in kept_names and spec.label in under]
+    # By module and name: two files may name their wrappers alike.
+    through = {inner for spec in kept if spec in wrappers for inner in wrappers[spec].inners}
+    linked = [spec for _what, spec, wrapper in links if wrapper.via[-1] in kept_names and wrapper.key in through]
     dropped.extend(
         f"{what}: init counted no call of it in tracked non-test files, so does not propose it"
         for what, spec, wrapper in links
@@ -1617,18 +1618,19 @@ def _clients_row(
         tail = "".join(f", {part}" for part in rest)
         shown.append(f"{name}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
     behind_server: list[Item] = []
-    for p in own:
-        spec = behind[cast("str", p.file), cast("int", p.line)]
+    reported = {(p.file, p.line) for p in own}
+    for (module, at), spec in behind.items():
+        wrapper = wrappers[spec]
         # The route analysis reports the request only where the client that sends it is written too.
-        reported = wrappers[spec].via[-1] in kept_names
-        if not (reported or spec in kept):
+        said_by_routes = (module, at) in reported and wrapper.via[-1] in kept_names
+        if not (said_by_routes or spec in kept or wrapper.key in through):
             continue
-        env = wrappers[spec].server_env
+        env = wrapper.server_env
         said = (
-            f"{p.file}:{p.line} requests behind a server address{f' read from {env}' if env else ''}, which may name "
+            f"{module}:{at} requests behind a server address{f' read from {env}' if env else ''}, which may name "
             "another service."
         )
-        if reported:
+        if said_by_routes:
             said += (
                 " The route analysis does not read past it: route answers name the line and give their counts as "
                 "lower bounds."

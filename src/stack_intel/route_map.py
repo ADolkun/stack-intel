@@ -171,7 +171,8 @@ class Wrapper:
     ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper. ``where_missing``:
     ``base_path`` is added only to a URL that lacks it. ``based_lines`` are its requests whose URL starts with the
     server's address, ``server_env`` the environment variable that address is read from, and ``server_origin`` the one
-    written as its fallback: "" for the page's own, None where nothing says it.
+    written as its fallback: "" for the page's own, None where nothing says it. ``inners`` are the ``key`` of each
+    wrapper it goes through.
     """
 
     module: str
@@ -188,6 +189,11 @@ class Wrapper:
     based_lines: tuple[int, ...] = ()
     server_env: str | None = None
     server_origin: str | None = ""
+    inners: tuple[tuple[str, str, str | None], ...] = ()
+
+    @property
+    def key(self) -> tuple[str, str, str | None]:
+        return self.module, self.export, self.member
 
 
 @dataclass(frozen=True)
@@ -641,6 +647,7 @@ def _scan_from_response(
             based_lines=tuple(w["based_lines"]),
             server_env=w["server_env"],
             server_origin=w["server_origin"],
+            inners=tuple((_rel(file, repo_root), export, member) for file, export, member in w["inners"]),
         )
         for w in response.get("wrappers", [])
     )

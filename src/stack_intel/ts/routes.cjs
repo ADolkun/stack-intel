@@ -81,6 +81,11 @@ const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self", "global"]);
 // String members that leave a URL sent where its text says.
 const URL_RESHAPERS = new Set(["replace", "replaceAll", "trim", "trimStart", "trimEnd", "toString"]);
 const MENTIONS_FETCH = /\bfetch\b/;
+// The options that hold what a request carries, where `method` is a payment's or a delivery's; and those that are the
+// request's own init.
+const DATA_OPTIONS = new Set(["body", "data", "formData", "input", "json", "params", "path", "query", "payload", "headers", "variables", "form", "meta", "method"]);
+const REQUEST_OPTIONS = new Set(["request", "init", "requestInit", "requestOptions", "fetchOptions", "fetchInit"]);
+const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"]);
 // How many writes may be applied while reading what one write of a URL adds to it. A query built in another variable
 // has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
 // many for each.
@@ -5232,8 +5237,53 @@ class RoutesAnalyzer {
           method = { method: "UNKNOWN", source: "unresolved" };
         }
       }
+      const inside = method.source === "default" ? await this.optionNamingMethod(options, spec) : null;
+      if (inside !== null) {
+        this.addLimitation("unresolved_http_method", src, where, `${spec.label} call: HTTP method could not be evaluated (the option \`${inside}\` may set it, which an options client does not read); reported as UNKNOWN`);
+        method = { method: "UNKNOWN", source: "unresolved" };
+      }
     }
     await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src, at);
+  }
+
+  // The option that hands an `options` client a method inside it: an object that names one, or a request's options that
+  // nobody can read. Null where none does.
+  async optionNamingMethod({ object, env }, spec, depth = 0) {
+    const ts = this.ts;
+    for (const prop of object.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        const spread = depth < this.req.limits.max_eval_depth ? await this.objectLiteralOf(prop.expression, env, 0) : null;
+        if (spread) {
+          const named = await this.optionNamingMethod(spread, spec, depth + 1);
+          if (named !== null) return named;
+        } else {
+          for (const name of REQUEST_OPTIONS) {
+            if (await this.spreadMayDefine(prop.expression, name, env, 0)) return name;
+          }
+        }
+        continue;
+      }
+      const value = ts.isPropertyAssignment(prop) ? prop.initializer : ts.isShorthandPropertyAssignment(prop) ? prop.name : null;
+      if (!value) continue;
+      const name = await this.propertyName(prop, env);
+      if (name === spec.urlProperty || name === spec.methodProperty || DATA_OPTIONS.has(name)) continue;
+      const literal = await this.objectLiteralOf(value, env, 0);
+      if (literal) {
+        const set = await this.propertyValue(literal.object, "method", literal.env);
+        if (REQUEST_OPTIONS.has(name)) {
+          if (set.value !== null || set.ambiguous) return name;
+          continue;
+        }
+        // Under any other name only a method written there counts, and a text that is no HTTP method is a field.
+        let written = false;
+        for (const own of literal.object.properties) {
+          if (!ts.isSpreadAssignment(own) && (await this.propertyName(own, literal.env)) === "method") written = true;
+        }
+        const text = set.value && unwrap(ts, set.value);
+        if (written && !(text && ts.isStringLiteralLike(text) && !HTTP_METHODS.has(text.text.toUpperCase()))) return name;
+      } else if (REQUEST_OPTIONS.has(name) && !isUndefinedValue(ts, unwrap(ts, value))) return name;
+    }
+    return null;
   }
 
   // A call on an `instance` client: `member` is a verb (its URL is the first
@@ -7116,6 +7166,7 @@ class RoutesAnalyzer {
       default_method: w.spec.defaultMethod,
       base_path: w.spec.basePath,
       via: w.spec.wrapper.via,
+      inners: proven.filter((o) => o !== w && w.spec.wrapper.fns.includes(o.fn)).map((o) => [o.file, o.cls || o.name, o.cls ? o.name : null]),
       file: w.file,
       line: w.line,
       endpoint_calls: endpointCalls(w).length,
