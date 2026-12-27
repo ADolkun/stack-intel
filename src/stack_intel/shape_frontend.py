@@ -941,11 +941,14 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
 
     for rel in sorted(survey.files.files):
         component = rel.endswith(_COMPONENT_SUFFIXES)
-        if code_paths.is_test_path(rel):
+        if code_paths.is_test_path(rel) or code_paths.under_skip_dir(rel):
             continue
         if not _under(rel, root):
             if (outside := _outside_script(survey, rel)) is not None and not in_build_output(rel):
                 add(outside)
+            continue
+        # The route scan does not walk it, so a client named there is one it cannot find.
+        if rel[len(root) + 1 if root else 0 :].partition("/")[0] in code_paths.FRONTEND_GENERATED_DIRS:
             continue
         if component:
             what = f"{posixpath.splitext(rel)[1]} components"
