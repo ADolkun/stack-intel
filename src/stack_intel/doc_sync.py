@@ -565,7 +565,9 @@ def budget_warnings(config: Config, *, python: bool | None, protocols: bool | No
     return out
 
 
-_CODE_SEARCH = re.compile(r"code (search|navigation|exploration)( (and|&) (search|navigation|exploration))?")
+_CODE_SEARCH = re.compile(
+    r"code (search|navigation|exploration|intelligence)( (and|&) (search|navigation|exploration|intelligence))?"
+)
 
 
 def own_routing(rel: str, text: str) -> int | None:
@@ -599,15 +601,6 @@ def _own_heading(rel: str, text: str, wanted: Callable[[str], bool], least: int 
 
 def _plain_title(heading: str) -> str:
     return " ".join(heading.split()).rstrip("?:. ").casefold()
-
-
-def _searches_by_hand(path: Path) -> bool:
-    """Whether the instruction file has its own section on searching the code, beside which ``init`` adds no block."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError, UnicodeDecodeError:
-        return False
-    return code_search_section(path.name, text) is not None
 
 
 def _routes_by_hand(root: Path, config: Config) -> bool:
@@ -677,7 +670,7 @@ def sync(
             print(f"{PROG}: {warning}", file=err)
         if plans and not docs and not check and not planned.has_agents_region and not refused:
             root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)
-            if root_doc is not None and not _routes_by_hand(root, config) and not _searches_by_hand(root / root_doc):
+            if root_doc is not None and not _routes_by_hand(root, config):
                 begin, end = (f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for verb in ("begin", "end"))
                 print(
                     f"{PROG}: {root_doc} has no agents region; add `{begin}` and `{end}` on lines of their own "

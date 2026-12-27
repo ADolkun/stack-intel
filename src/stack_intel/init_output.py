@@ -8,6 +8,7 @@ characters can pass ``WIDTH`` cells.
 
 from __future__ import annotations
 
+import re
 import textwrap
 import traceback
 from collections.abc import Sequence
@@ -63,17 +64,21 @@ def section(heading: str, lines: Sequence[str]) -> list[str]:
     return ["", heading, *lines]
 
 
+_MARKER = re.compile(r"<!--.*?-->")
+
+
 def wrap(text: str, first: str, indent: int) -> list[str]:
     """``text`` after ``first`` on its first line, each further line at ``indent`` columns."""
+    # A marker line is copied into a file, so it is not broken.
     lines = textwrap.wrap(
-        printable(text),
+        _MARKER.sub(lambda found: found[0].replace(" ", "\xa0"), printable(text)),
         width=WIDTH,
         initial_indent=first,
         subsequent_indent=" " * indent,
         break_long_words=False,
         break_on_hyphens=False,
     )
-    return lines or [first.rstrip()]
+    return [line.replace("\xa0", " ") for line in lines] or [first.rstrip()]
 
 
 def item_lines(item: Item, indent: int, first: str) -> list[str]:
