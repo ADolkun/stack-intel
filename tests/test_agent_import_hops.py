@@ -156,6 +156,7 @@ def test_frontmatter_of_an_imported_file_imports_nothing(tmp_path: Path) -> None
     assert "in.md" not in found
 
 
+@pytest.mark.os_dependent
 def test_imports_of_a_symlinked_file_are_read_from_its_target(tmp_path: Path) -> None:
     tree(tmp_path, {"docs/real.md": "@sib.md\n", "docs/sib.md": "s\n", "sib.md": "root\n"})
     (tmp_path / "CLAUDE.md").symlink_to("docs/real.md")
@@ -179,6 +180,7 @@ def test_a_path_under_home_is_followed_inside_the_repository_only(
     assert findings == []
 
 
+@pytest.mark.os_dependent
 def test_a_link_out_of_the_repository_is_not_read(tmp_path: Path) -> None:
     root = tree(tmp_path / "repo", {"CLAUDE.md": "@a.md\n", "a.md": "@out.md\n"})
     write(tmp_path / "outside.md", "@gone.md\n")
@@ -193,6 +195,7 @@ def test_a_rule_under_claude_rules_passes_its_imports_on(tmp_path: Path) -> None
     assert findings == [".claude/rules/r.md:2: @gone.md imports a file that does not exist"]
 
 
+@pytest.mark.os_dependent
 def test_an_ignored_target_beside_a_symlinks_file_is_not_reported(tmp_path: Path) -> None:
     tree(tmp_path, {"docs/real.md": "@./local.md\n"})
     (tmp_path / "CLAUDE.md").symlink_to("docs/real.md")
