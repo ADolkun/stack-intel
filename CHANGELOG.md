@@ -43,6 +43,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `init` keeps `.stack-intel/mcp.sh` in git where an ignore rule such as `mcp*.*` names it: it writes `!mcp.sh` to a `.gitignore` beside the script, and where it cannot it names `git add -f`, or asks to stop ignoring the whole folder. The script stayed out of the commit, so the MCP server did not start in anyone else's clone ([#682](https://github.com/ADolkun/stack-intel/issues/682)).
 - `init` adds no routing block beside an instruction file's own section titled for code search or navigation (`## Code search`), and names `init --add agents` for having both. It added a second section on which tool to use ([#685](https://github.com/ADolkun/stack-intel/issues/685)).
 - `init --skip` on a repository set up before says that it removes nothing, and names the hook and workflow files that stay ([#713](https://github.com/ADolkun/stack-intel/issues/713)).
+- **A check can now fail where it passed.** `doc-impact`, and so the commit hook and the hooks of an agent session, lists as `broken` a file claim, such as `` `name` lives in `path` ``, whose name the change moved, renamed or removed from that file. It was listed only where the change wrote the sentence ([Docs impact](docs/docs-check.md#docs-impact)).
 
 ## 0.3.0rc12 - 2026-12-26
 
