@@ -174,8 +174,8 @@ def instruction_scope(repo_root: Path, files: RepoFiles, agents: AgentsConfig) -
     """``instruction_files`` of a checkout, with the targets of its imports and the files
     a symlinked ``.claude/rules`` leads to.
     """
-    rules = (file for _, file in _rule_files(_Checkout(repo_root, files)))
-    return instruction_files(files.files, agents, [*agent_imports.targets(repo_root, files), *rules])
+    rules = rule_files(repo_root, files)
+    return instruction_files(files.files, agents, [*agent_imports.targets(repo_root, files, rules), *rules])
 
 
 def _glob_items(meta: Frontmatter, key: str) -> list[tuple[GlobGroup, int]]:
@@ -436,6 +436,11 @@ def _rule_files(checkout: _Checkout) -> list[tuple[str, str]]:
     return sorted((RULES_DIR + rel[len(target) :], rel) for rel in _files_under(target, checkout.files.files, ".md"))
 
 
+def rule_files(repo_root: Path, files: RepoFiles) -> list[str]:
+    """The git-visible files that hold the ``.claude/rules`` Claude Code loads."""
+    return [file for _, file in _rule_files(_Checkout(repo_root, files))]
+
+
 def _map_entries(lines: list[str], first_line: int) -> list[tuple[int, str, frozenset[str]]]:
     entries = []
     for offset, text in enumerate(lines):
@@ -557,7 +562,7 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
         if (text := read_text(repo_root, rel, findings)) is not None:
             agent_json.check_hooks(rel, text, findings)
 
-    imports = agent_imports.check(repo_root, files, findings)
+    imports = agent_imports.check(repo_root, files, rule_files(repo_root, files), findings)
     read += imports.read
 
     if agents.instruction_map is not None:

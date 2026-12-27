@@ -3976,6 +3976,42 @@ def test_a_failure_older_than_the_move_of_a_link_target_is_not_new(repo: Path, r
     assert not any(": broken: " in line for line in lines), lines
 
 
+@pytest.mark.parametrize("importer", ["CLAUDE.md", ".claude/rules/r.md"])
+def test_a_failure_older_than_the_move_of_a_file_imported_through_another_is_not_new(
+    repo: Path, run: Run, importer: str
+) -> None:
+    back = "../" * importer.count("/")
+    _put(repo, "notes/a.md", _STALE)
+    _put(repo, "notes/mid.md", "@a.md\n")
+    _put(repo, importer, f"@{back}notes/mid.md\n")
+    _commit(repo)
+    (repo / "notes/a.md").unlink()
+    _put(repo, "notes/mid.md", "@b.md\n")
+    _put(repo, "notes/b.md", "Another file.\nSee [x](gone.md) here.\n")
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert not any(": broken: " in line for line in lines), lines
+
+
+@pytest.mark.os_dependent
+def test_a_failure_older_than_the_move_of_an_import_behind_a_linked_folder_is_not_new(repo: Path, run: Run) -> None:
+    _put(repo, "shared/a.md", _STALE)
+    _put(repo, "shared/mid.md", "@a.md\n")
+    (repo / "notes").symlink_to("shared")
+    _put(repo, "CLAUDE.md", "@notes/mid.md\n")
+    _commit(repo)
+    (repo / "shared/a.md").unlink()
+    _put(repo, "shared/mid.md", "@b.md\n")
+    _put(repo, "shared/b.md", "Another file.\nSee [x](gone.md) here.\n")
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert not any(": broken: " in line for line in lines), lines
+
+
 def test_a_failing_line_from_a_file_no_doc_read_is_new_in_an_imported_one(repo: Path, run: Run) -> None:
     _put(repo, "notes/a.md", _STALE)
     _commit(repo)

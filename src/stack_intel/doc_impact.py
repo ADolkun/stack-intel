@@ -1292,7 +1292,7 @@ class _Classifier:
         """Those of ``paths`` a doc was read from at the base: a symlink of a doc or of the Claude rules led
         to it, or an agent file imported it. None when git cannot say.
         """
-        from stack_intel.agent_imports import import_files, imported_paths
+        from stack_intel.agent_imports import committed, import_files, imported_paths, loaded, session_roots
 
         repo_root, base, relevance = self.analysis.repo_root, self.analysis.scope.base or "", self.analysis.relevance
         code, listing = git_history.git_bytes(repo_root, "ls-tree", "-r", "-z", base)
@@ -1300,13 +1300,36 @@ class _Classifier:
             return None
         entries = [entry.partition("\t") for entry in listing.decode("utf-8", "surrogateescape").split("\0") if entry]
         symlinks = {path for mode, _, path in entries if mode.startswith("120000")}
-        importers = import_files([path for _, _, path in entries])
+        files = {path for _, _, path in entries}
+        importers = import_files(files)
         readers = sorted(symlinks.union(importers))
         contents = git_history.blob_contents(repo_root, base, readers)
         if len(contents) != len(readers):
             return None
         text = {path: data.decode("utf-8", "replace") for path, data in contents.items()}
         imported = {path for rel in importers for path in imported_paths(rel, text[rel])}
+
+        known: dict[str, str | None] = dict(text)
+        missed: set[str] = set()
+
+        def blob(path: str) -> str | None:
+            if path not in known:
+                missed.add(path)
+            return known.get(path)
+
+        tree = committed(repo_root, files, {link: text[link] for link in symlinks}, blob)
+        rules = f"{tree.real('.claude/rules') or '.claude/rules'}/"
+        rules = sorted(p for p in files if p.startswith(rules) and p.endswith(".md"))
+        start, later = session_roots(files)
+        # One git call for each level of imports, not for each file.
+        while True:
+            walked = loaded(tree, start, rules, later)
+            if not missed:
+                break
+            found = git_history.blob_contents(repo_root, base, sorted(missed))
+            known.update({p: found[p].decode("utf-8", "replace") if p in found else None for p in missed})
+            missed.clear()
+        imported.update(walked, filter(None, map(tree.real, walked)))
         targets = imported.union(
             posixpath.normpath(posixpath.join(posixpath.dirname(link), text[link]))
             for link in symlinks
