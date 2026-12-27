@@ -24,7 +24,7 @@ import pytest
 from fixture_repo import git_init, hermetic_git
 from hook_runs import BUDGET_S, UNHURRIED
 
-from stack_intel import cli, hooks, repo_files, ts_bridge
+from stack_intel import cli, git_history, hooks, repo_files, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
 
 pytestmark = pytest.mark.os_dependent
@@ -563,7 +563,7 @@ def test_a_stop_whose_repository_listing_failed_checks_again(repo: Path, monkeyp
 def test_a_stop_in_which_one_git_call_failed_tells_by_the_next(
     repo: Path, monkeypatch: pytest.MonkeyPatch, changed: str, old: str, new: str, told: str, commit: tuple[str, ...]
 ) -> None:
-    from stack_intel import code_paths, git_history, repo_files
+    from stack_intel import code_paths, repo_files
 
     _put(repo, "docs/routes.md", "# Routes\n\n`GET /api/printers` lists them.\n")
     _commit(repo, "routes")
@@ -1914,3 +1914,15 @@ def test_an_unrelated_edit_ends_early_beside_an_imported_file(repo: Path, monkey
 
     assert edit(repo, "LICENSE") is None
     assert not checked
+
+
+def test_stop_names_a_symbol_the_session_wrote_that_the_code_does_not_have(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The search of history for the name is `doc-check`'s: it can outlast a hook's limit.
+    monkeypatch.setattr(git_history, "names_never_in_code", lambda *_, **__: pytest.fail("a hook searched history"))
+    start(repo)
+    _put(repo, "docs/api.md", DOC + "\nCall `mirror_partner_rows()` first.\n")
+    out = stop(repo)
+    assert out is not None
+    assert "`mirror_partner_rows()`" in out["reason"]

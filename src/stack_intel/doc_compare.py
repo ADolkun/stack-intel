@@ -83,9 +83,12 @@ def against(findings: Sequence[Finding], runtime: AnalysisRuntime, rev: str) -> 
         new = [f for f in findings if all(_key(f) not in base.held for base in bases)]
         broken, notes = _broken_names(runtime, [base.commit for base in bases], new)
     except _Unread as exc:
-        return Compared(None, tuple(findings), notes=(f"every finding counts: {exc}",))
+        failing, never = tuple(f for f in findings if f.fails), tuple(f for f in findings if not f.fails)
+        return Compared(None, failing, never, notes=(f"every finding counts: {exc}",))
 
     def passes(found: Finding) -> bool:
+        if not found.fails:
+            return True
         if found.kind in doc_impact.NAME_KINDS:
             return (found.file, found.line, found.kind, found.text) not in broken
         return agent_files.is_unmatched_apply_to(found)

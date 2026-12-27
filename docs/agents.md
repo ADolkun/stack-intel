@@ -590,7 +590,7 @@ output: [failure, execution_out]
 
 Without `init`, put the same command and script in your lefthook config with a launcher from [Running it another way](install.md#running-it-another-way), or the one `[agents] launcher` names.
 
-Budgets, with the time measured warm on this repository (17 docs) and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the two lines `init` writes for the two hooks, with uv 0.13.17 (the median of five runs). Each line starts the release once (`--version`) before its command, about 0.1 s of each time:
+Budgets, with the time measured warm on this repository (17 docs and agent files) and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the two lines `init` writes for the two hooks, with uv 0.13.17 (the median of five runs). Each line starts the release once (`--version`) before its command, about 0.1 s of each time:
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
