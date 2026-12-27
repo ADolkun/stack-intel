@@ -288,6 +288,13 @@ def _body(text: str, *, claude: bool) -> tuple[str, bool] | None:
     return None if end_line is None else ("\n".join(lines[:end_line]), False)
 
 
+def after_frontmatter(text: str) -> str:
+    """``text`` without the frontmatter Claude Code takes off an instruction file before reading it."""
+    if text.partition("\n")[0].rstrip() != "---" or (found := _body(text, claude=True)) is None:
+        return text
+    return text.partition("\n")[2][len(found[0]) + 3 :]
+
+
 def parse_frontmatter(text: str, *, claude: bool, retry: bool | None = None) -> FrontmatterRead:
     """``claude``: end the block as Claude Code does. ``retry`` (default:
     ``claude``): apply Claude Code's retry before calling the YAML broken,
