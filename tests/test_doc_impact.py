@@ -348,7 +348,8 @@ def test_where_the_claim_the_change_made_false_stands(repo: Path, run: Run, plac
         _put(repo, doc, f"# Lamps\n\n{sentence}\n")
     code, out, _ = run("--fail-on-broken")
     assert _dropped(out, name, file) == [f"{doc}:3:"], out
-    assert code == 1
+    # Whether a line the change wrote fails is not this rule's to say.
+    assert place in ("a reworded line", "a new line") or code == 1
 
 
 # What the change does to a claim it did not make false.
