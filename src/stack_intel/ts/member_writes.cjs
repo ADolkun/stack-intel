@@ -32,6 +32,10 @@ const ARRAY_OF = new Set(["concat", "filter", "flat", "reverse", "slice", "sort"
 const CALLBACK_AT = new Map([...["every", "filter", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "forEach", "map", "some"].map((m) => [m, 0]), ["reduce", 1], ["reduceRight", 1]]);
 const STORES = new Set(["add", "push", "set", "unshift"]);
 
+function asSites(writes) {
+  return writes.map((write, order) => ({ write, order, holders: null }));
+}
+
 // Entries filed under the key of a leaf. A leaf is grouped by how it is written, which costs next to nothing, and its
 // scope is looked up only once a key written that way is asked for: a bundle has leaves by the hundred thousand.
 class ByKey {
@@ -109,10 +113,11 @@ class Origins {
     this.paths = new Map(); // node -> the states of it, MAX_PATHS at most
     this.callees = new Map(); // source file -> ByKey: its calls by what they call
     this.givers = new Map(); // parameter -> what gives it its values
-    this.callers = new Map(); // name -> by function, the calls made under it and the callbacks it is given to
+    this.callers = new Map(); // tied files -> name -> by function, the calls made under it and the callbacks it is given to
     this.assigned = new Map(); // member name -> by object literal, what is written to the literal's member
     this.thisWrites = new Map(); // member name -> by class, what `this.name = …` gives there
-    this.held = null; // function -> the calls of an element that may run it
+    this.held = new Map(); // tied files -> by function, the calls of an element that may run it
+    this.reading = false; // whether the calls of elements are being read
     this.pushed = null; // array name -> the calls that add to it
     this.added = new WeakMap(); // declaration -> addedTo of it
     this.members = new WeakMap(); // object literal -> membersByName of it
@@ -191,8 +196,7 @@ class Origins {
       frame.out ||= new Set();
       for (const each of group) {
         Object.assign(each, { out: frame.out, shared: true, closed: true });
-        // What is found while the calls of elements are being read is not whole.
-        if (this.held !== "reading") this.found.set(each.key, frame.out);
+        this.found.set(each.key, frame.out);
       }
     }
     const parent = walk.frames[walk.frames.length - 1];
@@ -313,16 +317,13 @@ class Origins {
   // What `o.key = …` puts into the literal's member, under whatever name the write has for the literal.
   async assignedInto(literal, [key, ...path], call) {
     if (key === ANY) return [];
-    let found = this.assigned.get(key);
-    if (!found) {
-      this.assigned.set(key, (found = new Map()));
-      const sites = this.writes.sitesNamed(key).filter((write) => write.value);
-      await this.writes.prefetch(sites);
-      for (const write of sites) {
-        for (const holder of await this.writes.holdersOf(write.object)) fileUnder(found, holder, write.value);
-      }
+    let named = this.assigned.get(key);
+    if (!named) {
+      const sites = asSites(this.writes.sitesNamed(key).filter((write) => write.value));
+      this.assigned.set(key, (named = { sites, filed: this.writes.byLeaf(sites) }));
     }
-    return (found.get(literal) || []).map((node) => ({ node, path, call }));
+    const onCalls = await this.writes.tiedOnCalls(named.sites, literal);
+    return (await this.writes.sitesOn(named.filed, literal, onCalls)).map((write) => ({ node: write.value, path, call }));
   }
 
   inArray(array, [key, ...path], call) {
@@ -505,34 +506,38 @@ class Origins {
       if (parent.expression === site) out.push({ call: parent });
       else out.push(...this.callbackOf(parent, site).filter((callback) => callback.at === at));
     }
+    const files = await this.writes.tiedTo(fn.getSourceFile());
     for (const name of await this.namesOf(fn)) {
-      for (const giver of (await this.callersUnder(name)).get(fn) || []) {
+      for (const giver of (await this.callersUnder(name, files)).get(fn) || []) {
         if (giver.over ? giver.at === at : !giver.call.arguments?.slice(0, at + giver.shift).some((a) => ts.isSpreadElement(a))) out.push(giver);
       }
     }
-    for (const call of (await this.heldCalls()).get(fn) || []) out.push({ call });
-    if (this.held !== "reading") this.givers.set(param, out);
+    for (const call of (await this.heldCalls(files)).get(fn) || []) out.push({ call });
+    this.givers.set(param, out);
     return out;
   }
 
   // By function, the calls made under `name` that run it and the callbacks it is given to as `name`. A name says which
   // calls to ask; what each names says which function it is. Each call is asked once, however many share the name.
-  async callersUnder(name) {
-    let out = this.callers.get(name);
+  async callersUnder(name, files) {
+    let byName = this.callers.get(files);
+    if (!byName) this.callers.set(files, (byName = new Map()));
+    let out = byName.get(name);
     if (out) return out;
     out = new Map();
-    const named = this.callsNamed(name);
+    const named = this.callsNamed(name).filter(({ call }) => files.has(call.getSourceFile()));
     await this.a.checker.prefetchSymbols(named.map(({ callee }) => this.a.calleeName(callee)).filter(Boolean));
     for (const { call, callee, shift } of named) {
       for (const fn of await this.functionsAs(callee)) fileUnder(out, fn, { call, shift });
     }
-    const passed = this.writes.argumentsNamed(name).map(({ call, index }) => ({ argument: call.arguments[index], callbacks: this.callbackOf(call, call.arguments[index]) }));
+    const handed = this.writes.argumentsNamed(name).filter(({ call }) => files.has(call.getSourceFile()));
+    const passed = handed.map(({ call, index }) => ({ argument: call.arguments[index], callbacks: this.callbackOf(call, call.arguments[index]) }));
     const callbacks = passed.filter((each) => each.callbacks.length > 0);
     await this.a.checker.prefetchSymbols(callbacks.map(({ argument }) => this.a.calleeName(argument)).filter(Boolean));
     for (const each of callbacks) {
       for (const fn of await this.functionsAs(each.argument)) for (const callback of each.callbacks) fileUnder(out, fn, callback);
     }
-    this.callers.set(name, out);
+    byName.set(name, out);
     return out;
   }
 
@@ -594,18 +599,26 @@ class Origins {
 
   // The calls of an element of a collection by each function they may run: `for (const hook of hooks) hook(o)` names
   // none of them.
-  async heldCalls() {
-    if (this.held === "reading") return new Map();
-    if (this.held === null) {
-      this.held = "reading";
-      const out = new Map();
-      for (const call of this.allCalls()) {
-        if (!this.callsElement(call)) continue;
-        for (const fn of await this.mayBe(call.expression)) if (this.ts.isFunctionLike(fn)) fileUnder(out, fn, call);
+  async heldCalls(files) {
+    if (this.reading) return new Map();
+    let held = this.held.get(files);
+    if (held === undefined) {
+      this.reading = true;
+      held = new Map();
+      for (const sf of files) {
+        for (const call of this.a.fileFacts(sf).calls) {
+          if (!this.callsElement(call)) continue;
+          for (const fn of await this.mayBe(call.expression)) if (this.ts.isFunctionLike(fn)) fileUnder(held, fn, call);
+        }
       }
-      this.held = out;
+      this.held.set(files, held);
+      this.reading = false;
+      // Kept until here so that each call reads what the others share once; read without these calls, none is whole.
+      this.found.clear();
+      this.givers.clear();
+      this.paths.clear();
     }
-    return this.held;
+    return held;
   }
 
   // Whether what `call` calls is picked from a collection by a key, or is the name of a loop variable or of an array
@@ -738,6 +751,8 @@ class MemberWrites {
     this.selfHeld = new Set(); // what takes its other reading (orElse) because a circle left its list empty
     this.handed = new Map(); // holder -> the parameters calls hand it to
     this.imports = null; // source file -> the files that import or load it
+    this.ties = null; // source file -> the files tied to it
+    this.onCalls = new Map(); // sites -> tied files -> those of the sites that write on what a call gives
     this.args = new Map(); // source file -> ByKey: the arguments of its calls that may pass what a name holds
     this.defaults = new Map(); // source file -> ByKey: its parameters that default to what a name holds
     this.order = null; // the source files outside tests, by path
@@ -846,7 +861,7 @@ class MemberWrites {
         const frozen = !unread && this.isFrozen(holder);
         const written = await this.written(name);
         // A write on an object that was not read may be on this one, and any write may be on one that was not read here.
-        const named = unread ? this.sitesNamed(name) : [...(written.get(holder) || []), ...(written.get(UNREAD) || []), ...this.markedWrites(holder, written)];
+        const named = unread ? this.sitesNamed(name) : [...(await written.withTraced(holder)), ...(written.get(UNREAD) || []), ...this.markedWrites(holder, written)];
         for (const w of frozen ? [] : named) if ((found = await judgeNamed(w, via))) return found;
         for (const w of frozen ? [] : await this.unreadableOn(holder)) if ((found = await judgeUnnamed(w, via, holder))) return found;
         if (copied && !unread) {
@@ -1523,7 +1538,7 @@ class MemberWrites {
           const rest = keys.slice(handed.keys.length);
           for (const next of await this.parametersOf(handed)) {
             if (rest.length > 0) out.push(...(await this.writesReaching(next, JSON.stringify(rest), name)));
-            else for (const to of await this.reachedFrom(next)) out.push(...((await this.written(name)).get(to) || []), ...(await this.unreadableOn(to)));
+            else for (const to of await this.reachedFrom(next)) out.push(...(await (await this.written(name)).withTraced(to)), ...(await this.unreadableOn(to)));
           }
         }
       }
@@ -1744,22 +1759,34 @@ class MemberWrites {
     return found;
   }
 
-  // By holder, the writes on what holdersOf finds for their objects and on every literal those may be.
+  // By holder, the writes on what holdersOf finds for their objects. `withTraced` adds, for a literal, those on
+  // anything that may be it: tracing them reads much of the program, so it waits until a literal is asked about.
   async resolveWrites(sites) {
     await this.prefetch(sites);
     const byHolder = new Map();
-    const shared = new Map(); // a set of literals -> the writes whose object may be any of them
-    for (const w of sites) {
-      for (const holder of await this.targetsOf(w.object)) fileUnder(byHolder, holder, w);
-      const found = await this.origins.mayBe(w.object);
-      if (found.size > 0) fileUnder(shared, found, w);
-    }
-    return this.joinShared(sites, byHolder, shared);
+    for (const w of sites) for (const holder of await this.targetsOf(w.object)) fileUnder(byHolder, holder, w);
+    const traced = new Map(); // tied files -> traceWrites of them
+    return {
+      get: (holder) => byHolder.get(holder),
+      withTraced: async (holder) => {
+        if (holder === UNREAD || !this.isLiteral(holder)) return byHolder.get(holder) || [];
+        const files = await this.tiedTo(holder.getSourceFile());
+        let one = traced.get(files);
+        if (!one) traced.set(files, (one = this.traceWrites(sites, byHolder, files)));
+        return (await one).get(holder) || [];
+      },
+    };
   }
 
   // A literal's lists are put together only once it is asked for: each of thousands of writes may be on each of
   // thousands of literals.
-  joinShared(sites, byHolder, shared) {
+  async traceWrites(sites, byHolder, files) {
+    const shared = new Map(); // a set of literals -> the writes whose object may be any of them
+    for (const w of sites) {
+      if (!files.has(w.at.getSourceFile())) continue;
+      const found = await this.origins.mayBe(w.object);
+      if (found.size > 0) fileUnder(shared, found, w);
+    }
     const groups = new Map();
     for (const [found, writes] of shared) {
       for (const each of found) if (this.ts.isObjectLiteralExpression(each)) fileUnder(groups, each, writes);
@@ -1810,23 +1837,61 @@ class MemberWrites {
   async findUnreadable(holder) {
     if (this.sitesNamed(null).length === 0) return [];
     if (this.unreadable === null) {
-      this.unreadable = new ByKey(this);
-      this.sitesNamed(null).forEach((write, order) => {
-        const site = { write, order, holders: null };
-        for (const leaf of this.leavesOf(write.object)) this.unreadable.add(leaf, site);
-      });
+      this.unreadableList = asSites(this.sitesNamed(null));
+      this.unreadable = this.byLeaf(this.unreadableList);
     }
+    // No name ties a literal to what a call gives, so the writes on that are read for every literal.
+    const also = this.isLiteral(holder) ? await this.tiedOnCalls(this.unreadableList, holder) : [];
+    const found = await this.sitesOn(this.unreadable, holder, also);
+    const picked = await this.unreadablePicked();
+    return [...found, ...this.markedWrites(holder, picked)];
+  }
+
+  // `sites` filed by what their objects may be written as.
+  byLeaf(sites) {
+    const filed = new ByKey(this);
+    for (const site of sites) for (const leaf of this.leavesOf(site.write.object)) filed.add(leaf, site);
+    return filed;
+  }
+
+  // The writes of `filed`, and of `also`, whose object holds `holder`: only those that a name may tie to it are read.
+  async sitesOn(filed, holder, also = []) {
     const { names, within } = await this.reachOf(holder);
     const keys = this.isLiteral(holder) ? [...this.keysNaming(holder, names), holder] : this.keysNaming(holder, names);
-    const near = new Set();
-    for (const key of keys) for (const site of this.unreadable.get(key)) if (within(site.write.object)) near.add(site);
+    const near = new Set(also.filter((site) => within(site.write.object)));
+    for (const key of keys) for (const site of filed.get(key)) if (within(site.write.object)) near.add(site);
     const sites = [...near].sort((x, y) => x.order - y.order);
     const unresolved = sites.filter((site) => site.holders === null);
     await this.prefetch(unresolved.map((site) => site.write));
     for (const site of unresolved) site.holders = await this.holdersOf(site.write.object);
-    const found = sites.filter((site) => listHolds(site.holders, holder)).map((site) => site.write);
-    const picked = await this.unreadablePicked();
-    return [...found, ...this.markedWrites(holder, picked)];
+    return sites.filter((site) => listHolds(site.holders, holder)).map((site) => site.write);
+  }
+
+  // writesOnCalls of those of `sites` in the files tied to `holder`, kept.
+  async tiedOnCalls(sites, holder) {
+    const files = await this.tiedTo(holder.getSourceFile());
+    let kept = this.onCalls.get(sites);
+    if (!kept) this.onCalls.set(sites, (kept = new Map()));
+    let found = kept.get(files);
+    if (!found) kept.set(files, (found = this.writesOnCalls(sites.filter((site) => files.has(site.write.at.getSourceFile())))));
+    return found;
+  }
+
+  // Those of `sites` that write on what a call gives: on `get()`, or on `g` where `g` was declared with a call.
+  async writesOnCalls(sites) {
+    const ts = this.ts;
+    await this.a.checker.prefetchSymbols(sites.map((site) => site.write.object).filter((object) => ts.isIdentifier(object)));
+    const out = [];
+    for (const site of sites) {
+      let value = site.write.object;
+      if (ts.isIdentifier(value)) {
+        let d = await this.a.rawDeclOf(value);
+        while (d && ts.isBindingElement(d)) d = d.parent.parent;
+        value = d && ts.isVariableDeclaration(d) ? d.initializer : null;
+      }
+      if (value && this.leavesOf(value).some((leaf) => ts.isCallExpression(leaf) && !this.isLoad(leaf))) out.push(site);
+    }
+    return out;
   }
 
   // The writes `filed` under the marks of `holder`, by place: its marks are listed in the order they were made, which is
@@ -2622,12 +2687,6 @@ class MemberWrites {
         }
       }
     }
-    for (const node of facts.returns) {
-      const fn = ts.isArrowFunction(node) ? node : this.enclosingFunction(node);
-      const name = fn && this.functionName(fn);
-      const value = ts.isArrowFunction(node) ? node.body : node.expression;
-      if (name && value) bindValue(value, `()${name}`, value);
-    }
     for (const w of facts.memberWrites) if (w.value && w.member !== null) bindValue(w.value, w.member, w.at);
     for (const value of facts.wholeExports) bindValue(value, WHOLE, value);
     for (const s of sf.statements) {
@@ -2649,21 +2708,6 @@ class MemberWrites {
     }
   }
 
-  enclosingFunction(node) {
-    let p = node.parent;
-    while (p && !this.ts.isFunctionLike(p)) p = p.parent;
-    return p;
-  }
-
-  // The name a call of `fn` is written with; null where it has none.
-  functionName(fn) {
-    const ts = this.ts;
-    if (fn.name) return memberNameText(ts, fn.name);
-    const p = fn.parent;
-    const holds = ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p);
-    return holds ? memberNameText(ts, p.name) : null;
-  }
-
   // The expressions `expr` takes its value from, through `await` of anything but a load.
   leavesOf(expr) {
     return objectSources(this.ts, expr).flatMap((e) => (this.ts.isAwaitExpression(e) && !this.isLoad(e) ? this.leavesOf(e.expression) : [e]));
@@ -2675,10 +2719,6 @@ class MemberWrites {
     if (this.isLoad(e)) return WHOLE;
     if (ts.isIdentifier(e)) return e.text === "exports" && this.a.isCommonJsName(e) ? WHOLE : e.text;
     if (e.kind === ts.SyntaxKind.ThisKeyword) return "this";
-    if (ts.isCallExpression(e)) {
-      const called = this.a.calleeName(e.expression);
-      return called ? `()${called.text}` : null;
-    }
     if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return null;
     const base = unwrap(ts, e.expression);
     const name = this.a.calleeName(e)?.text ?? null;
@@ -2706,6 +2746,35 @@ class MemberWrites {
     const scope = this.a.bindingScope(node, name);
     const last = scope && this.ts.isFunctionLike(scope) ? scope.parameters[scope.parameters.length - 1] : null;
     return last && last.dotDotDotToken && this.ts.isIdentifier(last.name) && last.name.text === name ? scope : null;
+  }
+
+  // The files a value made in `sf` is traced through: those that imports and loads tie to it, either way. One set stands
+  // for each such group. A script shares its scope with every other, but in an app that is thousands of files of
+  // vendored bundles, so it stands alone.
+  async tiedTo(sf) {
+    const importers = await this.importers();
+    this.ties ||= this.tiesOf(importers);
+    if (!this.ties.has(sf)) this.ties.set(sf, new Set([sf]));
+    return this.ties.get(sf);
+  }
+
+  tiesOf(importers) {
+    const files = this.a.readByPath.filter((src) => !src.isTest).map((src) => src.sf);
+    const next = new Map(files.map((sf) => [sf, []]));
+    const tie = (one, other) => {
+      if (!next.has(one) || !next.has(other)) return;
+      next.get(one).push(other);
+      next.get(other).push(one);
+    };
+    for (const [file, of] of importers) for (const importer of of) tie(file, importer);
+    const group = new Map();
+    for (const sf of files) {
+      if (group.has(sf)) continue;
+      const tied = new Set([sf]);
+      for (const each of tied) for (const other of next.get(each)) tied.add(other);
+      for (const each of tied) group.set(each, tied);
+    }
+    return group;
   }
 
   // The files that can name what `sf` declares at its top level: itself and those that import it, through any number

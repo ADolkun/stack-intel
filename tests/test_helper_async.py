@@ -735,6 +735,8 @@ _PROMISES_KEPT_ON_PURPOSE = {
         ("member_writes.cjs", "this.fileByMark(this.unreadableSites())"),
         ("member_writes.cjs", "this.fileByMark(this.allArguments())"),
         ("member_writes.cjs", "this.makeMark(base, keys)"),
+        ("member_writes.cjs", "this.traceWrites(sites, byHolder, files)"),
+        ("member_writes.cjs", "this.writesOnCalls(sites.filter((site) => files.has(site.write.at.getSourceFile())))"),
         ("nav.cjs", "entry.project.program.getCompilerOptions()"),
         ("routes.cjs", "this.renameEdgesOf(node, src.sf, edges)"),
         ("tsapi.cjs", "snapshot.getProjects()"),

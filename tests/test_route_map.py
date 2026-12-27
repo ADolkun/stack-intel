@@ -17078,6 +17078,16 @@ UNSEEN_WRITES = {
     "a-getters-result-under-an-unread-key": _KEPT_HEAD
     + 'function get() { return kept; } const g = get(); g[k] = "PUT";\n'
     + _KEPT_READ,
+    "an-unread-key-on-the-call-itself": _KEPT_HEAD + 'function get() { return kept; } get()[k] = "PUT";\n' + _KEPT_READ,
+    "a-getters-result-or-another-under-an-unread-key": _KEPT_HEAD
+    + 'function get() { return kept; } const g = on ? get() : {}; g[k] = "PUT";\n'
+    + _KEPT_READ,
+    "an-awaited-result-under-an-unread-key": _KEPT_HEAD
+    + 'async function load() { return kept; } async function run() { const g = await load(); g[k] = "PUT"; }\n'
+    + _KEPT_READ,
+    "a-methods-result-under-an-unread-key": _KEPT_HEAD
+    + 'const api = { get: () => kept }; const g = api.get(); g[k] = "PUT";\n'
+    + _KEPT_READ,
     "a-field-a-subclass-declares-again": "const FROZEN = Object.freeze({ headers: {} });\n"
     'class Base { defaults = FROZEN; patch() { this.defaults.method = "PUT"; } }\n'
     "class Sub extends Base { defaults = { headers: {} }; }\nconst s = new Sub(); s.patch();\n"
@@ -17206,6 +17216,18 @@ def _unseen_forms() -> dict[str, dict[str, str]]:
             "use": 'import { presets } from "./p";\n' + reader,
             "other": importer + '.method = "PUT";\n',
         }
+    # The write is in a file that does not import the object: imports tie the two files by way of another.
+    patched = 'export function patch(o) { const pick = (x) => x.save; pick(o).method = "PUT"; }\n'
+    forms["a-writer-the-reader-imports"] = {
+        "lib": patched,
+        "use": _UNSEEN_HEAD + 'import { patch } from "./lib";\n' + _PRESET_HEAD + "patch(presets);\n" + _PRESET_READ,
+    }
+    forms["a-writer-a-third-file-hands-the-object"] = {
+        "lib": patched,
+        "p": declared,
+        "use": 'import { presets } from "./p";\n' + reader,
+        "other": 'import { presets } from "./p";\nimport { patch } from "./lib";\npatch(presets);\n',
+    }
     return forms
 
 

@@ -3243,7 +3243,7 @@ class RoutesAnalyzer {
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { renameSites: [], calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), constructions: [], memberWrites: [], ownWrites: [], picked: new Map(), wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [], returns: [] };
+    facts = { renameSites: [], calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), constructions: [], memberWrites: [], ownWrites: [], picked: new Map(), wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
     // Reading a name costs a decode, so names are read only where the text can spell one looked for: at its end, or
     // with an escape.
     const loads = sf.text.includes("require");
@@ -3298,12 +3298,6 @@ class RoutesAnalyzer {
             if (node.text === "exports" || (node.parent.initializer === node && ts.isVariableDeclaration(node.parent))) facts.exportsUses++;
             if (node.text === "exports" && this.joinsModuleExports(node)) facts.exportsRejoinedAt = Math.min(facts.exportsRejoinedAt, node.pos);
           }
-          break;
-        case K.ReturnStatement:
-          facts.returns.push(node);
-          break;
-        case K.ArrowFunction:
-          if (!ts.isBlock(node.body)) facts.returns.push(node);
           break;
         case K.VariableDeclaration:
           if (node.initializer) facts.bindings.push(node);
