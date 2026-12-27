@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import codecs
 import io
 import os
 import posixpath
@@ -48,6 +49,31 @@ if TYPE_CHECKING:
 
 # More threads stopped helping at 4 on a 14-core Mac.
 PARALLEL_WORKERS = min(8, os.process_cpu_count() or 1)
+
+# Languages with no definition reader: a name they spell is still not missing.
+UNREAD_LANGUAGE_SUFFIXES: tuple[str, ...] = (
+    ".cs",
+    ".cshtml",
+    ".razor",
+    ".vb",
+    ".java",
+    ".kt",
+    ".kts",
+    ".swift",
+    ".rb",
+    ".php",
+    ".scala",
+    ".dart",
+    ".m",
+    ".mm",
+    ".ex",
+    ".exs",
+    ".ps1",
+    ".fs",
+    ".vue",
+    ".svelte",
+    ".astro",
+)
 
 # Code files whose identifiers count. Lockfiles are left out: they list package
 # names, not code, and would make almost any word resolve.
@@ -75,6 +101,14 @@ CODE_SUFFIXES: tuple[str, ...] = (
     ".rs",
     ".go",
     *c_source.C_SUFFIXES,
+    *UNREAD_LANGUAGE_SUFFIXES,
+    ".xml",
+    ".xaml",
+    ".csproj",
+    ".props",
+    ".targets",
+    ".plist",
+    ".resx",
 )
 CODE_FILE_NAMES = frozenset({".env.example"})
 CODE_FILE_PREFIXES: tuple[str, ...] = ("Dockerfile",)
@@ -158,6 +192,13 @@ def is_code_file(rel: str) -> bool:
     if name in LOCKFILE_NAMES:
         return False
     return name in CODE_FILE_NAMES or name.startswith(CODE_FILE_PREFIXES) or name.endswith(CODE_SUFFIXES)
+
+
+def named_owner(rel: str) -> str | None:
+    """The class a file of a language with no definition reader is named for; ``AppController.Voice.cs``
+    holds a part of ``AppController``.
+    """
+    return posixpath.basename(rel).split(".")[0] if rel.endswith(UNREAD_LANGUAGE_SUFFIXES) else None
 
 
 def is_python_file(rel: str) -> bool:
@@ -439,7 +480,9 @@ def code_words_from_bytes(
 
 def _words_from_bytes(rel: str, data: bytes, stage: str) -> tuple[CodeWords, list[Problem]]:
     if not is_python_file(rel):
-        return code_words(rel, data.decode("utf-8", "replace"), stage=stage)
+        # Visual Studio and PowerShell write UTF-16, which spells no name when read as UTF-8.
+        utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        return code_words(rel, data.decode("utf-16" if utf16 else "utf-8", "replace"), stage=stage)
     text, problem = python_text(rel, data, stage=stage)
     if problem is not None:
         return (EMPTY if text is None else plain_words(text)), [problem]
