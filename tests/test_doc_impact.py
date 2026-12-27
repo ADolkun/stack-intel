@@ -482,6 +482,20 @@ def test_an_unstaged_script_outside_the_roots_stands_down_only_where_a_broken_cl
     assert (code, "unstaged changes present" in err) == ((0, True) if stands_down else (1, False)), err
 
 
+def test_a_claim_on_a_line_the_change_wrote_does_not_make_the_check_stand_down(repo: Path, run: Run) -> None:
+    _claiming(repo, "`bundle` lives in `scripts/build.mjs`. See [the plan](plan.md).")
+    _put(repo, "docs/plan.md", "# Plan\n")
+    _commit(repo)
+    _git(repo, "rm", "-q", "docs/plan.md")
+    doc = (repo / "docs/lamps.md").read_text(encoding="utf-8")
+    _put(repo, "docs/lamps.md", doc.replace("`bundle` lives", "Still, `bundle` lives"))
+    _put(repo, BUILD, "export function pack() {}\n")
+    _git(repo, "add", "-A")
+    _put(repo, BUILD, "export function pack() {}\nexport const later = 1;\n")
+    code, _, err = run("--staged", "--fail-on-broken")
+    assert (code, "unstaged changes present" in err) == (1, False), err
+
+
 def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
     _put(
         repo,
@@ -4499,3 +4513,56 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     _git(repo, "add", "-A")
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
+
+
+def test_a_folder_whose_files_all_moved_together_is_renamed_not_deleted(repo: Path, run: Run) -> None:
+    _put(repo, "docs/specs/a.json", '{"a": 1}\n')
+    _put(repo, "docs/specs/b.json", '{"b": 2}\n')
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](specs/).\n")
+    _commit(repo, "specs")
+    _git(repo, "mv", "docs/specs", "specs")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs" in line]
+    assert "(docs/specs was renamed to specs). Fix: renamed to ../specs/; point the mention at ../specs/" in line
+
+
+def test_a_folder_whose_only_file_differs_is_not_called_renamed(repo: Path, run: Run) -> None:
+    text = "".join(f"line {n}\n" for n in range(20))
+    _put(repo, "old/package.json", text)
+    _put(repo, "docs/api.md", DOC + "\nSee [old](../old/).\n")
+    _commit(repo, "old")
+    _git(repo, "mv", "old", "new")
+    _put(repo, "new/package.json", text.replace("line 3", "other"))
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "old/" in line]
+    assert "(old was deleted)" in line
+
+
+def test_a_straggler_does_not_say_where_its_folder_went(repo: Path, run: Run) -> None:
+    for name in "abz":
+        _put(repo, f"docs2/specs/{name}.json", f"{name}\n")
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](../docs2/specs/).\n")
+    _commit(repo, "specs")
+    _put(repo, "contracts/.keep", "")
+    _git(repo, "mv", "docs2/specs/a.json", "contracts/a.json")
+    _git(repo, "mv", "docs2/specs/b.json", "contracts/b.json")
+    _commit(repo, "most")
+    _put(repo, "archive/.keep", "")
+    _git(repo, "mv", "docs2/specs/z.json", "archive/z.json")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs/" in line]
+    assert "(docs2/specs was deleted)" in line
+
+
+def test_a_moved_folder_with_an_edited_file_is_only_possibly_renamed(repo: Path, run: Run) -> None:
+    _put(repo, "docs2/specs/a.json", "a\n")
+    _put(repo, "docs2/specs/b.json", "".join(f"line {n}\n" for n in range(20)))
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](../docs2/specs/).\n")
+    _commit(repo, "specs")
+    _git(repo, "mv", "docs2/specs", "specs")
+    _put(repo, "specs/b.json", "".join(f"line {n}\n" for n in range(20)) + "more\n")
+    _git(repo, "add", "-A")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs/" in line]
+    assert "Fix: possibly renamed to ../specs/; check" in line

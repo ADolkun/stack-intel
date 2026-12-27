@@ -25,6 +25,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import zlib
@@ -33,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import test_py_values
 import test_router_graph
 from fact_cache_repo import EXTRA, Checkout, git, make_checkout, run_check
 from fixture_repo import hermetic_git
@@ -44,6 +46,7 @@ from stack_intel import (
     di_map,
     doc_impact,
     fact_store,
+    module_changes,
     router_bases,
     router_facts,
     router_graph,
@@ -620,7 +623,7 @@ def test_rows_are_keyed_by_reader_module_and_flag_and_hold_no_path(tmp_path: Pat
     BACKEND.builder(root, fact_store.shared(root)).build()
     rows = store_rows()
     readers = {extractor.split(" ")[0] for extractor, _ in rows}
-    assert readers == {router_facts.SUMMARY, router_facts.ANALYSIS}
+    assert readers == {router_facts.SUMMARY, router_facts.ANALYSIS, router_facts.WORDS, router_facts.USES}
     digest = code_paths.bytes_digest((root / API / "items.py").read_bytes())
     assert (f"{router_facts.ANALYSIS} service_backend.api.items 0", digest) in rows
     assert (f"{router_facts.SUMMARY} service_backend.api 1", code_paths.bytes_digest(b"")) in rows
@@ -667,6 +670,91 @@ def _cold(tmp_path: Path, files: dict[str, str] = BASE) -> tuple[Path, tuple[obj
     return root, BACKEND.fresh(root)
 
 
+PKG = App("pkg", "pkg.main:app")
+NAMED_PREFIXES = """\
+from fastapi import APIRouter, FastAPI
+
+from pkg.routes import PREFIX
+
+router = APIRouter()
+
+
+@router.get("/x")
+def read():
+    return 1
+
+
+app = FastAPI()
+app.include_router(router, prefix=PREFIX)
+"""
+
+
+def _rebound(patch: str) -> dict[str, str]:
+    rebound = {rel: textwrap.dedent(text).lstrip("\n") for rel, text in test_py_values.REBOUND.items()}
+    return {**rebound, "pkg/main.py": NAMED_PREFIXES, "pkg/patch.py": patch}
+
+
+@pytest.mark.parametrize(("patch", "reason"), test_py_values.REBOUND_PATCHES, ids=test_py_values.REBOUND_IDS)
+def test_a_change_made_elsewhere_is_answered_the_same_from_stored_facts(
+    tmp_path: Path, patch: str, reason: str | None
+) -> None:
+    files = _rebound(patch)
+    warm_equals_fresh(tmp_path, PKG, files)
+    diagnostics = repr(PKG.fresh(tmp_path / "tree")[6:8])
+    if reason is None:
+        assert "by another module" not in diagnostics
+    else:
+        assert reason in diagnostics
+
+
+def test_only_a_module_whose_bytes_are_new_is_read_for_the_changes_it_makes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_store()
+    patch, reason = test_py_values.REBOUND_PATCHES[0]
+    files = _rebound(patch)
+    root = write_tree(tmp_path / "tree", files)
+    read: list[str] = []
+    spelled: list[str] = []
+    real_uses, real_words = module_changes.module_uses, router_facts.python_tree_words
+
+    def uses(scope: Any) -> Any:
+        read.append(scope.module.name)
+        return real_uses(scope)
+
+    def words(tree: ast.Module) -> Any:
+        spelled.append("a module")
+        return real_words(tree)
+
+    monkeypatch.setattr(module_changes, "module_uses", uses)
+    monkeypatch.setattr(router_facts, "python_tree_words", words)
+    cold = signature(PKG.builder(root, fact_store.shared(root)).build())
+    assert reason is not None
+    assert reason in repr(cold[6:8])
+    assert "pkg.patch" in read
+    assert len(read) == len(set(read)), "once for each module"
+    assert len(spelled) == len(files)
+
+    # Another process: nothing is read from a tree again, and no tree is parsed for it.
+    read.clear()
+    spelled.clear()
+    fact_store.close_shared()
+    builder = PKG.builder(root, fact_store.shared(root))
+    assert signature(builder.build()) == cold
+    assert read == spelled == []
+    assert builder._modules is not None
+    assert not builder._modules._by_key[next(k for k in builder._modules._by_key if k[0] == "pkg.patch")].parsed
+
+    # A new state: the edited module alone, in this builder's build of it and in a copy of the old one.
+    write_tree(root, {**files, "pkg/patch.py": patch + "\n# edited\n"})
+    builder.build()
+    copy = write_tree(tmp_path / "base", files)
+    assert signature(builder.build_at(copy, copy)) == cold
+    assert read == ["pkg.patch"]
+    assert spelled == ["a module"]
+    fact_store.close_shared()
+
+
 def test_a_store_that_is_off_takes_the_path_without_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = write_tree(tmp_path / "tree", BASE)
     expected = BACKEND.fresh(root)
@@ -707,7 +795,7 @@ def test_a_busy_store_misses_and_keeps_its_rows_for_later(tmp_path: Path) -> Non
     assert _warm(root)[0] == expected
 
 
-@pytest.mark.parametrize("reader", [router_facts.SUMMARY, router_facts.ANALYSIS])
+@pytest.mark.parametrize("reader", [router_facts.SUMMARY, router_facts.ANALYSIS, router_facts.WORDS, router_facts.USES])
 def test_one_row_kind_evicted(tmp_path: Path, reader: str) -> None:
     root, expected = _cold(tmp_path)
     db = sqlite3.connect(fact_store.default_path())
@@ -719,7 +807,7 @@ def test_one_row_kind_evicted(tmp_path: Path, reader: str) -> None:
     if reader == router_facts.SUMMARY:
         assert stats.summaries_loaded == 0
         assert stats.analyses_loaded > 0
-    else:
+    elif reader == router_facts.ANALYSIS:
         assert stats.summaries_loaded > 0
         assert stats.analyses_loaded == 0
 
@@ -769,6 +857,9 @@ WRONG_SHAPES: dict[str, tuple[str, Callable[[Any], Any]]] = {
     "summary-short": (router_facts.SUMMARY, lambda v: v[:-1]),
     "summary-field-type": (router_facts.SUMMARY, lambda v: [v[0], "seven", *v[2:]]),
     "summary-not-a-list": (router_facts.SUMMARY, lambda v: {"body": 3}),
+    "words-not-strings": (router_facts.WORDS, lambda _: [1]),
+    "uses-short": (router_facts.USES, lambda v: v[:-1]),
+    "uses-field-type": (router_facts.USES, lambda v: [["x"], *v[1:]]),
     "analysis-short": (router_facts.ANALYSIS, lambda v: v[:2]),
     "analysis-node-of-another-class": (router_facts.ANALYSIS, _retarget_first_node),
     "analysis-node-out-of-range": (
