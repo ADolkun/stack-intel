@@ -90,6 +90,11 @@ NAMES: dict[str, tuple[str, str, str | None]] = {
         MAIN.replace('\n\n@app.post("/api/lamps/{id}/blink")\ndef blink_lamp(id: int):\n    return id\n', ""),
     ),
     "command": ("Run `make polish` after.", "Makefile", "build:\n\techo build\n"),
+    "file claim": (
+        "`dim` lives in `backend/svc/models.py`.",
+        "backend/svc/models.py",
+        MODELS.replace("\n    def dim(self):\n        return 2\n", ""),
+    ),
 }
 
 SERVER = '{"mcpServers": {"lamps": {"command": "${CLAUDE_PROJECT_DIR}/tools/missing.sh"}}}\n'
@@ -228,6 +233,18 @@ def test_the_commit_hook_and_the_check_agree_on_a_name(
     hook = cli.main(["doc-impact", "--repo-root", str(repo), "--staged", "--fail-on-broken"])
     code, _, _ = _check(repo, capsys, "--base", "HEAD")
     assert (hook, code) == ((0, 0) if rewritten else (1, 1))
+
+
+def test_a_claim_about_a_name_the_change_moved_to_another_file_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sentence, file, without = NAMES["file claim"]
+    _commit(repo, {"docs/lamps.md": _page(sentence)})
+    _commit(repo, {file: without, "backend/svc/wires.py": "def dim():\n    return 2\n"})
+    code, document = _document(repo, capsys, "--base", "HEAD~1")
+    (found,) = document["findings"]
+    assert (found["kind"], found["fails"], code) == ("file_claim", True, 1)
+    assert cli.main(["doc-impact", "--repo-root", str(repo), "--base", "HEAD~1", "--fail-on-broken"]) == 1
 
 
 @pytest.mark.parametrize(

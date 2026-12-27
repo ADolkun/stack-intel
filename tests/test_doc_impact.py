@@ -247,6 +247,139 @@ def test_a_new_wrong_file_claim_is_new_text_and_is_shown_once_in_backticks(repo:
     assert code == 0
 
 
+LAMPS = """\
+from svc.models import Printer
+
+
+class Lamp:
+    def blink(self):
+        return 1
+
+
+def shine():
+    return Printer
+
+
+def dim():
+    return 0
+"""
+LAMPS_PY = "backend/svc/lamps.py"
+BUILD = "scripts/build.mjs"
+NO_SHINE = LAMPS.replace("def shine():\n    return Printer\n\n\n", "")
+NO_IMPORT = LAMPS.replace("from svc.models import Printer\n\n\n", "").replace("return Printer", "return 2")
+
+# How a name leaves the file a claim puts it in: the name, the file, and what the change writes.
+LEAVES: dict[str, tuple[str, str, dict[str, str]]] = {
+    "moved": ("shine", LAMPS_PY, {LAMPS_PY: NO_SHINE, "backend/svc/bulbs.py": "def shine():\n    return 1\n"}),
+    "removed": ("shine", LAMPS_PY, {LAMPS_PY: NO_SHINE}),
+    "renamed": ("shine", LAMPS_PY, {LAMPS_PY: LAMPS.replace("def shine", "def glow")}),
+    "a method removed": ("Lamp.blink", LAMPS_PY, {LAMPS_PY: LAMPS.replace("def blink", "def flash")}),
+    "an import dropped": ("Printer", LAMPS_PY, {LAMPS_PY: NO_IMPORT}),
+    "a script outside the frontend": ("bundle", BUILD, {BUILD: "export function pack() {}\n"}),
+}
+CLAIMS = {
+    "lives in": "`{name}` lives in `{file}`.",
+    "defined in": "`{name}` is defined in `{file}`.",
+    "declared in": "`{name}` is declared in `{file}`.",
+    "node id": "See `{file}::{name}`.",
+}
+
+
+def _claiming(repo: Path, sentence: str, doc: str = "docs/lamps.md") -> None:
+    _put(repo, LAMPS_PY, LAMPS)
+    _put(repo, BUILD, "export function bundle() {}\n")
+    _put(repo, doc, f"# Lamps\n\n{sentence}\n")
+    _commit(repo)
+
+
+def _write(repo: Path, files: Mapping[str, str]) -> None:
+    for rel, text in files.items():
+        _put(repo, rel, text)
+
+
+def _dropped(out: str, name: str, file: str) -> list[str]:
+    said = f"({name.rpartition('.')[2]} is no longer in {file})"
+    return [line.partition(" broken: ")[0] for line in _lines(out) if said in line]
+
+
+@pytest.mark.parametrize(
+    ("way", "claim"),
+    [*((way, "lives in") for way in LEAVES), *(("moved", claim) for claim in CLAIMS if claim != "lives in")],
+)
+def test_a_claim_the_change_made_false_is_broken_on_a_line_it_left_alone(
+    repo: Path, run: Run, way: str, claim: str
+) -> None:
+    name, file, files = LEAVES[way]
+    _claiming(repo, CLAIMS[claim].format(name=name, file=file))
+    _write(repo, files)
+    code, out, _ = run("--fail-on-broken")
+    assert _dropped(out, name, file) == ["docs/lamps.md:3:"], out
+    assert code == 1
+
+
+@pytest.mark.parametrize("args", [("--staged",), ("--base", "HEAD~1")], ids=["staged", "base"])
+def test_a_commit_and_a_branch_that_move_a_claimed_name_fail(repo: Path, run: Run, args: tuple[str, ...]) -> None:
+    name, file, files = LEAVES["moved"]
+    _claiming(repo, CLAIMS["lives in"].format(name=name, file=file))
+    _write(repo, files)
+    if args == ("--staged",):
+        _git(repo, "add", "-A")
+        _put(repo, "scripts/scratch.js", "export function scratch() {}\n")
+    else:
+        _commit(repo)
+    code, out, _ = run(*args, "--fail-on-broken")
+    assert _dropped(out, name, file) == ["docs/lamps.md:3:"], out
+    assert code == 1
+
+
+@pytest.mark.parametrize("place", ["an agent file", "a renamed doc", "a reworded line", "a new line"])
+def test_where_the_claim_the_change_made_false_stands(repo: Path, run: Run, place: str) -> None:
+    name, file, files = LEAVES["moved"]
+    sentence = CLAIMS["lives in"].format(name=name, file=file)
+    doc = "AGENTS.md" if place == "an agent file" else "docs/lamps.md"
+    _claiming(repo, "Lamps." if place == "a new line" else sentence, doc)
+    _write(repo, files)
+    if place == "a renamed doc":
+        _git(repo, "mv", doc, "docs/bulbs.md")
+        doc = "docs/bulbs.md"
+    elif place == "a reworded line":
+        _put(repo, doc, f"# Lamps\n\n{sentence} Also today.\n")
+    elif place == "a new line":
+        _put(repo, doc, f"# Lamps\n\n{sentence}\n")
+    code, out, _ = run("--fail-on-broken")
+    assert _dropped(out, name, file) == [f"{doc}:3:"], out
+    assert code == 1
+
+
+# What the change does to a claim it did not make false.
+LEFT = {
+    "false at the base": ("`glimmer` lives in `backend/svc/lamps.py`.", {LAMPS_PY: NO_SHINE}),
+    "the name is still called": (
+        "`shine` lives in `backend/svc/lamps.py`.",
+        {LAMPS_PY: NO_SHINE.replace("return 0", "return shine()")},
+    ),
+    "the name is still in a comment": (
+        "`shine` lives in `backend/svc/lamps.py`.",
+        {LAMPS_PY: NO_SHINE + "# shine moved\n"},
+    ),
+    "no strong claim": ("`shine` in `backend/svc/lamps.py`.", {LAMPS_PY: NO_SHINE}),
+    "another name left": ("`dim` lives in `backend/svc/lamps.py`.", {LAMPS_PY: NO_SHINE}),
+}
+
+
+@pytest.mark.parametrize("renamed", [False, True], ids=["doc", "renamed doc"])
+@pytest.mark.parametrize("left", LEFT)
+def test_a_claim_the_change_did_not_make_false_is_not_listed(repo: Path, run: Run, left: str, renamed: bool) -> None:
+    sentence, files = LEFT[left]
+    _claiming(repo, sentence)
+    _write(repo, files)
+    if renamed:
+        _git(repo, "mv", "docs/lamps.md", "docs/bulbs.md")
+    code, out, _ = run("--fail-on-broken")
+    assert " broken: " not in out, out
+    assert code == 0
+
+
 def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
     _put(
         repo,
