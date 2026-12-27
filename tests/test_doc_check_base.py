@@ -162,7 +162,8 @@ def test_a_repository_the_change_left_as_broken_as_it_was_passes(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     base = _commit(repo, {"docs/lamps.md": _page("See `backend/svc/never.py`.")})
-    _commit(repo, {"backend/svc/wires.py": "WIRES = 3\n"})
+    moved_down = _page("A line above it.", "See `backend/svc/never.py`.")
+    _commit(repo, {"backend/svc/wires.py": "WIRES = 3\n", "docs/lamps.md": moved_down})
     code, out, err = _check(repo, capsys, "--base", "HEAD~1")
     assert (code, out) == (0, "")
     assert f"doc-check: 1 finding was already at {base[:12]}; run doc-check without --base to list it\n" in err
