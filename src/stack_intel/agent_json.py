@@ -5,7 +5,8 @@
   ``.mcp.json``, else ``.github/mcp.json``, in each directory from the working directory up to the
   repository root, so beside a root ``.mcp.json`` this file is ignored whole (Copilot CLI 1.0.129, even
   when that ``.mcp.json`` is blank or malformed): one finding for the file, and no rule about its content
-  (``hides_copilot_mcp`` says when, links included).
+  (``hides_copilot_mcp`` says when, links included). Its ``fix`` names the servers ``.mcp.json`` lacks
+  (``ignored_copilot_fix``, which ``init`` prints too).
   The cloud agent takes its servers from the repository's settings and VS Code from ``.vscode/mcp.json``
   and ``.mcp.json``, so no other reader gives the file a use.
 - Without ``mcpServers``, Copilot CLI reads a file as a bare map only when a top-level value is an object
@@ -58,7 +59,12 @@ _LOCAL_TYPES = frozenset({"stdio", "local"})
 _REMOTE_TYPES = frozenset({"http", "streamable-http", "sse", "ws"})
 _IGNORED = (
     f"Copilot CLI ignores this file, since the repository root has a {CLAUDE_MCP}, which Claude Code and"
-    f" Copilot CLI both read (move its servers into {CLAUDE_MCP} and delete this file)"
+    " Copilot CLI both read"
+)
+SPARE_COPILOT_FIX = f"delete this file; it names no server that {CLAUDE_MCP} lacks"
+_UNREAD_FIX = (
+    f"this file could not be read, so its servers are unknown; move any that {CLAUDE_MCP} lacks into it, "
+    "then delete this file"
 )
 _VSCODE_KEY = "its servers are under VS Code's 'servers' key (rename it to 'mcpServers')"
 _INPUT_REF = re.compile(r"\$\{input:([^}]*)\}")
@@ -139,10 +145,15 @@ def string_end(text: str, start: int) -> int:
     return i + 1
 
 
+# Past any path a finding asks the line of. Each recorded object holds its whole path, so unbounded depth
+# takes memory by its square.
+_DEEPEST_KEY = 8
+
+
 def _key_lines(text: str) -> dict[tuple[str, ...], int]:
     """The line of each object key, by its path of keys from the root; a
     repeated key gets the line of its last occurrence, the value ``json``
-    keeps. Keys inside arrays are not recorded. ``text`` is valid JSON, so no
+    keeps. Keys inside arrays, and past ``_DEEPEST_KEY`` objects, are not recorded. ``text`` is valid JSON, so no
     string holds a raw newline and one pass counts the lines.
     """
     lines: dict[tuple[str, ...], int] = {}
@@ -171,7 +182,7 @@ def _key_lines(text: str) -> dict[tuple[str, ...], int]:
             if char == "{" and not paths:
                 path = ()
             elif char == "{" and (parent := paths[-1]) is not None and (key := latest[-1]) is not None:
-                path = (*parent, key)
+                path = (*parent, key) if len(parent) < _DEEPEST_KEY - 1 else None
             paths.append(path)
             expecting.append(char == "{")
             latest.append(None)
@@ -350,10 +361,26 @@ def hides_copilot_mcp(repo_root: Path, *, claude_mcp_visible: bool) -> bool:
         return True
 
 
-def check_copilot_mcp(text: str, findings: list[Finding], *, hidden: bool) -> None:
-    if hidden:
+def ignored_copilot_fix(text: str, beside: str) -> str:
+    """What to do with a ``.github/mcp.json`` holding ``text`` that the ``.mcp.json`` holding ``beside`` hides."""
+    text = text.removeprefix("\ufeff")
+    if not text.strip():
+        return SPARE_COPILOT_FIX
+    loaded = _parsed(COPILOT_MCP, text)
+    if loaded is None:
+        return _UNREAD_FIX
+    kept = _kept_servers(beside)
+    lacked = ", ".join(f"`{name}`" for name in _every_server(loaded[0]) if name not in kept)
+    return f"move {lacked} into {CLAUDE_MCP} and delete this file" if lacked else SPARE_COPILOT_FIX
+
+
+def check_copilot_mcp(text: str, findings: list[Finding], *, beside: str | None) -> None:
+    """``beside``: the text of the ``.mcp.json`` that hides this file ("" when it cannot be read), None
+    when none does.
+    """
+    if beside is not None:
         if text.strip():
-            findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, _IGNORED))
+            findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, _IGNORED, ignored_copilot_fix(text, beside)))
         return
     loaded = _load(COPILOT_MCP, text, findings, jsonc=True, reader="Copilot CLI", blank_ok=True)
     if loaded is None:
@@ -494,6 +521,41 @@ def _mcp_servers(rel: str, data: dict[str, object]) -> tuple[str | None, dict[st
         container = "mcpServers"
     found = data if container is None else data.get(container)
     return container, found if isinstance(found, dict) else {}
+
+
+def _top_level_servers(data: dict[str, object]) -> dict[str, object]:
+    return {name: value for name, value in data.items() if name != "mcpServers" and bare_map({name: value})}
+
+
+def _every_server(data: object) -> list[str]:
+    """The names of the server objects under ``mcpServers``, under ``servers`` and at the top level: an earlier
+    ``init`` or a hand edit leaves servers in more than one of them.
+    """
+    if not isinstance(data, dict):
+        return []
+    top = _top_level_servers(data)
+    held = (data.get("mcpServers"), None if "servers" in top else data.get("servers"), top)
+    return list(
+        dict.fromkeys(
+            name
+            for servers in held
+            if isinstance(servers, dict)
+            for name, server in servers.items()
+            if isinstance(server, dict)
+        )
+    )
+
+
+def _kept_servers(text: str) -> set[str]:
+    """The names of the servers a ``.mcp.json`` keeps: those under ``mcpServers``, else those at the top level of
+    a bare map, which Copilot CLI loads and Claude Code does not, else those a renamed ``servers`` key gives.
+    """
+    loaded = _parsed(CLAUDE_MCP, text.removeprefix("\ufeff"))
+    if loaded is None or not isinstance(data := loaded[0], dict):
+        return set()
+    bare = "mcpServers" not in data and bare_map(data)
+    servers = _top_level_servers(data) if bare else _mcp_servers(CLAUDE_MCP, data)[1]
+    return {name for name, server in servers.items() if isinstance(server, dict)}
 
 
 def hook_commands(node: object) -> list[str]:
