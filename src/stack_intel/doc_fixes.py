@@ -112,6 +112,10 @@ WordsReader = Callable[[], CodeWords]
 ModulesReader = Callable[[], ModuleBindings]
 
 
+# Not a year: last year's report is not this year's under a new number.
+_NUMBERED = re.compile(r"^(?!(?:19|20)\d\d(?!\d))\d+(?=[_-])")
+
+
 def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list[str]:
     """The ``count`` names of ``pool`` closest to ``word``; a name whose length
     differs too much cannot reach the cutoff, so it is not compared.
@@ -364,12 +368,37 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
+        if (numbered := self._renumbered(path, draft.doc)) is not None:
+            return f"{self._written_path(draft, numbered)} is there now; check, then point the mention at it"
         if draft.kind == "path" and not same and self.paths.unheard_of(draft):
             self._no_sign(draft)
         if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
             also = ", ".join(elsewhere)
-            return f"remove the mention, or restore {self._under_alias(draft, path)} (the check also tried {also})"
-        return f"remove the mention, or restore {self._under_alias(draft, path)}"
+            return f"remove the mention, or {self._bring_back(draft, path)} (the check also tried {also})"
+        return f"remove the mention, or {self._bring_back(draft, path)}"
+
+    def _bring_back(self, draft: Draft, path: str) -> str:
+        """``restore`` only where history deleted the path, or is not known."""
+        history = self.paths.history()
+        deleted = history is None or self.paths.deleted_by_tail(draft, history, path)
+        return f"{'restore' if deleted else 'add'} {self._under_alias(draft, path)}"
+
+    def _renumbered(self, path: str, doc: str) -> str | None:
+        """The one file beside ``path`` named as it is but for the number its name starts with."""
+        folder, name = posixpath.split(path)
+        if not (rest := _NUMBERED.sub("", name)) or rest == name:
+            return None
+        found = self._numbered.get((folder, rest), [])
+        return found[0] if len(found) == 1 and found[0] != doc else None
+
+    @functools.cached_property
+    def _numbered(self) -> dict[tuple[str, str], list[str]]:
+        out: dict[tuple[str, str], list[str]] = {}
+        for path in self.ctx.repo.files:
+            folder, name = posixpath.split(path)
+            if (rest := _NUMBERED.sub("", name)) != name:
+                out.setdefault((folder, rest), []).append(path)
+        return out
 
     def _linked(self, draft: Draft, path: str) -> str | None:
         """The link to the file a tracked directory symlink leads to, its query and fragment kept:

@@ -98,8 +98,8 @@ def _run(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> tuple[in
     return code, capsys.readouterr().out
 
 
-def _findings(repo: Path, capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
-    return json.loads(_run(repo, capsys, "--json")[1])["findings"]
+def _findings(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> list[dict[str, Any]]:
+    return json.loads(_run(repo, capsys, "--json", *args)[1])["findings"]
 
 
 def _places(out: str) -> list[str]:
@@ -216,6 +216,15 @@ def test_a_name_history_never_removed_is_listed_and_passes(repo: Path, capsys: p
     assert (code, _places(printed.out)) == (0, ["docs/billing.md:3"])
     assert "1 finding (1 does not fail the check)" in printed.err
     assert [f["fails"] for f in _findings(repo, capsys)] == [False]
+
+
+@pytest.mark.parametrize("base", ["HEAD~1", "no-such-revision"])
+def test_a_name_no_code_ever_held_does_not_fail_against_a_base_either(
+    repo: Path, capsys: pytest.CaptureFixture[str], base: str
+) -> None:
+    _write_doc(repo, "`mirror_partner_rows()`")
+    assert _run(repo, capsys, "--base", base)[0] == 0
+    assert [f["fails"] for f in _findings(repo, capsys, "--base", base)] == [False]
 
 
 def test_a_history_search_cut_short_is_made_again_whole_after_the_next_commit(
