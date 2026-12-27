@@ -1613,8 +1613,11 @@ class _Run:
                     found.setdefault(name, []).append(rel)
             self._files_by_owner = found
         for rel in self._files_by_owner.get(owner, ()):
-            # A file of a kept group is first read here.
-            if member in self.index.code_words(rel, self.problems).words:
+            # A file of a kept group is first read here, and a failed one on each lookup.
+            problems: list[Problem] = []
+            words = self.index.code_words(rel, problems).words
+            self.problems.extend(problem for problem in problems if problem not in self.problems)
+            if member in words:
                 return rel
         return None
 

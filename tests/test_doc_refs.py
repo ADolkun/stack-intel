@@ -4349,11 +4349,13 @@ def test_a_kept_file_that_cannot_be_read_for_a_member_is_reported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     grouped = _Grouped(tmp_path, monkeypatch, **{"src__GrommetSpinner.cs": "class GrommetSpinner {}"})
-    (grouped.repo.repo_root / "docs/a.md").write_text("`GrommetSpinner.SprocketCount`\n", encoding="utf-8")
+    (grouped.repo.repo_root / "docs/a.md").write_text(
+        "`GrommetSpinner.SprocketCount` `GrommetSpinner.FlangeCount`\n", encoding="utf-8"
+    )
     grouped.report()
     grouped.failing.add("src/GrommetSpinner.cs")
 
-    assert "read_failed" in {problem.kind for problem in grouped.report().diagnostics}
+    assert [problem.kind for problem in grouped.report().diagnostics].count("read_failed") == 1
 
 
 def test_a_group_has_one_row_however_often_it_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
