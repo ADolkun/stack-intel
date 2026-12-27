@@ -1273,7 +1273,7 @@ class _Classifier:
 
     def impacts(self) -> list[Impact]:
         report = self.result.report
-        by_name: dict[str, list[Any]] = {}
+        by_name = self._by_name = dict[str, list[Any]]()
         for row in report.symbols:
             by_name.setdefault(row.name, []).append(row)
         removed = self._confirmed_removals(by_name)
@@ -2201,13 +2201,14 @@ class _Classifier:
     def _definition_change(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
             return None
+        shared = self._shared(ref)
         for loc in ref.defined_in:
             file, _, number = loc.rpartition(":")
             if not number.isdigit() or file not in self.delta.head or self._names_a_tool(ref, file):
                 continue
             at = int(number)
             for definition in self._changed_by_file.get(file, ()):
-                if at not in definition.own:
+                if at not in definition.own or (shared and not self._line_names(ref, definition)):
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
@@ -2228,6 +2229,38 @@ class _Classifier:
                 if before.method_free != definition.method_free:
                     return f"route declaration changed in {where}"
         return None
+
+    def _shared(self, ref: Reference) -> bool:
+        """Whether a bare name is defined in several files of the application, one of which the change left
+        alone: it says nothing about one of them, unless its line names the file, or the class of a member. Not
+        so where one of that name left its file: that one may be what the line meant.
+        """
+        if ref.kind != "symbol" or not (name := ref.target) or "." in name or name in self._left_a_file:
+            return False
+        rows = [row for row in self._by_name.get(name, ()) if row.location in ref.defined_in]
+        real = [
+            row
+            for row in rows
+            if row.scope not in ("local", "object") and not is_test_path(row.file) and not in_dot_dir(row.file)
+        ]
+        counted = [row for row in real if row.scope != "class"] or real or rows
+        if len({row.file for row in counted}) < 2:
+            return False
+        return any(
+            row.file not in self.touched_files
+            or (
+                (changed := self._changed_by_file.get(row.file)) is not None
+                and not any(row.line in definition.own for definition in changed)
+            )
+            for row in counted
+        )
+
+    def _line_names(self, ref: Reference, definition: Definition) -> bool:
+        line = self._line_of(ref.doc, ref.line) or ""
+        owner = definition.container
+        return posixpath.basename(definition.file) in line or bool(
+            owner and re.search(rf"\b{re.escape(owner)}\b", line)
+        )
 
     @functools.cached_property
     def _base_keys(self) -> frozenset[object]:
