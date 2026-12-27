@@ -22,10 +22,13 @@ runs on every report.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import hashlib
 import json
+import os
 import posixpath
 import re
+import stat
 import sys
 import threading
 import time
@@ -465,9 +468,9 @@ class DocIndex:
         if self._store is NO_STORE:
             return WordGroups([], frozenset(), {})
         grouped: dict[int, list[tuple[str, FileStamp]]] = {}
-        for rel in rels:
+        for rel, stamp in self._stamps_of(rel for rel in rels if not is_python_file(rel) and not is_native_file(rel)):
             # A file with no stamp is read by itself, which says what is wrong with it.
-            if not is_python_file(rel) and not is_native_file(rel) and (stamp := self.stamp_of(rel)) is not None:
+            if stamp is not None:
                 number = zlib.crc32(rel.encode("utf-8", "surrogateescape")) % _WORD_GROUPS
                 grouped.setdefault(number, []).append((rel, stamp))
         now = self._clock()
@@ -714,6 +717,25 @@ class DocIndex:
             return FileStamp.from_stat(regular_file_stat(self.repo_root / rel, self.repo_root))
         except _STAT_ERRORS:
             return None
+
+    def _stamps_of(self, rels: Iterable[str]) -> Iterator[tuple[str, FileStamp | None]]:
+        """``stamp_of`` each file. Resolving a path costs a call per folder above it,
+        so under a folder with no link in its path, each folder is resolved once.
+        """
+        root = os.fspath(self.repo_root)
+        real_root = os.path.realpath(root)
+        plain: dict[str, bool] = {}
+        for rel in rels:
+            folder, _, _ = rel.rpartition("/")
+            if folder not in plain:
+                plain[folder] = os.path.realpath(f"{root}/{folder}") == os.path.normpath(f"{real_root}/{folder}")
+            if plain[folder]:
+                with contextlib.suppress(*_STAT_ERRORS):
+                    st = os.lstat(f"{root}/{rel}")
+                    if stat.S_ISREG(st.st_mode):
+                        yield rel, FileStamp.from_stat(st)
+                        continue
+            yield rel, self.stamp_of(rel)
 
     def _still_valid(self, entry: _Entry, path: Path, stamp: FileStamp) -> bool:
         """Same stamp, and for an entry stored inside the racy window, same

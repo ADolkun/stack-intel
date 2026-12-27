@@ -4308,6 +4308,23 @@ def test_a_report_cut_while_reading_keeps_the_groups_it_had_read(
     assert "src/Widget.cs" in index.word_groups(["src/Widget.cs"]).covered
 
 
+def test_stamps_of_many_files_are_those_of_each_alone(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (tmp_path / "out").mkdir()
+    (root / "src/a.ts").write_text("a", encoding="utf-8")
+    (tmp_path / "out/a.ts").write_text("outside", encoding="utf-8")
+    (root / "src/link.ts").symlink_to("a.ts")
+    (root / "src/out.ts").symlink_to(tmp_path / "out/a.ts")
+    (root / "inside").symlink_to("src")
+    (root / "outside").symlink_to(tmp_path / "out")
+    rels = ["src/a.ts", "src/link.ts", "src/out.ts", "inside/a.ts", "outside/a.ts", "src/none.ts", "src", "none/a.ts"]
+    (tmp_path / "linked").symlink_to(root)
+    index = DocIndex(tmp_path / "linked")
+
+    assert list(index._stamps_of(rels)) == [(rel, index.stamp_of(rel)) for rel in rels]
+
+
 def test_words_are_not_kept_without_a_file_that_could_not_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
