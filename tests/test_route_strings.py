@@ -418,13 +418,15 @@ def test_outside_the_roots_holes_and_prefixes_count_too(tmp_path: Path, text: st
     [
         ("fetch(`/onboarding/admin/users/${id}/status`)", "/api/onboarding/status"),
         ("fetch(`/onboarding/admin/users/${id}/status`)", "/device/v1/status"),
-        ("fetch(`/vehicles/${id}/status`)", "/api/vehicles/status"),
-        ("location.href = `${AUTH}/login`", "/api/auth/login"),  # one unknown segment is not "api/auth"
+        ("fetch(`/users/${id}/status`)", "/api/setup/status"),
         ('const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)', "/api/admin/reports/export"),
-        ('const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)', "/api/usage/export"),
+        ('const USAGE = "/analytics";\nconst CSV = USAGE + "/csv";\nfetch(`${CSV}/export`)', "/api/analytics/export"),
+        ("fetch(`${API}/knowledge/${id}/export`)", "/api/v1/models/export"),
     ],
 )
-def test_a_gap_is_one_segment_of_a_path(tmp_path: Path, text: str, path: str) -> None:
+def test_a_string_that_writes_other_segments_before_a_routes_end_names_nothing(
+    tmp_path: Path, text: str, path: str
+) -> None:
     assert named(tmp_path, {"web/a.ts": text + "\n"}, path) == []
 
 
@@ -434,23 +436,32 @@ def test_a_gap_is_one_segment_of_a_path(tmp_path: Path, text: str, path: str) ->
         ("fetch(`/vehicles/${id}/status`)", "/api/vehicles/{vehicle_id}/status"),
         ("fetch(`/api/${kind}/status`)", "/api/vehicles/status"),
         ('const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)', "/api/analytics/export"),
-        ("fetch(`${anything}/export`)", "/usage/export"),
+        # What a string starts with may hold any number of segments, and a wrapper adds its own before a path.
+        ("fetch(`${anything}/export`)", "/api/v1/usage/export"),
+        ("request(`/teams/${id}/archive`)", "/api/v1/teams/{id}/archive"),
+        ('const prefix = "/explore";\nfetch(`${byGroup(slug)}/foods/${id}`)', "/api/explore/{group}/foods/{id}"),
+        ("new WebSocket(`${proto}//${window.location.host}/api/ws/chat`)", "/api/ws/chat"),
+        ('url = f"Confirm here: {settings.BASE_URL}/api/auth/verify?token={t}"', "/api/auth/verify"),
+        ('const API = process.env.API || "http://localhost:8000";\nfetch(`${API}/auth/login`)', "/api/auth/login"),
+        ("fetch(`/repos/${owner}/${name}/files`)", "/api/repos/{repo_id:path}/files"),
+        ("const t = f\nconst w = f + 'px'\nfetch(`${w}/teams/${id}`)", "/api/teams/{id}"),
+        ('const API = "/api";\nlocation.href = `${API}/auth/${provider}`', "/api/auth/google"),
     ],
 )
-def test_a_gap_still_holds_one_segment_or_a_constant(tmp_path: Path, text: str, path: str) -> None:
+def test_a_string_that_may_reach_a_route_still_names_it(tmp_path: Path, text: str, path: str) -> None:
     assert named(tmp_path, {"web/a.ts": text + "\n"}, path)
 
 
 @pytest.mark.parametrize(
     ("importing", "found"),
-    [('import { AUTH } from "./constants";\n', True), ("const unrelated = 1;\n", False)],
+    [('import { USAGE } from "./constants";\n', False), ("const unrelated = 1;\n", True)],
     ids=["imported", "not-imported"],
 )
 def test_a_constant_of_another_file_is_read_where_it_is_imported(
     tmp_path: Path, importing: str, *, found: bool
 ) -> None:
     files = {
-        "web/constants.ts": 'export const AUTH = "/api/auth";\n',
-        "web/a.ts": f"{importing}location.href = `${{AUTH}}/login`;\n",
+        "web/constants.ts": 'export const USAGE = "/analytics";\n',
+        "web/a.ts": f"{importing}fetch(`${{USAGE}}/export`);\n",
     }
-    assert bool(named(tmp_path, files, "/api/auth/login")) is found
+    assert bool(named(tmp_path, files, "/api/admin/reports/export")) is found

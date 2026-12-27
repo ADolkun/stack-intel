@@ -35,7 +35,7 @@ from stack_intel.code_paths import is_test_path
 from stack_intel.code_words import LOCKFILE_NAMES
 from stack_intel.config import Config
 from stack_intel.file_reads import read_regular_file
-from stack_intel.route_gaps import Constants, can_start, constants_in, head_before, imports
+from stack_intel.route_gaps import Constants, can_start, constants_in, head_before, imported_names
 from stack_intel.route_paths import PARAM_RE
 
 STAGE = "route strings"
@@ -371,7 +371,7 @@ class _FileHits:
     # Sites after a gap, each with the text before it and the route segments that text has to spell.
     gapped: list[tuple[str, StringSite, str, tuple[str, ...]]] = field(default_factory=list)
     constants: dict[str, str | None] = field(default_factory=dict)
-    imported: set[str] = field(default_factory=set)  # names a gapped site's text holds that the file imports
+    imported: set[str] = field(default_factory=set)  # where a site is gapped, the names the file imports
 
 
 def _opener(text: str, slash: int) -> str | None:
@@ -423,7 +423,7 @@ def _search_text(
         head = head_before(text, at) if start == _BRACE else None
         for n in found:
             site = StringSite(rel, line_of(where), n.kind, base + where)
-            if head is None:
+            if head is None or not n.lead:
                 hits.sites.append((n.route_path, site))
             else:
                 hits.gapped.append((n.route_path, site, head, n.lead))
@@ -483,10 +483,6 @@ def _bare_string_lines(source: str) -> set[int]:
     return lines
 
 
-def _names_in(heads: Iterable[str]) -> set[str]:
-    return {name for head in heads for name in re.findall(r"\{\s*([A-Za-z_$][\w$]*)\s*\}", head)}
-
-
 def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str], *, scripts: bool) -> _FileHits:
     hits = _FileHits()
 
@@ -517,7 +513,7 @@ def _search_file(rel: str, text: str, needles: _Needles, names: AbstractSet[str]
         hits.gapped = [
             (key, replace(s, mention=unsent or s.line in comments), head, lead) for key, s, head, lead in hits.gapped
         ]
-        hits.imported = {name for name in _names_in(head for _, _, head, _ in hits.gapped) if imports(text, name)}
+        hits.imported = imported_names(text) if hits.gapped else set()
     if scripts and rel.endswith(_SCRIPT_SUFFIXES):
         hits.imports.extend(
             (line_of(m.start()), m.group(1))
@@ -750,7 +746,7 @@ def find(
     everywhere = _one_value_of_each(constants.values())
     for key, site, head, lead in gapped:
         known = _constants_of(constants.get(site.file, {}), imported.get(site.file, set()), everywhere)
-        if can_start(head, lead, base_paths, known):
+        if can_start(head, lead, known):
             sites.setdefault(key, set()).add(site)
     found.sites = {key: sorted(hits, key=StringSite.sort_key) for key, hits in sites.items()}
     return found
