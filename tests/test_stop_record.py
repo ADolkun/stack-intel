@@ -15,6 +15,8 @@ import pytest
 
 from stack_intel import stop_record
 
+pytestmark = pytest.mark.os_dependent
+
 NAME = "s1-0123456789ab"
 
 

@@ -118,6 +118,8 @@ class Uv:
         payload: dict[str, object] = {"session_id": session, "cwd": str(self.repo), "hook_event_name": event}
         if file is not None:
             payload |= {"tool_name": "Edit", "tool_input": {"file_path": str(self.repo / file)}}
+        if event == "SessionStart":
+            payload["source"] = "startup"
         if event == "Stop":
             payload["stop_hook_active"] = False
         return self.sh(line, payload)
