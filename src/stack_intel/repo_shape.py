@@ -132,8 +132,21 @@ def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[t
     return sorted(set(roots)), notes
 
 
+_AGENT_HOMES = (".claude", ".agents")
+
+
 def _readmes(paths: Iterable[str]) -> list[str]:
-    return sorted(rel for rel in paths if "/" not in rel and rel.lower() == "readme.md")
+    """The root READMEs, and a glob for those of each agent folder: they describe the scripts and rules there,
+    and are no instruction file the agent checks read.
+    """
+    found: set[str] = set()
+    for rel in paths:
+        top, sep, _ = rel.partition("/")
+        if not sep and rel.lower() == "readme.md":
+            found.add(rel)
+        elif top in _AGENT_HOMES and rel.endswith("/README.md"):
+            found.add(f"{top}/**/README.md")
+    return sorted(found, key=lambda rel: (rel.startswith("."), rel))
 
 
 _NOT_OUR_SKILLS = NOT_RUN_DIRS | {"template", "templates", "node_modules"}

@@ -41,6 +41,7 @@ from stack_intel import (
     agent_card,
     cli,
     config_text,
+    doc_check,
     doc_sync,
     generated_record,
     launcher,
@@ -171,6 +172,16 @@ def test_root_markdown_outside_the_scope_is_named_beside_the_directories(
     assert init(repo, "--yes") == 0
     out = capsys.readouterr().out
     assert "Markdown outside the docs scope: CONTRIBUTING.md, notes/\n" in out
+
+
+def test_the_readmes_of_agent_folders_are_in_the_docs_scope(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    files = {"README.md": "# Shop\n", ".claude/pr-watch/README.md": "# Watch\n\n[gone](nowhere.md)\n"}
+    repo = scratch_repo(isolated / "repo", files)
+    assert init(repo, "--yes") == 0
+    assert 'scope = ["README.md", ".claude/**/README.md"]' in config_of(repo)
+    capsys.readouterr()
+    assert doc_check.main(["--repo-root", str(repo)]) == 1
+    assert ".claude/pr-watch/README.md:3:" in capsys.readouterr().out
 
 
 def test_markdown_that_agents_load_is_not_noted_as_outside_the_scope(
