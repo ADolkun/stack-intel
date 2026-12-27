@@ -121,8 +121,12 @@ def spells(route: Sequence[str], string: Sequence[str]) -> bool:
         if not left:
             if _GAP not in segment:
                 return False
-        elif segment != (part := left.pop()) and not (_GAP in segment and PARAM_RE.search(part)):
-            return False
+        else:
+            part = left.pop()
+            # What is glued to the last segment may be empty.
+            last = at == len(string) - 1
+            if (segment.rstrip(_GAP) if last else segment) != part and not (_GAP in segment and PARAM_RE.search(part)):
+                return False
     return True
 
 
