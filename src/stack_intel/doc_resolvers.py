@@ -128,6 +128,7 @@ from stack_intel.doc_rules import (
     is_placeholder_path,
     is_root_catch_all,
     is_upper_fragment,
+    is_written_pattern,
     match_segments,
     match_suffix,
     mention_segments,
@@ -192,6 +193,7 @@ _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 MAY_BE_GENERATED = "so it may be generated"
 NO_FIRST_DIRECTORY = "its first directory is not in the repository"
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
+_PATTERN_NAME = "it reads as a pattern, and the repository never had it"
 _DENIED = "its sentence says there is no such thing"
 _LINK_NAME = "it names the target of the link it is the text of"
 _IMPORTED = "an import in its sentence names it, relative to the importing module rather than the doc"
@@ -1221,6 +1223,9 @@ class PathResolver:
                         draft.set("not_checked", "a value in a JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
+                    elif draft.status in BROKEN_STATUSES and self._reads_as_pattern(draft, name):
+                        draft.pending = ()
+                        draft.set("not_checked", _PATTERN_NAME, checked=False)
                     elif draft.status in BROKEN_STATUSES:
                         imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
                         self._doubt(draft, name, _IMPORTED if imported else doubt, span)
@@ -1243,6 +1248,27 @@ class PathResolver:
                     out.append(draft)
             offset += len(part)
         return out
+
+    def _reads_as_pattern(self, draft: Draft, token: str) -> bool:
+        """``token``'s path is written as a pattern for the reader: nothing here has the name of its pattern part,
+        and history, which must be readable, deleted no file the path may stand for.
+        """
+        parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
+        # Not ``_written``: it drops ``[feature-name]``, which reads as a character class too.
+        written = posixpath.normpath(parsed.path if parsed is not None else token)
+        patterns = {part for part in written.split("/") if is_written_pattern(part)}
+        if not patterns or any(part in self.ctx.by_basename for part in patterns):
+            return False
+        history = self.history()
+        return (
+            history is not None
+            and not self._removed_here(draft, token)
+            and not any(
+                history.ended(variant)
+                for path in (written, *draft.tried)
+                for variant in path_variants(path, self.ctx.extensions)
+            )
+        )
 
     def _literal_alone(self, draft: Draft, token: str, word: str, form: PathForm, cwd: str | None) -> tuple[str, Draft]:
         """``token`` and ``draft``, or, where the draft is a finding under a name that ran on past a literal's
