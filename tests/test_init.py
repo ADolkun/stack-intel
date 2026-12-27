@@ -41,7 +41,6 @@ from stack_intel import (
     agent_card,
     cli,
     config_text,
-    doc_check,
     doc_sync,
     generated_record,
     launcher,
@@ -180,7 +179,7 @@ def test_the_readmes_of_agent_folders_are_in_the_docs_scope(isolated: Path, caps
     assert init(repo, "--yes") == 0
     assert 'scope = ["README.md", ".claude/**/README.md"]' in config_of(repo)
     capsys.readouterr()
-    assert doc_check.main(["--repo-root", str(repo)]) == 1
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     assert ".claude/pr-watch/README.md:3:" in capsys.readouterr().out
 
 
