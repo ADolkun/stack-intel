@@ -786,6 +786,7 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
     ``SNAPSHOT_FILES`` and ``SNAPSHOT_BYTES`` (and the deleted paths, which cost nothing to stage), the
     ones past that, and the other files, which a comparison sees by name only.
     """
+    from stack_intel.code_paths import is_claim_file
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance, may_be_read, read_through
 
@@ -804,7 +805,13 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
         except OSError:
             staged.append(path)
             continue
-        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path) or path in read):
+        if not (
+            relevance.is_doc(path)
+            or relevance.is_code(path)
+            or is_claim_file(path)
+            or is_definition_file(path)
+            or path in read
+        ):
             other.add(path)
         elif count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
             past.add(path)
@@ -1074,6 +1081,7 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, comman
 
 
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
+    from stack_intel.code_paths import is_claim_file
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance, may_be_read, read_through
     from stack_intel.terminal import printable
@@ -1099,7 +1107,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     relevance = Relevance(config)
     # An edit through a link changes the file it points at.
     written = {rel, _relative(session.root, session.root, os.path.realpath(session.root / rel)) or rel}
-    checked = relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)
+    checked = relevance.is_doc(rel) or relevance.is_code(rel) or is_claim_file(rel) or is_definition_file(rel)
     if not checked:
         read, unlisted = read_through(session.root, config, relevance, written)
         checked = not written.isdisjoint(read) or (unlisted is not None and any(map(may_be_read, written)))

@@ -161,6 +161,17 @@ def _remove_render_page(repo: Path) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n\n\n', ""))
 
 
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_script_outside_the_frontend_that_drops_a_claimed_name_is_reported(repo: Path, event: str) -> None:
+    _put(repo, "tools/build.mjs", "export function bundle() {}\n")
+    _put(repo, "docs/build.md", "`bundle` lives in `tools/build.mjs`.\n")
+    _commit_before_the_session(repo, "a script")
+    start(repo)
+    _put(repo, "tools/build.mjs", "export function pack() {}\n")
+    out = edit(repo, "tools/build.mjs") if event == "post-edit" else stop(repo)
+    assert "bundle is no longer in tools/build.mjs" in json.dumps(out)
+
+
 def test_a_new_broken_path_on_an_edited_doc_line_is_reported(repo: Path) -> None:
     start(repo)
     _put(repo, "docs/api.md", DOC + "- Settings are read in `backend/svc/settings.py`.\n")
