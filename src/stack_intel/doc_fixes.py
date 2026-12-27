@@ -172,11 +172,11 @@ class FixBuilder:
     ``commands`` are the report's own resolvers, so a fix reads the sets the
     verdict was reached with.
 
-    Where no place a fix looks in knows a path, symbol or route, it also
-    clears ``Draft.evidence``. That says git history never had it, so it is
-    left set unless history was searched for the draft and read whole: for a
-    path the deleted paths, for a symbol or route every line of code history
-    added or removed, asked for its word.
+    With ``evidence`` (``apply``), where no place a fix looks in knows a path,
+    symbol or route, it also clears ``Draft.evidence``. That says git history
+    never had it, so it is left set unless history was searched for the draft
+    and read whole: for a path the deleted paths, for a symbol or route every
+    line of code history added or removed, asked for its word.
     """
 
     def __init__(
@@ -203,6 +203,7 @@ class FixBuilder:
         # The drafts that have no sign unless history held the word, by that word.
         self._unheld: dict[str, list[Draft]] = {}
         self._history_for: Callable[[Draft], bool] | None = None
+        self._evidence = False
         self._pools: dict[str, Typos] = {}
         self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
             ("path", "missing"): self._gone,
@@ -221,7 +222,12 @@ class FixBuilder:
         }
 
     def apply(
-        self, drafts: Iterable[Draft], *, hints: bool = True, history_for: Callable[[Draft], bool] | None = None
+        self,
+        drafts: Iterable[Draft],
+        *,
+        hints: bool = True,
+        history_for: Callable[[Draft], bool] | None = None,
+        evidence: bool = False,
     ) -> None:
         """Symbols go last: their history pass is the slow one, and a path's
         rename costs little. Then a name that passes gets the commit that
@@ -231,9 +237,11 @@ class FixBuilder:
         leaves that second search out, for a caller that shows no detail or fix
         of a reference that passes. ``history_for`` says which failing references
         git history is searched for: the others get the fix the work tree gives,
-        for a caller that does not show it.
+        for a caller that does not show it. ``evidence`` works out
+        ``Draft.evidence``, for a caller that prints it.
         """
         self._history_for = history_for
+        self._evidence = evidence
         drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
@@ -279,9 +287,9 @@ class FixBuilder:
     def _traced(self, draft: Draft) -> bool:
         return self._history_for is None or self._history_for(draft)
 
-    def _unless_held(self, draft: Draft, word: str) -> None:
-        if self._traced(draft):
-            self._unheld.setdefault(word, []).append(draft)
+    def _marked(self, draft: Draft) -> bool:
+        """Whether ``Draft.evidence`` is worked out for this draft."""
+        return self._evidence and self._traced(draft)
 
     def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> Typos:
         """The typo pool of ``kind``, built on first use."""
@@ -343,7 +351,7 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
-        if draft.kind == "path" and not same and self._traced(draft) and self.history.full:
+        if draft.kind == "path" and not same and self._marked(draft) and self.history.full:
             draft.evidence = not self.paths.unheard_of(draft)
         if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
             also = ", ".join(elsewhere)
@@ -483,8 +491,8 @@ class FixBuilder:
             return f"live {noun}: {', '.join(found[:_SHOWN_ROUTES])}"
         if catching := self.routes.catching(path):
             return f"only the catch-all {catching[0].display} takes it"
-        if root := self.routes.foreign_root(path):
-            self._unless_held(draft, root)
+        if self._marked(draft) and (root := self.routes.foreign_root(path)):
+            self._unheld.setdefault(root, []).append(draft)
         return "remove the mention, or add the route"
 
     def _method_differs(self, draft: Draft) -> str:
@@ -562,8 +570,8 @@ class FixBuilder:
         if names and name not in self.ctx.by_name and name not in self.words().words:
             return f"did you mean {' or '.join(names)}?"
         # The name, defined under another owner, is what a definition that moved leaves behind.
-        if name not in self.ctx.by_name and not self._owner_known(draft):
-            self._unless_held(draft, name)
+        if self._marked(draft) and name not in self.ctx.by_name and not self._owner_known(draft):
+            self._unheld.setdefault(name, []).append(draft)
         return _REMOVE_OR_IGNORE
 
     def _owner_known(self, draft: Draft) -> bool:

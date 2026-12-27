@@ -794,6 +794,7 @@ class DocIndex:
         wanted: Loaded = EVERYTHING,
         frontend_cause: tuple[str, str] | None = None,
         history_for: Callable[[Draft], bool] | None = None,
+        evidence: bool = False,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
@@ -814,7 +815,8 @@ class DocIndex:
         without ``wanted.routes`` none that reads the routes (route mentions and ``routes`` regions), without
         ``wanted.symbols`` none of kind ``symbol`` or ``file_claim``; every other reference is resolved as with them.
         ``frontend_cause`` is the message and the fix of why ``frontend_available`` is false, when known.
-        ``history_for`` says which failing references git history is searched for (``FixBuilder.apply``).
+        ``history_for`` says which failing references git history is searched for, and ``evidence`` works out
+        ``Finding.evidence`` (``FixBuilder.apply``).
         """
         with self._lock:
             self.last_read = {}
@@ -857,6 +859,7 @@ class DocIndex:
                     index_problems=index_problems,
                     frontend_cause=frontend_cause,
                     history_for=history_for,
+                    evidence=evidence,
                 )
             finally:
                 self._report_words.clear()
@@ -1781,6 +1784,7 @@ class _Run:
         index_problems: Sequence[Problem] = (),
         frontend_cause: tuple[str, str] | None = None,
         history_for: Callable[[Draft], bool] | None = None,
+        evidence: bool = False,
     ) -> DocReport:
         scope = self.checked
         unknown = next(
@@ -1832,7 +1836,7 @@ class _Run:
                 self.modules,
                 history,
             )
-            fixes.apply(every, hints=hints, history_for=history_for)
+            fixes.apply(every, hints=hints, history_for=history_for, evidence=evidence)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:

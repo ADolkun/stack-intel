@@ -504,7 +504,7 @@ def _first_check(root: Path, file: ConfigFile) -> doc_check.Checked | doc_check.
     from stack_intel.analysis_runtime import AnalysisRuntime
 
     with timings.span("first check"):
-        return doc_check.evaluate(AnalysisRuntime(root, file, []))
+        return doc_check.evaluate(AnalysisRuntime(root, file, []), evidence=True)
 
 
 def _unread(setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan]) -> tuple[str, ...]:
