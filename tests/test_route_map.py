@@ -6423,8 +6423,8 @@ export const client = {
 export function apiPost(url: string, body: unknown) {
   return fetch(url, { method: "POST", body: JSON.stringify(body) });
 }
-export function envFetch(path: string) {
-  return fetch(`${import.meta.env.VITE_API}${path}`);
+export function hostFetch(path: string) {
+  return fetch(`${window.API}${path}`);
 }
 export function request(opts: { url: string }) {
   return fetch(opts.url);
@@ -6646,10 +6646,7 @@ def test_wrappers_no_config_expresses_are_refused_with_their_call(
                 "as the init object"
             ),
         ),
-        "envFetch": (
-            13,
-            "passes `${import.meta.env.VITE_API}${path}` to fetch, a URL that starts with a value init cannot read",
-        ),
+        "hostFetch": (13, "passes `${window.API}${path}` to fetch, a URL that starts with a value init cannot read"),
         "request": (16, "takes its URL inside an object (`opts.url`), which a call client does not express"),
         "moved": (20, "assigns to its parameter `url` before passing it on"),
         "an unnamed function": (

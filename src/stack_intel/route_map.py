@@ -162,7 +162,10 @@ class Wrapper:
     """A top-level function the helper proves passes its URL parameter on to a known client unchanged, as the
     ``call`` client it would be, or a method of a top-level class (``export`` is the class, ``member`` the method),
     as the ``method`` client it would be; ``via`` names the clients it goes through, innermost last, and
-    ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper.
+    ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper. ``where_missing``:
+    ``base_path`` is added only to a URL that lacks it. ``based_lines`` are its requests whose URL starts with the
+    server's address, and ``written_server`` says that it, or a client it goes through, writes that address out
+    rather than reading it from the environment.
     """
 
     module: str
@@ -175,6 +178,9 @@ class Wrapper:
     line: int
     endpoint_calls: int
     member: str | None = None
+    where_missing: bool = False
+    based_lines: tuple[int, ...] = ()
+    written_server: bool = False
 
 
 @dataclass(frozen=True)
@@ -624,6 +630,9 @@ def _scan_from_response(
             line=w["line"],
             endpoint_calls=w["endpoint_calls"],
             member=w.get("member"),
+            where_missing=w["where_missing"],
+            based_lines=tuple(w["based_lines"]),
+            written_server=w["written_server"],
         )
         for w in response.get("wrappers", [])
     )

@@ -838,6 +838,60 @@ class RoutesAnalyzer {
     return { text, based };
   }
 
+  // `process.env.X` or `import.meta.env.X`.
+  async isEnvironmentRead(expr) {
+    const ts = this.ts;
+    const env = ts.isPropertyAccessExpression(expr) && unwrap(ts, expr.expression);
+    if (!env || !ts.isPropertyAccessExpression(env) || env.name.text !== "env") return false;
+    const root = unwrap(ts, env.expression);
+    return ts.isMetaProperty(root) || (ts.isIdentifier(root) && root.text === "process" && (await this.isUnshadowed(root)));
+  }
+
+  // The pieces of the URL `expr` after the server it is sent to, which is no part of its path: a value of the
+  // environment, also with a fallback, or a loopback origin, whose own path stays. `written`: the origin is written
+  // out, with no value of the environment. Null where it starts with neither.
+  async pastServer(expr) {
+    const ts = this.ts;
+    const queue = [{ expr }];
+    const met = new Set();
+    while (queue.length > 0) {
+      const item = queue.shift();
+      const value = item.expr && (await this.constValue(item.expr));
+      if (value && (ts.isTemplateExpression(value) || this.isSum(value)) && !met.has(value)) {
+        met.add(value);
+        queue.unshift(...this.joinedPieces(value));
+        continue;
+      }
+      const text = value ? (ts.isStringLiteralLike(value) ? value.text : null) : item.text;
+      if (text === "") continue;
+      const path = text === null ? await this.serverPath(value) : loopbackPath(text);
+      return path === null ? null : { rest: [{ text: path }, ...queue], written: text !== null };
+    }
+    return null;
+  }
+
+  // The path that a server `expr` names puts before a URL: "" for a value of the environment, the path of a loopback
+  // origin, also as the fallback of one, and either with its trailing slashes replaced away. Null for anything else.
+  async serverPath(expr, met = new Set()) {
+    const ts = this.ts;
+    const e = await this.constValue(expr);
+    if (met.has(e)) return null;
+    met.add(e);
+    if (ts.isStringLiteralLike(e)) return loopbackPath(e.text);
+    if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+      const first = await this.serverPath(e.left, met);
+      const other = await this.constValue(e.right);
+      if (first === null || (ts.isStringLiteralLike(other) && other.text === "")) return first;
+      const second = await this.serverPath(other, met);
+      return first === "" || first === second ? second : null;
+    }
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "replace" && isTrailingSlashStrip(ts, e.arguments)) {
+      const path = await this.serverPath(e.expression.expression, met);
+      return path === null ? null : path.replace(/\/+$/, "");
+    }
+    return (await this.isEnvironmentRead(e)) ? "" : null;
+  }
+
   // `process.env.X` or `import.meta.env.X`, also with `?? ""` or `|| ""`.
   async isEnvironmentValue(expr, met = new Set()) {
     const ts = this.ts;
@@ -849,10 +903,7 @@ class RoutesAnalyzer {
       const other = await this.constValue(e.right);
       return ts.isStringLiteralLike(other) && other.text === "" && (await this.isEnvironmentValue(e.left, met));
     }
-    const env = ts.isPropertyAccessExpression(e) && unwrap(ts, e.expression);
-    if (!env || !ts.isPropertyAccessExpression(env) || env.name.text !== "env") return false;
-    const root = unwrap(ts, env.expression);
-    return ts.isMetaProperty(root) || (ts.isIdentifier(root) && root.text === "process" && (await this.isUnshadowed(root)));
+    return this.isEnvironmentRead(e);
   }
 
   // Whether `call` is `fetch` of a URL and an init, as they stand.
@@ -7012,6 +7063,9 @@ class RoutesAnalyzer {
       file: w.file,
       line: w.line,
       endpoint_calls: endpointCalls(w).length,
+      where_missing: Boolean(w.spec.wrapper.whereMissing),
+      based_lines: w.basedLines,
+      written_server: w.spec.wrapper.writtenServer,
     }));
     return { wrappers, refused, unproven_patches, proven: new Map(proven.map((w) => [w.fn, w.spec])) };
   }
@@ -7128,7 +7182,7 @@ class RoutesAnalyzer {
     const ctx = this.newContext({ propFlow: false, record: false });
     const variants = (await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts));
     const raw = codeSpan(truncate(url.expr.getText(), 80));
-    const shape = this.forwardShape(variants);
+    const shape = this.forwardShape(variants) ?? (await this.shapeBehind(url));
     if (known.injected && shape === null) {
       // The route analysis reads no call of an injected client, so its other requests would go unseen.
       const fn = this.enclosingFunction(call);
@@ -7164,7 +7218,7 @@ class RoutesAnalyzer {
         // `url = "/api" + url; fetch(url)` passes on what the assignments give.
         const assigned = await this.assignedPrefix(url.expr, shape.param);
         const prefix = assigned ? assigned + shape.prefix : shape.prefix;
-        list.push({ call, src, inner: known, prefix, assigned: Boolean(assigned), param: shape.param, top });
+        list.push({ call, src, inner: known, prefix, assigned: Boolean(assigned), param: shape.param, top, based: Boolean(shape.based), written: Boolean(shape.written), whereMissing: Boolean(shape.whereMissing) });
         round.forwards.set(fn, list);
         round.forwardOf.set(call, fn);
       }
@@ -7206,6 +7260,32 @@ class RoutesAnalyzer {
       return null;
     }
     return { param: hole.param, prefix };
+  }
+
+  // forwardShape of a URL read past the server it names (`based`; `written` as pastServer says), also where a prefix
+  // is added only to a URL that lacks it (`whereMissing`), as `p.startsWith(B) ? p : B + p` does; else null.
+  async shapeBehind(url) {
+    const server = await this.pastServer(url.expr);
+    const flags = { based: Boolean(server), written: Boolean(server?.written) };
+    const read = async (once) => {
+      const ctx = this.newContext({ propFlow: false, record: false });
+      ctx.once = once;
+      const values = server ? await this.itemsValue(server.rest, url.env, ctx, 0) : await this.evalExpr(url.expr, url.env, ctx, 0);
+      return values.map((v) => compress(v.parts));
+    };
+    const variants = await read(null);
+    const whole = this.forwardShape(variants);
+    if (whole) return { ...whole, ...flags };
+    const shapes = variants.map((parts) => this.forwardShape([parts]));
+    const added = shapes.find((shape) => shape?.prefix);
+    if (!added || !shapes.every((shape) => shape?.param === added.param && (shape.prefix === "" || shape.prefix === added.prefix))) return null;
+    // Both as given and prefixed: only the test of the prefix itself leaves one value once it is taken to be there.
+    const once = this.forwardShape(await read(added.prefix));
+    if (!once) return null;
+    // A client with this `base_path` is read as adding it only where missing by this proof alone.
+    const fn = once.param.parent;
+    const proof = await this.urlUses(fn, fn.parameters.indexOf(once.param), "raw", added.prefix, { raw: new Map(), done: new Map(), based: new Map() });
+    return proof?.sends ? { ...once, ...flags, whereMissing: true } : null;
   }
 
   // A function whose parameters may make it a wrapper: not a component or a
@@ -7447,7 +7527,8 @@ class RoutesAnalyzer {
     const name = top.nameNode ? memberNameText(ts, top.nameNode) : "default";
     const cls = top.cls ? top.cls.name.text : null;
     const label = cls ? `${cls}.${name}` : name;
-    const { urlArg, initArg, defaultMethod, fixed, basePath, via, constructions } = first.d;
+    const { urlArg, initArg, defaultMethod, fixed, basePath, whereMissing, via, constructions } = first.d;
+    const writtenServer = described.some(({ d }) => d.writtenServer);
     return {
       fn,
       decls: decls.length ? decls : [top.decl],
@@ -7460,6 +7541,7 @@ class RoutesAnalyzer {
       key: first.d.key,
       file: this.pathOf(fn),
       line: this.location(top.nameNode || top.decl, own).line,
+      basedLines: described.filter(({ fwd }) => fwd.based).map(({ fwd }) => this.location(fwd.call, fwd.src).line),
       spec: {
         kind: cls ? "method" : "call",
         module: null,
@@ -7474,7 +7556,7 @@ class RoutesAnalyzer {
         urlProperty: null,
         basePath,
         sameOriginOnly: false,
-        wrapper: { fn, fixed, via, fns: first.d.fns, provisions: first.d.provisions, constructions },
+        wrapper: { fn, fixed, whereMissing, writtenServer, via, fns: first.d.fns, provisions: first.d.provisions, constructions },
       },
       provisionCheck: provisionParams.length > 0 && {
         params: provisionParams,
@@ -7498,7 +7580,17 @@ class RoutesAnalyzer {
     const urlArg = fn.parameters.indexOf(param);
     const via = [inner.spec.label, ...(inner.spec.wrapper ? inner.spec.wrapper.via : [])];
     const fns = [fn, ...(inner.spec.wrapper ? inner.spec.wrapper.fns : [])];
-    const basePath = (inner.spec.basePath || "") + prefix;
+    const under = inner.spec.basePath || "";
+    const basePath = under + prefix;
+    // Whether `basePath` is added only to a URL that lacks it; shapeBehind proves that only over a client that adds none.
+    let whereMissing = fwd.whereMissing;
+    if (inner.spec.wrapper?.whereMissing) {
+      if (prefix === "") whereMissing = true;
+      // Behind a text that starts, or may start, with the path the inner client adds, it adds none.
+      else if (startsWithText([{ text: prefix }, { hole: true }], under) !== false) {
+        return { refuse: `puts ${prefix} before the URL it gives ${inner.spec.label}, which adds ${under} only where that is missing` };
+      }
+    }
     const m = await this.initReading.forwardMethod(fwd.call, inner, fn, param);
     if (m.refuse) return m;
     const change = await this.initReading.forwardedChange(fwd.call, inner, m);
@@ -7537,13 +7629,15 @@ class RoutesAnalyzer {
       defaultMethod,
       fixed,
       basePath,
+      whereMissing,
       via,
       initParam: m.initParam || null,
+      writtenServer: fwd.written || Boolean(inner.spec.wrapper?.writtenServer),
       fns,
       provisions,
       provisionArgs,
       constructions,
-      key: JSON.stringify([urlArg, initArg, defaultMethod, fixed, basePath, via, provisions, constructions.map((c) => [c.index, c.path])]),
+      key: JSON.stringify([urlArg, initArg, defaultMethod, fixed, basePath, whereMissing, via, provisions, constructions.map((c) => [c.index, c.path])]),
     };
   }
 
@@ -10648,6 +10742,19 @@ function literalOf(ts, expr) {
 
 function isAbsoluteUrl(parts) {
   return parts.length > 0 && parts[0].text !== undefined && ABSOLUTE_URL_RE.test(parts[0].text);
+}
+
+// What follows a loopback origin that `text` starts with, a trailing slash included, or null: an app's own backend is
+// developed there, and another host may be another service.
+function loopbackPath(text) {
+  if (!LOOPBACK_URL_RE.test(text)) return null;
+  const path = text.replace(/^[^/]*\/\/[^/?#]*/, "");
+  return /[?#]/.test(path) ? null : path;
+}
+
+// The arguments of a `replace` that takes trailing slashes away: `(/\/$/, "")` or `(/\/+$/, "")`.
+function isTrailingSlashStrip(ts, [pattern, value]) {
+  return Boolean(value) && ts.isRegularExpressionLiteral(pattern) && /^\/\\\/\+?\$\/g?$/.test(pattern.text) && ts.isStringLiteralLike(value) && value.text === "";
 }
 
 // What an axios-style instance requests: `baseURL` joined to a relative URL
