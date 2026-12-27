@@ -44,9 +44,12 @@ whether or not the function is ever called.
 
 Each file is indexed once per host load, the first time a query needs a word it
 spells: the changes it makes and the uses it hands on, by dotted name, its
-from-imports and star imports, and its module lookups. Only files whose code
-words spell ``NAME``, an alias of it or a part of the module's dotted name are
-read, since each of those uses spells one. Not seen: a module looked up under a
+from-imports and star imports, and its module lookups. All of that follows from
+the file's text, name and package flag (``module_uses``), so its tree is read
+for it once: the host keeps it with the module across loads and, where it has a
+store, across processes. Only files whose code words spell ``NAME``, an alias of
+it or a part of the module's dotted name are indexed, since each of those uses
+spells one. Not seen: a module looked up under a
 computed name whose attribute is also computed (``setattr(import_module(n), attr, v)``
 in a file spelling none of those words), and a module reached through a name no
 file spells, and ``exec`` or ``eval`` of code that rebinds it.
@@ -61,11 +64,10 @@ import ast
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from typing import Protocol, cast
+from itertools import islice
+from typing import Protocol
 
 from stack_intel import py_escapes
-from stack_intel.ast_nodes import FunctionNode, body_nodes
-from stack_intel.code_words import CodeWords
 from stack_intel.py_index import Import, module_imports
 from stack_intel.py_sources import (
     MUTATING_METHODS,
@@ -80,8 +82,8 @@ _MODULE_LOOKUPS = frozenset({"import_module", "__import__"})
 
 
 class ModuleFile(Protocol):
-    """A Python file of the host: ``name`` its module name, ``key`` unique per file, ``words`` None when
-    the host could not read or parse it.
+    """A Python file of the host: ``name`` its module name, ``key`` unique per file, ``spelled`` the words
+    of its code, None when the host could not read or parse it.
     """
 
     @property
@@ -91,7 +93,7 @@ class ModuleFile(Protocol):
     @property
     def rel(self) -> str: ...
     @property
-    def words(self) -> CodeWords | None: ...
+    def spelled(self) -> frozenset[str] | None: ...
 
 
 class ModuleHost[F: ModuleFile](Protocol):
@@ -107,6 +109,10 @@ class ModuleHost[F: ModuleFile](Protocol):
 
     def file_scope(self, file: F) -> ModuleScope | None:
         """The scope of ``file``, None when it cannot be read."""
+        ...
+
+    def file_uses(self, file: F) -> ModuleUses | None:
+        """``module_uses`` of ``file``, None when it cannot be read."""
         ...
 
     def word_spellers(self, word: str) -> list[F]:
@@ -127,13 +133,40 @@ class ModuleHost[F: ModuleFile](Protocol):
 
 
 @dataclass(frozen=True)
-class _Hit[F: ModuleFile]:
-    """A use in ``file`` of the module-level name ``root``, through ``attrs``."""
+class Use:
+    """A use of the name ``root``, through ``attrs``: ``bases`` are the dotted names ``root`` may stand for,
+    ``line`` the first that spells the name with those attributes, else the first that spells the name.
+    """
 
-    file: F
-    scope: ModuleScope
     root: str
     attrs: tuple[str, ...]
+    bases: tuple[str, ...]
+    line: int | None
+
+
+@dataclass(frozen=True)
+class ModuleUses:
+    """What one module does to others: the uses that change a value in place and those that hand one on,
+    ``(source, name, local)`` of each from-import, the sources of its star imports with the names it binds
+    itself, and ``(name, attribute, changes, line)`` of each module it looks up by name (``_Lookup``).
+    """
+
+    changes: tuple[Use, ...]
+    escapes: tuple[Use, ...]
+    from_imports: tuple[tuple[str, str, str], ...]
+    star_imports: tuple[str, ...]
+    bound: frozenset[str]
+    lookups: tuple[tuple[str | None, str | None, bool, int], ...]
+
+
+@dataclass(frozen=True)
+class _Hit[F: ModuleFile]:
+    """A ``Use`` in ``file``."""
+
+    file: F
+    root: str
+    attrs: tuple[str, ...]
+    line: int | None
 
 
 @dataclass(frozen=True)
@@ -162,6 +195,24 @@ class _Lookup[F: ModuleFile]:
                 if o.startswith(named + ".") and (self.attr is None or o[len(named) + 1 :].split(".")[0] == self.attr):
                     return True
         return False
+
+
+@dataclass(frozen=True)
+class _ModuleObject[F: ModuleFile]:
+    """What a question about any name of one module shares, made when ``indexed`` files were in the index:
+    the module object's dotted ``names``, their parts (``words``) and last parts (``lasts``), those of them
+    with something below that is changed (``changed_under``), the ``changes`` and hand-ons (``handed``) of
+    the module or a package above it, both in ``_order``, and the ``lookups`` that may reach it.
+    """
+
+    indexed: int
+    names: AbstractSet[str]
+    words: AbstractSet[str]
+    lasts: AbstractSet[str]
+    changed_under: Sequence[str]
+    changes: Sequence[_Hit[F]]
+    handed: Sequence[_Hit[F]]
+    lookups: Sequence[_Lookup[F]]
 
 
 class WordIndex[T]:
@@ -224,6 +275,7 @@ class ChangesElsewhere[F: ModuleFile]:
         self._lookups_by_attr: dict[str, list[_Lookup[F]]] = {}
         self._computed_lookups: list[_Lookup[F]] = []
         self._globals_hits: list[_Hit[F]] = []
+        self._objects: dict[str, _ModuleObject[F]] = {}
 
     def changed_elsewhere(self, module: str, name: str) -> str | None:
         """Why another module may change ``module.name`` in place or rebind it (see the module docstring);
@@ -240,35 +292,31 @@ class ChangesElsewhere[F: ModuleFile]:
         scope = host.module_scope(module)
         locals_ = scope.mutations().aliases.get(name, (name,)) if scope is not None else (name,)
         pairs = {pair for local in locals_ for pair in self._aliases(module, local)}
-        objects = self._object_aliases(module)
         names = {n for _, n in pairs} | set(locals_)
-        targets = {f"{m}.{n}" for m, n in pairs} | {f"{o}.{local}" for o in objects for local in locals_}
-        words = names | {part for o in objects for part in o.split(".")}
-        self._index_spelling(words)
-        ancestors = {p for o in objects for p in _prefixes(o)}
+        self._index_spelling(names)
+        target = self._module_object(module)
+        targets = {f"{m}.{n}" for m, n in pairs} | {f"{o}.{local}" for o in target.changed_under for local in locals_}
         counts = self._counts
+
+        def counted(hit: _Hit[F]) -> bool:
+            return hit.file is not own and counts(hit.file)
+
         changed = [hit for t in targets for hit in self._changes_under.get(t, ())]
-        changed += [hit for p in ancestors for hit in self._changes_exact.get(p, ())]
-        changed += [hit for p in ancestors for hit in self._changes_under.get(f"{p}.__dict__", ())]
         changed += [hit for hit in self._globals_hits if _spells(hit.file, names)]
-        if hit := _first(h for h in changed if h.file is not own and counts(h.file)):
-            return f"changed in place by another module ({_place(hit)})"
-        handed = [hit for p in ancestors for hit in self._escapes_exact.get(p, ())]
-        handed += [hit for p in ancestors for hit in self._escapes_under.get(f"{p}.__dict__", ())]
-        if hit := _first(h for h in handed if h.file is not own and counts(h.file)):
-            return f"handed on by another module ({_place(hit)})"
-        candidates = {id(site): site for site in self._computed_lookups}
-        for p in ancestors:
-            candidates.update((id(site), site) for site in self._lookups_by_reading.get(p, ()))
+        changed += islice(filter(counted, target.changes), 1)
+        if hit := min(filter(counted, changed), key=_order, default=None):
+            return f"changed in place by another module ({_where(hit.file, hit.line)})"
+        if hit := next(filter(counted, target.handed), None):
+            return f"handed on by another module ({_where(hit.file, hit.line)})"
         looked_up = [
             site
-            for site in candidates.values()
+            for site in target.lookups
             if site.file is not own
             and counts(site.file)
-            and site.reaches(host.readings(site.named or ""), objects)
+            and site.reaches(host.readings(site.named or ""), target.names)
             and (
-                _spells(site.file, words)
-                if site.attr is None or site.attr in {o.rpartition(".")[2] for o in objects}
+                _spells(site.file, names) or _spells(site.file, target.words)
+                if site.attr is None or site.attr in target.lasts
                 else site.changes and site.attr in names
             )
         ]
@@ -277,6 +325,38 @@ class ChangesElsewhere[F: ModuleFile]:
             return f"looked up by name by another module ({_where(site.file, site.line)})"
         opaque = [rel for name in names for rel in host.opaque_spellers(name)]
         return unreadable_reason(min(opaque)) if opaque else None
+
+    def _module_object(self, module: str) -> _ModuleObject[F]:
+        """``_ModuleObject`` of ``module``, kept until more files are indexed: a module that every file
+        imports has a name in each, and each of its own names is asked about.
+        """
+        held = self._objects.get(module)
+        if held is not None and held.indexed == len(self._indexed):
+            return held
+        # Counted before the names are gathered: a file indexed while gathering them may add one.
+        indexed = len(self._indexed)
+        names = self._object_aliases(module)
+        words = {part for o in names for part in o.split(".")}
+        self._index_spelling(words)
+        ancestors = {p for o in names for p in _prefixes(o)}
+        changes = [hit for p in ancestors for hit in self._changes_exact.get(p, ())]
+        changes += [hit for p in ancestors for hit in self._changes_under.get(f"{p}.__dict__", ())]
+        handed = [hit for p in ancestors for hit in self._escapes_exact.get(p, ())]
+        handed += [hit for p in ancestors for hit in self._escapes_under.get(f"{p}.__dict__", ())]
+        lookups = {id(site): site for site in self._computed_lookups}
+        for p in ancestors:
+            lookups.update((id(site), site) for site in self._lookups_by_reading.get(p, ()))
+        held = self._objects[module] = _ModuleObject(
+            indexed,
+            names,
+            words,
+            lasts={o.rpartition(".")[2] for o in names},
+            changed_under=[o for o in names if o in self._changes_under],
+            changes=sorted(changes, key=_order),
+            handed=sorted(handed, key=_order),
+            lookups=tuple(lookups.values()),
+        )
+        return held
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
@@ -374,38 +454,28 @@ class ChangesElsewhere[F: ModuleFile]:
 
     def _index(self, file: F) -> None:
         self._indexed.add(file.key)
-        scope = self._host.file_scope(file)
-        if scope is None:
+        uses = self._host.file_uses(file)
+        if uses is None:
             return
-        changes = [(root, attrs, import_bases(scope, root)) for root, attrs in scope.mutation_receivers()]
-        escapes = [(root, attrs, import_bases(scope, root)) for root, attrs in scope.escapes().refs]
-        for use in _local_import_uses(scope):
-            (changes if use.changes else escapes).append((use.root, use.attrs, list(use.bases)))
-            if use.changes and use.escapes:
-                escapes.append((use.root, use.attrs, list(use.bases)))
         for found, exact, under in (
-            (changes, self._changes_exact, self._changes_under),
-            (escapes, self._escapes_exact, self._escapes_under),
+            (uses.changes, self._changes_exact, self._changes_under),
+            (uses.escapes, self._escapes_exact, self._escapes_under),
         ):
-            for root, attrs, bases in found:
-                hit = _Hit(file, scope, root, attrs)
-                if "__globals__" in attrs:
+            for use in found:
+                hit = _Hit(file, use.root, use.attrs, use.line)
+                if "__globals__" in use.attrs:
                     self._globals_hits.append(hit)
-                for base in bases:
-                    for dotted in self._host.readings(".".join((base, *attrs))):
+                for base in use.bases:
+                    for dotted in self._host.readings(".".join((base, *use.attrs))):
                         exact.setdefault(dotted, []).append(hit)
                         for prefix in _prefixes(dotted):
                             under.setdefault(prefix, []).append(hit)
-        for local, bindings in scope.bindings.items():
-            for b in bindings:
-                if b.kind == "from_import" and b.imported_from and b.imported_name:
-                    self._from_imports.setdefault((b.imported_from, b.imported_name), []).append((file, local))
-        bound = frozenset(scope.bindings)
-        for star in scope.star_imports:
-            if star.imported_from:
-                self._star_imports.setdefault(star.imported_from, []).append((file, bound))
-        for found in _module_lookups(scope.module.tree):
-            site = _Lookup(file, *found)
+        for source, imported, local in uses.from_imports:
+            self._from_imports.setdefault((source, imported), []).append((file, local))
+        for source in uses.star_imports:
+            self._star_imports.setdefault(source, []).append((file, uses.bound))
+        for named, attr, changes, line in uses.lookups:
+            site = _Lookup(file, named, attr, changes, line)
             if site.attr is not None:
                 self._lookups_by_attr.setdefault(site.attr, []).append(site)
             if site.named is None:
@@ -529,6 +599,61 @@ def _imported_by_call(node: ast.Call, imports: Mapping[str, Import]) -> str | No
     return resolve_relative(literals[1], is_package=True, level=len(named) - len(rest), target=rest or None)
 
 
+def module_uses(scope: ModuleScope) -> ModuleUses:
+    """``ModuleUses`` of the module of ``scope``. A use of a name that stands for no other module's, and
+    changes no ``__globals__``, reaches nothing and is left out.
+    """
+    tree = scope.module.tree
+    # Dictionaries, so that each use is there once, in the order found.
+    changes = dict.fromkeys(
+        (root, attrs, tuple(import_bases(scope, root))) for root, attrs in scope.mutation_receivers()
+    )
+    escapes = dict.fromkeys((root, attrs, tuple(import_bases(scope, root))) for root, attrs in scope.escapes().refs)
+    context = py_escapes.tree_context(tree)
+    nodes = list(ast.walk(tree))
+    for use in _local_import_uses(scope, nodes, context):
+        if use.changes:
+            changes[use.root, use.attrs, use.bases] = None
+        if use.escapes:
+            escapes[use.root, use.attrs, use.bases] = None
+    kept = [[use for use in found if use[2] or "__globals__" in use[1]] for found in (changes, escapes)]
+    lines = _first_lines(nodes, context.parents, {root for found in kept for root, _, _ in found})
+    changed, handed = (
+        tuple(Use(root, attrs, bases, lines.get((root, attrs), lines.get((root, ())))) for root, attrs, bases in found)
+        for found in kept
+    )
+    stars = tuple(star.imported_from for star in scope.star_imports if star.imported_from)
+    return ModuleUses(
+        changes=changed,
+        escapes=handed,
+        from_imports=tuple(
+            (b.imported_from, b.imported_name, local)
+            for local, bindings in scope.bindings.items()
+            for b in bindings
+            if b.kind == "from_import" and b.imported_from and b.imported_name
+        ),
+        star_imports=stars,
+        bound=frozenset(scope.bindings) if stars else frozenset(),
+        lookups=tuple(_module_lookups(tree, nodes, context)),
+    )
+
+
+def _first_lines(
+    nodes: Iterable[ast.AST], parents: dict[int, ast.AST], roots: AbstractSet[str]
+) -> dict[tuple[str, tuple[str, ...]], int]:
+    """The first line spelling each name in ``roots`` with each run of attributes read on it; with none,
+    the first line spelling the name.
+    """
+    lines: dict[tuple[str, tuple[str, ...]], int] = {}
+    for node in nodes:
+        if isinstance(node, ast.Name) and node.id in roots:
+            attrs = _attribute_chain(node, parents)
+            for k in range(len(attrs) + 1):
+                key = node.id, attrs[:k]
+                lines[key] = min(node.lineno, lines.get(key, node.lineno))
+    return lines
+
+
 @dataclass(frozen=True)
 class _LocalUse:
     """A use of a name a function binds by an import: the dotted names it may stand for, the attributes
@@ -542,40 +667,49 @@ class _LocalUse:
     escapes: bool
 
 
-def _local_import_uses(scope: ModuleScope) -> Iterator[_LocalUse]:
+def _local_import_uses(
+    scope: ModuleScope, nodes: Iterable[ast.AST], context: py_escapes.Context
+) -> Iterator[_LocalUse]:
     """Uses of names an import inside a function binds, anywhere in that function's body, nested
     functions included: an over-approximation of what they reach, since a later rebinding is not
-    followed. Module-level code is ``ModuleScope``'s.
+    followed. Module-level code is ``ModuleScope``'s. ``nodes`` are the module's.
     """
-    tree = scope.module.tree
-    parents: dict[int, ast.AST] | None = None
-    for fn in ast.walk(tree):
-        if not isinstance(fn, FunctionNode) or isinstance(fn, ast.Lambda):
+    parents = context.parents
+    bound: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, set[str]]] = {}
+    for node in nodes:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
-        bound: dict[str, set[str]] = {}
-        for stmt in body_nodes(fn):
+        imported = _imported_names(scope, node)
+        outer = parents.get(id(node))
+        while outer is not None:
+            if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = bound.setdefault(outer, {})
+                for local, dotted in imported:
+                    names.setdefault(local, set()).add(dotted)
+            outer = parents.get(id(outer))
+    for fn, names in bound.items():
+        for stmt in fn.body:
             for node in ast.walk(stmt):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        local = alias.asname or alias.name.partition(".")[0]
-                        bound.setdefault(local, set()).add(alias.name if alias.asname else local)
-                elif isinstance(node, ast.ImportFrom):
-                    source = scope.resolve_import(node.level or 0, node.module)
-                    if source is not None:
-                        for alias in node.names:
-                            bound.setdefault(alias.asname or alias.name, set()).add(f"{source}.{alias.name}")
-        if not bound:
-            continue
-        if parents is None:
-            parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-        for stmt in body_nodes(fn):
-            for node in ast.walk(stmt):
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in bound:
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names:
                     changes = _changes_in_place(node, parents)
-                    escapes = not py_escapes.reads_only(node, parents)
+                    escapes = not context.reads_only(node)
                     if changes or escapes:
                         attrs = _attribute_chain(node, parents)
-                        yield _LocalUse(node.id, tuple(sorted(bound[node.id])), attrs, changes, escapes)
+                        yield _LocalUse(node.id, tuple(sorted(names[node.id])), attrs, changes, escapes)
+
+
+def _imported_names(scope: ModuleScope, node: ast.Import | ast.ImportFrom) -> list[tuple[str, str]]:
+    """``(local name, what it stands for)`` of each name an import statement binds."""
+    if isinstance(node, ast.Import):
+        return [
+            (local, alias.name if alias.asname else local)
+            for alias in node.names
+            for local in [alias.asname or alias.name.partition(".")[0]]
+        ]
+    source = scope.resolve_import(node.level or 0, node.module)
+    if source is None:
+        return []
+    return [(alias.asname or alias.name, f"{source}.{alias.name}") for alias in node.names]
 
 
 def _attribute_chain(name: ast.Name, parents: dict[int, ast.AST]) -> tuple[str, ...]:
@@ -592,27 +726,6 @@ def unreadable_reason(rel: str) -> str:
     return f"an unreadable or unparsable Python file ({rel}) may change it"
 
 
-def _place(hit: _Hit[ModuleFile]) -> str:
-    """``path:line`` of the first use of the hit's root whose attribute chain is its attributes, else of
-    its first use (``setattr(m, "NAME", v)`` spells no chain).
-    """
-    tree = hit.scope.module.tree
-    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    lines, uses = cast("list[int]", []), cast("list[int]", [])
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id == hit.root:
-            uses.append(node.lineno)
-            chain: list[str] = []
-            inner: ast.AST = node
-            parent = parents.get(id(inner))
-            while isinstance(parent, ast.Attribute) and parent.value is inner and len(chain) < len(hit.attrs):
-                chain.append(parent.attr)
-                inner, parent = parent, parents.get(id(parent))
-            if tuple(chain) == hit.attrs:
-                lines.append(node.lineno)
-    return _where(hit.file, min(lines or uses, default=None))
-
-
 def _where(file: ModuleFile, line: int | None) -> str:
     return file.rel if line is None else f"{file.rel}:{line}"
 
@@ -624,12 +737,13 @@ def _prefixes(dotted: str) -> Iterator[str]:
         yield ".".join(parts[:k])
 
 
-def _first[F: ModuleFile](hits: Iterable[_Hit[F]]) -> _Hit[F] | None:
-    return min(hits, key=lambda h: (h.file.rel, h.root, h.attrs), default=None)
+def _order[F: ModuleFile](hit: _Hit[F]) -> tuple[str, str, tuple[str, ...]]:
+    """The hit a reason names is the least in this order."""
+    return hit.file.rel, hit.root, hit.attrs
 
 
 def _spells(file: ModuleFile, words: AbstractSet[str]) -> bool:
-    return file.words is not None and not file.words.words.isdisjoint(words)
+    return file.spelled is not None and not file.spelled.isdisjoint(words)
 
 
 def _dotted(node: ast.expr, imports: Mapping[str, Import]) -> str | None:
@@ -665,19 +779,21 @@ def _is_lookup(node: ast.Call | ast.Subscript, imports: Mapping[str, Import]) ->
     return dotted.rpartition(".")[2] in _MODULE_LOOKUPS or dotted.rpartition(".")[0] == "sys.modules"
 
 
-def _module_lookups(tree: ast.Module) -> Iterator[tuple[str | None, str | None, bool, int]]:
+def _module_lookups(
+    tree: ast.Module, nodes: Iterable[ast.AST], context: py_escapes.Context
+) -> Iterator[tuple[str | None, str | None, bool, int]]:
     """``(name, attr, changes, line)`` of each module looked up by name and used beyond reading an
     attribute: ``name`` when it is a literal; ``attr`` the first attribute taken of it, None when the
     module itself is handed on; ``changes`` whether that attribute is set, deleted or changed in place.
     """
-    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    parents = context.parents
     imports = module_imports(tree)
-    for node in ast.walk(tree):
+    for node in nodes:
         if not isinstance(node, (ast.Call, ast.Subscript)) or not _is_lookup(node, imports):
             continue
         loop = parents.get(id(node))
         iterated = isinstance(loop, (ast.For, ast.AsyncFor, ast.comprehension)) and loop.iter is node
-        if not iterated and py_escapes.reads_only(node, parents):
+        if not iterated and context.reads_only(node):
             continue
         key = node.slice if isinstance(node, ast.Subscript) else (node.args[0] if node.args else None)
         named = key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None

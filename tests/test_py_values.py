@@ -443,104 +443,128 @@ REBOUND = {
 }
 
 
-@pytest.mark.parametrize(
-    ("patch", "reason"),
-    [
-        (
-            'import pkg.m\nvars(pkg.m)["PREFIX"] = "/x"\n',
-            "handed on by another module (pkg/patch.py:2)",
-        ),
-        ('import pkg.other\nvars(pkg.other)["PREFIX"] = "/x"\n', None),
-        (
-            'import sys\nsys.modules["pkg.m"].PREFIX = "/x"\n',
-            "looked up by name by another module (pkg/patch.py:2)",
-        ),
-        ('import sys\nsys.modules["pkg.m"].OTHER = "/x"\n', None),
-        (
-            'import pkg.m\n\ndef setup(mod):\n    mod.PREFIX = "/x"\n\nsetup(pkg.m)\n',
-            "handed on by another module (pkg/patch.py:6)",
-        ),
-        ('import pkg.other\n\ndef setup(mod):\n    mod.PREFIX = "/x"\n\nsetup(pkg.other)\n', None),
-        (
-            'from pkg import m as alias\nalias.PREFIX = "/x"\n',
-            "changed in place by another module (pkg/patch.py:2)",
-        ),
-        (
-            'import pkg.m as alias\nalias.PREFIX = "/x"\n',
-            "changed in place by another module (pkg/patch.py:2)",
-        ),
-        (
-            'import pkg.api\npkg.api.c.PREFIX = "/x"\n',
-            "changed in place by another module (pkg/patch.py:2)",
-        ),
-        ('from pkg import m as alias\nalias.OTHER = "/x"\n', None),
-        ('import pkg.m\nsetattr(pkg.m, "PREFIX", "/x")\n', "changed in place by another module (pkg/patch.py:2)"),
-        ('import pkg.other\nsetattr(pkg.other, "PREFIX", "/x")\n', None),
-        (
-            'import importlib\nimportlib.import_module("pkg.m").PREFIX = "/x"\n',
-            "looked up by name by another module (pkg/patch.py:2)",
-        ),
-        ('import importlib\nimportlib.import_module("pkg.m").OTHER = "/x"\n', None),
-        ("import pkg.m\ndel pkg.m.PREFIX\n", "changed in place by another module (pkg/patch.py:2)"),
-        ("import pkg.m\ndel pkg.m.OTHER\n", None),
-        ('import pkg.m\npkg.m.PREFIX += "/x"\n', "changed in place by another module (pkg/patch.py:2)"),
-        ('import pkg.m\npkg.m.OTHER += "/x"\n', None),
-        (
-            'def setup():\n    import pkg.m\n    pkg.m.PREFIX = "/x"\n',
-            "changed in place by another module (pkg/patch.py:3)",
-        ),
-        (
-            'def setup():\n    from pkg import m as q\n    q.PREFIX = "/x"\n',
-            "changed in place by another module (pkg/patch.py:3)",
-        ),
-        (
-            "def setup():\n    import pkg.m\n    register(pkg.m)\n",
-            "handed on by another module (pkg/patch.py:3)",
-        ),
-        ('def setup():\n    import pkg.other\n    pkg.other.PREFIX = "/x"\n', None),
-        ('def setup():\n    from pkg import m as q\n    q.OTHER = "/x"\n', None),
-        ('import pkg.m\npkg.m.__dict__["PREFIX"] = "/x"\n', "changed in place by another module (pkg/patch.py:2)"),
-        ('import pkg.m\npkg.m.__dict__.update(PREFIX="/x")\n', "changed in place by another module (pkg/patch.py:2)"),
-        ("import pkg.m\nregister(pkg.m.__dict__)\n", "handed on by another module (pkg/patch.py:2)"),
-        ('import pkg.other\npkg.other.__dict__["PREFIX"] = "/x"\n', None),
-        (
-            'from pkg.m import helper\nhelper.__globals__["PREFIX"] = "/x"\n',
-            "changed in place by another module (pkg/patch.py:2)",
-        ),
-        ('from pkg.m import helper\nhelper.__globals__["OTHER"] = "/x"\n', None),
-    ],
-    ids=[
-        "vars",
-        "vars_of_another_module",
-        "sys_modules",
-        "sys_modules_another_name",
-        "module_passed_to_a_function",
-        "another_module_passed_to_a_function",
-        "from_import_under_another_name",
-        "import_under_another_name",
-        "package_reexport",
-        "alias_another_name",
-        "setattr",
-        "setattr_on_another_module",
-        "import_module",
-        "import_module_another_name",
-        "del",
-        "del_another_name",
-        "augmented_assign",
-        "augmented_assign_another_name",
-        "function_local_import",
-        "function_local_from_import",
-        "function_local_import_handed_on",
-        "function_local_import_of_another_module",
-        "function_local_import_another_name",
-        "dunder_dict_item",
-        "dunder_dict_update",
-        "dunder_dict_handed_on",
-        "dunder_dict_of_another_module",
-        "function_globals",
-        "function_globals_another_name",
-    ],
-)
+# Each file as ``pkg/patch.py`` of ``REBOUND``, with why ``pkg.m.PREFIX`` then has no value.
+REBOUND_PATCHES = [
+    (
+        'import pkg.m\nvars(pkg.m)["PREFIX"] = "/x"\n',
+        "handed on by another module (pkg/patch.py:2)",
+    ),
+    ('import pkg.other\nvars(pkg.other)["PREFIX"] = "/x"\n', None),
+    (
+        'import sys\nsys.modules["pkg.m"].PREFIX = "/x"\n',
+        "looked up by name by another module (pkg/patch.py:2)",
+    ),
+    ('import sys\nsys.modules["pkg.m"].OTHER = "/x"\n', None),
+    (
+        'import pkg.m\n\ndef setup(mod):\n    mod.PREFIX = "/x"\n\nsetup(pkg.m)\n',
+        "handed on by another module (pkg/patch.py:6)",
+    ),
+    ('import pkg.other\n\ndef setup(mod):\n    mod.PREFIX = "/x"\n\nsetup(pkg.other)\n', None),
+    (
+        'from pkg import m as alias\nalias.PREFIX = "/x"\n',
+        "changed in place by another module (pkg/patch.py:2)",
+    ),
+    (
+        'import pkg.m as alias\nalias.PREFIX = "/x"\n',
+        "changed in place by another module (pkg/patch.py:2)",
+    ),
+    (
+        'import pkg.api\npkg.api.c.PREFIX = "/x"\n',
+        "changed in place by another module (pkg/patch.py:2)",
+    ),
+    ('from pkg import m as alias\nalias.OTHER = "/x"\n', None),
+    ('import pkg.m\nsetattr(pkg.m, "PREFIX", "/x")\n', "changed in place by another module (pkg/patch.py:2)"),
+    ('import pkg.other\nsetattr(pkg.other, "PREFIX", "/x")\n', None),
+    (
+        'import importlib\nimportlib.import_module("pkg.m").PREFIX = "/x"\n',
+        "looked up by name by another module (pkg/patch.py:2)",
+    ),
+    ('import importlib\nimportlib.import_module("pkg.m").OTHER = "/x"\n', None),
+    ("import pkg.m\ndel pkg.m.PREFIX\n", "changed in place by another module (pkg/patch.py:2)"),
+    ("import pkg.m\ndel pkg.m.OTHER\n", None),
+    ('import pkg.m\npkg.m.PREFIX += "/x"\n', "changed in place by another module (pkg/patch.py:2)"),
+    ('import pkg.m\npkg.m.OTHER += "/x"\n', None),
+    (
+        'def setup():\n    import pkg.m\n    pkg.m.PREFIX = "/x"\n',
+        "changed in place by another module (pkg/patch.py:3)",
+    ),
+    (
+        'def setup():\n    from pkg import m as q\n    q.PREFIX = "/x"\n',
+        "changed in place by another module (pkg/patch.py:3)",
+    ),
+    (
+        "def setup():\n    import pkg.m\n    register(pkg.m)\n",
+        "handed on by another module (pkg/patch.py:3)",
+    ),
+    ('def setup():\n    import pkg.other\n    pkg.other.PREFIX = "/x"\n', None),
+    ('def setup():\n    from pkg import m as q\n    q.OTHER = "/x"\n', None),
+    ('import pkg.m\npkg.m.__dict__["PREFIX"] = "/x"\n', "changed in place by another module (pkg/patch.py:2)"),
+    ('import pkg.m\npkg.m.__dict__.update(PREFIX="/x")\n', "changed in place by another module (pkg/patch.py:2)"),
+    ("import pkg.m\nregister(pkg.m.__dict__)\n", "handed on by another module (pkg/patch.py:2)"),
+    ('import pkg.other\npkg.other.__dict__["PREFIX"] = "/x"\n', None),
+    (
+        'from pkg.m import helper\nhelper.__globals__["PREFIX"] = "/x"\n',
+        "changed in place by another module (pkg/patch.py:2)",
+    ),
+    ('from pkg.m import helper\nhelper.__globals__["OTHER"] = "/x"\n', None),
+    # The line is that of the first use spelling the changed chain, else of the name's first use.
+    (
+        'import pkg.m\nlog(pkg.m.OTHER)\npkg.m.PREFIX = "/x"\npkg.m.PREFIX = "/y"\n',
+        "changed in place by another module (pkg/patch.py:3)",
+    ),
+    (
+        'def setup():\n    import pkg.m\n    print(pkg)\n\n    pkg.m.PREFIX = "/x"\n',
+        "changed in place by another module (pkg/patch.py:5)",
+    ),
+    (
+        'import pkg.m\nprint(pkg)\nsetattr(pkg.m, "PREFIX", "/x")\n',
+        "changed in place by another module (pkg/patch.py:2)",
+    ),
+    ("import pkg.m\nprint(pkg.m)\nregister(pkg.m)\n", "handed on by another module (pkg/patch.py:2)"),
+    (
+        'def setup():\n    import pkg.m\n\n    def late():\n        pkg.m.PREFIX = "/x"\n',
+        "changed in place by another module (pkg/patch.py:5)",
+    ),
+]
+REBOUND_IDS = [
+    "vars",
+    "vars_of_another_module",
+    "sys_modules",
+    "sys_modules_another_name",
+    "module_passed_to_a_function",
+    "another_module_passed_to_a_function",
+    "from_import_under_another_name",
+    "import_under_another_name",
+    "package_reexport",
+    "alias_another_name",
+    "setattr",
+    "setattr_on_another_module",
+    "import_module",
+    "import_module_another_name",
+    "del",
+    "del_another_name",
+    "augmented_assign",
+    "augmented_assign_another_name",
+    "function_local_import",
+    "function_local_from_import",
+    "function_local_import_handed_on",
+    "function_local_import_of_another_module",
+    "function_local_import_another_name",
+    "dunder_dict_item",
+    "dunder_dict_update",
+    "dunder_dict_handed_on",
+    "dunder_dict_of_another_module",
+    "function_globals",
+    "function_globals_another_name",
+    "the_line_of_the_changed_chain",
+    "the_line_in_a_function_with_a_local_import",
+    "the_line_of_a_change_no_use_spells",
+    "the_line_of_a_hand_on",
+    "function_local_import_used_in_a_nested_function",
+]
+
+
+@pytest.mark.parametrize(("patch", "reason"), REBOUND_PATCHES, ids=REBOUND_IDS)
 def test_a_constant_rebound_out_of_sight_has_no_value(tmp_path: Path, patch: str, reason: str | None) -> None:
     ev = evaluator(tmp_path, {**REBOUND, "pkg/patch.py": patch})
     found = ev.string(expr(ev, "pkg.routes", "PREFIX"))
