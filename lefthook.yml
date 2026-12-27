@@ -76,6 +76,10 @@ check:
     - name: new-lines
       run: uv run --locked python .standards/new_lines.py
       fail_text: "Fix each line it names. A ruff finding can stay with `# noqa: CODE -- why`, and a ruff or pyrefly rule can be left off in pyproject.toml."
+    # A release renames `## Unreleased`, and git then merges an open branch's entry into the release without a conflict.
+    - name: changelog
+      run: uv run --no-project scripts/changelog_released.py
+      fail_text: "Move each entry it names under `## Unreleased`."
     - name: shared-copy
       run: cd .standards && shasum -a 256 -c --quiet SHA256
       fail_text: "Do not edit .standards/: change the source and sync it."
