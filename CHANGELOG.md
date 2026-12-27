@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Fixed
+
+- `doc-impact` and the hooks check an edit of the file a doc is read from: the target of a symlinked doc and an `@` imported file outside the doc scope. `--fail-on-broken` can now fail where it passed, on what `doc-check` already reported ([#605](https://github.com/ADolkun/stack-intel/issues/605)).
+
 ## 0.3.0rc12 - 2026-12-26
 
 0.3.0rc12 follows 0.3.0rc11. Upgrade: rc11 can take all of a machine's memory on ordinary Python, where a module's aliases loop ([#469](https://github.com/ADolkun/stack-intel/issues/469)). New is a check of frontend calls: `route-check` fails a change that leaves one with no backend route, and the Stop hook says so in a Claude Code session. `doc-check`, `doc-impact` and the route scan get many fixes to what they report. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved.
@@ -89,7 +95,6 @@ Each entry below gives the details of one change.
 
 ### Fixed
 
-- `doc-impact` and the hooks check an edit of the file a doc is read from: the target of a symlinked doc and an `@` imported file outside the doc scope. `--fail-on-broken` can now fail where it passed, on what `doc-check` already reported ([#605](https://github.com/ADolkun/stack-intel/issues/605)).
 - A broken `~/` link says it points outside the repository and how to write it, instead of asking to restore a `~` folder beside the doc ([#374](https://github.com/ADolkun/stack-intel/issues/374)). **A check can now fail where it passed** in a repository that ignores `*~`, whose rule excused every such link.
 - A value in a single-quoted JSON payload, such as `curl -d '{"method": "tools/list"}'`, is no longer a stale
   path: a path that does not resolve there is `not_checked` (#289).
