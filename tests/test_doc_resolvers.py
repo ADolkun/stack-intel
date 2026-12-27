@@ -16,12 +16,22 @@ import pytest
 from doc_config import doc_config
 from fake_repo_files import FakeRepoFiles
 
+from stack_intel import doc_resolvers
 from stack_intel.bun_declared import BunDeclaration
-from stack_intel.code_words import NO_MODULES, CodeWords, TopLevel, module_bindings
+from stack_intel.code_words import (
+    NO_MODULES,
+    UNPARSABLE,
+    CodeWords,
+    LenientFile,
+    LenientWords,
+    TopLevel,
+    module_bindings,
+)
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_commands import CommandMention, command_mentions
 from stack_intel.doc_report import route_rows, symbol_rows
 from stack_intel.doc_resolvers import (
+    NO_LENIENT,
     CommandResolver,
     Draft,
     LinkResolver,
@@ -35,6 +45,7 @@ from stack_intel.make_targets import MakeTargets
 from stack_intel.markdown_facts import DocFacts, Link
 from stack_intel.mise_tasks import MiseFile
 from stack_intel.package_manifest import Workspaces
+from stack_intel.symbol_row import SymbolRow
 
 CONFIG = doc_config({"scope": ["docs/**/*.md"], "route_prefixes": []})
 
@@ -768,6 +779,121 @@ def test_dotted_symbols_match_their_whole_qualifier_chain(
     symbols = SymbolResolver(_symbol_ctx(tmp_path), lambda: CodeWords(frozenset(), frozenset()), lambda: NO_MODULES)
     draft = symbols.symbol("docs/a.md", SymbolMention(name, name, False, False), 1, "code")
     assert (draft.status, draft.defined_in) == (status, defined_in)
+
+
+_WALK_ROWS = [
+    {"name": "run", "kind": "method", "container": "Walk", "file": "backend/b.py", "line": 2, "scope": "class"},
+    {"name": "run", "kind": "method", "container": "Walk", "file": "backend/a.py", "line": 9, "scope": "class"},
+    {"name": "run", "kind": "method", "container": "Walk", "file": "backend/a.py", "line": 3, "scope": "class"},
+    {"name": "run", "kind": "const", "container": "Walk", "file": "backend/a.py", "line": 3, "scope": "class"},
+    {"name": "run", "kind": "function", "container": None, "file": "backend/c.py", "line": 1, "scope": "module"},
+]
+_WALK_RUN = ("backend/a.py:3", "backend/a.py:9", "backend/b.py:2")
+_UNPARSED = LenientWords.of(
+    CodeWords(frozenset(), frozenset()),
+    [LenientFile("backend/old.py", UNPARSABLE, CodeWords(frozenset(), frozenset()))],
+)
+
+
+@pytest.mark.parametrize("lenient", [NO_LENIENT, _UNPARSED], ids=["all parsed", "beside an unparsed file"])
+@pytest.mark.parametrize(
+    ("text", "name", "rust_path", "defined_in", "rows_read", "rows_matched"),
+    [
+        ("run", "run", False, (*_WALK_RUN, "backend/c.py:1"), 5, 0),
+        ("run()", "run", False, (*_WALK_RUN, "backend/c.py:1"), 5, 0),
+        ("Walk.run", "Walk.run", False, _WALK_RUN, 4, 5),
+        ("Walk.run()", "Walk.run", False, _WALK_RUN, 4, 5),
+        # A Rust path takes a row by its container before it matches qualifiers.
+        ("Walk::run", "Walk::run", True, _WALK_RUN, 4, 1),
+        ("Gone.run", "Gone.run", False, (), 0, 5),
+    ],
+)
+def test_the_definitions_of_a_name_are_listed_once_however_many_mentions_there_are(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lenient: LenientWords,
+    text: str,
+    name: str,
+    *,
+    rust_path: bool,
+    defined_in: tuple[str, ...],
+    rows_read: int,
+    rows_matched: int,
+) -> None:
+    ctx = _context(tmp_path, ["backend/a.py", "backend/b.py", "backend/c.py"], symbols=_WALK_ROWS)
+    read: list[SymbolRow] = []
+    matched: list[str | None] = []
+    location, match = SymbolRow.location, doc_resolvers.qualifiers_match
+
+    def counted_location(row: SymbolRow) -> str:
+        read.append(row)
+        return location.__get__(row)
+
+    def counted_match(container: str | None, *args: Any, **kwargs: Any) -> bool:
+        matched.append(container)
+        return match(container, *args, **kwargs)
+
+    monkeypatch.setattr(SymbolRow, "location", property(counted_location))
+    monkeypatch.setattr(doc_resolvers, "qualifiers_match", counted_match)
+    words = CodeWords(frozenset({"run", "Gone"}), frozenset({"Gone.run"}))
+    symbols = SymbolResolver(ctx, lambda: words, lambda: NO_MODULES, lenient=lambda: lenient)
+    mention = SymbolMention(text, name, text.endswith("()"), jsx=False, rust_path=rust_path)
+    drafts = [symbols.symbol("docs/a.md", mention, line, "code") for line in range(1, 4)]
+    assert [draft.defined_in for draft in drafts] == [defined_in] * 3
+    assert (len(read), len(matched)) == (rows_read, rows_matched)
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "defined_in"),
+    [
+        # A value's method: every class's, whatever the value is called.
+        ("walker.run()", "walker.run", ()),
+        ("other.run()", "other.run", ()),
+        # A Go package named by the path its directory ends with.
+        ("go/walk.Step", "go/walk.Step", ("go/walk/step.go:4",)),
+    ],
+)
+def test_the_rows_of_a_name_are_filtered_once_however_many_mentions_there_are(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, name: str, defined_in: tuple[str, ...]
+) -> None:
+    step = {"name": "Step", "kind": "struct", "container": None, "file": "go/walk/step.go", "line": 4, "language": "go"}
+    ctx = _context(
+        tmp_path, ["backend/a.py", "backend/b.py", "backend/c.py", "go/walk/step.go"], symbols=[*_WALK_ROWS, step]
+    )
+    looked_at: list[tuple[str, ...]] = []
+    dot_dir, in_go = doc_resolvers.in_dot_dir, SymbolResolver._in_go_package
+
+    def counted_dot_dir(file: str) -> bool:
+        looked_at.append(("dot", file))
+        return dot_dir(file)
+
+    def counted_in_go(self: SymbolResolver, row: SymbolRow, qualifier: Sequence[str]) -> bool:
+        looked_at.append(("go", row.file))
+        return in_go(self, row, qualifier)
+
+    monkeypatch.setattr(doc_resolvers, "in_dot_dir", counted_dot_dir)
+    monkeypatch.setattr(SymbolResolver, "_in_go_package", counted_in_go)
+    symbols = SymbolResolver(ctx, lambda: CodeWords(frozenset(), frozenset()), lambda: NO_MODULES)
+    mention = SymbolMention(text, name.removesuffix("()"), text.endswith("()"), jsx=False)
+    first = symbols.symbol("docs/a.md", mention, 1, "code")
+    once = len(looked_at)
+    again = symbols.symbol("docs/a.md", mention, 2, "code")
+    assert once
+    assert len(looked_at) == once
+    assert (first.status, first.defined_in, again) == ("ok", defined_in, dataclasses.replace(first, line=2))
+
+
+def test_the_listing_with_untracked_definitions_is_its_own(tmp_path: Path) -> None:
+    ctx = _context(
+        tmp_path,
+        ["backend/draft.py"],
+        symbols=[{"name": "OnlyDraft", "kind": "class", "container": None, "file": "backend/draft.py", "line": 1}],
+        untracked=("backend/draft.py",),
+    )
+    symbols = SymbolResolver(ctx, lambda: CodeWords(frozenset(), frozenset()), lambda: NO_MODULES)
+    mention = SymbolMention("OnlyDraft", "OnlyDraft", call=False, jsx=False)
+    drafts = [symbols.symbol("docs/a.md", mention, line, "code") for line in (1, 2)]
+    assert [(draft.status, draft.untracked) for draft in drafts] == [("not_checked", ("backend/draft.py",))] * 2
 
 
 @pytest.mark.parametrize(

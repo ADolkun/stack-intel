@@ -18074,6 +18074,46 @@ def test_a_client_handed_on_where_it_is_not_the_export_is_reported(scan_tree: Ca
     assert {p.file for p in scan.problems} == {"frontend/lib/api.js"}
 
 
+_NESTED_METHOD_OPTIONS = {
+    "in-a-request": ('{ url: "/a", request: { method: "POST" } }', "UNKNOWN"),
+    "in-a-request-held": ('{ url: "/a", request: POSTED }', "UNKNOWN"),
+    "in-another-option": ('{ url: "/a", http: { method: "DELETE" } }', "UNKNOWN"),
+    "a-request-nobody-reads": ('{ url: "/a", request: given }', "UNKNOWN"),
+    "a-request-without-one": ('{ url: "/a", request: { cache: "no-store" } }', "GET"),
+    "no-request": ('{ url: "/a", request: undefined }', "GET"),
+    "a-field-of-the-body": ('{ url: "/a", body: { method: "card" } }', "GET"),
+    "a-name": ('{ url: "/a", filename: given }', "GET"),
+    "a-spread-that-holds-one": ('{ url: "/a", ...{ request: POSTED } }', "UNKNOWN"),
+    "a-spread-on-a-condition": ('{ url: "/a", ...(given && { request: { method: "POST" } }) }', "UNKNOWN"),
+    "a-spread-without-one": ('{ url: "/a", ...{ request: { cache: "no-store" } } }', "GET"),
+    "a-spread-inside-a-field": ('{ url: "/a", toast: { ...given, title: "x" } }', "GET"),
+    "a-field-named-method": ('{ url: "/a", payment: { method: "card" } }', "GET"),
+    "an-unread-method-elsewhere": ('{ url: "/a", http: { method: given } }', "UNKNOWN"),
+}
+
+
+@pytest.mark.parametrize("method_property", [None, "method"], ids=["no-method-property", "method-property"])
+@pytest.mark.parametrize(("options", "method"), _NESTED_METHOD_OPTIONS.values(), ids=_NESTED_METHOD_OPTIONS)
+def test_a_method_inside_another_option_is_not_the_default(
+    scan_tree: Callable[..., Scan], options: str, method: str, method_property: str | None
+) -> None:
+    client = "export const download = (o: any) => fetch(o.url, o.request);\n"
+    use = (
+        'import { download } from "./api";\nconst POSTED = { method: "POST" };\n'
+        f"export const run = (given: any) => download({options});\n"
+    )
+    spec = ClientSpec(
+        kind="options",
+        module="frontend/lib/api.ts",
+        export="download",
+        options_arg=0,
+        url_property="url",
+        method_property=method_property,
+    )
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": client, "lib/use.ts": use}
+    assert [c["method"] for c in scan_tree(tree, replace(FRONTEND, clients=(spec,))).calls] == [method]
+
+
 @pytest.mark.scaling
 def test_the_work_per_call_does_not_grow_with_the_routes() -> None:
     """A call is tried against the routes that could open as it does, not against all of them."""

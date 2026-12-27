@@ -595,6 +595,19 @@ def test_pushed_compares_with_the_remote_s_default_branch(
     assert _calls(repo, capsys, "--pushed") == (1, [("lost", "GET", "/api/items/{id}")])
 
 
+def test_pushed_says_that_git_could_not_compare_with_the_remote_branches(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    (repo / ".git" / "refs" / "remotes" / "origin" / "lost").write_text(f"{'1' * 40}\n", encoding="utf-8")
+    assert cli.main(["route-check", "--repo-root", str(repo), "--pushed"]) == 0
+    said = "git rev-list failed, so what the remote branches hold of HEAD is unknown"
+    assert f"route-check: not checked: {said}" in capsys.readouterr().err
+
+
 def test_pushed_reads_the_commit_being_pushed_not_the_work_tree(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
