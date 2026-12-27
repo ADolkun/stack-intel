@@ -297,7 +297,8 @@ def _same_link(kept: str | None, now: str) -> bool:
     if kept is None or not kept.startswith("/"):
         return False
     digest, _, way = kept[1:].partition("/")
-    return now.startswith(f"/{digest}/") and way != ".." and not way.startswith("../")
+    # The other way ends as this one does, unless the link leads to another version installed beside it.
+    return now.startswith(f"/{digest}/") and now.endswith(f"/{way}") and way != ".." and not way.startswith("../")
 
 
 def _folded(path: str) -> str:

@@ -1563,6 +1563,25 @@ def test_a_moved_submodule_gives_the_base_what_it_holds_by_way_of(
 
 
 @pytest.mark.os_dependent
+def test_the_base_takes_no_scan_of_the_version_a_package_no_longer_links_to(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _with_tsconfig(repo, False, "@acme/shared/react.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    _commit(repo, "a shared config")
+    for version, base in (("one", SUFFIXES), ("two", "{}\n")):
+        _put(repo, f"node_modules/.store/{version}/react.json", '{"extends": "./base.json"}\n')
+        _put(repo, f"node_modules/.store/{version}/base.json", base)
+    link_package(repo, "node_modules/.store/one")
+    _put(project, API_FILE, API + 'export const extra = () => fetch("/api/never2");\n')
+    assert _check(project, capsys)[0] == 1
+    link_package(repo, "node_modules/.store/two")
+    _edit(project, "frontend/src/client.ts", "/api/items", "/api/gone")
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
 def test_a_config_of_a_moved_submodule_reaches_the_packages_installed_in_it(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
