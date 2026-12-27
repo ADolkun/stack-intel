@@ -235,7 +235,7 @@ The check runs in a process of its own, which no client can end: not `/exit`, a 
 
 What a check found or left uncompared and nobody was told is told by the next edit of the agent's own (not a subagent's) or the next session that starts (`startup` or `clear`, and Copilot CLI's `new`) in the same checkout:
 
-- a finding of this session's last check, as found when that turn ended, unless the files it was found in have changed since, which the Stop of the turn under way compares again;
+- a finding of this session's last check, as found when that turn ended, and, where the files it was found in have changed since, as one that may be fixed by now, with the command that says;
 - a finding an earlier session left, as one that may be fixed by now, with the command that says;
 - one line naming the files a check did not compare, and why: at an edit at most once a session, for this session; for an earlier one with the commands that compare them, once to each session that asks;
 - once, that what a session changed before its start was recorded was not compared.

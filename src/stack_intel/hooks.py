@@ -346,7 +346,7 @@ def _wake(payload: Mapping[str, Any], at: Mapping[str, str], *, ended: bool) -> 
     if start is None or path.stem != f"{session.folder.name}-{start.commit[:12]}" or _moved(session.repo, start):
         return False
     with view(session):
-        digest = _changes_digest(session.root, start, *session_changes(session, opened[1], start))
+        digest = _state_of(session, opened[1], start)[2]
 
     def wake(out: dict[str, Any]) -> None:
         # Claude Code takes a run that printed nothing and names a missing file on standard error for a
@@ -1081,12 +1081,12 @@ def _made_since(repo: Repo, start: Start) -> dict[str, str] | None:
     return made
 
 
-def session_changes(session: Session, config: Config, start: Start) -> tuple[list[FileChange], frozenset[str]]:
+def session_changes(session: Session, config: Config, start: Start) -> tuple[list[FileChange], set[str]]:
     """What the session changed since ``start`` (committed, staged, unstaged and untracked), less every
     change that touches a file the start left out or one past the snapshot's limits now. Only docs, code
-    and definition files are staged; the others are compared by name. With them the paths of which no
-    comparison reads the text either. Runs inside ``view``. Raises when git cannot say, so that the check
-    is said unfinished rather than pass for a clean one.
+    and definition files are staged; the others are compared by name, and come with the changes. Runs inside
+    ``view``. Raises when git cannot say, so that the check is said unfinished rather than pass for a clean
+    one.
     """
     from stack_intel import git_history
 
@@ -1102,8 +1102,14 @@ def session_changes(session: Session, config: Config, start: Start) -> tuple[lis
     if found is None:
         raise RuntimeError(unsaid)
     out = start.out | past
-    changes = [change for change in found if not out.intersection(change.paths)]
-    return changes, _unread(config, changes, other)
+    return [change for change in found if not out.intersection(change.paths)], other
+
+
+def _state_of(session: Session, config: Config, start: Start) -> tuple[list[FileChange], frozenset[str], str]:
+    """``session_changes``, the paths of them no comparison reads, and which state of the changes that is."""
+    changes, other = session_changes(session, config, start)
+    unread = _unread(config, changes, other)
+    return changes, unread, _changes_digest(session.root, start, changes, unread)
 
 
 def _unread(config: Config, changes: Sequence[FileChange], other: set[str]) -> frozenset[str]:
@@ -1111,6 +1117,7 @@ def _unread(config: Config, changes: Sequence[FileChange], other: set[str]) -> f
     something writes all the time would otherwise never leave the changes at rest.
     """
     from stack_intel import route_judgement
+    from stack_intel.code_words import is_code_file
     from stack_intel.doc_impact import Relevance
 
     relevance = Relevance(config)
@@ -1121,8 +1128,8 @@ def _unread(config: Config, changes: Sequence[FileChange], other: set[str]) -> f
         for path in change.paths
         if path in other
         and not relevance.relevant(change)
-        # Settings both comparisons are made by.
-        and not path.endswith(".toml")
+        # A name a doc writes is looked for in every such file.
+        and not is_code_file(path)
         and not (compares and route_judgement.compared_from(config, path))
     )
 
@@ -1280,34 +1287,32 @@ def _say_record(
         )
         return _Told(text, findings=[], whole=True, events=[])
     found = sorted(record.found, key=lambda part: part.part != "docs")
-    changed: list[str] = []
-    if current:
-        # What changed since may have fixed it: the Stop of the turn under way compares again.
-        changed = [part.part for part in found if any(_stamp(root, path) != was for path, was in part.files.items())]
     blocks: list[str] = []
     events: list[list[Any]] = []
-    told = [part for part in found if part.part not in changed]
-    for part in told:
+    for part in found:
         lines = str(part.text).partition("\n")[2]
+        unsure = (
+            f'Some may be fixed by now: "{header["commands"][part.part]}" says which stand. Fix each of those, '
+            "or tell the user why it stays:"
+        )
         if current:
+            changed = any(_stamp(root, path) != was for path, was in part.files.items())
             head = (
                 f"stack-intel: found when that turn ended, at {_moment(at, today=True)}, {_WERE[part.part]}. "
-                "Fix each, or tell the user why it stays:"
+                f"{unsure if changed else 'Fix each, or tell the user why it stays:'}"
             )
         else:
-            head = (
-                f"stack-intel: an earlier session here left {_LEFT[part.part]}, as of {_moment(at, today=False)}. "
-                f'Some may be fixed by now: "{header["commands"][part.part]}" says which stand. Fix each of those, '
-                "or tell the user why it stays:"
-            )
+            left = f"{_LEFT[part.part]}, as of {_moment(at, today=False)}"
+            head = f"stack-intel: an earlier session here left {left}. {unsure}"
         blocks.append(f"{head}\n{lines}")
         events += part.events
     reasons = record.reasons
     names = {*record.unanswered, *(part.part for part in reasons)}
     uncompared = [name for name in ("docs", "calls") if name in names]
-    whole, said = not changed, False
-    if uncompared and header["changed"] != [] and not heard:
-        if current and not due:
+    whole, said = True, False
+    if uncompared and header["changed"] != []:
+        # Kept for whoever has not heard it.
+        if heard or (current and not due):
             whole = False
         else:
             said = True
@@ -1318,7 +1323,7 @@ def _say_record(
                 events.append(["unfinished_told", True])
     if not blocks:
         return None
-    return _Told("\n\n".join(blocks), [part.part for part in told], whole, events, said)
+    return _Told("\n\n".join(blocks), [part.part for part in found], whole, events, said)
 
 
 def _uncompared(
@@ -1524,8 +1529,7 @@ def _check_stop(config: Config, session: Session, reached: Callable[[Path, str],
     check, told = None, dict[str, set[str]]()
     with view(session):
         try:
-            changes, unread = session_changes(session, config, start)
-            digest = _changes_digest(session.root, start, changes, unread)
+            changes, unread, digest = _state_of(session, config, start)
         except Exception:
             _leave_uncompared(config, session, start)
             raise
@@ -1663,8 +1667,7 @@ class _Comparison:
         if not untold or check.superseded():
             return
         with view(self.session):
-            changes, unread = session_changes(self.session, self.config, self.start)
-            digest = _changes_digest(self.session.root, self.start, changes, unread)
+            changes, unread, digest = _state_of(self.session, self.config, self.start)
             # Moved off its start, the session has nothing to compare with.
             if digest == self.digest or _moved(self.session.repo, self.start):
                 return

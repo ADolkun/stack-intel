@@ -22,7 +22,7 @@ from test_hooks import (
     stop,
 )
 
-from stack_intel import hooks, stop_record
+from stack_intel import hook_calls, hooks, stop_record
 
 pytestmark = pytest.mark.os_dependent
 
@@ -308,17 +308,20 @@ def test_an_edit_with_nothing_left_still_reports_its_own_break(repo: Path) -> No
 
 
 @pytest.mark.parametrize("event", ["session-start", "post-edit"])
-def test_a_finding_in_files_changed_since_is_left_to_the_sessions_own_stop(
+def test_a_sessions_own_finding_in_files_changed_since_is_said_once_as_it_may_be_fixed(
     repo: Path, monkeypatch: pytest.MonkeyPatch, event: str
 ) -> None:
     _left(repo, "finding", monkeypatch)
     _change_a_file(repo)
 
-    assert _told(repo, event, session="s1") is None
+    text = _told(repo, event, session="s1")
 
-    out = stop(repo)
-    assert out is not None
-    assert "render_page" in out["reason"]
+    assert text is not None
+    assert "found when that turn ended" in text
+    assert MAY_BE_FIXED in text
+    assert "docs/api.md:4" in text
+    assert _told(repo, event, session="s1") is None
+    assert stop(repo) is None
 
 
 @pytest.mark.parametrize("what", ["finding", "unanswered", "reason"])
@@ -376,3 +379,27 @@ def test_a_stop_that_looks_while_a_hook_tells_the_finding_says_nothing(
     looking.join()
 
     assert said == []
+
+
+def test_telling_a_finding_keeps_what_was_not_compared_for_who_has_not_heard_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _begin(repo, "new")
+    _left(repo, "unanswered", monkeypatch)
+    assert _told(repo, "post-edit") is not None
+    _put(repo, "docs/other.md", "# Other\n\nA later turn.\n")
+    # This time a part finds something before the other fails, and the Stop cannot say it.
+    monkeypatch.setattr(hook_calls, "reads_frontend", lambda *_: False)
+    monkeypatch.setattr(hooks._Comparison, "compares_calls", property(lambda _: True))
+    monkeypatch.setattr(hooks._Comparison, "_calls", lambda *_: ("head\nLOST CALL", [], None, [], {"k"}))
+    monkeypatch.setattr(hooks, "_analyze", _raises)
+    with pytest.raises(BrokenPipeError):
+        hooks.respond("stop", {**_payload(repo, "Stop"), "session_id": "s1"}, emit=_broken_pipe)
+
+    text = _told(repo, "post-edit")
+
+    assert text is not None
+    assert "LOST CALL" in text
+    third = _told(repo, session="third")
+    assert third is not None
+    assert "was not compared" in third
