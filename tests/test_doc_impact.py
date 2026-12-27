@@ -3906,31 +3906,30 @@ def _split_import(repo: Path) -> None:
     _put(repo, "notes/b.md", "Another file.\nSee [x](gone.md) here.\n")
 
 
-def _moved_link_target(repo: Path) -> None:
+@pytest.mark.parametrize("change", [_moved_import, _split_import], ids=["renamed", "split"])
+def test_a_failure_older_than_the_move_of_an_imported_file_is_not_new(
+    repo: Path, run: Run, change: Callable[[Path], None]
+) -> None:
+    _put(repo, "notes/a.md", _STALE)
+    _put(repo, "CLAUDE.md", "@notes/a.md\n")
+    _commit(repo)
+    change(repo)
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert not any(": broken: " in line for line in lines), lines
+
+
+@pytest.mark.os_dependent
+def test_a_failure_older_than_the_move_of_a_link_target_is_not_new(repo: Path, run: Run) -> None:
+    _put(repo, "notes/a.md", _STALE)
+    (repo / "docs/link.md").symlink_to("../notes/a.md")
+    _commit(repo)
     _git(repo, "mv", "notes/a.md", "notes/b.md")
     (repo / "docs/link.md").unlink()
     (repo / "docs/link.md").symlink_to("../notes/b.md")
     _put(repo, "notes/b.md", _STALE.replace("here.", "right here."))
-
-
-@pytest.mark.parametrize(
-    ("linked", "change"),
-    [
-        pytest.param(False, _moved_import, id="an imported file renamed"),
-        pytest.param(False, _split_import, id="an imported file split"),
-        pytest.param(True, _moved_link_target, id="a link target renamed", marks=pytest.mark.os_dependent),
-    ],
-)
-def test_a_failure_older_than_the_move_of_a_read_file_is_not_new(
-    repo: Path, run: Run, *, linked: bool, change: Callable[[Path], None]
-) -> None:
-    _put(repo, "notes/a.md", _STALE)
-    if linked:
-        (repo / "docs/link.md").symlink_to("../notes/a.md")
-    else:
-        _put(repo, "CLAUDE.md", "@notes/a.md\n")
-    _commit(repo)
-    change(repo)
     _git(repo, "add", "-A")
 
     lines = _lines(run()[1])
