@@ -401,7 +401,7 @@ A row is the result of one reader on one file's bytes, except the rows of words 
 - the reader's name, with everything else its result depends on: the Markdown parser's version for doc facts; for TypeScript facts the runtime's kind and version, the TypeScript version, the stamps of the compiler file and of the runtime binary (so a patched or reinstalled one of the same version starts from nothing), a digest of the helper scripts, the snippet and signature lengths, the configured tags, and the part of the file's name the helper reads: its extension, or everything from `.d.` on for a declaration file (`a.d.ts` is read as declarations, where a function without a body is a definition, so `mod.ts` and `mod.d.ts` never share a row). Python and other files have separate word readers, so the same bytes under `.py` and under `.ts` are two rows;
 - a digest of every module of the installed stack-intel package and of its version, so any release or local edit starts from nothing;
 - the full Python version, because the parser differs between versions;
-- the SHA-256 of the file's bytes; for the command reader's row, of the text it reads (the bytes as UTF-8, every line ending made `\n`), on which alone its result depends.
+- the SHA-256 of the file's bytes; for the command reader's row, of the text it reads (the bytes as UTF-8, every line ending made `\n`), on which alone its result depends. A doc's commands also go by its folder and by whether plain words may be a command, as `doc-impact` reads them, and the row holds what each tracked program the doc runs may write: it is taken only when every program still answers the same.
 
 No absolute path is in the key or in the value: the same bytes at two paths, in two worktrees or after a `git mv` are one row, and the reader attaches its own path.
 
@@ -411,6 +411,7 @@ No absolute path is in the key or in the value: the same bytes at two paths, in 
 | Those words again by group of files, for files that are not Python, Rust or Go, with the group's file stamps: a docs check of a large repository then reads none of the files of a group whose stamps are as they were. A group has one row in each checkout, keyed by a digest of the checkout's path and the group's number, so a change replaces the row | the same |
 | Python definitions and imports of each file | `ast` |
 | Each doc's Markdown facts | markdown-it-py |
+| Each doc's commands, and the words, names and directories of its command spans and fence lines | the docs check |
 | JSX elements and declarations of each frontend file | the TypeScript helper's `facts` mode, only with the pinned TypeScript of the cache install |
 | What the backend build's import walk and prefilter read of each backend module | `ast` |
 | The router facts of each backend module the build replays | the backend build |
