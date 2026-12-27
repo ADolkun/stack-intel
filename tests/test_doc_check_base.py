@@ -270,6 +270,13 @@ def test_an_old_fault_does_not_hide_a_new_one_under_the_same_label(
 STRICT = CONFIG + "\n[agents]\nstrict = true\n"
 
 
+STRICT = f"{CONFIG}\n[agents]\nstrict = true\n"
+
+
+def _skill(description: str) -> str:
+    return f"---\nname: lamps\ndescription: {description}\n---\n"
+
+
 @pytest.mark.parametrize(
     ("before", "change"),
     [
@@ -281,8 +288,12 @@ STRICT = CONFIG + "\n[agents]\nstrict = true\n"
             {"docs/lamps.md": _page(NOT_CLOSED, "<!-- stack-intel:begin env -->")},
             {"docs/lamps.md": _page("A line above them.", NOT_CLOSED, "<!-- stack-intel:begin env -->")},
         ),
+        (
+            {".stack-intel/config.toml": STRICT, ".agents/skills/lamps/SKILL.md": _skill("a" * 1100)},
+            {".agents/skills/lamps/SKILL.md": _skill("a" * 1200)},
+        ),
     ],
-    ids=["a repeated key", "nested regions"],
+    ids=["a repeated key", "nested regions", "a description length"],
 )
 def test_a_fault_whose_message_names_a_line_stays_old_when_it_moves(
     repo: Path, capsys: pytest.CaptureFixture[str], before: dict[str, str], change: dict[str, str]
@@ -298,10 +309,11 @@ def _entry(text: str) -> str:
     return f'\n[[docs.ignore]]\nfile = "docs/lamps.md"\nkind = "path"\ntext = "{text}"\nreason = "none"\n'
 
 
+@pytest.mark.parametrize("mark", ["", "\ufeff"], ids=["plain", "with a byte-order mark"])
 def test_an_unused_ignore_entry_is_old_however_the_config_writes_it(
-    repo: Path, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str], mark: str
 ) -> None:
-    _commit(repo, {".stack-intel/config.toml": CONFIG + _entry("src\\\\gone.py") + _entry("src\\u002Flamp.py")})
+    _commit(repo, {".stack-intel/config.toml": mark + CONFIG + _entry("src\\\\gone.py") + _entry("src\\u002Flamp.py")})
     _commit(repo)
     code, document = _document(repo, capsys, "--base", "HEAD~1")
     assert (code, document["findings"], document["older_count"]) == (0, [], 2)

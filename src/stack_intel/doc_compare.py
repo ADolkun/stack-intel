@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 _BLIND = frozenset({"history_unavailable", "analysis_unavailable"})
 # An agent file's or a region's text is a label many faults share, and a command's leaves out where it runs.
 _TOLD_BY_MESSAGE = frozenset({"agent", "region", "command"})
-_PLACE = re.compile(r"\b(line|column) \d+")
+_PLACE = re.compile(r"\b(line|column) \d+|\d+(?= characters)")
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,7 @@ def _key(found: Finding) -> tuple[str, ...]:
     # of an ignore finding says which entry it is on both sides.
     if found.kind == "ignore":
         return found.message, found.kind, found.text
-    # A line a message names moves with the fault.
+    # A line or a length a message names changes while the fault stays.
     said = _PLACE.sub(r"\1", found.message) if found.kind in _TOLD_BY_MESSAGE else ""
     return found.file, found.kind, found.text, said
 
@@ -145,7 +145,7 @@ def _own_ignores(root: Path, repo_root: Path, config: Path) -> frozenset[str]:
     if top is None or not config.is_relative_to(Path(top.removesuffix("\n")).resolve()):
         return frozenset()
     try:
-        text = (root / os.path.relpath(config, repo_root.resolve())).read_text(encoding="utf-8", errors="replace")
+        text = (root / os.path.relpath(config, repo_root.resolve())).read_text(encoding="utf-8-sig", errors="replace")
         docs = parse_config(text).docs
     except OSError, ConfigError:
         return frozenset()
