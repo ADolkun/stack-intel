@@ -1928,6 +1928,11 @@ def test_a_script_in_an_ignored_folder_asks_to_stop_ignoring_the_folder(
     assert "git ignores .stack-intel/, so a teammate's clone has neither the config nor the server's script" in out
     assert "git add -f" not in out
 
+    (repo / ".stack-intel" / "agent-card.md").touch()
+    subprocess.run(["git", "add", "-f", ".stack-intel/agent-card.md"], cwd=repo, check=True)
+    assert init(repo) == 0
+    assert "git add -f" not in capsys.readouterr().out
+
 
 @pytest.mark.parametrize("held", ["ignored", "not-text"])
 def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(

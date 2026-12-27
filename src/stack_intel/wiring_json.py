@@ -696,7 +696,8 @@ def _unignored_script(setup: Setup) -> list[Change]:
     if not setup.files.ignored([MCP_SCRIPT_REL]):
         return []
     directory, name = posixpath.split(MCP_SCRIPT_REL)
-    if setup.files.ignored([f"{directory}/"]):
+    # Git stops calling a folder ignored once a file in it is tracked, so the config is asked about too.
+    if setup.files.ignored([f"{directory}/", f"{directory}/config.toml"]):
         setup.notes.append(
             Item(
                 f"git ignores {directory}/, so a teammate's clone has neither the config nor the server's script: "
