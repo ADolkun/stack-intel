@@ -43,8 +43,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --project \"$CLAUDE_PROJECT_DIR\" --quiet stack-intel hook stop; exit 0",
-            "timeout": 10
+            "command": "uv run --project \"$CLAUDE_PROJECT_DIR\" --quiet stack-intel hook stop --rewake; [ $? -eq 42 ] && exit 2; exit 0",
+            "asyncRewake": true,
+            "timeout": 130
           }
         ]
       }

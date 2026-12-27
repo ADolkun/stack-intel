@@ -104,6 +104,8 @@ def test_the_lines_per_site_kind() -> None:
     edit = f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick} || exit 0; {NOTE}; "$@"'
     assert L.hook("hook post-edit") == f"{edit} hook post-edit; exit 0"
     assert L.hook("hook stop") == f"{edit} hook stop {failed}; exit 0"
+    woken = "_si_rc=$?; [ $_si_rc -eq 42 ] && exit 2; [ $_si_rc -eq 0 ]"
+    assert L.hook("hook stop", rewake=True) == f"{edit} hook stop --rewake; {woken} {failed}; exit 0"
     payload = "printf '%s\\n' \"$_si_in\""
     said = (
         '[ -z "$_si_v" ] || echo "stack-intel $_si_v could not run; the start of this session, where not yet '

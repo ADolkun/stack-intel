@@ -77,7 +77,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "capture": ("capture", "record what installed code contributes to the app, for the analysis to apply"),
     "hook session-start": ("hooks", "Claude Code SessionStart: record the session baseline"),
     "hook post-edit": ("hooks", "Claude Code PostToolUse: the doc references an edit broke"),
-    "hook stop": ("hooks", "Claude Code Stop: the doc references the session broke"),
+    "hook stop": ("hooks", "Claude Code Stop: the doc references and frontend calls the session broke"),
     "hook route-context": ("hooks", "Claude Code PreToolUse (experimental): the route a search names"),
 }
 

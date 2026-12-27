@@ -116,8 +116,12 @@ class Uv:
     def hook(self, event: str, session: str, file: str | None = None) -> subprocess.CompletedProcess[str]:
         line = next(hook for hook in wiring_json.HOOKS if hook.event == event).command(self.at)
         payload: dict[str, object] = {"session_id": session, "cwd": str(self.repo), "hook_event_name": event}
+        # As Claude Code sends it, which is what lets a Stop run in the background.
+        payload["permission_mode"] = "default"
         if file is not None:
             payload |= {"tool_name": "Edit", "tool_input": {"file_path": str(self.repo / file)}}
+        if event == "SessionStart":
+            payload["source"] = "startup"
         if event == "Stop":
             payload["stop_hook_active"] = False
         return self.sh(line, payload)
@@ -126,8 +130,10 @@ class Uv:
         """Whether the session's start is recorded, which every later hook of the session compares with."""
         return any((Path(self.env["STACK_INTEL_CACHE_DIR"]) / "hooks" / session).glob("start-*.json"))
 
-    def ran(self, event: str, session: str, file: str | None = None) -> subprocess.CompletedProcess[str]:
-        """The hook line's result, after asserting that it exited 0 and, for SessionStart, recorded the start.
+    def ran(
+        self, event: str, session: str, file: str | None = None, *, code: int = 0
+    ) -> subprocess.CompletedProcess[str]:
+        """The hook line's result, after asserting that it exited ``code`` and, for SessionStart, recorded the start.
         A hook that reaches its own limit gives up silently, so a failure says how long the line took against
         that limit, whether the start is recorded and what the hook wrote to standard error.
         """
@@ -139,7 +145,7 @@ class Uv:
         out = self.hook(event, session, file)
         took = time.monotonic() - began
         after = self.started(session)
-        assert out.returncode == 0, (
+        assert out.returncode == code, (
             f"the {event} line exited {out.returncode} after {took:.2f} s (the hook gives up at {limit} s); "
             f"start recorded before it: {before}, after it: {after}; stdout: {out.stdout!r}; "
             f"stderr: {out.stderr[-2000:]}"
@@ -245,8 +251,9 @@ def test_the_warm_lines_run_the_hooks(warmed: Warmed) -> None:
     with _broken_guide(uv, "warm-2"):
         edit = uv.ran("PostToolUse", "warm-2", DOC)
         assert "missing.md" in json.loads(edit.stdout)["hookSpecificOutput"]["additionalContext"]
-        stop = uv.ran("Stop", "warm-2")
-        assert json.loads(stop.stdout)["decision"] == "block"
+        # The line runs in the background: it wakes the agent for what it found.
+        stop = uv.ran("Stop", "warm-2", code=2)
+        assert "missing.md" in stop.stderr
 
 
 @needs_wheel
