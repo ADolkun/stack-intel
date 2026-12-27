@@ -76,6 +76,7 @@ from stack_intel.doc_commands import (
     written_words,
 )
 from stack_intel.doc_context import (
+    creation_cue,
     denial_cue,
     other_repository,
     relatively_imported,
@@ -1293,6 +1294,14 @@ class PathResolver:
             draft.pending = ()
             draft.set("not_checked", _DENIED, checked=False)
         if (
+            draft.status in BROKEN_STATUSES
+            and span is not None
+            and creation_cue(span.sentence, span.text)
+            and self._marker_file(draft, name)
+        ):
+            draft.pending = ()
+            draft.set("not_checked", "its sentence has the reader create it", checked=False)
+        if (
             form == "span"
             and draft.status in BROKEN_STATUSES
             and span is not None
@@ -1577,6 +1586,13 @@ class PathResolver:
             for path in (*also, *self._written(draft, draft.text), *draft.tried)
             for variant in path_variants(path, self.ctx.extensions)
         )
+
+    def _marker_file(self, draft: Draft, token: str) -> bool:
+        """A file without an extension that history never had here: one a reader makes, not source."""
+        base = posixpath.basename(token)
+        if not base or posixpath.splitext(base)[1] or self.history() is None:
+            return False
+        return not self._removed_here(draft, token)
 
     def _removed_here(self, draft: Draft, token: str) -> bool:
         """History deleted the path as written, at a place it was looked for, or, for a path found

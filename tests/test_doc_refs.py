@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from doc_config import FAKE_ROOT, LAYOUT, config_text, doc_config
 from fake_repo_files import FakeRepoFiles
-from fixture_repo import hermetic_git
+from fixture_repo import git_init, hermetic_git
 
 from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, doc_sites, fact_store, problems
 from stack_intel.code_paths import FileStamp
@@ -5836,6 +5836,58 @@ def test_a_wrong_path_is_no_pattern_for_a_real_folder_or_a_test_id(tmp_path: Pat
 )
 def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, path: str) -> None:
     report = build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n", "docs/prd/b.md": "#\n"})
+    assert one(report, "path").status == "missing"
+
+
+# A folder history never had makes a path under it `unresolved`, so the paths' folders are committed.
+_FOLDERS = {"docs/run/keep": "", "app/routers/keep": ""}
+
+
+def _with_history(root: Path) -> None:
+    git_init(root)
+    for rel in _FOLDERS:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("", encoding="utf-8")
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(root), *who, "commit", "-q", "-m", "x"], check=True)
+
+
+@pytest.mark.parametrize(
+    ("markdown", "status"),
+    [
+        ("Create `docs/run/PAUSE` to pause the watcher.", "not_checked"),
+        ("- Touch `docs/run/PAUSE` to stop it.", "not_checked"),
+        ("Create `docs/run/PAUSE` with this content.", "missing"),
+        ("The scripts that create `docs/run/PAUSE` to log are listed.", "missing"),
+        ("Create `docs/run/PAUSE` to pause it, then read `docs/run/PAUSE`.", "missing"),
+        ("To mute the alerts, touch `docs/run/PAUSE`.", "not_checked"),
+        ("To see the rules, create `docs/run/PAUSE` with this content.", "missing"),
+        ("To be listed, the scripts create `docs/run/PAUSE`.", "missing"),
+    ],
+)
+def test_a_file_the_reader_is_told_to_create_need_not_be_there(tmp_path: Path, markdown: str, status: str) -> None:
+    _with_history(tmp_path / "repo")
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n", **_FOLDERS})
+    assert {r.status for r in report.references() if r.text == "docs/run/PAUSE"} == {status}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "Touch `app/routers/users.py` to trigger a reload.",
+        "Create `app/routers/orders.py` to serve orders.",
+        "To add a router, create `app/routers/billing.py`.",
+    ],
+)
+def test_a_source_file_the_reader_is_told_to_create_is_still_missing(tmp_path: Path, markdown: str) -> None:
+    _with_history(tmp_path / "repo")
+    report = build(tmp_path, {"docs/a.md": f"{markdown}\n", **_FOLDERS})
+    assert one(report, "path").status == "missing"
+
+
+def test_a_file_to_create_is_missing_where_history_cannot_be_read(tmp_path: Path) -> None:
+    report = build(tmp_path, {"docs/a.md": "Create `docs/run/PAUSE` to pause the watcher.\n"})
     assert one(report, "path").status == "missing"
 
 
