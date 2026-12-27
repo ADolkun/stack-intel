@@ -65,12 +65,11 @@ timings:
   renames                  0.051 s  6
   removed definitions      0.084 s  4
   close names              0.000 s  3
-  history words            0.008 s  2
   agent report             0.000 s
   total                    0.751 s
 ```
 
-`backend model` (with `[backend]`), `typescript toolchain` (finding the JavaScript runtime and TypeScript, which installs TypeScript on first use, with `[frontend]`) and `frontend scan` (the TypeScript definitions, with `[frontend]`) are listed when the check runs them; a phase the check did not run is not listed. A phase that runs more than once, per doc or per name, is one line whose seconds and count are the sums of every run. A phase inside another is listed on its own line and counted in the outer one too: `renames` (with the number of distinct stale paths looked up, the steps of a rename chain included), `removed definitions` (with the number of names whose removing commit is searched), `close names` (with the number of missing-name mentions searched for a close name) and `history words` (with the number of words asked of git history for the [order of the findings](docs-check.md)) are part of `fixes`, `words` of the phase that first reads the code's identifiers, and `frontend scan` runs beside `symbol index`, which waits for it. So the lines do not add up to the total.
+`backend model` (with `[backend]`), `typescript toolchain` (finding the JavaScript runtime and TypeScript, which installs TypeScript on first use, with `[frontend]`) and `frontend scan` (the TypeScript definitions, with `[frontend]`) are listed when the check runs them; a phase the check did not run is not listed. A phase that runs more than once, per doc or per name, is one line whose seconds and count are the sums of every run. A phase inside another is listed on its own line and counted in the outer one too: `renames` (with the number of distinct stale paths looked up, the steps of a rename chain included), `removed definitions` (with the number of names whose removing commit is searched) and `close names` (with the number of missing-name mentions searched for a close name) are part of `fixes`, `words` of the phase that first reads the code's identifiers, and `frontend scan` runs beside `symbol index`, which waits for it. So the lines do not add up to the total.
 
 | Code | Meaning |
 | --- | --- |

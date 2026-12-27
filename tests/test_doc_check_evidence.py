@@ -6,14 +6,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import cli, doc_refs, git_history, ts_bridge
+from stack_intel import cli, git_history, ts_bridge
 
 pytestmark = pytest.mark.os_dependent
 
@@ -38,28 +37,6 @@ def list_orders():
 def open_refunds():
     return []
 """
-ROUTER = """from fastapi import APIRouter
-
-router = APIRouter(prefix="/{}")
-
-
-@router.get("/rows")
-def rows():
-    return []
-"""
-WITH_ROUTERS = (
-    MAIN
-    + """
-from cold import router as cold_router
-from shipments import router as shipments_router
-
-app.include_router(cold_router)
-app.include_router(shipments_router)
-"""
-)
-CART = "export class Cart {\n  total() {\n    return 0\n  }\n}\n"
-CART_WITH_METHOD = CART.replace("  total()", "  loadRows() {\n    return []\n  }\n\n  total()")
-STORE = "package store\n\ntype Store struct{}\n\nfunc (s *Store) LoadLedger() {}\n"
 MONEY = """class InvoiceLine:
     pass
 
@@ -94,22 +71,14 @@ def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def repo(tmp_path: Path) -> Path:
     root = git_init(tmp_path / "repo")
     _put(root, ".stack-intel/config.toml", CONFIG)
-    _put(root, "backend/main.py", WITH_ROUTERS)
-    _put(root, "backend/shipments.py", ROUTER.format("shipments"))
-    _put(root, "backend/cold.py", ROUTER.format("cold-chain"))
-    _put(root, "app/cart.ts", CART_WITH_METHOD)
-    _put(root, "app/store.go", STORE)
-    removed = "# reconcile_ledger runs nightly\ndef apply_discount():\n    return 1\n\n\ndef fold_ledger_rows():\n    return 2\n"
-    _put(root, "app/money.py", MONEY + "\n\n" + removed)
+    _put(root, "backend/main.py", MAIN)
+    _put(root, "app/money.py", MONEY + "\n\ndef apply_discount():\n    return 1\n")
     _put(root, "app/retired_rules.py", "LIMIT = 1\n")
     _put(root, "src/pkg/helpers.py", "STEP = 2\n")
     _put(root, "src/pkg/limits.py", "CAP = 3\n")
     _put(root, "Makefile", "lint:\n\ttrue\n")
     _commit(root)
-    _git(root, "rm", "-q", "app/retired_rules.py", "src/pkg/helpers.py", "app/store.go")
-    _git(root, "rm", "-q", "backend/shipments.py", "backend/cold.py")
-    _put(root, "backend/main.py", MAIN)
-    _put(root, "app/cart.ts", CART)
+    _git(root, "rm", "-q", "app/retired_rules.py", "src/pkg/helpers.py")
     _put(root, "app/money.py", MONEY)
     _commit(root)
     return root
@@ -160,15 +129,7 @@ EVIDENCE = {
     "a member of a class here": ("`Order.settle_partner()`", True),
     "a type of a module here": ("`app.money.CurrencyTable`", True),
     "a class defined under another module": ("`billing.ledger.InvoiceLine`", True),
-    "a removed TypeScript class method": ("`loadRows()`", True),
-    "a removed Go method with a receiver": ("`LoadLedger()`", True),
-    "a name only a removed comment held": ("`reconcile_ledger()`", True),
-    "a name history held only inside a longer one": ("`ledger_rows()`", False),
     "a route under a root nothing serves": ("`GET /partners/rows`", False),
-    "a route of a removed router": ("`GET /shipments/rows`", True),
-    "a route of a removed router, hyphenated": ("`GET /cold-chain/rows`", True),
-    "a hyphenated root nothing held": ("`GET /warm-chain/rows`", False),
-    "a route with a wildcard": ("`GET /partn*`", True),
     "a route under a served root": ("`GET /orders/partners/rows`", True),
     "a route under an unmounted router's root": ("`GET /refunds/partners`", True),
     "the tail of a route": ("`GET .../partners/rows`", True),
@@ -227,71 +188,16 @@ def test_deleted_paths_git_did_not_list_leave_a_path_in_its_place(
     assert [f["evidence"] for f in _findings(repo, capsys)] == [True]
 
 
-def _no_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    real = git_history.HistoryReader
-    monkeypatch.setattr(doc_refs, "HistoryReader", lambda root, **_kw: real(root, budget=git_history.Budget(0)))
-
-
-def _git_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    real = subprocess.Popen
-
-    def popen(argv: list[str], **kw: Any) -> subprocess.Popen[Any]:
-        if "--no-merges" in argv and "-p" in argv:
-            argv = [sys.executable, "-c", "raise SystemExit(128)"]
-        return real(argv, **kw)
-
-    monkeypatch.setattr(git_history.subprocess, "Popen", popen)
-
-
-@pytest.mark.parametrize("cut", [_no_time, _git_fails])
-def test_a_history_search_that_did_not_end_leaves_a_finding_in_its_place(
-    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, cut: Any
-) -> None:
-    _write_doc(repo, *NOTHING_NAMES[1:])
-    cut(monkeypatch)
-    assert [f["evidence"] for f in _findings(repo, capsys)] == [True, True]
-
-
-@pytest.mark.parametrize(
-    ("mentions", "asked"),
-    [(NOTHING_NAMES, "2"), (("`app/partner_sync.py`", "`apply_discount()`", "`Order.settle_partner()`"), None)],
-    ids=["two words to ask about", "none"],
-)
-def test_history_is_read_for_words_once_and_only_when_one_needs_it(
-    repo: Path, capsys: pytest.CaptureFixture[str], mentions: tuple[str, ...], asked: str | None
-) -> None:
-    _write_doc(repo, *mentions)
-    cli.main(["doc-check", "--repo-root", str(repo), "--timings"])
-    lines = [line.split() for line in capsys.readouterr().err.splitlines()]
-    assert [line[-1] for line in lines if line[:2] == ["history", "words"]] == ([] if asked is None else [asked])
-
-
-def _come_and_gone(repo: Path, word: str) -> None:
-    _put(repo, "app/passing.py", f"def {word}():\n    pass\n")
-    _commit(repo)
-    _git(repo, "rm", "-q", "app/passing.py")
-    _commit(repo)
-
-
-def test_the_words_kept_from_history_are_extended_by_the_commits_since(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _write_doc(repo, "`mirror_partner_rows()`", "`GET /partners/rows`")
-    assert [f["evidence"] for f in _findings(repo, capsys)] == [False, False]
-    _come_and_gone(repo, "mirror_partner_rows")
-    assert [f["evidence"] for f in _findings(repo, capsys)] == [True, False]
-
-
-def test_a_history_read_that_ran_out_of_time_waits_for_the_next_commit(
+def test_a_definition_search_cut_short_leaves_a_symbol_in_its_place(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def run_out(*args: Any) -> None:
-        args[-1]._deadline = 0.0
+    def cut_short(*args: Any) -> tuple[dict[str, Any], bool]:
+        args[5]._deadline = 0.0
+        return {}, False
 
     _write_doc(repo, "`mirror_partner_rows()`")
     with monkeypatch.context() as patched:
-        patched.setattr(git_history, "_read_words", run_out)
+        patched.setattr(git_history, "_scan", cut_short)
         assert [f["evidence"] for f in _findings(repo, capsys)] == [True]
+    # The answer kept at this HEAD still says the search did not end.
     assert [f["evidence"] for f in _findings(repo, capsys)] == [True]
-    _come_and_gone(repo, "another_thing")
-    assert [f["evidence"] for f in _findings(repo, capsys)] == [False]

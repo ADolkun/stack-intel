@@ -54,8 +54,8 @@ class FakeHistory:
     def removed(self, name: str) -> Change | None:
         return self.removals.get(name)
 
-    def never_held(self, words: Collection[str], pathspecs: Collection[str]) -> Collection[str]:
-        return set(words) - set(self.removals)
+    def never_removed(self, name: str) -> bool:
+        return name not in self.removals
 
 
 @pytest.fixture
