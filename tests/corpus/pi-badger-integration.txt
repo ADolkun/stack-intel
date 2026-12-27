@@ -51,10 +51,10 @@ file_claim not_checked 13
 home_outside 152
 link ok 35
 link skipped 6
-path historical 275
+path historical 274
 path local_only 10
 path missing 17
-path not_checked 6
+path not_checked 7
 path ok 964
 path skipped 206
 path unresolved 1

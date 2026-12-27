@@ -73,7 +73,7 @@ AGENT_MD = """\
 
 Run `/deploy` when asked, and hand reviews to the `code-review` agent.
 The API lives in `backend/service_backend/api/items.py` and answers `GET /items`.
-`ItemStore.load()` reads it, `ItemStore.purge()` does not exist, and `/missing-command` neither.
+`ItemStore.load()` reads it, `ItemStore.purge()` empties it, and `/missing-command` does not.
 """
 SETTINGS = ".claude/settings.json"
 SETTINGS_JSON = """\

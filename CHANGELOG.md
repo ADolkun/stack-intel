@@ -30,6 +30,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - Terraform, Kusto and Prisma files (`.tf`, `.kql`, `.prisma`) are read as code, as `.sql` files are: a name a doc takes from one of them was reported as missing. **A check can now fail where it passed:** a `[[docs.ignore]]` entry for a finding that is now gone is unused, so delete it, and a tracked file of these kinds that cannot be read, or is missing from a sparse checkout, makes the check incomplete ([#654](https://github.com/ADolkun/stack-intel/issues/654)).
 - A git command that fails during a Stop's docs check no longer passes for a clean one: the changes are checked again at the next Stop, and a failure to name `HEAD` no longer drops what the session changed ([#639](https://github.com/ADolkun/stack-intel/issues/639)). `doc-impact` reports such a failure as `analysis_unavailable`.
 - `doc-check` no longer reports a `stale path` for a path the repository never had that is the short name of where its relative link leads: ``[`docs/guide.md`](how-to/guide.md)``. The link itself is checked as before, and no check can now fail where it passed ([#655](https://github.com/ADolkun/stack-intel/issues/655)).
+- `doc-check` no longer fails on a path or symbol its own sentence says is not there ("there is no `libs/shared`", "the retired `OrchestrationStore`", "`x` does not exist"). No check can now fail where it passed (part of [#580](https://github.com/ADolkun/stack-intel/issues/580)).
 
 ## 0.3.0rc12 - 2026-12-26
 

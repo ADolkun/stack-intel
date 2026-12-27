@@ -69,7 +69,13 @@ from stack_intel.doc_commands import (
     name_words,
     written_words,
 )
-from stack_intel.doc_context import other_repository, relatively_imported, removal_cue, span_doubt
+from stack_intel.doc_context import (
+    denial_cue,
+    other_repository,
+    relatively_imported,
+    removal_cue,
+    span_doubt,
+)
 from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import Reference, RouteRow
 from stack_intel.doc_rules import (
@@ -186,6 +192,7 @@ _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 MAY_BE_GENERATED = "so it may be generated"
 NO_FIRST_DIRECTORY = "its first directory is not in the repository"
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
+_DENIED = "its sentence says there is no such thing"
 _LINK_NAME = "it names the target of the link it is the text of"
 _IMPORTED = "an import in its sentence names it, relative to the importing module rather than the doc"
 _QUOTED_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
@@ -1217,6 +1224,14 @@ class PathResolver:
                     elif draft.status in BROKEN_STATUSES:
                         imported = doubt is None and span is not None and relatively_imported(name, span.sentence)
                         self._doubt(draft, name, _IMPORTED if imported else doubt, span)
+                        # After the removal cue, whose reason covers the line's other mentions too.
+                        if (
+                            draft.status in BROKEN_STATUSES
+                            and span is not None
+                            and denial_cue(span.sentence, span.text)
+                        ):
+                            draft.pending = ()
+                            draft.set("not_checked", _DENIED, checked=False)
                         if (
                             form == "span"
                             and draft.status in BROKEN_STATUSES
@@ -3029,6 +3044,8 @@ class SymbolResolver:
         draft = self._lookup(doc, mention, line, context)
         if draft.status == "missing" and span is not None:
             draft = self._elsewhere(draft, doc, mention, span)
+        if draft.status == "missing" and span is not None and denial_cue(span.sentence, span.text):
+            return draft.set("not_checked", _DENIED, checked=False)
         if draft.status in ("unresolved", "missing") and doc in self.ctx.config.agent_files:
             if kinds := agent_kinds(lead, trail):
                 draft = self._defined(draft, mention.name, kinds)
