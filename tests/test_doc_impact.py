@@ -4020,3 +4020,34 @@ def test_the_renamed_target_of_a_linked_import_brings_no_old_failure(repo: Path,
     lines = _lines(run()[1])
 
     assert not any(": broken: " in line for line in lines), lines
+
+
+def test_a_readme_moved_into_the_docs_breaks_the_path_beside_it(repo: Path, run: Run) -> None:
+    _put(repo, "web/src/app.py", "A = 1\n")
+    _put(repo, "docs/src/k.py", "K = 1\n")
+    _put(repo, "web/README.md", "one two\nthree\nfive\nRead `./src/app.py` here.\nsix\nseven\n")
+    _commit(repo)
+    _git(repo, "mv", "web/README.md", "docs/web.md")
+    _put(repo, "docs/web.md", "one two\nthree\nfive\nRead `./src/app.py` now.\nsix\nseven\n")
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert any(line.startswith("docs/web.md:4: broken: ") for line in lines), lines
+
+
+@pytest.mark.os_dependent
+def test_the_replaced_target_of_a_linked_import_brings_no_old_failure(repo: Path, run: Run) -> None:
+    _put(repo, "notes/real.md", _STALE)
+    (repo / "notes/a.md").symlink_to("real.md")
+    _put(repo, "CLAUDE.md", "@notes/a.md\n")
+    _commit(repo)
+    (repo / "notes/real.md").unlink()
+    (repo / "notes/a.md").unlink()
+    (repo / "notes/a.md").symlink_to("new.md")
+    _put(repo, "notes/new.md", "Another file.\nSee [x](gone.md) here.\n")
+    _git(repo, "add", "-A")
+
+    lines = _lines(run()[1])
+
+    assert not any(": broken: " in line for line in lines), lines

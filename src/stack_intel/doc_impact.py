@@ -1246,7 +1246,9 @@ class _Classifier:
         relevance, read = self.analysis.relevance, self.analysis.read_through
         docs = {path for path in paths if relevance.is_doc(path) or path in read}
         # A file read under its new name was read under its old one, whatever led to it.
-        docs.update({old for new, old in self.moved_docs.items() if new not in self.chance_docs} & set(paths))
+        docs.update(
+            {old for new, old in self.moved_docs.items() if new in read and new not in self.chance_docs} & set(paths)
+        )
         gone = sorted(path for path in set(paths) & set(self.gone) - docs if may_be_read(path))
         if gone:
             if (before := self._read_at_base(gone)) is None:
@@ -1270,19 +1272,19 @@ class _Classifier:
         if code != 0:
             return None
         entries = [entry.partition("\t") for entry in listing.decode("utf-8", "surrogateescape").split("\0") if entry]
-        links = [
-            path
-            for mode, _, path in entries
-            if mode.startswith("120000") and (relevance.is_doc(path) or f"{path}/".startswith(".claude/rules/"))
-        ]
+        symlinks = {path for mode, _, path in entries if mode.startswith("120000")}
         importers = import_files([path for _, _, path in entries])
-        readers = sorted({*links, *importers})
+        readers = sorted(symlinks.union(importers))
         contents = git_history.blob_contents(repo_root, base, readers)
         if len(contents) != len(readers):
             return None
         text = {path: data.decode("utf-8", "replace") for path, data in contents.items()}
-        targets = {posixpath.normpath(posixpath.join(posixpath.dirname(link), text[link])) for link in links}
-        targets.update(path for rel in importers for path in imported_paths(rel, text[rel]))
+        imported = {path for rel in importers for path in imported_paths(rel, text[rel])}
+        targets = imported.union(
+            posixpath.normpath(posixpath.join(posixpath.dirname(link), text[link]))
+            for link in symlinks
+            if link in imported or relevance.is_doc(link) or f"{link}/".startswith(".claude/rules/")
+        )
         return {path for path in paths if any(path == t or path.startswith(f"{t}/") for t in targets)}
 
     def _removal(self, ref: Reference, removed: Sequence[Definition], by_name: dict[str, list[Any]]) -> _Cause | None:
