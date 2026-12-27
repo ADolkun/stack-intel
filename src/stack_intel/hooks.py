@@ -1397,16 +1397,18 @@ def _tell_left(
             if emit is not None:
                 emit(out)
             for one, told, mine in said:
-                # Another session's events are its own: it may still be running.
-                for kind, value in told.events if mine else ():
-                    session.append(kind, value)
-                # Still running, it leaves the same at each turn's end: this one hears it once.
-                if told.uncompared and not mine:
-                    session.append("uncompared_told", one.path.stem)
+                # The record first, so that a session that cannot write its notes does not say it again.
                 if told.whole:
                     one.told()
                 else:
                     one.said(told.findings)
+                with suppress(OSError):
+                    # Another session's events are its own: it may still be running.
+                    for kind, value in told.events if mine else ():
+                        session.append(kind, value)
+                    # Still running, it leaves the same at each turn's end: this one hears it once.
+                    if told.uncompared and not mine:
+                        session.append("uncompared_told", one.path.stem)
     return out
 
 

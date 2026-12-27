@@ -470,3 +470,18 @@ def test_a_stop_that_fails_once_there_is_a_record_leaves_what_it_holds(
 
     (record,) = _records(repo)
     assert [part.part for part in record.found] == ["docs"]
+
+
+@pytest.mark.parametrize("event", ["session-start", "post-edit"])
+def test_what_was_left_is_said_once_where_the_session_cannot_note_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    _left(repo, "reason", monkeypatch)
+    events = _session(repo).folder / "events.jsonl"
+    events.touch()
+    events.chmod(0o400)
+    try:
+        assert _told(repo, event, session="s1") is not None
+        assert _told(repo, event, session="s1") is None
+    finally:
+        events.chmod(0o600)
