@@ -155,6 +155,7 @@ from stack_intel.doc_rules import (
     matches_any,
     method_route_mentions,
     normalize_repo_path,
+    shared_methods,
     slash_command,
 )
 from stack_intel.doc_sites import (
@@ -1197,8 +1198,9 @@ def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, b
         if not found:
             continue
         gone = route_gone_cue(span.sentence, f"`{span.text}`")
+        also = shared_methods(span.sentence, span.text)
         for mention in found:
-            yield replace(mention, gone=gone), span.line, span.context, bare is not None
+            yield replace(mention, gone=gone, also=also), span.line, span.context, bare is not None
     for fence in facts.fences:
         for offset, text in enumerate(fence.lines):
             for mention in method_route_mentions(text, code=True):
