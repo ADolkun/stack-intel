@@ -6,6 +6,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- **A check can now pass where it failed.** `doc-impact --fail-on-broken`, and so the commit hook, no longer exits 1 for a broken path, symbol, route, command or file claim on a line the change wrote or rewrote. It still lists it and says it does not fail for it, and `--json` adds `fails` to each impact. Broken links and anchors fail as before, and so does a broken name on a line the change left as it was ([Docs impact](docs/docs-check.md#names-on-lines-the-change-wrote)).
+- `doc-impact` no longer takes unchanged lines for written ones where git's `diff.interHunkContext` is set.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
 - `route-check` of a project in a subfolder of its git repository fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
 - A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).

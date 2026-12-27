@@ -220,6 +220,7 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 
 
 Run = Callable[..., tuple[int, str, str]]
+SPARED = ". Does not fail: this change wrote the line"
 
 
 @pytest.fixture
@@ -243,7 +244,7 @@ def test_a_new_wrong_file_claim_is_new_text_and_is_shown_once_in_backticks(repo:
     (line,) = _lines(out)
     assert line.startswith("docs/api.md:8: broken: `render_page` lives in `backend/svc/util.py` (")
     assert "``" not in line
-    assert code == 1
+    assert code == 0
 
 
 def test_a_removed_function_and_method_are_broken_and_a_name_defined_elsewhere_is_not(repo: Path, run: Run) -> None:
@@ -1460,9 +1461,10 @@ def test_json_carries_the_contract(repo: Path, run: Run) -> None:
     assert document["base"] == base
     assert document["limitations"] == []
     (impact,) = document["impacts"]
-    assert set(impact) == {"doc", "line", "kind", "text", "class", "cause", "fix", "agent_file"}
+    assert set(impact) == {"doc", "line", "kind", "text", "class", "cause", "fix", "agent_file", "fails"}
     assert (impact["doc"], impact["line"], impact["kind"], impact["class"]) == ("docs/api.md", 5, "symbol", "broken")
     assert impact["agent_file"] is False
+    assert impact["fails"] is True
     assert impact["fix"]
 
 
@@ -1866,7 +1868,7 @@ def test_failures_in_new_docs_are_not_broken_when_move_pairing_was_skipped(
     document = json.loads(run("--json")[1])
     assert [note["kind"] for note in document["limitations"]] == ["move_pairing_skipped"]
     monkeypatch.undo()
-    assert run("--fail-on-broken")[0] == 1
+    assert _lines(run("--fail-on-broken")[1])[0].startswith("docs/ref/guide.md:5: broken: `backend/svc/new.py`")
 
 
 Failing = Callable[[], set[str]]
@@ -2145,7 +2147,7 @@ def test_routes_the_base_cannot_analyze_break_only_a_mention_the_change_wrote(
     assert [line.split(" (")[0] for line in _lines(out)] == [
         "docs/api.md:8: broken: POST /api/printers/{id}/test?retry=1"
     ]
-    assert code == 1
+    assert code == 0
     assert "base_routes_unavailable" in err
 
 
@@ -2325,11 +2327,11 @@ def test_a_method_only_the_symbol_index_resolves_is_not_broken_when_a_doc_line_n
     assert run("--fail-on-broken") == SILENT
     _written(repo, "Never `Queue.flush()`.\n")
     code, out, err = run("--fail-on-broken")
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     assert _lines(out) == [
         (
             "docs/api.md:9: broken: `Queue.flush()` (no definition in the symbol index and no use in tracked code). "
-            "Fix: remove the mention, or ignore it with a reason in [[docs.ignore]]"
+            "Fix: remove the mention, or ignore it with a reason in [[docs.ignore]]" + SPARED
         )
     ]
 
@@ -2350,11 +2352,11 @@ def test_a_route_the_app_serves_is_not_broken_when_a_doc_line_names_it_and_a_mis
     assert run("--fail-on-broken") == SILENT
     _put(repo, "docs/api.md", DOC + text.format(route="GET /api/nowhere"))
     code, out, err = run("--fail-on-broken")
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     assert _lines(out) == [
         (
             f"docs/api.md:{line}: broken: GET /api/nowhere (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route"
+            f"Fix: remove the mention, or add the route{SPARED}"
         )
     ]
 
@@ -2375,11 +2377,11 @@ def test_a_file_claim_that_can_fail_is_judged_by_the_symbol_table_when_a_doc_lin
     assert run("--fail-on-broken") == SILENT
     _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/util.py::render_page`.\n")
     code, out, err = run("--fail-on-broken")
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     assert _lines(out) == [
         (
             "docs/api.md:8: broken: `backend/svc/util.py::render_page` (backend/svc/util.py does not contain "
-            "render_page). Fix: render_page is defined in backend/svc/models.py:14; point the mention there"
+            "render_page). Fix: render_page is defined in backend/svc/models.py:14; point the mention there" + SPARED
         )
     ]
 
@@ -2404,12 +2406,12 @@ def test_a_bare_path_under_a_root_any_doc_declares_is_a_missing_route_when_a_doc
     _commit(repo, "a root")
     _written(repo, "\nOpen `/reports/weekly` and `/elsewhere/weekly`.\n")
     code, out, err = run("--fail-on-broken")
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     line = len((repo / "docs/api.md").read_text(encoding="utf-8").splitlines())
     assert _lines(out) == [
         (
             f"docs/api.md:{line}: broken: /reports/weekly (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route"
+            f"Fix: remove the mention, or add the route{SPARED}"
         )
     ]
 
@@ -2456,7 +2458,7 @@ def test_a_file_a_doc_line_runs_is_not_broken_when_an_earlier_unchanged_line_cre
     code, out, err = run("--fail-on-broken")
     assert err == ""
     assert [line.split(" (")[0] for line in _lines(out)] == ([] if broken is None else [broken])
-    assert code == (0 if broken is None else 1)
+    assert code == 0
 
 
 def test_a_heading_a_change_renames_breaks_the_links_to_it_on_unchanged_lines(repo: Path, run: Run) -> None:
@@ -2545,7 +2547,7 @@ def test_every_failing_reference_of_an_added_doc_is_broken(repo: Path, run: Run,
     if staged:
         _git(repo, "add", "docs/new.md")
     code, out, err = run("--fail-on-broken", *(["--staged"] if staged else []))
-    assert (code, err) == (1, "")
+    assert (code, err) == (0, "")
     assert [line.split(" (")[0] for line in _lines(out)] == [
         "docs/new.md:3: broken: `backend/svc/none.py`",
         "docs/new.md:5: broken: `Printer.flush()`",
@@ -3730,7 +3732,7 @@ def test_a_route_the_change_takes_away_is_broken(repo: Path, run: Run, form: str
 
     code, out, _ = run("--fail-on-broken")
 
-    assert code == 1
+    assert code == (0 if edit == "the mention's line reworded" else 1)
     assert [line.split(" (")[0] for line in _lines(out)] == [f"docs/api.md:3: broken: {mention}"]
 
 

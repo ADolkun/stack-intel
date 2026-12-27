@@ -2023,6 +2023,8 @@ def changed_lines(
         "core.quotepath=false",
         "diff",
         "-U0",
+        # `diff.interHunkContext` would put the unchanged lines between two hunks into one of them.
+        "--inter-hunk-context=0",
         "-M",
         "--no-color",
         "--no-ext-diff",

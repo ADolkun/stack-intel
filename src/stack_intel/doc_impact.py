@@ -23,6 +23,12 @@ is given and an impact is ``broken``: then 1, except that ``--staged`` does not
 fail while unstaged or untracked changes under the docs or code roots exist,
 because the work tree is then not what the commit will hold. 2 is a usage error.
 
+A ``broken`` name (path, symbol, route, command or file claim) on a line the change
+wrote does not fail either: it is listed and says so (``Impact.fails``). Such a line
+is a sentence about something removed, another system or a local file far more often
+than a mistake. A line is written when git's diff adds it, so a re-indented line or
+the side of a move that git shows as added counts. A link and an anchor fail on any line.
+
 When no changed file is a doc, an agent file, a Python file, a script under
 ``frontend.root``, a command definition file or a path that was deleted or
 renamed, nothing else is loaded or analyzed. The docs
@@ -79,6 +85,7 @@ _PATH_CHUNK = 500
 _READ_SUFFIXES = frozenset({"", ".md", ".mdc", ".mdx", ".markdown", ".txt", ".rst", ".adoc"})
 _MIN_SEGMENT = 3
 
+NAME_KINDS = frozenset({"path", "symbol", "route", "command", "file_claim"})
 AGENT_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md"})
 AGENT_FILE_PREFIXES = (
     ".claude/",
@@ -100,7 +107,9 @@ def is_agent_file(path: str) -> bool:
 
 @dataclass(frozen=True)
 class Impact:
-    """``cls`` is ``broken`` or ``changed``; ``kind`` is the reference's kind (link, path, route, symbol, command)."""
+    """``cls`` is ``broken`` or ``changed``; ``kind`` is the reference's kind (link, path, route, symbol, command).
+    ``written``: the change wrote or rewrote its line.
+    """
 
     doc: str
     line: int
@@ -110,6 +119,12 @@ class Impact:
     cause: str
     fix: str | None
     agent_file: bool
+    written: bool = False
+
+    @property
+    def fails(self) -> bool:
+        """Whether ``--fail-on-broken`` exits 1 for it."""
+        return self.cls == "broken" and not (self.written and self.kind in NAME_KINDS)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -121,6 +136,7 @@ class Impact:
             "cause": self.cause,
             "fix": self.fix,
             "agent_file": self.agent_file,
+            "fails": self.fails,
         }
 
 
@@ -135,6 +151,10 @@ class ImpactReport:
     @property
     def broken(self) -> int:
         return sum(1 for impact in self.impacts if impact.cls == "broken")
+
+    @property
+    def failing(self) -> int:
+        return sum(1 for impact in self.impacts if impact.fails)
 
     @property
     def silent(self) -> bool:
@@ -340,16 +360,14 @@ def run(args: argparse.Namespace, context: Context) -> int:
     head = RuntimeHead(context.repo_root, args.config, whole_reads=True)
     kind = "staged" if args.staged else "base"
     report = analyze(context.repo_root, context.config, kind, args.base, head, focus=True)
-    if args.staged and args.fail_on_broken and report.broken and unstaged_changes(context.repo_root, context.config):
-        report = ImpactReport(
-            report.scope,
-            report.base,
-            report.impacts,
-            (*report.limitations, _note("unstaged_changes_present", "unstaged changes present; not failing")),
-            unstaged_present=True,
-        )
+    if args.fail_on_broken:
+        # The text is capped, so what fails comes first.
+        report = replace(report, impacts=tuple(sorted(report.impacts, key=lambda i: (i.cls != "broken", not i.fails))))
+        if args.staged and report.failing and unstaged_changes(context.repo_root, context.config):
+            note = _note("unstaged_changes_present", "unstaged changes present; not failing")
+            report = replace(report, limitations=(*report.limitations, note), unstaged_present=True)
     print_report(report, args, sys.stdout, sys.stderr)
-    return EXIT_BROKEN if args.fail_on_broken and report.broken and not report.unstaged_present else EXIT_OK
+    return EXIT_BROKEN if args.fail_on_broken and report.failing and not report.unstaged_present else EXIT_OK
 
 
 def unstaged_changes(repo_root: Path, config: Config) -> bool:
@@ -1209,9 +1227,9 @@ class _Classifier:
         if impact.doc not in self.unpaired:
             self.pending.append(impact)
 
-    @staticmethod
-    def _make(ref: Reference, cls: str, cause: str, fix: str | None) -> Impact:
-        return Impact(ref.doc, ref.line, ref.kind, ref.text, cls, cause, fix, is_agent_file(ref.doc))
+    def _make(self, ref: Reference, cls: str, cause: str, fix: str | None) -> Impact:
+        written = self._on_changed_line(ref.doc, ref.line)
+        return Impact(ref.doc, ref.line, ref.kind, ref.text, cls, cause, fix, is_agent_file(ref.doc), written)
 
     def _line_of(self, doc: str, line: int) -> str | None:
         if doc not in self._doc_lines:
@@ -2057,11 +2075,21 @@ def _display(impact: Impact) -> str:
     return impact.text if written else f"`{impact.text}`"
 
 
-def text_lines(report: ImpactReport) -> list[str]:
+def _spared(impact: Impact, *, marked: bool) -> str | None:
+    """What a run with ``--fail-on-broken`` (``marked``) says of a ``broken`` impact it does not fail for."""
+    return (
+        "does not fail: this change wrote the line" if marked and impact.cls == "broken" and not impact.fails else None
+    )
+
+
+def text_lines(report: ImpactReport, *, marked: bool = False) -> list[str]:
     lines = []
     for impact in report.impacts:
         line = f"{impact.doc}:{impact.line}: {impact.cls}: {_display(impact)} ({impact.cause})"
-        lines.append(printable(line + (f". Fix: {impact.fix}" if impact.fix else "")))
+        line += f". Fix: {impact.fix}" if impact.fix else ""
+        if said := _spared(impact, marked=marked):
+            line += f". {said[0].upper()}{said[1:]}"
+        lines.append(printable(line))
     return _capped(lines)
 
 
@@ -2078,15 +2106,17 @@ def _cell(text: str) -> str:
     return printable(escaped)
 
 
-def markdown_lines(report: ImpactReport) -> list[str]:
+def markdown_lines(report: ImpactReport, *, marked: bool = False) -> list[str]:
     if not report.impacts:
         return []
     broken = report.broken
-    rows = [
-        f"| {impact.cls} | {_cell(f'{impact.doc}:{impact.line}')} | {_cell(impact.text)} | {_cell(impact.cause)} | "
-        f"{_cell(impact.fix or '')} |"
-        for impact in report.impacts
-    ]
+    rows = []
+    for impact in report.impacts:
+        cause = "; ".join(filter(None, (impact.cause, _spared(impact, marked=marked))))
+        rows.append(
+            f"| {impact.cls} | {_cell(f'{impact.doc}:{impact.line}')} | {_cell(impact.text)} | {_cell(cause)} | "
+            f"{_cell(impact.fix or '')} |"
+        )
     shown = _capped(rows, markdown=True)
     heading = f"### Docs impact: {broken} broken, {len(report.impacts) - broken} changed"
     return [heading, "", "| Class | Where | Reference | Cause | Fix |", "| --- | --- | --- | --- | --- |", *shown]
@@ -2111,6 +2141,7 @@ def print_report(report: ImpactReport, args: argparse.Namespace, out: TextIO, er
     if args.json:
         print(json.dumps(json_document(report), indent=2, ensure_ascii=True), file=out)
         return
-    lines = markdown_lines(report) if args.format == "markdown" else text_lines(report)
+    render = markdown_lines if args.format == "markdown" else text_lines
+    lines = render(report, marked=args.fail_on_broken)
     for line in lines:
         print(line, file=out)

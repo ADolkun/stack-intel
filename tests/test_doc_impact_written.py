@@ -1,0 +1,301 @@
+"""``doc-impact --fail-on-broken``: a broken name on a line the change wrote is listed and does not fail."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from fixture_repo import git_init, hermetic_git
+
+from stack_intel import cli
+
+pytestmark = pytest.mark.os_dependent
+
+CONFIG = """\
+[backend]
+root = "backend"
+package = "svc"
+app = "svc.main:app"
+
+[docs]
+scope = ["docs/**/*.md", "AGENTS.md"]
+"""
+
+MAIN = """\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/api/lamps")
+def list_lamps():
+    return []
+
+
+@app.post("/api/lamps/{id}/blink")
+def blink_lamp(id: int):
+    return id
+"""
+
+MODELS = """\
+class Lamp:
+    def switch(self):
+        return 1
+
+    def dim(self):
+        return 2
+
+
+def paint_shade():
+    return "shade"
+"""
+
+MAKEFILE = "build:\n\techo build\n\npolish:\n\techo polish\n"
+
+# Each name resolves at the base and breaks with the change beside it: the sentence, the file and its new text
+# (None deletes it).
+NAMES: dict[str, tuple[str, str, str | None]] = {
+    "path": ("See `backend/svc/wires.py`.", "backend/svc/wires.py", None),
+    "symbol": (
+        "`Lamp.dim` lowers the light.",
+        "backend/svc/models.py",
+        MODELS.replace("    def dim(self):\n        return 2\n\n", ""),
+    ),
+    "route": (
+        "`POST /api/lamps/{id}/blink` blinks one.",
+        "backend/svc/main.py",
+        MAIN.replace('\n\n@app.post("/api/lamps/{id}/blink")\ndef blink_lamp(id: int):\n    return id\n', ""),
+    ),
+    "command": ("Run `make polish` after.", "Makefile", "build:\n\techo build\n"),
+    "file_claim": (
+        "`paint_shade` lives in `backend/svc/models.py`.",
+        "backend/svc/models.py",
+        MODELS.replace('def paint_shade():\n    return "shade"\n', ""),
+    ),
+}
+
+FIRST = "Lamps and their wiring."
+LAST = "Ask before changing the shade."
+
+# Neither is a name, so each fails on a line the change wrote too.
+NOT_NAMES = {
+    "link": "[the plan](plan.md) says more.",
+    "anchor": "[the steps](guide.md#no-such-step) say more.",
+    "own anchor": "[above](#no-such-step) says more.",
+}
+
+SPARED = "Does not fail: this change wrote the line"
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _put(repo: Path, rel: str, text: str | None) -> None:
+    path = repo / rel
+    if text is None:
+        path.unlink()
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _commit(repo: Path) -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "c")
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    _put(root, ".stack-intel/config.toml", CONFIG)
+    _put(root, "backend/svc/__init__.py", "")
+    _put(root, "backend/svc/main.py", MAIN)
+    _put(root, "backend/svc/models.py", MODELS)
+    _put(root, "backend/svc/wires.py", 'def paint_shade():\n    return "wire"\n')
+    _put(root, "Makefile", MAKEFILE)
+    _put(root, "docs/guide.md", "# Guide\n\nNothing here.\n")
+    _commit(root)
+    return root
+
+
+def _page(*sentences: str) -> str:
+    return "\n\n".join(("# Lamps", FIRST, *sentences, LAST)) + "\n"
+
+
+def _base(repo: Path, doc: str, *sentences: str) -> None:
+    _put(repo, doc, _page(*sentences))
+    _commit(repo)
+
+
+def _impact(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str]:
+    capsys.readouterr()
+    code = cli.main(["doc-impact", "--repo-root", str(repo), *args])
+    return code, capsys.readouterr().out
+
+
+SCOPES = ("worktree", "staged", "base")
+
+
+def _scoped(repo: Path, scope: str) -> list[str]:
+    """The arguments of ``scope``, after the change is staged or committed for it."""
+    if scope == "worktree":
+        return []
+    if scope == "staged":
+        _git(repo, "add", "-A")
+        return ["--staged"]
+    _commit(repo)
+    return ["--base", "HEAD~1"]
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize("doc", ["docs/lamps.md", "AGENTS.md"])
+# A file claim is broken only as new text, so no unchanged line holds a broken one.
+@pytest.mark.parametrize("kind", [kind for kind in NAMES if kind != "file_claim"])
+def test_a_broken_name_fails_on_a_line_the_change_left_alone_only(
+    repo: Path, capsys: pytest.CaptureFixture[str], kind: str, doc: str, scope: str
+) -> None:
+    sentence, file, text = NAMES[kind]
+    _base(repo, doc, sentence)
+    _put(repo, file, text)
+    args = _scoped(repo, scope)
+    code, out = _impact(repo, capsys, "--fail-on-broken", *args)
+    assert (code, out.count("\n"), SPARED in out) == (1, 1, False), out
+
+    _put(repo, doc, _page(f"{sentence} Also today."))
+    if scope == "staged":
+        _git(repo, "add", "-A")
+    elif scope == "base":
+        _commit(repo)
+        args = ["--base", "HEAD~2"]
+    code, out = _impact(repo, capsys, "--fail-on-broken", *args)
+    (line,) = out.splitlines()
+    assert line.startswith(f"{doc}:5: broken: ")
+    assert line.endswith(f". {SPARED}")
+    assert code == 0
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize("kind", NAMES)
+def test_a_new_sentence_about_something_the_change_removed_does_not_fail(
+    repo: Path, capsys: pytest.CaptureFixture[str], kind: str, scope: str
+) -> None:
+    sentence, file, text = NAMES[kind]
+    _base(repo, "docs/lamps.md")
+    _put(repo, file, text)
+    _put(repo, "docs/lamps.md", _page(f"Read this: {sentence}"))
+    code, out = _impact(repo, capsys, "--fail-on-broken", *_scoped(repo, scope))
+    assert SPARED in out, out
+    assert code == 0
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize("kind", NOT_NAMES)
+def test_a_broken_link_or_anchor_fails_on_a_line_the_change_wrote(
+    repo: Path, capsys: pytest.CaptureFixture[str], kind: str, scope: str
+) -> None:
+    _base(repo, "docs/lamps.md")
+    _put(repo, "docs/lamps.md", _page(NOT_NAMES[kind]))
+    code, out = _impact(repo, capsys, "--fail-on-broken", *_scoped(repo, scope))
+    (line,) = out.splitlines()
+    assert SPARED not in line
+    assert code == 1
+
+
+DIM = NAMES["symbol"][0]
+# What the change does to a doc whose line 5 holds the broken name and line 7 the sentence after it, and whether
+# the name is then on a line git shows as written.
+PLACES: dict[str, tuple[str, bool]] = {
+    "untouched": (_page(DIM, "Then rest."), False),
+    "other lines rewritten": (_page(DIM, "Then sleep.").replace(FIRST, "Lamps."), False),
+    "lines added above": (_page(DIM, "Then rest.").replace(FIRST, f"{FIRST}\n\nAlso bulbs."), False),
+    "another line moved past it": (_page(DIM, "Then rest.").replace(f"{FIRST}\n\n", "") + f"\n{FIRST}\n", False),
+    "moved": (_page(DIM, "Then rest.").replace(f"{DIM}\n\n", "").replace(LAST, f"{LAST}\n\n{DIM}"), True),
+    "indented": (_page(f"  {DIM}", "Then rest."), True),
+    "made a list item": (_page(f"- {DIM}", "Then rest."), True),
+    "trailing space": (_page(f"{DIM} ", "Then rest."), True),
+    "windows line ends": (_page(DIM, "Then rest.").replace("\n", "\r\n"), True),
+}
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize("place", PLACES)
+def test_what_git_shows_as_added_is_what_the_change_wrote(
+    repo: Path, capsys: pytest.CaptureFixture[str], place: str, scope: str
+) -> None:
+    text, written = PLACES[place]
+    _base(repo, "docs/lamps.md", DIM, "Then rest.")
+    _put(repo, "backend/svc/models.py", NAMES["symbol"][2])
+    (repo / "docs/lamps.md").write_bytes(text.encode())
+    code, out = _impact(repo, capsys, "--fail-on-broken", *_scoped(repo, scope))
+    assert "`Lamp.dim`" in out, out
+    assert (code, SPARED in out) == ((0, True) if written else (1, False)), out
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+def test_an_unchanged_line_of_a_renamed_doc_still_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], scope: str
+) -> None:
+    _base(repo, "docs/lamps.md", DIM)
+    _put(repo, "backend/svc/models.py", NAMES["symbol"][2])
+    (repo / "docs/lamps.md").rename(repo / "docs/lights.md")
+    code, out = _impact(repo, capsys, "--fail-on-broken", *_scoped(repo, scope))
+    assert out.startswith("docs/lights.md:5: broken: "), out
+    assert SPARED not in out
+    assert code == 1
+
+
+def test_a_name_in_a_new_doc_does_not_fail(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "docs/new.md", _page("`Lamp.glow` is not here."))
+    code, out = _impact(repo, capsys, "--fail-on-broken")
+    assert SPARED in out, out
+    assert code == 0
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+def test_the_hunk_settings_of_the_user_write_no_line(
+    repo: Path, capsys: pytest.CaptureFixture[str], scope: str
+) -> None:
+    _base(repo, "docs/lamps.md", DIM, "Then rest.")
+    _git(repo, "config", "diff.interHunkContext", "9")
+    _put(repo, "backend/svc/models.py", NAMES["symbol"][2])
+    _put(repo, "docs/lamps.md", _page(DIM, "Then sleep.").replace(FIRST, "Lamps."))
+    code, out = _impact(repo, capsys, "--fail-on-broken", *_scoped(repo, scope))
+    assert SPARED not in out, out
+    assert code == 1
+
+
+def test_one_that_fails_is_listed_before_those_that_do_not(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    spared = [f"`Lamp.glow{n}` is new." for n in range(25)]
+    _base(repo, "docs/lamps.md", DIM)
+    _base(repo, "docs/a.md")
+    _put(repo, "backend/svc/models.py", NAMES["symbol"][2])
+    _put(repo, "docs/a.md", _page(*spared))
+    code, out = _impact(repo, capsys, "--fail-on-broken")
+    assert out.startswith("docs/lamps.md:5: broken: "), out
+    assert code == 1
+
+
+def test_the_json_and_markdown_say_which_impacts_fail(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _base(repo, "docs/lamps.md", DIM)
+    _put(repo, "backend/svc/models.py", NAMES["symbol"][2])
+    _put(repo, "docs/new.md", _page("`Lamp.glow` is not here."))
+    document = json.loads(_impact(repo, capsys, "--fail-on-broken", "--json")[1])
+    assert [(i["doc"], i["class"], i["fails"]) for i in document["impacts"]] == [
+        ("docs/lamps.md", "broken", True),
+        ("docs/new.md", "broken", False),
+    ]
+    table = _impact(repo, capsys, "--fail-on-broken", "--format", "markdown")[1].splitlines()
+    assert [SPARED.replace("Does", "does") in row for row in table[-2:]] == [False, True]
+
+
+def test_without_the_flag_no_line_speaks_of_failing(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(repo, "docs/new.md", _page("`Lamp.glow` is not here."))
+    for args in (("--format", "text"), ("--format", "markdown")):
+        code, out = _impact(repo, capsys, *args)
+        assert "Lamp.glow" in out
+        assert "not fail" not in out
+        assert code == 0
