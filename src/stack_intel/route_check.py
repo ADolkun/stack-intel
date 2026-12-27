@@ -24,9 +24,10 @@ leaves open. A call that had no route at the base already is silent.
 
 The base is analysed only when the change could matter and a call at the work
 tree may have lost its route. Its files are written to a scratch repository;
-installed packages are the work tree's, and submodules are not in it. For a project in a subfolder of its git
-repository, the copy is of the whole repository where the change touched a JSON file, and a call about to be
-``new`` is otherwise judged again against such a copy.
+installed packages are the work tree's, and so is a linked package git does not track; of a submodule it holds the
+JSON configs alone. For a project in a subfolder of its git
+repository, the copy is of the whole repository where the change touched a JSON file or moved a submodule, and a
+call about to be ``new`` is otherwise judged again against such a copy.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
 ``--base`` revision cannot be read, the analysis failed, or the app or the frontend
@@ -68,7 +69,8 @@ EXIT_OK = 0
 EXIT_BROKEN = 1
 EXIT_USAGE = 2
 SCHEMA_VERSION = 1
-_READ_AT_BASE = (*TS_SUFFIXES, ".json")
+_CONFIGS = (".json", ".jsonc")
+_READ_AT_BASE = (*TS_SUFFIXES, *_CONFIGS)
 _BATCH = 5000
 _INSTALLED = ("node_modules", ".venv", "venv")
 _UNREAD_CALLS = frozenset({"unparsed_frontend_callsite", "unresolved_frontend_path"})
@@ -521,14 +523,17 @@ def _changed(repo_root: Path, config: Config, base: str) -> _Change | None:
     paths = [*(change.path for change in changes), *fields[1::2]]
     folder = (git_history.run_git(repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
     # The frontend imports no source outside its root, so what is outside matters through JSON configs alone.
-    around = bool(folder) and any(path.endswith(".json") for path in fields[1::2])
+    top = repo_root.resolve().parents[len(PurePosixPath(folder).parts) - 1] if folder else repo_root
+    # A submodule that moved, wherever it is: the frontend may extend a config of it.
+    mounted = {path for path in fields[1::2] if (top / path).is_dir() and not (top / path).is_symlink()}
+    around = bool(folder) and (bool(mounted) or any(path.endswith(_CONFIGS) for path in fields[1::2]))
     touched = frozenset(change.old_path or change.path for change in changes)
     added = tuple(c.path for c in changes if c.status in ("A", "R"))
     roots = [posixpath.normpath(backend.source_dir), *_frontend_roots(config)]
     submodules = _overlapping(_gitlinks(repo_root, base) & {*(c.path for c in changes), *touched}, roots)
     moved = "D" in fields[::2] or any(change.status in ("D", "R") for change in changes)
     links = _gitlinks(repo_root, base, "120000") & {*(c.path for c in changes), *touched}
-    frontend = moved or bool(links) or any(path.endswith((*TS_SUFFIXES, ".json", ".toml")) for path in paths)
+    frontend = moved or bool(links or mounted) or any(path.endswith((*_READ_AT_BASE, ".toml")) for path in paths)
     python = moved or any(path.endswith((*PY_SUFFIXES, ".toml")) or path in extras for path in paths)
     if not (frontend or python or submodules):
         return None
@@ -846,21 +851,23 @@ def _base_of(
     if change.submodules:
         return f"the change moves the submodule {change.submodules[0]}, whose files the base copy lacks"
     repo_root = runtime.repo_root
-    listed = git_history.tree_files(repo_root, base)
-    if listed is None:
-        return "git could not list its files"
     source = posixpath.normpath(backend.source_dir)
     captured = backend.source == "capture"
     capture = backend.capture.file if backend.capture is not None else None
     extras = {posixpath.normpath(p) for p in (backend.lock, backend.python_version_file, capture) if p}
-    wanted = [
-        path
-        for path in listed
-        if captured
-        or (scan is None and path.endswith(_READ_AT_BASE))
-        or path in extras
-        or (path.endswith(PY_SUFFIXES) and (source == "." or path.startswith(f"{source}/")))
-    ]
+
+    def reads(path: str) -> bool:
+        return (
+            captured
+            or (scan is None and path.endswith(_READ_AT_BASE))
+            or path in extras
+            or (path.endswith(PY_SUFFIXES) and (source == "." or path.startswith(f"{source}/")))
+        )
+
+    listed = git_history.tree_files(repo_root, base, needed=reads)
+    if listed is None:
+        return "git could not list its files"
+    wanted = [path for path in listed if reads(path)]
     contents = git_history.blob_contents(repo_root, base, wanted)
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
@@ -870,6 +877,9 @@ def _base_of(
     links = _tracked_links(repo_top, base, _environment(prefix, interpreter))
     if isinstance(links, str):
         return links
+    submodules = git_history.tree_entries(repo_top, base, "160000")
+    if submodules is None:
+        return "git could not list its submodules"
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
         top = Path(scratch).resolve()
         root = top / prefix
@@ -882,6 +892,7 @@ def _base_of(
             directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in folders]
             if lacking := _write_around(repo_top, base, prefix, top, directories):
                 return lacking
+        _write_submodule_configs(repo_top, submodules, top)
         # After every file, so that none is written through a link.
         _write_links(links, top)
         if scan is None:
@@ -909,7 +920,7 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     """
     from stack_intel.doc_impact_facts import write_inside
 
-    listed = git_history.tree_files(repo_top, base)
+    listed = git_history.tree_files(repo_top, base, needed=lambda path: path.endswith(_READ_AT_BASE))
     if listed is None:
         return "git could not list the files around the project"
     wanted = [path for path in listed if path.endswith(_READ_AT_BASE) and not path.startswith(f"{prefix}/")]
@@ -921,8 +932,25 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
         return f"{len(wanted) - len(contents)} of the files around the project could not be read"
     for path, data in contents.items():
         write_inside(top, path, data)
-    link_packages(repo_top, top, list(dict.fromkeys([*map(posixpath.dirname, wanted), *directories])))
+    link_packages(repo_top, top, list(dict.fromkeys([*map(posixpath.dirname, wanted), *directories])), base=True)
     return _link_ignored(repo_top, prefix, top)
+
+
+def _write_submodule_configs(repo_top: Path, submodules: Mapping[str, str], top: Path) -> None:
+    """Write to the copy ``top`` the configs that ``submodules``, each path with its commit, held: the frontend
+    may extend one, by its path or through a package linked there. One that is not checked out, or lacks the
+    commit, stays absent.
+    """
+    from stack_intel.doc_impact_facts import write_inside
+
+    for folder, commit in submodules.items():
+        inside = repo_top / folder
+        if not (inside / ".git").exists():
+            continue
+        listed = git_history.tree_files(inside, commit, needed=lambda path: path.endswith(_CONFIGS))
+        configs = [path for path in listed or () if path.endswith(_CONFIGS)]
+        for path, data in git_history.blob_contents(inside, commit, configs).items():
+            write_inside(top, f"{folder}/{path}", data)
 
 
 def _environment(prefix: str, interpreter: str | None) -> str | None:
@@ -936,7 +964,7 @@ def _tracked_links(repo_top: Path, base: str, environment: str | None) -> dict[s
     """The symbolic links ``base`` tracked, each with its target, or why they could not be listed. A link to
     what is installed is left out, as the work tree's is linked in its place; so is one that cannot be read.
     """
-    listed = git_history.tree_links(repo_top, base)
+    listed = git_history.tree_entries(repo_top, base, "120000")
     if listed is None:
         return "git could not list its symbolic links"
     links = [path for path in listed if path != environment and not set(path.split("/")) & set(_INSTALLED)]
@@ -1001,7 +1029,7 @@ def _whole_copy(
         return "git could not set up a scratch copy"
     (root / ".git" / "info").mkdir(exist_ok=True)
     (root / ".git" / "info" / "exclude").write_text("".join(f"{name}\n" for name in _INSTALLED), encoding="utf-8")
-    link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)])
+    link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)], base=True)
     captured = backend.source == "capture"
     if captured and backend.capture is not None:
         link_interpreter(repo_root, root, backend.capture.python)
@@ -1041,28 +1069,37 @@ def _stays_inside(root: Path, folder: Path) -> bool:
     return Path(os.path.realpath(folder)).is_relative_to(os.path.realpath(root))
 
 
-def link_packages(repo_root: Path, root: Path, directories: Sequence[str]) -> None:
-    """The work tree's installed packages, for imports the scratch copy resolves through them."""
+def link_packages(repo_root: Path, root: Path, directories: Sequence[str], *, base: bool = False) -> None:
+    """The work tree's installed packages, for imports the scratch copy resolves through them. ``base``: the copy
+    is of a base revision, where a package git does not track is the work tree's, the copy having no other.
+    """
     for directory in {"", *directories}:
         installed = repo_root / directory / "node_modules"
         link = root / directory / "node_modules"
         if installed.is_dir() and link.parent.is_dir() and not link.exists() and _stays_inside(root, link.parent):
-            _link_each(repo_root.resolve(), root, installed, link)
+            _link_each(repo_root.resolve(), root, installed, link, base=base)
 
 
-def _link_each(repo_root: Path, root: Path, installed: Path, link: Path) -> None:
+def _link_each(repo_root: Path, root: Path, installed: Path, link: Path, *, base: bool) -> None:
     """One link per package, so that a workspace package is the base's copy and not the work tree's."""
     link.mkdir()
     for entry in installed.iterdir():
         if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
-            _link_each(repo_root, root, entry, link / entry.name)
+            _link_each(repo_root, root, entry, link / entry.name, base=base)
             continue
         target = entry
         if entry.is_symlink():
             real = entry.resolve()
             if real.is_relative_to(repo_root) and "node_modules" not in real.relative_to(repo_root).parts:
-                target = root / real.relative_to(repo_root)
+                held = real.relative_to(repo_root)
+                if not (base and not (root / held).exists() and _is_untracked(repo_root, held.as_posix())):
+                    target = root / held
         (link / entry.name).symlink_to(target, target_is_directory=entry.is_dir())
+
+
+def _is_untracked(repo_root: Path, folder: str) -> bool:
+    """Whether git tracks nothing at ``folder``, neither a file below it nor a submodule."""
+    return git_history.run_git(repo_root, "ls-files", "-z", "--", f":(literal){folder}") == ""
 
 
 def text_lines(report: Report, config: str) -> list[str]:

@@ -238,8 +238,9 @@ class ConfigReads:
     """What a scan looked up: each file read with the SHA-256 of its bytes (None
     when it could not be read), each existence probe (``kind`` "file" or
     "directory") with its answer, and each path asked for its link with where
-    it led inside the repository (None: outside, or an installed package).
-    Other answers to the same lookups could give another reading.
+    it led inside the repository; for one led outside it or to an installed
+    package, ``/`` and the SHA-256 of what is there. Other answers to the same
+    lookups could give another reading.
     """
 
     files: tuple[tuple[Path, str | None], ...]
@@ -272,12 +273,13 @@ class ConfigReads:
         )
 
 
-def _link_target(real: str, real_root: Path) -> str | None:
+def _link_target(real: str, real_root: Path) -> str:
     # The helper gets the name as the disk has it and Python the name as written, which differ in case or accent form
     # where the filesystem takes either.
     path, root = Path(_folded(real)), Path(_folded(str(real_root)))
     if not path.is_relative_to(root) or "node_modules" in path.parts:
-        return None
+        # Another checkout may have another version of a package there, which the path does not tell.
+        return f"/{code_paths.file_digest(Path(real))}"
     return path.relative_to(root).as_posix()
 
 

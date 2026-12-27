@@ -42,7 +42,7 @@ def _frontend(config: Config, path: str) -> bool:
     frontend = config.frontend
     assert frontend is not None
     roots = [frontend.root, *(client.module for client in frontend.clients if client.module)]
-    return path.endswith((*TS_SUFFIXES, ".json")) and any(
+    return path.endswith((*TS_SUFFIXES, ".json", ".jsonc")) and any(
         root == "." or route_judgement.within(path, root) for root in map(posixpath.normpath, roots)
     )
 

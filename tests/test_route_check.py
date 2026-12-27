@@ -1368,6 +1368,115 @@ def test_no_package_is_linked_through_a_link_that_leaves_the_copy(tmp_path: Path
     assert list(outside.iterdir()) == []
 
 
+def _with_tsconfig(repo: Path, subfolder: bool, extended: str) -> Path:
+    """The project of ``repo``, at the top or below it, whose tsconfig extends ``extended`` and whose one
+    call with no route is the one ``moduleSuffixes`` of ``.native`` gives.
+    """
+    project = _below(repo) if subfolder else repo
+    _edit(
+        project,
+        ".stack-intel/config.toml",
+        'root = "frontend"',
+        'root = "frontend"\ntsconfig = "frontend/tsconfig.json"',
+    )
+    _put(project, "frontend/tsconfig.json", json.dumps({"extends": extended}))
+    _target_call(project, "./client")
+    return project
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+@pytest.mark.parametrize("held", ["untracked", "submodule", "submodule-by-path"])
+def test_the_base_reads_a_config_in_a_folder_it_tracks_no_file_of(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str, subfolder: bool
+) -> None:
+    up = "../../../" if subfolder else "../"
+    by_path = f"{up}packages/shared/base.json"
+    project = _with_tsconfig(repo, subfolder, by_path if held == "submodule-by-path" else "@acme/shared/base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    scope = repo / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / "shared").symlink_to("../../packages/shared", target_is_directory=True)
+    if held == "untracked":
+        _commit(repo, "a package git does not track")
+        _put(repo, "packages/shared/base.json", SUFFIXES)
+    else:
+        library = git_init(tmp_path / "library")
+        _put(library, "base.json", SUFFIXES)
+        _commit(library)
+        _submodule(repo, "packages/shared", library)
+        _commit(repo, "a package that is a submodule")
+    _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+    code, out = _check(project, capsys)
+    assert (code, "none lost" in out) == (0, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_the_base_reads_a_moved_submodule_as_it_was(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    project = _with_tsconfig(repo, subfolder, "@acme/shared/base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    scope = repo / "node_modules" / "@acme"
+    scope.mkdir(parents=True)
+    (scope / "shared").symlink_to("../../packages/shared", target_is_directory=True)
+    library = git_init(tmp_path / "library")
+    _put(library, "base.json", "{}\n")
+    _commit(library)
+    _submodule(repo, "packages/shared", library)
+    _commit(repo, "a package that is a submodule")
+    _put(repo / "packages" / "shared", "base.json", SUFFIXES)
+    _commit(repo / "packages" / "shared", "suffixes")
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_a_changed_jsonc_config_that_moves_a_call_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    project = _with_tsconfig(repo, subfolder, "./base.jsonc")
+    _put(project, "frontend/base.jsonc", "// shared\n{}\n")
+    _commit(repo, "a jsonc config")
+    _put(project, "frontend/base.jsonc", "// shared\n" + SUFFIXES)
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_a_file_name_the_base_copy_refuses_leaves_a_lost_call_failing(
+    repo: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    project = _below(repo) if subfolder else repo
+    _put(repo, "docs/a\\b.txt", "a name with a backslash\n")
+    _put(project, "package.json", "{}\n")
+    _commit(repo, "a name")
+    _edit(project, MAIN_FILE, INCLUDE, "")
+    _put(project, "package.json", '{"private": true}\n')
+    assert _calls(project, capsys) == (1, [LOST_READ, LOST_CREATE])
+
+
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_the_base_takes_no_scan_of_a_work_tree_with_other_packages(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    project = _with_tsconfig(repo, subfolder, "shared-config/base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    _commit(repo, "a shared config")
+    other = tmp_path / "other"
+    _git(repo, "worktree", "add", "-q", str(other))
+    below = project.relative_to(repo)
+    _put(project, "node_modules/shared-config/base.json", SUFFIXES)
+    _put(other / below, "node_modules/shared-config/base.json", "{}\n")
+    _put(project, API_FILE, API + 'export const extra = () => fetch("/api/never2");\n')
+    assert _check(project, capsys)[0] == 1
+    _edit(other / below, "frontend/src/client.ts", "/api/items", "/api/gone")
+    code, out = _check(other / below, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
 PROJECT = "apps/one/frontend"
 LAYOUTS = {
     "a-package-s-own-dependency": (
