@@ -12,6 +12,7 @@
 const path = require("path");
 const { openCompiler } = require("./tsapi.cjs");
 const { MemberWrites } = require("./member_writes.cjs");
+const { SecondSenders } = require("./second_senders.cjs");
 const {
   ProtocolError,
   unwrap: unwrapTypes,
@@ -79,6 +80,8 @@ const INSTANCE_REQUEST = "request";
 // sends, since every reader takes a member's name for that.
 const UNREAD_MEMBER = "unknown";
 const URL_WRAPPERS = new Set(["URL", "Request", "String", "encodeURI"]);
+// String members that leave a URL sent where its text says.
+const URL_RESHAPERS = new Set(["replace", "replaceAll", "trim", "trimStart", "trimEnd", "toString"]);
 const MENTIONS_FETCH = /\bfetch\b/;
 // How many writes may be applied while reading what one write of a URL adds to it. A query built in another variable
 // has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
@@ -110,6 +113,8 @@ const OPEN = Symbol("open");
 const STRING_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "search", "charAt", "charCodeAt"]);
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
+// A path, also behind an origin, that has not reached its query.
+const PATH_BEFORE = /^(?:(?:[a-z][a-z\d+.-]*:)?\/\/[^/?#]*)?\/[^?#]*$/i;
 const GLOBAL_BASES = new Set([
   "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError",
   "Element", "Node", "EventTarget", "Event", "CustomEvent", "Array", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Object",
@@ -430,6 +435,7 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
+    this.secondSenders = new SecondSenders(this);
     this.overrides = new Map(); // a class member -> readOverrides of it
     this.redeclared = new Map(); // a class member -> the class that calls it -> redeclaredAt
     this.comparing = new Set(); // the declarations agreedValue is comparing
@@ -1334,6 +1340,10 @@ class RoutesAnalyzer {
     }
     this.clientNames.add(spec.export);
     this.openClientNames.add(spec.export);
+    if (spec.export === "default") {
+      this.clientNames.add(this.defaultKey(sf.fileName));
+      this.openClientNames.add(this.defaultKey(sf.fileName));
+    }
     for (const decl of await target.declarationNodes()) {
       if (!this.clientByDecl.has(decl)) this.clientByDecl.set(decl, spec);
       this.configured.push([decl, spec]);
@@ -2666,6 +2676,16 @@ class RoutesAnalyzer {
     return this.clientOfSymbol(await this.listedExport(moduleSym, name), depth);
   }
 
+  // The client a module's `default` is or may be, where the module is taken whole. The checker lists no `default` of a
+  // literal assigned to `module.exports`, so one in a module whose default is a client is read as a member of it is,
+  // and counts where it is proven: a function of the file's own may only share a client's name.
+  async defaultHeld(moduleSym) {
+    const [sf] = await moduleSym.declarationNodes();
+    const literal = this.clientNames.has(this.defaultKey(sf.fileName)) && this.fileFacts(sf).wholeExports.some((value) => this.literalKeys(value).includes("default"));
+    const held = literal ? await this.clientExport(moduleSym, "default") : null;
+    return held && held !== UNRESOLVED ? held : this.listedClient(moduleSym, "default");
+  }
+
   // The checker lists no export for much of what CommonJS can write. A module has none of the name only where it
   // uses neither `module.exports` nor `exports`, or its one use assigns a literal that cannot hold it or that writes
   // a function of its own under it, which is no client outside a client's own module. What that literal otherwise
@@ -2689,6 +2709,9 @@ class RoutesAnalyzer {
     const value = ts.isPropertyAssignment(last) ? unwrap(ts, last.initializer) : last;
     if (sole && isFunctionValue(ts, value) && !this.clientModules.has(sf.fileName)) return null;
     if (await this.isChangedExport(last, name, null)) return UNRESOLVED;
+    // A property that only holds a value says nothing of how a `call` client requests, save one that is its function.
+    const own = this.clientOfDecls([last]);
+    if (own && (own.kind === "instance" || (!ts.isGetAccessor(last) && this.clientFunction(last)))) return own;
     const given = ts.isShorthandPropertyAssignment(last) ? last.name : this.exportedValue(last);
     return (given && (await this.clientOf(given, depth + 1))) || UNRESOLVED;
   }
@@ -5089,34 +5112,48 @@ class RoutesAnalyzer {
   }
 
   // Whether `expr` may be the URL the parameter `param` is given, after `basePath` at most and with a query at most.
-  async carriesUrl(expr, env, param, basePath) {
+  // With `sender`, after any path, and reshaped, as by `url.replace(…)`.
+  async carriesUrl(expr, env, param, basePath, sender = false) {
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     ctx.ownUrl = new Set([param]);
+    ctx.reshaped = sender;
     return (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).some((variant) => {
       const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param === param);
       if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
       const before = parts.slice(0, at).map((part) => part.text || "").join("");
-      return before === "" || before === basePath || this.isOrigin(before);
+      return before === "" || before === basePath || (sender && PATH_BEFORE.test(before)) || this.isOrigin(before);
     });
   }
 
   // Whether `call` opens an XMLHttpRequest to the URL the parameter `param` is given.
   async isXhrSend(call, param, basePath) {
+    const url = await this.xhrUrl(call);
+    return Boolean(url) && (await this.carriesUrl(url, new Map(), param, basePath));
+  }
+
+  // The URL that `call` opens an XMLHttpRequest to, else null. With `ofGlobal`, also one a global object names.
+  async xhrUrl(call, ofGlobal = false) {
     const ts = this.ts;
     const callee = unwrap(ts, call.expression);
     const url = call.arguments[1];
-    if (!url || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "open") return false;
+    if (!url || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "open") return null;
     const receiver = unwrap(ts, callee.expression);
     const decl = ts.isIdentifier(receiver) && (await this.declsOf(receiver))[0];
     const values = [receiver];
+    // `this.x = new XMLHttpRequest()`, which JavaScript takes as the member's declaration.
+    const member = ofGlobal && ts.isPropertyAccessExpression(receiver) && (await this.declsOf(receiver.name))[0];
+    if (member && ts.isBinaryExpression(member)) values.push(member.right);
     if (decl && ts.isVariableDeclaration(decl)) values.push(...[decl.initializer, ...(await this.assignmentsOf(decl)).map((write) => write.value)].filter(Boolean));
-    const isXhr = (value) => {
+    for (const value of values) {
       const made = unwrap(ts, value);
-      return ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "XMLHttpRequest";
-    };
-    return values.some(isXhr) && (await this.carriesUrl(url, new Map(), param, basePath));
+      if (!ts.isNewExpression(made)) continue;
+      let maker = made.expression;
+      if (ofGlobal && ts.isPropertyAccessExpression(maker) && (await this.isGlobalObject(maker.expression))) maker = maker.name;
+      if (ts.isIdentifier(maker) && maker.text === "XMLHttpRequest") return url;
+    }
+    return null;
   }
 
   // `fetch` as `.call` takes it: the URL and the init stand one argument later.
@@ -6520,6 +6557,7 @@ class RoutesAnalyzer {
           await applyCall(call);
         }
         if (!requested && !spec.helper && (spec.kind === "call" || spec.kind === "method")) use(await this.otherSends(fn, k, spec, property, absent, applyCall));
+        uses.sets.push(...(await this.secondSenders.setsOf(fn, k, spec, property)));
         if (absent && spec.defaultMethod !== "GET") uses.sets = uses.sets.filter((set) => set.value !== null || set.dropped);
       }
     } finally {
@@ -7368,9 +7406,12 @@ class RoutesAnalyzer {
     return labels.every((label) => typeof label === "string") ? labels.includes(value) === test.holds : null;
   }
 
-  // Whether one of `tests` keeps `caller` from what stands under it.
+  // Whether one of `tests` keeps `caller` from what stands under it. A `mustRead` one does also where nothing decides it.
   async ruledOut(tests, property, caller) {
-    for (const test of tests) if ((await this.testHolds(test, property, caller)) === false) return true;
+    for (const test of tests) {
+      const holds = await this.testHolds(test, property, caller);
+      if (holds === false || (holds === null && test.mustRead)) return true;
+    }
     return false;
   }
 
@@ -8920,6 +8961,7 @@ class RoutesAnalyzer {
     const { member, file, line } = this.writtenAt(change);
     let what = `the init ${change.may ? "may be changed" : "is changed"} inside ${spec.label}`;
     if (change.unsent) what = `what ${spec.label} requests its URL with cannot be read`;
+    if (change.sender) what = `${spec.label} may send its URL another way`;
     if (change.dropped) what = `${spec.label} ${change.may ? "may not" : "does not"} pass the ${change.whole ? "init" : "init's method"} on`;
     return `${what}, \`${member}\` at ${this.repoPath(file)}:${line}`;
   }
@@ -9448,7 +9490,7 @@ class RoutesAnalyzer {
         // An unproven load gives what `require` does, so the `default` of a file that assigns `module.exports` is read
         // also where the checker lists none.
         const whole = kind === "unproven" && this.fileFacts((await moduleSym.declarationNodes())[0]).wholeExports.length > 0;
-        return (await (whole ? this.clientExport(moduleSym, "default") : this.listedClient(moduleSym, "default"))) ? moduleSym : null;
+        return (await (whole ? this.clientExport(moduleSym, "default") : this.defaultHeld(moduleSym))) ? moduleSym : null;
       })();
       this.importedModuleCache.set(key, found);
     }
@@ -9537,7 +9579,7 @@ class RoutesAnalyzer {
   async reportHolderUses(src, { name, decl, module, proven }, occurrences) {
     const ts = this.ts;
     const moduleSym = await module();
-    if (!moduleSym || (!proven && !(await this.listedClient(moduleSym, "default")))) return;
+    if (!moduleSym || (!proven && !(await this.defaultHeld(moduleSym)))) return;
     // A `let` or `var` that is assigned again may hold another value by the time it is read, so even its member reads
     // are not followed.
     const fixed = !(await this.isRewritten(name, decl));
@@ -9558,7 +9600,7 @@ class RoutesAnalyzer {
   async reportValueEscape(src, node) {
     const ts = this.ts;
     const moduleSym = await this.moduleOf(node, 0);
-    if (!moduleSym || !(await this.listedClient(moduleSym, "default"))) return;
+    if (!moduleSym || !(await this.defaultHeld(moduleSym))) return;
     let c = { node, parent: node.parent };
     while (c.parent && (ts.isAwaitExpression(c.parent) || isTransparent(ts, c.parent))) {
       c = { node: c.parent, parent: c.parent.parent };
@@ -9626,10 +9668,19 @@ class RoutesAnalyzer {
     }
     const spec = await this.clientOf(this.isMemberAccess(node) ? node.parent : target);
     if (!spec || this.insideDeclarations(node, this.clientByDecl) || this.isModuleExportsBinding(node) || this.isExportOfReference(node)) return;
+    if (this.isExportPlaceholder(node) || (await this.isOwnExportOf(node, spec))) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
-    const use = spec !== UNRESOLVED && spec.kind === "instance" ? await this.instanceMemberUse(target) : null;
-    if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
+    // `const { get } = m.default` takes the members from the access, not from the name `default` in it, so it is no
+    // alias that is followed.
+    const access = this.isMemberAccess(node) ? parentThroughTransparent(this.ts, node.parent) : null;
+    const pattern = access && this.ts.isVariableDeclaration(access.parent) ? access.parent.name : null;
+    const taken = Boolean(pattern) && this.ts.isObjectBindingPattern(pattern) && this.takesRequestMember(pattern);
+    let use = null;
+    if (spec !== UNRESOLVED && spec.kind === "instance") use = taken ? "request" : await this.instanceMemberUse(target);
+    // An unproven name has members to request with only where some client is an instance.
+    const unproven = spec === UNRESOLVED && taken && this.configured.some(([, each]) => each.kind === "instance");
+    if (use === "setup" || (use === null && !unproven && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
       if (name.text === "default" && this.isOnlyTested(node.parent)) return;
       if (!(await this.isPrivateElsewhere(name))) await this.addUnproven(src, target, name.text, target);
@@ -9647,6 +9698,85 @@ class RoutesAnalyzer {
     if (!read || this.ownExportPath(read)?.length !== 1) return false;
     const e = assignedValue(ts, value);
     return ts.isIdentifier(e) || ts.isPropertyAccessExpression(e);
+  }
+
+  // The `exports.f = void 0` that tsc and Babel write gives the client to nothing.
+  isExportPlaceholder(node) {
+    const ts = this.ts;
+    if (!this.isMemberAccess(node)) return false;
+    const value = this.assignedTo(node.parent);
+    const read = value && this.accessPath(node.parent);
+    return Boolean(read) && this.ownExportPath(read)?.length === 1 && ts.isVoidExpression(assignedValue(ts, value));
+  }
+
+  // Whether the reference is all that the client's own module gives `exports.f`, written once, in a file that only
+  // ever writes its exports: `f` of the module is then the client, and its takes are followed as those of
+  // `export { client as f }` are, so nothing is lost here.
+  async isOwnExportOf(node, spec) {
+    const ts = this.ts;
+    const sf = node.getSourceFile();
+    if (spec === UNRESOLVED || !this.configured.some(([decl, other]) => other === spec && decl.getSourceFile() === sf)) return false;
+    const { node: given, parent } = parentThroughTransparent(ts, this.isMemberAccess(node) ? node.parent : node);
+    if (!ts.isBinaryExpression(parent) || parent.right !== given || parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
+    const read = this.accessPath(unwrap(ts, parent.left));
+    const path = read && this.ownExportPath(read);
+    if (path?.length !== 1 || this.fileFacts(sf).ownWrites.filter((write) => write.member === path[0]).length !== 1) return false;
+    if (!this.onlyWritesExports(sf)) return false;
+    const module = await this.asModule(await this.checker.getSymbolAtLocation(sf));
+    return Boolean(module) && (await this.clientExport(module, path[0])) === spec;
+  }
+
+  // Whether no code can reach the file's exports but by loading it: each `exports` and `module` of it is written, in a
+  // statement that keeps nothing of the value, is asked its `typeof`, or takes the mark `__esModule`, a whole export
+  // object is a literal written there, and `this` is not read outside a function.
+  onlyWritesExports(sf) {
+    const ts = this.ts;
+    let only = true;
+    walkNodes(ts, sf, (node) => {
+      if (node.kind === ts.SyntaxKind.ThisKeyword) {
+        only &&= Boolean(ts.findAncestor(node.parent, (p) => ts.isClassLike(p) || (ts.isFunctionLike(p) && !ts.isArrowFunction(p))));
+      } else if (ts.isIdentifier(node) && (node.text === "exports" || node.text === "module") && this.isCommonJsName(node)) {
+        only &&= this.onlyWritesExportsAt(node);
+      }
+    });
+    return only;
+  }
+
+  onlyWritesExportsAt(id) {
+    const ts = this.ts;
+    const assigns = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    if (ts.isTypeOfExpression(id.parent)) return true;
+    let at = id;
+    if (id.text === "module") {
+      if (!isModuleExports(ts, id.parent)) return false;
+      at = id.parent;
+      if (ts.isTypeOfExpression(at.parent)) return true;
+    }
+    const call = at.parent;
+    if (ts.isCallExpression(call) && call.arguments[0] === at && call.expression.getText() === "Object.defineProperty") {
+      // It returns the object it marks.
+      return Boolean(call.arguments[1]) && ts.isStringLiteral(call.arguments[1]) && call.arguments[1].text === "__esModule" && this.isDiscarded(call);
+    }
+    const member = (ts.isPropertyAccessExpression(at.parent) || ts.isElementAccessExpression(at.parent)) && at.parent.expression === at;
+    if (member) at = at.parent;
+    let written = at.parent;
+    if (!assigns(written) || written.left !== at) return false;
+    // `exports = module.exports = v` gives the value to the other of the two names.
+    const named = (target) => isModuleExports(ts, target) || (ts.isIdentifier(target) && target.text === "exports");
+    // An object made elsewhere may have another name, which a member written on it would reach.
+    let value = written.right;
+    while (assigns(value) && named(value.left)) value = value.right;
+    if (!member && !ts.isObjectLiteralExpression(value)) return false;
+    // So does each own export of a chain of placeholders, `exports.a = exports.b = void 0`.
+    let given = value;
+    while (assigns(given)) given = given.right;
+    const chains = (target) => {
+      if (named(target)) return true;
+      const read = ts.isVoidExpression(given) && this.accessPath(target);
+      return Boolean(read) && this.ownExportPath(read)?.length === 1;
+    };
+    while (assigns(written.parent) && written.parent.right === written && chains(written.parent.left)) written = written.parent;
+    return this.isDiscarded(written);
   }
 
   // Whether the value `expr` reads is only discarded or tested, so nothing can come to call it.
@@ -11397,7 +11527,8 @@ class RoutesAnalyzer {
 
   async evalExpr(expr, env, ctx, depth) {
     const ts = this.ts;
-    const e = unwrap(ts, expr);
+    let e = unwrap(ts, expr);
+    while (ctx.reshaped && this.reshapedFrom(e)) e = unwrap(ts, this.reshapedFrom(e));
     if (ctx.record) this.consumed.add(e);
     ctx.read?.add(e);
     if (depth > this.req.limits.max_eval_depth) return this.hole(e);
@@ -11418,6 +11549,14 @@ class RoutesAnalyzer {
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return await this.evalMember(e, env, ctx, depth);
     if (ts.isCallExpression(e)) return await this.evalCall(e, env, ctx, depth);
     return this.hole(e);
+  }
+
+  // The URL that `e` is made of, as in `url.trim()` or `encodeURI(url)`; else null.
+  reshapedFrom(e) {
+    const ts = this.ts;
+    if ((ts.isNewExpression(e) || ts.isCallExpression(e)) && ts.isIdentifier(e.expression) && URL_WRAPPERS.has(e.expression.text)) return e.arguments?.[0] || null;
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && URL_RESHAPERS.has(e.expression.name.text)) return e.expression.expression;
+    return ts.isPropertyAccessExpression(e) && e.name.text === "href" ? e.expression : null;
   }
 
   async evalTemplate(e, env, ctx, depth) {

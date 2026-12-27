@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,12 +22,6 @@ from stack_intel import fact_store, hooks, read_ahead, reading_turns, route_map,
 pytestmark = pytest.mark.os_dependent
 
 START_READER = read_ahead.start
-
-
-@pytest.fixture(autouse=True)
-def readers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No hook here leaves a process behind; the tests of the reader start it themselves."""
-    monkeypatch.setattr(read_ahead, "start", lambda *_, **__: None)
 
 
 CONFIG = """\
@@ -470,15 +465,140 @@ def test_nothing_of_a_reader_is_left_after_its_limit(
     _wait_for(lambda: _marked(mark) == 0, 5)
 
 
-@pytest.mark.usefixtures("kept_toolchain")
-def test_a_reader_leaves_the_backend_another_one_builds(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from stack_intel.analysis_runtime import AnalysisRuntime
+def test_ten_asks_during_a_reading_cost_one_more(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    readings: list[bool] = []
 
-    monkeypatch.setattr(AnalysisRuntime, "route_matches", lambda _: pytest.fail("built beside another"))
-    store = fact_store.default_path()
+    def read_once(root: Path, mark: Path, asked: str, *, backend: bool) -> None:
+        readings.append(backend)
+        if len(readings) == 1:
+            # Each finds the work tree's reader at it, leaves its mark and ends.
+            for _ in range(10):
+                read_ahead._read(repo, backend=True)
+            read_ahead._read(repo, backend=False)
+
+    monkeypatch.setattr(read_ahead, "_read_once", read_once)
+
+    read_ahead._read(repo, backend=False)
+
+    assert readings == [False, True]
+
+
+def test_a_reading_that_fails_does_not_lose_a_newer_ask(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    readings: list[str] = []
+
+    def read_once(root: Path, mark: Path, asked: str, *, backend: bool) -> None:
+        readings.append(asked)
+        if len(readings) == 1:
+            read_ahead._read(repo, backend=True)
+            raise OSError
+
+    monkeypatch.setattr(read_ahead, "_read_once", read_once)
+
+    read_ahead._read(repo, backend=True)
+
+    assert len(set(readings)) == 2
+
+
+def test_an_ask_left_as_the_reader_lets_go_is_read_too(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real, readings = read_ahead._serve, list[str]()
+
+    def serve(root: Path, mark: Path) -> tuple[str, bool]:
+        served = real(root, mark)
+        if len(readings) == 1:
+            read_ahead._read(repo, backend=False)
+        return served
+
+    monkeypatch.setattr(read_ahead, "_serve", serve)
+    monkeypatch.setattr(read_ahead, "_read_once", lambda _root, _mark, asked, **__: readings.append(asked))
+
+    read_ahead._read(repo, backend=False)
+
+    assert len(set(readings)) == 2
+
+
+@pytest.mark.usefixtures("kept_toolchain")
+def test_a_reader_whose_reading_failed_says_so(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    failed = route_map.FrontendUnavailable("the helper failed", None, "run it again")
+    monkeypatch.setattr(route_map, "scan_frontend", lambda *_, **__: failed)
+
+    assert read_ahead._read(repo, backend=False) is False
+
+
+@pytest.mark.usefixtures("kept_toolchain")
+def test_the_reader_of_a_cut_stop_reads_after_the_one_under_way(
+    repo: Path, session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _started(monkeypatch)
+    _edit(repo, API_FILE, "export function", "export const extra = 1;\n\nexport function")
+    _rename_route(repo)
+    store = fact_store.shared(repo).path
     assert store is not None
-    with setup.exclusive(read_ahead._backend_lock(store, repo)), pytest.raises(BlockingIOError):
-        read_ahead._read(repo, backend=True)
+    # A reader of an older state is still at it.
+    with setup.exclusive(read_ahead._lock(store, repo), wait=False):
+        _cut_stop(repo, session, tmp_path, monkeypatch)
+    _wait_for(lambda: read_ahead.took(repo) > 0)
+    ran = _helper_runs(monkeypatch, repo)
+
+    assert "download.ts:4" in _stop(repo, session)
+    assert ran == [False]
+
+
+@pytest.mark.parametrize(
+    ("file", "old", "new", "took", "asked"),
+    [
+        pytest.param(API_FILE, "exportCsv", "exportAssets", 4.5, [False], id="a-slow-frontend"),
+        pytest.param(API_FILE, "exportCsv", "exportAssets", 3.5, [], id="one-stop-can-read"),
+        pytest.param(API_FILE, "exportCsv", "exportAssets", 0.0, [], id="none-known"),
+        pytest.param(MAIN_FILE, "return 2", "return 3", 4.5, [], id="backend"),
+        pytest.param("docs/api.md", "#", "##", 4.5, [], id="a-doc"),
+        # No file of the frontend's code, and a call is read through it.
+        pytest.param("frontend/tsconfig.json", "{}", '{"files": []}', 4.5, [False], id="what-calls-resolve-by"),
+    ],
+)
+def test_an_edit_starts_a_reader_only_where_stop_could_not_make_the_reading(
+    repo: Path,
+    session: str,
+    monkeypatch: pytest.MonkeyPatch,
+    file: str,
+    old: str,
+    new: str,
+    took: float,
+    asked: list[bool],
+) -> None:
+    started: list[bool] = []
+    monkeypatch.setattr(read_ahead, "start", lambda _, *, backend: started.append(backend))
+    monkeypatch.setattr(read_ahead, "took", lambda _: took)
+    _put(repo, "frontend/tsconfig.json", "{}")
+    _edit(repo, file, old, new)
+    _hook(repo, "post-edit", session, tool_name="Edit", tool_input={"file_path": str(repo / file)})
+
+    assert started == asked
+
+
+@pytest.mark.usefixtures("kept_toolchain")
+def test_a_reader_notes_how_long_the_frontend_took_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _started(monkeypatch)
+    assert read_ahead.took(repo) == 0
+
+    read_ahead.start(repo, backend=False)
+    (reader,) = started
+    assert reader.wait(60) == 0
+    noted = read_ahead.took(repo)
+    assert noted > 0
+
+    # A reading taken from the store says nothing about how long one takes.
+    read_ahead.start(repo, backend=False)
+    assert started[-1].wait(60) == 0
+    assert read_ahead.took(repo) == noted
+
+    # Another checkout of the same frontend learns it with the kept reading.
+    other = tmp_path / "other"
+    shutil.copytree(repo, other, symlinks=True)
+    read_ahead.start(other, backend=False)
+    assert started[-1].wait(60) == 0
+    assert read_ahead.took(other) == noted
 
 
 def test_a_reader_whose_reading_could_not_be_kept_reads_nothing(

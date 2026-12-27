@@ -6,8 +6,19 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-### Fixed
-
+- Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
+- `route-check` of a project in a subfolder of its git repository fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
+- A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).
+- A `/// <reference>` to a dotfile name written without its ending, beside an ignored file of that name, no longer makes every routes call scan again ([#586](https://github.com/ADolkun/stack-intel/issues/586)).
+- An ignored file that a `/// <reference>` written with backslashes names, and that appears after the first routes call, is read on the next one.
+- A call of a configured client is also listed with the method `UNKNOWN` where the client hands its URL to a second sender that is spelled out, beside the request the scan reads or in place of it: `XMLHttpRequest`, `navigator.sendBeacon`, a form's `action`, jQuery, a `method` written as text in a function of the program or in an object handed out, or a verb call of `axios`, `ky`, `got`, `superagent`, `ofetch`, `umi-request` or Angular's `HttpClient`. The limitation names the line. Any other use of the URL, such as `queue.push(url)`, leaves the method as before ([#280](https://github.com/ADolkun/stack-intel/issues/280)).
+- `doc-impact` no longer lists a doc as changed for a plain word such as `ruff` that a script in a dot directory defines, or for a bare `main`, which mostly means the branch, unless its line names the file. No check can now fail where it passed ([#597](https://github.com/ADolkun/stack-intel/issues/597)).
+- An `actions/github-script` module under `.github/` that can only ask GitHub is no longer named as a possible caller of the backend, which left every backend-only list unconfirmed (#598).
+- `route-check` no longer reports a call as `new` that had no route at the base already, where a config the frontend reads is a tracked symbolic link: the copy of the base lacked it ([#593](https://github.com/ADolkun/stack-intel/issues/593)).
+- A request member taken apart from the instance a module object holds (`const { get } = m.default`) is `client_reference_not_called`, or `client_not_resolved` where that cannot be proven, where it gave no row and no diagnostic ([#608](https://github.com/ADolkun/stack-intel/issues/608)).
+- A client module's own `exports.send = send` is no `client_reference_not_called`, which left `dump routes` incomplete (#604).
+- A module whose `module.exports` literal holds a client as its `default` is reported where it is taken whole (returned, handed to a function, held by a `let`). The calls made there gave no row and no diagnostic (part of #607: the same literal in a TypeScript script file is still silent).
+- `doc-impact` and the hooks check an edit of the file a doc is read from: the target of a symlinked doc and an `@` imported file outside the doc scope. `--fail-on-broken` can now fail where it passed, on what `doc-check` already reported ([#605](https://github.com/ADolkun/stack-intel/issues/605)).
 - `.stack-intel/mcp.sh`, the script `init` writes for the MCP server, passes `shellcheck` and `shfmt -i 2 -ci`, so a repository that checks every shell script no longer has to leave it out ([#650](https://github.com/ADolkun/stack-intel/issues/650)). It runs what it ran; a later `init` replaces one you have not edited.
 
 ## 0.3.0rc12 - 2026-12-26
