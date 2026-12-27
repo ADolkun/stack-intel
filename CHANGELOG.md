@@ -6,6 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- `init` writes an axios instance whose `baseURL` comes from the environment (``import.meta.env.VITE_API_URL || "http://localhost:8000"``, `process.env.API_URL ?? ""`, also through a const), where its calls match the backend's routes, with the fallback's path as `base_path`, and names the variable it took to hold an origin. It refused these as not a path literal. A `baseURL` that is only read, or named by a variable of the same name, no longer counts as one set outside `axios.create`.
 - `init` no longer reads a comment as code: one that mentions `baseURL`, a commented-out `axios.create` or `new XMLHttpRequest()` kept it from writing any frontend client.
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).

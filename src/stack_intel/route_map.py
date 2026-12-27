@@ -208,6 +208,17 @@ class RefusedWrapper:
 
 
 @dataclass(frozen=True)
+class InstanceServer:
+    """What the ``baseURL`` of a configured instance names: the path it puts before a URL, the environment variables
+    the address comes from, each taken to hold an origin, and the hosts written out.
+    """
+
+    path: str
+    variables: tuple[str, ...]
+    hosts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class FrontendScan:
     """The helper's ``routes`` response, with paths made repo-relative and every
     helper problem converted to a registered diagnostic or limitation.
@@ -233,6 +244,8 @@ class FrontendScan:
     unproven_patches: tuple[tuple[str, int], ...] = ()
     # ``(file, line, unsure)`` of each call that is or may be of the configured global ``fetch``.
     fetch_sites: tuple[tuple[str, int, bool], ...] = ()
+    # Asked for by ``init``: for each configured client in order, what an instance's ``baseURL`` names.
+    instance_servers: tuple[InstanceServer | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -657,6 +670,10 @@ def _scan_from_response(
         wrappers=wrappers,
         refused_wrappers=refused,
         unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),
+        instance_servers=tuple(
+            None if s is None else InstanceServer(s["path"], tuple(s["variables"]), tuple(s["hosts"]))
+            for s in response.get("instance_servers", [])
+        ),
     )
 
 

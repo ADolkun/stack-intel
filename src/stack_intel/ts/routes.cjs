@@ -309,6 +309,7 @@ async function run(ts, request) {
     const analyzer = new RoutesAnalyzer(ts, compiler, req, failures);
     await analyzer.analyze();
     const proposal = req.proposeWrappers ? await analyzer.proposeWrappers() : null;
+    const servers = proposal === null ? null : await analyzer.initReading.instanceServers();
     const tExtract = Date.now();
     return {
       protocol: 1,
@@ -321,7 +322,7 @@ async function run(ts, request) {
       fetch_sites: analyzer.fetchSites,
       // The name each entry of `clients` goes by, in the request's order.
       client_names: analyzer.req.clients.map((spec) => spec.label),
-      ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches }),
+      ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches, instance_servers: servers }),
       files_failed: failures,
       program_reads: await compiler.programReads(readSourceText),
       config_reads: configReads(),

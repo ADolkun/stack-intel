@@ -1430,14 +1430,14 @@ def test_requests_no_config_expresses_write_none(isolated: Path, source: str, wh
     assert any(note.startswith(f"Found {what} in web/src/other.ts:1") for note in notes), notes
 
 
-def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(isolated: Path) -> None:
+def test_a_static_fetch_beside_an_instance_with_an_unread_base_writes_none(with_toolchain: Path) -> None:
     api = (
-        'import axios from "axios";\n\nexport const api = axios.create({ baseURL: import.meta.env.VITE_API });\n\n'
+        'import axios from "axios";\n\nexport const api = axios.create({ baseURL: getAddress() });\n\n'
         'export const items = () => api.get("/items");\n'
     )
     config = 'export const config = () => fetch("/config.json");\n'
-    repo = scratch_repo(
-        isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/config.ts": config})}
+    repo = committed_repo(
+        with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/config.ts": config})}
     )
     reason, notes = left_out_clients(repo)
     assert (
@@ -1445,10 +1445,7 @@ def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(
         == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
     )
     assert notes == (
-        (
-            "Found api = axios.create(…) in web/src/api.ts:3, baseURL is not a path literal (an environment value "
-            "or a full URL)"
-        ),
+        f"Found api = axios.create(…) in web/src/api.ts:3, {_UNREAD_BASE}",
         "Found fetch in web/src/config.ts:1, not proposed: its calls were not matched to routes",
         "Add every client by hand. See " + docs_url("configuration.md#frontendclients"),
     )
@@ -4700,3 +4697,113 @@ def test_a_base_url_set_after_what_looks_like_a_comment_is_still_seen(isolated: 
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
     _, lines = left_out_clients(repo)
     assert "Found baseURL set outside axios.create in web/src/api.tsx:3, the base a call gets is not known" in lines
+
+
+# Each ``baseURL`` value an instance may take its server from, with the path its calls then get and the environment
+# variables init names for it.
+_SERVERS = [
+    ('import.meta.env.VITE_URL || "http://localhost:8000"', "", ("VITE_URL",)),
+    ('process.env.API_URL ?? ""', "", ("API_URL",)),
+    ('import.meta.env.VITE_URL ?? "http://localhost:8000/api"', "/api", ("VITE_URL",)),
+    ("import.meta.env.VITE_URL", "", ("VITE_URL",)),
+    ('process.env["API_URL"] || "http://127.0.0.1:8000/"', "", ("API_URL",)),
+    ("`${import.meta.env.VITE_URL}/api`", "/api", ("VITE_URL",)),
+    ('(process.env.API_URL || "") + "/api"', "/api", ("API_URL",)),
+    ("import.meta.env.VITE_URL || `${window.location.origin}/api`", "/api", ("VITE_URL",)),
+    ('process.env.API_URL !== undefined ? process.env.API_URL : "http://localhost:8000"', "", ("API_URL",)),
+    ('import.meta.env.VITE_URL?.replace(/\\/$/, "") ?? ""', "", ("VITE_URL",)),
+    ('process.env.A || process.env.B || "http://localhost:8000"', "", ("A", "B")),
+    ('"http://localhost:8000"', "", ()),
+    ('import.meta.env.VITE_URL || "/api"', "/api", ("VITE_URL",)),
+]
+# Where the value may stand, as the module of one instance.
+_PLACES = {
+    "in-create": "export const api{n} = axios.create({{ baseURL: {value} }});\n",
+    "a-const": "const ADDRESS = {value};\nexport const api{n} = axios.create({{ baseURL: ADDRESS }});\n",
+    "an-imported-const": (
+        'import {{ ADDRESS }} from "./address{n}";\nexport const api{n} = axios.create({{ baseURL: ADDRESS }});\n'
+    ),
+    "a-const-named-baseURL": "const baseURL = {value};\nexport const api{n} = axios.create({{ baseURL }});\n",
+    "a-property": (
+        "const config = {{ url: {value}, timeout: 1 }};\nexport const api{n} = axios.create({{ baseURL: config.url }});\n"
+    ),
+}
+_TWO_ROUTES = BACKEND_FILES["app/main.py"] + '\n\n@app.get("/api/things")\ndef things():\n    return []\n'
+
+
+@pytest.mark.parametrize("place", _PLACES)
+def test_an_instance_whose_base_url_is_an_environment_value_is_written_where_its_calls_match(
+    with_toolchain: Path, place: str
+) -> None:
+    sources = {}
+    for n, (value, base, _) in enumerate(_SERVERS):
+        module = 'import axios from "axios";\n' + _PLACES[place].format(n=n, value=value)
+        called = "/things" if base else "/items"
+        sources[f"src/api{n}.ts"] = module + f'export const call{n} = () => api{n}.get("{called}");\n'
+        sources[f"src/address{n}.ts"] = f"export const ADDRESS = {value};\n"
+    files = {**BACKEND_FILES, "app/main.py": _TWO_ROUTES, **frontend_files(**sources)}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert {spec.module: spec.base_path for spec in row.finding.value} == {
+        f"web/src/api{n}.ts": base for n, (_, base, _) in enumerate(_SERVERS)
+    }
+    assert sorted(note_texts(row)) == sorted(
+        f"api{n} (web/src/api{n}.ts): its address comes from {' and '.join(names)}, which init took to hold an "
+        f'origin, so it has base_path = "{base}".'
+        for n, (_, base, names) in enumerate(_SERVERS)
+        if names
+    )
+
+
+_UNREAD_BASE = "baseURL is not a path literal, an environment value or an address of this machine"
+
+
+@pytest.mark.parametrize(
+    ("value", "why"),
+    [
+        ('import.meta.env.VITE_URL || "https://api.example.test"', "baseURL names another host, api.example.test"),
+        ('"https://api.example.test/api"', "baseURL names another host, api.example.test"),
+        ("getAddress()", _UNREAD_BASE),
+        ("import.meta.env.VITE_URL || window.name", _UNREAD_BASE),
+        ("`http://${window.location.hostname}:8000`", _UNREAD_BASE),
+        ('import.meta.env.PROD ? "/v2" : "http://localhost:8000"', _UNREAD_BASE),
+        ('window.name + "/api"', _UNREAD_BASE),
+        ("`${import.meta.env.VITE_URL}:8000`", _UNREAD_BASE),
+    ],
+)
+def test_a_base_url_init_cannot_take_for_the_backends_writes_none(with_toolchain: Path, value: str, why: str) -> None:
+    api = f'import axios from "axios";\nexport const api = axios.create({{ baseURL: {value} }});\n'
+    api += 'export const items = () => api.get("/items");\n'
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
+    _, lines = left_out_clients(repo)
+    assert lines[0] == f"Found api = axios.create(…) in web/src/api.ts:2, {why}"
+
+
+def test_an_environment_base_whose_calls_match_no_route_is_not_written(with_toolchain: Path) -> None:
+    api = 'import axios from "axios";\nexport const api = axios.create({ baseURL: import.meta.env.VITE_URL });\n'
+    api += 'export const users = () => api.get("/users");\n'
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
+    reason, _ = left_out_clients(repo)
+    assert reason.startswith("api = axios.create(…): none of its 1 call matches a route")
+
+
+def test_instances_of_two_written_addresses_are_not_written(with_toolchain: Path) -> None:
+    api = 'import axios from "axios";\nexport const api = axios.create({ baseURL: "http://localhost:8000" });\n'
+    api += 'export const other = axios.create({ baseURL: "http://localhost:11434" });\n'
+    api += 'export const items = () => api.get("/items");\nexport const tags = () => other.get("/items");\n'
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
+    reason, _ = left_out_clients(repo)
+    assert reason == (
+        "api = axios.create(…) and other = axios.create(…) send to different addresses, localhost:11434 and "
+        "localhost:8000, and init cannot tell which is the backend"
+    )
+
+
+def test_a_wrapper_of_an_environment_instance_takes_the_path_of_its_address(with_toolchain: Path) -> None:
+    api = 'import axios from "axios";\nconst http = axios.create({ baseURL: `${import.meta.env.VITE_URL}/api` });\n'
+    api += "export const get = (url: string) => http.get(url);\n"
+    calls = 'import { get } from "./api";\nexport const things = () => get("/things");\n'
+    files = {**BACKEND_FILES, "app/main.py": _TWO_ROUTES, **frontend_files(**{"src/api.ts": api, "src/a.ts": calls})}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [(spec.label, spec.base_path) for spec in row.finding.value] == [("get", "/api")]
