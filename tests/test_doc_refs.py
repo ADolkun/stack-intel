@@ -4308,6 +4308,7 @@ def test_a_report_cut_while_reading_keeps_the_groups_it_had_read(
     assert "src/Widget.cs" in index.word_groups(["src/Widget.cs"]).covered
 
 
+@pytest.mark.os_dependent
 def test_stamps_of_many_files_are_those_of_each_alone(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
