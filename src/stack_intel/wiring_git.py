@@ -1452,6 +1452,10 @@ def _warn_pushed(setup: Setup, rel: str, text: str) -> None:
         )
 
 
+# What gives each push a concurrency group of its own.
+_OWN_PER_PUSH = ("github.sha", "github.run_id", "github.run_number", "github.event.after")
+
+
 def _push_advice(text: str) -> Item | None:
     """What an edited workflow still lacks for a push to be judged on what it brought: the tip before it, which
     the step takes from ``env``, and a concurrency group per commit, so that no waiting run is dropped.
@@ -1476,7 +1480,8 @@ def _push_advice(text: str) -> Item | None:
         for job, step in compared
     )
     groups = (scope.get("concurrency") for job, _ in compared for scope in (data, job))
-    dropped = any("github.sha" not in str(one.get("group") if isinstance(one, dict) else one) for one in groups if one)
+    names = (str(one.get("group") if isinstance(one, dict) else one) for one in groups if one)
+    dropped = any(not any(own in name for own in _OWN_PER_PUSH) for name in names)
     if no_env:
         said = f"{WORKFLOW_REL}: a push still counts every finding. Give the step that runs doc-check this env"
         if dropped:
