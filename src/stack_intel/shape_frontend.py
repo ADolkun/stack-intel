@@ -142,6 +142,14 @@ _AXIOS_DEFAULT = re.compile(
 _AXIOS_NAMESPACE = re.compile(r"""\bimport\s+\*\s+as\s+[\w$]+\s+from\s*['"]axios['"]""")
 _INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request|postForm|putForm|patchForm"
 _BASE_URL = re.compile(r"\bbaseURL\b")
+# A comment, or a string, template or regular expression literal, which may hold what looks like one. A regular
+# expression is told from a division by what comes before it; the `//` of a URL in JSX text starts no comment.
+_COMMENT_OR_LITERAL = re.compile(
+    r"""(?P<comment>(?<!:)//[^\n]*|/\*.*?(?:\*/|\Z))"""
+    r"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`"""
+    r"""|(?:[(,=:\[!&|?{};]|=>|\breturn)\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/""",
+    re.DOTALL,
+)
 _LITERAL_PATH = re.compile(r"""(['"`])((?:/[^'"`$\\\n]*)?)\1""")
 _OTHER_CLIENTS = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s*)['"]"""
@@ -663,6 +671,11 @@ def _line(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
 
 
+def _code(text: str) -> str:
+    """``text`` with its comments blanked, every position and line kept."""
+    return _COMMENT_OR_LITERAL.sub(lambda m: re.sub(r"[^\n]", " ", m["comment"]) if m["comment"] else m.group(), text)
+
+
 def _arguments(text: str, start: int) -> str | None:
     """The text between the parenthesis before ``start`` and its match, or None when it does not close."""
     depth, quote, index = 1, "", start
@@ -911,7 +924,7 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
         if not rel.endswith(code_paths.TS_SUFFIXES):
             continue
         try:
-            text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
+            text = _code(read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace"))
         except OSError:
             continue
         if match := _FETCH.search(text) or _FETCH_FALLBACK.search(text):
