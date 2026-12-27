@@ -10,8 +10,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 - `route-check` of a project in a subfolder of its git repository fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
 - `route-check` no longer reports a call as `new` that had no route at the base already, where a config the frontend reads is a tracked symbolic link: the copy of the base lacked it ([#593](https://github.com/ADolkun/stack-intel/issues/593)).
-- `route-check` no longer reports a call as `new` that had no route at the base already, where the frontend reads a config of a submodule, or of a linked package git does not track: the copy of the base lacked it ([#627](https://github.com/ADolkun/stack-intel/issues/627)).
-- `route-check` fails a call that a change to an extended `.jsonc` config, or a moved submodule's config, left without a route; it passed ([#628](https://github.com/ADolkun/stack-intel/issues/628), [#627](https://github.com/ADolkun/stack-intel/issues/627)).
+- `route-check` no longer reports a call as `new` that had no route at the base already, where the frontend reads a config of a submodule, or of a linked package git ignores: the copy of the base lacked it ([#627](https://github.com/ADolkun/stack-intel/issues/627)).
+- `route-check` fails a call that a change to an extended `.jsonc` config, or a moved submodule's config, left without a route; it passed ([#628](https://github.com/ADolkun/stack-intel/issues/628), [#627](https://github.com/ADolkun/stack-intel/issues/627)). Where the clone lacks the commit a moved submodule had, the calls are `not proven`.
 - `route-check` fails a lost call where the repository tracks a file whose name its copy refuses, such as one with a backslash; it answered `not proven` ([#629](https://github.com/ADolkun/stack-intel/issues/629)).
 - A kept frontend scan is not read in a checkout where a package outside it, or an installed one, holds other bytes: `route-check` passed a broken call after a run in another work tree of the repository ([#618](https://github.com/ADolkun/stack-intel/issues/618)).
 

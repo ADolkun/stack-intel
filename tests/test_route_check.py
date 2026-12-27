@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import posixpath
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fixture_repo import git_init, hermetic_git
+from linked_packages import link_package
 
 from stack_intel import cli, git_history, route_check, route_map, ts_bridge
 
@@ -1386,7 +1388,7 @@ def _with_tsconfig(repo: Path, subfolder: bool, extended: str) -> Path:
 
 @pytest.mark.os_dependent
 @pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
-@pytest.mark.parametrize("held", ["untracked", "submodule", "submodule-by-path"])
+@pytest.mark.parametrize("held", ["ignored", "submodule", "submodule-by-path"])
 def test_the_base_reads_a_config_in_a_folder_it_tracks_no_file_of(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str, subfolder: bool
 ) -> None:
@@ -1397,8 +1399,9 @@ def test_the_base_reads_a_config_in_a_folder_it_tracks_no_file_of(
     scope = repo / "node_modules" / "@acme"
     scope.mkdir(parents=True)
     (scope / "shared").symlink_to("../../packages/shared", target_is_directory=True)
-    if held == "untracked":
-        _commit(repo, "a package git does not track")
+    if held == "ignored":
+        _put(repo, ".gitignore", "node_modules\npackages/shared\n")
+        _commit(repo, "a package git ignores")
         _put(repo, "packages/shared/base.json", SUFFIXES)
     else:
         library = git_init(tmp_path / "library")
@@ -1429,6 +1432,136 @@ def test_the_base_reads_a_moved_submodule_as_it_was(
     _put(repo / "packages" / "shared", "base.json", SUFFIXES)
     _commit(repo / "packages" / "shared", "suffixes")
     code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_a_moved_submodule_s_package_below_its_top_is_read_as_it_was(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    project = _with_tsconfig(repo, subfolder, "@acme/shared/base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    library = git_init(tmp_path / "library")
+    _put(library, "packages/shared/base.json", "{}\n")
+    _commit(library)
+    _submodule(repo, "vendor/lib", library)
+    link_package(repo, "vendor/lib/packages/shared")
+    _commit(repo, "a package below a submodule's top")
+    _put(repo / "vendor/lib", "packages/shared/base.json", SUFFIXES)
+    _commit(repo / "vendor/lib", "suffixes")
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+@pytest.mark.parametrize("how", ["renamed", "added"])
+def test_a_package_the_change_has_not_added_to_git_is_no_part_of_the_base(
+    repo: Path, capsys: pytest.CaptureFixture[str], how: str, subfolder: bool
+) -> None:
+    project = _with_tsconfig(repo, subfolder, "@acme/shared/base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    if how == "renamed":
+        _put(repo, "packages/shared/base.json", "{}\n")
+        _commit(repo, "a package")
+        (repo / "packages/shared").rename(repo / "packages/common")
+        package = "packages/common"
+    else:
+        _commit(repo, "no package yet")
+        _edit(project, API_FILE, "export function read", "// sibling\nexport function read")
+        package = "packages/shared"
+    _put(repo, f"{package}/base.json", SUFFIXES)
+    link_package(repo, package)
+    code, out = _check(project, capsys)
+    assert (code, "/api/gone" in out) == (1, True), out
+
+
+def _submodule_package(repo: Path, tmp_path: Path, base: str) -> Path:
+    """A library whose ``base.json`` holds ``base``, mounted as the package ``@acme/shared``."""
+    library = git_init(tmp_path / "library")
+    _put(library, "base.json", base)
+    _put(library, ".gitignore", "node_modules\n")
+    _commit(library)
+    _submodule(repo, "packages/shared", library)
+    link_package(repo, "packages/shared")
+    return library
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_a_moved_submodule_whose_base_commit_the_clone_lacks_proves_nothing(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    project = _with_tsconfig(repo, subfolder, "@acme/shared/base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    library = _submodule_package(repo, tmp_path, SUFFIXES)
+    _commit(repo, "a package that is a submodule")
+    _put(library, "README.md", "x\n")
+    _commit(library, "a readme")
+    mounted = repo / "packages" / "shared"
+    shutil.rmtree(mounted)
+    shutil.rmtree(repo / ".git" / "modules" / "packages" / "shared")
+    allow = ("-c", "protocol.file.allow=always")
+    _git(repo, *allow, "clone", "-q", "--depth", "1", library.as_uri(), str(mounted))
+    code, out = _check(project, capsys)
+    assert (code, "the submodule packages/shared lacks the commit" in out) == (0, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_a_config_of_a_moved_submodule_reaches_the_packages_installed_in_it(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    up = "../../../" if subfolder else "../"
+    project = _with_tsconfig(repo, subfolder, f"{up}packages/shared/base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    _submodule_package(repo, tmp_path, '{"extends": "vendor-config/base.json"}\n')
+    _commit(repo, "a package that is a submodule")
+    _put(repo, "packages/shared/node_modules/vendor-config/base.json", SUFFIXES)
+    _put(repo / "packages" / "shared", "README.md", "x\n")
+    _commit(repo / "packages" / "shared", "a readme")
+    code, out = _check(project, capsys)
+    assert (code, "none lost" in out) == (0, True), out
+
+
+@pytest.mark.os_dependent
+def test_a_name_the_base_copy_refuses_in_a_submodule_leaves_its_configs_read(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _with_tsconfig(repo, False, "@acme/shared/base.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    library = git_init(tmp_path / "library")
+    _put(library, "base.json", SUFFIXES)
+    _put(library, "a\\b.json", "{}\n")
+    _commit(library)
+    _submodule(repo, "packages/shared", library)
+    link_package(repo, "packages/shared")
+    _commit(repo, "a package that is a submodule")
+    _put(repo / "packages" / "shared", "README.md", "x\n")
+    _commit(repo / "packages" / "shared", "a readme")
+    code, out = _check(project, capsys)
+    assert (code, "none lost" in out) == (0, True), out
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("subfolder", [False, True], ids=["at-the-top", "in-a-subfolder"])
+def test_the_base_takes_no_scan_whose_installed_config_extends_another_work_tree_s(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], subfolder: bool
+) -> None:
+    project = _with_tsconfig(repo, subfolder, "shared-config/react.json")
+    _put(repo, ".gitignore", "node_modules\n")
+    _commit(repo, "a shared config")
+    other = tmp_path / "other"
+    _git(repo, "worktree", "add", "-q", str(other))
+    below = project.relative_to(repo)
+    for checkout, base in ((project, SUFFIXES), (other / below, "{}\n")):
+        _put(checkout, "node_modules/shared-config/react.json", '{"extends": "./base.json"}\n')
+        _put(checkout, "node_modules/shared-config/base.json", base)
+    _put(project, API_FILE, API + 'export const extra = () => fetch("/api/never2");\n')
+    assert _check(project, capsys)[0] == 1
+    _edit(other / below, "frontend/src/client.ts", "/api/items", "/api/gone")
+    code, out = _check(other / below, capsys)
     assert (code, "/api/gone" in out) == (1, True), out
 
 

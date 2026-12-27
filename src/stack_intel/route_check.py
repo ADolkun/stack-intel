@@ -24,7 +24,7 @@ leaves open. A call that had no route at the base already is silent.
 
 The base is analysed only when the change could matter and a call at the work
 tree may have lost its route. Its files are written to a scratch repository;
-installed packages are the work tree's, and so is a linked package git does not track; of a submodule it holds the
+installed packages are the work tree's, and so is a linked package git ignores; of a submodule it holds the
 JSON configs alone. For a project in a subfolder of its git
 repository, the copy is of the whole repository where the change touched a JSON file or moved a submodule, and a
 call about to be ``new`` is otherwise judged again against such a copy.
@@ -885,6 +885,10 @@ def _base_of(
         root = top / prefix
         root.mkdir(parents=True, exist_ok=True)
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
+        # Before any package is linked, as a link into a submodule leads to what is written here.
+        mounted = _write_submodule_configs(repo_top, submodules, top) if scan is None else []
+        if isinstance(mounted, str):
+            return mounted
         if prefix:
             frontend = config.frontend
             assert frontend is not None
@@ -892,9 +896,10 @@ def _base_of(
             directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in folders]
             if lacking := _write_around(repo_top, base, prefix, top, directories):
                 return lacking
-        _write_submodule_configs(repo_top, submodules, top)
         # After every file, so that none is written through a link.
         _write_links(links, top)
+        if mounted:
+            link_packages(repo_top, top, mounted, base=True)
         if scan is None:
             # A kept scan of the whole repository's copy may be another work tree's, with other packages installed.
             store = fact_store.NO_STORE if prefix else fact_store.shared(repo_root)
@@ -936,21 +941,29 @@ def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories
     return _link_ignored(repo_top, prefix, top)
 
 
-def _write_submodule_configs(repo_top: Path, submodules: Mapping[str, str], top: Path) -> None:
+def _write_submodule_configs(repo_top: Path, submodules: Mapping[str, str], top: Path) -> list[str] | str:
     """Write to the copy ``top`` the configs that ``submodules``, each path with its commit, held: the frontend
-    may extend one, by its path or through a package linked there. One that is not checked out, or lacks the
-    commit, stays absent.
+    may extend one, by its path or through a package linked there. The folders written to, or why those of a
+    checked out submodule could not be read; one that is not checked out stays absent, as in the work tree.
     """
     from stack_intel.doc_impact_facts import write_inside
 
+    folders: list[str] = []
     for folder, commit in submodules.items():
         inside = repo_top / folder
         if not (inside / ".git").exists():
             continue
-        listed = git_history.tree_files(inside, commit, needed=lambda path: path.endswith(_CONFIGS))
-        configs = [path for path in listed or () if path.endswith(_CONFIGS)]
-        for path, data in git_history.blob_contents(inside, commit, configs).items():
+        listed = git_history.tree_files(inside, commit, needed=lambda _: False)
+        if listed is None:
+            return f"the submodule {folder} lacks the commit the base has, whose configs the frontend may extend"
+        configs = [path for path in listed if path.endswith(_CONFIGS)]
+        contents = git_history.blob_contents(inside, commit, configs)
+        if len(contents) != len(configs):
+            return f"this clone lacks {len(configs) - len(contents)} of the files of the submodule {folder}"
+        for path, data in contents.items():
             write_inside(top, f"{folder}/{path}", data)
+        folders += [folder, *(posixpath.dirname(f"{folder}/{path}") for path in contents)]
+    return folders
 
 
 def _environment(prefix: str, interpreter: str | None) -> str | None:
@@ -1071,7 +1084,7 @@ def _stays_inside(root: Path, folder: Path) -> bool:
 
 def link_packages(repo_root: Path, root: Path, directories: Sequence[str], *, base: bool = False) -> None:
     """The work tree's installed packages, for imports the scratch copy resolves through them. ``base``: the copy
-    is of a base revision, where a package git does not track is the work tree's, the copy having no other.
+    is of a base revision, where a package git ignores is the work tree's, the copy having no other.
     """
     for directory in {"", *directories}:
         installed = repo_root / directory / "node_modules"
@@ -1092,14 +1105,19 @@ def _link_each(repo_root: Path, root: Path, installed: Path, link: Path, *, base
             real = entry.resolve()
             if real.is_relative_to(repo_root) and "node_modules" not in real.relative_to(repo_root).parts:
                 held = real.relative_to(repo_root)
-                if not (base and not (root / held).exists() and _is_untracked(repo_root, held.as_posix())):
+                if not (base and not (root / held).exists() and _only_ignored(repo_root, held)):
                     target = root / held
         (link / entry.name).symlink_to(target, target_is_directory=entry.is_dir())
 
 
-def _is_untracked(repo_root: Path, folder: str) -> bool:
-    """Whether git tracks nothing at ``folder``, neither a file below it nor a submodule."""
-    return git_history.run_git(repo_root, "ls-files", "-z", "--", f":(literal){folder}") == ""
+def _only_ignored(repo_root: Path, folder: Path) -> bool:
+    """Whether git tracks nothing at ``folder`` and would add nothing there, as of a build output. Of a folder in a
+    submodule, or in another repository of its own, this repository cannot say.
+    """
+    if any((repo_root / holding / ".git").exists() for holding in (folder, *folder.parents[:-1])):
+        return False
+    listing = ("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    return git_history.run_git(repo_root, *listing, "--", f":(literal){folder.as_posix()}") == ""
 
 
 def text_lines(report: Report, config: str) -> list[str]:

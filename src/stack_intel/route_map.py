@@ -239,7 +239,7 @@ class ConfigReads:
     when it could not be read), each existence probe (``kind`` "file" or
     "directory") with its answer, and each path asked for its link with where
     it led inside the repository; for one led outside it or to an installed
-    package, ``/`` and the SHA-256 of what is there. Other answers to the same
+    package, ``/``, the SHA-256 of what is there and the way there from the root. Other answers to the same
     lookups could give another reading.
     """
 
@@ -278,8 +278,10 @@ def _link_target(real: str, real_root: Path) -> str:
     # where the filesystem takes either.
     path, root = Path(_folded(real)), Path(_folded(str(real_root)))
     if not path.is_relative_to(root) or "node_modules" in path.parts:
-        # Another checkout may have another version of a package there, which the path does not tell.
-        return f"/{code_paths.file_digest(Path(real))}"
+        # Another checkout may have another version of a package there, which the path does not tell. The way there
+        # does: a copy of a base revision links the packages of the work tree it was made for, and what a config there
+        # extends is read from that one.
+        return f"/{code_paths.file_digest(Path(real))}/{os.path.relpath(path, root)}"
     return path.relative_to(root).as_posix()
 
 
