@@ -864,6 +864,7 @@ class _ReportInputs:
     racy: bool
     git: tuple[str, str] | None
     toolchain: tuple[str, ...]
+    never_held: bool = False
 
 
 def _git_state(repo_root: Path) -> tuple[str, str] | None:
@@ -2350,6 +2351,7 @@ class AnalysisRuntime:
         prose_commands: bool = False,
         wanted: Loaded | None = None,
         history_for: Callable[[Draft], bool] | None = None,
+        never_held: bool = False,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2416,6 +2418,7 @@ class AnalysisRuntime:
         task has its word (`DocIndex.report`). ``history_for`` says which
         failing references git history is searched for
         (`doc_fixes.FixBuilder.apply`); a report with it is not kept.
+        ``never_held`` searches history for the names that pass.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`). Only a report of every
@@ -2447,7 +2450,7 @@ class AnalysisRuntime:
                 doc_config = build(config, self.repo_root, instruction, roots)
             index = self._doc_index_cache()
             whole = docs is None and hints and not prose_commands and history_for is None
-            inputs = self._report_inputs(config, files) if whole else None
+            inputs = dataclasses.replace(self._report_inputs(config, files), never_held=never_held) if whole else None
             kept_report = self._kept_report
             if inputs is not None and kept_report is not None and kept_report.holds(inputs, files, doc_config, index):
                 return kept_report.result
@@ -2518,6 +2521,7 @@ class AnalysisRuntime:
                         prose_commands=prose_commands,
                         wanted=wanted,
                         history_for=history_for,
+                        never_held=never_held,
                         frontend_cause=None if unindexed is None else (unindexed.message, unindexed.fix),
                     )
                 except RepoFilesError as exc:

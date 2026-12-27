@@ -841,6 +841,7 @@ class DocIndex:
         wanted: Loaded = EVERYTHING,
         frontend_cause: tuple[str, str] | None = None,
         history_for: Callable[[Draft], bool] | None = None,
+        never_held: bool = False,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
@@ -904,6 +905,7 @@ class DocIndex:
                     index_problems=index_problems,
                     frontend_cause=frontend_cause,
                     history_for=history_for,
+                    never_held=never_held,
                 )
             finally:
                 self._report_words.clear()
@@ -1283,6 +1285,93 @@ def _one_per_file(problems: Sequence[Problem]) -> list[Problem]:
             seen.add(problem.file)
         out.append(problem)
     return out
+
+
+def import_roots(config: DocRefsConfig, tracked: Collection[str]) -> tuple[str, ...]:
+    """Where an absolute import may resolve from: ``IMPORT_ROOTS``, the backend root, and each directory
+    holding a tracked ``pyproject.toml`` or ``setup.py`` with its ``src/`` (a monorepo's packages).
+    """
+    backend = [root.prefix for root in config.path_roots if root.name == "backend-rel"]
+    projects = sorted(
+        posixpath.dirname(rel) for rel in tracked if posixpath.basename(rel) in ("pyproject.toml", "setup.py")
+    )
+    return (
+        *IMPORT_ROOTS,
+        *backend,
+        *(root for project in projects for root in (project, posixpath.join(project, "src"))),
+    )
+
+
+def _history_roles(
+    drafts: Sequence[Draft],
+    config: DocRefsConfig,
+    files: Collection[str],
+    facts_of: Callable[[str], DocFacts | None],
+) -> None:
+    """A symbol, path, route or command that fails or resolves nowhere in a
+    history or proposal section (``doc_history``), or in a doc that records
+    past work (``doc_records``; an ADR goes by its sections), is
+    ``historical``: it may name what no longer exists on purpose. So is a
+    file claim of a record. Links are never history, and neither agent files
+    nor docs a ``[[docs.rules]]`` entry covers have history roles.
+    """
+    records = doc_records.Records(files, config.agent_files)
+    for draft in drafts:
+        if draft.kind not in _RECORD_KINDS or not (draft.status in BROKEN_STATUSES or draft.status == "unresolved"):
+            continue
+        if draft.doc in config.agent_files or config.user_rule(draft.doc) is not None:
+            continue
+        facts = facts_of(draft.doc)
+        if facts is None:
+            continue
+        if draft.kind in _HISTORY_KINDS and (context := history_context(draft.doc, facts, draft.line)) is not None:
+            draft.set("historical", context.reason, checked=False)
+        elif not is_adr(draft.doc, facts.adr) and (reason := records.reason(draft.doc)) is not None:
+            draft.recorded = draft.status in BROKEN_STATUSES
+            draft.set("historical", reason, checked=False)
+
+
+def _ignore(entry: DocIgnore, draft: Draft) -> bool:
+    """Mark ``draft`` ``ignored`` where ``entry`` names it and it fails; whether the draft uses the entry.
+    The entry's text is the draft's as written; a file claim is also matched with its whitespace runs
+    folded, as the report writes it.
+    """
+    if draft.kind != entry.kind or not (
+        entry.text in (draft.text, draft.raw_text)
+        or (draft.kind == "file_claim" and " ".join(entry.text.split()) == draft.text)
+    ):
+        return False
+    if draft.status in BROKEN_STATUSES:
+        draft.set("ignored", f"ignored ({draft.status}): {entry.reason}", checked=False)
+    elif draft.status == "not_checked":
+        # An ignored reference names no untracked file to add (`_untracked`), and needs no route read.
+        draft.untracked = draft.unread = ()
+    else:
+        # An entry written while the record still failed stays used.
+        return draft.recorded
+    return True
+
+
+def failing_paths(
+    drafts: Sequence[Draft],
+    config: DocRefsConfig,
+    files: Collection[str],
+    facts_of: Callable[[str], DocFacts | None],
+) -> list[Draft]:
+    """Those of ``drafts``, failing paths ``doc-impact`` reads where the docs check reads none, that still
+    fail under what a path mention of their doc is under: its checks, history roles and ignore entries.
+    """
+    checked = [
+        draft
+        for draft in drafts
+        if "paths" in config.checks_for(draft.doc) and not config.describes_other_project(draft.doc)
+    ]
+    _history_roles(checked, config, files, facts_of)
+    for entry in config.ignore:
+        for draft in checked:
+            if draft.doc == entry.file:
+                _ignore(entry, draft)
+    return [draft for draft in checked if draft.status in BROKEN_STATUSES]
 
 
 class _Run:
@@ -1761,21 +1850,7 @@ class _Run:
         return [p for p in found if not (p.kind in _INDEX_FAILURES and p.file in lenient)]
 
     def _import_roots(self) -> tuple[str, ...]:
-        """Where an absolute import may resolve from: ``IMPORT_ROOTS``, the
-        backend root, and each directory holding a tracked ``pyproject.toml``
-        or ``setup.py`` with its ``src/`` (a monorepo's packages).
-        """
-        backend = [root.prefix for root in self.config.path_roots if root.name == "backend-rel"]
-        projects = sorted(
-            posixpath.dirname(rel)
-            for rel in self.repo.tracked
-            if posixpath.basename(rel) in ("pyproject.toml", "setup.py")
-        )
-        return (
-            *IMPORT_ROOTS,
-            *backend,
-            *(root for project in projects for root in (project, posixpath.join(project, "src"))),
-        )
+        return import_roots(self.config, self.repo.tracked)
 
     def agent_names(self) -> AgentNames:
         """The subagents, skills and commands the repository defines, read on first use."""
@@ -1840,6 +1915,7 @@ class _Run:
         index_problems: Sequence[Problem] = (),
         frontend_cause: tuple[str, str] | None = None,
         history_for: Callable[[Draft], bool] | None = None,
+        never_held: bool = False,
     ) -> DocReport:
         scope = self.checked
         unknown = next(
@@ -1874,7 +1950,7 @@ class _Run:
         drafts = {doc: drop_english(items) for doc, items in drafts.items()}
         every = [d for items in drafts.values() for d in items]
         with timings.span("history roles"):
-            self._history_roles(every)
+            _history_roles(every, self.config, self.repo.files, self.facts)
         with timings.span("reader paths"):
             self._reader_paths([d for doc in scope for d in drafts[doc]])
         with timings.span("ignores"):
@@ -1891,7 +1967,7 @@ class _Run:
                 self.modules,
                 history,
             )
-            fixes.apply(every, hints=hints, history_for=history_for)
+            fixes.apply(every, hints=hints, history_for=history_for, never_held=never_held)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:
@@ -2496,29 +2572,6 @@ class _Run:
                     roots.add(root)
         return frozenset(roots)
 
-    def _history_roles(self, drafts: Sequence[Draft]) -> None:
-        """A symbol, path, route or command that fails or resolves nowhere in a
-        history or proposal section (``doc_history``), or in a doc that records
-        past work (``doc_records``; an ADR goes by its sections), is
-        ``historical``: it may name what no longer exists on purpose. So is a
-        file claim of a record. Links are never history, and neither agent files
-        nor docs a ``[[docs.rules]]`` entry covers have history roles.
-        """
-        records = doc_records.Records(self.repo.files, self.config.agent_files)
-        for draft in drafts:
-            if draft.kind not in _RECORD_KINDS or not (draft.status in BROKEN_STATUSES or draft.status == "unresolved"):
-                continue
-            if draft.doc in self.config.agent_files or self.config.user_rule(draft.doc) is not None:
-                continue
-            facts = self.facts(draft.doc)
-            if facts is None:
-                continue
-            if draft.kind in _HISTORY_KINDS and (context := history_context(draft.doc, facts, draft.line)) is not None:
-                draft.set("historical", context.reason, checked=False)
-            elif not is_adr(draft.doc, facts.adr) and (reason := records.reason(draft.doc)) is not None:
-                draft.recorded = draft.status in BROKEN_STATUSES
-                draft.set("historical", reason, checked=False)
-
     def _reader_paths(self, drafts: Sequence[Draft]) -> None:
         """``not_checked`` for a ``missing`` path this repository never had that is one of the reader's
         project: the doc titles one of its blocks with it (the example's own file), or, when it has two
@@ -2612,15 +2665,6 @@ class _Run:
                     queue.append(target)
         return reached
 
-    @staticmethod
-    def _names(entry: DocIgnore, draft: Draft) -> bool:
-        """Whether the entry's text is the draft's, as written; a file claim is also matched with
-        its whitespace runs folded, as the report writes it.
-        """
-        if entry.text in (draft.text, draft.raw_text):
-            return True
-        return draft.kind == "file_claim" and " ".join(entry.text.split()) == draft.text
-
     def _apply_ignores(self, drafts: Mapping[str, list[Draft]]) -> list[ConfigFinding]:
         """Mark failing references an entry names as ``ignored``. An entry is
         used when it names a failing reference, or one that could not be
@@ -2635,18 +2679,7 @@ class _Run:
                 continue
             used = False
             for draft in drafts.get(entry.file, ()):
-                if draft.kind != entry.kind or not self._names(entry, draft):
-                    continue
-                if draft.status in BROKEN_STATUSES:
-                    draft.set("ignored", f"ignored ({draft.status}): {entry.reason}", checked=False)
-                    used = True
-                elif draft.recorded:
-                    # An entry written while the record still failed stays used.
-                    used = True
-                elif draft.status == "not_checked":
-                    used = True
-                    # An ignored reference names no untracked file to add (`_untracked`), and needs no route read.
-                    draft.untracked = draft.unread = ()
+                used = _ignore(entry, draft) or used
             # Nor is it known of a doc a focused report resolved in part, or of a kind of reference one left out.
             if (
                 not used
@@ -2698,7 +2731,7 @@ def build_report(
     )
 
 
-# What other modules take from here: the runtime builds reports with
+# What other modules take from here: `doc-impact` judges drawn paths with `failing_paths` and reads imports from `import_roots`, the runtime builds reports with
 # `DocIndex`, takes its settings from `DocRefsConfig.from_config` and drops
 # problems of untracked files with `untracked_path` (defined with the
 # resolvers, which filter routes and symbols by it); tests and one-shot
@@ -2710,6 +2743,8 @@ __all__ = [
     "Finding",
     "Reference",
     "build_report",
+    "failing_paths",
+    "import_roots",
     "reference_message",
     "untracked_path",
 ]

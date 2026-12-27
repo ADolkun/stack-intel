@@ -353,6 +353,8 @@ class RoutesAnalyzer {
     // Each call that is or may be of the global `fetch`, where it is written; a row may stand at a caller of the function it is in.
     this.fetchSites = [];
     this.clientByDecl = new Map(); // declaration node -> client spec
+    this.ownDecls = new Set(); // declarations in the module of the client they are
+    this.namesakes = new Set(); // declarations that share a client's name and are not in its module
     this.configured = []; // [declaration node, spec] of every configured client: two may name one declaration
     this.madeClients = new Map(); // declaration of a client written as a call -> { fn, args }: the function that call makes, and its maker's parameters
     this.clientModules = new Set(); // the file names of the configured clients' modules
@@ -1360,8 +1362,14 @@ class RoutesAnalyzer {
       this.clientNames.add(this.defaultKey(sf.fileName));
       this.openClientNames.add(this.defaultKey(sf.fileName));
     }
-    for (const decl of await target.declarationNodes()) {
+    const declared = await target.declarationNodes();
+    // TypeScript merges the globals of classic scripts, each of which is a function of its own.
+    if (declared.some((d) => d.getSourceFile() === sf)) {
+      for (const d of declared) if (d.getSourceFile() !== sf) this.namesakes.add(d);
+    }
+    for (const decl of declared) {
       if (!this.clientByDecl.has(decl)) this.clientByDecl.set(decl, spec);
+      if (decl.getSourceFile() === sf) this.ownDecls.add(decl);
       this.configured.push([decl, spec]);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
       if (made) this.madeClients.set(decl, made);
@@ -4719,7 +4727,7 @@ class RoutesAnalyzer {
   async sendsCallersUrl(call, known) {
     for (const { owner, decl, params } of await this.clientsAround(call)) {
       const [param] = params;
-      if (!param || (owner.kind !== "call" && owner.kind !== "method")) continue;
+      if (!param || (owner.kind !== "call" && owner.kind !== "method") || (this.namesakes.has(decl) && !this.ownDecls.has(decl))) continue;
       if (await this.initReading.requestsOwnUrl(call, known, param, owner)) return "url_not_static";
       const before = await this.initReading.requestsOwnUrl(call, known, param, owner, true);
       if (before) return (await this.pathIsSaid(call, owner, decl, before)) ? "declared" : "url_behind_path";
