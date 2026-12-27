@@ -27,7 +27,7 @@ import re
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -66,7 +66,17 @@ SCRIPT_ACCEPTS = (
 )
 CHECK_PUSH_ARGS = "doc-check --pushed"
 ROUTE_PUSH_ARGS = "route-check --pushed"
+# `BASE` is the tip before a push and empty on a pull request. Without it, as in a workflow someone edited, where
+# `init` replaces only this command, a pull request still names its target and a push counts every finding.
+CHECK_CI_ARGS = 'doc-check --base "${BASE:-origin/$GITHUB_BASE_REF}"'
 ROUTE_CI_ARGS = 'route-check --base "origin/$BASE_REF"'
+# What the workflow gives the Docs check for a push: the tip before it, and a concurrency group per pushed commit.
+_BASE_ENV = "BASE: ${{ github.event_name == 'push' && github.event.before || '' }}"
+_PUSH_GROUP = (
+    "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
+    "github.event.pull_request.number || github.sha }}"
+)
+_BASE_VARIABLE = re.compile(r"\$\{?BASE\b")
 IMPACT_SUMMARY = 'doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"'
 # The refs of this repository's own CI (`.github/workflows/ci.yml`); a test keeps them equal.
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
@@ -723,17 +733,22 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
     state = pre_commit_state(_repos(data)[index], at) if index is not None else None
     if state == "earlier" and (new := _spliced(moved, data, at, index)) is not None:
         changes = [Change(PRE_COMMIT_REL, new, CURRENT_TEMPLATE)]
-    elif moved == text:
-        changes = cast("list[Change]", [])
     else:
-        if state is None:
+        if state is None and index is not None:
+            # A double-quoted scalar takes no `\.`; the line then stays, and the note says so.
+            filtered = launcher.move_success_filter(moved)
+            if (read := _pre_commit_data(filtered)) is not None:
+                moved, data = filtered, read
+            redo = "delete stack-intel's entry, run init again with `--add git-hooks` and redo your edits"
             setup.notes.append(
                 Item(
                     f"stack-intel's entry in {PRE_COMMIT_REL} was edited, so init keeps it as it is and updates only "
-                    "the stack-intel commands in the file."
+                    f"the stack-intel commands in the file.{_hook_lacks(_entry_checks(_repos(data)[index]), redo)}"
                 )
             )
-        changes = [Change(PRE_COMMIT_REL, moved, "stack-intel command updated")]
+        changes: list[Change] = []
+        if moved != text:
+            changes.append(Change(PRE_COMMIT_REL, moved, "stack-intel command updated"))
     _install_step(setup, data, changed=bool(changes))
     return changes
 
@@ -820,9 +835,24 @@ def _lefthook_install(setup: Setup) -> str | Item | None:
     return _install_blocker(setup.root, binary, planned) or binary
 
 
-def own_file(setup: Setup, rel: str, expected: str, released: Sequence[str], *, executable: bool = False) -> Change:
+_STILL_PLAIN = "It runs doc-check without --pushed, so it refuses a push for findings that were there before"
+
+
+def _as_it_is(text: str) -> tuple[str, str]:
+    return text, ""
+
+
+def own_file(
+    setup: Setup,
+    rel: str,
+    expected: str,
+    released: Sequence[str],
+    *,
+    executable: bool = False,
+    edited: Callable[[str], tuple[str, str]] = _as_it_is,
+) -> Change:
     """``rel`` as ``init`` writes it now, when it is missing or as a release wrote it; an edited one keeps its
-    text and only its launchers move.
+    text and only its launchers move, and what ``edited`` makes of it, which also says what to add to the note.
     """
     at = setup.launcher
     assert at is not None
@@ -832,16 +862,45 @@ def own_file(setup: Setup, rel: str, expected: str, released: Sequence[str], *, 
     moved = launcher.move(text, at)
     if _body(moved) in [_body(expected), *(_body(launcher.move(form, at)) for form in released)]:
         return Change(rel, expected, CURRENT_TEMPLATE, executable=executable)
+    kept, lacks = edited(moved)
+    said = f"{rel} was edited, so init keeps it as it is and updates only the stack-intel commands in it."
     if rel == LEFTHOOK_REL and _skipped_check(rel, moved):
+        plain = _runs_plain(_check_runs(rel, moved))
         note = Item(
-            f"{rel} was edited, so init keeps it as it is and updates only the stack-intel commands in it. "
-            f"{_SKIPPED}: replace that command with:",
+            f"{said} {_SKIPPED}: replace that command with:",
             block=_pre_push(),
+            after=f"{_STILL_PLAIN}." if plain else "",
         )
     else:
-        note = Item(f"{rel} was edited, so init keeps it as it is and updates only the stack-intel commands in it.")
+        note = Item(f"{said}{lacks}")
     setup.notes.append(note)
-    return Change(rel, moved, "stack-intel command updated", executable=executable)
+    return Change(rel, kept, "stack-intel command updated", executable=executable)
+
+
+def _runs_plain(commands: Sequence[str]) -> bool:
+    calls = (args for command in commands for args in _check_arguments(launcher.without_fallback(command)))
+    return not all(map(names_base, calls))
+
+
+def _hook_lacks(commands: Sequence[str], redo: str) -> str:
+    """What to add to the note on an edited hook whose ``commands`` do not do what today's do."""
+    if _runs_plain(commands):
+        return f" {_STILL_PLAIN}: change that to doc-check --pushed, or {redo}."
+    checks = [command for command in commands if list(_check_arguments(command))]
+    if checks and not any(launcher.SUCCESS_FILTER in command for command in checks):
+        return (
+            " Its line for a passing push is not the one init writes, so a push may pass without saying what "
+            f"doc-check found: for today's, {redo}."
+        )
+    return ""
+
+
+def _kept_script(rel: str) -> Callable[[str], tuple[str, str]]:
+    def kept(text: str) -> tuple[str, str]:
+        text = launcher.move_success_filter(text)
+        return text, _hook_lacks([text], f"delete {rel}, run init again and redo your edits")
+
+    return kept
 
 
 def _command_by_name(setup: Setup, hook: str, name: str) -> tuple[str, object] | None:
@@ -903,7 +962,12 @@ def _own_files(setup: Setup) -> list[Change]:
     return [
         hooks,
         own_file(
-            setup, script, script_text(at), template_snapshots.released(template_snapshots.SCRIPT), executable=True
+            setup,
+            script,
+            script_text(at),
+            template_snapshots.released(template_snapshots.SCRIPT),
+            executable=True,
+            edited=_kept_script(script),
         ),
     ]
 
@@ -934,23 +998,40 @@ def checks_before_push(setup: Setup) -> list[list[str]]:
     ]
 
 
+def _entry_checks(item: object) -> list[str]:
+    """The commands of a pre-commit ``repo`` entry that run the docs check before a push."""
+    return [
+        _command(hook)
+        for hook in _hooks(item)
+        if "pre-push" in str(hook.get("stages"))
+        and (hook.get("id") == SCRIPT_NAME or _runs(_command(hook), "doc-check"))
+    ]
+
+
+def _lists_script(group: object) -> bool:
+    scripts = group.get("scripts") if isinstance(group, dict) else None
+    listed = isinstance(scripts, dict) and SCRIPT_NAME in scripts
+    return listed or any(job.get("script") == SCRIPT_NAME for job in _jobs(group))
+
+
 def _push_checks(setup: Setup) -> list[str]:
-    """The commands by which those hooks run the docs check."""
+    """The commands by which those hooks run the docs check, as the files the run leaves hold them, without what
+    they run on a release too old for ``--pushed``.
+    """
     if _uses_pre_commit(setup):
         data = _pre_commit_data(setup.text(PRE_COMMIT_REL)) or {}
-        return [
-            _command(hook).replace(launcher.OLDER_PUSH, "")
-            for item in _repos(data)
-            for hook in _hooks(item)
-            if "pre-push" in str(hook.get("stages"))
-            and (hook.get("id") == SCRIPT_NAME or _runs(_command(hook), "doc-check"))
-        ]
+        return [launcher.without_fallback(command) for item in _repos(data) for command in _entry_checks(item)]
     main = _main_config(setup)
     text = setup.text(main) if main is not None else None
     if main is None or text is None:
         return []
-    ours = [CHECK_PUSH_ARGS] if _extends_ours(main, text) else []
-    return ours + _check_runs(main, text)
+    commands = _check_runs(main, text)
+    if _extends_ours(main, text):
+        commands += _check_runs(LEFTHOOK_REL, setup.text(LEFTHOOK_REL) or "")
+        configs = _merged_configs(setup, main, set())
+        if any(_lists_script(data.get("pre-push")) for data in configs):
+            commands += filter(None, [setup.text(script_rel(setup))])
+    return [launcher.without_fallback(command) for command in commands]
 
 
 def wired_file(setup: Setup, piece: str) -> str | None:
@@ -1084,8 +1165,10 @@ def _branches(branch: str | None) -> str:
 
 
 def workflow_text(value: Launcher, branch: str | None) -> str:
-    """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``), ``route-check``
-    gates every pull request, and the change's doc impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``.
+    """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``) on what it brought,
+    ``route-check`` gates every pull request, and the change's doc impacts go to the job summary. A push has a
+    concurrency group of its own: each is judged against the one before it, and GitHub drops the waiting run of a
+    group when another arrives. No ``${{ }}`` in a ``run:`` line: a base comes in through ``env``.
     """
     return (
         f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
@@ -1100,8 +1183,7 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "  contents: read\n"
         "\n"
         "concurrency:\n"
-        "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
-        "github.event.pull_request.number || github.ref }}\n"
+        f"  {_PUSH_GROUP}\n"
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
         "\n"
         "jobs:\n"
@@ -1115,8 +1197,10 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "          persist-credentials: false\n"
         f"      - uses: {SETUP_UV}\n"
         "      - name: Docs check\n"
+        "        env:\n"
+        f"          {_BASE_ENV}\n"
         "        run: |\n"
-        f"{_script(value.ci(CHECK_ARGS))}"
+        f"{_script(value.ci(CHECK_CI_ARGS))}"
         "      - name: Route check\n"
         "        if: ${{ !cancelled() && github.event_name == 'pull_request' }}\n"
         "        env:\n"
@@ -1276,20 +1360,144 @@ def _file_branch(text: str) -> str | None:
     return None
 
 
-def _other_workflow(setup: Setup) -> str | None:
-    """A workflow of another name that already runs ``stack-intel doc-check``."""
+def _other_workflows(setup: Setup) -> Iterator[str]:
+    """The workflows of other names that already run ``stack-intel doc-check``."""
     for rel in sorted(setup.files.files):
         if posixpath.dirname(rel) != WORKFLOWS_DIR or rel == WORKFLOW_REL or not rel.endswith((".yml", ".yaml")):
             continue
         if (text := setup.text(rel)) is not None and _runs(text, "doc-check"):
-            return rel
-    return None
+            yield rel
 
 
-def ci_checks(setup: Setup) -> bool:
-    """Whether a workflow the run leaves runs the whole docs check."""
-    text = setup.text(WORKFLOW_REL)
-    return _other_workflow(setup) is not None or (text is not None and _runs(text, "doc-check"))
+def _other_workflow(setup: Setup) -> str | None:
+    return next(_other_workflows(setup), None)
+
+
+def _takes(args: Sequence[str], *flags: str) -> bool:
+    return any(arg.partition("=")[0] in flags for arg in args)
+
+
+def names_base(args: Sequence[str]) -> bool:
+    """Whether a ``doc-check`` with ``args`` fails a push only on what it brought."""
+    return _takes(args, "--pushed", "--base")
+
+
+def _workflow_jobs(data: object) -> list[dict[object, object]]:
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    return [job for job in jobs.values() if isinstance(job, dict)] if isinstance(jobs, dict) else []
+
+
+def _steps(job: dict[object, object]) -> list[dict[object, object]]:
+    steps = job.get("steps")
+    return [step for step in steps if isinstance(step, dict)] if isinstance(steps, list) else []
+
+
+def _step_checks(step: dict[object, object]) -> list[list[str]]:
+    run = step.get("run")
+    return list(_check_arguments(run)) if isinstance(run, str) else []
+
+
+def _workflow_data(text: str) -> object:
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+
+
+def _doc_check_jobs(text: str) -> list[tuple[list[list[str]], bool]]:
+    """For each job of the workflow ``text`` that runs ``doc-check``, the arguments of its calls and whether it
+    checks out the full history, without which a base is not there; empty where none can be read.
+    """
+    found = []
+    for job in _workflow_jobs(_workflow_data(text)):
+        steps = _steps(job)
+        if calls := [args for step in steps for args in _step_checks(step)]:
+            found.append((calls, any(map(_full_history, steps))))
+    return found
+
+
+def _full_history(step: dict[object, object]) -> bool:
+    options = step.get("with")
+    checkout = str(step.get("uses", "")).startswith("actions/checkout@")
+    return checkout and isinstance(options, dict) and str(options.get("fetch-depth")) == "0"
+
+
+def _fails_on(text: str) -> Iterator[str]:
+    """What each job of a workflow that runs ``doc-check`` can fail a pull request on: ``every`` finding, or
+    what it ``brought``. ``--pushed`` can fail it on neither: the commit CI checks out is already pushed.
+    """
+    jobs = _doc_check_jobs(text)
+    if not jobs:
+        yield "every"
+    for calls, full_history in jobs:
+        if rest := [args for args in calls if not _takes(args, "--pushed")]:
+            yield "brought" if full_history and all(_takes(args, "--base") for args in rest) else "every"
+
+
+def ci_fails_on(setup: Setup) -> str | None:
+    """``_fails_on`` over the workflows the run leaves, ``every`` before ``brought``; None where none can fail."""
+    texts = (setup.text(rel) or "" for rel in (WORKFLOW_REL, *_other_workflows(setup)))
+    found = {verdict for text in texts if _runs(text, "doc-check") for verdict in _fails_on(text)}
+    return "every" if "every" in found else "brought" if found else None
+
+
+def _warn_pushed(setup: Setup, rel: str, text: str) -> None:
+    if any(_takes(args, "--pushed") for calls, _ in _doc_check_jobs(text) for args in calls):
+        setup.notes.append(
+            Item(
+                f"{rel} runs doc-check --pushed, which passes in CI whatever the commit holds, since that commit is "
+                "already pushed. In a pull request job, run doc-check --base origin/<target branch> with the full "
+                "history."
+            )
+        )
+
+
+# What gives each push a concurrency group of its own.
+_OWN_PER_PUSH = ("github.sha", "github.run_id", "github.run_number", "github.event.after")
+
+
+def _push_advice(text: str) -> Item | None:
+    """What an edited workflow still lacks for a push to be judged on what it brought: the tip before it, which
+    the step takes from ``env``, and a concurrency group per commit, so that no waiting run is dropped.
+    """
+    data = _workflow_data(text)
+    if not isinstance(data, dict):
+        return None
+    # YAML 1.1 reads the key `on` as True.
+    events = data.get("on", data.get(True))
+    if isinstance(events, str):
+        events = [events]
+    if not isinstance(events, (list, dict)) or "push" not in events:
+        return None
+    compared = [
+        (job, step)
+        for job in _workflow_jobs(data)
+        for step in _steps(job)
+        if any(_BASE_VARIABLE.search(arg) for args in _step_checks(step) for arg in args)
+    ]
+    no_env = any(
+        not any(isinstance(env := scope.get("env"), dict) and "BASE" in env for scope in (data, job, step))
+        for job, step in compared
+    )
+    groups = (scope.get("concurrency") for job, _ in compared for scope in (data, job))
+    names = (str(one.get("group") if isinstance(one, dict) else one) for one in groups if one)
+    dropped = any(not any(own in name for own in _OWN_PER_PUSH) for name in names)
+    if no_env:
+        said = f"{WORKFLOW_REL}: a push still counts every finding. Give the step that runs doc-check this env"
+        if dropped:
+            said += (
+                ", and use this concurrency group, or GitHub can drop the waiting run of a push that broke something"
+            )
+    elif dropped:
+        said = (
+            f"{WORKFLOW_REL}: GitHub can drop the waiting run of a push that broke something, and the next run then "
+            "passes it. Use this concurrency group"
+        )
+    else:
+        return None
+    env_lines = ("env:", f"  {_BASE_ENV}") if no_env else ()
+    group_lines = ("concurrency:", f"  {_PUSH_GROUP}") if dropped else ()
+    return Item(f"{said}:", block=(*env_lines, *group_lines))
 
 
 @dataclass
@@ -1305,14 +1513,28 @@ class CiPiece:
         if any(slug.split("/", 1)[0] == "github.com" for slug in git_history.remote_slugs(setup.root)):
             return None
         return Item(
-            f"not a GitHub repository (no {WORKFLOWS_DIR}/ and no github.com remote). In another CI, run:",
-            block=(f"{_shown(setup.launcher)} {CHECK_ARGS}",),
+            f"not a GitHub repository (no {WORKFLOWS_DIR}/ and no github.com remote). In another CI, run this in a "
+            "merge or pull request job:",
+            block=(f"{_shown(setup.launcher)} {CHECK_ARGS} --base origin/<target branch>",),
+            after=(
+                "It needs the full history: without it every finding counts. A job on the target branch itself would "
+                "compare the pushed commit with itself and pass every break: there, give --base the tip before the "
+                "push (GitLab: $CI_COMMIT_BEFORE_SHA) or run plain doc-check."
+            ),
         )
 
     def present(self, setup: Setup) -> bool:
         return _exists(setup, WORKFLOW_REL) or _other_workflow(setup) is not None
 
     def plan(self, setup: Setup) -> Sequence[Change]:
+        changes = self._changes(setup)
+        written = {change.rel: change.text for change in changes}
+        for rel in (WORKFLOW_REL, *_other_workflows(setup)):
+            if (text := written.get(rel, setup.text(rel))) is not None:
+                _warn_pushed(setup, rel, text)
+        return changes
+
+    def _changes(self, setup: Setup) -> Sequence[Change]:
         assert setup.launcher is not None
         text = setup.text(WORKFLOW_REL)
         if text is None:
@@ -1325,6 +1547,7 @@ class CiPiece:
         moved = launcher.move(text, setup.launcher)
         if moved == workflow_text(setup.launcher, branch) or _earlier(moved, setup.launcher):
             return [Change(WORKFLOW_REL, workflow_text(setup.launcher, branch), CURRENT_TEMPLATE)]
+        changes: list[Change] = []
         if (upgraded := _stale_runs(moved, setup.launcher)) != moved:
             setup.notes.append(
                 Item(
@@ -1332,15 +1555,18 @@ class CiPiece:
                     "earlier release wrote in it."
                 )
             )
-            return [Change(WORKFLOW_REL, upgraded, "the run scripts updated")]
-        if moved == text:
-            return []
-        setup.notes.append(
-            Item(
-                f"{WORKFLOW_REL} was edited, so init keeps it as it is and updates only the stack-intel commands in it."
+            changes = [Change(WORKFLOW_REL, upgraded, "the run scripts updated")]
+        elif moved != text:
+            setup.notes.append(
+                Item(
+                    f"{WORKFLOW_REL} was edited, so init keeps it as it is and updates only the stack-intel commands "
+                    "in it."
+                )
             )
-        )
-        return [Change(WORKFLOW_REL, moved, "stack-intel command updated")]
+            changes = [Change(WORKFLOW_REL, moved, "stack-intel command updated")]
+        if advice := _push_advice(upgraded):
+            setup.notes.append(advice)
+        return changes
 
     def finish(self, setup: Setup) -> Sequence[str]:  # noqa: ARG002 -- Piece's signature
         return []
