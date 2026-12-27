@@ -1481,7 +1481,7 @@ def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_li
     assert _lines(out) == [
         (
             "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/svc/new.py"
+            "Fix: remove the mention, or add backend/svc/new.py"
         )
     ]
 
@@ -4513,6 +4513,68 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     _git(repo, "add", "-A")
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
+
+
+@pytest.mark.parametrize(
+    ("line", "listed"), [("`router` lists every route.", 0), ("`router` of `a.py` lists them.", 1)]
+)
+def test_a_name_many_files_define_is_not_tied_to_the_one_that_changed(
+    repo: Path, run: Run, line: str, listed: int
+) -> None:
+    for name in "abc":
+        _put(repo, f"backend/svc/{name}.py", f'router = object("{name}")\n')
+    _put(repo, "docs/api.md", DOC + f"\n{line}\n")
+    _commit(repo, "routers")
+    _put(repo, "backend/svc/a.py", 'router = object("changed")\n')
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`router`" in row]) == listed
+
+
+def test_a_member_several_files_define_is_listed_where_the_line_names_its_class(repo: Path, run: Run) -> None:
+    for name, owner in (("a", "Connector"), ("b", "Other")):
+        _put(
+            repo, f"backend/svc/{name}.py", f"class {owner}:\n    def healthcheck(self) -> bool:\n        return True\n"
+        )
+    _put(repo, "docs/api.md", DOC + "\nEvery `Connector` has `healthcheck()`.\n\nCall `healthcheck()` first.\n")
+    _commit(repo, "members")
+    _put(
+        repo,
+        "backend/svc/a.py",
+        "class Connector:\n    def healthcheck(self, wait: int) -> bool:\n        return True\n",
+    )
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "tests/test_svc.py",
+        ".claude/scripts/fake.py",
+        "backend/svc/fake.py",
+    ],
+)
+def test_a_fake_or_a_local_of_the_same_name_does_not_make_a_name_common(repo: Path, run: Run, other: str) -> None:
+    inner = "def build():\n    def healthcheck():\n        return 1\n    return healthcheck\n"
+    fake = "class Fake:\n    def healthcheck(self):\n        return True\n"
+    _put(repo, "backend/svc/a.py", "def healthcheck():\n    return True\n")
+    _put(repo, other, inner if other == "backend/svc/fake.py" else fake)
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "fakes")
+    _put(repo, "backend/svc/a.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
+
+
+def test_a_common_name_is_listed_when_every_file_that_defines_it_changed_it(repo: Path, run: Run) -> None:
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck():\n    return True\n")
+    _put(repo, "docs/api.md", DOC + "\nCall `healthcheck()` first.\n")
+    _commit(repo, "both")
+    for name in "ab":
+        _put(repo, f"backend/svc/{name}.py", "def healthcheck(wait):\n    return True\n")
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1, out
 
 
 SKILL_DOC = ".claude/skills/use/SKILL.md"

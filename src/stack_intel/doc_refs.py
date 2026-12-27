@@ -2690,14 +2690,16 @@ class _Run:
                         line=self.config.ignore_line(index),
                         kind="ignore",
                         text=entry.text,
-                        message=(
-                            f"unused ignore entry: {entry.kind} {entry.text!r} in {entry.file} "
-                            "(no failing reference matches it)"
-                        ),
+                        message=unused_ignore_message(entry),
                         fix=f"delete the [[docs.ignore]] entry #{index + 1}",
                     )
                 )
         return findings
+
+
+def unused_ignore_message(entry: DocIgnore) -> str:
+    """What the finding of an entry that suppresses nothing says; it names the entry wherever its config lies."""
+    return f"unused ignore entry: {entry.kind} {entry.text!r} in {entry.file} (no failing reference matches it)"
 
 
 def build_report(

@@ -16,6 +16,7 @@ from stack_intel.queries import Page
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
+    from stack_intel.doc_compare import Compared
     from stack_intel.doc_report import Finding
 
 
@@ -55,10 +56,37 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
     return findings, notes
 
 
-def doc_check(result: doc_queries.DocCheck) -> Body:
+def passing_lines(compared: Compared) -> list[str]:
+    """The lines of the new findings a change does not fail for that have evidence; the others are counted."""
+    return [printable(f"{_finding_line(f)}. Does not fail") for f in compared.passing if f.evidence]
+
+
+def compared_notes(compared: Compared) -> list[str]:
+    """What ``doc-check --base`` says beside the findings it prints, so that none is left unsaid."""
+    notes = list(compared.notes)
+    listed = "run doc-check without --base to list"
+    if unseen := sum(not f.evidence for f in compared.passing):
+        other = (
+            "finding, with no rename, removal or similar name, does"
+            if unseen == 1
+            else ("findings, with no rename, removal or similar name, do")
+        )
+        notes.append(f"{unseen} other new {other} not fail; {listed} {'it' if unseen == 1 else 'them'}")
+    if older := compared.older:
+        already = "finding was" if older == 1 else "findings were"
+        notes.append(
+            f"{older} {already} already at {(compared.base or '')[:12]}; {listed} {'it' if older == 1 else 'them'}"
+        )
+    return [printable(f"doc-check: {note}") for note in notes]
+
+
+def doc_check(result: doc_queries.DocCheck, compared: Compared | None = None) -> Body:
     """The ``--json`` reply. Its text is only the finding lines: `envelope`
     adds the banners, and the CLI's text output comes from `doc_check_lines`.
+    With ``compared`` its findings are the ones the base did not have.
     """
+    new = result.findings if compared is None else compared.new
+    passing = frozenset(() if compared is None else compared.passing)
     payload = {
         "findings": [
             {
@@ -70,10 +98,13 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
                 "message": f.message,
                 "fix": f.fix,
                 "evidence": f.evidence,
+                "fails": f not in passing,
             }
-            for f in result.findings
+            for f in new
         ],
-        "finding_count": len(result.findings),
+        "finding_count": len(new),
+        "base": None if compared is None else compared.base,
+        "older_count": None if compared is None or compared.base is None else compared.older,
         "notes": result.notes,
         "doc_count": result.doc_count,
         "reference_count": result.reference_count,
@@ -93,7 +124,7 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
             "findings": result.agent_files.findings,
         },
     }
-    return Body("\n".join(_finding_line(f) for f in result.findings), payload, relevance=result.relevance)
+    return Body("\n".join(_finding_line(f) for f in new), payload, relevance=result.relevance)
 
 
 # What selects fewer rows in a docs lookup.

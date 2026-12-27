@@ -48,7 +48,9 @@ def named(root: Path, files: dict[str, str], path: str, **kw: Unpack[SiteOptions
         "new URL('api/auth/login', origin)",  # no leading "/"
         "api.get('auth/login')",  # relative to an axios baseURL
         "location.href = `${API}/auth/login`",  # a base held by a hole
-        "location.href = `${AUTH}/login`",  # a hole holding more than the base
+        "const AUTH = `${API}/auth`;\nlocation.href = `${AUTH}/login`",  # a constant that holds more than the base
+        'const AUTH = config.PREFIX + "/auth";\nlocation.href = `${AUTH}/login`',
+        "location.href = `${window.location.origin}${API}/auth/login`",
         "a.href = 'https://app.example.test/api/auth/login'",
         "a.href = '/api/auth/login/'",
         "a.href = '/api/auth/login#top'",
@@ -409,3 +411,97 @@ def test_a_regex_anchor_opens_a_path(tmp_path: Path) -> None:
 )
 def test_outside_the_roots_holes_and_prefixes_count_too(tmp_path: Path, text: str, path: str) -> None:
     assert named(tmp_path, {"mobile/api.ts": text}, path)
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "spelled"),
+    [
+        (
+            "fetch(`/onboarding/admin/users/${id}/status`)",
+            "/api/onboarding/status",
+            "/api/onboarding/admin/users/{id}/status",
+        ),
+        ("fetch(`/users/${id}/status`)", "/api/setup/status", "/api/users/{id}/status"),
+        ("fetch(`/users/${id}/status`)", "/status", "/users/{id}/status"),
+        (
+            'const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)',
+            "/api/admin/reports/export",
+            "/api/analytics/export",
+        ),
+        (
+            'const USAGE = "/analytics";\nconst CSV = USAGE + "/csv";\nfetch(`${CSV}/export`)',
+            "/api/analytics/export",
+            "/api/analytics/csv/export",
+        ),
+        ("fetch(`${API}/knowledge/${id}/export`)", "/api/v1/models/export", "/api/v1/knowledge/{id}/export"),
+        ("fetch(`/users/${id}/status/`)", "/api/setup/status", "/api/users/{id}/status"),
+    ],
+)
+def test_a_string_that_spells_another_route_names_no_route_it_only_ends_like(
+    tmp_path: Path, text: str, path: str, spelled: str
+) -> None:
+    found = sites(tmp_path, {"web/a.ts": text + "\n"}, [path, spelled])
+    assert path not in found
+    assert spelled in found
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "other"),
+    [
+        ("fetch(`/vehicles/${id}/status`)", "/api/vehicles/{vehicle_id}/status", "/status"),
+        ("fetch(`/api/${kind}/status`)", "/api/vehicles/status", "/api/{kind}/status"),
+        # No route is spelled in full, so what comes before the end may be a base URL, a wrapper's or a proxy's prefix.
+        ("fetch(`${anything}/export`)", "/api/v1/usage/export", "/api/export"),
+        ("fetch(`/users/${id}/status`)", "/api/setup/status", "/api/setup/{step}"),
+        ("fetch(`/api/users/${id}/avatar`)", "/users/{id}/avatar", "/avatar"),
+        ("new WebSocket(`${proto}//${window.location.host}${PREFIX}/ws/chat`)", "/api/v1/ws/chat", "/ws/{room}"),
+        (
+            'const API = "/api/v1";\nfetch(`${API}/${kind}/view`)',
+            "/api/v1/chats/{id}/view",
+            "/api/v1/chats/view",
+        ),
+        ("fetch(`/repos/${owner}/${name}/files`)", "/api/repos/{repo_id:path}/files", "/files"),
+        ("fetch(`${x}/files/${y}/a/b`)", "/api/a/b", "/{rest:path}"),
+        ('const API = "/api/";\nfetch(`${API}/auth/login`)', "/api/auth/login", "/auth/login"),
+        ('const API = "/api";\nlocation.href = `${API}/auth/${provider}`', "/api/auth/google", "/api/auth"),
+        ("const t = f\nconst w = f + 'px'\nfetch(`${w}/teams/${id}`)", "/api/teams/{id}", "/api/{id}"),
+        # A name a block binds, or binds again, holds no one value in the file.
+        (
+            'function a() {\n  const path = "/users";\n}\nfunction b(path: string) {\n  get(`${path}/search`);\n}',
+            "/api/teams/search",
+            "/users/search",
+        ),
+        ('let path = "/users";\npath = other;\nfetch(`${path}/search`)', "/api/teams/search", "/users/search"),
+        (
+            'const API = process.env.API || "/api/v1";\nfetch(`${API}/auth/login`)',
+            "/api/v2/auth/login",
+            "/api/v1/auth/login",
+        ),
+    ],
+)
+def test_a_string_no_route_spells_keeps_naming_what_it_ends_like(
+    tmp_path: Path, text: str, path: str, other: str
+) -> None:
+    assert path in sites(tmp_path, {"web/a.ts": text + "\n"}, [path, other])
+
+
+def test_a_python_name_assigned_again_in_a_block_is_not_read(tmp_path: Path) -> None:
+    text = 'BASE = "/v1"\nif beta:\n    BASE = "/v2"\nrequests.post(f"{BASE}/jobs/run")\n'
+    found = sites(tmp_path, {"api/app/client.py": text}, ["/v2/jobs/run", "/v1/jobs/run"])
+    assert "/v2/jobs/run" in found
+
+
+@pytest.mark.parametrize(
+    ("importing", "found"),
+    [('import { USAGE } from "./constants";\n', False), ("const unrelated = 1;\n", True)],
+    ids=["imported", "not-imported"],
+)
+def test_a_constant_of_another_file_is_read_where_it_is_imported(
+    tmp_path: Path, importing: str, *, found: bool
+) -> None:
+    files = {
+        "web/constants.ts": 'export const USAGE = "/analytics";\n',
+        "web/a.ts": f"{importing}fetch(`${{USAGE}}/export`);\n",
+    }
+    found_at = sites(tmp_path, files, ["/api/admin/reports/export", "/api/analytics/export"])
+    assert ("/api/admin/reports/export" in found_at) is found
