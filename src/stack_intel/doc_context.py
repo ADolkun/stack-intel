@@ -338,11 +338,18 @@ _ROUTE_NOT_BUILT_RE = re.compile(
     rf"{_CLAUSE_END}",
     re.IGNORECASE,
 )
-# A statement of absence, not the "no such route" of a 404; or that "it", the one route named, was never built.
+# A statement of absence, not the "no such route" of a 404.
 _NONE_SUCH_RE = re.compile(
-    r"\bthere(?:\s+is|['’]s)\s+no\s+such\s+(?:route|endpoint)\b|\bno\s+such\s+(?:route|endpoint)\s+exists\b"
-    r"|(?:\b(?:nobody|no\s+one)(?:\s+has)?(?:\s+ever)?|\bnever)\s+(?:built|implemented)\s+it(?=\s*(?:[.;,)]|$))"
-    r"|\bit\s+(?:was|is|has)\s+(?:never|not)\s+(?:yet\s+)?(?:been\s+)?(?:built|implemented)(?=\s*(?:[.;,)]|$))",
+    r"\bthere(?:\s+is|['’]s)\s+no\s+such\s+(?:route|endpoint)\b|\bno\s+such\s+(?:route|endpoint)\s+exists\b",
+    re.IGNORECASE,
+)
+# "it" is the route only where the route is what was proposed: elsewhere it is a flag, a page or a limit.
+_FLOATED_RE = re.compile(
+    _CLAUSE_START + r"(?:we\s+)?(?:floated|proposed|planned|considered|suggested)\s+$", re.IGNORECASE
+)
+_NEVER_BUILT_IT_RE = re.compile(
+    r"(?:(?:\b(?:nobody|no\s+one)(?:\s+has)?(?:\s+ever)?|\bnever)\s+(?:built|implemented)\s+it"
+    r"|\bit\s+(?:was|is|has)\s+(?:never|not)\s+(?:yet\s+)?(?:been\s+)?(?:built|implemented))(?=\s*(?:[.;,)]|$))",
     re.IGNORECASE,
 )
 
@@ -352,7 +359,9 @@ def route_gone_cue(sentence: str, written: str) -> bool:
     that it is gone, not there or not built; or it names that one route and says no such route exists.
     """
     prose = _CODE_SPAN_RE.sub(" ", sentence)
-    if written in sentence and _NONE_SUCH_RE.search(prose) and not _CONDITION_RE.search(prose):
+    at = sentence.find(written)
+    floated = at >= 0 and _FLOATED_RE.search(sentence, 0, at) and _NEVER_BUILT_IT_RE.search(prose)
+    if at >= 0 and (floated or _NONE_SUCH_RE.search(prose)) and not _CONDITION_RE.search(prose):
         paths = sum(bare_route_mention(span[1:-1]) is not None for span in _CODE_SPAN_RE.findall(sentence))
         if len(method_route_mentions(sentence, code=True)) + paths == 1:
             return True

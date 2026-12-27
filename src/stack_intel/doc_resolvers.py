@@ -2447,8 +2447,9 @@ class RouteResolver:
                 each.append((method, found))
             served = [(method, found) for method, found in each if found.status not in BROKEN_STATUSES]
             if served and any(found.status == "method_differs" for _, found in each):
-                method, found = served[0]
-                return found.set("not_checked", f"of its shorthand only {method} is served", checked=False)
+                names = " and ".join(method for method, _ in served)
+                detail = f"of its shorthand only {names} {'is' if len(served) == 1 else 'are'} served"
+                return served[0][1].set("not_checked", detail, checked=False)
         ctx = self.ctx
         if mention.gone and draft.status in BROKEN_STATUSES:
             return draft.set("not_checked", "the sentence says the route is gone", checked=False)
