@@ -1263,9 +1263,10 @@ def _other_servers(
 ) -> dict[ClientSpec, str]:
     """Why each instance or wrapper may send to another service than this backend, and so each wrapper through it.
     Two variables are two servers unless both fall back to the same port, or to the page's own. A client in
-    ``matching`` whose URLs stay with the page speaks against a wrapper's written origin, not an instance's: a
-    direct ``fetch`` of the instance's own address is such a client. ``calling`` are those with calls, ``proposing``
-    what a wrapper's ``via`` names a client by.
+    ``matching`` whose URLs stay with the page speaks against a written origin: a wrapper's, or that of an instance
+    with no variable. Not against the fallback of an instance's variable: a direct ``fetch`` of the instance's own
+    address is such a client. ``calling`` are those with calls, ``proposing`` what a wrapper's ``via`` names a
+    client by.
     """
     # An instance may have calls only inside wrappers.
     through = {wrapper.via[-1] for spec, wrapper in wrappers.items() if spec in calling}
@@ -1292,7 +1293,7 @@ def _other_servers(
         left = [spec for spec in addresses if spec in away]
     elif relative:
         why = "other calls that match routes name no server"
-        left = [spec for spec in written if spec in wrappers]
+        left = [spec for spec in written if spec in wrappers or not addresses[spec].variables]
     else:
         return {}
     said = {spec: f"it sends to {addresses[spec].text()}, and {why}, so it may be another service" for spec in left}
