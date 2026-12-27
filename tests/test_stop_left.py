@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ from test_hooks import (
     stop,
 )
 
-from stack_intel import hook_calls, hooks, stop_record
+from stack_intel import doc_impact, hook_calls, hooks, stop_record
 
 pytestmark = pytest.mark.os_dependent
 
@@ -403,3 +404,69 @@ def test_telling_a_finding_keeps_what_was_not_compared_for_who_has_not_heard_it(
     third = _told(repo, session="third")
     assert third is not None
     assert "was not compared" in third
+
+
+@contextmanager
+def _unwritable_scratch(repo: Path, _: pytest.MonkeyPatch) -> Generator[None]:
+    folder = _session(repo).folder / "scratch"
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o500)
+    try:
+        yield
+    finally:
+        folder.chmod(0o700)
+
+
+def _failing_at(target: object, name: str) -> Callable[[Path, pytest.MonkeyPatch], AbstractContextManager[None]]:
+    @contextmanager
+    def fail(_: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, _raises)
+            yield
+
+    return fail
+
+
+@pytest.mark.parametrize("event", ["session-start", "post-edit"])
+@pytest.mark.parametrize(
+    "failing",
+    [_unwritable_scratch, _failing_at(hook_calls, "applies"), _failing_at(doc_impact, "RuntimeHead")],
+    ids=["no-scratch-folder", "the-records-header", "the-comparison"],
+)
+def test_a_stop_that_fails_before_its_record_is_said_not_to_have_compared(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event: str,
+    failing: Callable[[Path, pytest.MonkeyPatch], AbstractContextManager[None]],
+) -> None:
+    _begin(repo, "s1")
+    _remove_render_page(repo)
+
+    with failing(repo, monkeypatch), pytest.raises((OSError, RuntimeError)):
+        hooks.respond("stop", {**_payload(repo, "Stop"), "session_id": "s1"})
+
+    text = _told(repo, event, session="s1")
+    assert text is not None
+    assert "did not finish, so they were not compared yet (docs)" in text
+    assert _told(repo, event, session="s1") is None
+
+
+@pytest.mark.parametrize(
+    ("target", "name"), [(stop_record, "wait"), (hooks._Comparison, "recheck")], ids=["waiting", "rechecking"]
+)
+def test_a_stop_that_fails_once_there_is_a_record_leaves_what_it_holds(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, target: object, name: str
+) -> None:
+    if name == "wait":
+        # A finding nobody was told: the next Stop of the same changes reads it instead of checking.
+        _left(repo, "finding", monkeypatch)
+    else:
+        _begin(repo, "s1")
+        _remove_render_page(repo)
+    monkeypatch.setattr(target, name, _raises)
+
+    with pytest.raises(RuntimeError):
+        hooks.respond("stop", {**_payload(repo, "Stop"), "session_id": "s1"})
+
+    (record,) = _records(repo)
+    assert [part.part for part in record.found] == ["docs"]
