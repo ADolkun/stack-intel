@@ -4673,15 +4673,22 @@ _IN_COMMENT = {
 }
 
 
+@pytest.mark.parametrize("fixture", ["isolated", "with_toolchain"])
 @pytest.mark.parametrize("comment", _COMMENTS)
 @pytest.mark.parametrize("mentioned", _IN_COMMENT)
-def test_a_comment_is_not_code(isolated: Path, comment: str, mentioned: str) -> None:
+def test_a_comment_is_not_code(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, fixture: str, comment: str, mentioned: str
+) -> None:
+    home: Path = request.getfixturevalue(fixture)
+    if fixture == "isolated":
+        monkeypatch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
     source = _INSTANCE + _COMMENTS[comment].format(_IN_COMMENT[mentioned])
-    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
+    repo = scratch_repo(home / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
     _, lines = left_out_clients(repo)
-    assert lines == (
-        "Found api = axios.create(…) in web/src/api.tsx:2, not proposed: its calls were not matched to routes",
-    )
+    # Why the instance is not written depends on the toolchain; that it is all that was found does not.
+    found = [line for line in lines if line.startswith("Found ")]
+    assert len(found) == 1, lines
+    assert found[0].startswith("Found api = axios.create(…) in web/src/api.tsx:2"), lines
 
 
 @pytest.mark.parametrize(
