@@ -5548,3 +5548,96 @@ def test_a_reference_that_would_not_fail_is_not_counted_as_passed(tmp_path: Path
         repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config(rules=[])
     )
     assert doc_queries.doc_check(report).in_records == 1
+
+
+_PATTERN_DETAIL = "it reads as a pattern, and the repository never had it"
+_NAMED_LIKE_PATTERNS = [
+    "docs/prd/prd-[feature-name].md",
+    "docs/prd/prd-[slug].md",
+    "backend/[name]_service.py",
+    "tools/xxx.py",
+    "backend/xxx_add_index.py",
+]
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_path_written_as_a_pattern_is_not_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    root.mkdir()
+    repo = make_repo(root, {**BASE_FILES, "docs/prd/b.md": "#\n", "docs/a.md": f"Write `{path}` first.\n"})
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    found = one(report, "path")
+    assert (found.status, found.detail) == ("not_checked", _PATTERN_DETAIL)
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_pattern_stays_a_finding_where_history_cannot_be_read(tmp_path: Path, path: str) -> None:
+    assert one(build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n"}), "path").status == "missing"
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_file_named_like_a_pattern_is_checked_as_any_file(tmp_path: Path, path: str) -> None:
+    assert one(build(tmp_path, {"docs/a.md": f"Read `{path}`.\n", path: "x\n"}), "path").status == "ok"
+
+
+@pytest.mark.parametrize("path", _NAMED_LIKE_PATTERNS)
+def test_a_deleted_file_named_like_a_pattern_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    (root / path).parent.mkdir(parents=True)
+    (root / path).write_text("x\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", path], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    repo = make_repo(root, {**BASE_FILES, "docs/a.md": f"Read `{path}`.\n"})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert one(report, "path").status == "missing"
+
+
+@pytest.mark.parametrize(
+    ("deleted", "written"),
+    [("web/lib/xxx.py", "lib/xxx.py"), ("app/views/[lang]-[version].tsx", "app/views/[lang]-[version]")],
+)
+def test_a_deleted_file_named_like_a_pattern_fails_by_its_tail_or_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted: str, written: str
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "repo"
+    for rel in (deleted, "lib/kept.py", "app/views/kept.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("x = 1\n")
+    git = ["git", "-C", str(root)]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "add"], check=True)
+    subprocess.run([*git, "rm", "-rq", deleted], check=True)
+    subprocess.run([*git, "commit", "-qm", "remove"], check=True)
+    kept = {"lib/kept.py": "x = 1\n", "app/views/kept.py": "x = 1\n"}
+    repo = make_repo(root, {**BASE_FILES, **kept, "docs/a.md": f"Read `{written}`.\n"})
+    report = DocIndex(root).report(repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config())
+    assert one(report, "path").status == "missing"
+
+
+@pytest.mark.parametrize("written", ["src/[lang]-[region]/pge.svelte", "docs/gone.py::test_xxx"])
+def test_a_wrong_path_is_no_pattern_for_a_real_folder_or_a_test_id(tmp_path: Path, written: str) -> None:
+    files = {"docs/a.md": f"Read `{written}`.\n", "src/[lang]-[region]/page.svelte": "<p/>\n"}
+    assert one(build(tmp_path, files), "path").status == "missing"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["docs/prd/[slug].md", "docs/prd/[slug]/page.md", "docs/prd/prd-[0-9].md", "backend/boxxxed.py", "docs/t_[xy]*.py"],
+)
+def test_a_route_folder_a_longer_word_and_a_glob_are_no_pattern(tmp_path: Path, path: str) -> None:
+    report = build(tmp_path, {"docs/a.md": f"Write `{path}` first.\n", "docs/prd/b.md": "#\n"})
+    assert one(report, "path").status == "missing"

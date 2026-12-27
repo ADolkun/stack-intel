@@ -1002,6 +1002,12 @@ _REVERSED_PATH_SUFFIXES = tuple(
 _REF_SUFFIX_RE = re.compile(r"@(?:refs/[^\s@]+|[0-9a-f]{40}|v\d[^\s@/]*)$")
 _URL_PREFIXES: tuple[str, ...] = ("http:", "https:", "mailto:", "gs:", "s3:", "git@", "data:", "blob:", "file:")
 _PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}|\.\.\.|…|\$\{?[A-Za-z_]|YYYY|NNN|XXX|Xxx")
+# `xxx`, or a bracketed word joined to the rest of a name (`prd-[slug].md`; alone it is a route folder).
+# A real file may be named either way, so these count only for a path the repository never had.
+_WRITTEN_PATTERN_RE = re.compile(
+    r"(?<![A-Za-z0-9])xxx(?![A-Za-z0-9])"
+    r"|[-_]\[[A-Za-z]{2}[A-Za-z_-]*\]|\[[A-Za-z]{2}[A-Za-z_-]*\][-_]"
+)
 _BRACES_RE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 _QUOTES = "\"'`"
 _UNESCAPED_SPACE_RE = re.compile(r"(?<!\\)\s+")
@@ -1286,6 +1292,11 @@ def under_home_key(home: tuple[str, str], path: str) -> str:
 
 def is_placeholder_path(path: str) -> bool:
     return _PLACEHOLDER_RE.search(path) is not None
+
+
+def is_written_pattern(path: str) -> bool:
+    """A name that reads as a pattern for the reader and may be a file's own; never a glob."""
+    return "*" not in path and "?" not in path and _WRITTEN_PATTERN_RE.search(path) is not None
 
 
 _PLACEHOLDER_STEMS = frozenset({"example", "foo", "bar", "baz", "qux"})
