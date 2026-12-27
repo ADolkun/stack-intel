@@ -4286,7 +4286,8 @@ def test_fetch_is_named_where_most_of_its_requests_are_not_at_the_first_word_lik
     named = "Found fetch in web/src/c.ts:1, not proposed: its calls were not matched to routes"
     assert [line for line in clients(repo, backend).lines if "fetch" in line] == [named]
     alone = committed_repo(with_toolchain / "alone", {**BACKEND_FILES, **frontend_files(**{"src/a.ts": mention})})
-    assert not [line for line in clients(alone, backend).lines if "fetch" in line]
+    row = detect(alone, backend).get(shape_frontend.CLIENTS_LABEL)
+    assert not [line for line in (row.lines if row else ()) if "fetch" in line]
 
 
 MAYBE = (
@@ -4654,3 +4655,48 @@ def test_the_calls_do_not_pick_an_app_that_may_not_be_the_backend(with_toolchain
     repo = committed_repo(with_toolchain / "repo", {**files, **frontend_files(**{"src/api.ts": CALLS_SIX})})
     row = next(row for row in repo_shape.detect(repo, list_repo_files(repo)) if row.label == "backend")
     assert isinstance(row.finding, LeftOut), row.finding
+
+
+_INSTANCE = 'import axios from "axios";\nexport const api = axios.create({ baseURL: "/api" });\n'
+_COMMENTS = {
+    "line": "// {}\n",
+    "trailing": "export const x = 1; // {}\n",
+    "block": "export const y = /* {} */ 2;\n",
+    "jsdoc": "/**\n * {}\n */\nexport const z = 3;\n",
+    "jsx": "export const P = () => <div>{{/* {} */}}</div>;\n",
+}
+_IN_COMMENT = {
+    "baseURL": "baseURL flips /api -> /api/v1",
+    "written baseURL": 'api.defaults.baseURL = "/v2"',
+    "create": 'export const old = () => axios.create({ baseURL: "/old" });',
+    "browser API": "const x = new XMLHttpRequest();",
+}
+
+
+@pytest.mark.parametrize("comment", _COMMENTS)
+@pytest.mark.parametrize("mentioned", _IN_COMMENT)
+def test_a_comment_is_not_code(isolated: Path, comment: str, mentioned: str) -> None:
+    source = _INSTANCE + _COMMENTS[comment].format(_IN_COMMENT[mentioned])
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
+    _, lines = left_out_clients(repo)
+    assert lines == (
+        "Found api = axios.create(…) in web/src/api.tsx:2, not proposed: its calls were not matched to routes",
+    )
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        'export const home = "http://example.test"; ',
+        "export const home = `${scheme}//${host}`; ",
+        'export const trim = (p: string) => p.replace(/\\/*$/, ""); ',
+        "export const half = total / 2; /* note */ ",
+        "export const P = () => <p>it's at https://example.test</p>; ",
+    ],
+    ids=["a-string", "a-template", "a-regular-expression", "a-division", "a-jsx-text"],
+)
+def test_a_base_url_set_after_what_looks_like_a_comment_is_still_seen(isolated: Path, before: str) -> None:
+    source = _INSTANCE + before + 'api.defaults.baseURL = "/v2";\n'
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
+    _, lines = left_out_clients(repo)
+    assert "Found baseURL set outside axios.create in web/src/api.tsx:3, the base a call gets is not known" in lines
