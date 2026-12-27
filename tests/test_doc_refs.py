@@ -1464,6 +1464,7 @@ def test_symbol_findings_message(tmp_path: Path) -> None:
             "_gone()",
             "symbol not found: _gone() (no definition in the symbol index and no use in tracked code)",
             "remove the mention, or ignore it with a reason in [[docs.ignore]]",
+            True,
         )
     ]
 
@@ -3388,6 +3389,7 @@ def test_orphans_and_reachability(tmp_path: Path) -> None:
             "docs/orphan.md",
             "orphaned doc: not reachable from docs/README.md",
             "link docs/orphan.md from docs/README.md or from a page reachable from it",
+            True,
         )
     ]
 

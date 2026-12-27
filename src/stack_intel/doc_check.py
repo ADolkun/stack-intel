@@ -19,8 +19,9 @@ on standard error and skipped, so a hook may pass whatever file was edited.
 ``--timings`` prints the wall time of each phase to standard error after the
 summary (`timings`).
 
-Standard output holds only the findings, one ``path:line: message`` line each
-(or, with ``--json``, one JSON document). Everything else goes to standard
+Standard output holds only the findings, one ``path:line: message`` line each,
+those with evidence first and the rest under one heading line (or, with
+``--json``, one JSON document). Everything else goes to standard
 error: the incomplete banner, the analysis limitations (informational) and a
 one-line summary. Route references left unchecked because routes were not
 read are named before the findings and in the summary, and the JSON reads
@@ -357,6 +358,8 @@ def check(
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
     else:
         findings, notes = doc_presenters.doc_check_lines(result)
+        if 0 < (evidenced := sum(f.evidence for f in result.findings)) < len(findings):
+            findings.insert(evidenced, doc_presenters.UNSEEN_HEADING)
         if unread := doc_presenters.unread_routes_line(result):
             print(printable(f"{PROG}: {unread}"), file=err)
         for line in findings:
