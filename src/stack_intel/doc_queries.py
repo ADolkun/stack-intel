@@ -48,7 +48,7 @@ class DocCheck:
 
     ``findings`` are `doc_report.Finding` rows in the report's order (file,
     line, kind, text). ``doc_count`` counts the docs that are no agent files, which ``agent_files``
-    counts. ``reference_count`` counts every reference the docs
+    counts. ``reference_count`` counts every reference the docs and agent files
     name and ``checked_count`` the ones whose status decides the verdict
     (skipped, not-checked and Tier B references are not). ``limitations``
     are the report's own plus the DI route gaps the runtime passed in
@@ -93,7 +93,7 @@ class DocCheck:
 
     @property
     def default_rule_docs(self) -> int:
-        return sum(1 for row in self.rule_docs if row["default"])
+        return sum(1 for row in self.rule_docs if row["default"] and row["doc"] not in self.agent_paths)
 
     @property
     def analysis(self) -> dict[str, Any]:
