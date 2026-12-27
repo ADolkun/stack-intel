@@ -98,7 +98,7 @@ _PATH_END = (
 )
 # A name a string is added to.
 _ADDED_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.]*)\s*\+\s*[fr]?['\"`]\Z")
-_ADDED_TO_RE = re.compile(r"[\w$.]+\s*\+\s*\Z")
+_ADDED_TO_RE = re.compile(r"(?:\bpath\s*=\s*)?(?:[\w$.]+\s*\+\s*)*\Z")
 _PREFIX_END = rf"(?:['\"`]|{_HOLE}['\"`])"
 _HOLE_END = rf"{_HOLE}(?=['\"`?#])"
 _URL_FOR_RE = re.compile(r"\burl(?:_path)?_for\(\s*(?:request\s*,\s*)?['\"]([\w.:-]+)['\"]")

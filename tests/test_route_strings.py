@@ -537,8 +537,10 @@ def test_a_glued_or_added_tail_of_another_route_names_only_that_one(tmp_path: Pa
         '@router.get(\n    API + "/reports/unused",\n)',
         'app.add_api_route(PREFIX + "/reports/unused", unused)',
         'app.include_router(router, prefix=API + "/reports/unused")',
+        '@app.get(settings.API + settings.V1 + "/reports/unused")',
+        '@app.get(path=API + "/reports/unused")',
     ],
-    ids=["a-name", "a-member", "multi-line", "add-api-route", "include-router"],
+    ids=["a-name", "a-member", "multi-line", "add-api-route", "include-router", "two-names", "path-keyword"],
 )
 def test_a_route_defined_by_adding_to_a_name_does_not_name_itself(tmp_path: Path, line: str) -> None:
     assert named(tmp_path, {"api/app/main.py": line + "\n"}, "/api/v1/reports/unused") == []
