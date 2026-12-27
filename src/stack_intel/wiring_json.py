@@ -283,15 +283,6 @@ def _moved(rel: str, before: str | None, at: Launcher) -> _Edit:
     return _Edit(rel, before, new, [_COMMAND_UPDATED] if new != text else [])
 
 
-def _rewakes(group: object) -> bool:
-    """Whether a handler of the hook group runs in the background."""
-    handlers = cast("dict[str, object]", group).get("hooks") if isinstance(group, dict) else None
-    return isinstance(handlers, list) and any(
-        isinstance(handler, dict) and cast("dict[str, object]", handler).get("asyncRewake") is True
-        for handler in cast("list[object]", handlers)
-    )
-
-
 def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kind: str, label: str) -> None:
     """Bring ``init``'s entry at ``path`` up to date: replaced when it is an earlier template; when someone
     edited it, its launcher moves, a command an earlier template wrote is replaced by the current one, the
@@ -308,7 +299,8 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
             setup.notes.append(Item(f"{edit.rel}: {label} not updated: {exc}"))
     elif state is None:
         replaced = False
-        if kind == "Stop" and not _rewakes(value):
+        # The one handler a template has, so the one whose command can be replaced.
+        if kind == "Stop" and json_splice.lookup(value, ("hooks", 0, "asyncRewake")) is not True:
             # `--rewake` in a hook that is waited for would hold the turn until the check ends.
             current = replace(next(hook for hook in HOOKS if hook.event == kind), rewake=False).group(at)
         try:

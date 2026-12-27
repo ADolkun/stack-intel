@@ -1089,6 +1089,28 @@ def test_an_earlier_releases_stop_hook_runs_in_the_background_unless_edited(
     assert hooks["hooks"]["Stop"] == (today if timeout is None else waited)
 
 
+def test_a_waited_stop_hook_beside_one_that_runs_in_the_background_stays_waited(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshot = template_snapshots.DIRECTORY / "0.3.0rc12" / template_snapshots.ENTRIES
+    stop = json.loads(snapshot.read_text(encoding="utf-8"))["Stop"]
+    notify = {"type": "command", "command": "./notify.sh", "asyncRewake": True}
+    stop["hooks"].append(notify)
+    settings = wiring_json.settings(L)
+    assert isinstance(settings["hooks"], dict)
+    settings["hooks"]["Stop"] = [stop]
+    record = launcher.record_text("0.3.0rc12")
+    repo = repo_with(tmp_path, {SETTINGS: json.dumps(settings, indent=2) + "\n", launcher.RECORD_REL: record})
+
+    set_up_twice(repo, capsys)
+
+    hooks = data(repo, SETTINGS)
+    assert isinstance(hooks, dict)
+    handler = hooks["hooks"]["Stop"][0]["hooks"][0]
+    assert handler["command"] == L.hook("hook stop")
+    assert hooks["hooks"]["Stop"][0]["hooks"][1] == notify
+
+
 def test_an_edited_stop_hook_that_runs_in_the_background_keeps_its_line(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
