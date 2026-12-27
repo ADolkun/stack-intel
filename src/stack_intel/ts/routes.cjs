@@ -869,9 +869,7 @@ class RoutesAnalyzer {
     for (const { owner, decl } of await this.clientsAround(call)) {
       const entry = owner.of || owner;
       if (entry.kind !== "call" || (!entry.basePath && !entry.baseGiven)) return false;
-      const uses = await this.clientUses(decl, entry, { once: await this.prefixesWhereMissing(owner) });
-      // A client that returns the URL leaves it to be sent anywhere.
-      if (!uses || uses.done || !(await this.sendsGivenInit(call, this.clientFunction(decl), entry))) return false;
+      if (!(await this.sendsOnlyBehind(call, decl, entry, await this.prefixesWhereMissing(owner)))) return false;
     }
     return true;
   }
@@ -4644,42 +4642,49 @@ class RoutesAnalyzer {
       const { param, path, prefix } = sent;
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
       if ((spec.basePath || "") + prefix !== owner.basePath) continue;
+      // Before call clients took a base_path, a prefixed call inside an instance was always a call of its own;
+      // it stays one, so no request a config could describe before is lost.
+      if (prefix !== "" && owner.kind !== "call" && owner.kind !== "method") continue;
       if (await this.initReading.sameRequestInit(call, spec, verb, owner, decl, param)) return true;
     }
     return false;
   }
 
-  // Why `call` is no row where it sends the URL a configured client around it was given in a way that is not its own
-  // request as written: behind a base nobody can read, or behind another path. As a row it would match every route
-  // under what stands before the URL. "declared" where there is nothing to say of it, null where it is a request of
-  // its own.
+  // Why `call` is no row where it sends the URL a configured `call` or `method` client around it was given in a way that
+  // is not its own request as written: behind a base nobody can read, or behind another path. As a row it would match
+  // every route under what stands before the URL. "declared" where there is nothing to say of it, null where it is a
+  // request of its own.
   async sendsCallersUrl(call, known) {
     for (const { owner, decl, params } of await this.clientsAround(call)) {
-      for (const param of params) {
-        const reads = (behind) => this.initReading.requestsOwnUrl(call, known, param, owner, behind);
-        if ((owner.kind === "call" || owner.kind === "method") && (await reads(false))) return "url_not_static";
-        if (await reads(true)) return (await this.pathIsSaid(owner, decl)) ? "declared" : "url_behind_path";
-      }
+      const [param] = params;
+      if (!param || (owner.kind !== "call" && owner.kind !== "method")) continue;
+      if (await this.initReading.requestsOwnUrl(call, known, param, owner)) return "url_not_static";
+      const before = await this.initReading.requestsOwnUrl(call, known, param, owner, true);
+      if (before) return (await this.pathIsSaid(call, owner, decl, before)) ? "declared" : "url_behind_path";
     }
     return null;
   }
 
-  // Whether the config or `base_path_missing` already says what the client puts before its URL. `base_path = ""` says
-  // the backend gets the URL as given, of the one request the client makes of it: a second, as a fallback, is another.
-  async pathIsSaid(owner, decl) {
+  // Whether the config or `base_path_missing` already says what the client puts before its URL, `before` the texts this
+  // request puts there. `base_path = ""` says the backend gets the URL as given, where every use of it is proven to be
+  // one request behind one path, or behind that path only where the URL lacks it.
+  async pathIsSaid(call, owner, decl, before) {
     const entry = owner.of || owner;
     if (!entry.baseGiven) {
       const sent = await this.guardedAt(decl, () => this.pathOfClient(entry, new Map()));
-      return (entry.kind === "call" || entry.kind === "method") && Boolean(sent?.adds);
+      return Boolean(sent?.adds) && !sent.differ;
     }
-    const fn = this.clientFunction(decl);
-    const [param] = this.urlParams(decl, entry);
-    if (entry.basePath || !fn || !param) return false;
-    let requests = 0;
-    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-      if (call.pos >= fn.pos && call.end <= fn.end && (await this.waysSent(call, param, new Map())).length > 0) requests += 1;
-    }
-    return requests <= 1;
+    const [path, ...more] = [...before].filter(Boolean);
+    if (entry.basePath || !path || more.length > 0 || path.endsWith("/") || !(await this.isPlainFetch(call))) return false;
+    return this.sendsOnlyBehind(call, decl, { ...entry, basePath: path }, before.has(""));
+  }
+
+  // Whether every use of the URL the client `decl` is given leads to a request behind the `base_path` of `entry`,
+  // `once` where it may be added only where missing, and `call` sends it with the client's own init.
+  async sendsOnlyBehind(call, decl, entry, once) {
+    const uses = await this.clientUses(decl, entry, { once });
+    // A client that returns the URL leaves it to be sent anywhere.
+    return Boolean(uses) && !uses.done && (await this.sendsGivenInit(call, this.clientFunction(decl), entry));
   }
 
   // The configured clients written as a call whose function `fn` is, so that what it requests is read where they are
