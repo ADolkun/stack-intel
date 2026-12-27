@@ -27,6 +27,7 @@ _LABEL_PATH = re.compile(r"(?<![\w./@:<-])(?:[\w.@-]+/)+(?:[\w.@-]+\.[A-Za-z]\w*
 
 class Entry(NamedTuple):
     """A path a block names, joined to the entries it is drawn under. ``folder``: written with a final slash.
+    ``whole``: a diagram label, or an entry written with a folder, which may name its path from any folder.
     ``module``: a dotted import, whose path has no ending.
     """
 
@@ -34,14 +35,16 @@ class Entry(NamedTuple):
     text: str
     path: str
     folder: bool
+    whole: bool
     module: bool = False
 
 
 def listings(fences: Iterable[Fence]) -> Iterator[tuple[str, list[Entry]]]:
     """``(folder the listing starts at, its entries)`` for each block that draws one: the folder is what a
-    first line over the tree names, ``""`` where nothing does. A tree under a first line that reads as no
-    folder (``~/.claude/``, ``/app``, ``<output>/``) draws another place and is left out. Where no tree is
-    drawn, an entry has a slash or a file ending: a bare word is as likely a column of a table.
+    first line over the tree names, ``""`` where nothing does. Nothing indented below a line that reads as
+    no entry is read (``~/.claude/``, ``/app``, ``<output>/``): it is drawn in another place. A tree under
+    such a first line is left out whole. Where no tree is drawn, an entry has a slash or a file ending: a
+    bare word is as likely a column of a table.
     """
     for fence in fences:
         if (fence.info.split() or [""])[0].lower() not in _LISTING_INFO:
@@ -49,12 +52,17 @@ def listings(fences: Iterable[Fence]) -> Iterator[tuple[str, list[Entry]]]:
         top = ""
         entries: list[Entry] = []
         above: list[tuple[int, str]] = []
+        unread: int | None = None
         tree = any("├" in line or "└" in line or "|-- " in line for line in fence.lines)
         for offset, line in enumerate(fence.lines):
             indent = _GLYPHS.match(line)
             depth = indent.end() if indent is not None else 0
+            # A blank line, or one of glyphs alone, ends nothing.
+            if not line[depth:].strip() or (unread is not None and depth > unread):
+                continue
             found = _ENTRY.match(line, depth)
-            over_the_tree = tree and depth == 0 and not entries and bool(line.strip())
+            over_the_tree = tree and depth == 0 and not entries
+            unread = depth if found is None else None
             if found is None:
                 if over_the_tree:
                     break
@@ -70,7 +78,7 @@ def listings(fences: Iterable[Fence]) -> Iterator[tuple[str, list[Entry]]]:
             above.append((depth, name))
             if not (tree or "/" in written or _FILE_ENDING.search(written)):
                 continue
-            entries.append(Entry(fence.content_line + offset, written, path, written.endswith("/")))
+            entries.append(Entry(fence.content_line + offset, written, path, written.endswith("/"), "/" in name))
         if entries:
             yield top, entries
 
@@ -83,7 +91,8 @@ def diagram_paths(fences: Iterable[Fence]) -> Iterator[Entry]:
         for offset, line in enumerate(fence.lines):
             for found in _LABEL_PATH.finditer(line):
                 written = found[0]
-                yield Entry(fence.content_line + offset, written, written.rstrip("/"), written.endswith("/"))
+                number = fence.content_line + offset
+                yield Entry(number, written, written.rstrip("/"), written.endswith("/"), whole=True)
 
 
 def imports(fences: Iterable[Fence]) -> Iterator[Entry]:
@@ -95,4 +104,4 @@ def imports(fences: Iterable[Fence]) -> Iterator[Entry]:
             if found := _IMPORT.match(line):
                 module = found["module"]
                 line_number = fence.content_line + offset
-                yield Entry(line_number, module, module.replace(".", "/"), folder=False, module=True)
+                yield Entry(line_number, module, module.replace(".", "/"), folder=False, whole=False, module=True)

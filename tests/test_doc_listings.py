@@ -67,8 +67,26 @@ def test_a_line_that_is_no_entry(line: str) -> None:
 
 
 @pytest.mark.parametrize("first", ["~/.claude/", "/app", "<output>/", "$ tree", "# Layout"])
-def test_a_tree_under_a_first_line_that_is_no_folder_is_not_read(first: str) -> None:
-    assert _listed("", f"{first}\n├── app/\n└── README.md") == []
+@pytest.mark.parametrize(
+    "below",
+    ["├── app/\n└── README.md", "  app/\n  README.md", "\n  app/\n\n    README.md"],
+    ids=["drawn", "indented", "blank-lines"],
+)
+def test_a_tree_under_a_first_line_that_is_no_folder_is_not_read(first: str, below: str) -> None:
+    assert _listed("", f"{first}\n{below}") == []
+
+
+@pytest.mark.parametrize(
+    ("block", "found"),
+    [
+        ("~/.claude/\n  skills/\napp/\n  main.py", ["app", "app/main.py"]),
+        ("app/\n  $ ls\n    out.txt\n  main.py", ["app", "app/main.py"]),
+        ("├── app/\n│\n│   └── main.py", ["app", "app/main.py"]),
+    ],
+    ids=["a-sibling-of-the-line", "a-line-back-out", "an-empty-rung"],
+)
+def test_only_the_lines_below_one_that_is_no_entry_are_left_out(block: str, found: list[str]) -> None:
+    assert [path for _, paths in _listed("", block) for path in paths] == found
 
 
 @pytest.mark.parametrize(

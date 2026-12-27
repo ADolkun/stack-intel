@@ -1786,6 +1786,7 @@ class _Classifier:
             for block in blocks
             if any(_read(start, block.top, entry) in lost for start in block.starts for entry in block.entries)
         ]
+        stands_under = (*roots, *map(str, PurePosixPath(doc).parents))
         imported = [
             (entry, old)
             for entry in doc_listings.imports(facts.fences)
@@ -1793,7 +1794,7 @@ class _Classifier:
         ]
         if not named and not imported:
             return None
-        return _Drawn(before, new.splitlines(), facts, roots, named, imported)
+        return _Drawn(before, new.splitlines(), facts, stands_under, named, imported)
 
     def _removed_module(self, module: str) -> str | None:
         """The file that was ``module``, a dotted import written as a path, and that the change removed or
@@ -1880,7 +1881,7 @@ class _Classifier:
 
     def _still_failing(self, drawn: Mapping[str, _Drawn], taken: Sequence[tuple[str, Entry, str]]) -> list[Draft]:
         """``taken`` as failing path references: without the folders git still tracks a file under, the paths
-        it ignores now, and what the docs' own rules excuse.
+        it ignores now, the whole paths some file or folder still ends with, and what the docs' own rules excuse.
         """
         from stack_intel.doc_refs import failing_paths
         from stack_intel.doc_resolvers import Draft
@@ -1889,6 +1890,7 @@ class _Classifier:
         # A sparse checkout and a folder of links leave no file on disk under a folder git still tracks.
         left = repo.tracked - self.gone.keys()
         ignored = repo.ignored({asked for _, _, path in taken for asked in (path, f"{path}/")})
+        standing = repo.files | repo.dirs
         drafts = [
             Draft(
                 doc,
@@ -1902,6 +1904,8 @@ class _Classifier:
             for doc, entry, path in taken
             if not (self._types.get(path) == "tree" and any(is_under(file, path) for file in left))
             and ignored.isdisjoint((path, f"{path}/"))
+            # A doc may write a path from a package it does not sit in.
+            and not (entry.whole and any(_ends_as(found, (posixpath.normpath(entry.path),)) for found in standing))
         ]
         return failing_paths(drafts, self.result.report.config, repo.files, lambda doc: drawn[doc].facts)
 
