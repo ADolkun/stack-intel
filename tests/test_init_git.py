@@ -1566,7 +1566,8 @@ def test_a_hook_file_an_earlier_release_wrote_moves_to_the_script(
 
 @pytest.mark.parametrize(
     "released",
-    template_snapshots.released(template_snapshots.SCRIPT),
+    # A release that changed nothing here wrote the same text.
+    list(dict.fromkeys(template_snapshots.released(template_snapshots.SCRIPT))),
     ids=lambda text: f"{len(text)}-characters",
 )
 @pytest.mark.parametrize("python", ["3.14", "3.15"])

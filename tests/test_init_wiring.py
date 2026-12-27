@@ -1055,6 +1055,21 @@ def test_an_entry_that_held_the_whole_program_becomes_the_short_one_and_its_scri
     assert read(repo, wiring_json.MCP_SCRIPT_REL) == wiring_json.mcp_script_text(L)
 
 
+@pytest.mark.parametrize("edited", [False, True], ids=["unchanged", "edited"])
+def test_the_script_rc12_wrote_becomes_todays_unless_edited(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], edited: bool
+) -> None:
+    written = (template_snapshots.DIRECTORY / "0.3.0rc12" / template_snapshots.MCP_SCRIPT).read_text(encoding="utf-8")
+    if edited:
+        written += "# ours\n"
+    repo = repo_with(tmp_path, {wiring_json.MCP_SCRIPT_REL: written})
+    release.python = "3.15"
+    assert init(repo) == 0
+    expected = launcher.move(written, NEW) if edited else wiring_json.mcp_script_text(NEW)
+    assert read(repo, wiring_json.MCP_SCRIPT_REL) == expected
+    assert (f"{wiring_json.MCP_SCRIPT_REL} was edited" in flat(capsys.readouterr().out)) is edited
+
+
 def test_a_root_below_the_top_names_the_script_where_it_is(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
