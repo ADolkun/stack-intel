@@ -368,6 +368,12 @@ NOT_THE_STARTED_APP = {
         "ml/serve.py": SERVED_APP,
         "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
     },
+    "a-workflow-that-starts-the-other": {
+        "backend/main.py": SERVED_APP,
+        ".github/workflows/ci.yml": "jobs:\n  e2e:\n    steps:\n      - run: cd backend && uvicorn main:app &\n",
+        "ml/serve.py": SERVED_APP,
+        "ml/Dockerfile": UVICORN_HERE.format("serve:app"),
+    },
     "a-readme-that-starts-both": {
         "backend/main.py": SERVED_APP,
         "etl/main.py": "",
@@ -394,6 +400,17 @@ NOT_THE_STARTED_APP = {
 @pytest.mark.parametrize("files", NOT_THE_STARTED_APP.values(), ids=NOT_THE_STARTED_APP.keys())
 def test_a_start_that_leaves_the_app_in_doubt_proves_none(isolated: Path, files: dict[str, str]) -> None:
     left_out(scratch_repo(isolated / "repo", files))
+
+
+def test_a_readme_that_names_the_server_or_the_started_app_leaves_the_choice_made(isolated: Path) -> None:
+    files = {
+        "backend/main.py": SERVED_APP,
+        "backend/Dockerfile": UVICORN_HERE.format("main:app"),
+        "ml/serve.py": SERVED_APP,
+        "README.md": "Built with `uvicorn`. Run `uvicorn backend.main:app`.\n",
+    }
+    row = backend(scratch_repo(isolated / "repo", files))
+    assert isinstance(row.finding, Proven), row.finding
 
 
 # The runtime stage copies the venv and the source elsewhere, past an ARG init cannot read.
