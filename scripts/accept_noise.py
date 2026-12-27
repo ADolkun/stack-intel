@@ -91,7 +91,7 @@ def vendored(env: Env) -> str | None:
 
 @case("N2", "A dated plan fails for code it only planned", "a record of past work is held to its links alone")
 def records(env: Env) -> str | None:
-    return quiet(env, "app", RECORD, "SwarmTrapRoster")
+    return passes(env, "app", RECORD, "SwarmTrapRoster")
 
 
 @case("N3", "Anchors a Word converter left behind count as broken", "no finding for a _Toc bookmark", "#573")
