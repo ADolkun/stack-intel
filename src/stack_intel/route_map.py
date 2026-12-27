@@ -240,8 +240,9 @@ class ConfigReads:
     """What a scan looked up: each file read with the SHA-256 of its bytes (None
     when it could not be read), each existence probe (``kind`` "file" or
     "directory") with its answer, and each path asked for its link with where
-    it led inside the repository (None: outside, or an installed package).
-    Other answers to the same lookups could give another reading.
+    it led inside the repository; for one led outside it or to an installed
+    package, ``/``, the SHA-256 of what is there and the way there from the root. Other answers to the same
+    lookups could give another reading.
     """
 
     files: tuple[tuple[Path, str | None], ...]
@@ -274,13 +275,30 @@ class ConfigReads:
         )
 
 
-def _link_target(real: str, real_root: Path) -> str | None:
+def _link_target(real: str, real_root: Path) -> str:
     # The helper gets the name as the disk has it and Python the name as written, which differ in case or accent form
     # where the filesystem takes either.
     path, root = Path(_folded(real)), Path(_folded(str(real_root)))
     if not path.is_relative_to(root) or "node_modules" in path.parts:
-        return None
+        # Another checkout may have another version of a package there, which the path does not tell. The way there
+        # does: a copy of a base revision links the packages of the work tree it was made for, and what a config there
+        # extends is read from that one.
+        return f"/{code_paths.file_digest(Path(real))}/{os.path.relpath(path, root)}"
     return path.relative_to(root).as_posix()
+
+
+def _same_link(kept: str | None, now: str) -> bool:
+    """Whether a link that read as ``kept`` reads the same as ``now``. Where the way ``kept`` records stays in the
+    root, the digest is enough: a copy of a base revision reaches the packages of its work tree by another way, and
+    each file read there is checked through the copy.
+    """
+    if kept == now:
+        return True
+    if kept is None or not kept.startswith("/"):
+        return False
+    digest, _, way = kept[1:].partition("/")
+    # The other way ends as this one does, unless the link leads to another version installed beside it.
+    return now.startswith(f"/{digest}/") and now.endswith(f"/{way}") and way != ".." and not way.startswith("../")
 
 
 def _folded(path: str) -> str:
@@ -310,7 +328,7 @@ class ScanReads:
                 return False
         real_root = self.root.resolve()
         for path, target in (link for reads in recorded for link in reads.links):
-            if _link_target(os.path.realpath(path), real_root) != target:
+            if not _same_link(target, _link_target(os.path.realpath(path), real_root)):
                 return False
         files = [file for reads in recorded for file in reads.files]
         stamps = [(path, code_paths.path_stamp(path)) for path, _ in files]

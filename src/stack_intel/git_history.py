@@ -2115,10 +2115,16 @@ def object_types(repo_root: Path, rev: str, paths: Sequence[str]) -> dict[str, s
 
 
 def tree_files(
-    repo_root: Path, rev: str, paths: Sequence[str] = (), *, budget: Budget | None = None
+    repo_root: Path,
+    rev: str,
+    paths: Sequence[str] = (),
+    *,
+    budget: Budget | None = None,
+    needed: Callable[[str], bool] | None = None,
 ) -> list[str] | None:
     """The regular files ``rev`` holds (under ``paths`` when given); symlinks and submodules are left
-    out. None when git cannot list them or one of them has a path ``safe_path`` rejects.
+    out. None when git cannot list them or one of them has a path ``safe_path`` rejects; with ``needed``,
+    a rejected path it says no for is left out instead.
     """
     code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", rev, "--", *paths, budget=budget)
     if code != 0:
@@ -2127,21 +2133,23 @@ def tree_files(
     for entry in _split_paths(out):
         meta, _, path = entry.partition("\t")
         if not safe_path(path):
+            if needed is not None and not needed(path):
+                continue
             return None
         if meta.split(" ", 1)[0] in _REGULAR_MODES:
             files.append(path)
     return files
 
 
-def tree_links(repo_root: Path, rev: str) -> list[str] | None:
-    """The symbolic links ``rev`` holds, those with a path ``safe_path`` rejects left out. None when git
-    cannot list them.
+def tree_entries(repo_root: Path, rev: str, mode: str) -> dict[str, str] | None:
+    """The entries of ``mode`` that ``rev`` holds, each path with its object, those with a path ``safe_path``
+    rejects left out. None when git cannot list them.
     """
     code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", rev)
     if code != 0:
         return None
     entries = (entry.partition("\t") for entry in _split_paths(out))
-    return [path for meta, _, path in entries if meta.startswith("120000 ") and safe_path(path)]
+    return {path: meta.split(" ")[2] for meta, _, path in entries if meta.startswith(f"{mode} ") and safe_path(path)}
 
 
 def files_holding(
