@@ -139,14 +139,14 @@ The agent's edits are checked on the same turn, so a stale doc is fixed before t
 | --- | --- | --- | --- |
 | SubagentStart | An Explore or Plan subagent starts | The card above. | **5** |
 | PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **142**–**409** |
-| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **116**–**415** |
-| SessionStart | A session begins | Nothing. It notes where the session started. | **156** |
+| Stop | At the end of a turn | If the session broke a reference, the agent is brought back with the findings, never twice for the same ones. Claude Code runs it in the background, so the turn does not wait for it. | **116**–**415** |
+| SessionStart | A session begins | It notes where the session started, and says nothing unless an earlier check was never told. | **156** |
 
 They are built to stay out of the way:
 
 - **Silent when clean.** Nothing printed means nothing broke.
 - **Only the session's own changes count.** Breakage that was already in your work tree is never blamed on the agent.
-- **They never fail a session.** A hook that errors or runs out of time exits 0; a check of an edit or of a Stop says once a session that it did not finish, with the command that does it, and with no uv a hook prints nothing. Each gives up after 8 seconds or less, and the typical run is [far under it](#fast-enough-to-run-on-every-edit).
+- **They never fail a session.** A hook that errors or runs out of time exits 0, and with no uv it prints nothing. Nothing unfinished costs the agent a turn: what a Stop's check did not compare, or found after the hook left, is said at the next edit or session start. An edit hook gives up after 5 seconds, a Stop's check goes on in the background for up to 120, and the typical run is [far under it](#fast-enough-to-run-on-every-edit).
 - **Easy to remove.** Delete a hook's entry from `.claude/settings.json`.
 
 ### GitHub Copilot

@@ -76,6 +76,11 @@ def test_the_report_exits_1_and_names_the_step(capsys: pytest.CaptureFixture[str
     assert "WORSE: doc-impact, cold: CPU 10.0 s -> 40.0 s" in capsys.readouterr().out
 
 
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def _commit(repo: Path, files: dict[str, str]) -> None:
     for name, text in files.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -150,6 +155,29 @@ def test_the_hooks_of_this_version_let_their_limits_be_lifted(tmp_path: Path) ->
     )
 
     assert (done.returncode, done.stdout) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("events", "record", "did"),
+    [
+        ('{"kind": "stop_digest"}\n', None, True),
+        ('{"kind": "stop_digest"}\n', "", True),
+        ('{"kind": "stop_digest"}\n', '{"part": "calls", "unchecked": "no TypeScript"}\n', False),
+        ('{"kind": "blocked"}\n', "", False),
+        (None, None, False),
+    ],
+    ids=["digest, no records", "digest, record told", "digest, record left", "no digest", "no events"],
+)
+def test_a_stop_counts_as_done_when_it_left_nothing_to_tell(
+    tmp_path: Path, events: str | None, record: str | None, *, did: bool
+) -> None:
+    if events is not None:
+        _write(tmp_path / "hooks" / "s1" / "events.jsonl", events)
+    if record is not None:
+        _write(tmp_path / "checks" / "0123" / "s1-abc.jsonl", record)
+    _write(tmp_path / "checks" / "0123" / "s2-abc.jsonl", "another session's\n")
+
+    assert compare.stopped(tmp_path, "s1") is did
 
 
 @pytest.mark.parametrize(("refusals", "fetched"), [(1, True), (3, False)])

@@ -15,16 +15,19 @@ standard input and prints nothing, or one JSON object the harness reads:
   file a frontend call is read from, it starts the frontend's reader, where the
   last reading took more than half of what Stop has.
 - ``stop`` (Stop) checks what the session changed since it started, committed
-  or not, made by any tool. A ``broken`` reference sends the turn back
-  (``decision: block``), once for each; anything less certain says nothing. A
-  session that no ``session-start`` recorded a start for is sent back once
-  instead, to run ``doc-check``.
+  or not, made by any tool, for a ``broken`` reference and a frontend call with
+  no backend route, each told once; anything less certain says nothing. The
+  check runs in a worker of its own, which writes what it finds into a record
+  (``stop_record``). With ``--rewake`` the hook runs in the background and ends
+  with ``launcher.WAKE_CODE`` for a finding; without it, or in Copilot CLI,
+  which waits for the hook, it blocks (``decision: block``) with what the parts
+  done by its limit found.
 - ``route-context --experimental`` (PreToolUse on Grep and ``rg``) adds the
   handler and the frontend call sites of a route path the search names.
 
-A check of ``post-edit`` or ``stop`` that does not finish (its time limit, or an
-error) says so, once per session, with the ``doc-impact`` command that does the
-same check without a limit. The next Stop analyzes the same changes again.
+What a check found, or did not compare, and nobody was told, the next
+``post-edit`` or ``session-start`` of the checkout says, once. Nothing that did
+not finish sends the agent back.
 
 Only what the session itself did is reported. Its start is a commit of its own,
 ``HEAD`` with the changed docs, code and definition files as they were then (at
