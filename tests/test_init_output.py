@@ -702,8 +702,9 @@ Docs check: 12 problems (2 docs, 2 agent files)
 Next
   1. Fix each problem in its doc. To list them all, run:
        uvx -p 3.14 'stack-intel[locked]@latest' doc-check
-     The pre-push hook runs the whole docs check: once the hooks are on, it refuses every push until
-     these are fixed, whatever the change.
+     The pre-push hook runs the whole docs check: once the hooks are on, it refuses a push only for
+     problems the push brings, not for ones a remote branch already has; with no remote branch yet,
+     the first push fails on every finding.
   2. To accept a finding on purpose, where the doc is right and the check cannot know it, add to
      .stack-intel/config.toml, never to silence a true one:
        [[docs.ignore]]
