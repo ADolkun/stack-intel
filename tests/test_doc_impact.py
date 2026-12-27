@@ -4381,3 +4381,27 @@ def test_a_moved_folder_with_an_edited_file_is_only_possibly_renamed(repo: Path,
     _, out, _ = run()
     (line,) = [line for line in _lines(out) if "specs/" in line]
     assert "Fix: possibly renamed to ../specs/; check" in line
+
+
+@pytest.mark.parametrize(
+    ("doc", "block", "lines"),
+    [
+        # From the repository root, the doc's folder, and the folder a first line names.
+        ("docs/l.md", "backend/svc/util.py\nbackend/svc/models.py", [2]),
+        ("backend/CLAUDE.md", "svc/util.py\nsvc/models.py", [2]),
+        ("docs/l.md", "backend/\n└── svc/\n    ├── util.py\n    └── models.py", [4]),
+        ("docs/l.md", "backend/svc/\n├── util.py\n└── models.py", [3]),
+        ("backend/CLAUDE.md", "svc/\n├── util.py\n└── models.py", [3]),
+        # One entry of the repository's, or less than half, is another project's tree.
+        ("docs/l.md", "backend/svc/\n├── util.py\n└── a.py", []),
+        ("docs/l.md", "backend/svc/\n├── util.py\n├── models.py\n├── a.py\n├── b.py\n└── c.py", []),
+        ("docs/l.md", "my-app/\n├── util.py\n└── models.py", []),
+    ],
+)
+def test_where_a_listing_is_read_from(repo: Path, run: Run, doc: str, block: str, lines: list[int]) -> None:
+    _put(repo, doc, f"```\n{block}\n```\n")
+    _commit(repo, "listing")
+    _git(repo, "rm", "-q", "backend/svc/util.py")
+    _, out, _ = run()
+    found = [int(line.split(":")[1]) for line in _lines(out) if line.startswith(f"{doc}:")]
+    assert found == lines
