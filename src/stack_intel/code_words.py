@@ -243,6 +243,9 @@ def _chain(node: ast.Attribute) -> list[str]:
 
 def _add_identifier(value: str, words: set[str], dotted: set[str]) -> None:
     # Import names (`a.b.c`) and ImportFrom.module arrive dotted.
+    if value and "." not in value:
+        words.add(value)
+        return
     parts = value.split(".")
     words.update(part for part in parts if part)
     if len(parts) > 1:
@@ -311,13 +314,14 @@ def _native_words(rel: str, text: str, lexed: native_symbols.Lexed | None) -> Co
     return CodeWords(frozenset(words), frozenset(dotted))
 
 
-def python_tree_words(tree: ast.AST) -> CodeWords:
+def python_tree_words(tree: ast.AST, walked: list[ast.AST] | None = None) -> CodeWords:  # noqa: C901, PLR0912 -- one hot loop, no call per node
     """Identifiers of a parsed Python module (see the module docstring).
 
     One walk over the tree, parents before children, so a docstring and an
     inner link of an attribute chain are known before they are reached; the
-    load/store context nodes, which name nothing, are not visited. This is
-    the docs check's cold-run hot spot (every tracked Python file).
+    load/store context nodes, which name nothing, are not visited. Each node
+    visited is added to ``walked``, for a caller that would walk the tree again.
+    This is the docs check's cold-run hot spot (every tracked Python file).
     """
     words: set[str] = set()
     dotted: set[str] = set()
@@ -327,6 +331,8 @@ def python_tree_words(tree: ast.AST) -> CodeWords:
     stack: list[ast.AST] = [tree]
     while stack:
         node = stack.pop()
+        if walked is not None:
+            walked.append(node)
         identifier_fields, child_fields = _node_fields(type(node))
         for name in identifier_fields:
             value = getattr(node, name, None)

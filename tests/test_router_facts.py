@@ -722,9 +722,9 @@ def test_only_a_module_whose_bytes_are_new_is_read_for_the_changes_it_makes(
         read.append(scope.module.name)
         return real_uses(scope)
 
-    def words(tree: ast.Module) -> Any:
+    def words(tree: ast.Module, *walked: list[ast.AST]) -> Any:
         spelled.append("a module")
-        return real_words(tree)
+        return real_words(tree, *walked)
 
     monkeypatch.setattr(module_changes, "module_uses", uses)
     monkeypatch.setattr(router_facts, "python_tree_words", words)
@@ -905,10 +905,10 @@ def test_a_summary_that_fails_leaves_its_module_to_the_path_without_one_and_says
 ) -> None:
     real = router_facts.summarize
 
-    def failing(mod: Any, scope: Any) -> Any:
+    def failing(mod: Any, scope: Any, *nodes: Any) -> Any:
         if mod.name.endswith(".prefixes"):
             raise TypeError("planted")
-        return real(mod, scope)
+        return real(mod, scope, *nodes)
 
     monkeypatch.setattr(router_facts, "summarize", failing)
     empty_store()

@@ -96,9 +96,9 @@ class ModuleSummary:
         return self.runs_lazy if lazy_modules else self.runs_eager
 
 
-def summarize(mod: PyModule, scope: ModuleScope) -> ModuleSummary:
+def summarize(mod: PyModule, scope: ModuleScope, nodes: Iterable[ast.AST] | None = None) -> ModuleSummary:
     return ModuleSummary(
-        prefilter=router_bases.prefilter_facts(mod),
+        prefilter=router_bases.prefilter_facts(mod, nodes),
         body=len(mod.tree.body),
         runs_lazy=tuple(scope.import_targets(lazy_modules=True)),
         runs_eager=tuple(scope.import_targets(lazy_modules=False)),
@@ -185,7 +185,7 @@ class ModuleRecord:
             self._tree = None
             self._scope = None
 
-    def summary(self, mod: CachedModule) -> ModuleSummary | None:
+    def summary(self, mod: CachedModule, nodes: Iterable[ast.AST] | None = None) -> ModuleSummary | None:
         """The stored summary, else one worked out on the first call and stored.
         One that cannot be worked out is None: its readers then ask the module.
         """
@@ -195,7 +195,7 @@ class ModuleRecord:
             if self._summarized:
                 return self._summary
             try:
-                summary = summarize(mod, self.scope())
+                summary = summarize(mod, self.scope(), nodes)
             except Exception as exc:  # noqa: BLE001 - the readers compute it without the summary
                 summary = None
                 self.problem = diagnostic(
@@ -295,13 +295,18 @@ class ModuleCache:
     def _read_loaded(self, mod: CachedModule) -> None:
         """Takes what a build reads of every module from the tree the module loaded with, then drops the tree
         of one the build will not analyze. ``mod`` is an instance of its own, so the one returned holds none.
+        One walk gives the words and the nodes the summary looks through: two would cost a build that never
+        asks for words a third more time.
         """
-        summary = self.summary(mod)
+        record = mod.record
+        nodes: list[ast.AST] = []
+        words = python_tree_words(mod.tree, nodes).words
+        summary = record.summary(mod, nodes)
         if summary is None:
             return
-        self.words(mod)
+        record.words = self._kept(record, WORDS, frozenset[str], lambda: words)
         if not summary.prefilter.direct:
-            mod.record.release()
+            record.release()
 
     def scope(self, mod: PyModule) -> ModuleScope | None:
         return mod.record.scope() if isinstance(mod, CachedModule) else None
