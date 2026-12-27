@@ -130,6 +130,17 @@ _NOTE = (
     '[ "$_si_how" != unlocked ] || '
     'echo "stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked" >&2'
 )
+# What a passing pre-push line prints of ``doc-check --pushed``: that it read the work tree, the new findings that
+# fail nothing (listed, or counted where nothing says what happened) and the count of the older ones.
+_SAID_ON_A_PASS = "; ".join(
+    f"/{line}/p"
+    for line in (
+        "^doc-check: checked the work tree",
+        r"\. Does not fail$",
+        "^doc-check: [0-9]* other new findings*, ",
+        "^doc-check: [0-9]* findings* w[a-z]* already at ",
+    )
+)
 # What a pre-push line runs on a release without ``doc-check --pushed``: the work tree, as its own hooks did.
 OLDER_PUSH = 'case $_si_rc:$_si_out in 2:*"unrecognized arguments: --pushed"*) _si_out=$("$@" doc-check 2>&1); _si_rc=$?;; esac; '
 # The line every release since 0.3.0rc7 prints for a config error, and the reasons after it that no newer
@@ -438,11 +449,8 @@ class Launcher:
         older = OLDER_PUSH if args == "doc-check --pushed" else ""
         succeeded = "[ $_si_rc -eq 0 ] && exit 0; "
         if args == "doc-check --pushed":
-            # A push that passed on the work tree alone says so, and one that left findings behind says how many,
-            # though a clean run is quiet.
             succeeded = (
-                "[ $_si_rc -eq 0 ] && { printf '%s\\n' \"$_si_out\" | sed -n "
-                "'/^doc-check: checked the work tree/p; /^doc-check: [0-9]* findings* w[a-z]* already at /p'; exit 0; }; "
+                f"[ $_si_rc -eq 0 ] && {{ printf '%s\\n' \"$_si_out\" | sed -n '{_SAID_ON_A_PASS}'; exit 0; }}; "
             )
         leave = succeeded + shown if quiet else '[ -z "$_si_out" ] || ' + shown + succeeded
         return (

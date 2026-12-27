@@ -1077,28 +1077,52 @@ def test_a_push_checked_on_the_work_tree_alone_says_so_though_it_passes(uvx: Pat
 
 _OLDER_ONE = "doc-check: 1 finding was already at 1a2b3c4d5e6f; run doc-check without --pushed to list it"
 _OLDER_MANY = "doc-check: 12 findings were already at 1a2b3c4d5e6f; run doc-check without --pushed to list them"
+_UNSEEN_ONE = (
+    "doc-check: 1 other new finding, with no rename, removal or similar name, does not fail; run doc-check without "
+    "--pushed to list it"
+)
+_UNSEEN_MANY = (
+    "doc-check: 12 other new findings, with no rename, removal or similar name, do not fail; run doc-check without "
+    "--pushed to list them"
+)
+_PASSING = (
+    "docs/a.md:3: stale path: app/x.py (renamed to app/y.py). Fix: name app/y.py. Does not fail",
+    "my docs/b c.md:12: unknown symbol: `f()`. Fix: remove the mention. Does not fail",
+)
 _WORK_TREE = "doc-check: checked the work tree, uncommitted changes included: git checkout failed"
 # What else a passing run prints, a line that only quotes the words among it.
-_UNSEEN = (
-    "doc-check: 2 other new findings, with no rename, removal or similar name, do not fail; run doc-check "
-    "without --pushed to list them"
-)
 _HELD_BACK = (
-    _UNSEEN,
-    "docs/a.md:3: stale path: it was already at app/x.py. Does not fail",
+    "ⓘ 1 analysis limitation(s) — informational, results stay usable:",
+    "  • [not_configured] a table that was already at its default. Does not fail the check",
     "doc-check: 14 findings in 2 docs (14 references, 14 checked); 0 agent files (0 references, 0 findings)",
 )
 
 
 @pytest.mark.parametrize(
     "said",
-    [(_OLDER_ONE,), (_OLDER_MANY,), (_WORK_TREE, _OLDER_MANY)],
-    ids=["one older", "several older", "older, from the work tree"],
+    [
+        (),
+        (_OLDER_ONE,),
+        (_OLDER_MANY,),
+        (_WORK_TREE, _OLDER_MANY),
+        (_UNSEEN_ONE,),
+        (_UNSEEN_MANY,),
+        _PASSING,
+        (*_PASSING, _UNSEEN_MANY, _OLDER_ONE),
+    ],
+    ids=[
+        "nothing to say",
+        "one older",
+        "several older",
+        "older, from the work tree",
+        "one other new",
+        "several other new",
+        "new with a sign",
+        "all of them",
+    ],
 )
 @pytest.mark.parametrize("hook", ["lefthook script", "pre-commit entry"])
-def test_a_push_that_passes_says_how_many_findings_are_older(
-    uvx: Path, tmp_path: Path, hook: str, said: tuple[str, ...]
-) -> None:
+def test_a_push_that_passes_says_what_it_leaves(uvx: Path, tmp_path: Path, hook: str, said: tuple[str, ...]) -> None:
     line = wiring_git.script_text(L)
     if hook == "pre-commit entry":
         line = yaml.safe_load(wiring_git.pre_commit_text(L))[0]["hooks"][1]["args"][0]
@@ -2225,6 +2249,19 @@ def test_a_wired_repository_with_an_old_finding_is_red_only_for_a_break(machine:
     )
     assert f"1 finding was already at {before[:12]}" in push.stderr
 
+    # Names on lines the change wrote fail nothing: one git saw move, and one with no sign of what it was.
+    git(repo, "mv", "app/other.py", "app/moved.py")
+    write(repo / "docs" / "money.md", read(repo, "docs/money.md") + "\nThen `app/other.py` and `app/never.py`.\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "new names")
+    hook, push, pull = checks()
+    assert [done.returncode for done in (hook, push, pull)] == [0, 0, 0], hook.stdout + push.stdout + pull.stdout
+    said = hook.stdout.splitlines()
+    assert [line for line in said if line.endswith(". Does not fail") and "app/other.py" in line], said
+    assert any("1 other new finding, with no rename" in line for line in said), said
+    assert any("1 finding was already at" in line for line in said), said
+    assert len(said) == 3, said
+
     git(repo, "rm", "-q", "app/money.py")
     git(repo, "commit", "-q", "-m", "break")
     broke = checks()
@@ -2249,7 +2286,7 @@ def test_a_repository_rc12_set_up_takes_todays_commands(machine: Machine, tmp_pa
     assert init(repo) == 0
     assert read(repo, SCRIPT) == wiring_git.script_text(L)
     assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, "main")
-    assert "already at /p'" in read(repo, SCRIPT)
+    assert "already at /p" in read(repo, SCRIPT)
     assert 'doc-check --base "${BASE:-origin/$GITHUB_BASE_REF}"' in read(repo, WORKFLOW)
 
 
@@ -2257,7 +2294,7 @@ def test_the_pre_commit_entry_rc12_wrote_takes_todays_commands(machine: Machine,
     entry = json.loads(_rc12(template_snapshots.ENTRIES))[wiring_git.PRE_COMMIT_KIND]
     repo = repo_with(tmp_path, {PRE_COMMIT: yaml.safe_dump({"repos": [entry]}, sort_keys=False, width=100_000)})
     assert init(repo) == 0
-    assert "already at /p'" in read(repo, PRE_COMMIT)
+    assert "already at /p" in read(repo, PRE_COMMIT)
 
 
 def test_an_edited_rc12_workflow_takes_todays_check_without_its_env(machine: Machine, tmp_path: Path) -> None:
