@@ -76,6 +76,7 @@ from stack_intel.code_words import (
     definition_names,
     is_code_file,
     module_bindings,
+    named_owner,
     native_read_from_bytes,
     package_bindings_from_bytes,
     union,
@@ -1202,6 +1203,7 @@ class _Run:
             )
         )
         self._words: CodeWords | None = None
+        self._files_by_owner: dict[str, list[str]] | None = None
         self._untracked_words: Mapping[str, CodeWords | PlainWords] | None = None
         self._lenient = LenientWords(EMPTY)
         self._remotes: frozenset[str] | None = None
@@ -1239,6 +1241,7 @@ class _Run:
             self.site_of,
             self.untracked_words,
             once_defined=self.once_defined,
+            member_file=self.member_file,
         )
         self.claims = FileClaimResolver(self.ctx, self.claimed_text, self.facts, self.remotes)
         self.local_programs = LocalPrograms(repo.tracked, self.claimed_text, index.store)
@@ -1486,6 +1489,19 @@ class _Run:
         (``DocRefsConfig.is_config_file``).
         """
         return [rel for rel in sorted(self.repo.tracked) if is_code_file(rel) and not self.config.is_config_file(rel)]
+
+    def member_file(self, owner: str, member: str) -> str | None:
+        """A file named for ``owner``, in a language with no definition reader, that spells ``member``."""
+        if self._files_by_owner is None:
+            found: dict[str, list[str]] = {}
+            for rel in self.code_files():
+                if (name := named_owner(rel)) is not None:
+                    found.setdefault(name, []).append(rel)
+            self._files_by_owner = found
+        for rel in self._files_by_owner.get(owner, ()):
+            if member in self.index.code_words(rel, []).words:
+                return rel
+        return None
 
     def words(self) -> CodeWords:
         """Identifier words of the `code_files`, read on first use."""
