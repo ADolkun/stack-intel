@@ -102,25 +102,30 @@ def git_bytes(
     budget: Budget | None = None,
     timeout: float | None = None,
     stdin: bytes | None = None,
+    without: tuple[str, ...] = (),
 ) -> tuple[int | None, bytes]:
     """``git`` with the standard output undecoded (a ``-z`` listing keeps a path that is not UTF-8)."""
     limit = timeout if timeout is not None else _timeout(budget)
     if limit is not None and limit <= 0:
         return None, b""
     try:
-        out = spawn_git(repo_root, *args, env=_OVERRIDES, stdin=stdin, timeout=limit)
+        out = spawn_git(repo_root, *args, env=_OVERRIDES, stdin=stdin, timeout=limit, without=without)
     except GIT_ERRORS:
         return None, b""
     return out.returncode, out.stdout
 
 
 def git(
-    repo_root: Path, *args: str, budget: Budget | None = None, timeout: float | None = None
+    repo_root: Path,
+    *args: str,
+    budget: Budget | None = None,
+    timeout: float | None = None,
+    without: tuple[str, ...] = (),
 ) -> tuple[int | None, str]:
     """``(exit code, standard output)`` of one git command; the exit code is
     None when it did not run, ran out of time or the budget is spent.
     """
-    code, out = git_bytes(repo_root, *args, budget=budget, timeout=timeout)
+    code, out = git_bytes(repo_root, *args, budget=budget, timeout=timeout, without=without)
     return code, out.decode("utf-8", "replace")
 
 
@@ -1850,7 +1855,7 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
     alike) and pairs an unstaged move by content; ``staged`` is the index against
     ``scope.base``. None when git cannot say.
     """
-    argv = ["diff", "--name-status", "-M", "-z", "--no-ext-diff", "--relative"]
+    argv = ["diff", "--name-status", "-M", "-l0", "-z", "--no-ext-diff", "--relative"]
     if scope.kind == "staged":
         argv.append("--cached")
     if scope.kind != "unstaged" and scope.base is not None:
@@ -2027,6 +2032,17 @@ def _written_untracked(
     )
 
 
+def merge_heads(repo_root: Path) -> list[str]:
+    """The commits a merge that waits for its commit brings in, several for an octopus; none outside a merge."""
+    code, printed = git(repo_root, "rev-parse", "--git-path", "MERGE_HEAD")
+    if code != 0:
+        return []
+    try:
+        return (repo_root / printed.strip()).read_text(encoding="ascii", errors="replace").split()
+    except OSError:
+        return []
+
+
 def changed_lines(
     repo_root: Path, scope: Scope, changes: Iterable[FileChange], *, budget: Budget | None = None
 ) -> dict[str, tuple[range, ...]]:
@@ -2055,6 +2071,8 @@ def changed_lines(
         # `diff.interHunkContext` would put the unchanged lines between two hunks into one of them.
         "--inter-hunk-context=0",
         "-M",
+        # A low `diff.renameLimit` would read a renamed file as a new one.
+        "-l0",
         "--no-color",
         "--no-ext-diff",
         "--relative",
@@ -2065,7 +2083,8 @@ def changed_lines(
     if scope.kind != "unstaged" and scope.base is not None:
         argv.append(scope.base)
     argv += ["--", *dict.fromkeys(path for change in tracked for path in change.paths)]
-    code, text = git(repo_root, *argv, budget=budget)
+    # `GIT_DIFF_OPTS` overrides `-U0`, which would count context lines as written.
+    code, text = git(repo_root, *argv, budget=budget, without=("GIT_DIFF_OPTS",))
     if code != 0:
         raise GitError("git could not say which lines changed")
     ranges: dict[str, list[range]] = {}
