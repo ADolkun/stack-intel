@@ -9,7 +9,8 @@ many modules that import each other, `include_router` prefixes held by names, an
 scale holds as many more areas of the same shape, each with domains, routers and docs of its own.
 
 On the clean tree `route-check` passes without reading the code, so time it after a change. To make it fail, at any
-scale, change the `@router.patch` of `backend/app/domains/orders/router.py` to `@router.put`: the frontend calls every PATCH route.
+scale, change the `@router.patch` of `backend/app/domains/orders/router.py` to `@router.put`: the frontend calls every
+PATCH route.
 """
 
 from __future__ import annotations
@@ -1367,6 +1368,8 @@ def commit(root: Path) -> None:
         }
     # Git reads the user's own ignore and attributes files even without a config.
     config = [f"core.excludesFile={os.devnull}", f"core.attributesFile={os.devnull}", "gc.auto=0"]
+    # The commit's date is older than what git keeps in a reflog, and the hooks read it.
+    config.append("gc.reflogExpire=never")
     # Git's own repacking runs on after the command and would compete with a measurement.
     config.append("maintenance.auto=false")
     options = [word for setting in config for word in ("-c", setting)]

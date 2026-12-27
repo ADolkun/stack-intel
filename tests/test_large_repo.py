@@ -42,3 +42,5 @@ def test_commit_takes_every_file_and_leaves_no_loose_object(tmp_path: Path, monk
 
     assert git("ls-files").splitlines() == ["CLAUDE.md", "lib/api.ts"]
     assert "count: 0\n" in git("count-objects", "-v")
+    # The hooks read the reflog to tell what a session committed.
+    assert len(git("reflog").splitlines()) == 1
