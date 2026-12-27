@@ -1299,7 +1299,10 @@ class RoutesAnalyzer {
       this.clientNames.add(this.defaultKey(sf.fileName));
       this.openClientNames.add(this.defaultKey(sf.fileName));
     }
-    for (const decl of await target.declarationNodes()) {
+    const declared = await target.declarationNodes();
+    // TypeScript merges the globals of classic scripts, each of which is a function of its own.
+    const inModule = declared.filter((d) => d.getSourceFile() === sf);
+    for (const decl of inModule.length > 0 ? inModule : declared) {
       if (!this.clientByDecl.has(decl)) this.clientByDecl.set(decl, spec);
       this.configured.push([decl, spec]);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
