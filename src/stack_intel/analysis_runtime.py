@@ -2416,7 +2416,8 @@ class AnalysisRuntime:
         keeps a code span such as `just works` as a command when no recipe or
         task has its word (`DocIndex.report`). ``history_for`` says which
         failing references git history is searched for
-        (`doc_fixes.FixBuilder.apply`); a report with it is not kept.
+        (`doc_fixes.FixBuilder.apply`); a report with it is not kept, nor is one
+        with ``never_held``, which searches history for the names that pass.
 
         The full report is kept in memory and returned again while nothing it
         was built from has changed (`_ReportInputs`). Only a report of every

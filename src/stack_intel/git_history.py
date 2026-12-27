@@ -1225,7 +1225,7 @@ def _scan(
     return found, complete
 
 
-_WORDS_VERSION = 1
+_WORDS_VERSION = 2
 
 
 def names_never_in_code(
