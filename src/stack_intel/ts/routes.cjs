@@ -12,6 +12,7 @@
 const path = require("path");
 const { openCompiler } = require("./tsapi.cjs");
 const { MemberWrites } = require("./member_writes.cjs");
+const { SecondSenders } = require("./second_senders.cjs");
 const {
   ProtocolError,
   unwrap: unwrapTypes,
@@ -79,6 +80,8 @@ const INSTANCE_REQUEST = "request";
 // sends, since every reader takes a member's name for that.
 const UNREAD_MEMBER = "unknown";
 const URL_WRAPPERS = new Set(["URL", "Request", "String", "encodeURI"]);
+// String members that leave a URL sent where its text says.
+const URL_RESHAPERS = new Set(["replace", "replaceAll", "trim", "trimStart", "trimEnd", "toString"]);
 const MENTIONS_FETCH = /\bfetch\b/;
 // How many writes may be applied while reading what one write of a URL adds to it. A query built in another variable
 // has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
@@ -110,6 +113,8 @@ const OPEN = Symbol("open");
 const STRING_TESTS = new Set(["startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "search", "charAt", "charCodeAt"]);
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
+// A path, also behind an origin, that has not reached its query.
+const PATH_BEFORE = /^(?:(?:[a-z][a-z\d+.-]*:)?\/\/[^/?#]*)?\/[^?#]*$/i;
 const GLOBAL_BASES = new Set([
   "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError",
   "Element", "Node", "EventTarget", "Event", "CustomEvent", "Array", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Object",
@@ -430,6 +435,7 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
+    this.secondSenders = new SecondSenders(this);
     this.overrides = new Map(); // a class member -> readOverrides of it
     this.redeclared = new Map(); // a class member -> the class that calls it -> redeclaredAt
     this.comparing = new Set(); // the declarations agreedValue is comparing
@@ -5096,34 +5102,48 @@ class RoutesAnalyzer {
   }
 
   // Whether `expr` may be the URL the parameter `param` is given, after `basePath` at most and with a query at most.
-  async carriesUrl(expr, env, param, basePath) {
+  // With `sender`, after any path, and reshaped, as by `url.replace(…)`.
+  async carriesUrl(expr, env, param, basePath, sender = false) {
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     ctx.ownUrl = new Set([param]);
+    ctx.reshaped = sender;
     return (await this.evalExpr(await this.urlOperand(expr), env, ctx, 0)).some((variant) => {
       const parts = compress(variant.parts);
       const at = parts.findIndex((part) => part.param === param);
       if (at < 0 || (at + 1 < parts.length && !addsNoPath(parts[at + 1]))) return false;
       const before = parts.slice(0, at).map((part) => part.text || "").join("");
-      return before === "" || before === basePath || this.isOrigin(before);
+      return before === "" || before === basePath || (sender && PATH_BEFORE.test(before)) || this.isOrigin(before);
     });
   }
 
   // Whether `call` opens an XMLHttpRequest to the URL the parameter `param` is given.
   async isXhrSend(call, param, basePath) {
+    const url = await this.xhrUrl(call);
+    return Boolean(url) && (await this.carriesUrl(url, new Map(), param, basePath));
+  }
+
+  // The URL that `call` opens an XMLHttpRequest to, else null. With `ofGlobal`, also one a global object names.
+  async xhrUrl(call, ofGlobal = false) {
     const ts = this.ts;
     const callee = unwrap(ts, call.expression);
     const url = call.arguments[1];
-    if (!url || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "open") return false;
+    if (!url || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "open") return null;
     const receiver = unwrap(ts, callee.expression);
     const decl = ts.isIdentifier(receiver) && (await this.declsOf(receiver))[0];
     const values = [receiver];
+    // `this.x = new XMLHttpRequest()`, which JavaScript takes as the member's declaration.
+    const member = ofGlobal && ts.isPropertyAccessExpression(receiver) && (await this.declsOf(receiver.name))[0];
+    if (member && ts.isBinaryExpression(member)) values.push(member.right);
     if (decl && ts.isVariableDeclaration(decl)) values.push(...[decl.initializer, ...(await this.assignmentsOf(decl)).map((write) => write.value)].filter(Boolean));
-    const isXhr = (value) => {
+    for (const value of values) {
       const made = unwrap(ts, value);
-      return ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "XMLHttpRequest";
-    };
-    return values.some(isXhr) && (await this.carriesUrl(url, new Map(), param, basePath));
+      if (!ts.isNewExpression(made)) continue;
+      let maker = made.expression;
+      if (ofGlobal && ts.isPropertyAccessExpression(maker) && (await this.isGlobalObject(maker.expression))) maker = maker.name;
+      if (ts.isIdentifier(maker) && maker.text === "XMLHttpRequest") return url;
+    }
+    return null;
   }
 
   // `fetch` as `.call` takes it: the URL and the init stand one argument later.
@@ -6527,6 +6547,7 @@ class RoutesAnalyzer {
           await applyCall(call);
         }
         if (!requested && !spec.helper && (spec.kind === "call" || spec.kind === "method")) use(await this.otherSends(fn, k, spec, property, absent, applyCall));
+        uses.sets.push(...(await this.secondSenders.setsOf(fn, k, spec, property)));
         if (absent && spec.defaultMethod !== "GET") uses.sets = uses.sets.filter((set) => set.value !== null || set.dropped);
       }
     } finally {
@@ -7375,9 +7396,12 @@ class RoutesAnalyzer {
     return labels.every((label) => typeof label === "string") ? labels.includes(value) === test.holds : null;
   }
 
-  // Whether one of `tests` keeps `caller` from what stands under it.
+  // Whether one of `tests` keeps `caller` from what stands under it. A `mustRead` one does also where nothing decides it.
   async ruledOut(tests, property, caller) {
-    for (const test of tests) if ((await this.testHolds(test, property, caller)) === false) return true;
+    for (const test of tests) {
+      const holds = await this.testHolds(test, property, caller);
+      if (holds === false || (holds === null && test.mustRead)) return true;
+    }
     return false;
   }
 
@@ -8927,6 +8951,7 @@ class RoutesAnalyzer {
     const { member, file, line } = this.writtenAt(change);
     let what = `the init ${change.may ? "may be changed" : "is changed"} inside ${spec.label}`;
     if (change.unsent) what = `what ${spec.label} requests its URL with cannot be read`;
+    if (change.sender) what = `${spec.label} may send its URL another way`;
     if (change.dropped) what = `${spec.label} ${change.may ? "may not" : "does not"} pass the ${change.whole ? "init" : "init's method"} on`;
     return `${what}, \`${member}\` at ${this.repoPath(file)}:${line}`;
   }
@@ -11404,7 +11429,8 @@ class RoutesAnalyzer {
 
   async evalExpr(expr, env, ctx, depth) {
     const ts = this.ts;
-    const e = unwrap(ts, expr);
+    let e = unwrap(ts, expr);
+    while (ctx.reshaped && this.reshapedFrom(e)) e = unwrap(ts, this.reshapedFrom(e));
     if (ctx.record) this.consumed.add(e);
     ctx.read?.add(e);
     if (depth > this.req.limits.max_eval_depth) return this.hole(e);
@@ -11425,6 +11451,14 @@ class RoutesAnalyzer {
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return await this.evalMember(e, env, ctx, depth);
     if (ts.isCallExpression(e)) return await this.evalCall(e, env, ctx, depth);
     return this.hole(e);
+  }
+
+  // The URL that `e` is made of, as in `url.trim()` or `encodeURI(url)`; else null.
+  reshapedFrom(e) {
+    const ts = this.ts;
+    if ((ts.isNewExpression(e) || ts.isCallExpression(e)) && ts.isIdentifier(e.expression) && URL_WRAPPERS.has(e.expression.text)) return e.arguments?.[0] || null;
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && URL_RESHAPERS.has(e.expression.name.text)) return e.expression.expression;
+    return ts.isPropertyAccessExpression(e) && e.name.text === "href" ? e.expression : null;
   }
 
   async evalTemplate(e, env, ctx, depth) {

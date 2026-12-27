@@ -186,6 +186,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).
 - A `/// <reference>` to a dotfile name written without its ending, beside an ignored file of that name, no longer makes every routes call scan again ([#586](https://github.com/ADolkun/stack-intel/issues/586)).
 - An ignored file that a `/// <reference>` written with backslashes names, and that appears after the first routes call, is read on the next one.
+- So is a call of a client that hands its URL to a second sender that is spelled out, beside the request the scan reads or in place of it: `XMLHttpRequest`, `navigator.sendBeacon`, a form's `action`, jQuery, a `method` written as text in a function of the program or in an object handed out, or a verb call of `axios`, `ky`, `got`, `superagent`, `ofetch`, `umi-request` or Angular's `HttpClient`. The limitation names the line. Any other use of the URL, such as `queue.push(url)`, leaves the method as before ([#280](https://github.com/ADolkun/stack-intel/issues/280)).
 
 ## 0.3.0rc11 - 2026-12-25
 
