@@ -95,18 +95,19 @@ def judged(case: Case, env: Env) -> Result:
     started = time.monotonic()
     try:
         said = case.check(env)
+        state = "right" if said is None else "WRONG"
     except Broken as failure:
-        return Result(case, "ERROR", time.monotonic() - started, str(failure))
+        state, said = "ERROR", str(failure)
     except Exception:  # noqa: BLE001 -- one broken case must not hide the rest of the table
-        return Result(case, "ERROR", time.monotonic() - started, traceback.format_exc(limit=-3))
+        state, said = "ERROR", traceback.format_exc(limit=-3)
     seconds = env.took.get(case.id, time.monotonic() - started)
-    return Result(case, "right" if said is None else "WRONG", seconds, said or "")
+    return Result(case, state, seconds, said or "")
 
 
 def table(results: list[Result], name: str) -> int:
     print(f"\nacceptance of {name}\n{'case':8}{'result':7}{'s':>6}  fault; what it did")
     for r in results:
-        note = f" -- {' '.join(r.said.split())[:200]}" if r.said else ""
+        note = f" -- {' '.join(r.said.split())[:300]}" if r.said else ""
         issue = f" [{r.case.issue}]" if r.state == "WRONG" and r.case.issue else ""
         print(f"{r.case.id:8}{r.state:7}{r.seconds:6.1f}  {r.case.wrong}{issue}{note}")
     states = [r.state for r in results]

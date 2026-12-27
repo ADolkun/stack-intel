@@ -14,17 +14,95 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from accept_case import Env, case
-from accept_lib import Broken, Repo, Session, git, run
+from accept_lib import Broken, Done, Killed, Repo, Session, context, git, run
 
 GENERATOR = Path(__file__).with_name("large_repo.py")
 SCALES = (1, 4)
 ROUTER = "backend/app/domains/orders/router.py"
 API = "frontend/src/features/orders/api.ts"
+ORDER = "/api/orders/{order_id}"
 ROUTES_DOC = "docs/reference/routes.md"
+SCRIPTS_DOC = "docs/scripts.md"
 SCRIPT = "backend/scripts/sync_orders.py"
 # Seconds each may take.
 WARM_UP_S = 3600
 EDIT_HOOK_S, STOP_S, FRONTEND_STOP_S, IMPACT_S, QUERY_S, FIRST_QUERY_S = 2.0, 4.0, 5.0, 3.0, 6.0, 10.0
+# The longest wait for the load to fall, and for a hook's detached reader to end.
+SETTLE_S, READER_S = 600, 120
+CORES = os.cpu_count() or 1
+# What a command says where it did not read what it was asked about, and a hook where it has no answer.
+UNANALYSED = (
+    "analysis_unavailable",
+    "history_unavailable",
+    "base_routes_unavailable",
+    "unresolved_app",
+    "frontend_unavailable",
+    "frontend was not analyzed",
+)
+NO_ANSWER = ("killed after", "did not finish", "were not checked", "no record of this session")
+
+
+def router(domain: str) -> str:
+    return f"backend/app/domains/{domain}/router.py"
+
+
+def patch_to_put(repo: Repo, path: str) -> None:
+    repo.replace(path, "@router.patch(", "@router.put(")
+
+
+def analysed(done: Done) -> Done:
+    said = done.out + done.err
+    if any(mark in said for mark in UNANALYSED):
+        raise Broken(f"the command could not analyse: {(done.err or done.out)[:600]}")
+    return done
+
+
+def readers_ended(repo: Repo) -> bool:
+    """A hook leaves a reader of the frontend behind, which would take the next case's processor."""
+    reader = f"-m stack_intel.read_ahead {os.path.realpath(repo.root)} "
+    until = time.monotonic() + READER_S
+    while reader in run(["ps", "-axww", "-o", "command="], repo.root).out:
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.5)
+    return True
+
+
+@contextmanager
+def changed(repo: Repo) -> Generator[None]:
+    """The work tree as committed again afterwards: the next case starts from the same files and the same caches."""
+    try:
+        yield
+    finally:
+        ended = readers_ended(repo)
+        git(repo.root, "reset", "--quiet", "--hard", "HEAD")
+        git(repo.root, "clean", "--quiet", "-fd")
+        if not ended:
+            raise Broken(f"a reader of the work tree still ran after {READER_S} s")
+
+
+def settled() -> float:
+    """The 1-minute load, taken once it is no more than the cores or the wait for that is over."""
+    until = time.monotonic() + SETTLE_S
+    while (load := os.getloadavg()[0]) > CORES and time.monotonic() < until:
+        time.sleep(5)
+    return load
+
+
+def warm(repo: Repo) -> None:
+    """Fill the store as a day's work would: both sides of the work tree, and the routes at its commit."""
+    checked = analysed(repo.cli("doc-check", limit=WARM_UP_S))
+    if "route not found" not in checked.out or SCRIPTS_DOC in checked.out:
+        raise Broken(f"doc-check on the clean tree said: {checked.out[:600]}")
+    matched = analysed(repo.cli("route-match", "--path", ORDER, limit=WARM_UP_S))
+    if API not in matched.out:
+        raise Broken(f"route-match on the clean tree said: {matched.out[:600]}")
+    # A change to a route reads the routes at the commit; no case edits this router, so no edit is read ahead.
+    with changed(repo):
+        patch_to_put(repo, router("invoices"))
+        impact = analysed(repo.cli("doc-impact", limit=WARM_UP_S))
+    if ROUTES_DOC not in impact.out:
+        raise Broken(f"doc-impact on a changed method said: {impact.out[:600]}")
 
 
 def large(env: Env, scale: int) -> Repo:
@@ -40,32 +118,22 @@ def large(env: Env, scale: int) -> Repo:
         if done.code:
             raise Broken(f"large_repo.py at {scale}x: {done.err[-600:]}")
         repo = Repo(env.side, root)
-        repo.write({SCRIPT: "def main():\n    return 0\n", "docs/scripts.md": "Run `scripts/sync_orders.py`.\n"})
+        repo.write({SCRIPT: "def main():\n    return 0\n", SCRIPTS_DOC: "Run `scripts/sync_orders.py`.\n"})
         repo.commit("a script a doc names")
-        repo.cli("doc-check", limit=WARM_UP_S)
-        repo.cli("route-check", limit=WARM_UP_S)
+        warm(repo)
         return repo
 
     return env.once(f"large {scale}", make)
 
 
-@contextmanager
-def changed(repo: Repo) -> Generator[None]:
-    """The work tree as committed again afterwards: the next case starts from the same files and the same caches."""
-    try:
-        yield
-    finally:
-        git(repo.root, "reset", "--quiet", "--hard", "HEAD")
-        git(repo.root, "clean", "--quiet", "-fd")
-
-
 @dataclass
 class Turn:
-    """What a client's hooks said and cost over one edit."""
+    """What a client's hooks said and cost over one edit, and the load they started under."""
 
     edit_hook: str
     stop: str
     seconds: dict[str, float]
+    load: float
 
 
 def turn(env: Env, scale: int, name: str, path: str, edit: Callable[[Repo], None]) -> Turn:
@@ -74,14 +142,15 @@ def turn(env: Env, scale: int, name: str, path: str, edit: Callable[[Repo], None
         with changed(repo):
             session: Session = env.session(repo)
             edit(repo)
-            after = session.edited(path)
-            return Turn(after, session.stop(), dict(session.seconds))
+            load = settled()
+            after = context(session.edited(path))
+            return Turn(after, session.stop(), dict(session.seconds), load)
 
     return env.once(f"turn {name} {scale}", make)
 
 
 def method_change(env: Env, scale: int) -> Turn:
-    return turn(env, scale, "method", ROUTER, lambda r: r.replace(ROUTER, "@router.patch(", "@router.put("))
+    return turn(env, scale, "method", ROUTER, lambda r: patch_to_put(r, ROUTER))
 
 
 def path_rename(env: Env, scale: int) -> Turn:
@@ -91,19 +160,34 @@ def path_rename(env: Env, scale: int) -> Turn:
     return turn(env, scale, "rename", ROUTER, edit)
 
 
-def harmless_edit(env: Env, scale: int) -> Turn:
-    def edit(repo: Repo) -> None:
-        repo.write({ROUTER: repo.read(ROUTER) + "\n\ndef unused_order_helper() -> None:\n    return None\n"})
-
-    return turn(env, scale, "harmless", ROUTER, edit)
-
-
 def frontend_edit(env: Env, scale: int) -> Turn:
     return turn(env, scale, "frontend", API, lambda r: r.replace(API, "`/api/orders/", "`/api/ordres/"))
 
 
-def quiet(said: str) -> str | None:
-    return f"says: {said[:160]}" if said else None
+def heard(said: str) -> str:
+    """The part of a hook's answer that tells why it lacks something: what it says of the calls, else its end."""
+    calls = next((part for part in said.split("\n\n") if "frontend call" in part), "")
+    if calls:
+        return calls.partition("stays:\n")[2] or calls
+    if any(mark in said for mark in NO_ANSWER):
+        return said[:160]
+    return said[-160:] or "nothing"
+
+
+def says(said: str, wanted: str) -> str | None:
+    return None if wanted in said else f"does not name {wanted}; it said: {heard(said)}"
+
+
+def stop_says(made: Turn, wanted: str) -> str | None:
+    if wanted in made.stop:
+        return None
+    return f"Stop, {made.seconds['Stop']:.1f} s, does not name {wanted}; it said: {heard(made.stop)}"
+
+
+def answered(made: Turn) -> str | None:
+    if made.stop and not any(mark in made.stop for mark in NO_ANSWER):
+        return None
+    return f"Stop did not answer; it said: {heard(made.stop)}"
 
 
 def timed(env: Env, ident: str, seconds: float, limit: float) -> str | None:
@@ -111,134 +195,192 @@ def timed(env: Env, ident: str, seconds: float, limit: float) -> str | None:
     return None if seconds <= limit else f"took {seconds:.1f} s, over {limit} s"
 
 
-def either(said: str | None, slow: str | None) -> str | None:
-    """What was wrong with the answer, or else with its time: both are measured."""
-    return said or slow
+def both(slow: str | None, said: str | None) -> str | None:
+    """What was wrong with the time and with the answer: the time first, which a long answer would cut off."""
+    return "; ".join(filter(None, (slow, said))) or None
 
 
-def says(said: str, wanted: str) -> str | None:
-    return None if wanted in said else f"does not name {wanted}; it said: {said[:160] or 'nothing'}"
-
-
-def command(env: Env, scale: int, ident: str, limit: float, *args: str, edit: Callable[[Repo], None]) -> str | None:
+def harmless_edit(env: Env, scale: int) -> tuple[float, str | None]:
     repo = large(env, scale)
     with changed(repo):
-        edit(repo)
-        done = repo.cli(*args)
-    return timed(env, ident, done.seconds, limit)
+        session = env.session(repo)
+        repo.write({ROUTER: repo.read(ROUTER) + "\n\ndef unused_order_helper() -> None:\n    return None\n"})
+        load = settled()
+        session.edited(ROUTER)
+        session.stop()
+        if session.raw.strip():
+            return load, f"says: {heard(context(session.raw) or session.raw)}"
+        # The same session then has to speak of a real break, or its silence proved nothing.
+        patch_to_put(repo, ROUTER)
+        said = session.stop()
+        if API not in said and ORDER not in said:
+            raise Broken(f"the hook is silent about a real break too: {heard(said)}")
+    return load, None
+
+
+def command(
+    env: Env,
+    scale: int,
+    ident: str,
+    limit: float,
+    wanted: str,
+    *args: str,
+    edit: Callable[[Repo], None] | None = None,
+    cache: Path | None = None,
+) -> tuple[float, str | None]:
+    repo = large(env, scale)
+    with changed(repo):
+        if edit:
+            edit(repo)
+        load = settled()
+        started = time.monotonic()
+        try:
+            done = repo.cli(*args, cache=cache)
+        except Killed as failure:
+            env.took[ident] = time.monotonic() - started
+            return load, f"over the limit of {limit} s: {failure}"
+    slow = timed(env, ident, done.seconds, limit)
+    analysed(done)
+    return load, both(slow, says(done.out, wanted))
 
 
 def register(scale: int) -> None:
-    def at(ident: str, wrong: str, right: str, check: Callable[[Env, str], str | None]) -> None:
+    def at(ident: str, wrong: str, right: str, check: Callable[[Env, str], tuple[float, str | None]]) -> None:
         name = f"{ident}.{scale}x"
 
         def judged(env: Env) -> str | None:
-            said = check(env, name)
-            load, cores = os.getloadavg()[0], os.cpu_count() or 1
+            load, said = check(env, name)
             # A busy machine makes the hooks give up and every time long: a failure then says nothing.
-            if said and load > cores:
-                raise Broken(f"not judged at load {load:.0f} on {cores} cores: {said}")
+            if said and load > CORES:
+                raise Broken(f"not judged at load {load:.1f} on {CORES} cores: {said}")
             return said
 
         case(name, f"{wrong} ({scale}x)", right, alone=True)(judged)
+
+    def of_turn(
+        make: Callable[[Env, int], Turn], judge: Callable[[Env, str, Turn], str | None]
+    ) -> Callable[[Env, str], tuple[float, str | None]]:
+        def check(env: Env, name: str) -> tuple[float, str | None]:
+            made = make(env, scale)
+            return made.load, judge(env, name, made)
+
+        return check
 
     at(
         "L1",
         "At size, the end-of-turn hook loses the caller of a method that changed",
         "Stop names the call",
-        lambda env, _: says(method_change(env, scale).stop, API),
+        of_turn(method_change, lambda _env, _name, t: stop_says(t, API)),
     )
     at(
         "L2",
         "At size, the end-of-turn hook loses the page a method change outdated",
         "Stop names the routes doc",
-        lambda env, _: says(method_change(env, scale).stop, ROUTES_DOC),
+        of_turn(method_change, lambda _env, _name, t: stop_says(t, ROUTES_DOC)),
     )
     at(
         "L3",
         "At size, the end-of-turn hook loses the caller of a renamed path",
         "Stop names the call",
-        lambda env, _: says(path_rename(env, scale).stop, API),
+        of_turn(path_rename, lambda _env, _name, t: stop_says(t, API)),
     )
     at(
         "L4",
         "A change that breaks nothing sends the turn back",
-        "Stop says nothing after a harmless edit",
-        lambda env, _: quiet(harmless_edit(env, scale).stop),
+        "no word after a harmless edit, in a session that then hears of a real break",
+        lambda env, _: harmless_edit(env, scale),
     )
     at(
         "L5",
         "The hook after an edit does not finish in time to name the outdated page",
         f"it names the routes doc within {EDIT_HOOK_S} s",
-        lambda env, name: either(
-            says(method_change(env, scale).edit_hook, ROUTES_DOC),
-            timed(env, name, method_change(env, scale).seconds["PostToolUse"], EDIT_HOOK_S),
+        of_turn(
+            method_change,
+            lambda env, name, t: both(
+                timed(env, name, t.seconds["PostToolUse"], EDIT_HOOK_S), says(t.edit_hook, ROUTES_DOC)
+            ),
         ),
     )
     at(
         "L6",
         "The end-of-turn hook after server code runs close to its limit",
-        f"under {STOP_S} s",
-        lambda env, name: timed(env, name, method_change(env, scale).seconds["Stop"], STOP_S),
+        f"it answers under {STOP_S} s",
+        of_turn(method_change, lambda env, name, t: both(timed(env, name, t.seconds["Stop"], STOP_S), answered(t))),
     )
     at(
         "L7",
         "The end-of-turn hook after page code is slow or names nothing",
         f"Stop names the call within {FRONTEND_STOP_S} s",
-        lambda env, name: either(
-            says(frontend_edit(env, scale).stop, API),
-            timed(env, name, frontend_edit(env, scale).seconds["Stop"], FRONTEND_STOP_S),
+        of_turn(
+            frontend_edit,
+            lambda env, name, t: both(timed(env, name, t.seconds["Stop"], FRONTEND_STOP_S), stop_says(t, API)),
         ),
     )
+    # Each timed edit is its own: the store is keyed by content, so a repeated one would be read already.
     at(
         "L8",
         "One changed line costs a reading of every page",
-        f"under {IMPACT_S} s",
+        f"it names the routes doc under {IMPACT_S} s",
         lambda env, name: command(
-            env, scale, name, IMPACT_S, "doc-impact", edit=lambda r: r.replace(ROUTER, "router.patch(", "router.put(")
+            env,
+            scale,
+            name,
+            IMPACT_S,
+            ROUTES_DOC,
+            "doc-impact",
+            edit=lambda r: patch_to_put(r, router("shipments")),
         ),
     )
     at(
         "L9",
         "One moved file costs as much as a full check",
-        f"under {IMPACT_S} s",
+        f"it names the doc of the file under {IMPACT_S} s",
         lambda env, name: command(
-            env, scale, name, IMPACT_S, "doc-impact", edit=lambda r: r.move(SCRIPT, "backend/scripts/crm/sync.py")
+            env,
+            scale,
+            name,
+            IMPACT_S,
+            SCRIPTS_DOC,
+            "doc-impact",
+            edit=lambda r: r.move(SCRIPT, "backend/scripts/crm/sync.py"),
         ),
     )
 
     def staged(repo: Repo) -> None:
-        repo.replace(ROUTER, "router.patch(", "router.put(")
+        patch_to_put(repo, router("payments"))
         git(repo.root, "add", "-A")
 
     at(
         "L10",
         "A commit waits seconds for its hook",
-        f"under {IMPACT_S} s",
-        lambda env, name: command(env, scale, name, IMPACT_S, "doc-impact", "--staged", edit=staged),
+        f"it names the routes doc under {IMPACT_S} s",
+        # What the pre-commit hook `init` writes runs.
+        lambda env, name: command(
+            env, scale, name, IMPACT_S, ROUTES_DOC, "doc-impact", "--staged", "--fail-on-broken", edit=staged
+        ),
     )
     at(
         "L11",
         "Asking who calls a route takes long on a warm store",
-        f"under {QUERY_S} s, warm",
-        lambda env, name: command(
-            env, scale, name, QUERY_S, "route-match", "--path", "/api/orders/{order_id}", edit=lambda _: None
-        ),
+        f"it names the call under {QUERY_S} s, warm",
+        lambda env, name: command(env, scale, name, QUERY_S, API, "route-match", "--path", ORDER),
     )
     at(
         "L12",
         "Asking who calls a route takes long on a fresh checkout",
-        f"under {FIRST_QUERY_S} s with an empty cache",
-        lambda env, name: first_query(env, scale, name),
+        f"it names the call under {FIRST_QUERY_S} s with an empty cache",
+        lambda env, name: command(
+            env,
+            scale,
+            name,
+            FIRST_QUERY_S,
+            API,
+            "route-match",
+            "--path",
+            ORDER,
+            cache=env.side.work / f"cold-{scale}",
+        ),
     )
-
-
-def first_query(env: Env, scale: int, ident: str) -> str | None:
-    repo = large(env, scale)
-    cache = env.side.work / f"cold-{scale}"
-    started = time.monotonic()
-    repo.cli("route-match", "--path", "/api/orders/{order_id}", cache=cache)
-    return timed(env, ident, time.monotonic() - started, FIRST_QUERY_S)
 
 
 for scale in SCALES:
