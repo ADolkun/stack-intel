@@ -32,6 +32,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - `doc-check` no longer reports a `stale path` for a path the repository never had that is the short name of where its relative link leads: ``[`docs/guide.md`](how-to/guide.md)``. The link itself is checked as before, and no check can now fail where it passed ([#655](https://github.com/ADolkun/stack-intel/issues/655)).
 - `doc-check` no longer fails on a path or symbol its own sentence says is not there ("there is no `libs/shared`", "the retired `OrchestrationStore`", "`x` does not exist"). No check can now fail where it passed (part of [#580](https://github.com/ADolkun/stack-intel/issues/580)).
 - `doc-check` no longer reports a `stale path` for a path written as a pattern, `prd-[slug].md` or `tools/xxx.py`, that the repository never had: it is `not_checked`. A file so named is checked as before, and so is a deleted one. A shallow clone cannot tell what was deleted and still reports the path. No check can now fail where it passed ([#657](https://github.com/ADolkun/stack-intel/issues/657)).
+- `doc-impact` and the Stop hook count the router wiring a file held when the change moved it out of the backend root, to a test or to a name that is not Python too: they missed a route lost that way. A check can now fail where it passed (part of [#615](https://github.com/ADolkun/stack-intel/issues/615)).
 
 ## 0.3.0rc12 - 2026-12-26
 
