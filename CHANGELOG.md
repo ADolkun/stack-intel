@@ -8,7 +8,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ### Fixed
 
-- `doc-check` reads the words of C#, Visual Basic, Java, Kotlin, Swift, Ruby, PHP and other source and XML files, and of UTF-16 files with a byte order mark, so a name they spell is no longer reported as used nowhere in tracked code. `Class.member` is `unresolved` when a file named for the class spells the member. **A check can now fail where it passed:** a `[[docs.ignore]]` entry for a finding that is now gone is unused, and a tracked file of these types that cannot be read, or is missing from a sparse checkout, makes the check incomplete. With tens of thousands of such files the check takes several times as long and over a gigabyte of memory, and the Claude Code hooks may reach their time limit ([#640](https://github.com/ADolkun/stack-intel/issues/640)).
+- `doc-check` reads the words of C#, Visual Basic, Java, Kotlin, Swift, Ruby, PHP and other source and XML files, and of UTF-16 files with a byte order mark, so a name they spell is no longer reported as used nowhere in tracked code. `Class.member` is `unresolved` when a file named for the class spells the member and Python and TypeScript define nothing of the class's name. **A check can now fail where it passed:** a `[[docs.ignore]]` entry for a finding that is now gone is unused, and a tracked file of these types that cannot be read, or is missing from a sparse checkout, makes the check incomplete. With tens of thousands of such files the check takes several times as long and over a gigabyte of memory, and the Claude Code hooks may reach their time limit ([#640](https://github.com/ADolkun/stack-intel/issues/640)).
 
 ## 0.3.0rc12 - 2026-12-26
 
