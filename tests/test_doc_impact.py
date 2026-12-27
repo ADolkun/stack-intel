@@ -4381,3 +4381,17 @@ def test_a_moved_folder_with_an_edited_file_is_only_possibly_renamed(repo: Path,
     _, out, _ = run()
     (line,) = [line for line in _lines(out) if "specs/" in line]
     assert "Fix: possibly renamed to ../specs/; check" in line
+
+
+@pytest.mark.parametrize(
+    ("moved_to", "listed"), [("backend/svc/helpers.py", 1), ("backend/svc/util/__init__.py", 0), ("lib/svc/util.py", 0)]
+)
+def test_an_import_in_a_python_block_is_broken_by_the_move_of_its_module(
+    repo: Path, run: Run, moved_to: str, listed: int
+) -> None:
+    _put(repo, "docs/use.md", "# Use\n\n```python\nfrom svc.util import slug\nimport os.path\n```\n")
+    _commit(repo, "use")
+    (repo / moved_to).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", "backend/svc/util.py", moved_to)
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if row.startswith("docs/use.md:4: broken: `svc.util`")]) == listed, out

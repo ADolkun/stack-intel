@@ -1,5 +1,6 @@
-"""The paths a fenced block draws: a folder listing (``├── docs/``, ``backend/   the API``) and the labels of a
-Mermaid diagram. The docs check reads neither as a reference; ``doc-impact`` asks of them what a change took away.
+"""What a fenced block names: the paths of a folder listing (``├── docs/``, ``backend/   the API``) and of the
+labels of a Mermaid diagram, and the modules a Python block imports. The docs check reads none of them as a
+reference; ``doc-impact`` asks of them what a change took away.
 """
 
 from __future__ import annotations
@@ -12,6 +13,9 @@ if TYPE_CHECKING:
 
     from stack_intel.markdown_facts import Fence
 
+_PYTHON_INFO = frozenset({"python", "py", "python3", "pycon"})
+# Dotted only: one bare name is as likely a library.
+_IMPORT = re.compile(r"\s*(?:>>> )?(?:from|import)\s+(?P<module>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)(?![\w.])")
 _LISTING_INFO = frozenset({"", "text", "txt", "tree", "plaintext"})
 _GLYPHS = re.compile(r"[ \t│├└─|`+-]*")
 _NAME = r"[\w.@()\[\]-]+"
@@ -68,3 +72,14 @@ def diagram_paths(fences: Iterable[Fence]) -> Iterator[Entry]:
             for found in _LABEL_PATH.finditer(line):
                 written = found[0]
                 yield Entry(fence.content_line + offset, written, written.rstrip("/"), written.endswith("/"))
+
+
+def imports(fences: Iterable[Fence]) -> Iterator[Entry]:
+    """The dotted modules Python blocks import, each with its path without an ending."""
+    for fence in fences:
+        if (fence.info.split() or [""])[0].lower() not in _PYTHON_INFO:
+            continue
+        for offset, line in enumerate(fence.lines):
+            if found := _IMPORT.match(line):
+                module = found["module"]
+                yield Entry(fence.content_line + offset, module, module.replace(".", "/"), folder=False)

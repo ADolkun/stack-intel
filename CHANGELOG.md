@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- `doc-impact` and the hooks read folder listings in code blocks and path labels of Mermaid diagrams, and list a line as broken when the change takes away a path it drew. They were not read, so they stayed wrong after a move. `--fail-on-broken` can now fail where it passed; `doc-check` reads them as before.
+- `doc-impact` and the hooks read folder listings in code blocks, path labels of Mermaid diagrams and the dotted imports of Python blocks, and list a line as broken when the change takes away what it names. They were not read, so they stayed wrong after a move. `--fail-on-broken` can now fail where it passed; `doc-check` reads them as before.
 - A folder whose files all moved together is reported as renamed, with its new path, by `doc-check`, `doc-impact` and the hooks, where it was called deleted or missing. `doc-impact` also finds a relative link to such a folder, so `--fail-on-broken` can now fail where it passed.
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).

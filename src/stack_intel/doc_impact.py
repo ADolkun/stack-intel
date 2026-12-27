@@ -718,6 +718,9 @@ class _Analysis:
             if change.status in ("D", "R"):
                 old = change.old_path or change.path
                 literals.update((old, posixpath.basename(old)))
+                if old.endswith(".py"):
+                    # An import writes the module with dots.
+                    literals.add(".".join(old.removesuffix(".py").removesuffix("/__init__").split("/")[-2:]))
                 parent = posixpath.dirname(old)
                 while parent and not _holds_a_file(self.repo_root / parent):
                     # A relative link writes a folder by its own name alone.
@@ -1002,6 +1005,10 @@ class _Cause:
 def _holds_a_file(path: Path) -> bool:
     """A file, or a folder with one in it: ``git mv`` leaves the folders above what it moved, empty."""
     return path.is_file() or any(found.is_file() for found in path.rglob("*"))
+
+
+def _ends_as(path: str, tails: Sequence[str]) -> bool:
+    return any(path == tail or path.endswith(f"/{tail}") for tail in tails)
 
 
 def _under(start: str, path: str) -> str:
@@ -1619,6 +1626,18 @@ class _Classifier:
                 continue
             if (path := next((p for p in paths if self._held(p, folder=entry.folder)), None)) is not None:
                 yield entry, path
+        for entry in doc_listings.imports(fences):
+            tails = (f"{entry.path}.py", f"{entry.path}/__init__.py")
+            if (path := next((old for old in self.gone if _ends_as(old, tails)), None)) is None:
+                continue
+            if not any(_ends_as(file, tails) and (self.analysis.repo_root / file).is_file() for file in self._visible):
+                yield entry, path
+
+    @functools.cached_property
+    def _visible(self) -> frozenset[str]:
+        from stack_intel.repo_files import list_repo_files
+
+        return list_repo_files(self.analysis.repo_root).files
 
     def _held(self, path: str, *, folder: bool) -> bool:
         """Whether the base had ``path``, a folder where ``folder``."""
