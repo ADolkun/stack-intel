@@ -4,7 +4,7 @@
 # ///
 """Refuse a CHANGELOG entry that a branch puts in a section main has released.
 
-    uv run --no-project scripts/changelog_released.py
+    uv run --locked python scripts/changelog_released.py
 
 A branch writes its entry under `## Unreleased`. When a release renames that heading on main, git merges the entry into
 the released section without a conflict. The work tree's CHANGELOG.md is compared with origin/main's and with the merge
