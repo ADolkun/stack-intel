@@ -95,7 +95,8 @@ WordsReader = Callable[[], CodeWords]
 ModulesReader = Callable[[], ModuleBindings]
 
 
-_NUMBERED = re.compile(r"^\d+(?=[_-])")
+# Not a year: last year's report is not this year's under a new number.
+_NUMBERED = re.compile(r"^(?!(?:19|20)\d\d(?!\d))\d+(?=[_-])")
 
 
 def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list[str]:
@@ -337,10 +338,10 @@ class FixBuilder:
             return (
                 f"the only tracked {base} is {self._written_path(draft, same[0])}; check, then point the mention there"
             )
-        if draft.kind == "path" and not same and self.paths.unheard_of(draft):
-            self._no_sign(draft)
         if (numbered := self._renumbered(path, draft.doc)) is not None:
             return f"{self._written_path(draft, numbered)} is there now; check, then point the mention at it"
+        if draft.kind == "path" and not same and self.paths.unheard_of(draft):
+            self._no_sign(draft)
         if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
             also = ", ".join(elsewhere)
             return f"remove the mention, or {self._bring_back(draft, path)} (the check also tried {also})"
@@ -349,7 +350,7 @@ class FixBuilder:
     def _bring_back(self, draft: Draft, path: str) -> str:
         """``restore`` only where history deleted the path, or is not known."""
         history = self.paths.history()
-        deleted = history is None or any(history.had(tried) for tried in (path, *draft.tried))
+        deleted = history is None or self.paths.deleted_by_tail(draft, history, path)
         return f"{'restore' if deleted else 'add'} {self._under_alias(draft, path)}"
 
     def _renumbered(self, path: str, doc: str) -> str | None:
