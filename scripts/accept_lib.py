@@ -215,6 +215,9 @@ class Session:
                 if time.monotonic() > until:
                     raise Broken("SessionStart never recorded the session")
                 time.sleep(0.05)
+        if done.code == 2:
+            # Exit 2 hands the model stderr, not stdout.
+            return json.dumps({"decision": "block", "reason": done.err}) + "\n" + done.out
         return done.out + (done.err if done.code == 124 else "")
 
     def start(self) -> None:
