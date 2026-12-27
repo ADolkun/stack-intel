@@ -247,10 +247,12 @@ def _check_alone(data: bytes, say: int, mask: Iterable[signal.Signals | int]) ->
     signal.alarm(math.ceil(CHECK_S) + 2)
     signal.pthread_sigmask(signal.SIG_SETMASK, {*mask, signal.SIGTERM})
     opened: list[tuple[Config, Session]] = []
-    reached: list[Path] = []
+    # The record, and which file it was when the check got to it.
+    reached: list[tuple[Path, int]] = []
 
     def report(path: Path, ident: str) -> None:
-        reached.append(path)
+        if not reached:
+            reached.append((path, path.stat().st_ino))
         # The hook may be gone, which the check does not mind.
         with suppress(OSError):
             os.write(say, (json.dumps({"record": str(path), "id": ident}) + "\n").encode("ascii"))
@@ -263,7 +265,12 @@ def _check_alone(data: bytes, say: int, mask: Iterable[signal.Signals | int]) ->
                 opened.append((found[1], found[2]))
                 _check_stop(found[1], found[2], report)
 
-    if not _run_awaited(check, CHECK_S):
+    def replaced() -> bool:
+        # A newer check renames its own file over the record. This one is then told to nobody, and ends
+        # at once, so that a session's checks never hold two analyses.
+        return any(path.stat().st_ino != inode for path, inode in reached)
+
+    if not _run_awaited(check, CHECK_S, replaced):
         with _never_failing():
             for config, session in opened:
                 start = session.read_start()
@@ -434,9 +441,11 @@ _FORWARDED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if os.name != "nt" e
 _replying = threading.Lock()
 
 
-def _run_awaited(work: Callable[[], None], seconds: float | None = None) -> bool:
+def _run_awaited(
+    work: Callable[[], None], seconds: float | None = None, given_up: Callable[[], bool] = lambda: False
+) -> bool:
     """Run ``work`` as the whole of a forked process that holds SIGTERM back, and close the fact store after;
-    False where it still runs after ``seconds``.
+    False where it still runs after ``seconds``, or once ``given_up``.
     """
     # The process ends with its work, so a collection frees nothing anyone waits for.
     gc.disable()
@@ -446,7 +455,7 @@ def _run_awaited(work: Callable[[], None], seconds: float | None = None) -> bool
     # A SIGTERM that arrives while the work holds it back stays on this thread on macOS and never
     # reaches the work's, so this thread ends the run itself once the block is done.
     while worker.is_alive():
-        if time.monotonic() >= until:
+        if time.monotonic() >= until or given_up():
             return False
         worker.join(0.01)
         if signal.SIGTERM in signal.sigpending():
@@ -1538,7 +1547,7 @@ def _among[T](found: Sequence[T], keys: Sequence[str], before: set[str] | None) 
     return [one for one, key in zip(found, keys, strict=True) if before is None or key in before]
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Comparison:
     """One state of the changes a Stop compares. Each part gives what goes into the record, and the keys of
     all it found, so that a second comparison can keep what both found.
@@ -1596,11 +1605,13 @@ class _Comparison:
             # Moved off its start, the session has nothing to compare with.
             if digest == self.digest or _moved(self.session.repo, self.start):
                 return
-            head = doc_impact.RuntimeHead(self.session.root, None)
-            second = replace(self, changes=changes, digest=digest, head=head)
+            self.changes, self.digest = changes, digest
+            # The first analysis is freed before the second is built, so that the worker never holds both.
+            self.head = doc_impact.RuntimeHead(self.session.root, None)
+            gc.collect()
             for part in untold:
                 with _part_of_check():
-                    second.answer(check, part, found[part])
+                    self.answer(check, part, found[part])
                 answered()
 
     def answer(self, check: stop_record.Check, part: str, before: set[str] | None) -> set[str]:

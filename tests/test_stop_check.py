@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gc
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -69,6 +71,32 @@ def test_a_finding_that_stands_is_told_with_its_new_line(repo: Path, monkeypatch
 
     assert out is not None
     assert "docs/api.md:5" in out["reason"]
+
+
+def test_the_first_analysis_is_freed_before_the_recheck(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    analyze = hooks._analyze
+    built: list[weakref.ref[object]] = []
+    held: list[bool] = []
+
+    def watched(*args: Any) -> Any:
+        held.append(any(one() is not None for one in built))
+        report = analyze(*args)
+        built.append(weakref.ref(args[4].runtime))
+        if len(built) == 1:
+            _put(repo, "docs/other.md", "# Other\n\nAn edit during the check.\n")
+        return report
+
+    monkeypatch.setattr(hooks, "_analyze", watched)
+    # As in the worker, which collects nothing on its own.
+    gc.disable()
+    try:
+        assert stop(repo) is not None
+    finally:
+        gc.enable()
+
+    assert held == [False, False]
 
 
 def test_a_finding_made_while_the_check_ran_waits_for_its_own_stop(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

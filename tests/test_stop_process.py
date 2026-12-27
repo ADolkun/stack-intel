@@ -309,12 +309,13 @@ def test_a_superseded_check_ends_without_a_word(repo: Path, runs: Any) -> None:
     newer.release()
 
     out = newer.reply()
-    older.release()
 
+    # It ends without waiting for what it was at, so two checks of a session are never held in memory.
+    _assert_gone([worker])
+    older.release()
     assert out is not None
     assert "render_page" in out["reason"]
     assert older.reply() is None
-    _assert_gone([worker])
     assert len(_session(repo).events("blocked")) == 1
 
 
