@@ -597,11 +597,15 @@ def _settle_removed(delta: CodeDelta, changes: Iterable[FileChange]) -> None:
         delta.removed.extend(d for d in old if d.key not in here and d.key not in now_anywhere)
 
 
+def _under_root(path: str, root: str | None) -> bool:
+    return root is not None and (root == "." or is_under(path, root))
+
+
 def _removed_fragments(
     repo_root: Path, blobs: BaseBlobs, python: _PythonFiles, changes: Iterable[FileChange], backend: str | None
 ) -> tuple[dict[str, str], bool]:
     """The route path literals the change removed, each with a file it left, and whether it removed wiring
-    from a file under ``backend``, the backend's root.
+    from a file under ``backend``, the backend's root: moving it out of the root removes it too.
     """
     before: Counter[str] = Counter()
     after: Counter[str] = Counter()
@@ -611,13 +615,12 @@ def _removed_fragments(
     for change in changes:
         if not change.path.endswith(PY_SUFFIXES):
             continue
-        wires = backend is not None and (backend == "." or is_under(change.path, backend))
         old = blobs.of(change)
         if old is not None:
             held = python.of(change.old_path or change.path, old)
             found = held.routes
             before += found
-            if wires:
+            if _under_root(change.old_path or change.path, backend):
                 wired += held.wiring
             for fragment in found:
                 first.setdefault(fragment, change.path)
@@ -627,7 +630,7 @@ def _removed_fragments(
             except OSError:
                 continue
             after += now.routes
-            if wires:
+            if _under_root(change.path, backend):
                 kept += now.wiring
     return {fragment: first[fragment] for fragment in (before - after)}, bool(wired - kept)
 
