@@ -761,3 +761,47 @@ def test_a_shallow_clone_cannot_tell_so_the_sentence_still_explains_the_path_awa
     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(clone)], check=True)
     assert _path_statuses(_real_report(clone))["docs/install.md"][0] == "not_checked"
     assert _path_statuses(_real_report(checkout))["docs/install.md"][0] == "missing"
+
+
+def _folder_checkout(checkout: Path) -> None:
+    (checkout / "docs" / "specs" / "api").mkdir(parents=True)
+    (checkout / "docs" / "specs" / "a.json").write_text('{"a": 1}\n', encoding="utf-8")
+    (checkout / "docs" / "specs" / "api" / "b.json").write_text('{"b": 2}\n', encoding="utf-8")
+    (checkout / "docs" / "a.md").write_text("See [specs](specs/).\n", encoding="utf-8")
+    _commit(checkout, "specs")
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_folder_whose_files_all_moved_together_is_renamed(checkout: Path, committed: bool) -> None:
+    _folder_checkout(checkout)
+    subprocess.run(["git", "mv", "docs/specs", "specs"], cwd=checkout, check=True)
+    where = f" in {_commit(checkout, 'move')}" if committed else ", not committed yet"
+    assert _fix_texts(_real_report(checkout)) == [f"renamed to ../specs/{where}; point the mention at ../specs/"]
+
+
+def test_a_folder_that_moved_twice_is_followed(checkout: Path) -> None:
+    _folder_checkout(checkout)
+    subprocess.run(["git", "mv", "docs/specs", "specs"], cwd=checkout, check=True)
+    _commit(checkout, "move")
+    subprocess.run(["git", "mv", "specs", "contracts"], cwd=checkout, check=True)
+    sha = _commit(checkout, "move again")
+    assert _fix_texts(_real_report(checkout)) == [
+        f"renamed to ../contracts/ in {sha}; point the mention at ../contracts/"
+    ]
+
+
+@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("spoil", ["delete", "rename_inside", "split"])
+def test_a_folder_that_did_not_move_as_one_names_no_new_folder(checkout: Path, spoil: str, committed: bool) -> None:
+    _folder_checkout(checkout)
+    subprocess.run(["git", "mv", "docs/specs", "specs"], cwd=checkout, check=True)
+    if spoil == "delete":
+        subprocess.run(["git", "rm", "-q", "-f", "specs/a.json"], cwd=checkout, check=True)
+    elif spoil == "rename_inside":
+        subprocess.run(["git", "mv", "specs/a.json", "specs/c.json"], cwd=checkout, check=True)
+    else:
+        (checkout / "other").mkdir()
+        subprocess.run(["git", "mv", "specs/a.json", "other/a.json"], cwd=checkout, check=True)
+    if committed:
+        _commit(checkout, "move")
+    assert [text for text in _fix_texts(_real_report(checkout)) if "renamed to" in str(text)] == []

@@ -718,7 +718,8 @@ class _Analysis:
                 literals.update((old, posixpath.basename(old)))
                 parent = posixpath.dirname(old)
                 while parent and not (self.repo_root / parent).exists():
-                    literals.add(parent)
+                    # A relative link writes a folder by its own name alone.
+                    literals.update((parent, posixpath.basename(parent)))
                     parent = posixpath.dirname(parent)
             read_as = self.read_through.get(change.path, ())
             if self.relevance.is_doc(change.path) or read_as:
@@ -1511,23 +1512,28 @@ class _Classifier:
             tail = "/" + target.removeprefix("./")
             target = next((p for p in sorted(self.gone) if p.endswith(tail)), target)
         proof = (lambda: self._link_at_base(ref)) if ref.kind == "link" else (lambda: self._path_at_base(ref, target))
-        if target in self.gone:
+        folder = target not in self.gone
+        if not folder:
             moved = self.gone[target]
-            if moved is None:
-                return _Cause(f"{target} was deleted", None, proof)
-            written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
-            home = self.result.report.config.home_key(ref.text) if ref.text.startswith("~/") else None
-            if home is not None:
-                from stack_intel.doc_rules import under_home_key
-
-                written = under_home_key(home, moved)
-            return _Cause(
-                f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}", proof
-            )
-        inside = sorted(p for p in self.gone if is_under(p, target))
-        if inside and not (self.analysis.repo_root / target).exists():
+        else:
+            root = self.analysis.repo_root
+            if not any(is_under(p, target) for p in self.gone) or (root / target).exists():
+                return None
+            held = git_history.folder_files(root, self._base, target)
+            moved = git_history.moved_folder(self.gone, held, target)
+        if moved is None:
             return _Cause(f"{target} was deleted", None, proof)
-        return None
+        written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
+        home = self.result.report.config.home_key(ref.text) if ref.text.startswith("~/") else None
+        if home is not None:
+            from stack_intel.doc_rules import under_home_key
+
+            written = under_home_key(home, moved)
+        if folder and ref.text.split("#")[0].endswith("/"):
+            written += "/"
+        return _Cause(
+            f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}", proof
+        )
 
     def _link_of_moved_doc(self, ref: Reference) -> _Cause | None:
         """A relative link that resolved from the doc's old directory at the base and no longer

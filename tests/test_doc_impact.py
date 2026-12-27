@@ -4262,3 +4262,14 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     _git(repo, "add", "-A")
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
+
+
+def test_a_folder_whose_files_all_moved_together_is_renamed_not_deleted(repo: Path, run: Run) -> None:
+    _put(repo, "docs/specs/a.json", '{"a": 1}\n')
+    _put(repo, "docs/specs/b.json", '{"b": 2}\n')
+    _put(repo, "docs/api.md", DOC + "\nSee [specs](specs/).\n")
+    _commit(repo, "specs")
+    _git(repo, "mv", "docs/specs", "specs")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if "specs" in line]
+    assert "(docs/specs was renamed to specs). Fix: renamed to ../specs/; point the mention at ../specs/" in line

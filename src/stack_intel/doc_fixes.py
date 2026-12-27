@@ -383,11 +383,15 @@ class FixBuilder:
                 self._renames_asked.add(current)
                 timings.count("renames", 1)
             with timings.span("renames"):
-                rename = self._uncommitted_renames.get(current) or self.history.renamed_path(current)
+                rename = (
+                    self._uncommitted_renames.get(current)
+                    or git_history.folder_rename(self.ctx.repo.repo_root, "HEAD", current, self._uncommitted_renames)
+                    or self.history.renamed_path(current)
+                )
             if rename is None or not rename.sure or rename.new in seen:
                 return None
             similarity = min(similarity, rename.similarity)
-            if rename.new in self.ctx.repo.files:
+            if rename.new in self.ctx.repo.files or rename.new in self.ctx.repo.dirs:
                 return replace(rename, old=path, similarity=similarity)
             seen.add(rename.new)
             current = rename.new
@@ -399,6 +403,8 @@ class FixBuilder:
 
     def _written(self, draft: Draft, rename: Rename) -> str:
         new = self._written_path(draft, rename.new)
+        if rename.new in self.ctx.repo.dirs and (draft.raw_text or draft.text).split("#")[0].endswith("/"):
+            new += "/"
         where = f" in {rename.sha}" if rename.sha else ", not committed yet"
         if rename.similarity == IDENTICAL:
             return f"renamed to {new}{where}; point the mention at {new}"
