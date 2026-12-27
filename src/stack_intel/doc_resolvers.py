@@ -1212,11 +1212,7 @@ class PathResolver:
                         draft.set("not_checked", "a value in a JSON payload", checked=False)
                     elif draft.status in BROKEN_STATUSES and offset + start in written:
                         draft.set("skipped", "the command writes it", checked=False)
-                    elif (
-                        draft.status in BROKEN_STATUSES
-                        and is_written_pattern(name)
-                        and not self._removed_here(draft, name)
-                    ):
+                    elif draft.status in BROKEN_STATUSES and self._reads_as_pattern(draft, name):
                         draft.pending = ()
                         draft.set("not_checked", _PATTERN_NAME, checked=False)
                     elif draft.status in BROKEN_STATUSES:
@@ -1225,6 +1221,26 @@ class PathResolver:
                     out.append(draft)
             offset += len(part)
         return out
+
+    def _reads_as_pattern(self, draft: Draft, token: str) -> bool:
+        """``token``'s path is written as a pattern for the reader: nothing here has the name of its pattern part,
+        and history, which must be readable, deleted no file the path may stand for.
+        """
+        written = self._written(draft, token)
+        patterns = {part for path in written for part in path.split("/") if is_written_pattern(part)}
+        repo = self.ctx.repo
+        if not patterns or any(posixpath.basename(p) in patterns for paths in (repo.files, repo.dirs) for p in paths):
+            return False
+        history = self.history()
+        return (
+            history is not None
+            and not self._removed_here(draft, token)
+            and not any(
+                history.ended(variant)
+                for path in (*written, *draft.tried)
+                for variant in path_variants(path, self.ctx.extensions)
+            )
+        )
 
     def _literal_alone(self, draft: Draft, token: str, word: str, form: PathForm, cwd: str | None) -> tuple[str, Draft]:
         """``token`` and ``draft``, or, where the draft is a finding under a name that ran on past a literal's

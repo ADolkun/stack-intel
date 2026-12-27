@@ -49,8 +49,8 @@ path local_only 76
 path missing 4
 path not_checked 196
 path ok 2135
-path skipped 262
-path unresolved 35
+path skipped 261
+path unresolved 36
 route not_checked 107
 route skipped 57
 rule_docs []
