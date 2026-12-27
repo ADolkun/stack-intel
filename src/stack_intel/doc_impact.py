@@ -1905,17 +1905,16 @@ class _Classifier:
     def _definition_change(self, ref: Reference) -> str | None:
         if ref.kind not in ("symbol", "route"):
             return None
-        # A bare name defined in several files says nothing about one of them, unless its line names the file.
+        # A bare name defined in several files says nothing about one of them, unless its line names the file,
+        # or the class the changed one is a member of.
         shared = ref.kind == "symbol" and "." not in (ref.target or "") and len(_files_of(ref)) > 1
         for loc in ref.defined_in:
             file, _, number = loc.rpartition(":")
             if not number.isdigit() or file not in self.delta.head or self._names_a_tool(ref, file):
                 continue
-            if shared and posixpath.basename(file) not in (self._line_of(ref.doc, ref.line) or ""):
-                continue
             at = int(number)
             for definition in self._changed_by_file.get(file, ()):
-                if at not in definition.own:
+                if at not in definition.own or (shared and not self._line_names(ref, definition)):
                     continue
                 where = f"{file}:{definition.line}"
                 before = self._before_route_change(definition)
@@ -1936,6 +1935,13 @@ class _Classifier:
                 if before.method_free != definition.method_free:
                     return f"route declaration changed in {where}"
         return None
+
+    def _line_names(self, ref: Reference, definition: Definition) -> bool:
+        line = self._line_of(ref.doc, ref.line) or ""
+        owner = definition.container
+        return posixpath.basename(definition.file) in line or bool(
+            owner and re.search(rf"\b{re.escape(owner)}\b", line)
+        )
 
     @functools.cached_property
     def _base_keys(self) -> frozenset[object]:

@@ -4277,3 +4277,19 @@ def test_a_name_many_files_define_is_not_tied_to_the_one_that_changed(
     _put(repo, "backend/svc/a.py", 'router = object("changed")\n')
     _, out, _ = run()
     assert len([row for row in _lines(out) if "`router`" in row]) == listed
+
+
+def test_a_member_several_files_define_is_listed_where_the_line_names_its_class(repo: Path, run: Run) -> None:
+    for name, owner in (("a", "Connector"), ("b", "Other")):
+        _put(
+            repo, f"backend/svc/{name}.py", f"class {owner}:\n    def healthcheck(self) -> bool:\n        return True\n"
+        )
+    _put(repo, "docs/api.md", DOC + "\nEvery `Connector` has `healthcheck()`.\n\nCall `healthcheck()` first.\n")
+    _commit(repo, "members")
+    _put(
+        repo,
+        "backend/svc/a.py",
+        "class Connector:\n    def healthcheck(self, wait: int) -> bool:\n        return True\n",
+    )
+    _, out, _ = run()
+    assert len([row for row in _lines(out) if "`healthcheck()`" in row]) == 1
