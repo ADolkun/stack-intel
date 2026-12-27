@@ -150,15 +150,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="turn on route-context, which is experimental (other hooks ignore it)",
     )
+    parser.add_argument(
+        "--rewake",
+        action="store_true",
+        help="stop runs in the background and ends with 42 to wake the agent (other hooks ignore it)",
+    )
 
 
 def run(args: argparse.Namespace, _context: object) -> int:
     event: str = args.subcommand
     os.environ.update(_git_settings(os.environ))
     if event == "stop" and hasattr(os, "fork"):
-        _stop_hook()
-    else:
-        _watch(GIVE_UP_S[event], lambda: _serve(event, experimental=args.experimental))
+        return _stop_hook(rewake=args.rewake)
+    _watch(GIVE_UP_S[event], lambda: _serve(event, experimental=args.experimental))
     return 0
 
 
@@ -190,10 +194,14 @@ def _serve(event: str, *, experimental: bool) -> None:
             respond(event, payload, experimental=experimental, emit=_print)
 
 
-def _stop_hook() -> None:
-    """Start the Stop's check in a worker of its own, and tell what it has found when the check ends, or at
-    this hook's limit with the parts done by then. The worker is forked twice with ``setsid`` between: a
-    client that ends everything it started (Claude Code at ``/exit``) then does not reach it.
+def _stop_hook(*, rewake: bool) -> int:
+    """Start the Stop's check in a worker of its own, and tell what it has found; the code to end with. The
+    worker is forked twice with ``setsid`` between: a client that ends everything it started (Claude Code at
+    ``/exit``) then does not reach it.
+
+    Waited for (Copilot CLI, and settings written before ``--rewake``), the hook tells at its limit what the
+    parts done by then found. In the background (``rewake``) it waits for the whole check, at most until a part
+    has found something once its limit has passed, and wakes the agent only for what was found.
     """
     data = sys.stdin.buffer.read()
     report, say = os.pipe()
@@ -215,7 +223,12 @@ def _stop_hook() -> None:
         signal.signal(sig, lambda _signum, _frame: os._exit(0))
     signal.pthread_sigmask(signal.SIG_SETMASK, before)
     with _never_failing():
-        _tell_when_due(report, woken)
+        payload = _read_payload(data)
+        # Copilot CLI waits for the hook whatever its settings say. A Claude Code started from a Copilot shell
+        # inherits its variable, and sends `permission_mode`.
+        copilot = "COPILOT_CLI" in os.environ and "permission_mode" not in (payload or {})
+        return _tell_when_due(report, woken, payload, background=rewake and not copilot)
+    return 0
 
 
 def _check_alone(data: bytes, say: int, mask: Iterable[signal.Signals | int]) -> None:
@@ -267,24 +280,70 @@ def _wake_on_signals() -> int:
     return woken
 
 
-def _tell_when_due(report: int, woken: int) -> None:
-    """Read where the check's record is from ``report``, whose end is the worker's, and tell what it holds
-    then or at this hook's limit.
+def _tell_when_due(report: int, woken: int, payload: Mapping[str, Any] | None, *, background: bool) -> int:
+    """Read where the check's record is from ``report``, whose end is the worker's, and tell what it holds: in
+    the background once the check ended, or a part found something after this hook's limit; else then or at
+    the limit. The code to end with.
     """
     deadline = time.monotonic() + GIVE_UP_S["stop"]
     data, ended = b"", False
-    while not ended and (left := deadline - time.monotonic()) > 0:
-        ready, _, _ = select.select([report, woken], cast("list[int]", []), cast("list[int]", []), left)
+    at: dict[str, str] | None = None
+    while not ended:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            if not background:
+                break
+            if at is not None and payload is not None and _wake(payload, at, ended=False):
+                return _wake_code()
+        limit = left if left > 0 else None
+        ready, _, _ = select.select([report, woken], cast("list[int]", []), cast("list[int]", []), limit)
         if woken in ready:
             os.read(woken, 1)
         if report in ready:
             chunk = os.read(report, 65_536)
             ended = not chunk
             data += chunk
-    lines = data.split(b"\n")[:-1]
-    if lines:
-        at = json.loads(lines[-1])
-        _tell_stop(Path(at["record"]), at["id"], _print, ended=ended)
+            lines = data.split(b"\n")[:-1]
+            at = json.loads(lines[-1]) if lines else None
+    if at is None or payload is None:
+        return 0
+    if background:
+        return _wake_code() if _wake(payload, at, ended=ended) else 0
+    _tell_stop(Path(at["record"]), at["id"], _print, ended=ended)
+    return 0
+
+
+def _wake_code() -> int:
+    from stack_intel.launcher import WAKE_CODE
+
+    return WAKE_CODE
+
+
+def _wake(payload: Mapping[str, Any], at: Mapping[str, str], *, ended: bool) -> bool:
+    """Say on standard error what stands in the record on the tree as it is now; whether there was any. The
+    agent went on while the check ran: a finding compared at another state is left in the record, for the check
+    to compare again, or for the Stop of the turn under way.
+    """
+    path = Path(at["record"])
+    record = stop_record.read(path)
+    if record is None or record.header["id"] != at["id"] or not record.found:
+        return False
+    opened = _open(payload)
+    if opened is None or (session := opened[2]) is None:
+        return False
+    start = session.read_start()
+    if start is None or path.stem != f"{session.folder.name}-{start.commit[:12]}" or _moved(session.repo, start):
+        return False
+    with view(session):
+        digest = _changes_digest(session.root, start, session_changes(session, opened[1], start))
+
+    def wake(out: dict[str, Any]) -> None:
+        # Claude Code takes a run that printed nothing and names a missing file on standard error for a
+        # missing script, and drops it.
+        os.write(1, b"{}\n")
+        os.write(2, (out["reason"] + "\n").encode("utf-8", "backslashreplace"))
+
+    return _tell_stop(path, at["id"], wake, ended=ended, digest=digest) is not None
 
 
 def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
@@ -1592,10 +1651,10 @@ def _stop(config: Config, session: Session, emit: Callable[[dict[str, Any]], Non
 
 
 def _tell_stop(
-    path: Path, ident: str, emit: Callable[[dict[str, Any]], None] | None, *, ended: bool
+    path: Path, ident: str, emit: Callable[[dict[str, Any]], None] | None, *, ended: bool, digest: str | None = None
 ) -> dict[str, Any] | None:
     """What a Stop says of the check ``ident``'s record at ``path``: each finished part that found something
-    and was not told. Nothing where a newer check has the record.
+    and was not told, with ``digest``, only of those compared at it. Nothing where a newer check has the record.
 
     Once the check's worker has ``ended``, the record's lock is waited for: two Stops of the same changes then
     tell one after the other, and the second finds it told. While the worker runs, it holds the lock.
@@ -1605,9 +1664,12 @@ def _tell_stop(
         return None
     with stop_record.taken(path, wait=ended) as left:
         record = left.record if left is not None else stop_record.read(path)
-        if record is None or record.header["id"] != ident or not record.found:
+        if record is None or record.header["id"] != ident:
             return None
-        found = sorted(record.found, key=lambda part: part.part != "docs")
+        found = [part for part in record.found if digest is None or part.digest == digest]
+        if not found:
+            return None
+        found.sort(key=lambda part: part.part != "docs")
         out = {"decision": "block", "reason": "\n\n".join(cast("str", part.text) for part in found)}
         folder, tree = Path(record.header["folder"]), path.parent.name
         with _uninterrupted():

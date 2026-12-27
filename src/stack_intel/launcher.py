@@ -120,6 +120,8 @@ _PYTHON_OPTION = re.compile(r"(?<=-p )\d+\.\d+(?= )")
 # What `stack-intel --version` printed, after the name, that is not a version: nothing, or a character no
 # version holds (uv's own words, a stray line).
 _NOT_VERSION = "''|*[!0-9A-Za-z.+!-]*"
+# What `stop --rewake` ends with for a finding.
+WAKE_CODE = 42
 # The values uv reads as true in `UV_OFFLINE` (clap's boolish values, in any case).
 _TRUE_VALUES = ("y", "yes", "t", "true", "on", "1")
 _TRUE = "|".join("".join(f"[{c.upper()}{c}]" if c.isalpha() else c for c in value) for value in _TRUE_VALUES)

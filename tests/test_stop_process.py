@@ -34,6 +34,7 @@ from test_hooks import (
 )
 
 from stack_intel import stop_record
+from stack_intel.launcher import WAKE_CODE
 
 pytestmark = [pytest.mark.os_dependent, pytest.mark.skipif(os.name == "nt", reason="fork")]
 
@@ -86,7 +87,30 @@ def waiting(*args):
 stop_record.wait = waiting
 """
 
-RUN = "\nsys.exit(cli.main(['hook', 'stop']))\n"
+RUN = "\nsys.exit(cli.main(['hook', 'stop', *ARGS]))\n"
+
+# The hook says each time it has looked whether to wake the agent.
+SAYS_IT_LOOKED = """
+real_wake = hooks._wake
+def looked(*args, **kwargs):
+    woke = real_wake(*args, **kwargs)
+    Path(PIDS + '-looked').touch()
+    return woke
+hooks._wake = looked
+"""
+
+# A call comparison after which the session has edited again.
+EDITS_AFTER_CALLS = """
+from stack_intel import hook_calls
+hook_calls.reads_frontend = lambda config, changes: False
+def edits(self, before):
+    later = self.session.root / 'backend' / 'later.py'
+    if not later.exists():
+        later.write_text('LATER = 1\\n', encoding='utf-8')
+    return 'LOST CALL', [['blocked_calls', ['k']]], None, [], {'k'}
+hooks._Comparison.compares_calls = property(lambda self: True)
+hooks._Comparison._calls = edits
+"""
 
 
 class Run:
@@ -99,13 +123,28 @@ class Run:
         give_up: float = BUDGET_S,
         spawn: bool = False,
         clock: str | None = None,
+        rewake: bool = False,
+        copilot: bool = False,
+        permission_mode: str | None = None,
     ) -> None:
         self.gate = tmp_path / f"{name}-gate"
         self.pids = tmp_path / f"{name}-pids"
-        names = {"GATE": str(self.gate), "PIDS": str(self.pids), "GIVE_UP": give_up, "SPAWN": spawn, "WHOSE": clock}
+        names: dict[str, object] = {
+            "GATE": str(self.gate),
+            "PIDS": str(self.pids),
+            "GIVE_UP": give_up,
+            "SPAWN": spawn,
+            "WHOSE": clock,
+        }
+        names["ARGS"] = ["--rewake"] if rewake else []
         script = "".join(f"{key} = {value!r}\n" for key, value in names.items())
         script += HELD + "".join(extra) + (CLOCK if clock else "") + RUN
-        env = {key: value for key, value in os.environ.items() if key != "STACK_INTEL_HOOK_DEBUG"}
+        env = {key: value for key, value in os.environ.items() if key not in {"STACK_INTEL_HOOK_DEBUG", "COPILOT_CLI"}}
+        if copilot:
+            env["COPILOT_CLI"] = "1"
+        payload = _payload(repo, "Stop")
+        if permission_mode is not None:
+            payload["permission_mode"] = permission_mode
         self.process = subprocess.Popen(
             [sys.executable, "-c", script],
             stdin=subprocess.PIPE,
@@ -115,7 +154,7 @@ class Run:
             start_new_session=True,
         )
         assert self.process.stdin is not None
-        self.process.stdin.write(json.dumps(_payload(repo, "Stop")).encode())
+        self.process.stdin.write(json.dumps(payload).encode())
         self.process.stdin.close()
         self.process.stdin = None
 
@@ -134,6 +173,22 @@ class Run:
         out, err = self.process.communicate(timeout=BUDGET_S)
         assert (self.process.returncode, err) == (0, b""), err.decode()
         return json.loads(out) if out else None
+
+    def woken(self) -> str:
+        """What the run that wakes the agent says; empty where it ends without waking."""
+        out, err = self.process.communicate(timeout=BUDGET_S)
+        if self.process.returncode == 0:
+            assert (out, err) == (b"", b""), err.decode()
+            return ""
+        assert (self.process.returncode, out) == (WAKE_CODE, b"{}\n"), err.decode()
+        return err.decode()
+
+    def looked(self) -> None:
+        """Wait until the hook has looked whether to wake the agent."""
+        deadline = time.monotonic() + BUDGET_S
+        while not Path(f"{self.pids}-looked").exists():
+            assert time.monotonic() < deadline, "the hook never looked"
+            time.sleep(0.02)
 
     def end(self) -> None:
         self.release()
@@ -280,9 +335,117 @@ def test_a_second_stop_of_the_same_changes_waits_and_one_of_the_two_tells(repo: 
     assert stop(repo) is None
 
 
+def test_a_finding_wakes_the_agent(repo: Path, runs: Any) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    run = runs("a", WITH_CALLS, rewake=True)
+    run.release()
+
+    said = run.woken()
+
+    assert "render_page" in said
+    assert "LOST CALL" in said
+    assert said.index("render_page") < said.index("LOST CALL")
+    assert _record(repo) is None
+    assert _session(repo).events("blocked_calls") == [["k"]]
+
+
+def test_a_lost_call_wakes_the_agent_at_the_limit_without_the_docs_check(repo: Path, runs: Any) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    run = runs("a", WITH_CALLS, give_up=0.5, clock="hook", rewake=True)
+
+    assert run.woken() == "LOST CALL\n"
+
+    run.release()
+    _finished(repo)
+    record = _record(repo)
+    assert record is not None
+    assert [part.part for part in record.found] == ["docs"]
+
+
+def test_a_finding_of_a_tree_that_changed_since_waits_for_the_check_to_compare_again(repo: Path, runs: Any) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    run = runs("a", EDITS_AFTER_CALLS, SAYS_IT_LOOKED, give_up=0.5, clock="hook", rewake=True)
+
+    run.looked()
+    assert run.process.poll() is None
+    run.release()
+
+    said = run.woken()
+    assert "LOST CALL" in said
+    _finished(repo)
+    record = _record(repo)
+    # The docs part is compared again after the calls: said with them, or left for the next Stop.
+    left = [part.part for part in record.found] if record is not None else []
+    assert left == ([] if "render_page" in said else ["docs"])
+
+
+def test_a_check_past_its_limit_still_wakes_for_what_it_had_found(repo: Path, runs: Any) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    run = runs("a", WITH_CALLS, clock="worker", rewake=True)
+
+    assert run.woken() == "LOST CALL\n"
+
+    record = _record(repo)
+    assert record is not None
+    assert record.unanswered == ["docs"]
+
+
+def test_a_check_that_did_not_finish_wakes_nobody(repo: Path, runs: Any) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    run = runs("a", clock="worker", rewake=True)
+
+    assert not run.woken()
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["clean", "found"])
+def test_only_a_finding_wakes_the_agent(repo: Path, runs: Any, *, broken: bool) -> None:
+    start(repo)
+    if broken:
+        _remove_render_page(repo)
+    else:
+        _put(repo, "backend/app/util.py", "UTIL = 1\n")
+    run = runs("a", rewake=True)
+    run.release()
+
+    assert bool(run.woken()) is broken
+
+
+@pytest.mark.parametrize(
+    ("rewake", "copilot", "permission_mode", "wakes"),
+    [
+        (False, False, None, False),
+        (False, False, "default", False),
+        (True, False, None, True),
+        (True, False, "default", True),
+        (True, True, None, False),
+        (True, True, "default", True),
+    ],
+)
+def test_which_client_is_woken_and_which_is_blocked(
+    repo: Path, runs: Any, *, rewake: bool, copilot: bool, permission_mode: str | None, wakes: bool
+) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    run = runs("a", rewake=rewake, copilot=copilot, permission_mode=permission_mode)
+    run.release()
+
+    if wakes:
+        assert "render_page" in run.woken()
+    else:
+        out = run.reply()
+        assert out is not None
+        assert out["decision"] == "block"
+        assert "render_page" in out["reason"]
+
+
 def test_debug_prints_the_workers_error_to_stderr(repo: Path) -> None:
     done = subprocess.run(
-        [sys.executable, "-c", "import sys\nfrom stack_intel import cli" + RUN],
+        [sys.executable, "-c", "import sys\nfrom stack_intel import cli\nARGS = []" + RUN],
         input=b"{not json",
         capture_output=True,
         env={**os.environ, "STACK_INTEL_HOOK_DEBUG": "1"},
