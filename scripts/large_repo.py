@@ -8,8 +8,8 @@ writes the same files and the same commit. Size and shape are those of a real ap
 many modules that import each other, `include_router` prefixes held by names, and docs full of references. A larger
 scale holds as many more areas of the same shape, each with domains, routers and docs of its own.
 
-On the clean tree `route-check` passes. To make it fail, at any scale, change the `@router.patch` of
-`backend/app/domains/orders/router.py` to `@router.put`: the frontend calls every PATCH route.
+On the clean tree `route-check` passes without reading the code, so time it after a change. To make it fail, at any
+scale, change the `@router.patch` of `backend/app/domains/orders/router.py` to `@router.put`: the frontend calls every PATCH route.
 """
 
 from __future__ import annotations
@@ -1365,12 +1365,18 @@ def commit(root: Path) -> None:
             f"GIT_{who}_EMAIL": "sample@example.invalid",
             f"GIT_{who}_DATE": COMMIT_DATE,
         }
+    # Git reads the user's own ignore and attributes files even without a config.
+    config = [f"core.excludesFile={os.devnull}", f"core.attributesFile={os.devnull}", "gc.auto=0"]
+    # Git's own repacking runs on after the command and would compete with a measurement.
+    config.append("maintenance.auto=false")
+    options = [word for setting in config for word in ("-c", setting)]
     for args in (
         ["init", "--quiet", "--initial-branch=main", "--template="],
         ["add", "--all"],
         ["commit", "--quiet", "-m", "The sample application"],
+        ["gc", "--quiet"],
     ):
-        subprocess.run(["git", *args], cwd=root, env=env, check=True)
+        subprocess.run(["git", *options, *args], cwd=root, env=env, check=True)
 
 
 def area_domains(out: Writer, area: str) -> list[Domain]:
