@@ -40,6 +40,7 @@ from stack_intel import (
     agent_json,
     app_routes,
     doc_generate,
+    doc_records,
     doc_regions,
     doc_universe,
     generated_record,
@@ -96,7 +97,7 @@ from stack_intel.doc_commands import (
 )
 from stack_intel.doc_context import route_gone_cue
 from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder
-from stack_intel.doc_history import history_context
+from stack_intel.doc_history import history_context, is_adr
 from stack_intel.doc_report import (
     ConfigFinding,
     DocEntry,
@@ -2269,11 +2270,13 @@ class _Run:
 
     def _history_roles(self, drafts: Sequence[Draft]) -> None:
         """A symbol, path, route or command that fails or resolves nowhere in a
-        history or proposal section is ``historical`` (``doc_history``): the
-        section may name what no longer exists on purpose. Links are never
-        history, and neither agent files nor docs a ``[[docs.rules]]`` entry
-        covers have history roles.
+        history or proposal section (``doc_history``), or in a doc that records
+        past work or copies another site (``doc_records``; an ADR goes by its
+        sections), is ``historical``: it may name what no longer exists on
+        purpose. Links are never history, and neither agent files nor docs a
+        ``[[docs.rules]]`` entry covers have history roles.
         """
+        records = doc_records.Records(self.repo.repo_root, self.repo.files, self.config.agent_files)
         for draft in drafts:
             if draft.kind not in _HISTORY_KINDS or not (
                 draft.status in BROKEN_STATUSES or draft.status == "unresolved"
@@ -2282,9 +2285,13 @@ class _Run:
             if draft.doc in self.config.agent_files or self.config.user_rule(draft.doc) is not None:
                 continue
             facts = self.facts(draft.doc)
-            context = history_context(draft.doc, facts, draft.line) if facts is not None else None
-            if context is not None:
+            if facts is None:
+                continue
+            if (context := history_context(draft.doc, facts, draft.line)) is not None:
                 draft.set("historical", context.reason, checked=False)
+            elif not is_adr(draft.doc, facts.adr) and (reason := records.reason(draft.doc)) is not None:
+                draft.recorded = True
+                draft.set("historical", reason, checked=False)
 
     def _reader_paths(self, drafts: Sequence[Draft]) -> None:
         """``not_checked`` for a ``missing`` path this repository never had that is one of the reader's
@@ -2406,6 +2413,9 @@ class _Run:
                     continue
                 if draft.status in BROKEN_STATUSES:
                     draft.set("ignored", f"ignored ({draft.status}): {entry.reason}", checked=False)
+                    used = True
+                elif draft.recorded:
+                    # An entry written while the record still failed stays used.
                     used = True
                 elif draft.status == "not_checked":
                     used = True
