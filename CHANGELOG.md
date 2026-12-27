@@ -183,6 +183,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - In the hook of a `git --work-tree` commit, `--repo-root <submodule>` checks the submodule; it exited 2, reading it against the superproject's work tree ([#575](https://github.com/ADolkun/stack-intel/issues/575)).
 - A call of `.default` on a CommonJS file that only hands a declared package on (`module.exports = require("dayjs")`) is no `client_not_resolved` diagnostic, which left `dump routes` incomplete. Where the file hands on a client module of the repository, the call of its `default` now has its row (#241).
 - `route-check` of a project in a subfolder of its git repository no longer reports a call as `new` that a copy of the whole repository at the base has: the copy of the project alone lacked an extended config, a workspace package or a package installed outside that folder ([#559](https://github.com/ADolkun/stack-intel/issues/559)). And it fails a call that a change to a config outside the folder left without a route, where it passed ([#613](https://github.com/ADolkun/stack-intel/issues/613)).
+- A configured client written in place as the `default` of a CommonJS module (`exports.default = (url, init) => …`, `module.exports = { default: … }`) has its calls on `require()` of the module read. They gave no row and no diagnostic (#590).
 
 ## 0.3.0rc11 - 2026-12-25
 

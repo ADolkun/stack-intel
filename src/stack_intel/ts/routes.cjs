@@ -1334,6 +1334,10 @@ class RoutesAnalyzer {
     }
     this.clientNames.add(spec.export);
     this.openClientNames.add(spec.export);
+    if (spec.export === "default") {
+      this.clientNames.add(this.defaultKey(sf.fileName));
+      this.openClientNames.add(this.defaultKey(sf.fileName));
+    }
     for (const decl of await target.declarationNodes()) {
       if (!this.clientByDecl.has(decl)) this.clientByDecl.set(decl, spec);
       this.configured.push([decl, spec]);
@@ -2689,6 +2693,9 @@ class RoutesAnalyzer {
     const value = ts.isPropertyAssignment(last) ? unwrap(ts, last.initializer) : last;
     if (sole && isFunctionValue(ts, value) && !this.clientModules.has(sf.fileName)) return null;
     if (await this.isChangedExport(last, name, null)) return UNRESOLVED;
+    // A property that only holds a value says nothing of how a `call` client requests, save one that is its function.
+    const own = this.clientOfDecls([last]);
+    if (own && (own.kind === "instance" || (!ts.isGetAccessor(last) && this.clientFunction(last)))) return own;
     const given = ts.isShorthandPropertyAssignment(last) ? last.name : this.exportedValue(last);
     return (given && (await this.clientOf(given, depth + 1))) || UNRESOLVED;
   }
