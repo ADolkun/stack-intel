@@ -86,6 +86,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel.process_group import KILL_S, end_group
+from stack_intel.reading_turns import nobody_asked
 
 if TYPE_CHECKING:
     from stack_intel.config import Config
@@ -99,6 +100,8 @@ DEBUG_ENV = "STACK_INTEL_HOOK_DEBUG"
 # Wall-clock seconds after which a run gives up, under the `timeout` the
 # documented settings give each hook.
 GIVE_UP_S = {"session-start": 2.0, "post-edit": 5.0, "stop": 8.0, "route-context": 2.0}
+# However long a reading takes, Stop waits for one of the same changes no more often than this.
+STOP_CUTS = 4
 GRACE_S = 0.5
 
 POST_EDIT_FINDINGS = 5
@@ -265,7 +268,10 @@ def _keep_if_cut(session: Session, reason: str | None, records: Sequence[tuple[s
         return
     session.folder.mkdir(parents=True, exist_ok=True)
     path = session.folder / f"kept-{session.tree}.json"
-    path.write_text(json.dumps({"tree": session.tree, "reason": reason, "records": records}), encoding="utf-8")
+    # Replaced whole: a second write must not leave half a reply where the first one's path leads.
+    written = path.with_suffix(f".{os.getpid()}")
+    written.write_text(json.dumps({"tree": session.tree, "reason": reason, "records": records}), encoding="utf-8")
+    written.replace(path)
     _note({"kept": str(path)})
 
 
@@ -433,6 +439,7 @@ def _uninterrupted() -> Generator[None]:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 
+@nobody_asked()
 def respond(
     event: str,
     payload: dict[str, Any],
@@ -1161,12 +1168,14 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
             unfinished = hook_calls.Found(unchecked="the comparison did not finish")
             calls, unsaid = _calls_block(config, session, start, unfinished)
             # The first cut leaves a reading behind for the next Stop to find. After a second of the same
-            # changes, the next would only wait out the limit again.
-            cut = session.events("stop_cut")
-            done_at_cut = "stop_digest" if cut and cut[-1] == digest else "stop_cut"
-            _keep_if_cut(session, _joined(docs, calls), [(done_at_cut, digest), *records, *unsaid])
-            if reading is not None:
-                reading.wait()
+            # changes, the next would only wait out the limit again, unless the reading was still to come.
+            cuts = session.events("stop_cut").count(digest)
+            said_cut = _joined(docs, calls)
+            last = cuts >= STOP_CUTS - 1 or (cuts > 0 and reading is None)
+            done_at_cut = "stop_digest" if last else "stop_cut"
+            _keep_if_cut(session, said_cut, [(done_at_cut, digest), *records, *unsaid])
+            if reading is not None and reading.wait() == 0 and cuts > 0:
+                _keep_if_cut(session, said_cut, [("stop_digest", digest), *records, *unsaid])
             with _scratch(session):
                 found = hook_calls.compare(session.root, config, start.commit, start.out, changes, head.runtime)
     calls, said = _calls_block(config, session, start, found)

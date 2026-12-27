@@ -24,7 +24,8 @@ leaves open. A call that had no route at the base already is silent.
 
 The base is analysed only when the change could matter and a call at the work
 tree may have lost its route. Its files are written to a scratch repository;
-installed packages are the work tree's, and submodules are not in it.
+installed packages are the work tree's, and submodules are not in it. For a project in a subfolder of its git
+repository, a call about to be ``new`` is judged again against a copy of the whole repository.
 
 Exit codes: 0 nothing proven, or nothing to check; 1 a proven call; 2 the
 ``--base`` revision cannot be read, the analysis failed, or the app or the frontend
@@ -46,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from stack_intel import fact_store, git_history, problems, route_judgement, route_map
@@ -67,6 +68,7 @@ EXIT_BROKEN = 1
 EXIT_USAGE = 2
 SCHEMA_VERSION = 1
 _READ_AT_BASE = (*TS_SUFFIXES, ".json")
+_BATCH = 5000
 _UNREAD_CALLS = frozenset({"unparsed_frontend_callsite", "unresolved_frontend_path"})
 _CONDITIONAL = ("conditional", "deferred")
 _FILE_ROUTE_DIRS = frozenset({"app", "pages", "routes", "server"})
@@ -355,8 +357,45 @@ def analyze(
     if shared is not None:
         candidates = (*rows, *caught, *doubtful)
         found_calls = _proven(runtime, config, base, change, shared, judge, candidates, found_calls)
+    if any(call.cls == "new" for call in found_calls):
+        found_calls = _confirmed(runtime, config, base, change, head, rows, caught, found_calls)
     ordered = sorted(found_calls, key=lambda call: (call.cls, call.file, call.line, call.path))
     return Report(base, tuple(ordered), tuple(notes), unrouted, compared=compared, set_aside=set_aside)
+
+
+def _confirmed(
+    runtime: AnalysisRuntime,
+    config: Config,
+    base: str,
+    change: _Change,
+    head: Result,
+    rows: Sequence[Mapping[str, Any]],
+    caught: Sequence[Mapping[str, Any]],
+    calls: set[Call],
+) -> set[Call]:
+    """``calls``, those reported as new judged again, for a project in a subfolder of its git repository, against the
+    whole repository at ``base``. The project may read an extended config or a workspace package from outside its
+    folder, which the copy of the project alone lacks, and a call ``base`` had can read as another there. Only a
+    ``new`` call is judged again, so this fails nothing that the first reading passed.
+    """
+    prefix = (git_history.run_git(runtime.repo_root, "rev-parse", "--show-prefix") or "").strip().rstrip("/")
+    if not prefix:
+        return calls
+
+    def place(call: Call) -> tuple[str, int, str, str]:
+        return call.file, call.line, call.method, call.path
+
+    new = {place(call) for call in calls if call.cls == "new"}
+    before = _base_of(runtime, config, base, change, None, prefix)
+    if isinstance(before, str):
+        why = f"the base could not be read: {before}"
+        return {replace(call, cls="unproven", detail=why) if place(call) in new else call for call in calls}
+    judge = _Judge(runtime.repo_root, head, before, base, config, change)
+    again = [judge.without_route(row, caught=False) for row in rows]
+    again += [judge.without_route(row, caught=True) for row in caught]
+    return {call for call in calls if place(call) not in new} | {
+        call for call in again if call is not None and place(call) in new
+    }
 
 
 def _proven(
@@ -787,10 +826,11 @@ def outside_the_hook() -> Generator[None]:
 
 
 def _base_of(
-    runtime: AnalysisRuntime, config: Config, base: str, change: _Change, scan: FrontendScan | None
+    runtime: AnalysisRuntime, config: Config, base: str, change: _Change, scan: FrontendScan | None, prefix: str = ""
 ) -> _Base | str:
     """The routes and calls of ``base``, or why they could not be read whole. With a ``scan`` the calls are
-    taken from it, and only the backend of ``base`` is built.
+    taken from it, and only the backend of ``base`` is built. With the ``prefix`` of a project in a subfolder of its
+    git repository, the whole repository is copied, with the project at that place in it.
     """
     from stack_intel.doc_impact_facts import write_inside
 
@@ -818,10 +858,22 @@ def _base_of(
     if len(contents) != len(wanted):
         return f"this clone lacks {len(wanted) - len(contents)} of its files"
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch, outside_the_hook():
-        root = Path(scratch).resolve()
+        top = Path(scratch).resolve()
+        root = top / prefix
+        root.mkdir(parents=True, exist_ok=True)
         written = [path for path, data in contents.items() if write_inside(root, path, data) is not None]
+        if prefix:
+            frontend = config.frontend
+            assert frontend is not None
+            repo_top = repo_root.resolve().parents[len(PurePosixPath(prefix).parts) - 1]
+            folders = ["", frontend.root, *(posixpath.dirname(path) for path in written)]
+            directories = [posixpath.normpath(f"{prefix}/{folder}") for folder in folders]
+            if lacking := _write_around(repo_top, base, prefix, top, directories):
+                return lacking
         if scan is None:
-            made = _whole_copy(runtime, config, root, written)
+            # A kept scan of the whole repository's copy may be another work tree's, with other packages installed.
+            store = fact_store.NO_STORE if prefix else fact_store.shared(repo_root)
+            made = _whole_copy(runtime, config, root, written, store)
             if isinstance(made, str):
                 return made
             result = made
@@ -836,7 +888,32 @@ def _base_of(
     return _Base(result, gaps)
 
 
-def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str]) -> RoutesResult | str:
+def _write_around(repo_top: Path, base: str, prefix: str, top: Path, directories: Sequence[str]) -> str | None:
+    """Write what ``base`` held outside the folder ``prefix`` to the copy ``top``, and link the packages installed
+    there and in ``directories``; a link to a package of the repository leads into the copy. Why that could not be
+    read, else None.
+    """
+    from stack_intel.doc_impact_facts import write_inside
+
+    listed = git_history.tree_files(repo_top, base)
+    if listed is None:
+        return "git could not list the files around the project"
+    wanted = [path for path in listed if path.endswith(_READ_AT_BASE) and not path.startswith(f"{prefix}/")]
+    contents: dict[str, bytes] = {}
+    # git's time limit is for each call, and there may be very many files.
+    for start in range(0, len(wanted), _BATCH):
+        contents |= git_history.blob_contents(repo_top, base, wanted[start : start + _BATCH])
+    if len(contents) != len(wanted):
+        return f"{len(wanted) - len(contents)} of the files around the project could not be read"
+    for path, data in contents.items():
+        write_inside(top, path, data)
+    link_packages(repo_top, top, list(dict.fromkeys([*map(posixpath.dirname, wanted), *directories])))
+    return None
+
+
+def _whole_copy(
+    runtime: AnalysisRuntime, config: Config, root: Path, written: Sequence[str], store: fact_store.FactStore
+) -> RoutesResult | str:
     """The routes of the base copy at ``root``, both sides read there."""
     repo_root, backend, frontend = runtime.repo_root, config.backend, config.frontend
     assert backend is not None
@@ -853,7 +930,7 @@ def _whole_copy(runtime: AnalysisRuntime, config: Config, root: Path, written: S
     captured = backend.source == "capture"
     if captured and backend.capture is not None:
         link_interpreter(repo_root, root, backend.capture.python)
-    toolchain, store = runtime.toolchain(), fact_store.shared(repo_root)
+    toolchain = runtime.toolchain()
     with ThreadPoolExecutor(max_workers=1) as pool:
         scan = pool.submit(route_map.scan_frontend, root, frontend, toolchain, store=store)
         model = (
