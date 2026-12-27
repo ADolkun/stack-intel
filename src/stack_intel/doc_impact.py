@@ -1302,10 +1302,10 @@ class _Classifier:
         tree = committed(repo_root, files, {link: text[link] for link in symlinks}, blob)
         rules = f"{tree.real('.claude/rules') or '.claude/rules'}/"
         rules = sorted(p for p in files if p.startswith(rules) and p.endswith(".md"))
-        start, alone = session_roots(files)
+        start, later = session_roots(files)
         # One git call for each level of imports, not for each file.
         while True:
-            walked = loaded(tree, start, rules, alone)
+            walked = loaded(tree, start, rules, later)
             if not missed:
                 break
             found = git_history.blob_contents(repo_root, base, sorted(missed))

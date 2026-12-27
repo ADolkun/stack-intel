@@ -218,7 +218,9 @@ def test_following_imports_stays_linear(tmp_path: Path, shape: str) -> None:
     def run(made: tuple[Path, list[str]]) -> None:
         root, roots = made
         files = repo_files_on_disk(root)
-        agent_imports.loaded(agent_imports.worktree(root, files.files.__contains__), [], alone=roots)
+        agent_imports.loaded(
+            agent_imports.worktree(root, files.files.__contains__), [], later=[[root] for root in roots]
+        )
 
     assert_scales_linearly(make, run, 100)
 
@@ -254,6 +256,7 @@ def test_an_import_in_frontmatter_is_not_reported(tmp_path: Path, rel: str) -> N
         "<!-- s --> <!-- t --> @v/a.md",
         "- <!-- s --> @v/a.md",
         "<!-- s --> `@b.md` @v/a.md",
+        "<!-- c --> ` @v/a.md `",
     ],
 )
 def test_text_after_a_block_comment_is_read(tmp_path: Path, written: str) -> None:
@@ -265,6 +268,12 @@ def test_text_after_a_block_comment_is_read(tmp_path: Path, written: str) -> Non
     "written",
     [
         "<!-- c --> `a @v/a.md`",
+        "<!-- c --> **@v/a.md** explains it.",
+        "<!-- c --> *@v/a.md*",
+        "<!-- c --> _see @v/a.md_",
+        "<!-- c --> [see @v/a.md](u)",
+        "<!-- c --> <b>@v/a.md</b>",
+        "<!-- c --> x&#32;@v/a.md",
         "    <!-- s --> @v/a.md",
         "<div>\n<!-- old -->\n@v/a.md\n</div>",
         "```\n<!--\n-->```\n@v/a.md\n```",
@@ -273,6 +282,13 @@ def test_text_after_a_block_comment_is_read(tmp_path: Path, written: str) -> Non
 def test_a_comment_turns_no_code_or_html_into_an_import(tmp_path: Path, written: str) -> None:
     files = {"CLAUDE.md": "@hop.md\n", "hop.md": f"{written}\n", "v/a.md": "a\n"}
     assert "v/a.md" not in report(tree(tmp_path, files))[0]
+
+
+def test_an_import_after_a_comment_keeps_its_place_below_frontmatter(tmp_path: Path) -> None:
+    files = deep_and_direct("c/0.md", "c/0.md")
+    front = "---\n" + "k: v\n" * 6 + "---\n"
+    files.update({"CLAUDE.md": "@c/0.md\n", "c/0.md": f"{front}@2.md\n\n<!-- x --> @../s.md\n"})
+    assert "child.md" not in report(tree(tmp_path, files))[0]
 
 
 def deep_and_direct(deep: str, direct: str) -> dict[str, str]:
@@ -293,6 +309,7 @@ def deep_and_direct(deep: str, direct: str) -> dict[str, str]:
         (".claude/rules/r.md", "CLAUDE.md", True),
         (".claude/rules/a.md", ".claude/rules/b.md", True),
         ("CLAUDE.md", "pkg/CLAUDE.md", True),
+        ("pkg/CLAUDE.md", "pkg/.claude/CLAUDE.md", False),
     ],
 )
 def test_the_files_a_session_starts_with_share_what_they_have_read(
@@ -311,6 +328,8 @@ def test_the_files_a_session_starts_with_share_what_they_have_read(
         ({".claude/CLAUDE.md": "c\n"}, "AGENTS.md", False),
         ({"CLAUDE.local.md": "c\n"}, "AGENTS.md", False),
         ({"CLAUDE.md": "c\n"}, "pkg/AGENTS.md", False),
+        ({"pkg/CLAUDE.md": "c\n"}, "pkg/AGENTS.md", False),
+        ({"two/CLAUDE.md": "c\n"}, "two/sub/AGENTS.md", True),
         ({}, ".github/copilot-instructions.md", False),
     ],
 )

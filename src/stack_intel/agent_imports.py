@@ -107,9 +107,7 @@ def _imports(rel: str, text: str) -> list[_Import]:
 
 def _tokens(rel: str, text: str) -> list[tuple[int, str, bool]]:
     """``(line, the text after @, in a table)`` of each unescaped ``@`` word, in order; frontmatter has none."""
-    text = text.removeprefix("\ufeff")
-    body = after_frontmatter(text)
-    text = "\n" * text[: len(text) - len(body)].count("\n") + body
+    text = _blank_frontmatter(text)
     facts, _ = doc_facts_from_text(rel, text)
     if facts is None:
         return []
@@ -122,6 +120,13 @@ def _tokens(rel: str, text: str) -> list[tuple[int, str, bool]]:
     return found
 
 
+def _blank_frontmatter(text: str) -> str:
+    """``text`` with empty lines in place of its frontmatter, so what follows keeps its line."""
+    text = text.removeprefix("\ufeff")
+    body = after_frontmatter(text)
+    return "\n" * text[: len(text) - len(body)].count("\n") + body
+
+
 def _without_comments(html: str) -> str:
     kept: list[str] = []
     at = 0
@@ -132,15 +137,14 @@ def _without_comments(html: str) -> str:
 
 
 def _claude_paths(rel: str, text: str) -> list[str]:
-    """The paths Claude Code imports from ``text``, in order. It also reads what follows the comment in an
-    HTML block that starts with one.
+    """The paths Claude Code imports from ``text``, in order. In an HTML block that starts with a comment it
+    also reads what is left after the comments, as written: no Markdown applies there.
     """
     tokens = [(line, token) for line, token, _ in _tokens(rel, text)]
     if "<!--" in text:
-        for line, html in html_blocks(after_frontmatter(text.removeprefix("\ufeff"))):
-            if html.lstrip().startswith("<!--") and (rest := _without_comments(html).strip()):
-                tokens.extend((line, token) for _, token, _ in _tokens(rel, rest))
-        # ponytail: a block's line is counted after the frontmatter, so it can sort early in a file that has both.
+        for line, html in html_blocks(_blank_frontmatter(text)):
+            if html.lstrip().startswith("<!--"):
+                tokens.extend((line, match.group(1)) for match in _TOKEN.finditer(_without_comments(html)))
         tokens.sort(key=lambda found: found[0])
     return list(dict.fromkeys(path for _, token in tokens if (path := _claude_path(token)) is not None))
 
@@ -228,31 +232,38 @@ def _resolve(tree: Tree, importer: str, path: str) -> tuple[str, str] | None:
     return (target if tree.is_file(target) else real), real
 
 
-def session_roots(visible: Collection[str]) -> tuple[list[str], list[str]]:
-    """The instruction files Claude Code reads imports from, as ``(at session start in its order, each on its own)``.
-    An ``AGENTS.md`` with a Claude file in its folder or above is not one, nor is Copilot's file.
+def session_roots(visible: Collection[str]) -> tuple[list[str], list[list[str]]]:
+    """The instruction files Claude Code reads imports from: those of a session's start at the root, in its
+    order, and those it reads later, folder by folder. Copilot's file is not one, nor is an ``AGENTS.md``
+    with a Claude file in its own folder or at the root.
     """
-    claude = {rel for rel in visible if posixpath.basename(rel) in ("CLAUDE.md", "CLAUDE.local.md")}
-    guarded = {posixpath.dirname(rel).removesuffix(".claude").rstrip("/") for rel in claude}
+    claude = [rel for rel in visible if posixpath.basename(rel) in ("CLAUDE.md", "CLAUDE.local.md")]
 
-    def shadowed(folder: str) -> bool:
-        return folder in guarded or (folder != "" and shadowed(posixpath.dirname(folder)))
+    def folder(rel: str) -> str:
+        return posixpath.dirname(rel).removesuffix(".claude").rstrip("/")
 
+    guarded = {folder(rel) for rel in claude}
     agents = [
         rel
         for rel in import_files(visible)
-        if posixpath.basename(rel) == "AGENTS.md" and not shadowed(posixpath.dirname(rel))
+        if posixpath.basename(rel) == "AGENTS.md" and not guarded.intersection(("", folder(rel)))
     ]
     start = [rel for rel in ("CLAUDE.md", ".claude/CLAUDE.md") if rel in visible]
     start = start or [rel for rel in agents if rel == "AGENTS.md"]
-    nested = [rel for rel in claude if posixpath.basename(rel) == "CLAUDE.md"]
-    return start, sorted({*nested, *agents}.difference(start))
+    later: dict[str, list[str]] = {}
+    # ``pkg/CLAUDE.md`` sorts before ``pkg/.claude/CLAUDE.md`` by depth, the order they are read in.
+    for rel in sorted({*claude, *agents}.difference(start), key=lambda rel: (rel.count("/"), rel)):
+        if posixpath.basename(rel) != "CLAUDE.local.md":
+            later.setdefault(folder(rel), []).append(rel)
+    return start, list(later.values())
 
 
-def loaded(tree: Tree, start: Iterable[str], rules: Iterable[str] = (), alone: Iterable[str] = ()) -> dict[str, int]:
+def loaded(
+    tree: Tree, start: Iterable[str], rules: Iterable[str] = (), later: Iterable[Iterable[str]] = ()
+) -> dict[str, int]:
     """The files Claude Code loads by import, each with the fewest hops it is read at; a file read at
     ``MAX_HOPS`` has its own imports left alone. The ``start`` files share what they have read, each rule
-    goes on from there, and each of ``alone`` starts afresh.
+    goes on from there, and each group of ``later`` starts afresh.
     """
     reached: dict[str, int] = {}
     imports: dict[str, list[tuple[str, str]]] = {}
@@ -285,8 +296,10 @@ def loaded(tree: Tree, start: Iterable[str], rules: Iterable[str] = (), alone: I
     # Rules load side by side: in a real run the shorter of two chains to one file won.
     for root in rules:
         walk(root, set(shared))
-    for root in alone:
-        walk(root, set())
+    for group in later:
+        seen: set[str] = set()
+        for root in group:
+            walk(root, seen)
     return reached
 
 
@@ -306,8 +319,8 @@ def _markdown(reached: Iterable[str]) -> set[str]:
 def targets(repo_root: Path, files: RepoFiles, rules: Collection[str]) -> list[str]:
     """The Markdown files the imports of ``import_files`` and ``rules`` lead to."""
     tree = worktree(repo_root, files.files.__contains__)
-    start, alone = session_roots(files.files)
-    found = _markdown(loaded(tree, start, rules, alone))
+    start, later = session_roots(files.files)
+    found = _markdown(loaded(tree, start, rules, later))
     # One import deep from every instruction file, whichever tool reads it.
     for rel in import_files(files.files):
         text = tree.read(rel)
@@ -322,8 +335,8 @@ def check(repo_root: Path, files: RepoFiles, rules: Collection[str], findings: l
     read = import_files(files.files)
     roots = sorted({*read, *rules})
     tree = worktree(repo_root, files.files.__contains__)
-    start, alone = session_roots(files.files)
-    reached = loaded(tree, start, rules, alone)
+    start, later = session_roots(files.files)
+    reached = loaded(tree, start, rules, later)
     nested = sorted(rel for rel in _markdown(reached) - set(roots) if reached[rel] < MAX_HOPS)
     unresolved: list[_Import] = []
     imported = _markdown(reached)
