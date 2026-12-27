@@ -22,7 +22,9 @@ A value is JSON, kept deflated: a run reads hundreds of rows scattered over
 the file, and reading them from disk costs more than parsing the JSON, so the
 fewer pages they fill the better. It never holds an absolute path: the same bytes at two paths
 share a row, and the reader attaches its own path. Results that carry a problem are
-not stored, since a problem names its file.
+not stored, since a problem names its file. One kind of row is not content-addressed: the words
+of a group of files (``doc_refs.WordGroups``) are kept by checkout and group, and their reader
+takes them only while the stamps in the row are those of the files.
 
 Nothing here can make an analysis fail or answer wrongly:
 

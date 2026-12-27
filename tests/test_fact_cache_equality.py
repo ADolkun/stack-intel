@@ -97,6 +97,7 @@ def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: C
     assert findings(result) == BASE_FINDINGS
     assert stored_extractors() == {
         "analysis_runtime.doc_di_rows",
+        "code_words.group_words",
         "code_words.plain_words",
         "code_words.python_words",
         "markdown_facts.doc_facts",

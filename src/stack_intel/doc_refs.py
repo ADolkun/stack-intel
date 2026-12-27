@@ -22,16 +22,22 @@ runs on every report.
 from __future__ import annotations
 
 import bisect
+import contextlib
+import hashlib
+import json
+import os
 import posixpath
 import re
+import stat
 import sys
 import threading
 import time
+import zlib
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
-from functools import partial
+from dataclasses import astuple, dataclass, replace
+from functools import cached_property, partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
@@ -61,6 +67,7 @@ from stack_intel.code_paths import (
 )
 from stack_intel.code_words import (
     EMPTY,
+    GROUP_WORDS,
     IMPORT_ROOTS,
     LENIENT_KINDS,
     NO_MODULES,
@@ -72,9 +79,11 @@ from stack_intel.code_words import (
     ModuleBindings,
     NativeRead,
     TopLevel,
+    WordGroup,
     code_words_from_bytes,
     definition_names,
     is_code_file,
+    is_python_file,
     module_bindings,
     named_owner,
     native_read_from_bytes,
@@ -349,6 +358,29 @@ def _try_digest(path: Path) -> str | None:
         return None
 
 
+# Enough that an edit reads again only a small part of the files, few enough that joining the groups stays fast.
+_WORD_GROUPS = 64
+
+
+def _json_digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value).encode(), usedforsecurity=False).hexdigest()
+
+
+def _stamps_digest(members: Mapping[str, FileStamp]) -> str:
+    return _json_digest([(rel, *astuple(stamp)) for rel, stamp in members.items()])
+
+
+class WordGroups(NamedTuple):
+    """The code files that are not Python, Rust or Go in groups, each group's words kept in the fact store
+    with its files' stamps: a large repository's words are then read without reading its files. A group has
+    one row in each checkout, so a change replaces its words.
+    """
+
+    kept: list[PlainWords]  # the words of each group whose files are as they were kept
+    covered: frozenset[str]  # the files those groups hold
+    unkept: dict[str, dict[str, FileStamp]]  # the other groups' files and stamps, by their row's key
+
+
 class DocIndex:
     """Per-file Markdown facts, code words, package bindings, package.json
     scripts, makefile targets and mise tasks, cached by file stamp.
@@ -441,6 +473,48 @@ class DocIndex:
             if is_native_file(rel):
                 return self._native_read(rel, problems).words
             return self._cached(self._words, rel, self._load_words, problems, EMPTY)
+
+    def word_groups(self, rels: Iterable[str]) -> WordGroups:
+        """``WordGroups`` of those of ``rels`` that have a plain words row; nothing is grouped without a store."""
+        if self._store is NO_STORE:
+            return WordGroups([], frozenset(), {})
+        grouped: dict[int, dict[str, FileStamp]] = {}
+        for rel, stamp in self._stamps_of(rel for rel in rels if not is_python_file(rel) and not is_native_file(rel)):
+            # A file with no stamp is read by itself, which says what is wrong with it.
+            if stamp is not None:
+                number = zlib.crc32(rel.encode("utf-8", "surrogateescape")) % _WORD_GROUPS
+                grouped.setdefault(number, {})[rel] = stamp
+        now = self._clock()
+        found = WordGroups([], frozenset(), {})
+        covered: set[str] = set()
+        for number, members in grouped.items():
+            # A file just written may change again and keep its stamp.
+            if any(is_racy(stamp, now) for stamp in members.values()):
+                continue
+            key = _json_digest([os.fspath(self.repo_root), number])
+            words = None
+            match self._store.get(GROUP_WORDS.extractor, key):
+                case [stamps, row] if stamps == _stamps_digest(members):
+                    words = doc_universe.plain_words(row)
+            if words is None:
+                found.unkept[key] = members
+            else:
+                found.kept.append(words)
+                covered.update(members)
+        return found._replace(covered=frozenset(covered))
+
+    def keep_words(
+        self, unkept: Mapping[str, Mapping[str, FileStamp]], read: Mapping[str, CodeWords | PlainWords]
+    ) -> None:
+        """Keep each group whose every file is in ``read``, which leaves out a file read with a problem,
+        and was read under the stamp it was grouped by.
+        """
+        for key, members in unkept.items():
+            if all(rel in read and self.last_read.get(rel) == stamp for rel, stamp in members.items()):
+                words = union(read[rel] for rel in members)
+                GROUP_WORDS.save(self._store, key, WordGroup(_stamps_digest(members), words))
+        # A hook may be ended before its exit.
+        self._store.flush()
 
     def native_facts(self, rel: str, problems: list[Problem]) -> NativeFacts:
         with self._lock:
@@ -580,20 +654,23 @@ class DocIndex:
                 if bound is None or bound.stamp != stamp:
                     self._bindings[rel] = _Entry(stamp, racy=False, digest=None, value=words.top.names, problems=())
 
-    def _prefetch(self, docs: Iterable[str], code: Iterable[str]) -> None:
+    def _prefetch(self, docs: Iterable[str], code: Iterable[str], unkept: dict[str, dict[str, FileStamp]]) -> None:
         """Loads a report's docs and code words ahead of its walk. The walk
         finds the docs cached and takes the words, with their problems, from
         ``_report_words``. The loads run on threads only on a free-threaded
         Python (CI's docs check uses one): under the GIL, threads only contend
         for it. The caller holds the lock for the whole report.
+
+        Read in turn, the files of each of the ``unkept`` groups come together, after
+        the rest, and the group is then kept and taken out: a hook cut at its limit
+        keeps the groups it finished.
         """
-        jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
-        jobs += [
-            (self._natives, rel, self._load_native, _UNREAD_NATIVE)
-            if is_native_file(rel)
-            else (self._words, rel, self._load_words, EMPTY)
-            for rel in code
-        ]
+        doc_jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
+
+        def code_job(rel: str) -> tuple[dict[str, _Entry], str, _Loader, Any]:
+            if is_native_file(rel):
+                return (self._natives, rel, self._load_native, _UNREAD_NATIVE)
+            return (self._words, rel, self._load_words, EMPTY)
 
         def load(job: tuple[dict[str, _Entry], str, _Loader, Any]) -> None:
             cache, rel, loader, failed = job
@@ -605,11 +682,18 @@ class DocIndex:
                 self._report_words[rel] = (value, found)
 
         if sys._is_gil_enabled():  # noqa: SLF001 -- the stdlib names it so
-            for job in jobs:
+            grouped = {rel for members in unkept.values() for rel in members}
+            for job in [*doc_jobs, *(code_job(rel) for rel in code if rel not in grouped)]:
                 load(job)
+            for key in list(unkept):
+                members = unkept.pop(key)
+                for rel in members:
+                    load(code_job(rel))
+                read = {rel: self._report_words[rel][0] for rel in members if not self._report_words[rel][1]}
+                self.keep_words({key: members}, read)
         else:
             with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
-                for _ in pool.map(load, jobs):
+                for _ in pool.map(load, [*doc_jobs, *map(code_job, code)]):
                     pass
 
     def _cached[V, F](
@@ -652,6 +736,25 @@ class DocIndex:
             return FileStamp.from_stat(regular_file_stat(self.repo_root / rel, self.repo_root))
         except _STAT_ERRORS:
             return None
+
+    def _stamps_of(self, rels: Iterable[str]) -> Iterator[tuple[str, FileStamp | None]]:
+        """``stamp_of`` each file. Resolving a path costs a call per folder above it,
+        so under a folder with no link in its path, each folder is resolved once.
+        """
+        root = os.fspath(self.repo_root)
+        real_root = os.path.realpath(root)
+        plain: dict[str, bool] = {}
+        for rel in rels:
+            folder, _, _ = rel.rpartition("/")
+            if folder not in plain:
+                plain[folder] = os.path.realpath(f"{root}/{folder}") == os.path.normpath(f"{real_root}/{folder}")
+            if plain[folder]:
+                with contextlib.suppress(*_STAT_ERRORS):
+                    st = os.lstat(f"{root}/{rel}")
+                    if stat.S_ISREG(st.st_mode):
+                        yield rel, FileStamp.from_stat(st)
+                        continue
+            yield rel, self.stamp_of(rel)
 
     def _still_valid(self, entry: _Entry, path: Path, stamp: FileStamp) -> bool:
         """Same stamp, and for an entry stored inside the racy window, same
@@ -742,7 +845,10 @@ class DocIndex:
             self._report_words.clear()
             try:
                 with timings.span("facts"):
-                    self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
+                    if run.checks_symbols:
+                        self._prefetch(run.checked, run.words_to_read(), run.word_groups.unkept)
+                    else:
+                        self._prefetch(run.checked, (), {})
                 report = run.build(
                     tuple(route_limitations),
                     frontend_available=frontend_available,
@@ -1490,6 +1596,14 @@ class _Run:
         """
         return [rel for rel in sorted(self.repo.tracked) if is_code_file(rel) and not self.config.is_config_file(rel)]
 
+    @cached_property
+    def word_groups(self) -> WordGroups:
+        return self.index.word_groups(self.code_files())
+
+    def words_to_read(self) -> list[str]:
+        """The `code_files` whose words are not in a kept group."""
+        return [rel for rel in self.code_files() if rel not in self.word_groups.covered]
+
     def member_file(self, owner: str, member: str) -> str | None:
         """A file named for ``owner``, in a language with no definition reader, that spells ``member``."""
         if self._files_by_owner is None:
@@ -1499,7 +1613,11 @@ class _Run:
                     found.setdefault(name, []).append(rel)
             self._files_by_owner = found
         for rel in self._files_by_owner.get(owner, ()):
-            if member in self.index.code_words(rel, []).words:
+            # A file of a kept group is first read here, and a failed one on each lookup.
+            problems: list[Problem] = []
+            words = self.index.code_words(rel, problems).words
+            self.problems.extend(problem for problem in problems if problem not in self.problems)
+            if member in words:
                 return rel
         return None
 
@@ -1507,22 +1625,30 @@ class _Run:
         """Identifier words of the `code_files`, read on first use."""
         if self._words is None:
             with timings.span("words"):
-                found: list[CodeWords | PlainWords] = []
-                strict: list[CodeWords | PlainWords] = []
+                groups = self.word_groups
+                found: list[CodeWords | PlainWords] = list(groups.kept)
+                strict: list[CodeWords | PlainWords] = list(groups.kept)
+                read: dict[str, CodeWords | PlainWords] = {}
                 lenient: list[LenientFile] = []
                 tops: dict[str, TopLevel] = {}
                 for rel in self.code_files():
                     self.words_read.add(rel)
+                    if rel in groups.covered:
+                        continue
                     problems: list[Problem] = []
                     words = self.index.code_words(rel, problems)
                     self.problems.extend(problems)
                     found.append(words)
+                    if not problems:
+                        read[rel] = words
                     if (kind := next((p.kind for p in problems if p.kind in LENIENT_KINDS), None)) is not None:
                         lenient.append(self._lenient_file(rel, kind, words))
                     else:
                         strict.append(words)
                     if words.top is not None:
                         tops[rel] = words.top
+                if groups.unkept:
+                    self.index.keep_words(groups.unkept, read)
                 self._words = union(found)
                 if lenient:
                     self._lenient = LenientWords.of(union(strict), lenient)
