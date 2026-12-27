@@ -132,23 +132,6 @@ def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[t
     return sorted(set(roots)), notes
 
 
-_AGENT_HOMES = (".claude", ".agents")
-
-
-def _readmes(paths: Iterable[str]) -> list[str]:
-    """The root READMEs, and a glob for those of each agent folder: they describe the scripts and rules there,
-    and are no instruction file the agent checks read.
-    """
-    found: set[str] = set()
-    for rel in paths:
-        top, sep, _ = rel.partition("/")
-        if not sep and rel.lower() == "readme.md":
-            found.add(rel)
-        elif top in _AGENT_HOMES and rel.endswith("/README.md"):
-            found.add(f"{top}/**/README.md")
-    return sorted(found, key=lambda rel: (rel.startswith("."), rel))
-
-
 _NOT_OUR_SKILLS = NOT_RUN_DIRS | {"template", "templates", "node_modules"}
 
 
@@ -209,10 +192,29 @@ def _place_docs(config: Config, docs: DocsConfig) -> Config:
     return replace(config, docs=docs)
 
 
+_AGENT_HOMES = (".claude", ".agents")
+# Skills are read as agent files, and a skill pack or a plugin is someone else's.
+_NOT_OUR_AGENT_DIRS = _NOT_OUR_SKILLS | {"skills", "plugins"}
+
+
+def _readmes(survey: Survey, paths: Sequence[str]) -> list[str]:
+    """The root READMEs, then those of the agent folders, which describe the scripts and rules there."""
+    root = [rel for rel in paths if "/" not in rel and rel.lower() == "readme.md"]
+    theirs = tuple(f"{path}/" for path in survey.files.submodules)
+    return root + [
+        rel
+        for rel in paths
+        if rel.partition("/")[0] in _AGENT_HOMES
+        and rel.lower().endswith("/readme.md")
+        and not rel.startswith(theirs)
+        and _NOT_OUR_AGENT_DIRS.isdisjoint(part.lower() for part in rel.split("/")[:-1])
+    ]
+
+
 def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
     """``[docs]``: the root README, ``docs/`` and the docs sites outside it, by the Markdown git sees."""
     paths = sorted(survey.files.files)
-    scope = _readmes(paths)
+    scope = _readmes(survey, paths)
     if any(rel.startswith(f"{_DOCS_DIR}/") and rel.endswith(".md") for rel in paths):
         scope.append(f"{_DOCS_DIR}/**/*.md")
     site_roots, site_notes = _site_roots(survey, paths)

@@ -6,7 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- `init` puts the READMEs under `.claude/` and `.agents/` in the docs scope. No check read them ([#734](https://github.com/ADolkun/stack-intel/issues/734)).
+- `init` puts the READMEs under `.claude/` and `.agents/`, outside their skills, plugins, templates and submodules, in the docs scope of a new config. Most were read by no check ([#734](https://github.com/ADolkun/stack-intel/issues/734)).
 - A folder whose files all moved together is reported as renamed, with its new path, by `doc-check`, `doc-impact` and the hooks, where it was called deleted or missing. `doc-impact` also finds a relative link to such a folder, so `--fail-on-broken` can now fail where it passed.
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
 - Where the last reading of the frontend took more than half of the Stop hook's limit, PostToolUse starts the next one after an edit of a file a frontend call is read from, so that Stop finds it made. A work tree's readers read one at a time ([#623](https://github.com/ADolkun/stack-intel/issues/623)).
