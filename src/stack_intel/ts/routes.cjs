@@ -81,6 +81,10 @@ const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self", "global"]);
 // String members that leave a URL sent where its text says.
 const URL_RESHAPERS = new Set(["replace", "replaceAll", "trim", "trimStart", "trimEnd", "toString"]);
 const MENTIONS_FETCH = /\bfetch\b/;
+// The options that hold what a request carries, where `method` is a payment's or a delivery's; and those that are the
+// request's own init.
+const DATA_OPTIONS = new Set(["body", "data", "json", "params", "query", "payload", "headers", "variables", "form", "meta", "method"]);
+const REQUEST_OPTIONS = new Set(["request", "init", "requestInit", "requestOptions", "fetchOptions", "fetchInit"]);
 // How many writes may be applied while reading what one write of a URL adds to it. A query built in another variable
 // has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
 // many for each.
@@ -5132,8 +5136,31 @@ class RoutesAnalyzer {
           method = { method: "UNKNOWN", source: "unresolved" };
         }
       }
+      const inside = method.source === "default" ? await this.optionNamingMethod(options, spec) : null;
+      if (inside !== null) {
+        this.addLimitation("unresolved_http_method", src, where, `${spec.label} call: HTTP method could not be evaluated (the option \`${inside}\` may set it, which an options client does not read); reported as UNKNOWN`);
+        method = { method: "UNKNOWN", source: "unresolved" };
+      }
     }
     await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src, at);
+  }
+
+  // The option that hands an `options` client a method inside it: an object that names one, or a request's options that
+  // nobody can read. Null where none does.
+  async optionNamingMethod({ object, env }, spec) {
+    const ts = this.ts;
+    for (const prop of object.properties) {
+      const value = ts.isPropertyAssignment(prop) ? prop.initializer : ts.isShorthandPropertyAssignment(prop) ? prop.name : null;
+      if (!value) continue;
+      const name = await this.propertyName(prop, env);
+      if (name === spec.urlProperty || name === spec.methodProperty || DATA_OPTIONS.has(name)) continue;
+      const literal = await this.objectLiteralOf(value, env, 0);
+      if (literal) {
+        const set = await this.propertyValue(literal.object, "method", literal.env);
+        if (set.value !== null || set.ambiguous) return name;
+      } else if (REQUEST_OPTIONS.has(name) && !isUndefinedValue(ts, unwrap(ts, value))) return name;
+    }
+    return null;
   }
 
   // A call on an `instance` client: `member` is a verb (its URL is the first
