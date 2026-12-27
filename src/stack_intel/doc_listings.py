@@ -21,7 +21,7 @@ _GLYPHS = re.compile(r"[ \t│├└─|`+-]*")
 _NAME = r"[\w.@()\[\]-]+"
 # The entry ends its line, or a comment sets itself apart from it.
 _ENTRY = re.compile(rf"(?P<path>{_NAME}(?:/{_NAME})*/?)(?:$|\s{{2,}}|\s+(?=#|//|<-|←|—|–|- |\())")
-_LABEL_PATH = re.compile(r"(?<![\w./@:-])(?:[\w.@-]+/)+(?:[\w.@-]+\.[A-Za-z]\w*(?![\w/])|(?![\w.@-]))")
+_LABEL_PATH = re.compile(r"(?<![\w./@:<-])(?:[\w.@-]+/)+(?:[\w.@-]+\.[A-Za-z]\w*(?![\w/])|(?![\w.@-]))")
 
 
 class Entry(NamedTuple):

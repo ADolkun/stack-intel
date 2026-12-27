@@ -161,6 +161,43 @@ def _remove_render_page(repo: Path) -> None:
     _put(repo, "backend/svc/models.py", MODELS.replace('def render_page():\n    return "page"\n\n\n', ""))
 
 
+@pytest.mark.parametrize("event", ["post-edit", "stop"])
+def test_a_script_outside_the_frontend_that_drops_a_claimed_name_is_reported(repo: Path, event: str) -> None:
+    _put(repo, "tools/build.mjs", "export function bundle() {}\n")
+    _put(repo, "docs/build.md", "`bundle` lives in `tools/build.mjs`.\n")
+    _commit_before_the_session(repo, "a script")
+    start(repo)
+    _put(repo, "tools/build.mjs", "export function pack() {}\n")
+    out = edit(repo, "tools/build.mjs") if event == "post-edit" else stop(repo)
+    assert "bundle is no longer in tools/build.mjs" in json.dumps(out)
+
+
+@pytest.mark.parametrize(("limit", "room"), [("SNAPSHOT_FILES", 1), ("SNAPSHOT_BYTES", 4_100)])
+def test_scripts_outside_the_frontend_leave_the_snapshot_to_the_docs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, limit: str, room: int
+) -> None:
+    monkeypatch.setattr(hooks, limit, room)
+    _put(repo, "assets/app.js", "x".ljust(4_000) + "\n")
+    _put(repo, "docs/api.md", DOC + "- More to come.\n")
+    start(repo)
+    _put(repo, "docs/api.md", DOC + BROKEN_LINE)
+    assert stop(repo) is not None
+
+
+def test_stop_reports_a_moved_script_that_is_past_the_snapshot(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hooks, "SNAPSHOT_FILES", 0)
+    _put(repo, "tools/build.js", "export function bundle() {}\n")
+    _put(repo, "tools/notes.txt", "kept\n")
+    _put(repo, "docs/build.md", "Run `tools/build.js`.\n")
+    _commit_before_the_session(repo, "a script")
+    start(repo)
+    (repo / "scripts").mkdir()
+    (repo / "tools/build.js").rename(repo / "scripts/build.js")
+    out = stop(repo)
+    assert out is not None
+    assert "scripts/build.js" in out["reason"]
+
+
 def test_a_new_broken_path_on_an_edited_doc_line_is_reported(repo: Path) -> None:
     start(repo)
     _put(repo, "docs/api.md", DOC + "- Settings are read in `backend/svc/settings.py`.\n")

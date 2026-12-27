@@ -48,6 +48,7 @@ import codecs
 import contextlib
 import json
 import os
+import posixpath
 import re
 import stat
 import sys
@@ -564,18 +565,35 @@ def budget_warnings(config: Config, *, python: bool | None, protocols: bool | No
     return out
 
 
+_CODE_SEARCH = re.compile(
+    r"code (search|navigation|exploration|intelligence)( (and|&) (search|navigation|exploration|intelligence))?"
+)
+
+
 def own_routing(rel: str, text: str) -> int | None:
     """The line of a section ``rel`` writes itself under the routing block's title, outside the block."""
+    title = _plain_title(agent_card.ROUTING_TITLE.lstrip("# "))
+    found = _own_heading(rel, text, lambda heading: heading == title)
+    return None if found is None else found[0]
+
+
+def code_search_section(rel: str, text: str) -> tuple[int, str] | None:
+    """The line and title of a section of ``rel`` on how to search the code, outside the routing block."""
+    # A first-level heading of an instruction file names the project, which may be a code search.
+    least = 2 if posixpath.basename(rel) in ("AGENTS.md", "CLAUDE.md") else 1
+    return _own_heading(rel, text, lambda heading: _CODE_SEARCH.fullmatch(heading) is not None, least)
+
+
+def _own_heading(rel: str, text: str, wanted: Callable[[str], bool], least: int = 1) -> tuple[int, str] | None:
     facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
     if facts is None:
         return None
     blocks = [(r.begin, r.end) for r in facts.regions if r.kind == agent_card.ROUTING_KIND]
-    title = _plain_title(agent_card.ROUTING_TITLE.lstrip("# "))
     return next(
         (
-            h.line
+            (h.line, h.text)
             for h in facts.headings
-            if _plain_title(h.text) == title and not any(a < h.line < b for a, b in blocks)
+            if h.level >= least and wanted(_plain_title(h.text)) and not any(a < h.line < b for a, b in blocks)
         ),
         None,
     )
