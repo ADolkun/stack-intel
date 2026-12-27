@@ -293,7 +293,6 @@ class ChangesElsewhere[F: ModuleFile]:
         locals_ = scope.mutations().aliases.get(name, (name,)) if scope is not None else (name,)
         pairs = {pair for local in locals_ for pair in self._aliases(module, local)}
         names = {n for _, n in pairs} | set(locals_)
-        self._index_spelling(names)
         target = self._module_object(module)
         targets = {f"{m}.{n}" for m, n in pairs} | {f"{o}.{local}" for o in target.changed_under for local in locals_}
         counts = self._counts
