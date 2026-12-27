@@ -6,6 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- `init` writes an axios instance whose `baseURL` comes from the environment (``import.meta.env.VITE_API_URL || "http://localhost:8000"``, `process.env.API_URL ?? ""`, also through a const), where its calls match the backend's routes, with the fallback's path as `base_path`, and names the variable it took to hold an origin. It refused these as not a path literal. A `baseURL` that is only read, or named by a variable of the same name, no longer counts as one set outside `axios.create` ([#750](https://github.com/ADolkun/stack-intel/issues/750)).
 - `init` no longer reads a comment as code: one that mentions `baseURL`, a commented-out `axios.create` or `new XMLHttpRequest()` kept it from writing any frontend client ([#749](https://github.com/ADolkun/stack-intel/issues/749)).
 - `doc-check`'s summary counts docs and agent files apart (`in 3 docs and 2 agent files`), where an agent file was counted as a doc too. `--json`'s `doc_count` leaves agent files out, and it gains `reference_count`, `checked_count` and `in_records`; `summary` lists agent files on their own row ([#697](https://github.com/ADolkun/stack-intel/issues/697)).
 - A folder whose files all moved together is reported as renamed, with its new path, by `doc-check`, `doc-impact` and the hooks, where it was called deleted or missing. `doc-impact` also finds a relative link to such a folder, so `--fail-on-broken` can now fail where it passed.
