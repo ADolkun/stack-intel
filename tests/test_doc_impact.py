@@ -4262,3 +4262,13 @@ def test_wiring_moved_out_of_the_backend_root_counts_as_removed(
     _git(repo, "add", "-A")
     _, out, _ = run()
     assert any(line.startswith("docs/auth.md:1: broken: ") for line in _lines(out)) == broken, out
+
+
+def test_a_path_a_skill_named_is_broken_by_the_move_that_takes_it_away(repo: Path, run: Run) -> None:
+    skill = ".claude/skills/use/SKILL.md"
+    _put(repo, skill, "---\nname: use\ndescription: Use\n---\n- `svc/util.py` holds the helper (under `backend/`)\n")
+    _commit(repo, "skill")
+    _git(repo, "mv", "backend/svc/util.py", "backend/svc/helpers.py")
+    _, out, _ = run()
+    (line,) = [line for line in _lines(out) if line.startswith(skill)]
+    assert line.startswith(f"{skill}:5: broken: `svc/util.py` (backend/svc/util.py was renamed to ")

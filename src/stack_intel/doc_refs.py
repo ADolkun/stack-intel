@@ -1417,10 +1417,7 @@ class _Run:
                 return None
             if unsure:
                 said = "moved, and git cannot say where"
-        if (before, doc) not in self._docs_before:
-            text = git_history.show(root, before, f"./{doc}")
-            self._docs_before[before, doc] = (text or b"").decode("utf-8", "replace").splitlines()
-        return said if lines == self._docs_before[before, doc] else None
+        return said if lines == self._doc_before(before, doc) else None
 
     def _had_tail(self, rev: str, path: str) -> bool:
         """Whether ``rev`` had a file ending in ``/path``."""
@@ -2371,8 +2368,8 @@ class _Run:
         return out
 
     def _unproven_in_skill(self, doc: str, drafts: Sequence[Draft]) -> None:
-        """A skill may describe another project: of its references only a link into the
-        skill's own directory and a mapped home path this repository has or had can fail.
+        """A skill may describe another project: of its references only a link into the skill's own directory, a
+        mapped home path this repository has or had, and a path it named while the file was here can fail.
         """
         skill = self.config.skill_dir(doc) or ""
         for draft in drafts:
@@ -2380,8 +2377,43 @@ class _Run:
                 continue
             if draft.kind == "link" and draft.target is not None and is_under(draft.target, skill):
                 continue
+            if self._named_while_there(draft):
+                continue
             draft.pending = ()
             draft.set("not_checked", "a skill may describe another project", checked=False)
+
+    def _named_while_there(self, draft: Draft) -> bool:
+        """Whether the doc held this line while the repository still held the path it names, since gone: the line
+        named this repository's file, whatever project it may also describe.
+        """
+        if draft.kind not in ("path", "link") or (history := self.removed_paths()) is None:
+            return False
+        lines = (self.claimed_text(draft.doc) or "").splitlines()
+        if not 0 < draft.line <= len(lines):
+            return False
+        root = self.repo.repo_root
+        for path in dict.fromkeys((draft.target, *draft.tried)):
+            if not path or has_glob(path) or not history.had(path):
+                continue
+            if any(old == path or old.startswith(f"{path}/") for old in self._uncommitted):
+                before = "HEAD"
+            else:
+                sha = git_history.deleting_commit(root, path)
+                if sha is None:
+                    continue
+                before = f"{sha}^"
+            if lines[draft.line - 1] in self._doc_before(before, draft.doc):
+                # The fix and doc-impact look up what became of ``target``: the path that was here.
+                draft.target = path
+                return True
+        return False
+
+    def _doc_before(self, rev: str, doc: str) -> list[str]:
+        """The lines of ``doc`` at ``rev``, none where it had no such file."""
+        if (rev, doc) not in self._docs_before:
+            text = git_history.show(self.repo.repo_root, rev, f"./{doc}")
+            self._docs_before[rev, doc] = (text or b"").decode("utf-8", "replace").splitlines()
+        return self._docs_before[rev, doc]
 
     def _allowed(self, draft: Draft, mention: CommandMention, *, prefix: bool) -> Draft:
         """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that

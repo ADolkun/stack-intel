@@ -5,6 +5,7 @@ git repository for the renames.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -16,7 +17,7 @@ from doc_config import doc_config
 from fixture_repo import hermetic_git, partial_clone
 from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
 
-from stack_intel import doc_queries, doc_refs, git_history, ts_bridge
+from stack_intel import cli, doc_queries, doc_refs, git_history, ts_bridge
 from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder, Typos
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_rules import BROKEN_STATUSES
@@ -761,3 +762,47 @@ def test_a_shallow_clone_cannot_tell_so_the_sentence_still_explains_the_path_awa
     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{checkout}", str(clone)], check=True)
     assert _path_statuses(_real_report(clone))["docs/install.md"][0] == "not_checked"
     assert _path_statuses(_real_report(checkout))["docs/install.md"][0] == "missing"
+
+
+SKILL = ".claude/skills/sync/SKILL.md"
+
+
+def _skill(checkout: Path, body: str) -> None:
+    (checkout / SKILL).parent.mkdir(parents=True, exist_ok=True)
+    (checkout / SKILL).write_text(f"---\nname: sync\ndescription: Sync\n---\n{body}\n", encoding="utf-8")
+
+
+def _skill_verdicts(checkout: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
+    (checkout / ".stack-intel").mkdir(exist_ok=True)
+    (checkout / ".stack-intel" / "config.toml").write_text('[docs]\nscope = ["docs/**/*.md"]\n', encoding="utf-8")
+    capsys.readouterr()
+    cli.main(["doc-check", "--repo-root", str(checkout), "--json"])
+    findings = json.loads(capsys.readouterr().out)["findings"]
+    return [finding["kind"] for finding in findings if finding["file"] == SKILL]
+
+
+@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("gone", ["mv", "rm"])
+def test_a_path_a_skill_named_while_the_file_was_there_fails_once_it_is_gone(
+    checkout: Path, committed: bool, gone: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _skill(checkout, "Run `docs/install.md`.")
+    _commit(checkout, "skill")
+    argv = ["git", "mv", "docs/install.md", "docs/setup.md"] if gone == "mv" else ["git", "rm", "-q", "docs/install.md"]
+    subprocess.run(argv, cwd=checkout, check=True)
+    if committed:
+        _commit(checkout, gone)
+        _skill(checkout, "An edit since.\nRun `docs/install.md`.")
+    assert _skill_verdicts(checkout, capsys) == ["path"]
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_path_a_skill_names_only_after_the_file_went_is_not_checked(
+    checkout: Path, committed: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subprocess.run(["git", "rm", "-q", "docs/install.md"], cwd=checkout, check=True)
+    _commit(checkout, "rm")
+    _skill(checkout, "Run `docs/install.md`.")
+    if committed:
+        _commit(checkout, "skill")
+    assert _skill_verdicts(checkout, capsys) == []
