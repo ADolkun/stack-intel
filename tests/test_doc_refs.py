@@ -5280,6 +5280,53 @@ def test_which_apps_are_second_ones(routers: list[tuple[str, str, bool]], expect
     assert other_apps(routers) == expected
 
 
+_CSHARP_FILES = {
+    "src/OrderService.cs": "public partial class OrderService { public void SubmitOrder() {} }\n",
+    "src/OrderService.Refunds.cs": "public partial class OrderService { public void RefundOrder() {} }\n",
+    "src/Invoice.cs": "public class Invoice { public void SendInvoice() {} }\n",
+}
+
+
+def test_a_name_a_language_with_no_definition_reader_spells_is_not_missing(tmp_path: Path) -> None:
+    doc = "`OrderService` `OrderService.SubmitOrder` `OrderService.RefundOrder` `OrderService.GoneThing` `OrderService.SendInvoice` `LostThing`\n"
+    report = _broken_report(tmp_path, doc, _CSHARP_FILES)
+    assert {name: status for name, (status, _) in _statuses(report).items()} == {
+        "OrderService": "ok",
+        "OrderService.SubmitOrder": "unresolved",
+        "OrderService.RefundOrder": "unresolved",
+        "OrderService.GoneThing": "missing",
+        "OrderService.SendInvoice": "missing",
+        "LostThing": "missing",
+    }
+
+
+def test_a_member_of_an_untracked_class_file_is_not_missing(tmp_path: Path) -> None:
+    repo = make_repo(
+        tmp_path / "repo",
+        {
+            **BASE_FILES,
+            "src/Draft.cs": "class Draft { void PublishDraft() {} }\n",
+            "docs/a.md": "`Draft.PublishDraft`\n",
+        },
+        untracked=["src/Draft.cs"],
+    )
+    report = DocIndex(repo.repo_root).report(
+        repo, ROUTES, [], [], SYMBOLS, frontend_available=True, config=doc_config()
+    )
+    [ref] = refs(report, kind="symbol")
+    assert ref.status != "missing", ref
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["AppointmentService.EmailAddress", "api.AppointmentService.EmailAddress", "AppointmentService.EmailAddress()"],
+)
+def test_a_removed_member_of_a_python_class_fails_beside_a_file_of_its_name(tmp_path: Path, name: str) -> None:
+    swift = {"ios/AppointmentService.swift": "struct AppointmentService { func EmailAddress() {} }\n"}
+    [ref] = refs(_broken_report(tmp_path, f"`{name}`\n", swift), kind="symbol")
+    assert ref.status == "missing", ref
+
+
 DENIED = "its sentence says there is no such thing"
 
 
