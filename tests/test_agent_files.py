@@ -133,7 +133,7 @@ def test_every_conventional_location_is_found_without_configuration(tmp_path: Pa
             ".github/mcp.json",
             (
                 "Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and"
-                " Copilot CLI both read (move its servers into .mcp.json and delete this file)"
+                " Copilot CLI both read"
             ),
         )
     ]

@@ -17,7 +17,7 @@ packages/core/src/utils/whatsapp.ts:316 unparsed_frontend_callsite fetch call no
 .claude/rules/i18n-arb.md:14 command missing mise i18n:build command not found: mise i18n:build (no task 'i18n:build' in mise.toml)
 .claude/rules/i18n-arb.md:4 agent invalid **/*.arb paths glob '**/*.arb' matches no git-visible file
 .github/agents/architecture-reviewer.md:18 path missing docs/decisions/index.md stale path: docs/decisions/index.md (not found under the repository root)
-.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read (move its servers into .mcp.json and delete this file)
+.github/mcp.json:1 agent invalid .github/mcp.json Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and Copilot CLI both read
 .github/skills/ultrawork/SKILL.md:143 link missing ultrawork/resources/phase-gates.md#impl_gate broken link: ultrawork/resources/phase-gates.md#impl_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)
 .github/skills/ultrawork/SKILL.md:203 link missing ultrawork/resources/phase-gates.md#verify_gate broken link: ultrawork/resources/phase-gates.md#verify_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)
 .github/skills/ultrawork/SKILL.md:288 link missing ultrawork/resources/phase-gates.md#refine_gate broken link: ultrawork/resources/phase-gates.md#refine_gate (.github/skills/ultrawork/ultrawork/resources/phase-gates.md does not exist)

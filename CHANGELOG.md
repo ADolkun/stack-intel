@@ -76,6 +76,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A `protocol` registry also lists a class that holds its key as a property of the declared type, or unannotated, where the Protocol declares an attribute. `registry_lookup` left it out without a word.
 - Where a frontend client's calls match the routes only without the path it adds, `init` prints its `[[frontend.clients]]` entry with `base_path = ""`, the two counts and what confirms it, a proxy that removes the path. It said such a proxy was not something a client expresses, and printed no entry.
 - The MCP server of a project in a folder below its repository's top starts: `.stack-intel/mcp.sh` names the project it sits in, where the server took the repository's top and found no config there ([#692](https://github.com/ADolkun/stack-intel/issues/692)). Run `init` again to update the script; one you edited keeps its text, and `init` names the line it needs.
+- An agent's JSON file with objects nested tens of thousands deep no longer takes all the memory of a `doc-check` on Linux.
+- Where `doc-check` reports that Copilot CLI ignores `.github/mcp.json`, the fix now names the servers that file has and `.mcp.json` lacks, so you know what to move before you delete it. It says to delete the file when there are none, and that its servers are unknown when the file cannot be read. `init` names the same servers under Next, and no longer tells you to move them when `.mcp.json` already has them all. No check passes or fails differently.
 
 ## 0.3.0rc12 - 2026-12-26
 

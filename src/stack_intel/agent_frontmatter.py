@@ -98,8 +98,8 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
 _Loader.add_implicit_resolver(_BOOL, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
 
 
-def finding(rel: str, line: int, text: str, message: str) -> Finding:
-    return Finding(rel, line, KIND, STATUS, text, message)
+def finding(rel: str, line: int, text: str, message: str, fix: str | None = None) -> Finding:
+    return Finding(rel, line, KIND, STATUS, text, message, fix)
 
 
 def read_text(repo_root: Path, rel: str, findings: list[Finding]) -> str | None:
