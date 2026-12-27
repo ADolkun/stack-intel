@@ -11,7 +11,9 @@ standard input and prints nothing, or one JSON object the harness reads:
 - ``post-edit`` (PostToolUse on Write and Edit) reports, as
   ``additionalContext``, the doc references the edited file broke since the
   session started, each once per session. Claude Code reads it inside
-  ``hookSpecificOutput``, Copilot CLI at the top level.
+  ``hookSpecificOutput``, Copilot CLI at the top level. After an edit of a
+  file a frontend call is read from, it starts the frontend's reader, where the
+  last reading took more than half of what Stop has.
 - ``stop`` (Stop) checks what the session changed since it started, committed
   or not, made by any tool. A ``broken`` reference sends the turn back
   (``decision: block``), once for each; anything less certain says nothing. A
@@ -785,20 +787,24 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
     ones past that, and the other files, which a comparison sees by name only.
     """
     from stack_intel.definition_files import is_definition_file
-    from stack_intel.doc_impact import Relevance
+    from stack_intel.doc_impact import Relevance, may_be_read, read_through
 
     relevance = Relevance(config)
+    paths = sorted(paths)
+    linked, unlisted = read_through(root, config, relevance, paths)
+    # Unlisted, any of them may be one a doc is read from: kept, so that a later check still compares it.
+    read = set(linked) if unlisted is None else set(filter(may_be_read, paths))
     staged: list[str] = []
     past: set[str] = set()
     other: set[str] = set()
     count = size = 0
-    for path in sorted(paths):
+    for path in paths:
         try:
             st = (root / path).lstat()
         except OSError:
             staged.append(path)
             continue
-        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path)):
+        if not (relevance.is_doc(path) or relevance.is_code(path) or is_definition_file(path) or path in read):
             other.add(path)
         elif count + 1 > SNAPSHOT_FILES or size + st.st_size > SNAPSHOT_BYTES:
             past.add(path)
@@ -1069,7 +1075,7 @@ def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, comman
 
 def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict[str, Any] | None:
     from stack_intel.definition_files import is_definition_file
-    from stack_intel.doc_impact import Relevance
+    from stack_intel.doc_impact import Relevance, may_be_read, read_through
     from stack_intel.terminal import printable
 
     tool_input = payload.get("tool_input")
@@ -1088,8 +1094,16 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     rel = _relative(session.root, Path(str(payload.get("cwd"))), file_path)
     if rel is None:
         return None
+    # Before what follows: a call may be read through a file that is neither code nor a doc.
+    _read_after_edit(config, session.root, rel)
     relevance = Relevance(config)
-    if not (relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)):
+    # An edit through a link changes the file it points at.
+    written = {rel, _relative(session.root, session.root, os.path.realpath(session.root / rel)) or rel}
+    checked = relevance.is_doc(rel) or relevance.is_code(rel) or is_definition_file(rel)
+    if not checked:
+        read, unlisted = read_through(session.root, config, relevance, written)
+        checked = not written.isdisjoint(read) or (unlisted is not None and any(map(may_be_read, written)))
+    if not checked:
         if session.read_start() is None:
             session.never_started()
             session.record_start(config, replace=False)
@@ -1102,7 +1116,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
         return None
     with view(session):
         changes = session_changes(session, config, start)
-        edited = [change for change in changes if rel in change.paths]
+        edited = [change for change in changes if written.intersection(change.paths)]
         if not edited:
             return None
         report = _analyze(session.root, config, start, edited)
@@ -1138,10 +1152,24 @@ def _relative(root: Path, cwd: Path, file_path: str) -> str | None:
 
 def _read_ahead(config: Config, root: Path) -> None:
     """Have both sides read before the first comparison, where calls are compared with routes."""
-    if config.backend is not None and config.frontend is not None and config.frontend.clients:
-        from stack_intel import read_ahead
+    from stack_intel import read_ahead, route_judgement
 
+    if route_judgement.compares(config):
         read_ahead.start(root, backend=True)
+
+
+def _read_after_edit(config: Config, root: Path, rel: str) -> None:
+    """Have the state an edit left read before the Stop that compares it."""
+    # `hook_calls` would load the comparison, which an edit does not run.
+    from stack_intel import read_ahead, route_judgement
+
+    # Only where Stop could not make the reading beside the rest of its work: elsewhere it costs nothing to wait.
+    if (
+        route_judgement.compares(config)
+        and route_judgement.call_read_from(config, rel)
+        and read_ahead.took(root) > GIVE_UP_S["stop"] / 2
+    ):
+        read_ahead.start(root, backend=False)
 
 
 def stop(config: Config, session: Session) -> dict[str, Any] | None:
@@ -1170,7 +1198,7 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
         # Beside the docs check, and on after a cut: a frontend that changed takes longest to read.
         reading = None
         if compared and hook_calls.reads_frontend(config, changes):
-            reading = read_ahead.start(session.root, backend=False)
+            reading = read_ahead.start(session.root, backend=False, awaited=True)
         head = doc_impact.RuntimeHead(session.root, None)
         report = _analyze(session.root, config, start, changes, head) if changes else None
         docs, records = _docs_block(config, session, start, report)

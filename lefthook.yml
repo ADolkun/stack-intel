@@ -49,7 +49,7 @@ check:
       run: >-
         env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked pytest -q -p no:cacheprovider
         tests/test_suppressions.py tests/test_server_start.py tests/test_doc_tables.py tests/test_os_markers.py
-        tests/test_ci_passed.py tests/test_ci_gate.py tests/test_readme.py
+        tests/test_ci_passed.py tests/test_ci_gate.py tests/test_mac_rerun.py tests/test_readme.py
       fail_text: "Fix what the failing test names."
     - name: docs
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked stack-intel doc-check
@@ -76,6 +76,10 @@ check:
     - name: new-lines
       run: uv run --locked python .standards/new_lines.py
       fail_text: "Fix each line it names. A ruff finding can stay with `# noqa: CODE -- why`, and a ruff or pyrefly rule can be left off in pyproject.toml."
+    # A release renames `## Unreleased`, and git then merges an open branch's entry into the release without a conflict.
+    - name: changelog
+      run: uv run --locked python scripts/changelog_released.py
+      fail_text: "Move each entry it names under `## Unreleased`."
     - name: shared-copy
       run: cd .standards && shasum -a 256 -c --quiet SHA256
       fail_text: "Do not edit .standards/: change the source and sync it."

@@ -167,6 +167,20 @@ _TYPESCRIPT = (".ts", ".tsx", ".mts", ".cts")
 SCRIPT_SUFFIXES = (*_PLAIN_JS, *_TEMPLATES, *_COMPONENT_SUFFIXES, *_TYPESCRIPT)
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
 _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
+# An `actions/github-script` module: the one export is a function of what the action hands it.
+_GITHUB_SCRIPT = re.compile(
+    r"(?:\bexport\s+default|\bmodule\.exports\s*=)\s*(?:async\s+)?(?:function\b[\s\w$]*)?"
+    r"\(\s*\{(?P<given>[\s\w,]*)\}\s*(?::\s*(?:[\w$.]+|\{[^(){}]*\})\s*)?\)"
+)
+_HANDED = frozenset({"context", "core", "github", "glob", "io", "octokit"})
+# Another way out of such a script than a GitHub route: a module, a sender built in or of the runner, or a
+# `request` or `paginate` that is not of a route written out or of `github.rest`.
+_OTHER_WAY_OUT = re.compile(
+    r"\b(?:__original_require__|baseUrl|Bun|Deno|eval|EventSource|exec|fetch|Function|getBuiltinModule"
+    r"|getExecOutput|import|require|WebSocket|XMLHttpRequest)\b|\$\s*[`(.]|[{,]\s*(?:url|request|paginate)\s*[:,}]|\.\s*url\s*=|[\"']url[\"']"
+    r"|\.\s*(?:request|paginate)\b(?!\s*\(\s*(?:[\"'`](?:DELETE|GET|HEAD|PATCH|POST|PUT) /|(?:github|octokit)\.rest\.))"
+    r"|(?<![.\w$])(?:request|paginate)\s*\("
+)
 
 
 @dataclass(frozen=True)
@@ -827,7 +841,7 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
     """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
     template with a ``<script>`` element.
     """
-    if _auxiliary(survey, _served_dir(rel)) is not None or _TOOL_FILE.search(rel):
+    if _auxiliary(survey, _served_dir(rel)) is not None or _TOOL_FILE.search(rel) or _asks_only_github(survey, rel):
         return None
     why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
@@ -841,6 +855,23 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
             what = "<script> in a template outside the frontend root"
             return _Client(what, f"{rel}:{_line(text, pos)}", None, why, outside=True)
     return None
+
+
+def _asks_only_github(survey: Survey, rel: str) -> bool:
+    """Whether ``rel`` is a workflow's ``github-script`` module that can ask nothing but GitHub."""
+    if not rel.startswith(".github/") or not rel.endswith((*_PLAIN_JS, *_TYPESCRIPT)):
+        return False
+    try:
+        text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    if len(re.findall(r"\bexport\b|\bmodule\.exports\b|\bexports\.", text)) != 1:
+        return False
+    script = _GITHUB_SCRIPT.search(text)
+    given = set(re.findall(r"\w+", script["given"])) if script else set()
+    if not given & {"github", "octokit"} or not given <= _HANDED:
+        return False
+    return not _OTHER_WAY_OUT.search(text)
 
 
 def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
@@ -1430,7 +1461,8 @@ def unread_sites(survey: Survey, frontend: FrontendConfig) -> list[str]:
 
 def _unread_site(survey: Survey, rel: str) -> str | None:
     if rel.endswith((*_COMPONENT_SUFFIXES, *_TYPESCRIPT)):
-        if _auxiliary(survey, _served_dir(rel)) is not None or _TOOL_FILE.search(rel):
+        aside = _auxiliary(survey, _served_dir(rel)) is not None or _TOOL_FILE.search(rel)
+        if aside or _asks_only_github(survey, rel):
             return None
         try:
             text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
