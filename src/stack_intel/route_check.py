@@ -186,6 +186,11 @@ def run(args: argparse.Namespace, context: Context) -> int:
     return _run(args, context.repo_root, context.config, context.repo_root, args.config)
 
 
+def reads_repository(config: Config) -> bool:
+    """False where the check is off and answers so."""
+    return not (config.backend is None or config.frontend is None or not config.frontend.clients)
+
+
 def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
     """``--pushed``: ``HEAD``'s config and code. Raises ``ConfigError`` as a plain run does."""
     from stack_intel import pushed_copy
@@ -204,7 +209,7 @@ def run_pushed(args: argparse.Namespace, repo_root: Path) -> int:
 
 def _run(args: argparse.Namespace, repo_root: Path, config: Config, source: Path, config_arg: Path | None) -> int:
     """Check ``repo_root``; ``source`` is the repository that knows what its remotes hold, which a copy does not."""
-    if config.backend is None or config.frontend is None or not config.frontend.clients:
+    if not reads_repository(config):
         what = "[backend]" if config.backend is None else "[[frontend.clients]] entry"
         print(f"{PROG}: off: {config.display} has no {what}")
         return EXIT_OK
