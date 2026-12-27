@@ -27,7 +27,9 @@ A ``broken`` name (path, symbol, route, command or file claim) on a line the cha
 wrote does not fail either: it is listed and says so (``Impact.fails``). Such a line
 is a sentence about something removed, another system or a local file far more often
 than a mistake. A line is written when git's diff adds it, so a re-indented line or
-the side of a move that git shows as added counts. A link and an anchor fail on any line.
+the side of a move that git shows as added counts. A link and an anchor fail on any line,
+and so does a name in a JSON file an agent runs or reads its permissions from
+(``agent_json.reference_files``): it is configuration, no sentence.
 
 When no changed file is a doc, an agent file, a Python file, a script under
 ``frontend.root``, a command definition file or a path that was deleted or
@@ -124,7 +126,11 @@ class Impact:
     @property
     def fails(self) -> bool:
         """Whether ``--fail-on-broken`` exits 1 for it."""
-        return self.cls == "broken" and not (self.written and self.kind in NAME_KINDS)
+        if self.cls != "broken" or not self.written or self.kind not in NAME_KINDS:
+            return self.cls == "broken"
+        from stack_intel.agent_json import is_reference_file
+
+        return is_reference_file(self.doc)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -1246,19 +1252,25 @@ class _Classifier:
         """What only the base's docs and agent files can tell, asked for every mention of the run at once. A
         ``pending`` failure is listed where the change wrote its text: its line holds the text as written (a
         link written percent-encoded is not, so it is dropped) and no such file held it, wherever it sits now
-        (a paragraph moved or copied between docs keeps its old failures). A ``moved`` mention, ``changed``
+        (a paragraph moved or copied between docs keeps its old failures). A file an agent runs answers for
+        itself alone: a doc that held the text never ran it. A ``moved`` mention, ``changed``
         on a changed line, is left out where the change wrote it, and listed where its text moved there.
         """
+        from stack_intel.agent_json import is_reference_file
+
         written = [i for i in self.pending if i.text in (self._line_of(i.doc, i.line) or "")]
+        run = [i for i in written if is_reference_file(i.doc)]
+        new = [i for i in run if i.text not in (self._blob(self.old_paths.get(i.doc, i.doc)) or "")]
+        written = [i for i in written if not is_reference_file(i.doc)]
         texts = sorted({impact.text for impact in [*written, *self.moved]})
         if not texts:
-            return []
+            return new
         held = self._held_at_base(texts)
         if held is None:
             why = "git could not say what the docs held at the base"
             self.analysis.limitations.append(_note("analysis_unavailable", why))
-            return self.moved
-        return [*(i for i in written if i.text not in held), *(i for i in self.moved if i.text in held)]
+            return [*new, *self.moved]
+        return [*new, *(i for i in written if i.text not in held), *(i for i in self.moved if i.text in held)]
 
     def _held_at_base(self, texts: Sequence[str]) -> set[str] | None:
         """Which of ``texts`` a doc or agent file held at the base, None when git cannot say."""

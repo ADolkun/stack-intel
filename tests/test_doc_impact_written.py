@@ -299,3 +299,64 @@ def test_without_the_flag_no_line_speaks_of_failing(repo: Path, capsys: pytest.C
         assert "Lamp.glow" in out
         assert "not fail" not in out
         assert code == 0
+
+
+def _hook(command: str) -> str:
+    return json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}, indent=2) + "\n"
+
+
+def _server(script: str) -> str:
+    return json.dumps({"mcpServers": {"lamps": {"command": script}}}, indent=2) + "\n"
+
+
+# A file an agent runs, or reads its permissions from, and what it holds of a script or a target that is not there.
+CONFIGS = {
+    "a server": (".mcp.json", _server("${CLAUDE_PROJECT_DIR}/tools/missing.sh")),
+    "a Copilot server": (".github/mcp.json", _server("${workspaceFolder}/tools/missing.sh")),
+    "a VS Code server": (
+        ".vscode/mcp.json",
+        _server("${workspaceFolder}/tools/missing.sh").replace("mcpServers", "servers"),
+    ),
+    "a hook": (".claude/settings.json", _hook("$CLAUDE_PROJECT_DIR/tools/missing.sh")),
+    "a hooks folder": (".github/hooks/lamps.json", _hook("$CLAUDE_PROJECT_DIR/tools/missing.sh")),
+    "an allowed command": (".claude/settings.json", '{"permissions": {"allow": ["Bash(make shine)"]}}\n'),
+}
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize("config", CONFIGS)
+def test_a_name_in_a_config_an_agent_runs_fails_on_a_line_the_change_wrote(
+    repo: Path, capsys: pytest.CaptureFixture[str], config: str, scope: str
+) -> None:
+    file, text = CONFIGS[config]
+    _put(repo, file, text)
+    code, out = _impact(repo, capsys, "--fail-on-broken", *_scoped(repo, scope))
+    (line,) = out.splitlines()
+    assert line.startswith(f"{file}:"), out
+    assert ": broken: " in line
+    assert SPARED not in line
+    assert code == 1
+
+
+@pytest.mark.parametrize("config", ["a hook", "an allowed command"])
+def test_prose_that_held_the_text_does_not_excuse_a_config(
+    repo: Path, capsys: pytest.CaptureFixture[str], config: str
+) -> None:
+    """Both docs fail at the base already: the prose stays as it was, the config is new."""
+    file, text = CONFIGS[config]
+    _base(repo, "docs/lamps.md", "Run `make shine`, or `$CLAUDE_PROJECT_DIR/tools/missing.sh`.")
+    _put(repo, file, text)
+    code, out = _impact(repo, capsys, "--fail-on-broken")
+    assert [line.split(":")[0] for line in out.splitlines()] == [file], out
+    assert code == 1
+
+
+@pytest.mark.parametrize("config", CONFIGS)
+def test_a_config_line_that_failed_at_the_base_is_not_broken_when_rewritten(
+    repo: Path, capsys: pytest.CaptureFixture[str], config: str
+) -> None:
+    file, text = CONFIGS[config]
+    _put(repo, file, text)
+    _commit(repo)
+    _put(repo, file, text.replace("\n", "\n\n", 1).replace('"', ' "', 1))
+    assert _impact(repo, capsys, "--fail-on-broken") == (0, "")
