@@ -4866,7 +4866,13 @@ _UTIL_GONE = "git rm -q backend/svc/util.py"
             "",
             _UTIL_GONE,
         ),
-        ({".claude/skills/demo/SKILL.md": f"---\nname: demo\n---\n\n{_PAIR}"}, "", _UTIL_GONE),
+        (
+            {
+                ".claude/skills/demo/SKILL.md": "---\nname: demo\n---\n\n```\nbackend/svc/\n├── util.py\n└── models.py\n```\n"
+            },
+            "",
+            _UTIL_GONE,
+        ),
     ],
     ids=[
         "in-the-doc-folder",
