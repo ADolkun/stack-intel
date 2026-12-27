@@ -96,7 +96,8 @@ def call_read_from(config: Config, path: str) -> bool:
     frontend = config.frontend
     assert frontend is not None
     roots = [frontend.root, *(client.module for client in frontend.clients if client.module)]
-    return path.endswith((*TS_SUFFIXES, ".json")) and any(within(path, root) for root in map(posixpath.normpath, roots))
+    read = (*TS_SUFFIXES, ".json", ".jsonc")
+    return path.endswith(read) and any(within(path, root) for root in map(posixpath.normpath, roots))
 
 
 def added_text(repo_root: Path, base: str, added: Sequence[str], backend: BackendConfig) -> str:

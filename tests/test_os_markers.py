@@ -12,7 +12,9 @@ TESTS = Path(__file__).resolve().parent
 MARKER = "os_dependent"
 
 # Every use of anything imported from these. The last ones are helpers beside the tests that start and watch processes.
-_MODULES = frozenset({"signal", "fcntl", "multiprocessing", "stack_intel.process_group", "processes", "oracle_group"})
+_MODULES = frozenset(
+    {"signal", "fcntl", "multiprocessing", "stack_intel.process_group", "processes", "oracle_group", "linked_packages"}
+)
 # The helpers beside the tests that reach into the system without that making their callers depend on it.
 _EXEMPT = {
     "command_layouts": "links only in the layouts that ask for one, and the tests that pick those link themselves",
