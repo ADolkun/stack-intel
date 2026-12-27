@@ -30,7 +30,15 @@ from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_direct
 from stack_intel.agent_names import NO_NAMES, AgentNames
 from stack_intel.bun_declared import BUN_VERSION_FILES, BunDeclaration, era_of
 from stack_intel.cargo_manifest import CargoProject, CargoReader
-from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, directories_of, in_dot_dir, is_under
+from stack_intel.code_paths import (
+    PY_SUFFIXES,
+    TS_SUFFIXES,
+    directories_of,
+    holds_word,
+    in_dot_dir,
+    is_claim_file,
+    is_under,
+)
 from stack_intel.code_words import (
     BUILTIN_WORDS,
     EMPTY,
@@ -47,9 +55,7 @@ from stack_intel.doc_claims import (
     STRONG_FORMS,
     calls_at_import,
     history_doc,
-    holds_word,
     implicit_member,
-    is_claim_file,
     last_identifier,
     opens_names,
     qualifier_open,
@@ -2439,6 +2445,17 @@ class RouteResolver:
         One that still fails with them keeps its verdict.
         """
         draft = self._of_any_app(doc, mention, line, context, bare=bare, external_host=external_host)
+        if mention.also:
+            each = [(mention.method, draft)]
+            for method in mention.also:
+                shared = replace(mention, method=method, also=())
+                found = self._of_any_app(doc, shared, line, context, bare=bare, external_host=external_host)
+                each.append((method, found))
+            served = [(method, found) for method, found in each if found.status not in BROKEN_STATUSES]
+            if served and any(found.status == "method_differs" for _, found in each):
+                names = " and ".join(str(method) for method, _ in served)
+                detail = f"of its shorthand only {names} {'is' if len(served) == 1 else 'are'} served"
+                return served[0][1].set("not_checked", detail, checked=False)
         ctx = self.ctx
         if mention.gone and draft.status in BROKEN_STATUSES:
             return draft.set("not_checked", "the sentence says the route is gone", checked=False)

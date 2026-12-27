@@ -40,7 +40,7 @@ from stack_intel.backend_model import PyModule
 from stack_intel.code_paths import FileStamp, SourceFile
 from stack_intel.code_words import OVERSIZED, CodeWords, oversized, plain_words
 from stack_intel.file_reads import read_regular_file
-from stack_intel.module_changes import ChangesElsewhere, ImportCycles, WordIndex, import_edges
+from stack_intel.module_changes import ChangesElsewhere, ImportCycles, ModuleUses, WordIndex, import_edges
 from stack_intel.problems import Problem, diagnostic
 from stack_intel.py_sources import ModuleScope, module_text, resolve_relative
 
@@ -64,6 +64,10 @@ class _File:
     @property
     def rel(self) -> str:
         return self.source.rel
+
+    @property
+    def spelled(self) -> frozenset[str] | None:
+        return self.words.words if self.words is not None else None
 
 
 @dataclass(frozen=True)
@@ -340,6 +344,10 @@ class RepoModules:
     def file_scope(self, file: _File) -> ModuleScope | None:
         module = self._read(file)
         return self._scope(file, module) if module is not None else None
+
+    def file_uses(self, file: _File) -> ModuleUses | None:
+        scope = self.file_scope(file)
+        return scope.uses() if scope is not None else None
 
     def word_spellers(self, word: str) -> list[_File]:
         return self._module_words.get(word)
