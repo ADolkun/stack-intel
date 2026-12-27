@@ -686,7 +686,24 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, *, adding: bool) -> li
 def _script_changes(setup: Setup, at: Launcher) -> list[Change]:
     released = template_snapshots.released(template_snapshots.MCP_SCRIPT)
     script = wiring_git.own_file(setup, MCP_SCRIPT_REL, mcp_script_text(at), released, executable=True)
+    _projectless_note(setup, script.text)
     return [script, *_unignored_script(setup)]
+
+
+def _projectless_note(setup: Setup, script: str) -> None:
+    """Only a script someone edited can lack the project: ``init`` keeps its text, and below the repository's
+    top the server needs it.
+    """
+    below = wiring_git.git_output(setup.root, "rev-parse", "--show-prefix")
+    if below is None or any("--repo-root" in line for line in script.splitlines() if not line.lstrip().startswith("#")):
+        return
+    setup.notes.append(
+        Item(
+            f"{MCP_SCRIPT_REL} does not tell the server its project, so the server finds no config for {below}. "
+            "Give the line that starts the server the --repo-root of this one:",
+            block=(f'exec "$@" {launcher.SCRIPT_SERVER}',),
+        )
+    )
 
 
 def _unignored_script(setup: Setup) -> list[Change]:

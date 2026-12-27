@@ -1234,7 +1234,7 @@ def lines(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
 
 
 # The server's line runs here as ``sh -c``, so the script's folder reads as sh's own.
-SERVER = "mcp --repo-root /bin/.."
+SERVER = "mcp --repo-root /"
 
 
 def sh(line: str, tmp_path: Path, bin_dir: Path | None, **env: str) -> subprocess.CompletedProcess[str]:
@@ -2080,11 +2080,12 @@ def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(
     assert rules.read_bytes() == b"# f\xfcr\n" if held == "not-text" else not rules.exists()
 
 
-@pytest.mark.os_dependent
-def test_the_script_serves_the_project_it_sits_in(release: Release, tmp_path: Path) -> None:
-    top = repo_with(tmp_path, {"apps/shop/README.md": "# Shop\n"})
-    project = top / "apps" / "shop"
-    assert init(project) == 0
+# The line that starts the server in the script ``init`` writes.
+SERVER_LINE = 'exec "$@" mcp --repo-root "$(cd -- "$(dirname -- "$0")/.." && pwd)"'
+
+
+def served(tmp_path: Path, command: list[str], cwd: Path) -> Path:
+    """The project the script names to the server, started by ``command`` with a ``uvx`` that prints its arguments."""
     uvx = tmp_path / "bin" / "uvx"
     write(uvx, "#!/bin/sh\nfor arg; do printf '%s\\n' \"$arg\"; done\n")
     uvx.chmod(0o755)
@@ -2094,7 +2095,63 @@ def test_the_script_serves_the_project_it_sits_in(release: Release, tmp_path: Pa
         "STACK_INTEL_CACHE_DIR": str(tmp_path / "cache"),
         "UV_OFFLINE": "1",
     }
-    script = project / wiring_json.MCP_SCRIPT_REL
-    ran = subprocess.run(["sh", str(script)], cwd=top, env=env, capture_output=True, text=True, check=True)
+    ran = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, check=True)
     args = ran.stdout.splitlines()
-    assert Path(args[args.index("--repo-root") + 1]).resolve() == project.resolve()
+    return cwd / args[args.index("--repo-root") + 1]
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize("called", ["entry", "relative"])
+@pytest.mark.parametrize("linked", [False, True], ids=["folder", "linked-folder"])
+def test_the_script_serves_the_project_it_sits_in(release: Release, tmp_path: Path, linked: bool, called: str) -> None:
+    top = repo_with(tmp_path, {"apps/shop/README.md": "# Shop\n"})
+    project = top / "apps" / "shop"
+    assert init(project) == 0
+    if linked:
+        shared = top / "shared" / "shop-intel"
+        shared.parent.mkdir()
+        (project / ".stack-intel").rename(shared)
+        (project / ".stack-intel").symlink_to(shared)
+    if called == "entry":
+        entry = json.loads(read(project, ".mcp.json"))["mcpServers"]["stack-intel"]
+        found = served(tmp_path, [entry["command"], *entry["args"]], top)
+    else:
+        found = served(tmp_path, ["sh", wiring_json.MCP_SCRIPT_REL], project)
+    assert found.resolve() == project.resolve()
+
+
+@pytest.mark.os_dependent
+@pytest.mark.parametrize(
+    ("below", "server", "added", "named"),
+    [
+        ("apps/shop", 'exec "$@" mcp', "# ours\n", True),
+        ("apps/shop", 'exec "$@" mcp', "# add --repo-root here?\n", True),
+        ("apps/shop", 'exec "$@" mcp --repo-root "$(dirname -- "$0")/.."', "# ours\n", False),
+        ("apps/shop", 'exec "$@" mcp', "", False),
+        (".", 'exec "$@" mcp', "# ours\n", False),
+    ],
+    ids=["no-project", "only-a-comment-names-it", "own-project", "unedited", "at-the-top"],
+)
+def test_an_edited_script_that_names_no_project_is_told_the_line(
+    release: Release,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    below: str,
+    server: str,
+    added: str,
+    named: bool,
+) -> None:
+    released = (template_snapshots.DIRECTORY / "0.3.0rc12" / template_snapshots.MCP_SCRIPT).read_text(encoding="utf-8")
+    written = released.replace('exec "$@" mcp', server) + added
+    top = repo_with(tmp_path, {"apps/shop/README.md": "# Shop\n"})
+    root = top / below
+    script = root / wiring_json.MCP_SCRIPT_REL
+    write(script, written)
+    assert init(root) == 0
+    assert (SERVER_LINE in capsys.readouterr().out) is named
+    assert (read(root, wiring_json.MCP_SCRIPT_REL) == written) is (written != released)
+    if named:
+        write(script, written.replace(server, SERVER_LINE))
+        assert init(root) == 0
+        assert SERVER_LINE not in capsys.readouterr().out
+        assert served(tmp_path, ["sh", str(script)], top).resolve() == root.resolve()

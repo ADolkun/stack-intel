@@ -62,6 +62,9 @@ _PROG = "stack-intel init"
 # The record of the release that last ran ``init``. A file of its own, not a table of the config: a
 # repository that pins an older release would otherwise give that release's parser a key it refuses.
 RECORD_REL = ".stack-intel/init.toml"
+# The server's arguments in ``mcp.sh``. The script's folder is under the project's, which may be below the
+# repository's top; ``cd`` drops ``..`` by name, so a linked folder still leads to the project.
+SCRIPT_SERVER = 'mcp --repo-root "$(cd -- "$(dirname -- "$0")/.." && pwd)"'
 # The first line of every file ``init`` wholly generates: every launcher in such a file is ``init``'s, on
 # whatever line someone's editor or formatter left it.
 HEADER = "# Written by stack-intel init"
@@ -385,8 +388,7 @@ class Launcher:
 
     def mcp_script(self) -> str:
         """``mcp``'s program, a command to a line, for the script the entry starts."""
-        # The script's folder is under the project's, which may be below the repository's top.
-        return "\n".join(self._mcp_commands('mcp --repo-root "$(dirname -- "$0")/.."'))
+        return "\n".join(self._mcp_commands(SCRIPT_SERVER))
 
     def _mcp_commands(self, args: str) -> tuple[str, ...]:
         return (
