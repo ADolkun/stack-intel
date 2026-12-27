@@ -13,6 +13,12 @@ from stack_intel.doc_records import RECORD, Records
         pytest.param("docs/plans/a.md", [], RECORD, id="plans"),
         pytest.param("docs/Archive/old/a.md", [], RECORD, id="archive"),
         pytest.param("docs/notes/2026-03-17-cache.md", [], RECORD, id="dated"),
+        pytest.param("docs/design/completed/003-errors.md", [], RECORD, id="completed"),
+        pytest.param("docs/Daily-Logs/day-004.md", [], RECORD, id="daily-logs"),
+        pytest.param("docs/logs/levels.md", [], None, id="logs-may-be-current"),
+        pytest.param(
+            "orders/completed/README.md", ["orders/completed/handler.py"], None, id="a-completed-folder-of-code"
+        ),
         pytest.param("docs/plans/a.md", ["docs/plans/diagram.svg", "src/run.py"], RECORD, id="code-elsewhere"),
         pytest.param("docs/reference.md", [], None, id="current"),
         pytest.param("docs/vendor/a.md", [], None, id="a-copy-is-not-told-apart"),

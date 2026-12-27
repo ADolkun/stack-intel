@@ -39,6 +39,7 @@ from stack_intel.code_paths import (
     GIT_CREATIONFLAGS,
     GIT_ERRORS,
     GIT_TIMEOUT_S,
+    HookRepositoryUnknown,
     git_environment,
     hook_git_variables,
     keep_descriptors_from_children,
@@ -318,13 +319,15 @@ def _no_default_config(repo_root: Path, config_path: Path | None) -> bool:
 
 
 def _run(args: argparse.Namespace) -> int:
-    with hook_git_variables((getattr(args, "repo_root", None) or Path()).expanduser()):
-        return _dispatch(args)
+    with hook_git_variables((getattr(args, "repo_root", None) or Path()).expanduser()) as unknown:
+        return _dispatch(args, unknown)
 
 
-def _dispatch(args: argparse.Namespace) -> int:
+def _dispatch(args: argparse.Namespace, unknown: HookRepositoryUnknown | None) -> int:
     handler = None if args.command == "config-check" else importlib.import_module(f"stack_intel.{args.handler}")
     if handler is not None and not getattr(handler, "NEEDS_CONFIG", True):
+        if unknown is not None and args.command == "init":
+            return _refused(args.command, unknown)
         return handler.run(args, None)
     try:
         repo_root = resolve_repo_root(args.repo_root)
@@ -335,12 +338,14 @@ def _dispatch(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 0
-        if handler is not None and args.command in ("doc-check", "route-check") and args.pushed:
+        # ``--pushed`` reads the repository first: without one it goes on to be refused below.
+        if handler is not None and unknown is None and args.command in ("doc-check", "route-check") and args.pushed:
             # The config to read is the pushed commit's: the work tree's may be half edited.
             return handler.run_pushed(args, repo_root)
         config = load_config(repo_root, args.config)
     except UsageError as exc:
-        print(printable(f"stack-intel: {exc}"), file=sys.stderr)
+        # Without the hook's variables there may be no repository to resolve a root from.
+        print(printable(f"stack-intel: {unknown or exc}"), file=sys.stderr)
         return 2
     except ConfigError as exc:
         print(printable(f"stack-intel: {exc}"), file=sys.stderr)
@@ -348,7 +353,16 @@ def _dispatch(args: argparse.Namespace) -> int:
     context = Context(repo_root, config)
     if handler is None:
         return _config_check(context)
+    # Refused only here: what answered above reads no repository. An agent starts ``mcp``, not a git hook.
+    reads = getattr(handler, "reads_repository", None)
+    if unknown is not None and args.command != "mcp" and (reads is None or reads(config)):
+        return _refused(args.command, unknown)
     return handler.run(args, context)
+
+
+def _refused(command: str, unknown: HookRepositoryUnknown) -> int:
+    print(f"stack-intel: {command}: {unknown}", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
