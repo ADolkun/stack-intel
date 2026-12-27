@@ -352,9 +352,11 @@ def test_json_output_carries_findings_counts_and_the_analysis(repo: Path) -> Non
             "message": "orphaned doc: not reachable from docs/README.md",
             "fix": "link docs/orphan.md from docs/README.md or from a page reachable from it",
             "evidence": True,
+            "fails": True,
         }
     ]
     assert (body["finding_count"], body["doc_count"]) == (1, 4)
+    assert (body["base"], body["older_count"]) == (None, None)
     assert body["reference_counts"]["route"] == {"ok": 1}
     assert body["reference_counts"]["link"] == {"ok": 3}
     assert (body["complete"], body["diagnostics"], body["analysis_limitations"]) == (True, [], [])

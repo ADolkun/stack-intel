@@ -933,6 +933,14 @@ def _plugin_sources(text: str) -> frozenset[str]:
 
 
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
+_WORD_BOOKMARK = re.compile(r"_(?:Toc|Ref)\d+")
+
+
+def _no_anchor(draft: Draft, fragment: str, detail: str) -> Draft:
+    # A converter keeps Word's generated bookmarks, which were never headings of the text.
+    if _WORD_BOOKMARK.fullmatch(fragment):
+        return draft.set("not_checked", "a Word bookmark kept by a converter", checked=False)
+    return draft.set("anchor_missing", detail)
 
 
 def _is_plain_view(href_path: str) -> bool:
@@ -1077,7 +1085,7 @@ class LinkResolver:
             return draft.set(
                 "not_checked", f"{hit.path} renders components, whose ids the check does not read", checked=False
             )
-        return draft.set("anchor_missing", f"no heading or id in {hit.path}")
+        return _no_anchor(draft, fragment, f"no heading or id in {hit.path}")
 
     def anchor(self, draft: Draft, target: str, fragment: str, *, plain: bool = False) -> Draft:
         if not fragment:
@@ -1091,7 +1099,7 @@ class LinkResolver:
                 return draft.set("anchor_missing", f"{target} has no line {first if first < 1 else last}")
             return draft
         if not match_anchor(fragment, facts.anchors):
-            return draft.set("anchor_missing", f"no heading or id in {target}")
+            return _no_anchor(draft, fragment, f"no heading or id in {target}")
         return draft
 
     def markdown_target(self, doc: str, link: Link) -> str | None:
@@ -1559,10 +1567,14 @@ class PathResolver:
         history = self.history()
         if history is None or self.never_here(draft) is None:
             return False
+        return not self.deleted_by_tail(draft, history)
+
+    def deleted_by_tail(self, draft: Draft, history: PathHistory, *also: str) -> bool:
+        """Whether history deleted a path that ends with the one written, one it was looked for at, or ``also``."""
         folded = history.folded()
-        return not any(
+        return any(
             folded.ended(variant.lower())
-            for path in (*self._written(draft, draft.text), *draft.tried)
+            for path in (*also, *self._written(draft, draft.text), *draft.tried)
             for variant in path_variants(path, self.ctx.extensions)
         )
 

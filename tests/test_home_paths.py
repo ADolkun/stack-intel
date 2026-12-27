@@ -66,7 +66,7 @@ def test_a_mapped_path_that_is_missing_fails_with_its_fix_under_the_alias(
         ("~/code/sample/scripts/gone.py", "missing")
     ]
     fix = fix_of(tmp_path / "again", monkeypatch, markdown, {"tools/y.py": ""})
-    assert fix == "remove the mention, or restore ~/code/sample/scripts/gone.py"
+    assert fix == "remove the mention, or add ~/code/sample/scripts/gone.py"
 
 
 def test_a_key_mapped_to_a_directory_reads_under_that_directory(
@@ -86,7 +86,7 @@ def test_a_mapped_fix_names_the_alias_where_the_directory_is_written(
     config = doc_config({"home_paths": {"~/.config/sample/rules": "rules"}})
     root = checkout(tmp_path, monkeypatch, {"rules/a.md": "", "docs/a.md": "`~/.config/sample/rules/gone.md`\n"})
     (finding,) = (f for f in report_of(root, config).findings() if f.kind == "path")
-    assert finding.fix == "remove the mention, or restore ~/.config/sample/rules/gone.md"
+    assert finding.fix == "remove the mention, or add ~/.config/sample/rules/gone.md"
 
 
 def test_control_a_tail_match_does_not_make_a_mapped_path_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
