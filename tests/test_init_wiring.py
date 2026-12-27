@@ -1910,23 +1910,55 @@ def test_a_kept_agents_table_is_told_of_a_skill_folder(
 CODE_SEARCH = "# Agent instructions\n\n## Code search\n\n- Anything: `rg`.\n"
 
 
-@pytest.mark.parametrize("title", ["Code search", "Code Search & Navigation", "Code navigation"])
-def test_a_section_on_searching_the_code_gets_no_block_until_its_markers_are_there(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], title: str
-) -> None:
-    text = CODE_SEARCH.replace("Code search", title)
-    repo = repo_with(tmp_path, {"AGENTS.md": text})
-    out = set_up_twice(repo, capsys, "--yes")
-    assert read(repo, "AGENTS.md") == text
-    assert f'AGENTS.md:3 has its own section on searching the code ("{title}")' in flat(out)
+def printed_markers(out: str) -> str:
+    """The marker lines of the routing block as the note prints them, to paste."""
+    return "".join(f"{line.strip()}\n" for line in out.splitlines() if line.strip().startswith("<!-- stack-intel:"))
 
-    write(repo / "AGENTS.md", f"{text}\n{BLOCK}")
+
+@pytest.mark.parametrize(
+    ("files", "held"),
+    [
+        ({"AGENTS.md": CODE_SEARCH}, "AGENTS.md"),
+        ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code Search & Navigation")}, "AGENTS.md"),
+        ({"AGENTS.md": CODE_SEARCH.replace("Code search", "Code navigation")}, "AGENTS.md"),
+        ({"CLAUDE.md": CODE_SEARCH}, "CLAUDE.md"),
+        ({"CLAUDE.md": "@docs/search.md\n", "docs/search.md": CODE_SEARCH}, "docs/search.md"),
+        ({"CLAUDE.md": "# C\n", ".claude/rules/tools.md": "# Code search\n\n- `rg`.\n"}, ".claude/rules/tools.md"),
+        ({"AGENTS.md": CODE_SEARCH, "pkg/AGENTS.md": BLOCK}, "AGENTS.md"),
+    ],
+    ids=["agents", "and-navigation", "navigation", "claude", "imported-file", "rule", "nested-block"],
+)
+def test_a_section_on_searching_the_code_gets_no_block_until_its_markers_are_there(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], held: str
+) -> None:
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert f"{held}:" in out
+    assert "on searching the code" in flat(out)
+    assert read(repo, held) == files[held]
+    assert all("## Which tool answers what" not in read(repo, rel) for rel in files if rel != "pkg/AGENTS.md")
+
+    write(repo / held, f"{files[held]}\n{printed_markers(out)}")
+    assert init(repo) == 0
+    assert "## Which tool answers what" in read(repo, held)
+    assert "on searching the code" not in capsys.readouterr().out
+
+
+def test_a_block_in_one_file_is_not_added_beside_a_section_in_another(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": f"# A\n\n{BLOCK}", "CLAUDE.md": CODE_SEARCH})
     assert init(repo) == 0
     assert "## Which tool answers what" in read(repo, "AGENTS.md")
-    assert "has its own section" not in capsys.readouterr().out
+    assert read(repo, "CLAUDE.md") == CODE_SEARCH
+    assert 'CLAUDE.md:3 ("Code search") has its own section' in flat(capsys.readouterr().out)
 
 
-def test_a_heading_that_only_names_code_search_in_passing_gets_the_block(release: Release, tmp_path: Path) -> None:
-    repo = repo_with(tmp_path, {"AGENTS.md": CODE_SEARCH.replace("Code search", "Code search service")})
+@pytest.mark.parametrize("heading", ["## Code search service", "# Code search"], ids=["passing", "title"])
+def test_a_heading_that_is_no_section_on_searching_the_code_gets_the_block(
+    release: Release, tmp_path: Path, heading: str
+) -> None:
+    repo = repo_with(tmp_path, {"AGENTS.md": f"{heading}\n\nRanks results.\n"})
     assert init(repo) == 0
     assert "## Which tool answers what" in read(repo, "AGENTS.md")

@@ -198,7 +198,7 @@ def _hand_written_routing(setup: Setup) -> bool:
         if (line := doc_sync.own_routing(rel, text)) is not None:
             own.setdefault(os.path.realpath(setup.root / rel), (rel, line))
     if not own:
-        return not _region_files(setup) and _code_search_noted(setup, claude)
+        return False
     where = " and ".join(f"{rel}:{line}" for rel, line in own.values())
     says = "say" if len(own) > 1 else "says"
     begin, end = _MARKERS
@@ -215,38 +215,47 @@ def _hand_written_routing(setup: Setup) -> bool:
     each = " in one of them" if len(own) > 1 else ""
     setup.notes.append(
         Item(
-            f"{where} already {says} which tool answers what, so init adds no second section.{also}",
-            after=(
-                f"To have stack-intel keep this section instead, replace all of it{each}, heading included, with "
-                f"`{begin}` and `{end}` on lines of their own, {'remove the others, ' if each else ''}then run "
-                "init again."
-            ),
+            f"{where} already {says} which tool answers what, so init adds no second section.{also} To have "
+            f"stack-intel keep this section instead, replace all of it{each}, heading included, with these two "
+            f"lines{', remove the others' if each else ''}, then run init again:",
+            block=_MARKERS,
         )
     )
     return True
 
 
-def _code_search_noted(setup: Setup, claude: Sequence[str]) -> bool:
-    """Whether an instruction file already has a section on searching the code, noted with how to add the block."""
-    for rel in (AGENTS_REL, *_claude_loads(setup, claude)):
-        if not _seen(setup, rel) or (text := setup.text(rel)) is None:
+def _without_code_search(setup: Setup, targets: list[str]) -> list[str]:
+    """``targets`` without each file that would answer beside a section on searching the code: its own, or,
+    while no file the session loads holds the block, one of another such file.
+    """
+    claude = [rel for rel in CLAUDE_FILES if _seen(setup, rel)]
+    loaded = [rel for rel in dict.fromkeys((AGENTS_REL, *_claude_loads(setup, claude))) if _seen(setup, rel)]
+    own: dict[str, tuple[str, int, str]] = {}
+    for rel in loaded:
+        if (text := setup.text(rel)) is None:
             continue
-        if (found := doc_sync.code_search_section(rel, text)) is None:
-            continue
-        line, title = found
-        begin, end = _MARKERS
+        _check_regions(rel, text)
+        if (found := doc_sync.code_search_section(rel, text)) is not None:
+            own.setdefault(os.path.realpath(setup.root / rel), (rel, *found))
+    anywhere = bool(own) and not any(rel in _region_files(setup) for rel in loaded)
+    kept = [
+        rel
+        for rel in targets
+        if ((text := setup.text(rel)) is not None and _has_region(rel, text))
+        or not (anywhere or os.path.realpath(setup.root / rel) in own)
+    ]
+    if kept != targets:
+        where = " and ".join(f'{rel}:{line} ("{title}")' for rel, line, title in own.values())
+        says = "have their own sections" if len(own) > 1 else "has its own section"
         setup.notes.append(
             Item(
-                f'{rel}:{line} has its own section on searching the code ("{title}"), so init adds no routing '
-                "block beside it.",
-                after=(
-                    f"For stack-intel's as well, put `{begin}` and `{end}` on lines of their own where it "
-                    "should stand, then run init again."
-                ),
+                f"{where} {says} on searching the code, so init adds no routing block beside "
+                f"{'them' if len(own) > 1 else 'it'}. For stack-intel's as well, put these two lines where it "
+                "should stand, then run init again:",
+                block=_MARKERS,
             )
         )
-        return True
-    return False
+    return kept
 
 
 def _other_servers(setup: Setup) -> list[str]:
@@ -269,6 +278,8 @@ def _agents_marked(setup: Setup) -> list[Change]:
             _check_regions(rel, text)
     if _hand_written_routing(setup):
         targets = [rel for rel in targets if (text := setup.text(rel)) is not None and _has_region(rel, text)]
+    else:
+        targets = _without_code_search(setup, targets)
     for rel in targets:
         text = setup.text(rel)
         if text is not None and _has_region(rel, text):

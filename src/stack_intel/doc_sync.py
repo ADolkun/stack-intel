@@ -48,6 +48,7 @@ import codecs
 import contextlib
 import json
 import os
+import posixpath
 import re
 import stat
 import sys
@@ -576,10 +577,12 @@ def own_routing(rel: str, text: str) -> int | None:
 
 def code_search_section(rel: str, text: str) -> tuple[int, str] | None:
     """The line and title of a section of ``rel`` on how to search the code, outside the routing block."""
-    return _own_heading(rel, text, lambda heading: _CODE_SEARCH.fullmatch(heading) is not None)
+    # A first-level heading of an instruction file names the project, which may be a code search.
+    least = 2 if posixpath.basename(rel) in ("AGENTS.md", "CLAUDE.md") else 1
+    return _own_heading(rel, text, lambda heading: _CODE_SEARCH.fullmatch(heading) is not None, least)
 
 
-def _own_heading(rel: str, text: str, wanted: Callable[[str], bool]) -> tuple[int, str] | None:
+def _own_heading(rel: str, text: str, wanted: Callable[[str], bool], least: int = 1) -> tuple[int, str] | None:
     facts, _ = markdown_facts.doc_facts_from_text(rel, text.removeprefix("\ufeff"))
     if facts is None:
         return None
@@ -588,7 +591,7 @@ def _own_heading(rel: str, text: str, wanted: Callable[[str], bool]) -> tuple[in
         (
             (h.line, h.text)
             for h in facts.headings
-            if wanted(_plain_title(h.text)) and not any(a < h.line < b for a, b in blocks)
+            if h.level >= least and wanted(_plain_title(h.text)) and not any(a < h.line < b for a, b in blocks)
         ),
         None,
     )
@@ -598,6 +601,15 @@ def _plain_title(heading: str) -> str:
     return " ".join(heading.split()).rstrip("?:. ").casefold()
 
 
+def _searches_by_hand(path: Path) -> bool:
+    """Whether the instruction file has its own section on searching the code, beside which ``init`` adds no block."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        return False
+    return code_search_section(path.name, text) is not None
+
+
 def _routes_by_hand(root: Path, config: Config) -> bool:
     """Whether an instruction file has its own routing section, beside which no block belongs."""
     for rel in agent_files.instruction_scope(root, list_repo_files(root), config.agents or AgentsConfig()):
@@ -605,7 +617,7 @@ def _routes_by_hand(root: Path, config: Config) -> bool:
             text = (root / rel).read_text(encoding="utf-8")
         except OSError, UnicodeDecodeError:
             continue
-        if own_routing(rel, text) is not None or code_search_section(rel, text) is not None:
+        if own_routing(rel, text) is not None:
             return True
     return False
 
@@ -665,7 +677,7 @@ def sync(
             print(f"{PROG}: {warning}", file=err)
         if plans and not docs and not check and not planned.has_agents_region and not refused:
             root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)
-            if root_doc is not None and not _routes_by_hand(root, config):
+            if root_doc is not None and not _routes_by_hand(root, config) and not _searches_by_hand(root / root_doc):
                 begin, end = (f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for verb in ("begin", "end"))
                 print(
                     f"{PROG}: {root_doc} has no agents region; add `{begin}` and `{end}` on lines of their own "
