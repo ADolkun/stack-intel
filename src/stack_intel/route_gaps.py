@@ -1,8 +1,8 @@
-"""Whether what a string writes before a route's end contradicts that route.
+"""Whether a string that ends like one route is another route's.
 
-``/users/${id}/status`` spells the end of ``/api/setup/status``, but writes ``users`` where that route has
-``api``. A gap is one segment of a path. What a string starts with may hold any number of them: a base URL, a
-wrapper's prefix or a host.
+``/admin/users/${id}/status`` ends like ``/setup/status`` and spells ``/admin/users/{id}/status``, so it is that
+route's. A string no route spells in full stays with every route it ends like: what it starts with may be a base URL,
+a proxy's prefix or a name the file binds some other way, and a route is not listed as uncalled on a guess.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ _NAME_RE = re.compile(r"\$?\{\s*([A-Za-z_$][\w$.]*)\s*\}")
 _ORIGIN_RE = re.compile(r"\A(?:[a-z][\w+.-]*:)?//[^/]*", re.IGNORECASE)
 # No path segment holds these, so a URL starts in or after the text that does.
 _NOT_A_SEGMENT_RE = re.compile(r"[\s?=&#'\"`(]")
+_REST_RE = re.compile(r"""(?:\$\{(?:[^{}]|\{[^{}]*\})*\}|\{[^{}\n]*\}|[^\s'"`?#{}$),;\]<>|&*\\])*""")
 _MAX_CONSTANTS = 5
 _SCRIPT_CONSTANT_RE = re.compile(
     r"^[ \t]*(?:export[ \t]+)?const[ \t]+([A-Za-z_$][\w$]*)(?:[ \t]*:[ \t]*string)?[ \t]*=[ \t]*(.*)$", re.MULTILINE
@@ -82,30 +83,53 @@ def head_before(text: str, slash: int) -> str | None:
     return None
 
 
-def can_start(head: str, route: Sequence[str], constants: Constants) -> bool:
-    """Whether ``head`` can be what comes before the segments that follow ``route``."""
+def written(text: str, slash: int, head: str, constants: Constants) -> tuple[str, ...]:
+    """The segments of the string that holds ``head`` before the "/" at ``slash``, a gap standing for each hole."""
     for _ in range(_MAX_CONSTANTS):
         leading = _NAME_RE.match(head)
         value = constants(leading.group(1)) if leading else None
         if leading is None or value is None:
             break
         head = value + head[leading.end() :]
-    written = _HOLE_RE.sub(_GAP, _ORIGIN_RE.sub("", head)).split("/")
+    rest = _REST_RE.match(text, slash)
+    whole = head + (rest.group(0).rstrip("/.") if rest else "")
+    return tuple(_HOLE_RE.sub(_GAP, _ORIGIN_RE.sub("", whole)).split("/"))
+
+
+def takes(route: Sequence[str], string: Sequence[str]) -> bool:
+    """Whether ``string`` writes nothing that ``route`` lacks."""
     left = list(route)
-    for at in range(len(written) - 1, -1, -1):
-        segment = written[at]
-        if _NOT_A_SEGMENT_RE.search(segment) or (at == 0 and (not segment or _GAP in segment)):
+    for at in range(len(string) - 1, -1, -1):
+        segment = string[at]
+        if _NOT_A_SEGMENT_RE.search(segment) or not segment or (at == 0 and _GAP in segment):
             return True
-        if not left:
-            return _GAP in segment
-        if ":path}" in left[-1]:
+        if left and ":path}" in left[-1]:
             return True
-        if not _fits(segment, left.pop()):
+        if not (_fits(segment, left.pop()) if left else _GAP in segment):
             return False
     return True
 
 
-def _fits(written: str, segment: str) -> bool:
+def spells(route: Sequence[str], string: Sequence[str]) -> bool:
+    """Whether ``string`` is ``route`` in full, a hole for each parameter; its start may be left to a base URL."""
+    left = list(route)
+    for at in range(len(string) - 1, -1, -1):
+        segment = string[at]
+        if at == 0 and (not segment or _GAP in segment):
+            return True
+        if not left:
+            if _GAP not in segment:
+                return False
+            continue
+        part = left.pop()
+        if ":path}" in part:
+            return False
+        if not (_fits(segment, part) if _GAP in segment and PARAM_RE.search(part) else segment == part):
+            return False
+    return True
+
+
+def _fits(written_as: str, segment: str) -> bool:
     if PARAM_RE.search(segment):
         return True
-    return re.fullmatch(".*".join(re.escape(part) for part in written.split(_GAP)), segment) is not None
+    return re.fullmatch(".*".join(re.escape(part) for part in written_as.split(_GAP)), segment) is not None

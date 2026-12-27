@@ -414,42 +414,62 @@ def test_outside_the_roots_holes_and_prefixes_count_too(tmp_path: Path, text: st
 
 
 @pytest.mark.parametrize(
-    ("text", "path"),
+    ("text", "path", "spelled"),
     [
-        ("fetch(`/onboarding/admin/users/${id}/status`)", "/api/onboarding/status"),
-        ("fetch(`/onboarding/admin/users/${id}/status`)", "/device/v1/status"),
-        ("fetch(`/users/${id}/status`)", "/api/setup/status"),
-        ('const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)', "/api/admin/reports/export"),
-        ('const USAGE = "/analytics";\nconst CSV = USAGE + "/csv";\nfetch(`${CSV}/export`)', "/api/analytics/export"),
-        ("fetch(`${API}/knowledge/${id}/export`)", "/api/v1/models/export"),
+        (
+            "fetch(`/onboarding/admin/users/${id}/status`)",
+            "/api/onboarding/status",
+            "/api/onboarding/admin/users/{id}/status",
+        ),
+        ("fetch(`/users/${id}/status`)", "/api/setup/status", "/api/users/{id}/status"),
+        ("fetch(`/users/${id}/status`)", "/status", "/users/{id}/status"),
+        (
+            'const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)',
+            "/api/admin/reports/export",
+            "/api/analytics/export",
+        ),
+        (
+            'const USAGE = "/analytics";\nconst CSV = USAGE + "/csv";\nfetch(`${CSV}/export`)',
+            "/api/analytics/export",
+            "/api/analytics/csv/export",
+        ),
+        ("fetch(`${API}/knowledge/${id}/export`)", "/api/v1/models/export", "/api/v1/knowledge/{id}/export"),
     ],
 )
-def test_a_string_that_writes_other_segments_before_a_routes_end_names_nothing(
-    tmp_path: Path, text: str, path: str
+def test_a_string_that_spells_another_route_names_no_route_it_only_ends_like(
+    tmp_path: Path, text: str, path: str, spelled: str
 ) -> None:
-    assert named(tmp_path, {"web/a.ts": text + "\n"}, path) == []
+    found = sites(tmp_path, {"web/a.ts": text + "\n"}, [path, spelled])
+    assert path not in found
+    assert spelled in found
 
 
 @pytest.mark.parametrize(
-    ("text", "path"),
+    ("text", "path", "other"),
     [
-        ("fetch(`/vehicles/${id}/status`)", "/api/vehicles/{vehicle_id}/status"),
-        ("fetch(`/api/${kind}/status`)", "/api/vehicles/status"),
-        ('const USAGE = "/analytics";\nfetch(`${USAGE}/export?${query}`)', "/api/analytics/export"),
-        # What a string starts with may hold any number of segments, and a wrapper adds its own before a path.
-        ("fetch(`${anything}/export`)", "/api/v1/usage/export"),
-        ("request(`/teams/${id}/archive`)", "/api/v1/teams/{id}/archive"),
-        ('const prefix = "/explore";\nfetch(`${byGroup(slug)}/foods/${id}`)', "/api/explore/{group}/foods/{id}"),
-        ("new WebSocket(`${proto}//${window.location.host}/api/ws/chat`)", "/api/ws/chat"),
-        ('url = f"Confirm here: {settings.BASE_URL}/api/auth/verify?token={t}"', "/api/auth/verify"),
-        ('const API = process.env.API || "http://localhost:8000";\nfetch(`${API}/auth/login`)', "/api/auth/login"),
-        ("fetch(`/repos/${owner}/${name}/files`)", "/api/repos/{repo_id:path}/files"),
-        ("const t = f\nconst w = f + 'px'\nfetch(`${w}/teams/${id}`)", "/api/teams/{id}"),
-        ('const API = "/api";\nlocation.href = `${API}/auth/${provider}`', "/api/auth/google"),
+        ("fetch(`/vehicles/${id}/status`)", "/api/vehicles/{vehicle_id}/status", "/status"),
+        ("fetch(`/api/${kind}/status`)", "/api/vehicles/status", "/api/{kind}/status"),
+        # No route is spelled in full, so what comes before the end may be a base URL, a wrapper's or a proxy's prefix.
+        ("fetch(`${anything}/export`)", "/api/v1/usage/export", "/api/export"),
+        ("fetch(`/users/${id}/status`)", "/api/setup/status", "/api/setup/{step}"),
+        ("fetch(`/api/users/${id}/avatar`)", "/users/{id}/avatar", "/avatar"),
+        ("new WebSocket(`${proto}//${window.location.host}${PREFIX}/ws/chat`)", "/api/v1/ws/chat", "/ws/{room}"),
+        (
+            'const API = "/api/v1";\nfetch(`${API}/${kind}/view`)',
+            "/api/v1/chats/{id}/view",
+            "/api/v1/chats/view",
+        ),
+        ("fetch(`/repos/${owner}/${name}/files`)", "/api/repos/{repo_id:path}/files", "/files"),
+        ("fetch(`${x}/files/${y}/a/b`)", "/api/a/b", "/{rest:path}"),
+        ('const API = "/api/";\nfetch(`${API}/auth/login`)', "/api/auth/login", "/auth/login"),
+        ('const API = "/api";\nlocation.href = `${API}/auth/${provider}`', "/api/auth/google", "/api/auth"),
+        ("const t = f\nconst w = f + 'px'\nfetch(`${w}/teams/${id}`)", "/api/teams/{id}", "/api/{id}"),
     ],
 )
-def test_a_string_that_may_reach_a_route_still_names_it(tmp_path: Path, text: str, path: str) -> None:
-    assert named(tmp_path, {"web/a.ts": text + "\n"}, path)
+def test_a_string_no_route_spells_keeps_naming_what_it_ends_like(
+    tmp_path: Path, text: str, path: str, other: str
+) -> None:
+    assert path in sites(tmp_path, {"web/a.ts": text + "\n"}, [path, other])
 
 
 @pytest.mark.parametrize(
@@ -464,4 +484,5 @@ def test_a_constant_of_another_file_is_read_where_it_is_imported(
         "web/constants.ts": 'export const USAGE = "/analytics";\n',
         "web/a.ts": f"{importing}fetch(`${{USAGE}}/export`);\n",
     }
-    assert bool(named(tmp_path, files, "/api/admin/reports/export")) is found
+    found_at = sites(tmp_path, files, ["/api/admin/reports/export", "/api/analytics/export"])
+    assert ("/api/admin/reports/export" in found_at) is found
