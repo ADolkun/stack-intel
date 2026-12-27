@@ -34,7 +34,7 @@ agent files references 1529
 command not_checked 220
 command ok 5
 command skipped 1
-doc_count 115
+doc_count 1
 file_claim not_checked 7
 home_outside 13
 link not_checked 11

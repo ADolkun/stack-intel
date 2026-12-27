@@ -173,6 +173,22 @@ def test_root_markdown_outside_the_scope_is_named_beside_the_directories(
     assert "Markdown outside the docs scope: CONTRIBUTING.md, notes/\n" in out
 
 
+def test_the_readmes_of_agent_folders_are_in_the_docs_scope(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    theirs = {
+        ".claude/plugins/acme/README.md": "[guide](docs/guide.md)\n",
+        ".agents/templates/service/README.md": "[api](docs/api.md)\n",
+        ".claude/skills/pack/README.md": "[install](docs/install.md)\n",
+    }
+    ours = {".claude/docs/README.md": "# Notes\n", ".claude/pr-watch/README.md": "# Watch\n\n[gone](nowhere.md)\n"}
+    files = {"README.md": "# Shop\n"} | ours | theirs
+    repo = scratch_repo(isolated / "repo", files)
+    assert init(repo, "--yes") == 0
+    assert 'scope = ["README.md", ".claude/docs/README.md", ".claude/pr-watch/README.md"]' in config_of(repo)
+    capsys.readouterr()
+    assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
+    assert ".claude/pr-watch/README.md:3:" in capsys.readouterr().out
+
+
 def test_markdown_that_agents_load_is_not_noted_as_outside_the_scope(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -216,7 +232,7 @@ def test_a_second_run_writes_nothing(isolated: Path, capsys: pytest.CaptureFixtu
     out = capsys.readouterr().out
     assert "\nUsing .stack-intel/config.toml\n  docs      README.md, docs/**/*.md\n" in out
     assert "Already set up: routing block. Nothing to write." in out
-    assert "Docs check: no problems (3 docs, 1 agent file)" in out
+    assert "Docs check: no problems (2 docs, 1 agent file)" in out
 
 
 def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
