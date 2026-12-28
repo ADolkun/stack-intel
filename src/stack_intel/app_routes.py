@@ -938,15 +938,16 @@ def import_reads(
     repo_root: Path,
     reads: Mapping[str, Any],
     visible: AbstractSet[str],
-    ignored: Callable[[Iterable[str]], AbstractSet[str]],
+    hidden: Callable[[Iterable[str]], AbstractSet[str]],
 ) -> ImportReads:
     """Sorts the oracle's ``reads``. Whether a path is the repository's is told by its realpath, so a
     link in the repository to a file outside is outside; one inside an interpreter directory that lies
     in the repository (a project's ``.venv``) is the interpreter's. Outside the repository, only the
     interpreter's library directories, the private directories and the operating system's are not
     inputs, whether the path as opened or its realpath lies in one. A listed repository directory
-    holding a name git ignores (``ignored`` answers which) is refused, since the digest of its listing
-    cannot see that name come or go; ``__pycache__``, which Python writes, is not one.
+    holding a name git ignores, by the user's rules too (``hidden`` answers which), is refused, since
+    the digest of its listing cannot see that name come or go; ``__pycache__``, which Python writes, is
+    not one.
     """
     root = PurePosixPath(repo_root.resolve())
     excluded = [PurePosixPath(p) for p in (*reads["libraries"], *reads["private"], *SYSTEM_DIRS)]
@@ -993,7 +994,7 @@ def import_reads(
                 unlisted.append((name if rel == "." else f"{rel}/{name}") + ("/" if is_dir else ""))
     refused += [
         f"{path.rstrip('/')} (in a listed directory, and git ignores it; move it out or stop ignoring it)"
-        for path in sorted(ignored(unlisted))
+        for path in sorted(hidden(unlisted))
     ]
     # A project outside the repository is installed code like any other: the lock pins it.
     for item in reads["projects"]:

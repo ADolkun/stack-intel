@@ -126,7 +126,8 @@ class _Checkout:
             parts = directory.split("/")
             if any((self.repo_root / "/".join(parts[:end])).is_symlink() for end in range(1, len(parts) + 1)):
                 return True
-            if (self.repo_root / directory).exists() and directory not in self.tracked_dirs:
+            untracked = (self.repo_root / directory).exists() and directory not in self.tracked_dirs
+            if untracked and not self.files.users_own([f"{directory}/"]):
                 return True
         asked = sample_paths(glob) + ([directory + "/"] if directory else [])
         return bool(self.files.ignored(asked))

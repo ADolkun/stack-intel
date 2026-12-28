@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from stack_intel import git_history, route_check, ts_bridge
+from stack_intel import git_history, git_ignores, route_check, ts_bridge
 from stack_intel.config import ConfigFile
 from stack_intel.terminal import printable
 
@@ -82,6 +82,7 @@ def link_interpreter(source: Path, root: Path, config: Config) -> None:
         if line.removesuffix("\n") not in held.splitlines():
             with exclude.open("a", encoding="utf-8", errors="surrogateescape") as file:
                 file.write(f"\n{line}")
+        git_ignores.mark_copy(tree)
     except OSError as exc:
         raise CopyFailed(str(exc)) from exc
 

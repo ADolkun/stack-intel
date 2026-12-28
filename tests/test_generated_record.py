@@ -336,10 +336,15 @@ def test_syncing_one_copy_of_the_region_leaves_the_other_s_proof_alone(
     assert sync(root, check=True) == (0, "", f"AGENTS.md:3: {NOTE}\n")
 
 
+@pytest.mark.parametrize("rules", [".gitignore", ".git/info/exclude"])
 def test_a_record_git_ignores_is_read_by_neither_command_and_doc_sync_says_so(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched: Callable[..., AbstractContextManager[None]]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched: Callable[..., AbstractContextManager[None]],
+    rules: str,
 ) -> None:
-    root = make_repo(tmp_path, {".gitignore": f"{RECORD}\n"})
+    root = make_repo(tmp_path, {})
+    (root / rules).write_text(f"{RECORD}\n", encoding="utf-8")
     with patched():
         code, _, err = sync(root)
     assert code == 0

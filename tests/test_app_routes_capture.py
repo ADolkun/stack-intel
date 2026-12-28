@@ -1507,8 +1507,10 @@ def test_a_glob_of_data_files_under_the_root_is_an_input(repo: Path) -> None:
     assert_stale(repo, because="the names in backend/pkg/routes/ changed (+two.yaml)")
 
 
-def test_an_ignored_file_in_a_listed_directory_refuses_the_capture(repo: Path) -> None:
-    write(repo, ".gitignore", ".venv/\n*.local.yaml\n")
+@pytest.mark.parametrize("rules", [".gitignore", ".git/info/exclude"])
+def test_an_ignored_file_in_a_listed_directory_refuses_the_capture(repo: Path, rules: str) -> None:
+    write(repo, ".gitignore", ".venv/\n")
+    write(repo, rules, ".venv/\n*.local.yaml\n")
     write(repo, "backend/pkg/server.py", GLOB_LOADER)
     write(repo, "backend/pkg/routes/one.yaml", "one\n")
     write(repo, "backend/pkg/routes/beta.local.yaml", "beta\n")
