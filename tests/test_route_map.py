@@ -6738,6 +6738,21 @@ OBJECT_URL_HELPERS = {
         '(o: Opts) => fetch(o.url, { ...o.send, method: "PUT" })',
         (0, "url", None, "PUT", False),
     ),
+    "init-member-with-a-member-read": (
+        "(o: Opts) => {\n  console.log(o.send?.headers);\n  return fetch(o.url, o.send);\n}",
+        (0, "url", "send", "GET", True),
+    ),
+    "init-member-through-a-const-copy": (
+        "(o: Opts) => {\n  const init = { ...o.send };\n  return fetch(o.url, init);\n}",
+        (0, "url", "send", "GET", True),
+    ),
+    "sent-another-way-by-the-same-method": (
+        (
+            "(o: Opts) => {\n  if (o.body) navigator.sendBeacon(o.url, o.body);\n"
+            '  return fetch(o.url, { method: "POST" });\n}'
+        ),
+        (0, "url", None, "POST", False),
+    ),
 }
 # Where the helper is declared, and the name a `client` entry gives it.
 OBJECT_URL_PLACES = {
@@ -6801,6 +6816,14 @@ def test_a_function_that_takes_its_url_inside_an_object_goes_through_an_instance
 
 _INSIDE = "takes its URL inside an object (`{url}`)"
 _NO_METHOD = ", and the method it sends is not known"
+_MAY_CHANGE = ", which may change what it sends"
+_SENT_TWICE = " and may send its URL another way"
+_SENDERS = (
+    'import axios from "axios";\n'
+    "declare const $: any;\n"
+    'const upload = (to: string) => {\n  const x = new XMLHttpRequest();\n  x.open("POST", to);\n'
+    "  x.send();\n};\n"
+)
 # What no `options` client expresses, or what init cannot prove of it.
 UNPROPOSED_OBJECT_URL_HELPERS = {
     "method-of-a-test": (
@@ -6848,6 +6871,83 @@ UNPROPOSED_OBJECT_URL_HELPERS = {
         "passes its URL parameter on in two ways",
     ),
     "chain": ("(o: { a: Opts }) => fetch(o.a.url)", _INSIDE.format(url="o.a.url")),
+    "url-with-a-default": (
+        '({ url = "/a" }: Partial<Opts>) => fetch(url!)',
+        _INSIDE.format(url="url!") + " with a default, which an options client does not express",
+    ),
+    "bound-init-written": (
+        (
+            "(o: Opts) => {\n  const { url, send = {} } = o;\n"
+            '  if (o.body) send.method = "POST";\n  return fetch(url, send);\n}'
+        ),
+        _INSIDE.format(url="url") + " and assigns to a member of `send`" + _MAY_CHANGE,
+    ),
+    "bound-init-handed-on": (
+        "(o: Opts) => {\n  const { url, send = {} } = o;\n  sign(send);\n  return fetch(url, send);\n}",
+        _INSIDE.format(url="url") + " and passes `send` to `sign`" + _MAY_CHANGE,
+    ),
+    "parameter-bound-init-handed-on": (
+        "({ url, send }: Opts) => {\n  sign(send);\n  return fetch(url, send);\n}",
+        _INSIDE.format(url="url") + " and passes `send` to `sign`" + _MAY_CHANGE,
+    ),
+    "init-member-handed-on": (
+        "(o: Opts) => {\n  sign(o.send);\n  return fetch(o.url, o.send);\n}",
+        _INSIDE.format(url="o.url") + " and passes `o.send` to `sign`" + _MAY_CHANGE,
+    ),
+    "init-member-assigned-onto": (
+        '(o: Opts) => {\n  Object.assign(o.send!, { method: "POST" });\n  return fetch(o.url, o.send);\n}',
+        _INSIDE.format(url="o.url") + " and passes `o.send` to `Object.assign`" + _MAY_CHANGE,
+    ),
+    "init-member-alias-written": (
+        '(o: Opts) => {\n  const init = o.send!;\n  init.method = "POST";\n  return fetch(o.url, o.send);\n}',
+        _INSIDE.format(url="o.url") + " and assigns to a member of `init`" + _MAY_CHANGE,
+    ),
+    "init-member-of-a-rest-handed-on": (
+        "(o: Opts) => {\n  const { url, ...rest } = o;\n  sign(rest.send);\n  return fetch(url, o.send);\n}",
+        _INSIDE.format(url="url") + " and passes `rest.send` to `sign`" + _MAY_CHANGE,
+    ),
+    "init-member-by-its-key-written": (
+        '(o: Opts) => {\n  o["send"]!.method = "PUT";\n  return fetch(o.url, o.send);\n}',
+        _INSIDE.format(url="o.url") + " and assigns to a member of `o`" + _MAY_CHANGE,
+    ),
+    "copy-of-a-written-init-member": (
+        ('(o: Opts) => {\n  const given = o.send!;\n  given.method = "PUT";\n  return fetch(o.url, { ...o.send });\n}'),
+        _INSIDE.format(url="o.url") + " and assigns to a member of `given`" + _MAY_CHANGE,
+    ),
+    "also-xhr": (
+        (
+            '(o: Opts) => {\n  if (o.body) {\n    const x = new XMLHttpRequest();\n    x.open("POST", o.url);\n'
+            "    return x.send(o.body);\n  }\n  return fetch(o.url);\n}"
+        ),
+        _INSIDE.format(url="o.url") + _SENT_TWICE,
+    ),
+    "also-beacon": (
+        "({ url, body }: Opts) => (body ? navigator.sendBeacon(url, body) : fetch(url))",
+        _INSIDE.format(url="url") + _SENT_TWICE,
+    ),
+    "also-jquery": (
+        "(o: Opts) => (o.body ? $.post(o.url, o.body) : fetch(o.url))",
+        _INSIDE.format(url="o.url") + _SENT_TWICE,
+    ),
+    "also-a-library": (
+        "(o: Opts) => (o.body ? axios.put(o.url, o.body) : fetch(o.url))",
+        _INSIDE.format(url="o.url") + _SENT_TWICE,
+    ),
+    "also-xhr-in-a-helper": (
+        "(o: Opts) => (o.body ? upload(o.url) : fetch(o.url))",
+        _INSIDE.format(url="o.url") + _SENT_TWICE,
+    ),
+    "also-xhr-beside-a-written-method": (
+        (
+            '(o: Opts) => {\n  if (o.body) {\n    const x = new XMLHttpRequest();\n    x.open("PUT", o.url);\n'
+            '    return x.send(o.body);\n  }\n  return fetch(o.url, { method: "POST" });\n}'
+        ),
+        _INSIDE.format(url="o.url") + _SENT_TWICE,
+    ),
+    "also-beacon-beside-the-callers-method": (
+        "(o: Opts) => (o.body ? navigator.sendBeacon(o.url, o.body) : fetch(o.url, { method: o.method }))",
+        _INSIDE.format(url="o.url") + _SENT_TWICE,
+    ),
 }
 
 
@@ -6855,7 +6955,8 @@ UNPROPOSED_OBJECT_URL_HELPERS = {
 def test_a_url_inside_an_object_that_no_options_client_reads_is_refused(
     propose_tree: Callable[..., route_map.FrontendScan], helper: str, why: str
 ) -> None:
-    api = f"{_OPTS}declare const defaults: () => RequestInit;\ndeclare const normalize: (o: Opts) => void;\n"
+    api = f"{_SENDERS}{_OPTS}declare const defaults: () => RequestInit;\ndeclare const normalize: (o: Opts) => void;\n"
+    api += "declare const sign: (init?: RequestInit) => void;\n"
     scan = propose_tree({"lib/api.ts": f"{api}export const load = {helper};\n"})
     assert scan.wrappers == ()
     [refused] = scan.refused_wrappers
@@ -6904,6 +7005,133 @@ def test_an_options_client_as_proposed_reads_no_request_of_its_own(
     scan = scan_tree({"tsconfig.json": TSCONFIG, **tree}, replace(PROPOSE_FRONTEND, clients=(FETCH_SPEC, spec)))
     assert [p.message for p in scan.problems if p.category is not None] == []
     assert scan.calls == []
+
+
+_OPTIONS_CALLS = 'export const a = () => load({ url: "/a" });\nexport const b = () => load({ url: "/b", body: "1" });\n'
+# A configured `options` client's request that may not send what its caller gave: (helper, method_property).
+OWN_REQUEST_CHANGED = {
+    "rest-reassigned": (
+        (
+            "({ url, body, ...init }: Opts & RequestInit) => {\n"
+            '  if (body) init = { ...init, method: "POST" };\n  return fetch(url, init);\n}'
+        ),
+        "method",
+    ),
+    "rest-written": (
+        (
+            "({ url, ...init }: Opts & RequestInit) => {\n"
+            '  if (init.body) init.method = "POST";\n  return fetch(url, init);\n}'
+        ),
+        "method",
+    ),
+    "rest-handed-on": (
+        "({ url, ...init }: Opts & RequestInit) => {\n  sign(init);\n  return fetch(url, init);\n}",
+        "method",
+    ),
+    "rest-without-the-method-written": (
+        (
+            "(o: Opts & RequestInit) => {\n  const { url, method, ...init } = o;\n"
+            '  if (init.body) (init as RequestInit).method = "POST";\n  return fetch(url, init);\n}'
+        ),
+        None,
+    ),
+    "member-written": (
+        '(o: Opts) => {\n  o.send!.method = "PUT";\n  return fetch(o.url, o.send);\n}',
+        "send",
+    ),
+    "member-replaced": (
+        '(o: Opts) => {\n  if (o.body) o.send = { method: "POST" };\n  return fetch(o.url, o.send);\n}',
+        "send",
+    ),
+    "member-handed-on": (
+        "(o: Opts) => {\n  sign(o.send);\n  return fetch(o.url, o.send);\n}",
+        "send",
+    ),
+    "bound-member-written": (
+        (
+            "(o: Opts) => {\n  const { url, send = {} } = o;\n"
+            '  if (o.body) send.method = "POST";\n  return fetch(url, send);\n}'
+        ),
+        "send",
+    ),
+    "bound-member-handed-on": (
+        "({ url, send }: Opts) => {\n  sign(send);\n  return fetch(url, send);\n}",
+        "send",
+    ),
+}
+
+
+@pytest.mark.parametrize(("helper", "method_property"), OWN_REQUEST_CHANGED.values(), ids=OWN_REQUEST_CHANGED)
+def test_a_request_that_may_change_what_an_options_client_was_handed_is_not_its_own(
+    scan_tree: Callable[..., Scan], helper: str, method_property: str | None
+) -> None:
+    api = f"{_OPTS}declare const sign: (init?: RequestInit) => void;\nexport const load = {helper};\n"
+    spec = ClientSpec(
+        kind="options",
+        module="frontend/lib/api.ts",
+        export="load",
+        options_arg=0,
+        url_property="url",
+        method_property=method_property,
+    )
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api}
+    scan = scan_tree(tree, replace(PROPOSE_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert ["url_not_static" in p.message for p in scan.problems if p.category is not None] == [True]
+
+
+# A second sender in an `options` client without `method_property`: (helper, default_method, the methods of
+# `_OPTIONS_CALLS`, the second of which gives a `body`).
+OPTIONS_SENDERS = {
+    "xhr": (
+        (
+            '(o: Opts) => {\n  if (o.body) {\n    const x = new XMLHttpRequest();\n    x.open("POST", o.url);\n'
+            "    return x.send(o.body);\n  }\n  return fetch(o.url);\n}"
+        ),
+        "GET",
+        ["GET", "UNKNOWN"],
+    ),
+    "beacon-destructured": (
+        "({ url, body }: Opts) => (body ? navigator.sendBeacon(url, body) : fetch(url))",
+        "GET",
+        ["GET", "UNKNOWN"],
+    ),
+    "jquery": ("(o: Opts) => (o.body ? $.post(o.url, o.body) : fetch(o.url))", "GET", ["GET", "UNKNOWN"]),
+    "library": ("(o: Opts) => (o.body ? axios.put(o.url, o.body) : fetch(o.url))", "GET", ["GET", "UNKNOWN"]),
+    "helper": ("(o: Opts) => (o.body ? upload(o.url) : fetch(o.url))", "GET", ["GET", "UNKNOWN"]),
+    "unconditional": (
+        "(o: Opts) => {\n  navigator.sendBeacon(o.url);\n  return fetch(o.url);\n}",
+        "GET",
+        ["UNKNOWN", "UNKNOWN"],
+    ),
+    "same-method": (
+        '(o: Opts) => (o.body ? navigator.sendBeacon(o.url, o.body) : fetch(o.url, { method: "POST" }))',
+        "POST",
+        ["POST", "POST"],
+    ),
+    "another-url": (
+        '(o: Opts) => {\n  navigator.sendBeacon("/log", o.url);\n  return fetch(o.url);\n}',
+        "GET",
+        ["GET", "GET"],
+    ),
+}
+
+
+@pytest.mark.parametrize(("helper", "default", "methods"), OPTIONS_SENDERS.values(), ids=OPTIONS_SENDERS)
+def test_a_second_sender_makes_an_options_clients_method_unknown(
+    scan_tree: Callable[..., Scan], helper: str, default: str, methods: list[str]
+) -> None:
+    api = f"{_SENDERS}{_OPTS}export const load = {helper};\n{_OPTIONS_CALLS}"
+    spec = ClientSpec(
+        kind="options",
+        module="frontend/lib/api.ts",
+        export="load",
+        options_arg=0,
+        url_property="url",
+        default_method=default,
+    )
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api}
+    scan = scan_tree(tree, replace(PROPOSE_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert [c["method"] for c in scan.calls if c["client"] == "load"] == methods
 
 
 def test_test_files_and_components_are_not_read_for_wrappers(

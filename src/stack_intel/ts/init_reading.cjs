@@ -791,21 +791,28 @@ class InitReading {
     const fn = param.parent;
     const ownFn = this.a.clientFunction(decl);
     const ownInit = (owner.kind === "call" || owner.kind === "method") && ownFn === fn && owner.initArg !== null ? fn.parameters[owner.initArg] || null : null;
-    let own = ownInit;
-    if (owner.kind === "options" && ownFn === fn && owner.methodProperty !== null) own = param;
-    if (owner.kind === "instance" && this.a.urlPath(owner, param) !== "") own = param;
-    if (own) {
-      const made = await this.initUseOfCall(call, { spec, verb }, own, owner);
-      if (made) return !(await this.isPreflight(call, made, own, owner));
-    }
     const init = this.initArgument(call, spec, verb);
     const bare = init && unwrap(ts, init);
     const passesInit = Boolean(bare) && !isUndefinedValue(ts, bare);
+    const options = owner.kind === "options" && ownFn === fn;
+    const read = options && passesInit ? await this.memberOf(this.a.leftOfOrEmpty(bare) || bare, param) : null;
+    // Written, assigned or handed on first, what the function takes from its object may name another method than the
+    // caller's.
+    const asGiven = async () =>
+      (ts.isIdentifier(param.name) || !this.a.assignmentTo(fn, this.a.parameterNames(param))) &&
+      !(await this.a.givenInitEscape(fn, param, await this.requestInits(fn), read ? read.key : null));
+    let own = ownInit;
+    if (options && owner.methodProperty !== null) own = param;
+    if (owner.kind === "instance" && this.a.urlPath(owner, param) !== "") own = param;
+    if (own) {
+      const made = await this.initUseOfCall(call, { spec, verb }, own, owner);
+      // A write through a name a parameter pattern binds is not followed to the callers.
+      if (made) return !(options && !ts.isIdentifier(param.name) && !(await asGiven())) && !(await this.isPreflight(call, made, own, owner));
+    }
     // What the client's caller gives, handed on as the init: each call of the client is read by it.
-    if (owner.kind === "options" && ownFn === fn && passesInit && spec.defaultMethod === owner.defaultMethod) {
-      const read = await this.memberOf(this.a.leftOfOrEmpty(bare) || bare, param);
-      const from = read && (await this.initFrom(read));
-      if (from && (from.property ?? null) === owner.methodProperty) return true;
+    if (read && spec.defaultMethod === owner.defaultMethod) {
+      const from = await this.initFrom(read);
+      if (from && (from.property ?? null) === owner.methodProperty && (await asGiven())) return true;
     }
     const m = await this.forwardMethod(call, { spec, verb }, fn, param);
     if (m.refuse) return false;
@@ -813,6 +820,17 @@ class InitReading {
     if (spec.kind === "instance" || spec.kind === "options") return !ownInit && m.fixed === owner.defaultMethod;
     if (!passesInit) return true;
     return !ownInit && m.fixed === owner.defaultMethod;
+  }
+
+  // The init argument of each request that `fn` makes.
+  async requestInits(fn) {
+    const inits = new Set();
+    for (const call of this.a.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      const known = await this.requestIn(call);
+      if (known && known.spec !== UNRESOLVED) inits.add(this.initArgument(known.call, known.spec, known.verb));
+    }
+    return inits;
   }
 
   async methodOf(initExpr, spec, src, call, env = new Map(), property = "method") {
@@ -1110,7 +1128,7 @@ class InitReading {
     if (uses) return uses;
     uses = await this.boundedInit(
       () => this.readInitUses(spec),
-      (read) => ({ ...read, sets: [this.unreadSet(this.clientInits(spec)[0].k)] }),
+      (read) => ({ ...read, sets: [this.unreadSet(this.clientInits(spec, spec.kind === "options" ? spec.optionsArg : null)[0].k)] }),
     );
     this.initUseCache.set(spec, uses);
     return uses;
@@ -1135,7 +1153,9 @@ class InitReading {
 
   async readInitUses(spec) {
     const ts = this.ts;
-    const property = spec.kind === "options" ? spec.methodProperty : "method";
+    // An `options` client with no `method_property` reads no method of its caller's: only a second sender changes it.
+    const unnamed = spec.kind === "options" && spec.methodProperty === null;
+    const property = spec.kind === "options" ? (spec.methodProperty ?? "method") : "method";
     const uses = { property, holders: [], sets: [], inner: [], handed: [] };
     const use = (made) => {
       uses.holders.push(...made.holders);
@@ -1143,6 +1163,13 @@ class InitReading {
     };
     const outer = this.makerArgs;
     try {
+      if (unnamed) {
+        for (const { fn, k, args } of this.clientInits(spec, spec.optionsArg)) {
+          this.makerArgs = args;
+          uses.sets.push(...(await this.a.secondSenders.setsOf(fn, k, spec, property)));
+        }
+        return uses;
+      }
       for (const { fn, k, args, absent } of this.clientInits(spec)) {
         this.makerArgs = args;
         // What another maker's arguments made of a variable is not this one's.
@@ -2270,16 +2297,19 @@ class InitReading {
     return out;
   }
 
-  // { fn, k } of each declaration of `spec` that takes the init its request's method is read from, as `k`.
-  clientInits(spec) {
+  // { fn, k } of each declaration of `spec` that takes the init its request's method is read from, as `k`, the
+  // parameter at `at` where it is given.
+  clientInits(spec, at = null) {
     const ts = this.ts;
     if (spec.helper) {
       const k = spec.helper.parameters[spec.initArg];
       return k ? [{ fn: spec.helper, k, args: new Map() }] : [];
     }
-    let at = spec.initArg;
-    if (spec.kind === "instance") at = 0;
-    else if (spec.kind === "options") at = spec.methodProperty === null ? null : spec.optionsArg;
+    if (at === null) {
+      at = spec.initArg;
+      if (spec.kind === "instance") at = 0;
+      else if (spec.kind === "options") at = spec.methodProperty === null ? null : spec.optionsArg;
+    }
     const out = [];
     if (at === null) return out;
     for (const [decl, each] of this.a.clientByDecl) {
