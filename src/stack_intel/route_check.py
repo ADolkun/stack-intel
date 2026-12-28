@@ -52,7 +52,7 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from stack_intel import fact_store, git_history, problems, route_judgement, route_map
+from stack_intel import fact_store, git_history, git_ignores, problems, route_judgement, route_map
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES
 from stack_intel.terminal import printable
 
@@ -608,7 +608,8 @@ class _Judge:
         self.base_lacks_module = any(
             d["kind"] == "frontend_client_module_missing" for d in before.routes["diagnostics"]
         )
-        listed = git_history.run_git(repo_root, "ls-files", "-z", "-co", "--exclude-standard") or ""
+        rules = git_ignores.listing_rules(repo_root)
+        listed = git_history.run_git(repo_root, "ls-files", "-z", "-co", *rules) or ""
         self.files = [path for path in listed.split("\0") if path]
 
     def was_unrouted(self, key: Key) -> bool:
@@ -1010,7 +1011,7 @@ def _link_ignored(repo_top: Path, prefix: str, top: Path) -> str | None:
     """Link what git ignores outside ``prefix``, such as a config a workspace package builds. Why it could not
     be listed, else None.
     """
-    listing = ("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    listing = ("ls-files", "-z", "--others", "--ignored", *git_ignores.listing_rules(repo_top), "--directory")
     listed = git_history.run_git(repo_top, *listing)
     if listed is None:
         return "git could not list the ignored files around the project"
@@ -1042,8 +1043,9 @@ def _whole_copy(
         or git_history.git_bytes(root, "update-index", "--add", "--info-only", "-z", "--stdin", stdin=stdin)[0] != 0
     ):
         return "git could not set up a scratch copy"
-    (root / ".git" / "info").mkdir(exist_ok=True)
-    (root / ".git" / "info" / "exclude").write_text("".join(f"{name}\n" for name in _INSTALLED), encoding="utf-8")
+    own = git_ignores.copy_excludes(root)
+    own.parent.mkdir(exist_ok=True)
+    own.write_text("".join(f"{name}\n" for name in _INSTALLED), encoding="utf-8")
     link_packages(repo_root, root, [frontend.root, *(posixpath.dirname(p) for p in written)], base=True)
     captured = backend.source == "capture"
     if captured and backend.capture is not None:
@@ -1118,7 +1120,7 @@ def _only_ignored(repo_root: Path, folder: Path) -> bool:
     """
     if any((repo_root / holding / ".git").exists() for holding in (folder, *folder.parents[:-1])):
         return False
-    listing = ("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    listing = ("ls-files", "-z", "--cached", "--others", *git_ignores.listing_rules(repo_root))
     return git_history.run_git(repo_root, *listing, "--", f":(literal){folder.as_posix()}") == ""
 
 

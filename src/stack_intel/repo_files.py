@@ -1,9 +1,10 @@
 """Which repository paths exist, as git sees them, for the docs check.
 
 Git decides, not the filesystem: a path exists when it is tracked or untracked
-but not ignored, so a local checkout full of generated or ignored files answers
-the same as a clean CI checkout. Paths are exact-case strings, so a reference
-that only resolves on a case-insensitive filesystem still fails on macOS.
+but not ignored by what the repository itself says (``git_ignores``), so a local
+checkout full of generated or ignored files answers the same as a clean CI
+checkout. Paths are exact-case strings, so a reference that only resolves on a
+case-insensitive filesystem still fails on macOS.
 
 Every answer that depends on letter case is case-sensitive, whatever the
 checkout's ``core.ignorecase`` says: macOS sets it to true, which would make a
@@ -35,6 +36,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple, cast
 
+from stack_intel import git_ignores
 from stack_intel.code_paths import (
     GIT_ERRORS,
     GIT_TIMEOUT_S,
@@ -72,8 +74,8 @@ _GIT_COMMANDS: dict[str, tuple[str, ...]] = {
     # the untracked listing can recurse into submodules, so both also run inside
     # each initialized one.
     "ls_deleted": ("git", "ls-files", "-z", "--deleted"),
-    "ls_untracked": ("git", *_CASE_SENSITIVE, "ls-files", "-z", "--others", "--exclude-standard"),
-    "check_ignore": ("git", *_CASE_SENSITIVE, "check-ignore", "-z", "--stdin"),
+    "ls_untracked": ("git", *_CASE_SENSITIVE, "ls-files", "-z", "--others", git_ignores.REPOSITORY_RULES),
+    "check_ignore": ("git", "check-ignore", "-z", "-v", "--stdin"),
 }
 
 
@@ -99,6 +101,10 @@ def _run_git(
     root or an initialized ``submodule``'s).
     """
     argv = _GIT_COMMANDS[command]
+    if command == "ls_untracked":
+        argv = (*argv, *git_ignores.copy_rules(cwd))
+    elif command == "check_ignore":
+        argv = ("git", *git_ignores.check_settings(cwd), *argv[1:])
     try:
         # `git_environment` keeps the English that `_RECURSE_STAGED_UNSUPPORTED` is matched in.
         # What a hook exports of its git directory, index and work tree is the superproject's, never a submodule's.
@@ -293,7 +299,11 @@ class RepoFiles:
         payload = b"".join(p.encode("utf-8", "surrogateescape") + b"\0" for p in sent)
         # Exit 1 means "nothing is ignored"; only >1 is a failure.
         out = _run_git(self.repo_root, "check_ignore", stdin=payload, ok=(0, 1))
-        answered = frozenset(sent.get(p, p) for p in _split_z(out))
+        try:
+            found = git_ignores.ignored(self.repo_root, out)
+        except GIT_ERRORS as exc:
+            raise RepoFilesError(_GIT_COMMANDS["check_ignore"], f"{type(exc).__name__}: {exc}") from exc
+        answered = frozenset(sent.get(p, p) for p in (item.decode("utf-8", "surrogateescape") for item in found))
         return frozenset(p for p, q in query.items() if q in answered)
 
     def through_symlink(self, path: str) -> str | Unfollowed | None:
@@ -535,6 +545,15 @@ def has_python(repo_root: Path) -> bool | None:
         return list_repo_files(repo_root).has_python
     except RepoFilesError:
         return None
+
+
+def holds_untracked(top: Path) -> bool:
+    """Whether the work tree at ``top``, or a submodule checked out in it, holds a file that is neither tracked
+    nor ignored. Raises ``RepoFilesError``.
+    """
+    entries = _staged(_run_git(top, "ls_tracked_top"))
+    submodules = _initialized_submodules(top, entries, _staged_recursive(top, entries))
+    return any(_run_git(top / sub, "ls_untracked", submodule=bool(sub)) for sub in ("", *submodules))
 
 
 def list_repo_files(repo_root: Path) -> RepoFiles:

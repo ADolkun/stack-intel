@@ -6,6 +6,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+- Ignored paths are judged by the repository's `.gitignore` files alone, never by your `core.excludesFile` (by default `~/.config/git/ignore`) or `.git/info/exclude`, so `doc-check`, `doc-impact`, `init` and the hooks answer the same on every machine. A check can now fail where it passed: a path only those files ignored is no longer `local_only`, and an untracked file they hid is now read ([#812](https://github.com/ADolkun/stack-intel/issues/812)).
 - `doc-check`'s summary counts docs and agent files apart (`in 3 docs and 2 agent files`), where an agent file was counted as a doc too. `--json`'s `doc_count` leaves agent files out, and it gains `reference_count`, `checked_count` and `in_records`; `summary` lists agent files on their own row ([#697](https://github.com/ADolkun/stack-intel/issues/697)).
 - A folder whose files all moved together is reported as renamed, with its new path, by `doc-check`, `doc-impact` and the hooks, where it was called deleted or missing. `doc-impact` also finds a relative link to such a folder, so `--fail-on-broken` can now fail where it passed.
 - `doc-check` prints first the findings that come with a sign of what happened, such as a path a commit deleted or a misspelled name. A path, symbol or route with no such sign, which may belong to another system, comes after them under one heading line, and `init` lists it after them too. `--json` keeps its order and adds `evidence` to each finding. No check passes or fails differently.
