@@ -636,9 +636,12 @@ class RoutesWrapperJson(TypedDict):
     member: str | None
     kind: str
     url_arg: int
-    init_arg: int
+    init_arg: int | None
     default_method: str
     base_path: str
+    url_property: str | None  # the property of the object at ``url_arg`` the URL is read from
+    method_property: str | None
+    nested_method: bool  # ``method_property`` holds the init, not the method
     via: list[str]
     inners: list[tuple[str, str, str | None]]  # file, export and member of each wrapper it goes through
     line: int

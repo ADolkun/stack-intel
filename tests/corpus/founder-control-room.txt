@@ -150,7 +150,7 @@ scripts/sync-jussco-portfolio-evidence.mjs:479 GET /data/worlds.json?proof={Date
 scripts/sync-jussco-portfolio-evidence.mjs:480 GET /data/systems.json?proof={Date.now()} (fetch)
 src/app/control-room/reconciliation/page.tsx:47 GET /api/reconciliation/events (fetch)
 
-[route diagnostics: 189]
+[route diagnostics: 191]
 ci-history/observe.mjs:116 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): globalThis.fetch('https://api.github.com'+path,{headers:{Authorization:'Bearer '+GITHUB_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},redirect:'error',signal:globalThis.AbortSignal.timeout(15000)})
 mobile/src/client.ts:57 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${required(fcrOrigin, 'EXPO_PUBLIC_FCR_ORIGIN')}${path}`, { method: 'GET', headers: { Authorization: `Bearer ${session.access_token}`, Accept: 'application/json', }, })
 public/_worker.js:167 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(probe)
@@ -179,6 +179,7 @@ scripts/ci-history-audit.mjs:85 unparsed_frontend_callsite fetch call not matche
 scripts/cloudflare-browser-proof.mjs:12 unparsed_frontend_callsite fetch call not matched: what is called may be `fetch` or something else, so whether this is its request is unknown (fetch_uncertain): fetcher(`https://api.cloudflare.com/client/v4/accounts/${accountId}/browser-rendering/screenshot`, { method: 'POST', redirect: 'error', signal: globalThis.AbortSignal.timeout(30000), headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'}, body: JSON.stringi
 scripts/control-room-test-ledger.mjs:262 unparsed_frontend_callsite fetch call not matched: what is called may be `fetch` or something else, so whether this is its request is unknown (fetch_uncertain): fetchImpl(url, { headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'control-room-test-ledger', 'X-GitHub-Api-Version': '2022-11-28', }, })
 scripts/deploy-cloudflare-pages.mjs:151 unresolved_frontend_path triggerDeployHook call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): triggerDeployHook(hookUrl)
+scripts/deploy-cloudflare-pages.mjs:228 unresolved_frontend_path deployAndVerifyPages call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): deployAndVerifyPages({ accountId: requiredEnv('CLOUDFLARE_ACCOUNT_ID'), apiToken: requiredEnv('CLOUDFLARE_API_TOKEN'), hookUrl: requiredEnv('CLOUDFLARE_DEPLOY_HOOK_URL'), expectedSha: requiredEnv('EXPECTED_HEAD_SHA'), projectName: process.env.CLOUDFLARE_PAGES_PROJECT?.trim() || D
 scripts/deploy-cloudflare-pages.mjs:55 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', }, redirect: 'error', })
 scripts/direct-push-provenance.mjs:19 unparsed_frontend_callsite could not resolve callee api: the type checker cannot tell what value it holds, so whether it is an API client is unknown (client_not_resolved): api(`commits/${sha}/pulls?per_page=100`)
 scripts/direct-push-provenance.mjs:27 unparsed_frontend_callsite could not resolve callee api: the type checker cannot tell what value it holds, so whether it is an API client is unknown (client_not_resolved): api(`commits/${sha}`)
@@ -333,6 +334,7 @@ src/worker/bipChiefEvidenceIngress.ts:97 unresolved_frontend_path fetch call not
 src/worker/index.ts:50 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(`${origin}/webhooks/github`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig ?? '', 'x-github-event': request.headers.get('x-github-event') ?? 'unknown', 'x-github-delivery': request.headers.get
 src/workers/deletion-queue-worker.ts:72 unresolved_frontend_path fetch call not matched: the URL evaluates to text that does not start with / (url_not_path): fetch( base + '/' + encodeURIComponent(namespaceId) + '/values/' + encodedUserId, { method: 'DELETE', headers }, )
 src/workers/secret-rotation-worker.ts:240 unresolved_frontend_path fetch call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): fetch(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), })
+src/workers/secret-rotation-worker.ts:263 unresolved_frontend_path emitRotationEvent call not matched: the URL does not evaluate to a path (it starts with a value the analyzer cannot read) (url_not_static): emitRotationEvent(event, env)
 tools/firecrawl/provider.mjs:25 unparsed_frontend_callsite fetch call not matched: what is called may be `fetch` or something else, so whether this is its request is unknown (fetch_uncertain): fetcher(ENDPOINT, { method: 'POST', redirect: 'error', headers: { Authorization: 'Bearer ' + config.apiKey, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ query, limit, safe: true, sources: [{type:'web'}], timeout: 12000
 tools/zapier/test-buffer-provider-contract.cjs:30 unparsed_frontend_callsite could not resolve callee api: the type checker cannot tell what value it holds, so whether it is an API client is unknown (client_not_resolved): api
 tools/zapier/test-buffer-provider-contract.cjs:31 unparsed_frontend_callsite could not resolve callee api: the type checker cannot tell what value it holds, so whether it is an API client is unknown (client_not_resolved): api
@@ -341,7 +343,7 @@ tools/zapier/test-buffer-provider-contract.cjs:33 unparsed_frontend_callsite cou
 tools/zapier/test-buffer-provider-contract.cjs:34 unparsed_frontend_callsite could not resolve callee api: the type checker cannot tell what value it holds, so whether it is an API client is unknown (client_not_resolved): api
 tools/zapier/test-buffer-provider-contract.cjs:35 unparsed_frontend_callsite could not resolve callee api: the type checker cannot tell what value it holds, so whether it is an API client is unknown (client_not_resolved): api
 
-[proposed wrappers: 14]
+[proposed wrappers: 16]
 public/control-room/app.js api (url_arg 0, init_arg 1, default GET)
 public/control-room/five-screen-shell.js apiJson (url_arg 0, init_arg 1, default GET)
 public/control-room/futureyou-v8.js api (url_arg 0, init_arg 1, default GET)
@@ -352,10 +354,12 @@ public/control-room/search-evidence.js request (url_arg 0, init_arg 1, default G
 public/control-room/security.js api (url_arg 0, init_arg 1, default GET)
 public/control-room/switchboard.js api (url_arg 0, init_arg 1, default GET)
 public/control-room/truth-console.js api (url_arg 0, init_arg 1, default GET, base /dashboard/truth)
+scripts/deploy-cloudflare-pages.mjs deployAndVerifyPages (url_arg 0, init_arg None, default POST)
 scripts/deploy-cloudflare-pages.mjs triggerDeployHook (url_arg 0, init_arg 1, default POST)
 scripts/import-preview-evidence.mjs api (url_arg 0, init_arg 1, default GET, base /rest/v1)
 src/lib/productBuildFederation.ts defaultFetch (url_arg 0, init_arg 1, default GET)
 src/terminal/spriteReadOnlyRunner.ts defaultTransport (url_arg 0, init_arg 1, default GET)
+src/workers/secret-rotation-worker.ts emitRotationEvent (url_arg 1, init_arg None, default POST)
 
 [docs findings: 41]
 .agents/skills/cloudflare/references/durable-objects/README.md:185 link missing ../websockets/README.md broken link: ../websockets/README.md (.agents/skills/cloudflare/references/websockets/README.md does not exist)

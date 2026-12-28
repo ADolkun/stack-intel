@@ -170,6 +170,28 @@ def pasted_entries(said: str) -> str:
     return "".join(f"\n{textwrap.dedent(entry)}" for entry in printed if 'base_path = ""' in entry)
 
 
+def pasted_block(said: str, export: str) -> str:
+    """The block ``init`` prints to paste that lists ``export``, whole and as it stands but for the indentation."""
+    blocks = re.findall(r"^(( +)\[\[frontend\..*\n(?:(?:\2.*)?\n)+)", said, re.MULTILINE)
+    return "".join(f"\n{textwrap.dedent(block)}" for block, _pad in blocks if f'export = "{export}"' in block)
+
+
+def client_calls(repo: Repo, entries: str, client: str) -> list[tuple[str, str | None]]:
+    """Each call read as ``client``'s with ``entries`` pasted, as ``(method, how its route matches)``."""
+    if entries:
+        path = ".stack-intel/config.toml"
+        repo.write({path: repo.read(path) + entries})
+    done = run([str(repo.side.command), "dump", "routes", "--json"], repo.root, repo.side.env(None))
+    # Exit 2: some call cannot be read.
+    if done.code not in (0, 1, 2):
+        raise Broken(f"dump routes exited {done.code}: {done.err[-600:]}")
+    routes = done.json()
+    matched = {(m["frontend"]["file"], m["frontend"]["line"]): m["confidence"] for m in routes["matches"]}
+    return [
+        (c["method"], matched.get((c["file"], c["line"]))) for c in routes["frontend_calls"] if c["client"] == client
+    ]
+
+
 @case(
     "I8",
     "In the bigger app, the helper that is not exported gets no client entry",
@@ -182,24 +204,30 @@ def large_helper(env: Env) -> str | None:
     entries = pasted_entries(said)
     if missing is None or not entries:
         return missing
-    path = ".stack-intel/config.toml"
-    repo.write({path: repo.read(path) + entries})
-    # Exit 2: the call inside `saveSheet` cannot be read, which is I9.
-    done = run([str(repo.side.command), "dump", "routes", "--json"], repo.root, repo.side.env(None))
-    if done.code not in (0, 1, 2):
-        raise Broken(f"dump routes exited {done.code}: {done.err[-600:]}")
-    routes = done.json()
-    matched = {(m["frontend"]["file"], m["frontend"]["line"]) for m in routes["matches"] if m["confidence"] == "exact"}
-    calls = [c for c in routes["frontend_calls"] if c["client"] == "readHive"]
-    lost = [c for c in calls if (c["file"], c["line"]) not in matched]
+    calls = client_calls(repo, entries, "readHive")
+    lost = [method for method, confidence in calls if confidence != "exact"]
     if not calls or lost:
         return f"the pasted entry leaves {len(lost)} of {len(calls)} readHive calls without a route"
     return None
 
 
-@case("I9", "A helper handed `{endpoint: ...}` is left for a person to configure", "init writes an options client")
+@case(
+    "I9",
+    "A helper handed `{endpoint: ...}` is left for a person to configure",
+    "the config lists it, or init hands over an entry that reads its GET and does not read its POST as one",
+)
 def options_client(env: Env) -> str | None:
-    return has_client(proven(env)[0], "saveSheet")
+    repo = clone_of(env, "app", PROVEN | {"web/app/FrameGrid.tsx": GRID, "AGENTS.md": OWN_ROUTING})
+    said = init(repo)
+    missing = has_client(repo, "saveSheet")
+    block = pasted_block(said, "saveSheet") if missing else ""
+    if missing and not block:
+        return missing
+    calls = sorted(client_calls(repo, block, "saveSheet"))
+    # The POST's method sits inside `send`, where an entry cannot point: unknown is right, GET is not.
+    if calls in ([("GET", "exact"), ("POST", "exact")], [("GET", "exact"), ("UNKNOWN", "possible")]):
+        return None
+    return f"its calls read as {calls}"
 
 
 @case("I10", "A component's own function called fetch is announced as a network request", "init does not mention it")
