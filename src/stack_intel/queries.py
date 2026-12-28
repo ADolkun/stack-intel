@@ -178,6 +178,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
     "mount_shadows_route": frozenset({ROUTE_LIST, ROUTE, DEPENDENCY}),
     "unresolved_redirect_slashes": frozenset({ROUTE_MISSING}),
     "unread_caller": frozenset({ROUTE_LIST}),
+    "unread_client": frozenset({ROUTE, ROUTE_LIST, ROUTE_MISSING}),
     **dict.fromkeys(("unmounted_router", "deferred_router_mount", "deferred_route_registration"), _NOT_LIVE),
     **dict.fromkeys(("conditional_router_mount", "conditional_import"), _ON_CHAIN),
     **dict.fromkeys(
@@ -908,6 +909,7 @@ CALLS_UNPLACED = "calls_unplaced"  # a frontend-only call's hole may hold "/" an
 STRINGS_UNREAD = "strings_unread"  # a file the route string search covers was not read
 NAMED_APART = "named_apart"  # routes some string names are listed apart, and some may be unused
 CALLERS_UNREAD = "callers_unread"  # a file outside the frontend may call a route listed as backend-only
+CLIENTS_UNREAD = "clients_unread"  # the calls of a client [[frontend.unread]] lists are not in the scan
 
 # Frontend findings by effect. Not listed: `unresolved_http_method` (an UNKNOWN
 # method matches any route) and `unresolved_prop_value` (a non-literal prop is
@@ -1002,6 +1004,7 @@ ROUTE_STRING_GAPS: Mapping[str, frozenset[str]] = {
     route_strings.UNSCANNED_IMPORT: frozenset({CALLS_MISSED}),
     route_strings.UNPLACED_HOLE_CALL: frozenset({CALLS_UNPLACED}),
     "unread_caller": frozenset({CALLERS_UNREAD}),
+    "unread_client": frozenset({CLIENTS_UNREAD}),
 }
 
 UP, DOWN = "up", "down"
@@ -1009,20 +1012,23 @@ _RISES, _FALLS, _EITHER = frozenset({UP}), frozenset({DOWN}), frozenset({UP, DOW
 _ROUTE_FIGURES = ("matched_routes", "matched_calls", "match_rows", "backend_only", "frontend_only", "coverage_pct")
 _ALL_FIGURES = ("backend_routes", *_ROUTE_FIGURES)
 
+# What calls the scan does not hold can move.
+_CALLS_ADDED = {
+    "frontend_calls": _RISES,
+    "matched_routes": _RISES,
+    "matched_calls": _RISES,
+    "match_rows": _RISES,
+    "backend_only": _FALLS,
+    "frontend_only": _RISES,
+    "coverage_pct": _RISES,
+}
+
 # Which way each effect can move each summary figure from the analysis to the
 # app. Starlette serves a request from the first route that matches, so a route
 # the analysis misses or misplaces may also take a counted route's callers;
 # coverage is matched routes over routes, so a missed route moves it either way.
 FIGURE_MOVES: Mapping[str, Mapping[str, frozenset[str]]] = {
-    CALLS_MISSED: {
-        "frontend_calls": _RISES,
-        "matched_routes": _RISES,
-        "matched_calls": _RISES,
-        "match_rows": _RISES,
-        "backend_only": _FALLS,
-        "frontend_only": _RISES,
-        "coverage_pct": _RISES,
-    },
+    CALLS_MISSED: _CALLS_ADDED,
     VARIANTS_DROPPED: {
         "matched_routes": _RISES,
         "matched_calls": _RISES,
@@ -1073,6 +1079,7 @@ FIGURE_MOVES: Mapping[str, Mapping[str, frozenset[str]]] = {
         "backend_only": _FALLS,
         "coverage_pct": _RISES,
     },
+    CLIENTS_UNREAD: _CALLS_ADDED,
 }
 
 SUMMARY_FIGURES = (

@@ -142,9 +142,11 @@ if not start:
         ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1),
         ClientSpec(kind="instance", package="axios", export="default"),
     ]
+    # `init` has not read where a pending instance sends, and an older revision has no such client.
     start = list(dict.fromkeys(plain + [
         client.spec for client in found
-        if client.spec is not None and client.spec.kind != "global" and client.spec.package != "axios"
+        if client.spec is not None and not getattr(client, "pending", False)
+        and client.spec.kind != "global" and client.spec.package != "axios"
     ]))
 wrappers = scan(start, propose=True).wrappers
 if given is not None:

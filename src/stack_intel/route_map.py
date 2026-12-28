@@ -227,6 +227,17 @@ class RefusedWrapper:
 
 
 @dataclass(frozen=True)
+class InstanceServer:
+    """What the ``baseURL`` of a configured instance names: the path it puts before a URL, the environment variables
+    the address comes from, each taken to hold an origin, and the hosts written out, "" for the page's own.
+    """
+
+    path: str
+    variables: tuple[str, ...]
+    hosts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class FrontendScan:
     """The helper's ``routes`` response, with paths made repo-relative and every
     helper problem converted to a registered diagnostic or limitation.
@@ -248,10 +259,14 @@ class FrontendScan:
     # Asked for by ``init`` alone (``propose_wrappers``).
     wrappers: tuple[Wrapper, ...] = ()
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
+    # ``(client label, file, line)`` of each call, or reference, the scan could not read.
+    unresolved_reads: frozenset[tuple[str, str, int]] = frozenset()
     # ``(file, line)`` of each replacement of ``fetch`` that may change what is sent, which refuses nothing.
     unproven_patches: tuple[tuple[str, int], ...] = ()
     # ``(file, line, unsure)`` of each call that is or may be of the configured global ``fetch``.
     fetch_sites: tuple[tuple[str, int, bool], ...] = ()
+    # Asked for by ``init``: for each configured client in order, what an instance's ``baseURL`` names.
+    instance_servers: tuple[InstanceServer | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -668,6 +683,11 @@ def _scan_from_response(
         # A line may read a client several times, each read reporting the same thing.
         problems=list(dict.fromkeys(problems)),
         client_names=tuple(response.get("client_names", [])),
+        unresolved_reads=frozenset(
+            (item["client"], _rel(item["file"], repo_root), item["line"])
+            for item in response.get("unresolved", [])
+            if "client" in item
+        ),
         fetch_sites=tuple(
             (_rel(p["file"], repo_root), p["line"], p["unsure"]) for p in response.get("fetch_sites", [])
         ),
@@ -681,6 +701,10 @@ def _scan_from_response(
         wrappers=wrappers,
         refused_wrappers=refused,
         unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),
+        instance_servers=tuple(
+            None if s is None else InstanceServer(s["path"], tuple(s["variables"]), tuple(s["hosts"]))
+            for s in response.get("instance_servers", [])
+        ),
     )
 
 

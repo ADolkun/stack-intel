@@ -284,8 +284,12 @@ def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(
         {
             "lib/api.js": 'export function apiFetch(path, init) {\n  return fetch("/api" + path, init);\n}\n',
             "lib/http.js": 'import axios from "axios";\nexport const http = axios.create({ baseURL: "/v1" });\n',
+            # Its address is read only by ``init``, which may refuse it, so none of its calls is a row.
+            "lib/quotes.js": 'import axios from "axios";\n'
+            'export const quotes = axios.create({ baseURL: "https://api.example.com" });\n',
             "main.js": 'import { apiFetch } from "./lib/api.js";\nimport { http } from "./lib/http.js";\n'
-            'fetch("/api/a");\napiFetch("/b", { method: "POST" });\nhttp.get("/c");\nfetch(globalThis.url);\n',
+            'fetch("/api/a");\napiFetch("/b", { method: "POST" });\nhttp.get("/c");\nfetch(globalThis.url);\n'
+            'import { quotes } from "./lib/quotes.js";\nquotes.get("/d");\n',
         },
     )
     assert [row for row in run["rows"] if row[0] == "main.js"] == [

@@ -101,6 +101,10 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "scripts or templates outside frontend.root are not read, so a route with no caller may be called from one "
         "of them; the message names them"
     ),
+    "unread_client": (
+        "the clients [[frontend.unread]] lists are not read, so their calls are in no figure and a route with no "
+        "caller may be called through one of them; the message names them"
+    ),
     "router_include_cycle": "routers include each other in a cycle; the edge closing the cycle is cut",
     "unsupported_route_registration": (
         "a Starlette-level route registration (route, add_route, websocket_route, add_websocket_route) or host"

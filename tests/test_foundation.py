@@ -512,6 +512,7 @@ EXPECTED_LIMITATIONS = {
     "opaque_router_change",
     "asgi_mount",
     "unread_caller",
+    "unread_client",
     "router_include_cycle",
     "unsupported_route_registration",
     "conditional_router_mount",

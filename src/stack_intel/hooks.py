@@ -1397,16 +1397,18 @@ def _tell_left(
             if emit is not None:
                 emit(out)
             for one, told, mine in said:
-                # Another session's events are its own: it may still be running.
-                for kind, value in told.events if mine else ():
-                    session.append(kind, value)
-                # Still running, it leaves the same at each turn's end: this one hears it once.
-                if told.uncompared and not mine:
-                    session.append("uncompared_told", one.path.stem)
+                # The record first, so that a session that cannot write its notes does not say it again.
                 if told.whole:
                     one.told()
                 else:
                     one.said(told.findings)
+                with suppress(OSError):
+                    # Another session's events are its own: it may still be running.
+                    for kind, value in told.events if mine else ():
+                        session.append(kind, value)
+                    # Still running, it leaves the same at each turn's end: this one hears it once.
+                    if told.uncompared and not mine:
+                        session.append("uncompared_told", one.path.stem)
     return out
 
 
@@ -1513,41 +1515,42 @@ def _check_stop(config: Config, session: Session, reached: Callable[[Path, str],
     (``stop_record``). ``reached`` is told where the record is and which check's it is: once it is there, and
     after each part.
     """
-    from stack_intel import doc_impact
-
     start = session.read_start()
+    check, told = None, dict[str, set[str]]()
+    began = False
     try:
+        from stack_intel import doc_impact
+
         start = _current_start(session, config)
+        if start is None:
+            return
+        name = f"{session.folder.name}-{start.commit[:12]}"
+        path = session.checks / f"{name}.jsonl"
+        with view(session):
+            changes, unread, digest = _state_of(session, config, start)
+            done = session.events("stop_digest")
+            # The same changes as the last Stop that was told all of it.
+            if done and done[-1] == digest:
+                # Changed back to them: a record of another state is over.
+                stop_record.forget(session.checks, name, digest)
+                return
+            # Held by the comparison alone, which frees it before a recheck builds the next.
+            comparison = _Comparison(
+                config, session, start, changes, unread, digest, doc_impact.RuntimeHead(session.root, None)
+            )
+            header = _record_header(
+                config, session, start, calls=comparison.compares_calls, changes=changes, digest=digest
+            )
+            check = stop_record.begin(session.checks, name, header)
+            began = True
+            if check is not None:
+                reached(path, check.id)
+                told = comparison.run(check, lambda: reached(path, check.id))
     except Exception:
-        if start is not None:
+        # Until a record is begun, or found running, nothing else would say that these were not compared.
+        if not began and start is not None:
             _leave_uncompared(config, session, start)
         raise
-    if start is None:
-        return
-    name = f"{session.folder.name}-{start.commit[:12]}"
-    path = session.checks / f"{name}.jsonl"
-    check, told = None, dict[str, set[str]]()
-    with view(session):
-        try:
-            changes, unread, digest = _state_of(session, config, start)
-        except Exception:
-            _leave_uncompared(config, session, start)
-            raise
-        done = session.events("stop_digest")
-        # The same changes as the last Stop that was told all of it.
-        if done and done[-1] == digest:
-            # Changed back to them: a record of another state is over.
-            stop_record.forget(session.checks, name, digest)
-            return
-        # Held by the comparison alone, which frees it before a recheck builds the next.
-        comparison = _Comparison(
-            config, session, start, changes, unread, digest, doc_impact.RuntimeHead(session.root, None)
-        )
-        header = _record_header(config, session, start, calls=comparison.compares_calls, changes=changes, digest=digest)
-        check = stop_record.begin(session.checks, name, header)
-        if check is not None:
-            reached(path, check.id)
-            told = comparison.run(check, lambda: reached(path, check.id))
     if check is None:
         # A check of these changes runs, or left a finding nobody was told: that one is this Stop's.
         running = stop_record.read(path)

@@ -13,10 +13,17 @@ import textwrap
 import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from stack_intel import config_text, repo_shape
-from stack_intel.config import CONFIG_REL, INIT_COMMAND, ClientSpec, Config, DocsConfig
+from stack_intel.config import (
+    CONFIG_REL,
+    INIT_COMMAND,
+    Config,
+    DocsConfig,
+    FrontendConfig,
+    PagesConfig,
+)
 from stack_intel.init_text import Item
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 from stack_intel.shape_backend import PREFIXES_LABEL
@@ -176,7 +183,9 @@ def table_toml(row: Row[Any], value: object, base: Config) -> str:
     """``value`` as the TOML table it would be."""
     # A client goes into a [frontend] that ``base`` may not have yet.
     if row.label == CLIENTS_LABEL:
-        return config_text.render_clients(cast("tuple[ClientSpec, ...]", value))
+        frontend = base.frontend or FrontendConfig(".", None, None, (), PagesConfig())
+        placed = row.place(replace(base, frontend=frontend), value).require_frontend()
+        return config_text.render_clients(placed.clients, placed.unread)
     return config_text.render(row.place(base, value))
 
 
