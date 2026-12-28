@@ -649,6 +649,14 @@ class RoutesWrapperJson(TypedDict):
     server_origin: str | None  # written as its fallback; "" for the page's own, None where nothing says it
 
 
+class RoutesServerJson(TypedDict):
+    """What the ``baseURL`` of a configured instance names, answered to ``propose_wrappers``."""
+
+    path: str
+    variables: list[str]
+    hosts: list[str]
+
+
 class RoutesTemplateJson(TypedDict):
     export: str
     member: str
@@ -711,3 +719,5 @@ class RoutesResponse(TypedDict):
     wrappers: NotRequired[list[RoutesWrapperJson]]
     refused_wrappers: NotRequired[list[RoutesRefusedJson]]
     unproven_patches: NotRequired[list[RoutesSiteJson]]
+    # For each entry of ``clients``, in the request's order.
+    instance_servers: NotRequired[list[RoutesServerJson | None]]

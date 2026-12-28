@@ -187,12 +187,23 @@ def client_labels(clients: Sequence[ClientSpec]) -> list[str]:
 
 
 @dataclass(frozen=True)
+class UnreadClient:
+    """A client of the frontend that ``clients`` does not list, so none of its calls is read: route answers name it as
+    a possible caller.
+    """
+
+    client: str
+    file: str
+
+
+@dataclass(frozen=True)
 class FrontendConfig:
     root: str
     tsconfig: str | None  # options only; the file set is the walk. None: TypeScript's defaults, JavaScript read
     lockfile: str | None
     clients: tuple[ClientSpec, ...]
     pages: PagesConfig
+    unread: tuple[UnreadClient, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -649,6 +660,12 @@ def _parse_client(table: _Table) -> ClientSpec:
     return spec
 
 
+def _parse_unread(table: _Table) -> UnreadClient:
+    unread = UnreadClient(client=table.text("client"), file=table.relpath("file"))
+    table.done()
+    return unread
+
+
 def _parse_pages(table: _Table | None) -> PagesConfig:
     if table is None:
         return PagesConfig()
@@ -670,6 +687,7 @@ def _parse_frontend(table: _Table) -> FrontendConfig:
         lockfile=table.opt_relpath("lockfile"),
         clients=tuple(_parse_client(client) for client in table.tables("clients")),
         pages=_parse_pages(table.table("pages")),
+        unread=tuple(_parse_unread(entry) for entry in table.tables("unread")),
     )
     table.done()
     return config
