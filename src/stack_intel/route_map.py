@@ -172,13 +172,15 @@ class Wrapper:
     ``base_path`` is added only to a URL that lacks it. ``based_lines`` are its requests whose URL starts with the
     server's address, ``server_env`` the environment variable that address is read from, and ``server_origin`` the one
     written as its fallback: "" for the page's own, None where nothing says it. ``inners`` are the ``key`` of each
-    wrapper it goes through.
+    wrapper it goes through. One that reads its URL from an object it is handed has the property in ``url_property``
+    and the object's position in ``url_arg``: the ``options`` client it would be. ``method_property`` is where that
+    object gives its method, or, where ``nested_method``, the init that may name it.
     """
 
     module: str
     export: str
     url_arg: int
-    init_arg: int
+    init_arg: int | None
     default_method: str
     base_path: str
     via: tuple[str, ...]
@@ -190,6 +192,9 @@ class Wrapper:
     server_env: str | None = None
     server_origin: str | None = ""
     inners: tuple[tuple[str, str, str | None], ...] = ()
+    url_property: str | None = None
+    method_property: str | None = None
+    nested_method: bool = False
 
     @property
     def key(self) -> tuple[str, str, str | None]:
@@ -663,6 +668,9 @@ def _scan_from_response(
             server_env=w["server_env"],
             server_origin=w["server_origin"],
             inners=tuple((_rel(file, repo_root), export, member) for file, export, member in w["inners"]),
+            url_property=w["url_property"],
+            method_property=w["method_property"],
+            nested_method=w["nested_method"],
         )
         for w in response.get("wrappers", [])
     )

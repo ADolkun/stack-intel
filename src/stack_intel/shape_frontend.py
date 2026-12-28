@@ -1156,6 +1156,17 @@ def _without_bases(
 
 
 def _wrapper_spec(wrapper: route_map.Wrapper) -> ClientSpec:
+    if wrapper.url_property is not None:
+        return ClientSpec(
+            kind="options",
+            module=wrapper.module,
+            export=wrapper.export,
+            options_arg=wrapper.url_arg,
+            url_property=wrapper.url_property,
+            method_property=wrapper.method_property,
+            default_method=wrapper.default_method,
+            base_path=wrapper.base_path or None,
+        )
     return ClientSpec(
         kind="method" if wrapper.member else "call",
         module=wrapper.module,
@@ -1324,28 +1335,42 @@ def _unread_clients(
     )
 
 
-def _stripped_offer(
-    clients: Sequence[tuple[str, str, _Tally, _Tally]],
+def _pasted_offer(
+    stripped: Sequence[tuple[str, str, _Tally, _Tally]],
+    helpers: Sequence[tuple[ClientSpec, route_map.Wrapper]],
     entries: Sequence[ClientSpec],
     unread: Sequence[UnreadClient],
     *,
     beside_written: bool,
 ) -> Item:
-    """``entries`` to paste where a proxy removes a path before the backend. ``clients``: each that adds it, by name,
-    with that ``base_path`` and its calls read with and without it. The calls alone do not show a proxy, so ``init``
-    does not write them. ``unread``: to paste with them where the config does not hold it.
+    """``entries`` to paste. ``stripped``: each that adds a path a proxy may remove before the backend, by name, with
+    that ``base_path`` and its calls read with and without it; the calls alone do not show a proxy, so ``init`` does
+    not write them. ``helpers``: those that take their URL inside an object. ``unread``: to paste with them where the
+    config does not hold it.
     """
-    bases = _names(sorted({base for _name, base, _given, _bare in clients}))
-    calls = sum(bare.calls for *_, bare in clients)
-    with_base = sum(given.exact for _name, _base, given, _bare in clients)
-    without = sum(bare.exact for *_, bare in clients)
+    said = []
+    for spec, wrapper in helpers:
+        method = (
+            f", and a call that gives `{spec.method_property}` reads its method as UNKNOWN"
+            if wrapper.nested_method
+            else ""
+        )
+        said.append(f"{spec.label} takes its URL inside an object, in `{spec.url_property}`{method}.")
     remove = " and take the same clients out of [[frontend.unread]]" if beside_written else ""
-    return Item(
-        f"{_names(name for name, *_ in clients)}: without {bases}, {without} of {calls} calls match a route, against "
-        f"{with_base} with it. init does not write this, since only a proxy that removes {bases} before the backend "
-        f"makes that right: where one does, add this to {CONFIG_REL}{remove}:",
-        block=tuple(config_text.render_clients(entries, unread).splitlines()),
-    )
+    add = f"add this to {CONFIG_REL}{remove}:"
+    if stripped:
+        bases = _names(sorted({base for _name, base, _given, _bare in stripped}))
+        calls = sum(bare.calls for *_, bare in stripped)
+        with_base = sum(given.exact for _name, _base, given, _bare in stripped)
+        without = sum(bare.exact for *_, bare in stripped)
+        said.append(
+            f"{_names(name for name, *_ in stripped)}: without {bases}, {without} of {calls} calls match a route, "
+            f"against {with_base} with it. init does not write this, since only a proxy that removes {bases} before "
+            f"the backend makes that right: where one does, {add}"
+        )
+    else:
+        said.append(add[0].upper() + add[1:])
+    return Item(" ".join(said), block=tuple(config_text.render_clients(entries, unread).splitlines()))
 
 
 def _refused_line(refused: route_map.RefusedWrapper) -> str:
@@ -1559,6 +1584,8 @@ class _Judged:
     most_elsewhere: bool = False  # most matching calls go through clients that may reach another service
     # Refused for the path they add: each by name, its calls with it and without.
     as_given: dict[ClientSpec, tuple[str, _Tally, _Tally]] = field(default_factory=dict)
+    # ``options`` clients whose own calls do not prove them.
+    unproven: dict[ClientSpec, _Tally] = field(default_factory=dict)
 
 
 _MOST_ELSEWHERE = (
@@ -1613,6 +1640,7 @@ def _judge(
     clients: Sequence[_Client],
     proposal: _Proposal,
     callers: dict[ClientSpec, list[str]],
+    offered: frozenset[ClientSpec],
 ) -> _Judged | str:
     """Each of ``clients`` judged by the calls the route analysis reads with all of them configured, or why it
     did not read them. ``callers``, added to: the wrappers over each client that counted no call of its own, whose
@@ -1662,9 +1690,15 @@ def _judge(
                 f"{what}: without its base_path {spec.base_path}, {without.exact} of its calls match a route, "
                 f"against {tally.exact} with it, which is right only where a proxy removes {spec.base_path}"
             )
-        elif why := _refusal(spec, tally):
+        elif spec not in offered and (why := _refusal(spec, tally)):
             over = callers.get(spec)
             judged.refused[spec] = f"{what}: called through {_names(over)}" if over else f"{what}: {why}"
+            if spec.kind == "options" and not over:
+                judged.unproven[spec] = tally
+        elif spec.kind == "options" and spec.base_path:
+            judged.refused[spec] = (
+                f"{what}: puts {spec.base_path} before the URL, which an options client does not express"
+            )
         elif not tally.calls and label in {client for client, _file, _line in scan.unresolved_reads}:
             judged.dropped.append(f"{what}: the route analysis cannot read its calls, so init does not propose it")
         elif not tally.calls:
@@ -1723,48 +1757,101 @@ def _settled(
     model: BackendModel | CapturedApp,
     toolchain: ts_bridge.Toolchain,
     proposal: _Proposal,
-) -> tuple[_Judged | None, dict[ClientSpec, str], dict[ClientSpec, tuple[str, _Tally, _Tally]]] | str:
-    """The judgement that refuses nothing more, None where no client is left, why each other one was refused, and
-    those refused for the path they add.
+    offered: frozenset[ClientSpec] = frozenset(),
+) -> _Settled | str:
+    """The judgement that refuses nothing more, and what the rounds before it say of the clients they refused.
+    ``offered`` are not refused for what their own calls prove.
     """
     left: dict[ClientSpec, str] = {}
     as_given: dict[ClientSpec, tuple[str, _Tally, _Tally]] = {}
+    unproven: dict[ClientSpec, _Tally] = {}
     callers: dict[ClientSpec, list[str]] = {}
     while clients := [client for client in proposal.found if client.spec is not None and client.spec not in left]:
-        judged = _judge(survey, frontend, model, toolchain, clients, proposal, callers)
+        judged = _judge(survey, frontend, model, toolchain, clients, proposal, callers, offered)
         if isinstance(judged, str):
             return judged
         as_given.update(judged.as_given)
+        unproven.update(judged.unproven)
         if judged.most_elsewhere:
-            return judged, left | judged.refused, as_given
+            return _Settled(judged, left | judged.refused, as_given, unproven)
         if not judged.refused:
-            return judged, left, as_given
+            return _Settled(judged, left, as_given, unproven)
         left.update(judged.refused)
-    return None, left, as_given
+    return _Settled(None, left, as_given, unproven)
+
+
+@dataclass(frozen=True)
+class _Settled:
+    judged: _Judged | None  # None where no client is left
+    left: dict[ClientSpec, str]  # why each other client was refused
+    as_given: dict[ClientSpec, tuple[str, _Tally, _Tally]]
+    unproven: dict[ClientSpec, _Tally]
+
+    @property
+    def written(self) -> list[ClientSpec]:
+        return self.judged.kept if self.judged is not None and not self.judged.most_elsewhere else []
+
+    @property
+    def hidden(self) -> list[ClientSpec]:
+        return self.judged.hidden if self.judged is not None else []
+
+
+def _with_helpers(
+    survey: Survey,
+    frontend: FrontendConfig,
+    model: BackendModel | CapturedApp,
+    toolchain: ts_bridge.Toolchain,
+    proposal: _Proposal,
+    settled: _Settled,
+) -> _Settled | None:
+    """``proposal`` judged with each function that takes its URL inside an object kept where its calls do not prove it
+    but read some call to a route and none to nothing, so that what it calls through is judged as once it is pasted.
+    None where there is no such function.
+    """
+    helpers = frozenset(
+        spec
+        for spec, tally in settled.unproven.items()
+        if not spec.base_path and not tally.wrong and (tally.exact or tally.possible)
+    )
+    if not helpers:
+        return None
+    again = _settled(survey, frontend, model, toolchain, proposal, helpers)
+    return None if isinstance(again, str) else again
 
 
 @dataclass(frozen=True)
 class _Offer:
-    """The entries to paste for the clients refused for the path they add, and what goes with them."""
+    """The entries to paste, and what goes with them."""
 
     blocks: tuple[Item, ...] = ()
     lines: tuple[str, ...] = ()
     notes: tuple[Item, ...] = ()
 
 
-def _offer(
+@dataclass(frozen=True)
+class _Stripped:
+    """What is offered where a proxy removes a path: the reading with the paths removed, and each client that adds one,
+    by name, with that ``base_path`` and its calls read with and without it.
+    """
+
+    proposal: _Proposal
+    settled: _Settled
+    entries: list[ClientSpec]
+    clients: list[tuple[str, str, _Tally, _Tally]]
+
+
+def _stripped(
     survey: Survey,
     frontend: FrontendConfig,
     model: BackendModel | CapturedApp,
     toolchain: ts_bridge.Toolchain,
     proposal: _Proposal,
-    written: Sequence[ClientSpec],
-    as_given: Mapping[ClientSpec, tuple[str, _Tally, _Tally]],
-) -> _Offer:
-    """Every client judged again with those paths removed, so that the entries offered are ones that would be written,
-    and pasting them takes nothing from those ``written``.
+    first: _Settled,
+) -> tuple[_Stripped | None, tuple[str, ...]]:
+    """Every client judged again with the paths the routes speak against removed, so that the entries offered are ones
+    that would be written, and pasting them takes nothing from those written; else why one is not offered.
     """
-    bases = frozenset(cast("str", spec.base_path) for spec in as_given)
+    bases = frozenset(cast("str", spec.base_path) for spec in first.as_given)
     bare = {
         client.spec: replace(client.spec, base_path="")
         for client in proposal.found
@@ -1783,26 +1870,67 @@ def _offer(
     said = f"With {_names(sorted(bases))} removed,"
     settled = _settled(survey, frontend, model, toolchain, removed)
     if isinstance(settled, str):
-        return _Offer(lines=(f"{said} {settled}",))
-    judged, left, _ = settled
-    kept = judged.kept if judged is not None and not judged.most_elsewhere else []
-    written = [bare.get(spec, spec) for spec in written]
-    lines = tuple(f"{said} init would still leave out {left[bare[spec]]}" for spec in as_given if bare[spec] in left)
+        return None, (f"{said} {settled}",)
+    settled = _with_helpers(survey, frontend, model, toolchain, removed, settled) or settled
+    kept = settled.written
+    written = [bare.get(spec, spec) for spec in first.written]
+    lines = tuple(
+        f"{said} init would still leave out {settled.left[bare[spec]]}"
+        for spec in first.as_given
+        if bare[spec] in settled.left
+    )
+    if settled.judged is None or not set(written) <= set(kept):
+        return None, lines
     entries = [spec for spec in kept if spec not in written]
     clients = [
-        (what, cast("str", spec.base_path), given, without)
-        for spec, (what, given, without) in as_given.items()
+        (what, cast("str", spec.base_path), given, settled.judged.tallies[bare[spec]])
+        for spec, (what, given, _without) in first.as_given.items()
         if bare[spec] in entries
     ]
-    if judged is None or not clients or not set(written) <= set(kept):
+    if not clients:
+        return None, lines
+    return _Stripped(removed, settled, entries, clients), lines
+
+
+def _offer(
+    survey: Survey,
+    frontend: FrontendConfig,
+    model: BackendModel | CapturedApp,
+    toolchain: ts_bridge.Toolchain,
+    proposal: _Proposal,
+    first: _Settled,
+) -> _Offer:
+    """What to paste for the clients refused for the path they add, and for each function that takes its URL inside
+    an object and whose calls read right without proving it.
+    """
+    stripped, lines = None, ()
+    if first.as_given:
+        stripped, lines = _stripped(survey, frontend, model, toolchain, proposal, first)
+    if stripped:
+        reading, settled, entries = stripped.proposal, stripped.settled, stripped.entries
+    else:
+        reading = proposal
+        again = _with_helpers(survey, frontend, model, toolchain, proposal, first)
+        settled = again or first
+        entries = [spec for spec in again.written if spec not in first.written] if again else []
+    if not entries:
         return _Offer(lines=lines)
-    notes = (*_server_notes(removed, entries, set()), *_address_notes(removed.read, judged.reached))
+    reached = settled.judged.reached if settled.judged is not None else []
+    notes = (*_server_notes(reading, entries, set()), *_address_notes(reading.read, reached))
     # Where clients are written, the config already lists what is unread.
     unread: tuple[UnreadClient, ...] = ()
-    if not written:
-        found = _placed_fetch(survey, frontend, removed.found, toolchain)
-        unread = _unread_clients(found, (*left, *judged.hidden), removed.by_hand)
-    return _Offer((_stripped_offer(clients, entries, unread, beside_written=bool(written)),), lines, notes)
+    if not first.written:
+        found = _placed_fetch(survey, frontend, reading.found, toolchain)
+        unwritten = [spec for spec in (*settled.left, *settled.hidden) if spec not in entries]
+        unread = _unread_clients(found, unwritten, reading.by_hand)
+    block = _pasted_offer(
+        stripped.clients if stripped else (),
+        [(spec, reading.wrappers[spec]) for spec in entries if spec.kind == "options"],
+        entries,
+        unread,
+        beside_written=bool(first.written),
+    )
+    return _Offer((block,), lines, notes)
 
 
 def _file(where: str) -> str:
@@ -1840,11 +1968,10 @@ def _clients_row(
     settled = _settled(survey, frontend, model, toolchain, proposal)
     if isinstance(settled, str):
         return none_written(proposal.found, settled)
-    judged, left, as_given = settled
+    judged, left = settled.judged, settled.left
     refusals = list(dict.fromkeys(left.values()))
-    written = judged.kept if judged is not None and not judged.most_elsewhere else []
-    offer = _offer(survey, frontend, model, toolchain, proposal, written, as_given) if as_given else _Offer()
-    if judged is not None and written:
+    offer = _offer(survey, frontend, model, toolchain, proposal, settled)
+    if judged is not None and settled.written:
         return _written_row(survey, frontend, toolchain, proposal, judged, left, offer)
     if judged is not None and judged.most_elsewhere:
         reason = _MOST_ELSEWHERE
