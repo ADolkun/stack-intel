@@ -48,6 +48,9 @@ const PATH_BEFORE = /^(?:(?:[a-z][a-z\d+.-]*:)?\/\/[^/?#]*)?\/[^?#]*$/i;
 // A text before a URL that names a server and leaves the URL's own path: a scheme or none, `//` and what follows, or the
 // port after a host nobody can read.
 const ORIGIN_RE = /^(?:(?:[a-z][a-z0-9+.-]*:)?\/\/|:\d*(?=\/|$))[^?#]*$/i;
+// A URL with a server written out: its host and port, and the path after them.
+const WRITTEN_SERVER_RE = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]+)(\/[^?#]*)?$/i;
+const PAGE_LOCATIONS = new Set(["location", "window.location", "globalThis.location"]);
 
 class InitReading {
   constructor(analyzer) {
@@ -3184,6 +3187,113 @@ class InitReading {
     const prop = await this.a.literalProperty(e, "method");
     return prop.value === null && !prop.ambiguous;
   }
+
+  // What the `baseURL` of each configured instance of the repository names (see serverOf), in the order of the
+  // clients; null for any other client and where it is not read.
+  async instanceServers() {
+    const found = [];
+    for (const spec of this.a.req.clients) {
+      found.push(spec.kind === "instance" && spec.module !== null ? await this.instanceServer(spec) : null);
+    }
+    return found;
+  }
+
+  async instanceServer(spec) {
+    const ts = this.ts;
+    const [decl, ...more] = this.a.declarationsOf(spec);
+    const made = decl && (ts.isExportAssignment(decl) ? decl.expression : decl.initializer);
+    const call = made && unwrap(ts, made);
+    if (more.length > 0 || !call || !ts.isCallExpression(call) || !call.arguments[0]) return null;
+    const options = await this.a.constValue(call.arguments[0]);
+    const value = ts.isObjectLiteralExpression(options) && this.writtenProperty(options, "baseURL");
+    const server = value ? await this.serverOf(value) : null;
+    if (!server) return null;
+    const path = server.path.replace(/\/+$/, "");
+    if (path !== "" && !/^\/(?!\/)[^?#]*$/.test(path)) return null;
+    return { path, variables: [...new Set(server.variables)], hosts: [...new Set(server.hosts)] };
+  }
+
+  writtenProperty(literal, name) {
+    const ts = this.ts;
+    const property = literal.properties.find((p) => nameText(ts, p.name) === name);
+    if (property && ts.isShorthandPropertyAssignment(property)) return property.name;
+    return property && ts.isPropertyAssignment(property) ? property.initializer : null;
+  }
+
+  // The server the URL text `expr` names and the path after it: { path, variables, hosts }, `variables` the
+  // environment variables the address comes from, each taken to hold an origin, and `hosts` those written out, ""
+  // for the page's own. Null for anything else.
+  async serverOf(expr, met = new Set()) {
+    const ts = this.ts;
+    const e = await this.a.constValue(expr);
+    if (met.has(e)) return null;
+    const on = new Set(met).add(e);
+    if (ts.isStringLiteralLike(e)) return writtenServer(e.text);
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.serverOfMember(e, on);
+    if (ts.isTemplateExpression(e) || this.a.isSum(e)) return this.serverOfPieces(this.a.joinedPieces(e), on);
+    if (ts.isConditionalExpression(e)) {
+      const first = await this.serverOf(e.whenTrue, on);
+      const second = first && (await this.serverOf(e.whenFalse, on));
+      return second && first.path.replace(/\/+$/, "") === second.path.replace(/\/+$/, "") ? joinedServers(first, second, second.path) : null;
+    }
+    const operator = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+    if (operator === ts.SyntaxKind.QuestionQuestionToken || operator === ts.SyntaxKind.BarBarToken) {
+      // The left holds an origin where it is set, so the fallback names the path.
+      const set = await this.serverOf(e.left, on);
+      const other = set && set.path === "" ? await this.serverOf(e.right, on) : null;
+      return other && joinedServers(set, other, other.path);
+    }
+    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
+    const [pattern, replacement] = callee ? e.arguments : [];
+    // `.replace(/\/$/, "")` takes trailing slashes away.
+    const strips = replacement && ts.isPropertyAccessExpression(callee) && callee.name.text === "replace" &&
+      ts.isRegularExpressionLiteral(pattern) && /^\/\\\/\+?\$\/g?$/.test(pattern.text) && ts.isStringLiteralLike(replacement) && replacement.text === "";
+    return strips ? this.serverOf(callee.expression, on) : null;
+  }
+
+  // serverOf of `process.env.X`, `import.meta.env.X`, the page's origin and a property of a const object.
+  async serverOfMember(access, on) {
+    const ts = this.ts;
+    const key = ts.isPropertyAccessExpression(access) ? access.name : unwrap(ts, access.argumentExpression);
+    if (!ts.isPropertyAccessExpression(access) && !ts.isStringLiteralLike(key)) return null;
+    const object = unwrap(ts, access.expression);
+    if (ts.isPropertyAccessExpression(object) && object.name.text === "env") {
+      const root = unwrap(ts, object.expression);
+      if (ts.isMetaProperty(root) || (ts.isIdentifier(root) && root.text === "process" && (await this.a.isUnshadowed(root)))) {
+        return { path: "", variables: [key.text], hosts: [] };
+      }
+    }
+    if (key.text === "origin" && PAGE_LOCATIONS.has(object.getText().replace(/\?/g, ""))) return { path: "", variables: [], hosts: [""] };
+    const held = await this.a.constValue(object);
+    const value = ts.isObjectLiteralExpression(held) && this.writtenProperty(held, key.text);
+    return value ? this.serverOf(value, on) : null;
+  }
+
+  // serverOf of the pieces of a template or a sum: a server, then constant text.
+  async serverOfPieces(pieces, on) {
+    const ts = this.ts;
+    const [first, ...rest] = pieces.filter((piece) => piece.text !== "");
+    const server = first && (first.expr ? await this.serverOf(first.expr, on) : writtenServer(first.text));
+    if (!server) return null;
+    let { path } = server;
+    for (const piece of rest) {
+      const value = piece.expr && (await this.a.constValue(piece.expr));
+      if (value && !ts.isStringLiteralLike(value)) return null;
+      path += value ? value.text : piece.text;
+    }
+    return { ...server, path };
+  }
+}
+
+// serverOf of a string: a URL with a server written out, a path, or "".
+function writtenServer(text) {
+  const written = WRITTEN_SERVER_RE.exec(text);
+  if (written) return { path: written[2] || "", variables: [], hosts: [written[1]] };
+  return text === "" || /^\/(?!\/)[^?#]*$/.test(text) ? { path: text, variables: [], hosts: [""] } : null;
+}
+
+function joinedServers(first, second, path) {
+  return { path, variables: [...first.variables, ...second.variables], hosts: [...first.hosts, ...second.hosts] };
 }
 
 module.exports = { InitReading };

@@ -592,6 +592,29 @@ def test_an_instance_with_matching_calls_is_kept_and_a_stray_fetch_dropped(with_
     )
 
 
+@pytest.mark.parametrize(
+    ("where", "read"),
+    [
+        ("dist/stray.js", False),
+        ("build/stray.js", False),
+        (".yarn/stray.js", False),
+        ("src/build/stray.js", True),
+    ],
+    ids=["dist", "top-level build", "yarn bundles", "a deeper build"],
+)
+def test_a_client_is_looked_for_only_where_the_route_scan_reads(with_toolchain: Path, where: str, read: bool) -> None:
+    instance = 'import axios from "axios";\nexport const {name} = axios.create({{ baseURL: "" }});\n'
+    call = 'export const use_{name} = () => {name}.get("/items");\n'
+    sources = {
+        "src/api.ts": (instance + call).format(name="api"),
+        where: (instance + call).format(name="stray"),
+    }
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**sources)}))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert sorted(spec.label for spec in row.finding.value) == (["api", "stray"] if read else ["api"])
+    assert not [line for line in row.lines if "stray" in line and not read], row.lines
+
+
 def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Path) -> None:
     api = (
         'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/api" });\n\n'
@@ -611,6 +634,29 @@ def test_an_instance_whose_base_a_proxy_strips_is_not_written(with_toolchain: Pa
         'export = "api"',
         'base_path = ""',
     )
+
+
+@pytest.mark.parametrize(
+    ("address", "variable"),
+    [
+        ('import.meta.env.VITE_API_URL ?? "/api"', "VITE_API_URL"),
+        ('process.env.API_URL || "http://localhost:8000/api"', "API_URL"),
+    ],
+    ids=["path fallback", "fallback with a path"],
+)
+def test_the_entry_offered_for_an_environment_instance_drops_its_fallback_path(
+    with_toolchain: Path, address: str, variable: str
+) -> None:
+    api = (
+        f'import axios from "axios";\n\nexport const api = axios.create({{ baseURL: {address} }});\n\n'
+        'export const items = () => api.get("/items");\n'
+    )
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})}))
+    (offer,) = row.blocks
+    assert offer.block[-1] == 'base_path = ""', offer.block
+    (note,) = row.notes
+    assert f"comes from {variable}," in note.text, note.text
+    assert note.text.endswith('so it has base_path = "".'), note.text
 
 
 def test_an_instance_whose_calls_match_as_well_without_its_base_is_not_written(with_toolchain: Path) -> None:
@@ -1439,14 +1485,14 @@ def test_requests_no_config_expresses_write_none(isolated: Path, source: str, wh
     assert any(note.startswith(f"Found {what} in web/src/other.ts:1") for note in notes), notes
 
 
-def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(isolated: Path) -> None:
+def test_a_static_fetch_beside_an_instance_with_an_unread_base_writes_none(with_toolchain: Path) -> None:
     api = (
-        'import axios from "axios";\n\nexport const api = axios.create({ baseURL: import.meta.env.VITE_API });\n\n'
+        'import axios from "axios";\n\nexport const api = axios.create({ baseURL: getAddress() });\n\n'
         'export const items = () => api.get("/items");\n'
     )
     config = 'export const config = () => fetch("/config.json");\n'
-    repo = scratch_repo(
-        isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/config.ts": config})}
+    repo = committed_repo(
+        with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/config.ts": config})}
     )
     reason, notes = left_out_clients(repo)
     assert (
@@ -1454,10 +1500,7 @@ def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(
         == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
     )
     assert notes == (
-        (
-            "Found api = axios.create(…) in web/src/api.ts:3, baseURL is not a path literal (an environment value "
-            "or a full URL)"
-        ),
+        f"Found api = axios.create(…) in web/src/api.ts:3, {_UNREAD_BASE}",
         "Found fetch in web/src/config.ts:1, not proposed: its calls were not matched to routes",
         "Add every client by hand. See " + docs_url("configuration.md#frontendclients"),
     )
@@ -4409,12 +4452,22 @@ def test_a_row_left_out_still_names_a_client_nothing_calls(with_toolchain: Path)
 
 
 def app_serving(*paths: str) -> str:
-    routes = "".join(f'\n\n@app.get("/{path}")\ndef route_{path}():\n    return []\n' for path in paths)
+    routes = "".join(
+        f'\n\n@app.get("/{path}")\ndef route_{path.replace("/", "_")}():\n    return []\n' for path in paths
+    )
     return f"from fastapi import FastAPI\n\napp = FastAPI()\n{routes}"
 
 
 SIX = ("items", "users", "orders", "teams", "files", "jobs")
 CALLS_SIX = "".join(f'export const {path} = () => fetch("/{path}");\n' for path in SIX)
+
+
+def instance_calls(base: str) -> str:
+    calls = "".join(f'export const {path} = () => api.get("/{path}");\n' for path in SIX)
+    return f'import axios from "axios";\nconst api = axios.create({{ baseURL: {base} }});\n{calls}'
+
+
+API_SIX = tuple(f"api/{path}" for path in SIX)
 # case: (routes of the first app, routes of the second, frontend calls, the app written and its numbers)
 ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str] | None]] = {
     "one-answers-all": (SIX, ("health",), CALLS_SIX, ("first", "answers 6 of 6 frontend calls, the others none")),
@@ -4424,6 +4477,9 @@ ANSWERING: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, tuple[str, str
     "half": (SIX[:3], (), CALLS_SIX, None),
     "too-few-calls": (SIX[:4], ("health",), "".join(CALLS_SIX.splitlines(keepends=True)[:4]), None),
     "no-frontend": (SIX, ("health",), "", None),
+    # Where the address is not read, the calls are not matched at the instance's own paths.
+    "an-environment-instance": (API_SIX, SIX, instance_calls("`${import.meta.env.VITE_URL}/api`"), None),
+    "another-hosts-instance": (SIX, ("health",), instance_calls('"https://api.stripe.example"'), None),
     "through-a-server-address": (
         SIX,
         ("health",),
@@ -4726,6 +4782,163 @@ def test_a_base_url_set_after_what_looks_like_a_comment_is_still_seen(isolated: 
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.tsx": source})})
     _, lines = left_out_clients(repo)
     assert "Found baseURL set outside axios.create in web/src/api.tsx:3, the base a call gets is not known" in lines
+
+
+# Each gives a request another base than its instance was made with.
+_WRITES_BASE = {
+    "returned-shorthand": (
+        "export const f = (c: object) => {\n  const baseURL = window.name;\n  return { ...c, baseURL };\n};\n"
+    ),
+    "a-call-option": 'export const f = (baseURL: string) => api.get("/x", { params: { a: 1 }, baseURL });\n',
+    "held-options": "export const f = (baseURL: string) => {\n  const o = { params: { a: 1 }, baseURL };\n};\n",
+    "a-key": 'export const f = () => api.get("/x", { "baseURL": "/v2" });\n',
+    "set": 'api.defaults.baseURL = "/v2";\n',
+    "added-to": 'api.defaults.baseURL += "/v2";\n',
+    "added-to-asserted": 'api.defaults.baseURL! += "/v2";\n',
+    "defaulted": 'api.defaults.baseURL ||= "/v2";\n',
+    "set-by-name": 'api.defaults["baseURL"] = "/v2";\n',
+    "deleted": "delete api.defaults.baseURL;\n",
+    "destructured-into": '[api.defaults.baseURL] = ["/v2"];\n',
+    "reassigned": 'let base = "";\nexport const f = (baseURL: string) => {\n  baseURL = "/v2";\n};\n',
+}
+
+
+@pytest.mark.parametrize("beside", [True, False], ids=["its-module", "another-file"])
+@pytest.mark.parametrize("write", _WRITES_BASE)
+def test_a_base_url_set_outside_the_instance_is_seen(isolated: Path, write: str, beside: bool) -> None:
+    code = _WRITES_BASE[write]
+    other = 'import { api } from "./api";\n' + code
+    sources = {"src/api.ts": _INSTANCE + code} if beside else {"src/api.ts": _INSTANCE, "src/other.ts": other}
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**sources)})
+    _, lines = left_out_clients(repo)
+    assert any(line.startswith("Found baseURL set outside axios.create in web/src/") for line in lines), lines
+
+
+def test_a_base_url_that_is_only_read_leaves_the_instance_written(with_toolchain: Path) -> None:
+    api = (
+        'import axios from "axios";\n'
+        "const baseURL: string = import.meta.env.VITE_URL;\n"
+        "export const api = axios.create({ baseURL });\n"
+        "export const home = `${baseURL}/docs`;\n"
+        "export const other = `${ api.defaults.baseURL }/docs`;\n"
+        'export const link = api.defaults.baseURL ?? "";\n'
+        'export const unset = api.defaults.baseURL === "" || api.defaults.baseURL !== undefined;\n'
+        'export const items = () => api.get("/items");\n'
+    )
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})}))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [(spec.export, spec.base_path) for spec in row.finding.value] == [("api", "")]
+
+
+# Each ``baseURL`` value an instance may take its server from, with the path its calls then get and the environment
+# variables init names for it.
+_SERVERS = [
+    ('import.meta.env.VITE_URL || "http://localhost:8000"', "", ("VITE_URL",)),
+    ('process.env.VITE_URL ?? ""', "", ("VITE_URL",)),
+    ('import.meta.env.VITE_URL ?? "http://localhost:8000/api"', "/api", ("VITE_URL",)),
+    ("import.meta.env.VITE_URL", "", ("VITE_URL",)),
+    ('process.env["VITE_URL"] || "http://127.0.0.1:8000/"', "", ("VITE_URL",)),
+    ("`${import.meta.env.VITE_URL}/api`", "/api", ("VITE_URL",)),
+    ('(process.env.VITE_URL || "") + "/api"', "/api", ("VITE_URL",)),
+    ("import.meta.env.VITE_URL || `${window.location.origin}/api`", "/api", ("VITE_URL",)),
+    ('process.env.VITE_URL !== undefined ? process.env.VITE_URL : "http://localhost:8000"', "", ("VITE_URL",)),
+    ('import.meta.env.VITE_URL?.replace(/\\/$/, "") ?? ""', "", ("VITE_URL",)),
+    ('process.env.VITE_URL || process.env.B || "http://localhost:8000"', "", ("VITE_URL", "B")),
+    ('import.meta.env.VITE_URL || "/api"', "/api", ("VITE_URL",)),
+]
+# Where the value may stand, as the module of one instance.
+_PLACES = {
+    "in-create": "export const api{n} = axios.create({{ baseURL: {value} }});\n",
+    "a-const": "const ADDRESS = {value};\nexport const api{n} = axios.create({{ baseURL: ADDRESS }});\n",
+    "an-imported-const": (
+        'import {{ ADDRESS }} from "./address{n}";\nexport const api{n} = axios.create({{ baseURL: ADDRESS }});\n'
+    ),
+    "a-const-named-baseURL": "const baseURL = {value};\nexport const api{n} = axios.create({{ baseURL }});\n",
+    "a-property": (
+        "const config = {{ url: {value}, timeout: 1 }};\nexport const api{n} = axios.create({{ baseURL: config.url }});\n"
+    ),
+}
+_TWO_ROUTES = BACKEND_FILES["app/main.py"] + '\n\n@app.get("/api/things")\ndef things():\n    return []\n'
+
+
+@pytest.mark.parametrize("place", _PLACES)
+def test_an_instance_whose_base_url_is_an_environment_value_is_written_where_its_calls_match(
+    with_toolchain: Path, place: str
+) -> None:
+    sources = {}
+    for n, (value, base, _) in enumerate(_SERVERS):
+        module = 'import axios from "axios";\n' + _PLACES[place].format(n=n, value=value)
+        called = "/things" if base else "/items"
+        sources[f"src/api{n}.ts"] = module + f'export const call{n} = () => api{n}.get("{called}");\n'
+        sources[f"src/address{n}.ts"] = f"export const ADDRESS = {value};\n"
+    files = {**BACKEND_FILES, "app/main.py": _TWO_ROUTES, **frontend_files(**sources)}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert {spec.module: spec.base_path for spec in row.finding.value} == {
+        f"web/src/api{n}.ts": base for n, (_, base, _) in enumerate(_SERVERS)
+    }
+    assert sorted(note_texts(row)) == sorted(
+        f"api{n} (web/src/api{n}.ts): its address comes from {' and '.join(names)}, which init took to hold an "
+        f'origin, so it has base_path = "{base}".'
+        for n, (_, base, names) in enumerate(_SERVERS)
+    )
+
+
+# Apart from the table above, whose page-relative instances would leave it out.
+@pytest.mark.parametrize("place", _PLACES)
+def test_an_instance_with_a_written_address_of_this_machine_is_written(with_toolchain: Path, place: str) -> None:
+    value = '"http://localhost:8000"'
+    module = 'import axios from "axios";\n' + _PLACES[place].format(n=0, value=value)
+    sources = {
+        "src/api.ts": module + 'export const call = () => api0.get("/items");\n',
+        "src/address0.ts": f"export const ADDRESS = {value};\n",
+    }
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**sources)}))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [spec.base_path for spec in row.finding.value] == [""]
+    assert not row.notes
+
+
+_UNREAD_BASE = "baseURL is not a path literal, an environment value or an address of this machine"
+
+
+@pytest.mark.parametrize(
+    ("value", "why"),
+    [
+        ('import.meta.env.VITE_URL || "https://api.example.test"', "baseURL names another host, api.example.test"),
+        ('"https://api.example.test/api"', "baseURL names another host, api.example.test"),
+        ("getAddress()", _UNREAD_BASE),
+        ("import.meta.env.VITE_URL || window.name", _UNREAD_BASE),
+        ("`http://${window.location.hostname}:8000`", _UNREAD_BASE),
+        ('import.meta.env.PROD ? "/v2" : "http://localhost:8000"', _UNREAD_BASE),
+        ('window.name + "/api"', _UNREAD_BASE),
+        ("`${import.meta.env.VITE_URL}:8000`", _UNREAD_BASE),
+    ],
+)
+def test_a_base_url_init_cannot_take_for_the_backends_writes_none(with_toolchain: Path, value: str, why: str) -> None:
+    api = f'import axios from "axios";\nexport const api = axios.create({{ baseURL: {value} }});\n'
+    api += 'export const items = () => api.get("/items");\n'
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
+    _, lines = left_out_clients(repo)
+    assert lines[0] == f"Found api = axios.create(…) in web/src/api.ts:2, {why}"
+
+
+def test_an_environment_base_whose_calls_match_no_route_is_not_written(with_toolchain: Path) -> None:
+    api = 'import axios from "axios";\nexport const api = axios.create({ baseURL: import.meta.env.VITE_URL });\n'
+    api += 'export const users = () => api.get("/users");\n'
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
+    reason, _ = left_out_clients(repo)
+    assert reason.startswith("api = axios.create(…): none of its 1 call matches a route")
+
+
+def test_a_wrapper_of_an_environment_instance_takes_the_path_of_its_address(with_toolchain: Path) -> None:
+    api = 'import axios from "axios";\nconst http = axios.create({ baseURL: `${import.meta.env.VITE_URL}/api` });\n'
+    api += "export const get = (url: string) => http.get(url);\n"
+    calls = 'import { get } from "./api";\nexport const things = () => get("/things");\n'
+    files = {**BACKEND_FILES, "app/main.py": _TWO_ROUTES, **frontend_files(**{"src/api.ts": api, "src/a.ts": calls})}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert isinstance(row.finding, Proven), (row.finding, row.lines)
+    assert [(spec.label, spec.base_path) for spec in row.finding.value] == [("get", "/api")]
 
 
 _API_BACKEND = (
@@ -5132,6 +5345,154 @@ def test_a_service_left_out_is_named_with_its_address_and_variable(with_toolchai
     [note] = [note for note in note_texts(row) if "read from ML_URL" in note]
     assert "which may name another service" in note
     assert "route answers name the line" in note
+
+
+def _instance(name: str, address: str, called: str) -> str:
+    return (
+        f"export const {name} = axios.create({{ baseURL: {address} }});\n"
+        f'export const use_{name} = () => {name}.get("{called}");\n'
+    )
+
+
+_OVER_API = (
+    'export function load(url: string) {\n  return api.get(url);\n}\nexport const use_load = () => load("/health");\n'
+)
+# Most matching calls, so that leaving the others out still leaves the backend's client.
+_MORE_RELATIVE = (
+    _RELATIVE + 'export const more = () => fetch("/api/orders");\nexport const last = () => fetch("/health");\n'
+)
+_PAGE = 'process.env.API_URL ?? ""'
+_PAGE_ML = 'process.env.ML_URL || ""'
+_BARE = "process.env.API_URL"
+# Instances, alone and beside wrappers and relative calls, the clients proposed, and those named as left out.
+ADDRESSES: dict[str, tuple[str, list[str], list[str]]] = {
+    "two written ports": (
+        _instance("api", '"http://localhost:8000"', "/api/orders")
+        + _instance("other", '"http://localhost:11434"', "/health"),
+        [],
+        ["api", "other"],
+    ),
+    "two variables": (
+        _instance("api", _BARE, "/api/orders") + _instance("other", "process.env.ML_URL", "/health"),
+        [],
+        ["api", "other"],
+    ),
+    "a fallback beside no fallback": (
+        _instance("api", _ENV_APP, "/api/orders") + _instance("other", "process.env.ML_URL", "/health"),
+        [],
+        ["api", "other"],
+    ),
+    "one port by two variables": (
+        _instance("api", _ENV_APP, "/api/orders")
+        + _instance("other", 'process.env.ML_URL ?? "http://localhost:8000"', "/health"),
+        ["api", "other"],
+        [],
+    ),
+    "a shared variable": (
+        _instance("api", _BARE, "/api/orders") + _instance("other", "process.env.API_URL || process.env.B", "/health"),
+        ["api", "other"],
+        [],
+    ),
+    "a variable beside a written address": (
+        _instance("api", _BARE, "/api/orders") + _instance("other", '"http://localhost:8000"', "/health"),
+        [],
+        ["api", "other"],
+    ),
+    "two variables falling back to the page": (
+        _instance("api", _PAGE, "/api/orders") + _instance("other", _PAGE_ML, "/health"),
+        ["api", "other"],
+        [],
+    ),
+    "a fallback beside the page's own": (
+        _instance("api", _PAGE, "/api/orders") + _instance("other", _ENV_ML, "/health"),
+        ["api"],
+        ["other"],
+    ),
+    "one variable, the page beside a fallback": (
+        _instance("api", _PAGE, "/api/orders") + _instance("other", _ENV_APP, "/health"),
+        ["api", "other"],
+        [],
+    ),
+    # An instance's own direct `fetch` of its address is a call that names no server too.
+    "a fallback beside relative calls": (
+        _instance("api", _ENV_APP, "/api/orders") + _RELATIVE,
+        ["fetch", "api"],
+        [],
+    ),
+    "no fallback beside relative calls": (_instance("api", _BARE, "/api/orders") + _RELATIVE, ["fetch", "api"], []),
+    "a written address": (_instance("api", '"http://localhost:8000"', "/api/orders"), ["api"], []),
+    "a written address beside relative calls": (
+        _instance("api", '"http://localhost:8001"', "/health") + _RELATIVE,
+        ["fetch"],
+        ["api"],
+    ),
+    "a written address with a path beside relative calls": (
+        _instance("api", '"http://localhost:8000/api"', "/orders") + _RELATIVE,
+        ["fetch"],
+        ["api"],
+    ),
+    "a written address beside a fetch of it": (
+        _instance("api", '"http://localhost:8000"', "/api/orders")
+        + 'export const direct = () => fetch("http://localhost:8000/health");\n',
+        ["api"],
+        [],
+    ),
+    "a written address in a variable's place beside relative calls": (
+        _instance("api", _ENV_APP, "/api/orders")
+        + _instance("other", '"http://localhost:8000"', "/health")
+        + _RELATIVE,
+        ["fetch", "api"],
+        ["other"],
+    ),
+    "an instance beside a wrapper of another variable": (
+        _instance("api", _BARE, "/api/orders") + _service("ml", _ENV_ML, "/health"),
+        [],
+        ["api", "ml"],
+    ),
+    "an instance beside a wrapper of its variable": (
+        _instance("api", _ENV_APP, "/api/orders") + _service("ml", _BARE, "/health"),
+        ["api", "ml"],
+        [],
+    ),
+    "a wrapper through an instance left out": (
+        _instance("api", _ENV_ML, "/api/orders") + _OVER_API + _instance("other", _PAGE, "/health") + _MORE_RELATIVE,
+        ["fetch", "other"],
+        ["api", "load"],
+    ),
+}
+
+
+@pytest.mark.parametrize(("api", "proposed", "left"), ADDRESSES.values(), ids=ADDRESSES)
+def test_instances_and_wrappers_are_judged_by_one_server_rule(
+    with_toolchain: Path, api: str, proposed: list[str], left: list[str]
+) -> None:
+    row = _served(with_toolchain / "repo", 'import axios from "axios";\n' + api)
+    assert _proposed(row) == proposed, (row.finding, row.lines)
+    named = [
+        line.partition(" left out: ")[0].partition(" = ")[0] for line in row.lines if " left out: it sends to " in line
+    ]
+    assert named == left, row.lines
+
+
+def test_an_instance_left_out_is_named_with_its_address_and_variable(with_toolchain: Path) -> None:
+    api = 'import axios from "axios";\n' + _instance("api", _ENV_ML, "/api/orders")
+    api += _instance("other", _PAGE, "/health") + _MORE_RELATIVE
+    row = _served(with_toolchain / "repo", api)
+    line = (
+        "api = axios.create(…) left out: it sends to http://localhost:8001 where ML_URL is not set, and the frontend "
+        "names more than one server, so it may be another service"
+    )
+    assert line in row.lines, row.lines
+
+
+def test_a_written_address_left_out_beside_relative_calls_is_named(with_toolchain: Path) -> None:
+    api = 'import axios from "axios";\n' + _instance("ml", '"http://localhost:8001"', "/health") + _RELATIVE
+    row = _served(with_toolchain / "repo", api)
+    line = (
+        "ml = axios.create(…) left out: it sends to http://localhost:8001, and other calls that match routes name no "
+        "server, so it may be another service"
+    )
+    assert line in row.lines, row.lines
 
 
 _ML_RAW = (
