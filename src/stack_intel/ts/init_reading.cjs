@@ -798,7 +798,7 @@ class InitReading {
     const read = options && passesInit ? await this.memberOf(this.a.leftOfOrEmpty(bare) || bare, param) : null;
     // Written, assigned or handed on first, what the function takes from its object may name another method than the
     // caller's.
-    const asGiven = async () =>
+    const untouched = async () =>
       (ts.isIdentifier(param.name) || !this.a.assignmentTo(fn, this.a.parameterNames(param))) &&
       !(await this.a.givenInitEscape(fn, param, await this.requestInits(fn), read ? read.key : null));
     let own = ownInit;
@@ -807,12 +807,12 @@ class InitReading {
     if (own) {
       const made = await this.initUseOfCall(call, { spec, verb }, own, owner);
       // A write through a name a parameter pattern binds is not followed to the callers.
-      if (made) return !(options && !ts.isIdentifier(param.name) && !(await asGiven())) && !(await this.isPreflight(call, made, own, owner));
+      if (made) return !(options && !ts.isIdentifier(param.name) && !(await untouched())) && !(await this.isPreflight(call, made, own, owner));
     }
     // What the client's caller gives, handed on as the init: each call of the client is read by it.
     if (read && spec.defaultMethod === owner.defaultMethod) {
       const from = await this.initFrom(read);
-      if (from && (from.property ?? null) === owner.methodProperty && (await asGiven())) return true;
+      if (from && (from.property ?? null) === owner.methodProperty && (await untouched())) return true;
     }
     const m = await this.forwardMethod(call, { spec, verb }, fn, param);
     if (m.refuse) return false;
