@@ -1,12 +1,12 @@
 """The ignore rules of a repository's tracked ``.gitignore`` files, matched in-process.
 
 The docs check asks these, not git, whether a file a doc names by a shortened path may be
-generated: git also reads an untracked ``.gitignore``, which CI's checkout does not hold, so a
-verdict read through it would differ between a local run and CI. Only a specific rule counts
-(one that keeps an ASCII letter or digit once its glob syntax is removed): ``*``, ``*.*``,
-``.*``, ``*_*`` or ``*~`` say nothing about a file name, and a directory that keeps its
-``.gitignore`` with ``*`` and ``!.gitignore`` would otherwise excuse every path. Negated rules
-apply in full, so a later ``!name`` re-includes what an earlier rule ignored. A file under an ignored directory is ignored
+generated: ``.git/info/exclude`` and ``core.excludesFile`` differ between machines, so a verdict
+read from them would differ between a local run and CI. Only a specific rule counts (one that
+keeps an ASCII letter or digit once its glob syntax is removed): ``*``, ``*.*``, ``.*``,
+``*_*`` or ``*~`` say nothing about a file name, and a directory that keeps its ``.gitignore``
+with ``*`` and ``!.gitignore`` would otherwise excuse every path. Negated rules apply in full, so a later
+``!name`` re-includes what an earlier rule ignored. A file under an ignored directory is ignored
 whatever follows, as git has it.
 """
 

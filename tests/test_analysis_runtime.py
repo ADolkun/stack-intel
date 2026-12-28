@@ -2710,7 +2710,7 @@ def test_ignored_files_are_never_fingerprinted_or_read(repo: Path, fakes: FakeAn
     write(repo / ".gitignore", "/backend/build/\n/frontend/gen/\n")
     write(repo / "backend" / "build" / "service_backend" / "copy.py", "x = 1\n")
     ignored_py = write(repo / "backend" / "service_backend" / "generated.py", "x = 1\n")
-    write(repo / "backend" / "service_backend" / ".gitignore", "generated.py\n")
+    write(repo / ".git" / "info" / "exclude", "backend/service_backend/generated.py\n")
     write(repo / "frontend" / "gen" / "client.ts", "export {};\n")
     real = analysis_runtime.Analyzers.real().list_repo_files
     rt = make_runtime(repo, fakes)

@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import quote, unquote
 
-from stack_intel import code_paths, code_words, doc_check, doc_regions, git_ignores, problems, py_index, py_sources
+from stack_intel import code_paths, code_words, doc_check, doc_regions, problems, py_index, py_sources
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot, NotAnalysed
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.doc_commands import continues
@@ -956,7 +956,7 @@ def git_python_files(root: Path) -> list[str]:
     of its own, so a walk that misses every file cannot skip the check.
     """
     found = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", *git_ignores.listing_rules(root), "--", "*.py", "*.pyi"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py", "*.pyi"],
         cwd=root,
         env=code_paths.git_environment(),
         capture_output=True,

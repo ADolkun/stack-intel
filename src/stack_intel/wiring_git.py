@@ -942,7 +942,7 @@ def _own_files(setup: Setup) -> list[Change]:
     at = setup.launcher
     assert at is not None
     script = script_rel(setup)
-    if setup.files.ignored([script]):
+    if setup.files.hidden([script]):
         setup.notes.append(
             Item(f"git ignores {script}: stop ignoring it and commit it, or a teammate's push runs no check or fails.")
         )

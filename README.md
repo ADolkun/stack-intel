@@ -228,7 +228,7 @@ The backend analysis reads the app from source. An app that a factory or an inst
 
 - **Linux (x86_64, arm64) or Apple-silicon macOS.** Intel macOS and Windows are not supported.
 - **[uv](https://docs.astral.sh/uv/).** It runs stack-intel and fetches the Python it needs.
-- **git** on `PATH`: only files git sees (tracked, or untracked and in no `.gitignore` of the repository) count, so a local run gives CI's verdict.
+- **git** on `PATH`: only files git sees (tracked, or untracked and not ignored) count, so a local run gives CI's verdict.
 - **Node.js 18 or newer, or Bun 1.4.5 or newer**, and **TypeScript 7.1 or newer**, for the frontend analysis only. TypeScript is installed on first use into a cache shared by every checkout. A repository without a frontend never needs either.
 
 The details, and what keeps working without a JavaScript runtime or TypeScript: [Requirements](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md#requirements).

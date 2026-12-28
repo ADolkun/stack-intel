@@ -550,7 +550,7 @@ def capture_app_routes(
     except runner.OracleRunError as exc:
         raise CaptureError(str(exc)) from exc
     try:
-        reads = app_routes.import_reads(repo_root, result["reads"], tree.files, tree.ignored)
+        reads = app_routes.import_reads(repo_root, result["reads"], tree.files, tree.hidden)
     except RepoFilesError as exc:
         raise CaptureError(str(exc)) from exc
     if reads.refused:

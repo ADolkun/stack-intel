@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from stack_intel import git_history, git_ignores, route_judgement
+from stack_intel import git_history, route_judgement
 from stack_intel.code_paths import (
     PY_SUFFIXES,
     TS_SUFFIXES,
@@ -760,7 +760,7 @@ class _CargoTouched:
             "-z",
             "--cached",
             "--others",
-            *git_ignores.listing_rules(self.repo_root),
+            "--exclude-standard",
             "--",
             ":(glob)**/.cargo/config",
             ":(glob)**/.cargo/config.toml",

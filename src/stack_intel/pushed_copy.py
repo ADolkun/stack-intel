@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from stack_intel import git_history, git_ignores, repo_files, route_check, ts_bridge
+from stack_intel import git_history, git_ignores, route_check, ts_bridge
 from stack_intel.config import ConfigFile
 from stack_intel.terminal import printable
 
@@ -74,7 +74,7 @@ def link_interpreter(source: Path, root: Path, config: Config) -> None:
         tree = Path(top.removesuffix("\n"))
         # `.venv/` in a `.gitignore` does not match a link, which git would then list. A git template
         # directory may leave a clone without `info/`.
-        exclude = git_ignores.copy_excludes(tree)
+        exclude = tree / ".git" / "info" / "exclude"
         exclude.parent.mkdir(exist_ok=True)
         line = f"/{link.relative_to(tree).as_posix()}\n"
         held = exclude.read_text(encoding="utf-8", errors="surrogateescape") if exclude.is_file() else ""
@@ -82,6 +82,7 @@ def link_interpreter(source: Path, root: Path, config: Config) -> None:
         if line.removesuffix("\n") not in held.splitlines():
             with exclude.open("a", encoding="utf-8", errors="surrogateescape") as file:
                 file.write(f"\n{line}")
+        git_ignores.mark_copy(tree)
     except OSError as exc:
         raise CopyFailed(str(exc)) from exc
 
@@ -147,22 +148,15 @@ def _checked_out(repo_root: Path, commit: str, side: str = "") -> Generator[Path
 
 def work_tree_is_head(repo_root: Path) -> bool:
     """Whether nothing differs, the settings and flags that hide a change included."""
-    # Untracked files are listed apart: status reads the user's ignore files as well as the repository's.
     status = git_history.run_git(
         repo_root,
-        *("--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"),
+        *("--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"),
     )
     if status != "":
         return False
     # A lower-case tag is assume-unchanged, `S` skip-worktree: status reads neither file.
     tags = git_history.run_git(repo_root, "ls-files", "-v", "--", ":/")
-    top = git_history.run_git(repo_root, "rev-parse", "--show-toplevel")
-    if tags is None or top is None or not all(line.startswith("H ") for line in tags.splitlines()):
-        return False
-    try:
-        return not repo_files.holds_untracked(Path(top.removesuffix("\n")))
-    except repo_files.RepoFilesError:
-        return False
+    return tags is not None and all(line.startswith("H ") for line in tags.splitlines())
 
 
 def _fill(source: Path, tree: Path, head: str) -> None:

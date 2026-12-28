@@ -1,10 +1,9 @@
-"""What git calls ignored: what the repository's own ``.gitignore`` files say, as in a clone elsewhere.
-The user's ``core.excludesFile`` (by default ``~/.config/git/ignore``) and ``.git/info/exclude`` differ
-between machines, so nothing here reads them. Every git command that asks about ignored or untracked
-files asks through this module, and ``--exclude-standard`` is never used.
+"""Whether git ignores a path is judged by the repository's ``.gitignore`` files alone, as in a clone elsewhere:
+the user's ``core.excludesFile`` (by default ``~/.config/git/ignore``) and ``.git/info/exclude`` differ
+between machines.
 
-The one other file read is the one stack-intel writes in a copy it makes (``copy_excludes``): the links
-it puts there are in no ``.gitignore``.
+Only that judgement. A listing of untracked files, and ``git status``, leave out what the user's rules hide
+too, as a clone has none of those files (``--exclude-standard``; ``RepoFiles.hidden``).
 """
 
 from __future__ import annotations
@@ -15,39 +14,21 @@ from pathlib import Path
 
 from stack_intel.code_paths import GIT_TIMEOUT_S, spawn_git
 
-# In place of ``--exclude-standard``, for ``git ls-files``.
-REPOSITORY_RULES = "--exclude-per-directory=.gitignore"
+# The user's excludes file off, its XDG default with it, and rules that match case-sensitively, as on a
+# Linux checkout.
+CHECK_SETTINGS = ("-c", "core.ignorecase=false", "-c", f"core.excludesFile={os.devnull}")
+_COPY_MARK = "stack-intel-copy"
 
 
-def copy_excludes(top: Path) -> Path:
-    """The ignore file of the copy at ``top`` that stack-intel made."""
-    return top / ".git" / "info" / "stack-intel-exclude"
-
-
-def _own_excludes(directory: Path) -> Path | None:
-    top = next((folder for folder in (directory, *directory.parents) if (folder / ".git").exists()), None)
-    if top is None or not (own := copy_excludes(top)).is_file():
-        return None
-    return own
-
-
-def copy_rules(directory: Path) -> tuple[str, ...]:
-    """What ``ls-files`` run in ``directory`` takes besides ``REPOSITORY_RULES``."""
-    own = _own_excludes(directory)
-    return () if own is None else (f"--exclude-from={own}",)
-
-
-def listing_rules(directory: Path) -> tuple[str, ...]:
-    """What ``ls-files`` run in ``directory`` takes to leave the ignored files out, or to list them."""
-    return (REPOSITORY_RULES, *copy_rules(directory))
-
-
-def check_settings(directory: Path) -> tuple[str, ...]:
-    """The settings of a ``git check-ignore`` run from ``directory``: the user's excludes file off, its XDG
-    default with it, and rules that match case-sensitively, as on a Linux checkout.
+def mark_copy(top: Path) -> None:
+    """Have the judgement read ``info/exclude`` in the copy at ``top``: stack-intel lists there the links it
+    put in it, which no ``.gitignore`` of the repository matches as it matches what they stand for.
     """
-    excludes = _own_excludes(directory) or os.devnull
-    return ("-c", "core.ignorecase=false", "-c", f"core.excludesFile={excludes}")
+    (top / ".git" / _COPY_MARK).touch()
+
+
+def _is_copy(directory: Path) -> bool:
+    return any((folder / ".git" / _COPY_MARK).is_file() for folder in (directory, *directory.parents))
 
 
 def _matches(answer: bytes) -> list[tuple[bytes, bytes, bytes]]:
@@ -56,18 +37,19 @@ def _matches(answer: bytes) -> list[tuple[bytes, bytes, bytes]]:
     return list(zip(fields[0::4], fields[2::4], fields[3::4], strict=True))
 
 
-def ignored(directory: Path, answer: bytes) -> list[bytes]:
-    """The paths the repository ignores, out of ``answer``, what ``git check-ignore -z -v`` printed with
-    ``check_settings``. Raises ``GIT_ERRORS``.
+def ignored(directory: Path, answer: bytes) -> bytes:
+    """The paths the repository ignores, NUL-ended as ``git check-ignore -z`` prints them, out of ``answer``,
+    what ``git check-ignore -z -v`` printed with ``CHECK_SETTINGS``. Raises ``GIT_ERRORS``.
 
     git cannot be told to leave ``.git/info/exclude`` out, and under a folder it excludes no ``.gitignore`` is
     read: the paths it matched are asked again of a git directory that holds none.
     """
     found = _matches(answer)
-    if again := {path for source, _, path in found if source.endswith(b"info/exclude")}:
+    again = {path for source, _, path in found if source.endswith(b"info/exclude")}
+    if again and not _is_copy(directory):
         found = [match for match in found if match[2] not in again]
         found += _without_info_exclude(directory, sorted(again))
-    return [path for _, pattern, path in found if not pattern.startswith(b"!")]
+    return b"".join(path + b"\0" for _, pattern, path in found if not pattern.startswith(b"!"))
 
 
 def _without_info_exclude(directory: Path, paths: list[bytes]) -> list[tuple[bytes, bytes, bytes]]:
@@ -84,7 +66,7 @@ def _without_info_exclude(directory: Path, paths: list[bytes]) -> list[tuple[byt
             directory,
             f"--git-dir={bare}",
             f"--work-tree={work_tree}",
-            *check_settings(directory),
+            *CHECK_SETTINGS,
             *("check-ignore", "-z", "-v", "--stdin", "--no-index"),
             stdin=b"".join(path + b"\0" for path in paths),
             timeout=GIT_TIMEOUT_S,

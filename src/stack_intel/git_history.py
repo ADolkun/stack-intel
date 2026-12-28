@@ -36,7 +36,6 @@ from pathlib import Path
 from typing import Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
-from stack_intel import git_ignores
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment, spawn_git
 
 _GIT_TIMEOUT_S = 10
@@ -2082,8 +2081,11 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
         argv.append(scope.base)
     listing_untracked = scope.kind != "staged"
     with ThreadPoolExecutor(max_workers=2) as pool:
-        untracked = ("ls-files", "-z", "--others", *git_ignores.listing_rules(repo_root))
-        others_job = pool.submit(git_bytes, repo_root, *untracked, budget=budget) if listing_untracked else None
+        others_job = (
+            pool.submit(git_bytes, repo_root, "ls-files", "-z", "--others", "--exclude-standard", budget=budget)
+            if listing_untracked
+            else None
+        )
         code, listing = git_bytes(repo_root, *argv, budget=budget)
         others = others_job.result() if others_job is not None else (0, b"")
     if code != 0 or others[0] != 0:

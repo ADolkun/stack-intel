@@ -707,11 +707,11 @@ def _unignored_script(setup: Setup) -> list[Change]:
     """A ``.gitignore`` beside the script that takes it back from a rule such as ``mcp*.*``. Git reads it after
     every rule above it, unless one ignores the directory or the ``.gitignore`` itself.
     """
-    if not setup.files.ignored([MCP_SCRIPT_REL]):
+    if not setup.files.hidden([MCP_SCRIPT_REL]):
         return []
     directory, name = posixpath.split(MCP_SCRIPT_REL)
     # Git stops calling a folder ignored once a file in it is tracked, so the config is asked about too.
-    if setup.files.ignored([f"{directory}/", f"{directory}/config.toml"]):
+    if setup.files.hidden([f"{directory}/", f"{directory}/config.toml"]):
         setup.notes.append(
             Item(
                 f"git ignores {directory}/, so a teammate's clone has neither the config nor the server's script: "
@@ -722,7 +722,7 @@ def _unignored_script(setup: Setup) -> list[Change]:
     rules = f"{directory}/.gitignore"
     text, rule = setup.text(rules), f"!{name}"
     # A file init cannot read as text is left as it is.
-    unwritable = setup.files.ignored([rules]) or (text is None and os.path.lexists(setup.root / rules))
+    unwritable = setup.files.hidden([rules]) or (text is None and os.path.lexists(setup.root / rules))
     if unwritable or (text is not None and rule in text.splitlines()):
         prefix = wiring_git.git_output(setup.root, "rev-parse", "--show-prefix") or ""
         setup.notes.append(

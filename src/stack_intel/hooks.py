@@ -848,11 +848,10 @@ def _worktree_changes(root: Path) -> tuple[list[str], list[str]] | None:
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    from stack_intel import git_history, git_ignores
+    from stack_intel import git_history
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        untracked = ("ls-files", "-z", "--others", *git_ignores.listing_rules(root))
-        untracked_job = pool.submit(git_history.git_bytes, root, *untracked)
+        untracked_job = pool.submit(git_history.git_bytes, root, "ls-files", "-z", "--others", "--exclude-standard")
         code, changed = git_history.git_bytes(root, "diff", "--name-only", "-z", "--no-renames")
         if code != 0:
             return None
