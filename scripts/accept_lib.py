@@ -203,7 +203,12 @@ class Session:
 
     def fire(self, event: str, **payload: Any) -> str:  # noqa: ANN401 -- the client's own JSON
         command, limit = self.hooks[event]
-        given = {"session_id": self.id, "cwd": str(self.repo.root), "hook_event_name": event} | payload
+        given = {
+            "session_id": self.id,
+            "cwd": str(self.repo.root),
+            "hook_event_name": event,
+            "permission_mode": "default",
+        } | payload
         started = self.repo.root.parent / f"started-{self.id}"
         env = self.repo.side.env(self.cache) | {
             "CLAUDE_PROJECT_DIR": str(self.repo.root),

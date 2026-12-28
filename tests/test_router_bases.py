@@ -32,6 +32,7 @@ from stack_intel.backend_model import (
     Unknown,
 )
 from stack_intel.code_paths import FileStamp
+from stack_intel.code_words import python_tree_words
 from stack_intel.py_sources import PySources
 from stack_intel.router_bases import Event, RouterBases, analyze, module_may_touch_routers, prefilter_facts
 from stack_intel.router_graph import build_backend_model
@@ -882,6 +883,33 @@ def test_the_prefilter_keeps_modules_that_use_a_known_router_name(tmp_path: Path
     assert not module_may_touch_routers(mod)
     assert module_may_touch_routers(mod, frozenset({("pkg.routes", "router")}))
     assert prefilter_facts(mod).touches(frozenset({("pkg.routes", "router")}))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x = APIRouter\n",
+        "x = fastapi.FastAPI\n",
+        "def f(a=FastAPI()): ...\n",
+        "def f(a: 'x', b: APIRouter): ...\n",
+        "class C:\n    def f(self):\n        self.app.include_router(r)\n",
+        "@router.get('/a')\ndef f(): ...\n",
+        "match x:\n    case 1:\n        @app.on_event('startup')\n        def f(): ...\n",
+        "with x:\n    y = [app.mount('/a', s) for s in items]\n",
+        "from fastapi import APIRouter as R\n",
+        "from .routes import router\nfrom pkg import other\nimport a.b, c\nregister(router)\n",
+        "def f():\n    try:\n        from pkg.r import *\n    except E as e:\n        import x as y\n",
+        "VALUE = 1\n",
+    ],
+)
+def test_the_prefilter_reads_the_same_from_the_nodes_the_words_walk_visits(tmp_path: Path, source: str) -> None:
+    mod = module_of(tmp_path, source)
+    walked: list[ast.AST] = []
+    assert python_tree_words(mod.tree, walked) == python_tree_words(mod.tree)
+    found, expected = prefilter_facts(mod, walked), prefilter_facts(mod)
+    assert found.direct == expected.direct
+    # A direct module's imports are not read: it is analyzed whatever they are.
+    assert found.direct or found == expected
 
 
 NESTED = """\

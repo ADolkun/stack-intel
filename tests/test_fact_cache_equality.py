@@ -105,6 +105,7 @@ def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: C
         "markdown_facts.doc_facts",
         "router_facts.module_analysis",
         "router_facts.module_summary",
+        "router_facts.module_words",
         "symbol_resolve.index_python_file",
     }
 

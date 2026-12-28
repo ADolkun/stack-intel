@@ -1080,6 +1080,72 @@ def test_an_edited_entry_whose_command_an_earlier_release_wrote_takes_todays_com
     assert "server 'stack-intel' was edited, so init replaced only the command an earlier release wrote" in flat(out)
 
 
+@pytest.mark.parametrize("timeout", [None, 30], ids=["as written", "timeout edited"])
+@pytest.mark.parametrize("version", template_snapshots.versions(template_snapshots.DIRECTORY)[:-1])
+def test_an_earlier_releases_stop_hook_runs_in_the_background_unless_edited(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str, timeout: int | None
+) -> None:
+    snapshot = template_snapshots.DIRECTORY / version / template_snapshots.ENTRIES
+    stop = json.loads(snapshot.read_text(encoding="utf-8"))["Stop"]
+    if timeout is not None:
+        stop["hooks"][0]["timeout"] = timeout
+    settings = wiring_json.settings(L)
+    assert isinstance(settings["hooks"], dict)
+    today = settings["hooks"]["Stop"]
+    assert (today[0]["hooks"][0]["asyncRewake"], today[0]["hooks"][0]["timeout"]) == (True, 130)
+    settings["hooks"]["Stop"] = [stop]
+    repo = repo_with(
+        tmp_path,
+        {SETTINGS: json.dumps(settings, indent=2) + "\n", launcher.RECORD_REL: launcher.record_text(version)},
+    )
+
+    set_up_twice(repo, capsys)
+
+    hooks = data(repo, SETTINGS)
+    assert isinstance(hooks, dict)
+    # A hook that is waited for must not get `--rewake`, which would hold the turn until the check ends.
+    waited = [{"hooks": [{"type": "command", "command": L.hook("hook stop"), "timeout": timeout}]}]
+    assert hooks["hooks"]["Stop"] == (today if timeout is None else waited)
+
+
+def test_a_waited_stop_hook_beside_one_that_runs_in_the_background_stays_waited(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshot = template_snapshots.DIRECTORY / "0.3.0rc12" / template_snapshots.ENTRIES
+    stop = json.loads(snapshot.read_text(encoding="utf-8"))["Stop"]
+    notify = {"type": "command", "command": "./notify.sh", "asyncRewake": True}
+    stop["hooks"].append(notify)
+    settings = wiring_json.settings(L)
+    assert isinstance(settings["hooks"], dict)
+    settings["hooks"]["Stop"] = [stop]
+    record = launcher.record_text("0.3.0rc12")
+    repo = repo_with(tmp_path, {SETTINGS: json.dumps(settings, indent=2) + "\n", launcher.RECORD_REL: record})
+
+    set_up_twice(repo, capsys)
+
+    hooks = data(repo, SETTINGS)
+    assert isinstance(hooks, dict)
+    handler = hooks["hooks"]["Stop"][0]["hooks"][0]
+    assert handler["command"] == L.hook("hook stop")
+    assert hooks["hooks"]["Stop"][0]["hooks"][1] == notify
+
+
+def test_an_edited_stop_hook_that_runs_in_the_background_keeps_its_line(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = wiring_json.settings(L)
+    assert isinstance(settings["hooks"], dict)
+    handler = settings["hooks"]["Stop"][0]["hooks"][0]
+    assert "hook stop --rewake" in handler["command"]
+    handler["timeout"] = 200
+    text = json.dumps(settings, indent=2) + "\n"
+    repo = repo_with(tmp_path, {SETTINGS: text})
+
+    set_up_twice(repo, capsys)
+
+    assert read(repo, SETTINGS) == text
+
+
 def test_an_entry_equal_to_the_current_template_but_reformatted_is_left_alone(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1321,7 +1387,7 @@ def warm_up(tmp_path: Path, name: str) -> None:
         cache(tmp_path, "locked-1.0.0")
 
 
-@pytest.mark.parametrize(("event", "args"), [("PostToolUse", "hook post-edit"), ("Stop", "hook stop")])
+@pytest.mark.parametrize(("event", "args"), [("PostToolUse", "hook post-edit"), ("Stop", "hook stop --rewake")])
 @pytest.mark.parametrize("warmth", WARMTH)
 def test_an_edit_hook_runs_from_the_cache_and_never_goes_online(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, args: str, warmth: str
@@ -1367,7 +1433,7 @@ def test_when_the_newest_locked_set_cannot_be_installed_every_line_runs_the_newe
     for event, args in (
         ("SessionStart", "hook session-start"),
         ("PostToolUse", "hook post-edit"),
-        ("Stop", "hook stop"),
+        ("Stop", "hook stop --rewake"),
     ):
         out = sh(lines[event], tmp_path, fake_uvx, LOCKED_FAILS="1")
         assert (out.returncode, out.stdout, out.stderr) == (

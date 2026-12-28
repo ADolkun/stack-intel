@@ -30,7 +30,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from stack_intel import git_history, ts_bridge
 from stack_intel.config import ConfigError, load_config
@@ -61,6 +61,9 @@ class SetupError(RuntimeError):
 
 if sys.platform == "win32":
 
+    def lock(_handle: IO[Any], *, wait: bool = True) -> None:
+        del wait
+
     @contextmanager
     def exclusive(_path: Path, *, wait: bool = True) -> Generator[None]:
         del wait
@@ -70,14 +73,18 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-    @contextmanager
-    def exclusive(path: Path, *, wait: bool = True) -> Generator[None]:
-        """Hold an exclusive lock on ``path`` (created when missing) until the block ends or the process dies.
+    def lock(handle: IO[Any], *, wait: bool = True) -> None:
+        """Hold an exclusive lock on the open file until it is closed or the process dies.
         Without ``wait``, ``BlockingIOError`` where another holds it.
         """
+        fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+
+    @contextmanager
+    def exclusive(path: Path, *, wait: bool = True) -> Generator[None]:
+        """``lock`` on ``path`` (created when missing) until the block ends."""
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            lock(handle, wait=wait)
             yield
 
 
