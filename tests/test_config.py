@@ -1223,3 +1223,12 @@ def test_config_check_refuses_a_config_that_configures_nothing(
         f"stack-intel: {empty}: the config configures nothing: add at least one of [backend], [frontend], "
         "[docs], [agents] or [[registries]]\n"
     )
+
+
+def test_unread_clients_survive_render_and_parse() -> None:
+    text = MINIMAL_CONFIG + '\n[[frontend.unread]]\nclient = "ky"\nfile = "frontend/src/api.ts"\n'
+    parsed = parse(text)
+    assert parsed.require_frontend().unread == (config.UnreadClient("ky", "frontend/src/api.ts"),)
+    assert parse(config_text.render(parsed)) == parsed
+    missing = MINIMAL_CONFIG + '\n[[frontend.unread]]\nclient = "ky"\n'
+    assert error_of(missing) == "cfg.toml: missing required key 'file' in [[frontend.unread]] #1"

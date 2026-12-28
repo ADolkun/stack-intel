@@ -332,6 +332,9 @@ def analyze(
     if unread := _unread(head):
         where = "place" if len(unread) == 1 else "places"
         notes.append(f"not checked: the frontend requests in {len(unread)} {where} that could not be read")
+    if clients := config.require_frontend().unread:
+        named = ", ".join(f"{u.client} in {u.file}" for u in clients)
+        notes.append(f"not checked: the calls of {named}, which [[frontend.unread]] lists")
     unaccepted = [[row for row in group if _key(row) not in accepted] for group in (rows, caught, doubtful)]
     set_aside = len(rows) + len(caught) + len(doubtful) - sum(map(len, unaccepted))
     rows, caught, doubtful = unaccepted
