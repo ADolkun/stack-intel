@@ -50,10 +50,9 @@ from stack_intel import cli, hooks, stop_record
 real_analyze = hooks._analyze
 
 def held(*args, **kwargs):
-    if SPAWN:
-        child = subprocess.Popen(['sleep', '300'])
-        Path(PIDS).open('a').write(f'{child.pid} ')
-    Path(PIDS).open('a').write(f'{os.getpid()} ')
+    pids = [subprocess.Popen(['sleep', '300']).pid] if SPAWN else []
+    # One write: a limit passes as soon as anything is in the file, and ends this process.
+    Path(PIDS).open('a').write(''.join(f'{pid} ' for pid in [*pids, os.getpid()]))
     while not Path(GATE).exists():
         time.sleep(0.02)
     return real_analyze(*args, **kwargs)
@@ -76,7 +75,9 @@ import types
 hook = os.getpid()
 def passed():
     held = (os.getpid() == hook) is (WHOSE == 'hook')
-    return time.monotonic() if not held or Path(PIDS).exists() else 0.0
+    # Not once the file exists: `open` makes it before the write, and a worker killed between leaves it empty.
+    said = Path(PIDS).exists() and Path(PIDS).stat().st_size
+    return time.monotonic() if not held or said else 0.0
 hooks.time = types.SimpleNamespace(monotonic=passed, time=time.time, sleep=time.sleep)
 """
 
