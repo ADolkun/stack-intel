@@ -15,7 +15,7 @@ from stack_intel.repo_files import RepoFiles
 @dataclass(frozen=True)
 class FakeRepoFiles(RepoFiles):
     """``RepoFiles`` without git: ``ignored()`` answers from a fixed set and
-    records each batch it was asked in ``asked``.
+    records each batch it was asked in ``asked``. There are no rules of the user's own.
     """
 
     ignored_paths: frozenset[str] = field(default_factory=frozenset)
@@ -26,6 +26,10 @@ class FakeRepoFiles(RepoFiles):
         wanted = set(paths)
         self.asked.append(wanted)
         return frozenset(p for p in wanted if p.rstrip("/") in self.ignored_paths)
+
+    @override
+    def users_own(self, paths: Iterable[str]) -> frozenset[str]:
+        return frozenset()
 
 
 def repo_files_on_disk(repo_root: Path, *, untracked: Iterable[str] = ()) -> FakeRepoFiles:

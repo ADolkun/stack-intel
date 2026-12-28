@@ -470,7 +470,7 @@ def _plans(
     unwritable = {exc.rel for exc in refused}
     synced = _entries(generated, read.values(), [rel for rel in docs if rel in cards and rel not in unwritable])
     entries = {**record, **synced} if named else synced
-    if entries and generated_record.RECORD_REL not in files.files and files.ignored([generated_record.RECORD_REL]):
+    if entries and generated_record.RECORD_REL not in files.files and files.hidden([generated_record.RECORD_REL]):
         ignored = generated_record.ignored_note(generated.record_fix)
     else:
         ignored = None

@@ -2,8 +2,10 @@
 
 Git decides, not the filesystem: a path exists when it is tracked or untracked
 but not ignored, so a local checkout full of generated or ignored files answers
-the same as a clean CI checkout. Paths are exact-case strings, so a reference
-that only resolves on a case-insensitive filesystem still fails on macOS.
+the same as a clean CI checkout. Whether a path that is not listed is ignored is
+judged by the repository's own rules (``git_ignores``). Paths are exact-case
+strings, so a reference that only resolves on a case-insensitive filesystem still
+fails on macOS.
 
 Every answer that depends on letter case is case-sensitive, whatever the
 checkout's ``core.ignorecase`` says: macOS sets it to true, which would make a
@@ -11,8 +13,8 @@ checkout's ``core.ignorecase`` says: macOS sets it to true, which would make a
 
 Every git call is one of the fixed commands in ``_GIT_COMMANDS``, chosen by
 name, with no shell, the repository root or one of its initialized submodules
-as ``cwd``, and a timeout; the paths ``ignored()`` asks about go to git on
-stdin, never into argv. A git
+as ``cwd``, and a timeout; the paths ``ignored()`` and ``hidden()``
+ask about go to git on stdin, never into argv. A git
 failure raises ``RepoFilesError``; there is no filesystem fallback, so there is
 no second, less deterministic mode.
 """
@@ -35,6 +37,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple, cast
 
+from stack_intel import git_ignores
 from stack_intel.code_paths import (
     GIT_ERRORS,
     GIT_TIMEOUT_S,
@@ -73,7 +76,8 @@ _GIT_COMMANDS: dict[str, tuple[str, ...]] = {
     # each initialized one.
     "ls_deleted": ("git", "ls-files", "-z", "--deleted"),
     "ls_untracked": ("git", *_CASE_SENSITIVE, "ls-files", "-z", "--others", "--exclude-standard"),
-    "check_ignore": ("git", *_CASE_SENSITIVE, "check-ignore", "-z", "--stdin"),
+    "check_ignore": ("git", *git_ignores.CHECK_SETTINGS, "check-ignore", "-z", "-v", "--stdin"),
+    "check_hidden": ("git", *_CASE_SENSITIVE, "check-ignore", "-z", "--stdin"),
 }
 
 
@@ -261,7 +265,8 @@ class RepoFiles:
         return text
 
     def ignored(self, paths: Iterable[str]) -> frozenset[str]:
-        """The subset of ``paths`` that git ignores (``git check-ignore``).
+        """The subset of ``paths`` that the repository's ``.gitignore`` files ignore (``git check-ignore``,
+        without the user's rules).
 
         Paths are repo-relative POSIX; a trailing ``/`` asks about a directory
         pattern such as ``build/``. Some paths are answered "not ignored"
@@ -276,12 +281,26 @@ class RepoFiles:
         component can't hide a symlink (``./.env/``, ``.env/.``).
         """
         paths = list(paths)
-        found = self._ignored(paths)
+        found = self._checked(paths, "check_ignore")
         if self.probes is not None:
             self.probes.ignored.update((path, path in found) for path in paths)
         return found
 
-    def _ignored(self, paths: Iterable[str]) -> frozenset[str]:
+    def hidden(self, paths: Iterable[str]) -> frozenset[str]:
+        """The subset of ``paths``, read as ``ignored`` reads them, that git leaves out of this checkout: by the
+        repository's rules or by the user's own. It says why the listing lacks a path, or whether ``git add``
+        would take it: never a verdict a clone should share.
+        """
+        return self._checked(paths, "check_hidden")
+
+    def users_own(self, paths: Iterable[str]) -> frozenset[str]:
+        """The subset of ``paths`` that only the user's rules leave out. A clone has none of them, so one on disk
+        here answers nothing.
+        """
+        paths = list(paths)
+        return self.hidden(paths) - self.ignored(paths)
+
+    def _checked(self, paths: Iterable[str], command: str) -> frozenset[str]:
         query = {p: self._query_for(p) for p in paths if self._askable(p)}
         asked = sorted(set(query.values()))
         if not asked:
@@ -292,7 +311,12 @@ class RepoFiles:
         sent = {f"./{p}" if p.startswith(":") else p: p for p in asked}
         payload = b"".join(p.encode("utf-8", "surrogateescape") + b"\0" for p in sent)
         # Exit 1 means "nothing is ignored"; only >1 is a failure.
-        out = _run_git(self.repo_root, "check_ignore", stdin=payload, ok=(0, 1))
+        out = _run_git(self.repo_root, command, stdin=payload, ok=(0, 1))
+        if command == "check_ignore":
+            try:
+                out = git_ignores.ignored(self.repo_root, out)
+            except GIT_ERRORS as exc:
+                raise RepoFilesError(_GIT_COMMANDS[command], f"{type(exc).__name__}: {exc}") from exc
         answered = frozenset(sent.get(p, p) for p in _split_z(out))
         return frozenset(p for p, q in query.items() if q in answered)
 

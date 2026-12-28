@@ -2151,6 +2151,15 @@ def test_a_script_in_an_ignored_folder_asks_to_stop_ignoring_the_folder(
     assert "git add -f" not in capsys.readouterr().out
 
 
+def test_a_script_the_user_s_own_rule_hides_is_taken_back(release: Release, tmp_path: Path) -> None:
+    excludes = tmp_path / "home" / ".config" / "git" / "ignore"
+    excludes.parent.mkdir(parents=True)
+    excludes.write_text("mcp*.*\n", encoding="utf-8")
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    assert read(repo, ".stack-intel/.gitignore") == "!mcp.sh\n"
+
+
 @pytest.mark.parametrize("held", ["ignored", "not-text"])
 def test_a_script_no_rule_of_ours_can_take_back_is_named_with_the_way_to_add_it(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str

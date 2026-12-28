@@ -123,7 +123,8 @@ def test_ignored_sends_paths_on_stdin_with_a_fixed_argv(repo: Path, monkeypatch:
     hostile = "$(touch pwned) x.log"
     assert files.ignored([hostile, "docs/a.md"]) == {hostile}
     ((argv, stdin),) = calls
-    assert as_listed(argv) == (("git", "-c", "core.ignorecase=false", "check-ignore", "-z", "--stdin"), str(repo))
+    settings = ("-c", "core.ignorecase=false", "-c", f"core.excludesFile={os.devnull}")
+    assert as_listed(argv) == (("git", *settings, "check-ignore", "-z", "-v", "--stdin"), str(repo))
     assert stdin == b"$(touch pwned) x.log\0docs/a.md\0"
     assert not (repo / "pwned").exists()
 

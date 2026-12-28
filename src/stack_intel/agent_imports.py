@@ -355,13 +355,13 @@ def check(repo_root: Path, files: RepoFiles, rules: Collection[str], findings: l
                 candidates = (*candidates, *_candidates(real, import_path(found.token[1:]) or ""))
             if any(files.exists(c) or files.uninitialized_submodule_of(c) for c in candidates):
                 continue
-            if any((repo_root / c).exists() for c in candidates):
-                continue
             unresolved.append(replace(found, candidates=candidates))
-    ignored = files.ignored({c for found in unresolved for c in found.candidates})
+    asked = {c for found in unresolved for c in found.candidates}
+    present = {c for c in asked if (repo_root / c).exists()}
+    answered = files.ignored(asked) | (present - files.users_own(present))
     findings.extend(
         finding(found.rel, found.line, found.token, f"{found.token} imports a file that does not exist")
         for found in unresolved
-        if not ignored.intersection(found.candidates)
+        if not answered.intersection(found.candidates)
     )
     return Imports(read, sorted(imported))
