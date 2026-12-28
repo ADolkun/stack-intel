@@ -5458,8 +5458,8 @@ def test_init_writes_a_wrapper_chain_whose_routes_read_cleanly(
 
 
 _UNEXPRESSED = (
-    "export function save(options: { url: string }) {\n  return request(options.url);\n}\n"
-    'export const s = () => save({ url: "/orders" });\n'
+    "export function save(options: { target: { url: string } }) {\n  return request(options.target.url);\n}\n"
+    'export const s = () => save({ target: { url: "/orders" } });\n'
     "export function json(path: string) {\n  return request(path);\n}\n"
     'export const j = () => json("/orders");\n'
 )
@@ -5977,3 +5977,221 @@ def test_beside_a_refusal_an_entry_with_a_call_to_nothing_is_not_offered(with_to
     assert not [block for block in row.blocks if 'base_path = ""' in block.block], row.blocks
     said = "With /proxy removed, init would still leave out request: "
     assert [line for line in row.lines if line.startswith(said)], row.lines
+
+
+_BACKEND_SERVED = {**BACKEND_FILES, "Procfile": "web: uvicorn app.main:app\n"}
+
+
+def _routes(repo: Path, capsys: pytest.CaptureFixture[str]) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Each call the route tools read, as ``(method, path, how it matches)``, and the frontend's diagnostics."""
+    capsys.readouterr()
+    cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
+    routes = json.loads(capsys.readouterr().out)
+    matched = {(m["frontend"]["file"], m["frontend"]["line"]): m["confidence"] for m in routes["matches"]}
+    calls = [
+        (call["method"], call["path"], matched.get((call["file"], call["line"]), "none"))
+        for call in routes["frontend_calls"]
+    ]
+    return sorted(calls), [d["message"] for d in routes["diagnostics"] if d.get("stage") == "frontend routes"]
+
+
+def _options_spec(export: str, url_property: str, method_property: str | None = None) -> ClientSpec:
+    return ClientSpec(
+        kind="options",
+        module="web/src/api.ts",
+        export=export,
+        options_arg=0,
+        url_property=url_property,
+        method_property=method_property,
+    )
+
+
+# A helper that takes its URL inside an object, written so that each form `init` reads is one repository.
+_HELPERS = {
+    "exported": (
+        (
+            "export function download(o: { url: string; method?: string }) {\n"
+            "  return fetch(o.url, { method: o.method });\n}\n"
+        ),
+        _options_spec("download", "url", "method"),
+    ),
+    "not-exported-and-destructured": (
+        "const download = ({ url, ...init }: { url: string; method?: string }) => fetch(url, init);\n",
+        _options_spec("download", "url", "method"),
+    ),
+    "renamed-property": (
+        (
+            "export function download({ endpoint, method }: { endpoint: string; method?: string }) {\n"
+            "  return fetch(endpoint, { method });\n}\n"
+        ),
+        _options_spec("download", "endpoint", "method"),
+    ),
+}
+
+
+@pytest.mark.parametrize(("helper", "spec"), _HELPERS.values(), ids=_HELPERS)
+def test_a_helper_that_takes_its_url_inside_an_object_is_written_as_an_options_client(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str], helper: str, spec: ClientSpec
+) -> None:
+    name = spec.url_property
+    api = (
+        helper + f'export const items = () => download({{ {name}: "/items" }});\n'
+        f'export const add = () => download({{ {name}: "/items", method: "POST" }});\n'
+    )
+    repo = committed_repo(with_toolchain / "repo", {**_BACKEND_SERVED, **frontend_files(**{"src/api.ts": api})})
+    row = clients(repo)
+    assert row.finding == Proven((spec,)), (row.finding, row.lines)
+    assert not row.blocks
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    assert _routes(repo, capsys) == ([("GET", "/items", "exact"), ("POST", "/items", "exact")], [])
+
+
+def test_a_helper_beside_direct_fetch_calls_reads_no_request_of_its_own(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = (
+        _HELPERS["not-exported-and-destructured"][0] + 'export const items = () => download({ url: "/items" });\n'
+        'export const add = () => fetch("/items", { method: "POST" });\n'
+    )
+    repo = committed_repo(with_toolchain / "repo", {**_BACKEND_SERVED, **frontend_files(**{"src/api.ts": api})})
+    row = clients(repo)
+    assert row.finding == Proven((FETCH_CLIENT, _options_spec("download", "url", "method"))), row.lines
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    assert _routes(repo, capsys) == ([("GET", "/items", "exact"), ("POST", "/items", "exact")], [])
+
+
+# The helper's URL goes through a wrapper that adds a path where it is missing, which only a proxy can remove.
+_BEHIND_A_PATH = (
+    'const mounted = (route: string) => (route.startsWith("/rest/") ? route : `/rest${route}`);\n'
+    "export function send(route: string, options?: RequestInit) {\n  return fetch(mounted(route), options);\n}\n"
+    "export function save(sheet: { endpoint: string; send?: RequestInit }) {\n"
+    "  return send(sheet.endpoint, sheet.send);\n}\n"
+    'export const list = () => send("/items");\n'
+    'export const sheet = () => save({ endpoint: "/items" });\n'
+    'export const print = () => save({ endpoint: "/items", send: { method: "POST" } });\n'
+)
+_SAVE_ENTRY = (
+    "[[frontend.clients]]",
+    'kind = "options"',
+    'module = "web/src/api.ts"',
+    'export = "save"',
+    'url_property = "endpoint"',
+    'method_property = "send"',
+)
+
+
+def _block_with(row: Row[Any], line: str) -> Sequence[str]:
+    [block] = [item for item in row.blocks if line in item.block]
+    return block.block
+
+
+def test_a_helper_init_cannot_prove_is_printed_ready_to_paste(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {
+        **_BACKEND_SERVED,
+        **frontend_files(**{"src/api.ts": _BEHIND_A_PATH, "src/other.ts": 'import ky from "ky";\n'}),
+    }
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = refused_clients(repo)
+    [block] = row.blocks
+    assert "\n".join(_SAVE_ENTRY) in "\n".join(block.block)
+    assert 'export = "send"' in "\n".join(block.block)
+    assert "only a proxy that removes /rest" in block.text
+    assert "save takes its URL inside an object, in `endpoint`" in block.text
+    assert "gives `send` reads its method as UNKNOWN" in block.text
+    _paste(repo, block.block)
+    assert _routes(repo, capsys) == (
+        [("GET", "/items", "exact"), ("GET", "/items", "exact"), ("UNKNOWN", "/items", "possible")],
+        [],
+    )
+    _assert_answers_say_unread(repo, ("ky",), capsys)
+
+
+def test_a_helper_no_call_proves_is_printed_beside_the_written_clients(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = (
+        'import axios from "axios";\nexport const http = axios.create();\n'
+        "export function save(o: { url: string; send?: RequestInit }) {\n  return fetch(o.url, o.send);\n}\n"
+        'export const sheet = () => save({ url: "/items" });\n'
+        'export const print = () => save({ url: "/items", send: { method: "POST" } });\n'
+        'export const list = () => http.get("/items");\n'
+    )
+    files = {**_BACKEND_SERVED, **frontend_files(**{"src/api.ts": api})}
+    repo = committed_repo(with_toolchain / "repo", files)
+    row = clients(repo)
+    assert row.finding == Proven((ClientSpec(kind="instance", module="web/src/api.ts", export="http"),)), row.lines
+    assert UnreadClient("save", "web/src/api.ts") in unread_clients(row)
+    assert "save: only 1 of its 2 API calls match a route exactly, under the 90% init requires" in row.lines
+    [block] = row.blocks
+    assert block.block == (
+        "[[frontend.clients]]",
+        'kind = "options"',
+        'module = "web/src/api.ts"',
+        'export = "save"',
+        'method_property = "send"',
+    )
+    assert "proxy" not in block.text
+    assert "take the same clients out of [[frontend.unread]]" in block.text
+    _paste(repo, block.block)
+    config = repo / CONFIG_REL
+    unread = '[[frontend.unread]]\nclient = "save"\nfile = "web/src/api.ts"\n'
+    text = config.read_text(encoding="utf-8")
+    assert unread in text
+    config.write_text(text.replace(unread, ""), encoding="utf-8")
+    calls, diagnostics = _routes(repo, capsys)
+    assert calls == [("GET", "/items", "exact"), ("GET", "/items", "exact"), ("UNKNOWN", "/items", "possible")]
+    assert [d for d in diagnostics if "save call" not in d] == []
+
+
+# Helpers that get no entry: what the calls say of each, what it adds, or what it does with the method.
+_NO_ENTRY = {
+    "no-call-reaches-a-route": (
+        (
+            "export function save(o: { url: string }) {\n  return fetch(o.url);\n}\n"
+            'export const a = () => save({ url: "/nowhere" });\n'
+        ),
+        "save: none of its 1 call matches a route",
+    ),
+    "a-call-to-nothing": (
+        (
+            "export function save(o: { url: string }) {\n  return fetch(o.url);\n}\n"
+            'export const a = () => save({ url: "/items" });\n'
+            'export const b = () => save({ url: "/nowhere" });\n'
+        ),
+        (
+            "save: 1 of its 2 calls would be reported as calls to nothing or matched only through a catch-all or path "
+            "parameters"
+        ),
+    ),
+    "a-path-the-routes-hold": (
+        (
+            "export function send(path: string) {\n  return fetch(`/api${path}`);\n}\n"
+            "export function save(o: { url: string }) {\n  return send(o.url);\n}\n"
+            'export const a = () => save({ url: "/orders" });\n'
+        ),
+        "save: puts /api before the URL, which an options client does not express",
+    ),
+    "a-method-of-its-own-test": (
+        (
+            "export function save(o: { url: string; fresh?: boolean }) {\n"
+            '  return fetch(o.url, { method: o.fresh ? "POST" : "PUT" });\n}\n'
+            'export const a = () => save({ url: "/items" });\n'
+        ),
+        "Found save in web/src/api.ts:2, takes its URL inside an object (`o.url`), and the method it sends is not known",
+    ),
+}
+
+
+@pytest.mark.parametrize(("api", "said"), _NO_ENTRY.values(), ids=_NO_ENTRY)
+def test_a_helper_init_cannot_read_right_gets_no_entry(with_toolchain: Path, api: str, said: str) -> None:
+    main, path = (_API_BACKEND, "/api/orders") if "/api" in api else (BACKEND_FILES["app/main.py"], "/items")
+    api += f'export const list = () => fetch("{path}");\n'
+    repo = committed_repo(with_toolchain / "repo", {**backend_files(main), **frontend_files(**{"src/api.ts": api})})
+    row = clients(repo)
+    reason = row.finding.reason if isinstance(row.finding, LeftOut) else ""
+    assert said in (reason, *row.lines), (row.finding, row.lines)
+    assert not [block for block in row.blocks if 'export = "save"' in block.block], row.blocks
+    written = row.finding.value if isinstance(row.finding, Proven) else ()
+    assert "save" not in [spec.export for spec in written]

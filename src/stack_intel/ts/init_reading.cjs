@@ -791,22 +791,46 @@ class InitReading {
     const fn = param.parent;
     const ownFn = this.a.clientFunction(decl);
     const ownInit = (owner.kind === "call" || owner.kind === "method") && ownFn === fn && owner.initArg !== null ? fn.parameters[owner.initArg] || null : null;
-    let own = ownInit;
-    if (owner.kind === "options" && ownFn === fn && owner.methodProperty !== null) own = param;
-    if (owner.kind === "instance" && this.a.urlPath(owner, param) !== "") own = param;
-    if (own) {
-      const made = await this.initUseOfCall(call, { spec, verb }, own, owner);
-      if (made) return !(await this.isPreflight(call, made, own, owner));
-    }
     const init = this.initArgument(call, spec, verb);
     const bare = init && unwrap(ts, init);
     const passesInit = Boolean(bare) && !isUndefinedValue(ts, bare);
+    const options = owner.kind === "options" && ownFn === fn;
+    const read = options && passesInit ? await this.memberOf(this.a.leftOfOrEmpty(bare) || bare, param) : null;
+    // Written, assigned or handed on first, what the function takes from its object may name another method than the
+    // caller's.
+    const untouched = async () =>
+      (ts.isIdentifier(param.name) || !this.a.assignmentTo(fn, this.a.parameterNames(param))) &&
+      !(await this.a.givenInitEscape(fn, param, await this.requestInits(fn), read ? read.key : null));
+    let own = ownInit;
+    if (options && owner.methodProperty !== null) own = param;
+    if (owner.kind === "instance" && this.a.urlPath(owner, param) !== "") own = param;
+    if (own) {
+      const made = await this.initUseOfCall(call, { spec, verb }, own, owner);
+      // A write through a name a parameter pattern binds is not followed to the callers.
+      if (made) return !(options && !ts.isIdentifier(param.name) && !(await untouched())) && !(await this.isPreflight(call, made, own, owner));
+    }
+    // What the client's caller gives, handed on as the init: each call of the client is read by it.
+    if (read && spec.defaultMethod === owner.defaultMethod) {
+      const from = await this.initFrom(read);
+      if (from && (from.property ?? null) === owner.methodProperty && (await untouched())) return true;
+    }
     const m = await this.forwardMethod(call, { spec, verb }, fn, param);
     if (m.refuse) return false;
     if (m.initParam) return m.initParam === ownInit;
     if (spec.kind === "instance" || spec.kind === "options") return !ownInit && m.fixed === owner.defaultMethod;
     if (!passesInit) return true;
     return !ownInit && m.fixed === owner.defaultMethod;
+  }
+
+  // The init argument of each request that `fn` makes.
+  async requestInits(fn) {
+    const inits = new Set();
+    for (const call of this.a.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      const known = await this.requestIn(call);
+      if (known && known.spec !== UNRESOLVED) inits.add(this.initArgument(known.call, known.spec, known.verb));
+    }
+    return inits;
   }
 
   async methodOf(initExpr, spec, src, call, env = new Map(), property = "method") {
@@ -1104,7 +1128,7 @@ class InitReading {
     if (uses) return uses;
     uses = await this.boundedInit(
       () => this.readInitUses(spec),
-      (read) => ({ ...read, sets: [this.unreadSet(this.clientInits(spec)[0].k)] }),
+      (read) => ({ ...read, sets: [this.unreadSet(this.clientInits(spec, spec.kind === "options" ? spec.optionsArg : null)[0].k)] }),
     );
     this.initUseCache.set(spec, uses);
     return uses;
@@ -1129,7 +1153,9 @@ class InitReading {
 
   async readInitUses(spec) {
     const ts = this.ts;
-    const property = spec.kind === "options" ? spec.methodProperty : "method";
+    // An `options` client with no `method_property` reads no method of its caller's: only a second sender changes it.
+    const unnamed = spec.kind === "options" && spec.methodProperty === null;
+    const property = spec.kind === "options" ? (spec.methodProperty ?? "method") : "method";
     const uses = { property, holders: [], sets: [], inner: [], handed: [] };
     const use = (made) => {
       uses.holders.push(...made.holders);
@@ -1137,6 +1163,13 @@ class InitReading {
     };
     const outer = this.makerArgs;
     try {
+      if (unnamed) {
+        for (const { fn, k, args } of this.clientInits(spec, spec.optionsArg)) {
+          this.makerArgs = args;
+          uses.sets.push(...(await this.a.secondSenders.setsOf(fn, k, spec, property)));
+        }
+        return uses;
+      }
       for (const { fn, k, args, absent } of this.clientInits(spec)) {
         this.makerArgs = args;
         // What another maker's arguments made of a variable is not this one's.
@@ -2264,16 +2297,19 @@ class InitReading {
     return out;
   }
 
-  // { fn, k } of each declaration of `spec` that takes the init its request's method is read from, as `k`.
-  clientInits(spec) {
+  // { fn, k } of each declaration of `spec` that takes the init its request's method is read from, as `k`, the
+  // parameter at `at` where it is given.
+  clientInits(spec, at = null) {
     const ts = this.ts;
     if (spec.helper) {
       const k = spec.helper.parameters[spec.initArg];
       return k ? [{ fn: spec.helper, k, args: new Map() }] : [];
     }
-    let at = spec.initArg;
-    if (spec.kind === "instance") at = 0;
-    else if (spec.kind === "options") at = spec.methodProperty === null ? null : spec.optionsArg;
+    if (at === null) {
+      at = spec.initArg;
+      if (spec.kind === "instance") at = 0;
+      else if (spec.kind === "options") at = spec.methodProperty === null ? null : spec.optionsArg;
+    }
     const out = [];
     if (at === null) return out;
     for (const [decl, each] of this.a.clientByDecl) {
@@ -3104,6 +3140,126 @@ class InitReading {
     const found = await this.a.objectLiteralOf(bare, new Map(), 0);
     if (found) return this.methodOfForwardInit(found, spec, fn, p);
     return { refuse: `passes ${codeSpan(truncate(init.getText(), 60))} as the init of ${spec.label}, so the method of its calls is not known` };
+  }
+
+  // The method of an `options` client made of a function that reads its URL from the object `p` and hands it to the
+  // client `spec` by `call`: { method } it sends by default, `property` of the object its method comes from, `nested`
+  // where that property holds the init. Null where neither says what is sent.
+  async objectMethod(call, { spec, verb }, p) {
+    const ts = this.ts;
+    if (verb === UNREAD_MEMBER) return null;
+    if (spec.kind === "instance") return { method: INSTANCE_VERBS.get(verb) };
+    const sent = { method: spec.defaultMethod };
+    if ((spec.wrapper && spec.wrapper.fixed) || spec.initArg === null) return sent;
+    if (call.arguments.slice(0, spec.initArg + 1).some((a) => ts.isSpreadElement(a))) return null;
+    const init = call.arguments[spec.initArg];
+    const bare = init && unwrap(ts, init);
+    if (!bare || isUndefinedValue(ts, bare)) return sent;
+    const given = await this.memberOf(this.a.leftOfOrEmpty(bare) || bare, p);
+    if (given) {
+      const from = await this.initFrom(given);
+      return from && { ...sent, ...from };
+    }
+    const found = await this.a.objectLiteralOf(bare, new Map(), 0);
+    if (!found || (ts.isIdentifier(bare) && !(await this.onlyGiven(bare, init)))) return null;
+    let method = null;
+    let from = {};
+    for (const prop of found.object.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        const spread = unwrap(ts, prop.expression);
+        const copied = await this.memberOf(this.a.leftOfOrEmpty(spread) || spread, p);
+        if (!copied) {
+          if (await this.a.spreadMayDefine(prop.expression, "method", found.env, 0)) return null;
+          continue;
+        }
+        const next = await this.initFrom(copied);
+        if (!next || (next.property && from.property && next.property !== from.property)) return null;
+        if (next.property) from = next;
+        continue;
+      }
+      const name = nameText(ts, prop.name);
+      if (name === null || name === "__proto__") return null;
+      if (name !== "method") continue;
+      const value = ts.isShorthandPropertyAssignment(prop) ? prop.name : ts.isPropertyAssignment(prop) ? prop.initializer : null;
+      if (!value) return null;
+      const member = await this.methodMember(value, p);
+      if (member) {
+        method = member.method;
+        from = { property: member.key };
+        continue;
+      }
+      method = await this.methodText(value);
+      if (!HTTP_METHODS.has(method)) return null;
+      from = {};
+    }
+    return { method: method ?? sent.method, ...from };
+  }
+
+  // Where the method comes from when `read`, as memberOf gives it, is the init or spread into it.
+  async initFrom({ key, takes, fallback }) {
+    if (key === null) return takes.includes("method") ? {} : { property: "method" };
+    if (fallback && !(await this.methodlessLiteral(fallback))) return null;
+    return { property: key, nested: true };
+  }
+
+  // What `expr` reads of the object the parameter `p` is: { key, fallback } a member, as `p.key` or a name a pattern
+  // binds, `fallback` the pattern's default; { key: null, takes } the object, or the rest a pattern leaves without
+  // the members `takes`. Null for anything else.
+  async memberOf(expr, p) {
+    const ts = this.ts;
+    const declared = async (node) => (ts.isIdentifier(node) ? (await this.a.declsOf(node))[0] : null);
+    const e = unwrap(ts, expr);
+    if (ts.isPropertyAccessExpression(e)) {
+      return (await declared(unwrap(ts, e.expression))) === p ? { key: e.name.text, fallback: null } : null;
+    }
+    const d = await declared(e);
+    if (d === p) return { key: null, takes: [] };
+    if (!d || !ts.isBindingElement(d) || !ts.isObjectBindingPattern(d.parent)) return null;
+    const holder = d.parent.parent;
+    if (holder !== p) {
+      const taken = ts.isVariableDeclaration(holder) && this.a.isConstDeclaration(holder) && holder.initializer;
+      if (!taken || (await declared(unwrap(ts, taken))) !== p) return null;
+    }
+    if (d.dotDotDotToken) {
+      return { key: null, takes: d.parent.elements.filter((x) => x !== d).map((x) => nameText(ts, x.propertyName || x.name)) };
+    }
+    const key = nameText(ts, d.propertyName || d.name);
+    return key === null ? null : { key, fallback: d.initializer || null };
+  }
+
+  // { key, method } where `value` is a member of the object `p` given as the method, recased or with a constant for
+  // where it is not there, `method` that constant or null; else null.
+  async methodMember(value, p) {
+    const ts = this.ts;
+    const e = unwrap(ts, value);
+    const callee = ts.isCallExpression(e) && e.arguments.length === 0 && unwrap(ts, e.expression);
+    if (callee && ts.isPropertyAccessExpression(callee) && /^to(Upper|Lower)Case$/.test(callee.name.text)) {
+      return this.methodMember(callee.expression, p);
+    }
+    const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+    if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
+      const other = await this.methodText(e.right);
+      const left = HTTP_METHODS.has(other) ? await this.methodMember(e.left, p) : null;
+      return left && { key: left.key, method: left.method ?? other };
+    }
+    const read = await this.memberOf(e, p);
+    if (!read || read.key === null) return null;
+    if (!read.fallback) return { key: read.key, method: null };
+    const method = await this.methodText(read.fallback);
+    return HTTP_METHODS.has(method) ? { key: read.key, method } : null;
+  }
+
+  // Whether the const object `name` is is only given as `init` and has members other than `method` read or written.
+  async onlyGiven(name, init) {
+    const ts = this.ts;
+    const decl = (await this.a.declsOf(name))[0];
+    if (!decl || !ts.isVariableDeclaration(decl) || !this.a.isConstDeclaration(decl)) return false;
+    for (const use of await this.a.valueUses(decl)) {
+      const { node, parent } = parentThroughTransparent(ts, use);
+      if (node === init) continue;
+      if (!ts.isPropertyAccessExpression(parent) || parent.expression !== node || parent.name.text === "method") return false;
+    }
+    return true;
   }
 
   async forwardOptionsMethod(call, spec, fn, p) {

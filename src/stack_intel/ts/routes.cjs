@@ -100,6 +100,7 @@ const SENDS = {
 };
 // The options of a client entry, each with its default, which an entry that does not set it holds too; `base_path` has
 // `baseGiven` instead. An option that the entry's kind does not have holds its default or null.
+const insideObject = ({ raw }) => `takes its URL inside an object (${raw})`;
 const UNSET_OPTIONS = [["defaultMethod", "GET"], ["urlArg", 0], ["initArg", 1], ["optionsArg", 0], ["urlProperty", "url"], ["methodProperty", null], ["sameOriginOnly", false]];
 const WRITES_BASE_URL = /\.baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))/;
 // What a client puts before a URL it is given: `path`, null where not all of it is known, and `adds` where something is
@@ -4835,7 +4836,11 @@ class RoutesAnalyzer {
     const param = hole.param;
     const path = (hole.propPath || []).join(".");
     // A URL parameter the client reassigns may hold another URL by the time of the call.
-    if (!ts.isIdentifier(param.name)) return null;
+    if (!ts.isIdentifier(param.name)) {
+      // `({ url }) => fetch(url)`, the name an `options` client binds its URL to.
+      const name = path ? this.boundName(param, hole.propPath) : null;
+      return name && !name.parent.initializer && !this.assignmentTo(param.parent, new Set([name.text])) ? { param, path, prefix } : null;
+    }
     const reassigned = path
       ? this.assignmentTo(param.parent, new Set([param.name.text]), path)
       : await this.isReassigned(param.name, () => [[{ hole: "param" }]], url.expr);
@@ -5242,6 +5247,13 @@ class RoutesAnalyzer {
       if (inside !== null) {
         this.addLimitation("unresolved_http_method", src, where, `${spec.label} call: HTTP method could not be evaluated (the option \`${inside}\` may set it, which an options client does not read); reported as UNKNOWN`);
         method = { method: "UNKNOWN", source: "unresolved" };
+      } else if (spec.methodProperty === null && method.source === "default") {
+        // No method of the caller's is read, so only a second sender may send another.
+        const change = await this.initReading.methodChange(spec, await this.initReading.callerOf(args[spec.optionsArg], env, method));
+        if (change) {
+          this.addLimitation("unresolved_http_method", src, where, `${spec.label} call: HTTP method could not be evaluated (${this.initReading.whyChanged(change, spec)}); reported as UNKNOWN`);
+          method = { method: "UNKNOWN", source: "unresolved" };
+        }
       }
     }
     await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src, at);
@@ -7162,10 +7174,13 @@ class RoutesAnalyzer {
       kind: w.spec.kind,
       export: w.cls || w.name,
       member: w.cls ? w.name : null,
-      url_arg: w.spec.urlArg,
+      url_arg: w.spec.urlArg ?? w.spec.optionsArg,
       init_arg: w.spec.initArg,
       default_method: w.spec.defaultMethod,
       base_path: w.spec.basePath,
+      url_property: w.spec.urlProperty,
+      method_property: w.spec.methodProperty ?? null,
+      nested_method: Boolean(w.spec.nestedMethod),
       via: w.spec.wrapper.via,
       inners: proven.filter((o) => o !== w && w.spec.wrapper.fns.includes(o.fn)).map((o) => [o.file, o.cls || o.name, o.cls ? o.name : null]),
       file: w.file,
@@ -7291,7 +7306,7 @@ class RoutesAnalyzer {
     const ctx = this.newContext({ propFlow: false, record: false });
     const variants = (await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts));
     const raw = codeSpan(truncate(url.expr.getText(), 80));
-    const shape = this.forwardShape(variants) ?? (await this.shapeBehind(url));
+    const shape = this.forwardShape(variants) ?? (await this.shapeBehind(url)) ?? (url.options ? null : await this.objectShape(url));
     if (known.injected && shape === null) {
       // The route analysis reads no call of an injected client, so its other requests would go unseen.
       const fn = this.enclosingFunction(call);
@@ -7327,7 +7342,7 @@ class RoutesAnalyzer {
         // `url = "/api" + url; fetch(url)` passes on what the assignments give.
         const assigned = await this.assignedPrefix(url.expr, shape.param);
         const prefix = assigned ? assigned + shape.prefix : shape.prefix;
-        list.push({ call, src, inner: known, prefix, assigned: Boolean(assigned), param: shape.param, top, server: shape.server ?? null, whereMissing: shape.whereMissing || false });
+        list.push({ call, src, inner: known, prefix, assigned: Boolean(assigned), param: shape.param, top, server: shape.server ?? null, whereMissing: shape.whereMissing || false, property: shape.property ?? null, raw });
         round.forwards.set(fn, list);
         round.forwardOf.set(call, fn);
       }
@@ -7344,7 +7359,7 @@ class RoutesAnalyzer {
       const lead = leading.map((parts) => parts[0]).find((part) => part.param === param);
       let why = `passes ${raw} to ${spec.label}, a URL that starts with a value init cannot read`;
       if (lead && (lead.propPath.length > 0 || !ts.isIdentifier(param.name))) {
-        why = `takes its URL inside an object (${raw}), which a call client does not express`;
+        why = `${insideObject({ raw })}, which a call client does not express`;
       } else if (lead) why = `builds the URL it passes to ${spec.label} from its parameter \`${param.name.text}\` (${raw})`;
       this.refuseWrapper(round, fn, src, call, why);
     }
@@ -7369,6 +7384,19 @@ class RoutesAnalyzer {
       return null;
     }
     return { param: hole.param, prefix };
+  }
+
+  // forwardShape where a function a config can name reads its URL straight from an object it is handed, as `o.url` and
+  // `({ url }) => fetch(url)` do: what an `options` client is given, under `property`. Else null.
+  async objectShape(url) {
+    const ctx = this.newContext({ propFlow: false, record: false });
+    ctx.destructuredParams = true;
+    const variants = (await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts));
+    if (variants.length !== 1 || variants[0].length !== 1) return null;
+    const [{ hole, param, propPath }] = variants[0];
+    if (hole === undefined || !param || propPath.length !== 1 || param.dotDotDotToken) return null;
+    const fn = param.parent;
+    return this.mayWrap(fn) && this.topLevelFunction(fn) ? { param, prefix: "", property: propPath[0] } : null;
   }
 
   // forwardShape of a URL read past the `server` it names, as pastServer gives it, also where a prefix is added only
@@ -7614,13 +7642,30 @@ class RoutesAnalyzer {
       return refuse(other.fwd, `passes its URL parameter on in two ways (this call and line ${line})`);
     }
     if (this.usesArguments(fn)) return refuse(first.fwd, "uses `arguments`, through which it may change what it passes on");
-    const names = new Set([first.fwd.param.name.text]);
+    const { param, property } = first.fwd;
+    if (property !== null && !ts.isIdentifier(param.name) && this.boundName(param, [property])?.parent.initializer) {
+      return refuse(first.fwd, `${insideObject(first.fwd)} with a default, which an options client does not express`);
+    }
+    const names = this.parameterNames(param);
     if (first.d.initParam) for (const name of this.initBindings(first.d.initParam)) names.add(name.text);
     for (const { index } of first.d.provisions) names.add(fn.parameters[index].name.text);
     // The assignments that only prefix the URL are read into each forward's base path.
-    if (described.every(({ fwd }) => fwd.assigned)) names.delete(first.fwd.param.name.text);
-    const assigned = this.assignmentTo(fn, names);
-    if (assigned) return refuse(first.fwd, `assigns to its parameter \`${assigned}\` before passing it on`);
+    if (described.every(({ fwd }) => fwd.assigned)) names.delete(param.name.text);
+    const assigned = this.assignmentTo(fn, names, ts.isIdentifier(param.name) ? property : null);
+    if (assigned) {
+      const why = property === null ? `assigns to its parameter \`${assigned}\`` : `${insideObject(first.fwd)} and assigns to \`${assigned}\``;
+      return refuse(first.fwd, `${why} before passing it on`);
+    }
+    if (property !== null) {
+      const inits = new Set(described.map(({ fwd }) => fwd.call.arguments[fwd.inner.spec.initArg]));
+      const { methodProperty, nested, defaultMethod, basePath } = first.d;
+      const escape = await this.givenInitEscape(fn, param, inits, nested ? methodProperty : null);
+      if (escape) return refuse(first.fwd, `${insideObject(first.fwd)} and ${escape}, which may change what it sends`);
+      const sent = await this.secondSenders.setsOf(fn, param, { kind: "options", basePath }, methodProperty ?? "method");
+      if (sent.some(({ value }) => methodProperty !== null || value !== defaultMethod)) {
+        return refuse(first.fwd, `${insideObject(first.fwd)} and may send its URL another way`);
+      }
+    }
     const provisionParams = [...new Set(first.d.provisions.map(({ index }) => fn.parameters[index]))];
     const provisionArgs = new Set(described.flatMap(({ d }) => d.provisionArgs));
     for (const d of provisionParams) {
@@ -7646,6 +7691,7 @@ class RoutesAnalyzer {
     const cls = top.cls ? top.cls.name.text : null;
     const label = cls ? `${cls}.${name}` : name;
     const { urlArg, initArg, defaultMethod, fixed, basePath, whereMissing, server, via, constructions } = first.d;
+    const options = property !== null;
     return {
       fn,
       decls: decls.length ? decls : [top.decl],
@@ -7660,17 +7706,19 @@ class RoutesAnalyzer {
       line: this.location(top.nameNode || top.decl, own).line,
       basedLines: described.filter(({ fwd }) => fwd.server).map(({ fwd }) => this.location(fwd.call, fwd.src).line),
       spec: {
-        kind: cls ? "method" : "call",
+        kind: options ? "options" : cls ? "method" : "call",
         module: null,
         package: null,
         export: cls || name,
         member: cls ? name : null,
         label,
         defaultMethod,
-        urlArg,
+        urlArg: options ? null : urlArg,
         initArg,
-        optionsArg: null,
-        urlProperty: null,
+        optionsArg: options ? urlArg : null,
+        urlProperty: property,
+        methodProperty: first.d.methodProperty ?? null,
+        nestedMethod: Boolean(first.d.nested),
         basePath,
         sameOriginOnly: false,
         wrapper: { fn, fixed, whereMissing, server, via, fns: first.d.fns, provisions: first.d.provisions, constructions },
@@ -7708,7 +7756,9 @@ class RoutesAnalyzer {
     }
     // Whether `basePath` is added only to a URL that lacks it; shapeBehind proves that only over a client that adds none.
     let whereMissing = fwd.whereMissing;
-    if (inner.spec.wrapper?.whereMissing) {
+    // An `options` client takes no base path, so what the inner one adds is only compared with the routes, unproven.
+    if (fwd.property !== null) whereMissing = inner.spec.wrapper?.whereMissing || false;
+    else if (inner.spec.wrapper?.whereMissing) {
       if (prefix === "") {
         whereMissing = await this.addsWhereMissing(fn, urlArg, under);
         if (!whereMissing) {
@@ -7720,9 +7770,13 @@ class RoutesAnalyzer {
         return { refuse: `puts ${prefix} before the URL it gives ${inner.spec.label}, which adds ${under} only where that is missing` };
       }
     }
-    const m = await this.initReading.forwardMethod(fwd.call, inner, fn, param);
+    const object = fwd.property !== null;
+    const m = object ? await this.initReading.objectMethod(fwd.call, inner, param) : await this.initReading.forwardMethod(fwd.call, inner, fn, param);
+    if (!m) return { refuse: `${insideObject(fwd)}, and the method it sends is not known` };
     if (m.refuse) return m;
-    const change = await this.initReading.forwardedChange(fwd.call, inner, m);
+    // A method the object gives is any a caller may give; else the function's own.
+    const forwarded = !object ? m : m.property ? { initParam: param } : { fixed: m.method };
+    const change = await this.initReading.forwardedChange(fwd.call, inner, forwarded);
     if (change) return { refuse: `${this.initReading.whyChanged(change, inner.spec)}, so the method of its calls is not known` };
     // Where the inner client may be replaced: a parameter path of this function that must be nullish.
     const provisions = (inner.provisions || []).map((given) => ({ index: fn.parameters.indexOf(given.param), path: given.path }));
@@ -7739,7 +7793,10 @@ class RoutesAnalyzer {
     }
     let initArg;
     let defaultMethod;
-    if (m.fixed) {
+    if (object) {
+      initArg = null;
+      defaultMethod = m.method;
+    } else if (m.fixed) {
       if (fn.parameters.length > urlArg + 1) {
         return {
           refuse: `sets the method (${m.fixed}) and takes more than its URL, so a client config would read its next argument as the init object`,
@@ -7766,7 +7823,9 @@ class RoutesAnalyzer {
       provisions,
       provisionArgs,
       constructions,
-      key: JSON.stringify([urlArg, initArg, defaultMethod, fixed, basePath, whereMissing, server, via, provisions, constructions.map((c) => [c.index, c.path])]),
+      methodProperty: (object && m.property) || null,
+      nested: Boolean(m.nested),
+      key: JSON.stringify([urlArg, initArg, defaultMethod, fixed, basePath, whereMissing, server, via, provisions, constructions.map((c) => [c.index, c.path]), fwd.property, m.property, m.nested]),
     };
   }
 
@@ -8282,7 +8341,8 @@ class RoutesAnalyzer {
   // argument of another call, a member assigned) may change the method.
   // With `apart`, `k` may also be destructured, its rest being such a const:
   // only for an init, since a member taken out of options may hold a client.
-  async initEscape(fn, k, inits, urlName = null, stop = null, apart = false) {
+  // With `member`, the same is asked of the init that member of `k` holds.
+  async initEscape(fn, k, inits, urlName = null, stop = null, apart = false, member = null) {
     const ts = this.ts;
     const refs = [];
     // With `stop`, a statement of the body: only what runs before it, the other parameters' defaults included.
@@ -8313,6 +8373,7 @@ class RoutesAnalyzer {
         }
       }
     }
+    if (member !== null) return this.memberEscape(k, member, inits, decls, tainted);
     for (const [id, d] of decls) {
       if (!tainted.has(d)) continue;
       const use = this.initUse(id, inits, urlName, apart);
@@ -8321,12 +8382,53 @@ class RoutesAnalyzer {
     return null;
   }
 
+  // initEscape of each name bound to `member` and each read of it off the object: `k` and its copies, `tainted` among
+  // `decls`, the declarations of the names.
+  memberEscape(k, member, inits, decls, tainted) {
+    const ts = this.ts;
+    const bound = new Set();
+    const bind = (pattern) => {
+      for (const element of pattern.elements) {
+        if (!element.dotDotDotToken && nameText(ts, element.propertyName || element.name) === member) bound.add(element);
+      }
+    };
+    if (ts.isObjectBindingPattern(k.name)) bind(k.name);
+    const values = [];
+    for (const [id, d] of decls) {
+      if (!tainted.has(d)) continue;
+      let c = parentThroughTransparent(ts, id);
+      if (ts.isBinaryExpression(c.parent) && this.leftOfOrEmpty(c.parent) === c.node) c = parentThroughTransparent(ts, c.parent);
+      const up = c.parent;
+      if (ts.isVariableDeclaration(up) && up.initializer === c.node && ts.isObjectBindingPattern(up.name)) bind(up.name);
+      else if (ts.isPropertyAccessExpression(up) && up.expression === c.node && up.name.text === member) values.push(up);
+      else if (ts.isElementAccessExpression(up) && up.expression === c.node && ts.isStringLiteralLike(up.argumentExpression) && up.argumentExpression.text === member) values.push(up);
+    }
+    for (const [id, d] of decls) if (bound.has(d)) values.push(id);
+    const copies = new Set();
+    for (const value of values) {
+      const use = this.initUse(value, inits, null, true);
+      if (use.why) return use.why;
+      if (use.taints && !copies.has(use.taints)) {
+        copies.add(use.taints);
+        for (const [id, d] of decls) if (d === use.taints) values.push(id);
+      }
+    }
+    return null;
+  }
+
+  // Why the init that `fn` makes of the object parameter `p` may not be what its caller gave, or null. `member`: the one
+  // of the object that holds it, null where the object is the init or is spread into it.
+  async givenInitEscape(fn, p, inits, member) {
+    const whole = await this.initEscape(fn, p, inits, null, null, true);
+    return whole || member === null ? whole : this.initEscape(fn, p, inits, null, null, true, member);
+  }
+
   // How one reference to the init parameter, or a copy of it, is used: {}
   // when it stays what the caller passed, { taints } for a const that copies
   // it, { why } for a use that may change the method.
   initUse(id, inits, urlName = null, apart = false) {
     const ts = this.ts;
-    const name = id.text;
+    const name = ts.isIdentifier(id) ? id.text : id.getText();
     const c = parentThroughTransparent(ts, id);
     if (!c) return { why: `uses \`${name}\`` };
     const { node, parent } = c;
@@ -8384,6 +8486,18 @@ class RoutesAnalyzer {
       return true;
     });
     return used;
+  }
+
+  // The names the parameter `param` binds.
+  parameterNames(param) {
+    const ts = this.ts;
+    if (ts.isIdentifier(param.name)) return new Set([param.name.text]);
+    const names = new Set();
+    walkNodes(ts, param.name, (n) => {
+      if (ts.isBindingElement(n) && ts.isIdentifier(n.name)) names.add(n.name.text);
+      return true;
+    });
+    return names;
   }
 
   // The first of `names` that `fn`'s body assigns to, or a member of which
