@@ -185,6 +185,7 @@ def test_a_folder_the_user_s_rules_name_is_not_only_ignored(repo: Path) -> None:
     assert route_check._only_ignored(repo, Path("build"))
 
 
+@pytest.mark.os_dependent
 def test_the_base_copy_links_what_the_repository_ignores(repo: Path, tmp_path: Path) -> None:
     copy = tmp_path / "copy"
     copy.mkdir()
