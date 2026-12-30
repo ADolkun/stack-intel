@@ -372,14 +372,17 @@ def test_the_typescript_canarys_shards_are_the_whole_suite(
     assert step["timeout-minutes"] < job["timeout-minutes"], "a step that runs out must leave its log"
 
 
-def test_a_parallel_run_starts_a_worker_for_each_logical_core(
-    pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("asked", "workers"), [(None, 8), ("3", 3)])
+def test_a_parallel_run_starts_a_worker_for_each_logical_core_or_as_many_as_asked(
+    asked: str | None, workers: int, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
+    if asked:
+        monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", asked)
     monkeypatch.setattr(psutil, "cpu_count", lambda *, logical: 8 if logical else 4)
     monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
 
-    assert pytestconfig.hook.pytest_xdist_auto_num_workers(config=pytestconfig) == 8
+    assert pytestconfig.hook.pytest_xdist_auto_num_workers(config=pytestconfig) == workers
 
 
 def test_a_pull_request_runs_one_macos_job() -> None:
