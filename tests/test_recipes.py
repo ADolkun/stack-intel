@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import fake_uvx
+import psutil
 import pytest
 import yaml
 from conftest import unavailable
@@ -344,6 +345,16 @@ def test_the_typescript_canarys_shards_are_the_whole_suite(name: str) -> None:
     split = '--shard "$SHARD" --shard-times tests/shard_times.json'
     assert command == f"uv run --no-sync pytest -n auto --dist worksteal {split}", "nothing else may narrow the suite"
     assert step["timeout-minutes"] < job["timeout-minutes"], "a step that runs out must leave its log"
+
+
+def test_a_parallel_run_starts_a_worker_for_each_logical_core(
+    pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
+    monkeypatch.setattr(psutil, "cpu_count", lambda *, logical: 8 if logical else 4)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8)
+
+    assert pytestconfig.hook.pytest_xdist_auto_num_workers(config=pytestconfig) == 8
 
 
 def test_a_pull_request_runs_one_macos_job() -> None:
