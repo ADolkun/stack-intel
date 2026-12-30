@@ -332,18 +332,43 @@ def test_the_macos_shards_run_every_test_once_between_them() -> None:
     }
 
 
-@pytest.mark.parametrize("name", ["canary", "bun"])
-def test_the_typescript_canarys_shards_are_the_whole_suite(name: str) -> None:
+# No gate holds the canary's shards against an unsplit run, so what could narrow them or hide a red one is named here.
+@pytest.mark.parametrize(
+    ("name", "tags", "env", "step_env"),
+    [
+        pytest.param(
+            "canary",
+            {"tag": ["beta", "rc", "next"]},
+            {"TS_TAG": "${{ matrix.tag }}"},
+            {"STACK_INTEL_REQUIRE_TOOLCHAIN": "1"},
+            id="canary",
+        ),
+        pytest.param(
+            "bun",
+            {},
+            {"STACK_INTEL_REQUIRE_TOOLCHAIN": "1"},
+            {"STACK_INTEL_TEST_BUN": "${{ steps.bun.outputs.bun }}"},
+            id="bun",
+        ),
+    ],
+)
+def test_the_typescript_canarys_shards_are_the_whole_suite(
+    name: str, tags: dict[str, list[str]], env: dict[str, str], step_env: dict[str, str]
+) -> None:
     path = ROOT / ".github" / "workflows" / "typescript-canary.yml"
     job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"][name]
     shards = job["strategy"]["matrix"]["shard"]
     assert shards == [f"{part}/{len(shards)}" for part in range(1, len(shards) + 1)]
-    assert job["env"]["SHARD"] == "${{ matrix.shard }}"
+    assert job["strategy"] == {"fail-fast": False, "matrix": {**tags, "shard": shards}}
+    assert job["env"] == {"UV_LINK_MODE": "copy", "SHARD": "${{ matrix.shard }}", **env}
+    assert not {"if", "continue-on-error"} & job.keys()
 
     (step,) = [step for step in job["steps"] if "run --no-sync pytest" in step.get("run", "")]
-    command = step["run"].splitlines()[-1]
     split = '--shard "$SHARD" --shard-times tests/shard_times.json'
-    assert command == f"uv run --no-sync pytest -n auto --dist worksteal {split}", "nothing else may narrow the suite"
+    assert step["run"].splitlines()[-1] == f"uv run --no-sync pytest -n auto --dist worksteal {split}"
+    assert step["env"] == step_env
+    assert step.get("if") == ("steps.resolve.outputs.version" if tags else None)
+    assert "continue-on-error" not in step
     assert step["timeout-minutes"] < job["timeout-minutes"], "a step that runs out must leave its log"
 
 
