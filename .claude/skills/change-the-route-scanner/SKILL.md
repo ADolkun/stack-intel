@@ -15,6 +15,6 @@ Rank answers, worst first: a row for a request that does not happen; a request w
    - rows gained and other changed methods, each checked against its source line;
    - new, gone and reworded diagnostics, above all in files the change does not mean to touch;
    - a slower repository: profile it; one whose time is not settled: scan it again, in a corpus file of its own, with the machine idle.
-4. **Gain.** An inference that turns `UNKNOWN` into an answer and gains nothing on the corpus is left out, and `docs/configuration.md` names the limit. A fix for a wrong or silent answer needs no gain.
-5. **Review.** A reviewer tries to make the scan answer wrongly. Each break becomes a test and a fix; after two rounds that break one mechanism, change the approach, for example to `UNKNOWN`.
+4. **Gain.** An inference that turns `UNKNOWN` into an answer and gains nothing on the corpus is left out, and `docs/configuration.md` names the limit. A fix for a wrong or silent answer somebody met needs no gain.
+5. **Review.** A reviewer tries to make the scan answer wrongly. Each break the change brings in becomes a test and a fix, and one that `main` has too gets an issue (`AGENTS.md`); after two rounds that break one mechanism, change the approach, for example to `UNKNOWN`.
 6. **Docs.** `docs/configuration.md` says what is read and what is not; the `## Unreleased` entry says which answers move.
