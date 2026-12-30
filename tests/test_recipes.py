@@ -331,6 +331,21 @@ def test_the_macos_shards_run_every_test_once_between_them() -> None:
     }
 
 
+@pytest.mark.parametrize("name", ["canary", "bun"])
+def test_the_typescript_canarys_shards_are_the_whole_suite(name: str) -> None:
+    path = ROOT / ".github" / "workflows" / "typescript-canary.yml"
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"][name]
+    shards = job["strategy"]["matrix"]["shard"]
+    assert shards == [f"{part}/{len(shards)}" for part in range(1, len(shards) + 1)]
+    assert job["env"]["SHARD"] == "${{ matrix.shard }}"
+
+    (step,) = [step for step in job["steps"] if "run --no-sync pytest" in step.get("run", "")]
+    command = step["run"].splitlines()[-1]
+    split = '--shard "$SHARD" --shard-times tests/shard_times.json'
+    assert command == f"uv run --no-sync pytest -n auto --dist worksteal {split}", "nothing else may narrow the suite"
+    assert step["timeout-minutes"] < job["timeout-minutes"], "a step that runs out must leave its log"
+
+
 def test_a_pull_request_runs_one_macos_job() -> None:
     jobs = _jobs()
     assert "macos" not in str([jobs[name]["strategy"] for name in (*SUITES, "wheel")])

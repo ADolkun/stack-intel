@@ -18,11 +18,15 @@ jobs:
       fail-fast: false
       matrix:
         tag: [beta, rc, next]
+        # Written out: `strategy.job-total`, which ci.yml divides by, counts the tags too.
+        shard: &shards [1/3, 2/3, 3/3]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Above the test step's limit, so a step that runs out still leaves its log, as in ci.yml.
+    timeout-minutes: 50
     env:
       UV_LINK_MODE: copy
       TS_TAG: ${{ matrix.tag }}
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -64,23 +68,29 @@ jobs:
 
       - name: Test against it
         if: steps.resolve.outputs.version
+        timeout-minutes: 40
         env:
           STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
         run: |
           uv sync --locked
           # The kept scan's tests run with the pinned install: nothing another TypeScript reads is kept.
           uv run --no-sync stack-intel setup
-          uv run --no-sync pytest -n auto --dist worksteal
+          uv run --no-sync pytest -n auto --dist worksteal --shard "$SHARD" --shard-times tests/shard_times.json
 
   # The newest Bun against the packaged lockfile and the pinned TypeScript: a
   # release that reads the npm lockfile differently, or drops a flag the helper
   # runs with, fails here before a user meets it.
   bun:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: *shards
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     env:
       UV_LINK_MODE: copy
       STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,6 +110,7 @@ jobs:
 
       - run: uv run --no-sync stack-intel setup
 
-      - run: uv run --no-sync pytest -n auto --dist worksteal
+      - run: uv run --no-sync pytest -n auto --dist worksteal --shard "$SHARD" --shard-times tests/shard_times.json
+        timeout-minutes: 40
         env:
           STACK_INTEL_TEST_BUN: ${{ steps.bun.outputs.bun }}
