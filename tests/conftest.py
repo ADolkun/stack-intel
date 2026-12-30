@@ -46,6 +46,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     shards.add_options(parser)
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers() -> int | None:
+    # xdist asks psutil, which the dev group holds, for the physical cores: 2 of the 4 that a Linux runner gives.
+    return None if "PYTEST_XDIST_AUTO_NUM_WORKERS" in os.environ else os.process_cpu_count()
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "real_ctime: keep the kernel's ctime in file stamps where ctime_follows_mtime applies"
